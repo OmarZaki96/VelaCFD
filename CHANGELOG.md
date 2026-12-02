@@ -32,5 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and transport/turbulence properties, and writing time directories that
   OpenFOAM and ParaView read; CI job checking compatibility against a real
   OpenFOAM installation.
+- Incompressible solvers `velaSimple` (SIMPLE/SIMPLEC, simpleFoam cases) and
+  `velaPimple` (PISO/PIMPLE, pimpleFoam and pisoFoam cases) with Rhie-Chow
+  flux interpolation, `ddtCorr`, `adjustPhi`, `fixedFluxPressure`,
+  residual control, pressure reference, field and equation relaxation,
+  adjustable time step and the controlDict write controls; laminar (Stokes)
+  momentum transport. Results match OpenFOAM v1912 to printed precision on
+  the cavity and laminar pitzDaily cases (see `docs/solvers.md`).
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main

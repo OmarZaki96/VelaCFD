@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Compare the internal fields of two ASCII OpenFOAM time directories:
+#   compare_fields.py <timeDirA> <timeDirB> <rtol> field...
+# The maximum difference over all cells/faces must be below rtol times the
+# largest magnitude in the reference (B). Exit code 0 when all fields pass.
+import re
+import sys
+
+
+def read_internal(path):
+    with open(path) as f:
+        s = f.read()
+    m = re.search(r"internalField\s+(uniform|nonuniform)\s+", s)
+    if not m:
+        raise ValueError(f"{path}: no internalField")
+    rest = s[m.end():]
+    if m.group(1) == "uniform":
+        v = rest[: rest.index(";")].strip().strip("()").split()
+        return [[float(x) for x in v]]
+    rest = rest[rest.index(">") + 1:]
+    n = int(re.match(r"\s*(\d+)", rest).group(1))
+    body = rest[rest.index("(") + 1:]
+    if body.lstrip().startswith("("):
+        vals = [[float(x) for x in t.group(1).split()] for t in re.finditer(r"\(([^()]*)\)", body)][:n]
+    else:
+        vals = [[float(x)] for x in body.split(")")[0].split()[:n]]
+    if len(vals) != n:
+        raise ValueError(f"{path}: expected {n} values, read {len(vals)}")
+    return vals
+
+
+def main():
+    a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+    ok = True
+    for name in sys.argv[4:]:
+        A, B = read_internal(f"{a}/{name}"), read_internal(f"{b}/{name}")
+        if len(A) != len(B):
+            print(f"  {name}: size {len(A)} vs {len(B)}  FAILED")
+            ok = False
+            continue
+        ref = max((abs(x) for v in B for x in v), default=0.0) or 1.0
+        err = max((abs(x - y) for u, v in zip(A, B) for x, y in zip(u, v)), default=0.0)
+        good = err <= rtol * ref
+        ok = ok and good
+        print(f"  {name}: max |diff| = {err:.3e} (max |ref| = {ref:.3e}, rel {err / ref:.2e})" + ("" if good else "  FAILED"))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -39,7 +39,7 @@ PCG::PCG(SolverControls c) : LinearSolver(std::move(c)) {}
 SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
     SolverPerformance perf;
-    perf.solverName = "PCG";
+    perf.solverName = controls_.preconditioner + "PCG";  // OpenFOAM prints e.g. DICPCG
     ensureSize(r_, n);
     ensureSize(w_, n);
     ensureSize(p_, n);
@@ -97,7 +97,7 @@ PBiCGStab::PBiCGStab(SolverControls c) : LinearSolver(std::move(c)) {}
 SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
     SolverPerformance perf;
-    perf.solverName = "PBiCGStab";
+    perf.solverName = controls_.preconditioner + "PBiCGStab";
     for (Array<scalar>* a : {&r_, &r0_, &p_, &y_, &Ay_, &s_, &z_, &t_}) ensureSize(*a, n);
     Span<scalar> r = r_.span(), r0 = r0_.span(), p = p_.span(), y = y_.span(), Ay = Ay_.span(), s = s_.span(),
                  z = z_.span(), t = t_.span();

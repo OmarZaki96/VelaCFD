@@ -15,8 +15,8 @@
 4. **GPU linear solvers**: PCG, PBiCGStab, smoothers, algebraic multigrid
    (GAMG-equivalent) for pressure; optional NVIDIA AmgX backend.
 5. **Solvers**: SIMPLE (`simpleFoam`-equivalent) and PISO/PIMPLE
-   (`pimpleFoam`-equivalent), laminar, k-epsilon, k-omega SST, wall
-   functions.
+   (`pimpleFoam`-equivalent), laminar (done, see [solvers.md](solvers.md));
+   k-epsilon, k-omega SST, wall functions (next).
 6. **Validation and benchmarks**: lid-driven cavity, pitzDaily,
    backward-facing step; accuracy and wall-clock against OpenFOAM.
 7. **Release 0.1**.

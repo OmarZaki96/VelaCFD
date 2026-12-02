@@ -1,0 +1,65 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Steady SIMPLE / SIMPLEC loop (OpenFOAM simpleFoam).
+#include <ostream>
+
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log)
+    : IncompressibleSolver(caseDir, log, "SIMPLE") {}
+
+const io::Dictionary& SimpleSolver::dict() const {
+    static const io::Dictionary empty;
+    const io::Dictionary* d = case_.fvSolution().findDict("SIMPLE");
+    return d ? *d : empty;
+}
+
+void SimpleSolver::iterate() {
+    residuals_.clear();
+    const io::Dictionary& d = dict();
+    auto UEqn = assembleMomentum(false, false);
+    if (d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(*UEqn, false);
+    PressureCorrectorOptions o;
+    o.consistent = d.getOrDefault<bool>("consistent", false);
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    correctPressure(*UEqn, o);
+    turbulence_->correct();
+}
+
+bool SimpleSolver::converged() const {
+    const io::Dictionary* rc = dict().findDict("residualControl");
+    if (!rc || residuals_.empty()) return false;
+    bool checked = false, achieved = true;
+    for (const auto& [field, res] : residuals_) {
+        const io::Entry* e = rc->findEntry(field);
+        if (!e || !e->isStream()) continue;
+        checked = true;
+        achieved = achieved && res < rc->get<scalar>(e->keyword());
+    }
+    return checked && achieved;
+}
+
+int SimpleSolver::run() {
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    while (true) {
+        if (converged()) {
+            log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
+            writeFields();
+            break;
+        }
+        if (!time_->running()) break;
+        storePrevIter();
+        time_->increment();
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        iterate();
+        if (time_->writeTime()) writeFields();
+        logExecutionTime();
+    }
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+}  // namespace vela::solvers

@@ -45,7 +45,9 @@ struct SolverPerformance {
     bool checkConvergence(scalar tolerance, scalar relTol) const {
         return finalResidual < tolerance || (relTol > 0 && finalResidual < relTol * initialResidual);
     }
-    std::string str() const;  // OpenFOAM-style log line
+    // OpenFOAM-style log line; numbers printed with `precision` significant
+    // digits (OpenFOAM uses the controlDict writePrecision).
+    std::string str(int precision = 6) const;
 };
 
 class Preconditioner {

@@ -62,7 +62,7 @@ void insertComponent(T* dst, const scalar* src, label n, int d) {
 
 // diagD = diag0 + sum_b ic_d ; bD = source_d + sum_b bc_d
 template <class T>
-void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, int d,
+void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, const T* su, int d,
                      scalar* diagD, scalar* bD) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -77,7 +77,9 @@ void componentSystem(const FvView v, const scalar* diag0, const T* source, const
                 }
             }
             diagD[c] = diag0[c] + sd;
-            bD[c] = FieldTraits<T>::cmpt(source[c], d) + sb;
+            scalar src = FieldTraits<T>::cmpt(source[c], d);
+            if (su) src += v.m.V[c] * FieldTraits<T>::cmpt(su[c], d);
+            bD[c] = src + sb;
         });
 }
 
@@ -255,6 +257,16 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverCo
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver) {
+    return solveImpl(solver, nullptr);
+}
+
+template <class T>
+std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver, const Array<T>& su) {
+    return solveImpl(solver, &su);
+}
+
+template <class T>
+std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
     const FvView v = ctx.view();
     const label n = ctx.nCells();
@@ -268,8 +280,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
     static const char* names[] = {"x", "y", "z"};
     for (int d = 0; d < nc; ++d) {
         if (nc == 3 && !ctx.solveDirection(d)) continue;
-        componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(), d,
-                        A_.diag().data(), b.data());
+        componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
+                        su ? su->data() : nullptr, d, A_.diag().data(), b.data());
         extractComponent(psi_->internal().data(), x.data(), n, d);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
         perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names[d];
@@ -298,6 +310,23 @@ Array<T> FvMatrix<T>::H() const {
     Array<T> out(context().nCells());
     HKernel(context().view(), A_.view(), psi_->internal().data(), source_.data(), internalCoeffs_.data(),
             boundaryCoeffs_.data(), out.data());
+    return out;
+}
+
+template <class T>
+Array<scalar> FvMatrix<T>::H1() const {
+    const FvView v = context().view();
+    const linalg::LduMatrixView A = A_.view();
+    Array<scalar> out(context().nCells());
+    scalar* po = out.data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                s -= A.offDiag(A.addr.rowEntries[k]);
+            }
+            po[c] = s / v.m.V[c];
+        });
     return out;
 }
 
