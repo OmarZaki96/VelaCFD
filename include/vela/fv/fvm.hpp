@@ -1,0 +1,51 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Implicit finite-volume operators (OpenFOAM fvm::), assembling FvMatrix
+// coefficients with face loops and atomic-free cell gathers.
+
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/schemes.hpp"
+
+namespace vela::fv::fvm {
+
+// laplacian(gamma, psi): Gauss linear with the given snGrad treatment.
+// Orthogonal part implicit; non-orthogonal correction explicit (deferred),
+// stored as faceFluxCorrection like OpenFOAM.
+template <class T>
+FvMatrix<T> laplacian(scalar gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
+                      const GradScheme& gradScheme = {});
+template <class T>
+FvMatrix<T> laplacian(const surfaceScalarField& gammaf, VolField<T>& psi, const LaplacianScheme& scheme = {},
+                      const GradScheme& gradScheme = {});
+template <class T>
+FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
+                      const GradScheme& gradScheme = {});
+
+// div(phi, psi): Gauss convection. Weights from the interpolation scheme
+// are implicit; explicit parts (linearUpwind/LUST gradient corrections)
+// go to the source. "bounded" subtracts fvm::Sp(fvc::div(phi), psi).
+// Updates flux-dependent boundary conditions of psi (inletOutlet).
+template <class T>
+FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& scheme,
+                const GradScheme& gradScheme = {});
+
+// Sources: Sp adds V*sp to the diagonal; Su subtracts V*su from the
+// source (i.e. the term +su on the left-hand side); SuSp is implicit
+// where susp > 0 and explicit otherwise.
+template <class T>
+FvMatrix<T> Sp(scalar sp, VolField<T>& psi);
+template <class T>
+FvMatrix<T> Sp(const Array<scalar>& sp, VolField<T>& psi);
+template <class T>
+FvMatrix<T> Su(const Array<T>& su, VolField<T>& psi);
+template <class T>
+FvMatrix<T> SuSp(const Array<scalar>& susp, VolField<T>& psi);
+
+// ddt(psi) using psi's stored old times. backward falls back to Euler
+// until two old levels exist. dt0 is the previous step size (backward).
+template <class T>
+FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& scheme = {}, scalar dt0 = -1);
+
+}  // namespace vela::fv::fvm

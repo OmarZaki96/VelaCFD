@@ -1,0 +1,176 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/fv/schemes.hpp"
+
+#include <sstream>
+#include <stdexcept>
+#include <vector>
+
+namespace vela::fv {
+
+namespace {
+
+std::vector<std::string> tokens(const std::string& s) {
+    std::istringstream is(s);
+    std::vector<std::string> t;
+    std::string w;
+    while (is >> w) {
+        if (!w.empty() && w.back() == ';') w.pop_back();
+        if (!w.empty()) t.push_back(w);
+    }
+    return t;
+}
+
+scalar toScalar(const std::string& s, const std::string& entry) {
+    try {
+        std::size_t pos = 0;
+        const double v = std::stod(s, &pos);
+        if (pos != s.size()) throw std::invalid_argument(s);
+        return static_cast<scalar>(v);
+    } catch (const std::exception&) {
+        throw std::runtime_error("scheme '" + entry + "': expected a number, got '" + s + "'");
+    }
+}
+
+[[noreturn]] void bad(const std::string& what, const std::string& entry) {
+    throw std::runtime_error("Unsupported " + what + " scheme: '" + entry + "'");
+}
+
+InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const std::string& entry) {
+    InterpScheme s;
+    if (i >= t.size()) bad("interpolation", entry);
+    std::string n = t[i];
+    // Bounded variants of limited schemes (limitedLinear01 etc.) are
+    // treated as their unbounded parent.
+    if (n.size() > 2 && n.compare(n.size() - 2, 2, "01") == 0) n.erase(n.size() - 2);
+    if (n.size() > 1 && n.back() == 'V' && n != "LUST") {
+        s.vectorLimiter = true;
+        n.pop_back();
+    }
+    if (n == "linear")
+        s.kind = Interp::linear;
+    else if (n == "upwind")
+        s.kind = Interp::upwind;
+    else if (n == "linearUpwind")
+        s.kind = Interp::linearUpwind;
+    else if (n == "LUST")
+        s.kind = Interp::LUST;
+    else if (n == "limitedLinear")
+        s.kind = Interp::limitedLinear;
+    else if (n == "vanLeer")
+        s.kind = Interp::vanLeer;
+    else if (n == "MUSCL")
+        s.kind = Interp::MUSCL;
+    else if (n == "Minmod")
+        s.kind = Interp::Minmod;
+    else
+        bad("interpolation", entry);
+
+    if (s.kind == Interp::limitedLinear) {
+        if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);
+        s.coeff = toScalar(t[i + 1], entry);
+    }
+    if (s.kind == Interp::linearUpwind || s.kind == Interp::LUST) {
+        s.gradName = i + 1 < t.size() ? t[i + 1] : "grad";
+    }
+    return s;
+}
+
+}  // namespace
+
+GradScheme parseGradScheme(const std::string& entry) {
+    const auto t = tokens(entry);
+    GradScheme g;
+    std::size_t i = 0;
+    if (i < t.size() && (t[i] == "cellLimited" || t[i] == "cellMDLimited")) {
+        g.cellLimited = true;
+        ++i;
+        if (i < t.size() && t[i] == "minmod") ++i;  // limiter function (default)
+    }
+    if (i < t.size() && t[i] == "Gauss") {
+        g.kind = GradScheme::Kind::gaussLinear;
+        ++i;
+        if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear"))
+            ++i;
+        else if (i < t.size() && !g.cellLimited)
+            bad("grad", entry);
+    } else if (i < t.size() && t[i] == "leastSquares") {
+        g.kind = GradScheme::Kind::leastSquares;
+        ++i;
+    } else {
+        bad("grad", entry);
+    }
+    if (g.cellLimited) {
+        if (i >= t.size()) bad("grad (cellLimited needs a coefficient)", entry);
+        g.limitCoeff = toScalar(t[i], entry);
+    }
+    return g;
+}
+
+DivScheme parseDivScheme(const std::string& entry) {
+    const auto t = tokens(entry);
+    DivScheme d;
+    std::size_t i = 0;
+    if (i < t.size() && t[i] == "bounded") {
+        d.bounded = true;
+        ++i;
+    }
+    if (i >= t.size() || t[i] != "Gauss") bad("div", entry);
+    d.interp = parseInterp(t, i + 1, entry);
+    return d;
+}
+
+SnGradScheme parseSnGradScheme(const std::string& entry) {
+    const auto t = tokens(entry);
+    SnGradScheme s;
+    if (t.empty()) bad("snGrad", entry);
+    if (t[0] == "corrected")
+        s.kind = SnGradScheme::Kind::corrected;
+    else if (t[0] == "uncorrected")
+        s.kind = SnGradScheme::Kind::uncorrected;
+    else if (t[0] == "orthogonal")
+        s.kind = SnGradScheme::Kind::orthogonal;
+    else if (t[0] == "limited") {
+        s.kind = SnGradScheme::Kind::limited;
+        std::size_t i = 1;
+        if (i < t.size() && t[i] == "corrected") ++i;
+        if (i >= t.size()) bad("snGrad (limited needs a coefficient)", entry);
+        s.limitCoeff = toScalar(t[i], entry);
+        if (s.limitCoeff >= 1) s.kind = SnGradScheme::Kind::corrected;
+        if (s.limitCoeff <= 0) s.kind = SnGradScheme::Kind::uncorrected;
+    } else {
+        bad("snGrad", entry);
+    }
+    return s;
+}
+
+LaplacianScheme parseLaplacianScheme(const std::string& entry) {
+    const auto t = tokens(entry);
+    if (t.size() < 3 || t[0] != "Gauss" || t[1] != "linear") bad("laplacian", entry);
+    std::string rest;
+    for (std::size_t i = 2; i < t.size(); ++i) rest += (i > 2 ? " " : "") + t[i];
+    LaplacianScheme l;
+    l.snGrad = parseSnGradScheme(rest);
+    return l;
+}
+
+DdtScheme parseDdtScheme(const std::string& entry) {
+    const auto t = tokens(entry);
+    DdtScheme d;
+    if (t.empty()) bad("ddt", entry);
+    if (t[0] == "steadyState")
+        d.kind = DdtScheme::Kind::steadyState;
+    else if (t[0] == "Euler")
+        d.kind = DdtScheme::Kind::Euler;
+    else if (t[0] == "backward")
+        d.kind = DdtScheme::Kind::backward;
+    else if (t[0] == "CrankNicolson") {
+        d.kind = DdtScheme::Kind::CrankNicolson;
+        if (t.size() > 1) d.psi = toScalar(t[1], entry);
+    } else {
+        bad("ddt", entry);
+    }
+    return d;
+}
+
+}  // namespace vela::fv

@@ -24,12 +24,12 @@ VELA_HD inline label entryFace(label e) { return e >= 0 ? e : ~e; }
 // Non-owning, kernel-friendly view of LduAddressing.
 struct LduAddressingView {
     label nCells = 0;
-    label nFaces = 0;              // internal (matrix) faces
-    const label* lowerAddr = nullptr;  // owner of each face   [nFaces]
-    const label* upperAddr = nullptr;  // neighbour of each face [nFaces]
-    const label* rowOffsets = nullptr; // [nCells+1]
-    const label* rowCols = nullptr;    // column cell of each off-diagonal entry
-    const label* rowEntries = nullptr; // signed face entry (see isUpperEntry)
+    label nFaces = 0;                   // internal (matrix) faces
+    const label* lowerAddr = nullptr;   // owner of each face   [nFaces]
+    const label* upperAddr = nullptr;   // neighbour of each face [nFaces]
+    const label* rowOffsets = nullptr;  // [nCells+1]
+    const label* rowCols = nullptr;     // column cell of each off-diagonal entry
+    const label* rowEntries = nullptr;  // signed face entry (see isUpperEntry)
 };
 
 // Greedy graph colouring of the matrix graph: no two cells of the same
@@ -51,9 +51,7 @@ public:
     LduAddressing() = default;
 
     // Build from host owner/neighbour lists of internal faces.
-    LduAddressing(label nCells,
-                  const std::vector<label>& lowerAddr,
-                  const std::vector<label>& upperAddr);
+    LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr);
 
     // Build from a mesh's internal faces (owner = lower, neighbour = upper).
     static LduAddressing fromMesh(const PolyMesh& mesh);

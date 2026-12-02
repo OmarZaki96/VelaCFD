@@ -43,9 +43,7 @@ scalar dot(Span<const scalar> x, Span<const scalar> y) {
 
 scalar sumMag(Span<const scalar> x) {
     const scalar* px = x.data();
-    return parallel_sum<scalar>(x.size(), VELA_LAMBDA(label i) {
-        return px[i] < 0 ? -px[i] : px[i];
-    });
+    return parallel_sum<scalar>(x.size(), VELA_LAMBDA(label i) { return px[i] < 0 ? -px[i] : px[i]; });
 }
 
 scalar sum(Span<const scalar> x) {
@@ -55,8 +53,7 @@ scalar sum(Span<const scalar> x) {
 
 scalar maxMag(Span<const scalar> x) {
     const scalar* px = x.data();
-    return parallel_max<scalar>(
-        x.size(), VELA_LAMBDA(label i) { return px[i] < 0 ? -px[i] : px[i]; }, scalar(0));
+    return parallel_max<scalar>(x.size(), VELA_LAMBDA(label i) { return px[i] < 0 ? -px[i] : px[i]; }, scalar(0));
 }
 
 }  // namespace vela::linalg

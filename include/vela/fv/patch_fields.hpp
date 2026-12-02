@@ -1,0 +1,149 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/core/memory.hpp"
+#include "vela/fv/fv_context.hpp"
+#include "vela/fv/tensor.hpp"
+
+namespace vela::fv {
+
+// Host description of one patch's boundary condition, as read from a
+// field file's boundaryField entry. Each list is either empty, one value
+// (uniform) or one value per patch face.
+template <class T>
+struct PatchFieldSpec {
+    std::string type;                   // OpenFOAM type name
+    std::vector<T> value;               // "value"
+    std::vector<T> gradient;            // fixedGradient "gradient"
+    std::vector<T> inletValue;          // inletOutlet / outletInlet
+    std::vector<T> refValue;            // mixed
+    std::vector<T> refGradient;         // mixed
+    std::vector<scalar> valueFraction;  // mixed
+};
+
+// Data passed to updateCoeffs() each time a field is used in an equation.
+struct PatchUpdateArgs {
+    // Face flux on boundary faces (indexed by boundary face), for
+    // flux-dependent conditions such as inletOutlet. May be null.
+    const scalar* phiBoundary{nullptr};
+};
+
+// Boundary condition of one patch. Coefficients follow OpenFOAM's
+// fvPatchField interface so fvm operators assemble identical matrices:
+//   face value       = VIC * psi_P + VBC
+//   face snGrad      = GIC * psi_P + GBC
+// All outputs are full boundary-face arrays (index f - nInternalFaces);
+// each patch writes only its own range. Device memory throughout.
+template <class T>
+class PatchField {
+public:
+    PatchField(const FvContext& ctx, label patchi);
+    virtual ~PatchField() = default;
+
+    virtual std::string type() const = 0;
+    // True if the condition fixes the face value (needed for pressure
+    // reference decisions, OpenFOAM's fixesValue()).
+    virtual bool fixesValue() const { return false; }
+    // Constraint/coupled-like patches that do not enter the equations.
+    virtual bool isEmpty() const { return false; }
+
+    virtual void updateCoeffs(const PatchUpdateArgs&) {}
+    // Compute face values from the internal field.
+    virtual void evaluate(const T* internal, T* boundary) const = 0;
+
+    virtual void valueInternalCoeffs(T* out) const = 0;
+    virtual void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const = 0;
+    virtual void gradientInternalCoeffs(T* out) const = 0;
+    virtual void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const = 0;
+
+    label patchIndex() const { return patchi_; }
+    label start() const { return start_; }  // global face index
+    label size() const { return size_; }
+    label boundaryStart() const { return bstart_; }  // index into boundary arrays
+    const FvContext& context() const { return ctx_; }
+
+protected:
+    const FvContext& ctx_;
+    label patchi_, start_, size_, bstart_;
+};
+
+// Mixed Robin-type condition with per-face refValue, refGrad and
+// valueFraction (OpenFOAM mixedFvPatchField). fixedValue, zeroGradient,
+// fixedGradient, noSlip, inletOutlet and outletInlet are all expressed
+// through it, so a single set of kernels serves them.
+template <class T>
+class MixedPatchField : public PatchField<T> {
+public:
+    enum class Kind { mixed, fixedValue, zeroGradient, fixedGradient, inletOutlet, outletInlet, calculated };
+
+    MixedPatchField(const FvContext& ctx, label patchi, Kind kind, const PatchFieldSpec<T>& spec);
+
+    std::string type() const override;
+    bool fixesValue() const override { return kind_ == Kind::fixedValue || kind_ == Kind::calculated; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const T* internal, T* boundary) const override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    void gradientInternalCoeffs(T* out) const override;
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+
+    // Device arrays of the patch parameters (size = patch size).
+    Array<T>& refValue() { return refValue_; }
+    Array<T>& refGrad() { return refGrad_; }
+    Array<scalar>& valueFraction() { return valueFraction_; }
+    Kind kind() const { return kind_; }
+
+private:
+    Kind kind_;
+    std::string typeName_;
+    Array<T> refValue_, refGrad_;
+    Array<scalar> valueFraction_;
+};
+
+// empty: faces dropped from the discretisation (2D/1D directions).
+template <class T>
+class EmptyPatchField : public PatchField<T> {
+public:
+    using PatchField<T>::PatchField;
+    std::string type() const override { return "empty"; }
+    bool isEmpty() const override { return true; }
+    void evaluate(const T* internal, T* boundary) const override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    void gradientInternalCoeffs(T* out) const override;
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+};
+
+// symmetryPlane / symmetry / slip: mirror transform (OpenFOAM
+// basicSymmetry + transformFvPatchField). Scalars reduce to zeroGradient.
+template <class T>
+class SymmetryPatchField : public PatchField<T> {
+public:
+    SymmetryPatchField(const FvContext& ctx, label patchi, std::string typeName)
+        : PatchField<T>(ctx, patchi), typeName_(std::move(typeName)) {}
+    std::string type() const override { return typeName_; }
+    void evaluate(const T* internal, T* boundary) const override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    void gradientInternalCoeffs(T* out) const override;
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+
+private:
+    std::string typeName_;
+};
+
+// Creates the condition named by spec.type (OpenFOAM type names).
+// An empty spec.type picks the mesh patch's constraint type (empty,
+// symmetryPlane, symmetry) or zeroGradient.
+template <class T>
+std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+
+// Supported type names, for diagnostics.
+std::vector<std::string> supportedPatchFieldTypes();
+
+}  // namespace vela::fv

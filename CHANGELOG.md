@@ -17,5 +17,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CODEOWNERS, Dependabot, release-note categories and PR title linting.
 - Release workflow that publishes GitHub Releases from version tags, and
   maintainer docs for releasing and repository settings.
+- Linear algebra (`vela::linalg`): OpenFOAM-layout LDU matrix with
+  atomic-free row gathers, PCG, PBiCGStab, smoothSolver and GAMG, with
+  multicolour DIC/DILU and Gauss-Seidel, using fvSolution names and
+  OpenFOAM's residual normalisation.
+- Finite-volume operators (`vela::fv`): device fields with OpenFOAM boundary
+  conditions, fvMatrix, `fvc`/`fvm` grad (Gauss, least squares, cellLimited),
+  div (upwind, linear, linearUpwind, LUST, TVD limiters), laplacian with
+  non-orthogonal correction, ddt (Euler, backward) and sources, parsed from
+  fvSchemes entries. See `docs/numerics.md`.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main

@@ -17,18 +17,18 @@ using detail::ensureSize;
 namespace {
 
 // x += a*p; r -= a*q; returns sum|r|. One fused kernel + reduction.
-scalar updateAndResidual(Span<scalar> x, Span<scalar> r, scalar a, Span<const scalar> p,
-                         Span<const scalar> q) {
+scalar updateAndResidual(Span<scalar> x, Span<scalar> r, scalar a, Span<const scalar> p, Span<const scalar> q) {
     scalar* px = x.data();
     scalar* pr = r.data();
     const scalar* pp = p.data();
     const scalar* pq = q.data();
-    return parallel_sum<scalar>(x.size(), VELA_LAMBDA(label i) {
-        px[i] += a * pp[i];
-        const scalar ri = pr[i] - a * pq[i];
-        pr[i] = ri;
-        return ri < 0 ? -ri : ri;
-    });
+    return parallel_sum<scalar>(
+        x.size(), VELA_LAMBDA(label i) {
+            px[i] += a * pp[i];
+            const scalar ri = pr[i] - a * pq[i];
+            pr[i] = ri;
+            return ri < 0 ? -ri : ri;
+        });
 }
 
 }  // namespace
@@ -51,11 +51,14 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
         scalar* pr = r.data();
         const scalar* pb = b.data();
         const scalar* pw = w.data();
-        perf.initialResidual = parallel_sum<scalar>(n, VELA_LAMBDA(label i) {
-                                   const scalar ri = pb[i] - pw[i];
-                                   pr[i] = ri;
-                                   return ri < 0 ? -ri : ri;
-                               }) / nf;
+        perf.initialResidual = parallel_sum<scalar>(
+                                   n,
+                                   VELA_LAMBDA(label i) {
+                                       const scalar ri = pb[i] - pw[i];
+                                       pr[i] = ri;
+                                       return ri < 0 ? -ri : ri;
+                                   }) /
+                               nf;
     }
     perf.finalResidual = perf.initialResidual;
 
@@ -80,9 +83,9 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
             }
             const scalar alpha = wArA / wApA;
             perf.finalResidual = updateAndResidual(x, r, alpha, cspan(p), cspan(w)) / nf;
-        } while ((++perf.nIterations < controls_.maxIter &&
-                  !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
-                 perf.nIterations < controls_.minIter);
+        } while (
+            (++perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+            perf.nIterations < controls_.minIter);
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
@@ -96,8 +99,8 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
     SolverPerformance perf;
     perf.solverName = "PBiCGStab";
     for (Array<scalar>* a : {&r_, &r0_, &p_, &y_, &Ay_, &s_, &z_, &t_}) ensureSize(*a, n);
-    Span<scalar> r = r_.span(), r0 = r0_.span(), p = p_.span(), y = y_.span(),
-                 Ay = Ay_.span(), s = s_.span(), z = z_.span(), t = t_.span();
+    Span<scalar> r = r_.span(), r0 = r0_.span(), p = p_.span(), y = y_.span(), Ay = Ay_.span(), s = s_.span(),
+                 z = z_.span(), t = t_.span();
 
     A.Amul(y, cspan(x));
     const scalar nf = normFactor(A, cspan(x), b, cspan(y), p);
@@ -105,11 +108,14 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
         scalar* pr = r.data();
         const scalar* pb = b.data();
         const scalar* py = y.data();
-        perf.initialResidual = parallel_sum<scalar>(n, VELA_LAMBDA(label i) {
-                                   const scalar ri = pb[i] - py[i];
-                                   pr[i] = ri;
-                                   return ri < 0 ? -ri : ri;
-                               }) / nf;
+        perf.initialResidual = parallel_sum<scalar>(
+                                   n,
+                                   VELA_LAMBDA(label i) {
+                                       const scalar ri = pb[i] - py[i];
+                                       pr[i] = ri;
+                                       return ri < 0 ? -ri : ri;
+                                   }) /
+                               nf;
     }
     perf.finalResidual = perf.initialResidual;
 
@@ -136,9 +142,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                 const scalar* pr = r.data();
                 const scalar* pAy = Ay.data();
                 const scalar om = omega;
-                parallel_for(n, VELA_LAMBDA(label i) {
-                    pp[i] = pr[i] + beta * (pp[i] - om * pAy[i]);
-                });
+                parallel_for(n, VELA_LAMBDA(label i) { pp[i] = pr[i] + beta * (pp[i] - om * pAy[i]); });
             }
             precon_->precondition(y, cspan(p));
             A.Amul(Ay, cspan(y));
@@ -152,11 +156,12 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                 const scalar* pr = r.data();
                 const scalar* pAy = Ay.data();
                 const scalar al = alpha;
-                sRes = parallel_sum<scalar>(n, VELA_LAMBDA(label i) {
-                    const scalar si = pr[i] - al * pAy[i];
-                    ps[i] = si;
-                    return si < 0 ? -si : si;
-                });
+                sRes = parallel_sum<scalar>(
+                    n, VELA_LAMBDA(label i) {
+                        const scalar si = pr[i] - al * pAy[i];
+                        ps[i] = si;
+                        return si < 0 ? -si : si;
+                    });
             }
             perf.finalResidual = sRes / nf;
             if (perf.checkConvergence(controls_.tolerance, controls_.relTol) &&
@@ -179,17 +184,20 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                 const scalar* ps = s.data();
                 const scalar* pt = t.data();
                 const scalar al = alpha, om = omega;
-                perf.finalResidual = parallel_sum<scalar>(n, VELA_LAMBDA(label i) {
-                                         px[i] += al * py[i] + om * pz[i];
-                                         const scalar ri = ps[i] - om * pt[i];
-                                         pr[i] = ri;
-                                         return ri < 0 ? -ri : ri;
-                                     }) / nf;
+                perf.finalResidual = parallel_sum<scalar>(
+                                         n,
+                                         VELA_LAMBDA(label i) {
+                                             px[i] += al * py[i] + om * pz[i];
+                                             const scalar ri = ps[i] - om * pt[i];
+                                             pr[i] = ri;
+                                             return ri < 0 ? -ri : ri;
+                                         }) /
+                                     nf;
             }
             rA0rAold = rA0rA;
-        } while ((++perf.nIterations < controls_.maxIter &&
-                  !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
-                 perf.nIterations < controls_.minIter);
+        } while (
+            (++perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+            perf.nIterations < controls_.minIter);
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
@@ -230,9 +238,9 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
             A.residual(r, cspan(x), b);
             perf.finalResidual = sumMag(cspan(r)) / nf;
             perf.nIterations += nSweeps;
-        } while ((perf.nIterations < controls_.maxIter &&
-                  !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
-                 perf.nIterations < controls_.minIter);
+        } while (
+            (perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+            perf.nIterations < controls_.minIter);
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;

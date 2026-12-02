@@ -29,9 +29,8 @@ constexpr label gpuCoarsestTarget = 128;
 // One pairwise matching pass (OpenFOAM pairGAMGAgglomeration logic):
 // each unmatched cell pairs with its strongest unmatched neighbour; if all
 // neighbours are taken it joins the strongest neighbour's aggregate.
-std::vector<label> pairMatch(label nCells, const std::vector<label>& lower,
-                             const std::vector<label>& upper, const std::vector<scalar>& weight,
-                             label& nCoarse) {
+std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, const std::vector<label>& upper,
+                             const std::vector<scalar>& weight, label& nCoarse) {
     std::vector<label> rowOff(nCells + 1, 0);
     for (std::size_t f = 0; f < lower.size(); ++f) {
         ++rowOff[lower[f] + 1];
@@ -57,9 +56,13 @@ std::vector<label> pairMatch(label nCells, const std::vector<label>& lower,
             const label j = nbr[k];
             const scalar w = weight[nface[k]];
             if (agg[j] < 0) {
-                if (w > wFree) { wFree = w; bestFree = j; }
+                if (w > wFree) {
+                    wFree = w;
+                    bestFree = j;
+                }
             } else if (w > wAny) {
-                wAny = w; bestAny = j;
+                wAny = w;
+                bestAny = j;
             }
         }
         if (bestFree >= 0) {
@@ -78,9 +81,8 @@ std::vector<label> pairMatch(label nCells, const std::vector<label>& lower,
 // INT_MIN-like marker for faces inside an aggregate.
 constexpr label insideAggregate = -2147483647 - 1;
 
-void coarseFaces(const std::vector<label>& lower, const std::vector<label>& upper,
-                 const std::vector<label>& agg, std::vector<label>& cLower,
-                 std::vector<label>& cUpper, std::vector<label>& fineToCoarseFace) {
+void coarseFaces(const std::vector<label>& lower, const std::vector<label>& upper, const std::vector<label>& agg,
+                 std::vector<label>& cLower, std::vector<label>& cUpper, std::vector<label>& fineToCoarseFace) {
     const label nf = static_cast<label>(lower.size());
     struct Key {
         label l, u, f;
@@ -94,9 +96,8 @@ void coarseFaces(const std::vector<label>& lower, const std::vector<label>& uppe
         if (cl == cu) continue;
         keys.push_back(cl < cu ? Key{cl, cu, f, false} : Key{cu, cl, f, true});
     }
-    std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) {
-        return a.l != b.l ? a.l < b.l : (a.u != b.u ? a.u < b.u : a.f < b.f);
-    });
+    std::sort(keys.begin(), keys.end(),
+              [](const Key& a, const Key& b) { return a.l != b.l ? a.l < b.l : (a.u != b.u ? a.u < b.u : a.f < b.f); });
     cLower.clear();
     cUpper.clear();
     for (std::size_t i = 0; i < keys.size(); ++i) {
@@ -110,8 +111,8 @@ void coarseFaces(const std::vector<label>& lower, const std::vector<label>& uppe
 }
 
 // Builds CSR lists (offsets + items) grouping `items` by `key`.
-void groupBy(label nGroups, const std::vector<label>& key, const std::vector<label>& item,
-             std::vector<label>& offsets, std::vector<label>& out) {
+void groupBy(label nGroups, const std::vector<label>& key, const std::vector<label>& item, std::vector<label>& offsets,
+             std::vector<label>& out) {
     offsets.assign(nGroups + 1, 0);
     for (label k : key) ++offsets[k + 1];
     for (label g = 0; g < nGroups; ++g) offsets[g + 1] += offsets[g];
@@ -166,21 +167,22 @@ scalar invertDense(label n, std::vector<double>& a, std::vector<double>& inv) {
 // Kernels used by the V-cycle (free functions: nvcc does not allow
 // extended lambdas inside private member functions).
 void denseMatVec(label n, const scalar* inv, const scalar* b, scalar* x) {
-    parallel_for(n, VELA_LAMBDA(label i) {
-        scalar s = 0;
-        const scalar* row = inv + static_cast<std::size_t>(i) * n;
-        for (label j = 0; j < n; ++j) s += row[j] * b[j];
-        x[i] = s;
-    });
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            scalar s = 0;
+            const scalar* row = inv + static_cast<std::size_t>(i) * n;
+            for (label j = 0; j < n; ++j) s += row[j] * b[j];
+            x[i] = s;
+        });
 }
 
-void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const scalar* fine,
-                 scalar* coarse) {
-    parallel_for(nCoarse, VELA_LAMBDA(label c) {
-        scalar s = 0;
-        for (label k = offsets[c]; k < offsets[c + 1]; ++k) s += fine[fineCells[k]];
-        coarse[c] = s;
-    });
+void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const scalar* fine, scalar* coarse) {
+    parallel_for(
+        nCoarse, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = offsets[c]; k < offsets[c + 1]; ++k) s += fine[fineCells[k]];
+            coarse[c] = s;
+        });
 }
 
 void prolong(label nFine, const label* agg, const scalar* coarse, scalar* fine) {
@@ -195,10 +197,10 @@ struct GAMGHierarchy::Level {
     LduMatrix A;
 
     // Transfer from the finer level (l-1) to this level (l >= 1).
-    Array<label> agg;                            // fine cell -> coarse cell
-    Array<label> cellOffsets, fineCells;         // coarse cell -> fine cells
-    Array<label> innerOffsets, innerFaces;       // coarse cell -> fine faces inside it
-    Array<label> faceOffsets, fineFaces;         // coarse face -> signed fine faces
+    Array<label> agg;                       // fine cell -> coarse cell
+    Array<label> cellOffsets, fineCells;    // coarse cell -> fine cells
+    Array<label> innerOffsets, innerFaces;  // coarse cell -> fine faces inside it
+    Array<label> faceOffsets, fineFaces;    // coarse face -> signed fine faces
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t;
@@ -211,9 +213,7 @@ label GAMGHierarchy::nCells(label level) const {
     return level == 0 ? fineAddr_->nCells() : levels_[level]->addr->nCells();
 }
 
-const LduMatrix& GAMGHierarchy::matrix(label l) const {
-    return l == 0 ? *fine_ : levels_[l]->A;
-}
+const LduMatrix& GAMGHierarchy::matrix(label l) const { return l == 0 ? *fine_ : levels_[l]->A; }
 
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     levels_.clear();
@@ -324,15 +324,16 @@ void GAMGHierarchy::update(const LduMatrix& A) {
             const label* fc = lev.fineCells.data();
             const label* io = lev.innerOffsets.data();
             const label* inf = lev.innerFaces.data();
-            parallel_for(lev.addr->nCells(), VELA_LAMBDA(label c) {
-                scalar s = 0;
-                for (label k = co[c]; k < co[c + 1]; ++k) s += fv.diag[fc[k]];
-                for (label k = io[c]; k < io[c + 1]; ++k) {
-                    const label f = inf[k];
-                    s += fv.upper[f] + fv.lower[f];
-                }
-                d[c] = s;
-            });
+            parallel_for(
+                lev.addr->nCells(), VELA_LAMBDA(label c) {
+                    scalar s = 0;
+                    for (label k = co[c]; k < co[c + 1]; ++k) s += fv.diag[fc[k]];
+                    for (label k = io[c]; k < io[c + 1]; ++k) {
+                        const label f = inf[k];
+                        s += fv.upper[f] + fv.lower[f];
+                    }
+                    d[c] = s;
+                });
         }
         // Coarse off-diagonals: sums of fine face coefficients, swapping
         // upper/lower where the coarse face orientation is reversed.
@@ -341,21 +342,22 @@ void GAMGHierarchy::update(const LduMatrix& A) {
             scalar* lo = asym ? lev.A.lower().data() : nullptr;
             const label* fo = lev.faceOffsets.data();
             const label* ff = lev.fineFaces.data();
-            parallel_for(lev.addr->nFaces(), VELA_LAMBDA(label cf) {
-                scalar su = 0, sl = 0;
-                for (label k = fo[cf]; k < fo[cf + 1]; ++k) {
-                    const label e = ff[k];
-                    if (e >= 0) {
-                        su += fv.upper[e];
-                        sl += fv.lower[e];
-                    } else {
-                        su += fv.lower[~e];
-                        sl += fv.upper[~e];
+            parallel_for(
+                lev.addr->nFaces(), VELA_LAMBDA(label cf) {
+                    scalar su = 0, sl = 0;
+                    for (label k = fo[cf]; k < fo[cf + 1]; ++k) {
+                        const label e = ff[k];
+                        if (e >= 0) {
+                            su += fv.upper[e];
+                            sl += fv.lower[e];
+                        } else {
+                            su += fv.lower[~e];
+                            sl += fv.upper[~e];
+                        }
                     }
-                }
-                up[cf] = su;
-                if (lo) lo[cf] = sl;
-            });
+                    up[cf] = su;
+                    if (lo) lo[cf] = sl;
+                });
         }
     }
     updateCoarsest();
@@ -443,8 +445,8 @@ void GAMGHierarchy::cycle(label l, bool symmetric) {
     // r = b - A x; coarse b = R r
     A.residual(lev.r.span(), lev.x.cspan(), lev.b.cspan());
     Level& coarse = *levels_[l + 1];
-    restrictSum(coarse.addr->nCells(), coarse.cellOffsets.data(), coarse.fineCells.data(),
-                lev.r.data(), coarse.b.data());
+    restrictSum(coarse.addr->nCells(), coarse.cellOffsets.data(), coarse.fineCells.data(), lev.r.data(),
+                coarse.b.data());
 
     cycle(l + 1, symmetric);
 
@@ -499,22 +501,19 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
             axpy(x, 1, e_.cspan());
             A.residual(r_.span(), x, b);
             perf.finalResidual = sumMag(r_.cspan()) / nf;
-        } while ((++perf.nIterations < controls_.maxIter &&
-                  !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
-                 perf.nIterations < controls_.minIter);
+        } while (
+            (++perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+            perf.nIterations < controls_.minIter);
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
 }
 
-GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c)
-    : amg_(std::make_unique<GAMGHierarchy>(c)) {}
+GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c) : amg_(std::make_unique<GAMGHierarchy>(c)) {}
 GAMGPreconditioner::~GAMGPreconditioner() = default;
 
 void GAMGPreconditioner::update(const LduMatrix& A) { amg_->update(A); }
 
-void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
-    amg_->vcycle(w, r, true);
-}
+void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { amg_->vcycle(w, r, true); }
 
 }  // namespace vela::linalg

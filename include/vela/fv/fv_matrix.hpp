@@ -1,0 +1,111 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <memory>
+#include <vector>
+
+#include "vela/fv/vol_field.hpp"
+#include "vela/linalg/ldu_matrix.hpp"
+#include "vela/linalg/solver.hpp"
+
+namespace vela::fv {
+
+// Finite-volume equation for field psi (OpenFOAM fvMatrix<Type>).
+//
+// Represents  A psi - source, with A an LDU matrix of scalar coefficients
+// shared by all components, and per-boundary-face coefficients of type T:
+//   internalCoeffs  added to the diagonal of the face's cell at solve time
+//   boundaryCoeffs  added to the source of the face's cell at solve time
+// so solving means  (A + diag(internalCoeffs)) psi = source + boundaryCoeffs,
+// exactly as OpenFOAM. Sign conventions also follow OpenFOAM, so
+// fvm::Su(s) subtracts V*s from source and `eqn == f` adds V*f.
+template <class T>
+class FvMatrix {
+public:
+    explicit FvMatrix(VolField<T>& psi);
+    FvMatrix(FvMatrix&&) noexcept = default;
+    FvMatrix& operator=(FvMatrix&&) noexcept = default;
+    FvMatrix(const FvMatrix&) = delete;
+
+    VolField<T>& psi() const { return *psi_; }
+    const FvContext& context() const { return psi_->context(); }
+
+    linalg::LduMatrix& ldu() { return A_; }
+    const linalg::LduMatrix& ldu() const { return A_; }
+    Array<T>& source() { return source_; }
+    const Array<T>& source() const { return source_; }
+    Array<T>& internalCoeffs() { return internalCoeffs_; }
+    const Array<T>& internalCoeffs() const { return internalCoeffs_; }
+    Array<T>& boundaryCoeffs() { return boundaryCoeffs_; }
+    const Array<T>& boundaryCoeffs() const { return boundaryCoeffs_; }
+
+    // Explicit face-flux corrections from deferred-correction schemes
+    // (non-orthogonal Laplacian, linearUpwind, ...); used by flux().
+    bool hasFaceFluxCorrection() const { return static_cast<bool>(faceFluxCorrection_); }
+    Array<T>& faceFluxCorrection();  // created on first access, size nFaces
+    const Array<T>* faceFluxCorrectionPtr() const { return faceFluxCorrection_.get(); }
+
+    FvMatrix& operator+=(const FvMatrix& o);
+    FvMatrix& operator-=(const FvMatrix& o);
+    void negate();
+    // source += coeff * V * su   (eqn == su  ->  coeff = +1)
+    void addSource(const Array<T>& su, scalar coeff = 1);
+
+    // Implicit under-relaxation with diagonal-dominance enforcement
+    // (OpenFOAM fvMatrix::relax).
+    void relax(scalar alpha);
+
+    // Pins the solution at one cell (pressure reference), as OpenFOAM
+    // fvMatrix::setReference. Only meaningful for scalar equations.
+    void setReference(label celli, scalar value);
+
+    // Solves for psi (each component of vector fields separately, skipping
+    // empty directions) and updates its boundary values.
+    std::vector<linalg::SolverPerformance> solve(const linalg::SolverControls& controls);
+    // Same, reusing a solver object across calls (keeps AMG hierarchies).
+    std::vector<linalg::SolverPerformance> solve(linalg::LinearSolver& solver);
+
+    // Central coefficient A = (diag + cmptAv(internalCoeffs)) / V.
+    Array<scalar> A() const;
+    // OpenFOAM H(): (source + boundary sources - offdiag*psi + boundary
+    // diagonal remainder) / V, so that psi = H/A.
+    Array<T> H() const;
+    // Face flux of the operator, for scalar (pressure) equations:
+    // internal upper*psiN - lower*psiP, boundary ic*psiP - bc, plus
+    // faceFluxCorrection.
+    SurfaceField<T> flux() const;
+
+private:
+    VolField<T>* psi_;
+    linalg::LduMatrix A_;
+    Array<T> source_, internalCoeffs_, boundaryCoeffs_;
+    std::unique_ptr<Array<T>> faceFluxCorrection_;
+};
+
+template <class T>
+FvMatrix<T> operator+(FvMatrix<T>&& a, const FvMatrix<T>& b) {
+    a += b;
+    return std::move(a);
+}
+template <class T>
+FvMatrix<T> operator-(FvMatrix<T>&& a, const FvMatrix<T>& b) {
+    a -= b;
+    return std::move(a);
+}
+template <class T>
+FvMatrix<T> operator-(FvMatrix<T>&& a) {
+    a.negate();
+    return std::move(a);
+}
+// eqn == su  (su is a cell field)
+template <class T>
+FvMatrix<T> operator==(FvMatrix<T>&& a, const Array<T>& su) {
+    a.addSource(su, 1);
+    return std::move(a);
+}
+
+using fvScalarMatrix = FvMatrix<scalar>;
+using fvVectorMatrix = FvMatrix<Vec3>;
+
+}  // namespace vela::fv

@@ -1,0 +1,112 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/core/memory.hpp"
+#include "vela/fv/fv_context.hpp"
+#include "vela/fv/patch_fields.hpp"
+#include "vela/fv/tensor.hpp"
+
+namespace vela::fv {
+
+// Cell-centred field (OpenFOAM GeometricField<T, fvPatchField, volMesh>):
+// internal values [nCells] plus boundary face values [nBoundaryFaces]
+// in device memory, and one boundary condition per patch.
+template <class T>
+class VolField {
+public:
+    // Explicit internal values and one spec per mesh patch (specs may be
+    // shorter than the patch list; missing patches use the default).
+    VolField(const FvContext& ctx, std::string name, const std::vector<T>& internal,
+             const std::vector<PatchFieldSpec<T>>& patches);
+    // Uniform internal value; every patch gets `defaultPatchType`
+    // (constraint patches keep their constraint type).
+    VolField(const FvContext& ctx, std::string name, const T& uniformValue,
+             const std::string& defaultPatchType = "zeroGradient");
+
+    VolField(VolField&&) noexcept = default;
+    VolField(const VolField&) = delete;
+    VolField& operator=(const VolField&) = delete;
+
+    const FvContext& context() const { return *ctx_; }
+    const std::string& name() const { return name_; }
+
+    Array<T>& internal() { return internal_; }
+    const Array<T>& internal() const { return internal_; }
+    Array<T>& boundary() { return boundary_; }
+    const Array<T>& boundary() const { return boundary_; }
+
+    label nPatches() const { return static_cast<label>(patches_.size()); }
+    PatchField<T>& patchField(label i) { return *patches_[i]; }
+    const PatchField<T>& patchField(label i) const { return *patches_[i]; }
+    // Replace a patch's boundary condition.
+    void setPatchField(label i, std::unique_ptr<PatchField<T>> pf);
+
+    // Recompute boundary face values from the internal field.
+    void correctBoundaryConditions();
+    // Flux-dependent coefficient updates (inletOutlet, ...).
+    void updateCoeffs(const PatchUpdateArgs& args);
+
+    // True if any patch fixes the value (otherwise e.g. pressure needs a
+    // reference level).
+    bool needReference() const;
+
+    // OpenFOAM coefficient arrays over all boundary faces (empty -> 0).
+    void valueInternalCoeffs(Array<T>& out) const;
+    void valueBoundaryCoeffs(Array<T>& out) const;
+    void gradientInternalCoeffs(Array<T>& out) const;
+    void gradientBoundaryCoeffs(Array<T>& out) const;
+
+    // Old-time levels for ddt schemes. storeOldTime() shifts
+    // old -> oldOld and copies the current internal field into old.
+    void storeOldTime();
+    label nOldTimes() const { return nOld_; }
+    const Array<T>& oldTime() const { return old_; }
+    const Array<T>& oldOldTime() const { return oldOld_; }
+
+    // Host copies, for I/O and tests.
+    std::vector<T> internalToHost() const { return internal_.toHost(); }
+    std::vector<T> boundaryToHost() const { return boundary_.toHost(); }
+
+private:
+    const FvContext* ctx_;
+    std::string name_;
+    Array<T> internal_, boundary_;
+    std::vector<std::unique_ptr<PatchField<T>>> patches_;
+    Array<T> old_, oldOld_;
+    label nOld_ = 0;
+};
+
+// Face field (OpenFOAM surfaceField): one value per face, internal faces
+// first then boundary faces, in device memory.
+template <class T>
+class SurfaceField {
+public:
+    SurfaceField(const FvContext& ctx, std::string name);
+    SurfaceField(const FvContext& ctx, std::string name, const T& uniformValue);
+
+    const FvContext& context() const { return *ctx_; }
+    const std::string& name() const { return name_; }
+    Array<T>& values() { return values_; }
+    const Array<T>& values() const { return values_; }
+    // Pointer to boundary-face values (index f - nInternalFaces).
+    const T* boundaryData() const { return values_.data() + ctx_->nInternalFaces(); }
+    std::vector<T> toHost() const { return values_.toHost(); }
+
+private:
+    const FvContext* ctx_;
+    std::string name_;
+    Array<T> values_;
+};
+
+using volScalarField = VolField<scalar>;
+using volVectorField = VolField<Vec3>;
+using volTensorField = VolField<Tensor>;
+using surfaceScalarField = SurfaceField<scalar>;
+using surfaceVectorField = SurfaceField<Vec3>;
+
+}  // namespace vela::fv

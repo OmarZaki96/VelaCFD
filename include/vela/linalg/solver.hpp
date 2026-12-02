@@ -43,8 +43,7 @@ struct SolverPerformance {
     bool singular = false;
 
     bool checkConvergence(scalar tolerance, scalar relTol) const {
-        return finalResidual < tolerance ||
-               (relTol > 0 && finalResidual < relTol * initialResidual);
+        return finalResidual < tolerance || (relTol > 0 && finalResidual < relTol * initialResidual);
     }
     std::string str() const;  // OpenFOAM-style log line
 };
@@ -57,9 +56,7 @@ public:
     // w = M^{-1} r
     virtual void precondition(Span<scalar> w, Span<const scalar> r) const = 0;
     // w = M^{-T} r (defaults to precondition for symmetric M)
-    virtual void preconditionT(Span<scalar> w, Span<const scalar> r) const {
-        precondition(w, r);
-    }
+    virtual void preconditionT(Span<scalar> w, Span<const scalar> r) const { precondition(w, r); }
 };
 
 class LinearSolver {
@@ -67,8 +64,7 @@ public:
     explicit LinearSolver(SolverControls controls) : controls_(std::move(controls)) {}
     virtual ~LinearSolver() = default;
 
-    virtual SolverPerformance solve(const LduMatrix& A, Span<scalar> x,
-                                    Span<const scalar> b) = 0;
+    virtual SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) = 0;
 
     const SolverControls& controls() const { return controls_; }
 
@@ -79,11 +75,10 @@ protected:
 // OpenFOAM residual normalisation factor:
 // sum(|A x - xRef*sumA| + |b - xRef*sumA|) + 1e-20, xRef = average(x).
 // `Ax` must hold A*x on entry; `tmp` is workspace of size nCells.
-scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b,
-                  Span<const scalar> Ax, Span<scalar> tmp);
+scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
+                  Span<scalar> tmp);
 
-std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c,
-                                                   const LduMatrix& A);
+std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A);
 // Factory honouring the solver/preconditioner names of fvSolution.
 std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c);
 

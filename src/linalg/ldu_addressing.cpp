@@ -10,10 +10,8 @@
 
 namespace vela::linalg {
 
-LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr,
-                             const std::vector<label>& upperAddr)
-    : nCells_(nCells), nFaces_(static_cast<label>(lowerAddr.size())),
-      hLower_(lowerAddr), hUpper_(upperAddr) {
+LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr)
+    : nCells_(nCells), nFaces_(static_cast<label>(lowerAddr.size())), hLower_(lowerAddr), hUpper_(upperAddr) {
     if (lowerAddr.size() != upperAddr.size()) {
         throw std::invalid_argument("LduAddressing: lower/upper size mismatch");
     }
@@ -41,7 +39,7 @@ LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr,
     for (label f = 0; f < nFaces_; ++f) {
         const label l = hLower_[f], u = hUpper_[f];
         hRowCols_[fill[l]] = u;
-        hRowEntries_[fill[l]++] = f;   // upper coefficient
+        hRowEntries_[fill[l]++] = f;  // upper coefficient
         hRowCols_[fill[u]] = l;
         hRowEntries_[fill[u]++] = ~f;  // lower coefficient
     }
@@ -49,9 +47,7 @@ LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr,
         const label b = hRowOffsets_[c], e = hRowOffsets_[c + 1];
         std::vector<label> idx(e - b);
         std::iota(idx.begin(), idx.end(), 0);
-        std::sort(idx.begin(), idx.end(), [&](label i, label j) {
-            return hRowCols_[b + i] < hRowCols_[b + j];
-        });
+        std::sort(idx.begin(), idx.end(), [&](label i, label j) { return hRowCols_[b + i] < hRowCols_[b + j]; });
         std::vector<label> cols(e - b), ents(e - b);
         for (label i = 0; i < e - b; ++i) {
             cols[i] = hRowCols_[b + idx[i]];

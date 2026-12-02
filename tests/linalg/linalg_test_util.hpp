@@ -49,8 +49,7 @@ struct HostLdu {
 // 7-point (on a box) diffusion operator, made SPD by Dirichlet-like
 // boundary terms (dirichlet=true) or singular pure-Neumann otherwise.
 // convection > 0 adds an upwind-like asymmetric part.
-inline HostLdu modelMatrix(const PolyMesh& mesh, bool dirichlet, scalar convection = 0,
-                           scalar anisotropyZ = 1) {
+inline HostLdu modelMatrix(const PolyMesh& mesh, bool dirichlet, scalar convection = 0, scalar anisotropyZ = 1) {
     HostLdu m;
     m.n = mesh.nCells;
     const label nif = mesh.nInternalFaces();

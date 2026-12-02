@@ -7,8 +7,7 @@
 
 namespace vela::linalg {
 
-LduMatrix::LduMatrix(const LduAddressing& addr)
-    : addr_(&addr), diag_(addr.nCells()), upper_(addr.nFaces()) {
+LduMatrix::LduMatrix(const LduAddressing& addr) : addr_(&addr), diag_(addr.nCells()), upper_(addr.nFaces()) {
     setZero();
 }
 
@@ -55,23 +54,22 @@ void LduMatrix::negSumDiag() {
     // and the neighbour of lower entries (subtract upper).
     const LduMatrixView A = view();
     scalar* d = diag_.data();
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) {
-        scalar s = 0;
-        for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-            const label e = A.addr.rowEntries[k];
-            s += e >= 0 ? A.lower[e] : A.upper[~e];
-        }
-        d[c] -= s;
-    });
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                const label e = A.addr.rowEntries[k];
+                s += e >= 0 ? A.lower[e] : A.upper[~e];
+            }
+            d[c] -= s;
+        });
 }
 
 void LduMatrix::Amul(Span<scalar> y, Span<const scalar> x) const {
     const LduMatrixView A = view();
     scalar* py = y.data();
     const scalar* px = x.data();
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) {
-        py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px);
-    });
+    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px); });
 }
 
 void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
@@ -82,9 +80,7 @@ void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
     A.lower = up;
     scalar* py = y.data();
     const scalar* px = x.data();
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) {
-        py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px);
-    });
+    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px); });
 }
 
 void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar> b) const {
@@ -92,21 +88,21 @@ void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar
     scalar* pr = r.data();
     const scalar* px = x.data();
     const scalar* pb = b.data();
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) {
-        pr[c] = pb[c] - A.diag[c] * px[c] - A.rowOffDiagProduct(c, px);
-    });
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label c) { pr[c] = pb[c] - A.diag[c] * px[c] - A.rowOffDiagProduct(c, px); });
 }
 
 void LduMatrix::sumA(Span<scalar> s) const {
     const LduMatrixView A = view();
     scalar* ps = s.data();
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) {
-        scalar t = A.diag[c];
-        for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-            t += A.offDiag(A.addr.rowEntries[k]);
-        }
-        ps[c] = t;
-    });
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label c) {
+            scalar t = A.diag[c];
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                t += A.offDiag(A.addr.rowEntries[k]);
+            }
+            ps[c] = t;
+        });
 }
 
 void LduMatrix::H(Span<scalar> h, Span<const scalar> x) const {

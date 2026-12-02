@@ -1,0 +1,74 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/core/memory.hpp"
+#include "vela/core/vector.hpp"
+#include "vela/linalg/ldu_addressing.hpp"
+#include "vela/mesh/fv_mesh.hpp"
+
+namespace vela::fv {
+
+// Kernel view of the extra finite-volume data built on top of FvMeshView.
+struct FvView {
+    FvMeshView m;
+    label nBoundaryFaces{0};
+    // 1 for boundary faces that take part in the discretisation, 0 for
+    // faces of "empty" patches (2D/1D cases), which OpenFOAM drops.
+    const scalar* boundaryActive{nullptr};  // [nBoundaryFaces]
+    // Non-orthogonal correction vectors k = n - d * nonOrthDeltaCoeff
+    // (zero on boundary faces, as OpenFOAM for non-coupled patches).
+    const Vec3* corrVecs{nullptr};  // [nFaces]
+    // Least-squares: inverse of sum(w d d^T) per cell, symmetric, stored
+    // xx xy xz yy yz zz. Null until requested via FvContext::leastSquares().
+    const scalar* lsInvDd{nullptr};  // [6*nCells]
+
+    VELA_HD bool isBoundary(label f) const { return f >= m.nInternalFaces; }
+    VELA_HD scalar active(label f) const {
+        return f < m.nInternalFaces ? scalar(1) : boundaryActive[f - m.nInternalFaces];
+    }
+    // Owner-to-neighbour (or owner-to-face-centre) vector.
+    VELA_HD Vec3 delta(label f) const {
+        return f < m.nInternalFaces ? m.C[m.neighbour[f]] - m.C[m.owner[f]] : m.Cf[f] - m.C[m.owner[f]];
+    }
+};
+
+// Everything fv operators need beyond the raw mesh: LDU matrix addressing,
+// empty-patch mask, correction vectors, cached least-squares data. Create
+// one per mesh and keep it alive (fields and matrices point to it).
+class FvContext {
+public:
+    explicit FvContext(const FvMesh& mesh);
+    FvContext(const FvContext&) = delete;
+    FvContext& operator=(const FvContext&) = delete;
+
+    const FvMesh& mesh() const { return mesh_; }
+    const linalg::LduAddressing& ldu() const { return *ldu_; }
+    const std::vector<Patch>& patches() const { return mesh_.patches(); }
+    label nCells() const { return mesh_.nCells(); }
+    label nFaces() const { return mesh_.nFaces(); }
+    label nInternalFaces() const { return mesh_.nInternalFaces(); }
+    label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }
+    label patchIndex(const std::string& name) const;  // -1 if absent
+
+    FvView view() const;
+    // Directions in which vector equations are solved: false for the
+    // normal direction of empty patches (OpenFOAM solutionD).
+    bool solveDirection(int d) const { return solveDir_[d]; }
+    // Builds the least-squares matrices on first use.
+    void leastSquares() const;
+
+private:
+    const FvMesh& mesh_;
+    std::unique_ptr<linalg::LduAddressing> ldu_;
+    Array<scalar> boundaryActive_;
+    Array<Vec3> corrVecs_;
+    mutable Array<scalar> lsInvDd_;
+    bool solveDir_[3] = {true, true, true};
+};
+
+}  // namespace vela::fv

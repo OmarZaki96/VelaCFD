@@ -7,9 +7,7 @@
 
 namespace vela::linalg {
 
-void NoPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
-    copy(w, r);
-}
+void NoPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { copy(w, r); }
 
 void DiagonalPreconditioner::update(const LduMatrix& A) {
     if (rD_.size() != A.nCells()) rD_ = Array<scalar>(A.nCells());
@@ -39,20 +37,21 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
     // rD[c] = a_cc - sum_{j earlier colour} a_cj a_jc / rD[j]
     for (label k = 0; k < col.nColors; ++k) {
         const label start = col.hostOffsets[k];
-        parallel_for(col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-            const label c = cells[start + i];
-            scalar d = M.diag[c];
-            for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                const label j = M.addr.rowCols[q];
-                if (color[j] < k) {
-                    const label e = M.addr.rowEntries[q];
-                    const scalar acj = M.offDiag(e);
-                    const scalar ajc = M.offDiag(~e);  // transposed entry
-                    d -= acj * ajc * rDinv[j];
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                scalar d = M.diag[c];
+                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    const label j = M.addr.rowCols[q];
+                    if (color[j] < k) {
+                        const label e = M.addr.rowEntries[q];
+                        const scalar acj = M.offDiag(e);
+                        const scalar ajc = M.offDiag(~e);  // transposed entry
+                        d -= acj * ajc * rDinv[j];
+                    }
                 }
-            }
-            rDinv[c] = scalar(1) / d;
-        });
+                rDinv[c] = scalar(1) / d;
+            });
     }
 }
 
@@ -68,28 +67,30 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
     // Forward: (D* + L) y = r
     for (label k = 0; k < col.nColors; ++k) {
         const label start = col.hostOffsets[k];
-        parallel_for(col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-            const label c = cells[start + i];
-            scalar s = pr[c];
-            for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                const label j = M.addr.rowCols[q];
-                if (color[j] < k) s -= M.offDiag(M.addr.rowEntries[q]) * pw[j];
-            }
-            pw[c] = rDinv[c] * s;
-        });
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                scalar s = pr[c];
+                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    const label j = M.addr.rowCols[q];
+                    if (color[j] < k) s -= M.offDiag(M.addr.rowEntries[q]) * pw[j];
+                }
+                pw[c] = rDinv[c] * s;
+            });
     }
     // Backward: (I + D*^{-1} U) w = y
     for (label k = col.nColors - 2; k >= 0; --k) {
         const label start = col.hostOffsets[k];
-        parallel_for(col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-            const label c = cells[start + i];
-            scalar s = 0;
-            for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                const label j = M.addr.rowCols[q];
-                if (color[j] > k) s += M.offDiag(M.addr.rowEntries[q]) * pw[j];
-            }
-            pw[c] -= rDinv[c] * s;
-        });
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                scalar s = 0;
+                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    const label j = M.addr.rowCols[q];
+                    if (color[j] > k) s += M.offDiag(M.addr.rowEntries[q]) * pw[j];
+                }
+                pw[c] -= rDinv[c] * s;
+            });
     }
 }
 
@@ -102,22 +103,23 @@ void gaussSeidelSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, 
     for (label kk = 0; kk < col.nColors; ++kk) {
         const label k = forward ? kk : col.nColors - 1 - kk;
         const label start = col.hostOffsets[k];
-        parallel_for(col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-            const label c = cells[start + i];
-            px[c] = (pb[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
-        });
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                px[c] = (pb[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
+            });
     }
 }
 
-void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scalar omega,
-                 Span<scalar> tmp) {
+void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scalar omega, Span<scalar> tmp) {
     const LduMatrixView M = A.view();
     scalar* px = x.data();
     scalar* pt = tmp.data();
     const scalar* pb = b.data();
-    parallel_for(M.addr.nCells, VELA_LAMBDA(label c) {
-        pt[c] = px[c] + omega * (pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
-    });
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            pt[c] = px[c] + omega * (pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
+        });
     copy(x, tmp);
 }
 

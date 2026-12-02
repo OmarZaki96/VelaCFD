@@ -41,11 +41,9 @@ private:
 
 // Multicolour Gauss-Seidel sweeps on A x = b (in place).
 // forward: colours ascending; backward: descending.
-void gaussSeidelSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b,
-                      bool forward);
+void gaussSeidelSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, bool forward);
 
 // Damped Jacobi sweep: x <- x + omega D^{-1}(b - A x). tmp: nCells workspace.
-void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b,
-                 scalar omega, Span<scalar> tmp);
+void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scalar omega, Span<scalar> tmp);
 
 }  // namespace vela::linalg

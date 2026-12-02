@@ -1,0 +1,87 @@
+# Numerics: finite-volume operators and linear solvers
+
+This page maps OpenFOAM's `fvSchemes`/`fvSolution` vocabulary to VelaCFD's
+`vela::fv` and `vela::linalg` modules, and lists where VelaCFD deliberately
+differs to run well on GPUs.
+
+## Building blocks
+
+| OpenFOAM | VelaCFD | Notes |
+|---|---|---|
+| `lduAddressing`, `lduMatrix` | `linalg::LduAddressing`, `linalg::LduMatrix` | Same lower/upper/diag layout. A column-sorted row gather (signed face entries) replaces face loops with scatter, so SpMV and assembly need no atomics. |
+| `volScalarField`, `volVectorField` | `fv::VolField<scalar>`, `fv::VolField<Vec3>` | Internal values plus boundary-face values in device memory. |
+| `surfaceScalarField` | `fv::SurfaceField<scalar>` | All faces, internal first. |
+| `fvPatchField` coefficients | `fv::PatchField<T>` | `valueInternalCoeffs`, `valueBoundaryCoeffs`, `gradientInternalCoeffs`, `gradientBoundaryCoeffs` with OpenFOAM's definitions. |
+| `fvMatrix<Type>` | `fv::FvMatrix<T>` | `source`, `internalCoeffs`, `boundaryCoeffs`, `faceFluxCorrection`, `relax`, `setReference`, `A()`, `H()`, `flux()`, `solve()`. Same sign conventions. |
+| `fvc::`, `fvm::` | `fv::fvc::`, `fv::fvm::` | See below. |
+
+Everything runs as device kernels: face loops for face quantities, and
+cell loops that gather their faces through `FvMeshView::cellFaces` for cell
+quantities. Results are deterministic run to run.
+
+## Schemes (`fvSchemes`)
+
+Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
+`parseLaplacianScheme`, `parseSnGradScheme`, `parseDdtScheme`.
+
+- **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
+  `cellLimited leastSquares <k>`.
+- **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
+  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `MUSCL`, `Minmod`, the `V`
+  variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
+  their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
+  `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
+  limiter is computed on `magSqr(U)`, as OpenFOAM does.
+- **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
+  limited [corrected] <c>`. The non-orthogonal correction is explicit and
+  stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
+- **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
+  the first step). `CrankNicolson` is not implemented yet.
+
+## Boundary conditions
+
+`fixedValue`, `uniformFixedValue`, `zeroGradient`, `fixedGradient`, `mixed`,
+`calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
+fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
+the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
+`symmetry`, `slip`. Wall-function types are accepted as their base types
+until the turbulence models land.
+
+All fixedValue/zeroGradient/fixedGradient/mixed/inletOutlet variants share one
+`MixedPatchField` implementation (refValue, refGrad, valueFraction), so one set
+of kernels serves them. `empty` faces are dropped from every operator, and
+vector equations skip the empty direction (OpenFOAM `solutionD`).
+
+## Linear solvers (`fvSolution`)
+
+`SolverControls` mirrors the solver dictionary: `solver`, `preconditioner`,
+`smoother`, `tolerance`, `relTol`, `maxIter`, `minIter`, `nSweeps`, and the GAMG
+keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
+`scaleCorrection`. Residuals use OpenFOAM's normalisation factor, so
+"Initial residual" values are directly comparable with an OpenFOAM log.
+
+| fvSolution | VelaCFD |
+|---|---|
+| `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
+| `DIC`, `DILU` | multicolour DIC/DILU |
+| `diagonal`, `none`, `GAMG` preconditioners | same names |
+| `GaussSeidel`, `symGaussSeidel`, `DIC`, `DILU` smoothers | multicolour Gauss-Seidel |
+
+## GPU-motivated differences from OpenFOAM
+
+These change iteration counts slightly but not the converged solution:
+
+1. **Multicolour ordering for DIC/DILU and Gauss-Seidel.** OpenFOAM's sweeps
+   are sequential in cell order. VelaCFD colours the matrix graph (2 colours on
+   hex meshes) and sweeps one colour at a time in parallel.
+2. **GAMG agglomeration.** Pairwise matching on matrix-coefficient magnitude,
+   two passes per level (about 4x coarsening, so fewer levels and kernel
+   launches), computed once from the first matrix and reused. The coarsest
+   level (at most 1024 cells, typically below 128) is solved with a dense
+   inverse on the device instead of PCG. The level-count target is
+   `max(nCellsInCoarsestLevel, 128)`.
+3. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
+   (exact for linear fields); OpenFOAM uses the patch-normal part.
+
+Boundary `deltaCoeffs` follow OpenFOAM's `fvPatch::delta()` (normal distance
+from the cell centre to the face).

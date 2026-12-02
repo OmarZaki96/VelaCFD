@@ -54,18 +54,18 @@ double solveAndCheck(Problem& p, SolverControls c, bool singular, SolverPerforma
     auto xh = x.toHost();
     double mean = 0, meanEx = 0;
     if (singular) {
-        for (label i = 0; i < p.h.n; ++i) { mean += xh[i]; meanEx += p.xExact[i]; }
+        for (label i = 0; i < p.h.n; ++i) {
+            mean += xh[i];
+            meanEx += p.xExact[i];
+        }
         mean /= p.h.n;
         meanEx /= p.h.n;
     }
     double err = 0;
-    for (label i = 0; i < p.h.n; ++i)
-        err = std::max(err, std::abs((xh[i] - mean) - (p.xExact[i] - meanEx)));
-    std::printf("  %-12s %-9s n=%d  init=%.3e final=%.3e iters=%d err=%.3e\n",
-                c.solver.c_str(), c.solver == "GAMG" || c.solver == "smoothSolver"
-                                      ? c.smoother.c_str() : c.preconditioner.c_str(),
-                p.h.n, double(perf.initialResidual), double(perf.finalResidual),
-                perf.nIterations, err);
+    for (label i = 0; i < p.h.n; ++i) err = std::max(err, std::abs((xh[i] - mean) - (p.xExact[i] - meanEx)));
+    std::printf("  %-12s %-9s n=%d  init=%.3e final=%.3e iters=%d err=%.3e\n", c.solver.c_str(),
+                c.solver == "GAMG" || c.solver == "smoothSolver" ? c.smoother.c_str() : c.preconditioner.c_str(), p.h.n,
+                double(perf.initialResidual), double(perf.finalResidual), perf.nIterations, err);
     return err;
 }
 

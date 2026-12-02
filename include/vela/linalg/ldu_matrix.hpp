@@ -17,9 +17,7 @@ struct LduMatrixView {
                                     // (== upper for symmetric matrices)
 
     // Off-diagonal coefficient of signed entry e.
-    VELA_HD scalar offDiag(label e) const {
-        return e >= 0 ? upper[e] : lower[~e];
-    }
+    VELA_HD scalar offDiag(label e) const { return e >= 0 ? upper[e] : lower[~e]; }
 
     // Row-times-vector without the diagonal: sum_k a_ck x_k.
     VELA_HD scalar rowOffDiagProduct(label c, const scalar* x) const {

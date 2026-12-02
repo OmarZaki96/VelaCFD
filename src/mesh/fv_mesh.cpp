@@ -30,7 +30,9 @@ FvMesh::FvMesh(const PolyMesh& mesh)
             d = Cn - Co;
         } else {
             w[f] = 1;
-            d = g.faceCentres[f] - Co;
+            // OpenFOAM fvPatch::delta(): patch-normal component of Cf - C
+            // for non-coupled patches.
+            d = nf * dot(nf, g.faceCentres[f] - Co);
         }
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;

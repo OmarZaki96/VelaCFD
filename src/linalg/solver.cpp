@@ -19,26 +19,26 @@ std::string SolverPerformance::str() const {
     std::snprintf(buf, sizeof(buf),
                   "%s:  Solving for %s, Initial residual = %.6g, Final residual = %.6g, "
                   "No Iterations %d",
-                  solverName.c_str(), fieldName.empty() ? "x" : fieldName.c_str(),
-                  static_cast<double>(initialResidual), static_cast<double>(finalResidual),
-                  static_cast<int>(nIterations));
+                  solverName.c_str(), fieldName.empty() ? "x" : fieldName.c_str(), static_cast<double>(initialResidual),
+                  static_cast<double>(finalResidual), static_cast<int>(nIterations));
     return buf;
 }
 
-scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b,
-                  Span<const scalar> Ax, Span<scalar> tmp) {
+scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
+                  Span<scalar> tmp) {
     const label n = A.nCells();
     const scalar xRef = sum(x) / scalar(n > 0 ? n : 1);
     A.sumA(tmp);
     const scalar* pAx = Ax.data();
     const scalar* pb = b.data();
     const scalar* ps = tmp.data();
-    const scalar s = parallel_sum<scalar>(n, VELA_LAMBDA(label i) {
-        const scalar ref = xRef * ps[i];
-        const scalar a = pAx[i] - ref;
-        const scalar c = pb[i] - ref;
-        return (a < 0 ? -a : a) + (c < 0 ? -c : c);
-    });
+    const scalar s = parallel_sum<scalar>(
+        n, VELA_LAMBDA(label i) {
+            const scalar ref = xRef * ps[i];
+            const scalar a = pAx[i] - ref;
+            const scalar c = pb[i] - ref;
+            return (a < 0 ? -a : a) + (c < 0 ? -c : c);
+        });
     return s + detail::normSmall;
 }
 
