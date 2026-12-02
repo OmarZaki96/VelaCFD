@@ -70,7 +70,7 @@ void PimpleSolver::step() {
             o.finalCorrector = corr == nCorr;
             correctPressure(*UEqn, o);
         }
-        if (!turbFinalOnly || final) turbulence_->correct();
+        if (!turbFinalOnly || final) turbulence_->correct(finalU);
     }
 }
 

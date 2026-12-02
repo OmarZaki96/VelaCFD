@@ -50,7 +50,7 @@ void interpLinear(const FvView v, const T* vi, const T* vb, T* out) {
         v.m.nFaces, VELA_LAMBDA(label f) {
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
-                out[f] = w * vi[v.m.owner[f]] + (scalar(1) - w) * vi[v.m.neighbour[f]];
+                out[f] = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
             } else {
                 out[f] = vb[f - v.m.nInternalFaces];
             }
@@ -67,7 +67,7 @@ void gaussGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
                 const label f = v.m.cellFaces[k];
                 if (f < v.m.nInternalFaces) {
                     const scalar w = v.m.weights[f];
-                    const T vf = w * vi[v.m.owner[f]] + (scalar(1) - w) * vi[v.m.neighbour[f]];
+                    const T vf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
                     const scalar s = v.m.owner[f] == c ? scalar(1) : scalar(-1);
                     G += s * outerProduct(v.m.Sf[f], vf);
                 } else {
@@ -364,7 +364,7 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
             const scalar w = v.m.weights[f];
-            const GradType<T> gf = w * gi[o] + (scalar(1) - w) * gi[n];
+            const GradType<T> gf = w * (gi[o] - gi[n]) + gi[n];
             T cr = dotGrad(v.corrVecs[f], gf);
             if (limited) {
                 const T unc = v.m.nonOrthDeltaCoeffs[f] * (vi[n] - vi[o]);
@@ -605,7 +605,7 @@ volVectorField div(const volTensorField& vf) {
             Tensor tf;
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
-                tf = w * vi[v.m.owner[f]] + (scalar(1) - w) * vi[v.m.neighbour[f]];
+                tf = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
             } else {
                 tf = vb[f - v.m.nInternalFaces];
             }
@@ -689,8 +689,9 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
     const FvView v = ctx.view();
     PatchUpdateArgs args;
     args.phiBoundary = phi.boundaryData();
+    // Coefficients only: the stored boundary values stay as they are until
+    // psi is next evaluated, as in OpenFOAM (fvPatchField::updateCoeffs).
     psi.updateCoeffs(args);
-    psi.correctBoundaryConditions();
 
     Array<scalar> w;
     std::unique_ptr<Array<T>> corr;

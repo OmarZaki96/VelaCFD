@@ -42,7 +42,7 @@ template <class T>
 VELA_HD inline T faceValue(const FvMeshView& m, const T* vi, const T* vb, label f) {
     if (f < m.nInternalFaces) {
         const scalar w = m.weights[f];
-        return w * vi[m.owner[f]] + (scalar(1) - w) * vi[m.neighbour[f]];
+        return w * (vi[m.owner[f]] - vi[m.neighbour[f]]) + vi[m.neighbour[f]];
     }
     return vb[f - m.nInternalFaces];
 }
@@ -68,7 +68,8 @@ bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
 
 void RunTime::setDeltaT(double dt, bool adjustToWrite) {
     dt_ = dt;
-    if (adjustToWrite && control_.writeControl == "adjustableRunTime") adjustDeltaTForWrite();
+    if (adjustToWrite && (control_.writeControl == "adjustableRunTime" || control_.writeControl == "adjustable"))
+        adjustDeltaTForWrite();
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -96,7 +97,7 @@ void RunTime::increment() {
     if (wc == "timeStep") {
         const long long wi = std::max<long long>(1, static_cast<long long>(control_.writeInterval));
         writeTime_ = index_ % wi == 0;
-    } else if (wc == "runTime" || wc == "adjustableRunTime") {
+    } else if (wc == "runTime" || wc == "adjustableRunTime" || wc == "adjustable") {
         const long long wIndex = static_cast<long long>(((t_ - start_) + 0.5 * dt_) / control_.writeInterval);
         if (wIndex > writeTimeIndex_) {
             writeTime_ = true;
@@ -108,6 +109,23 @@ void RunTime::increment() {
 }
 
 // ============================================================== solver
+
+// What the momentum transport models use from the solver.
+class IncompressibleSolver::SolverServices final : public models::TransportServices {
+public:
+    explicit SolverServices(IncompressibleSolver& s) : s_(s) {}
+    linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { s_.logSolve(perf); }
+    std::ostream& log() override { return s_.log_; }
+    std::string num(double x) const override { return s_.num(x); }
+    const io::Dictionary& fvSolution() const override { return s_.case_.fvSolution(); }
+    bool transient() const override { return s_.algorithm_ != "SIMPLE"; }
+    double deltaT() const override { return s_.time_->deltaT(); }
+    double deltaT0() const override { return s_.time_->deltaT0(); }
+
+private:
+    IncompressibleSolver& s_;
+};
 
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
     : log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
@@ -185,11 +203,14 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     nu_ = static_cast<scalar>(tp.nu);
     log_ << "Selecting incompressible transport model Newtonian\n";
     const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
-    turbulence_ = models::makeMomentumTransport(turb, *U_, *phi_, nu_, schemes_);
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
+    services_ = std::make_unique<SolverServices>(*this);
+    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm};
+    turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
+    turbulence_->validate();
 }
 
 IncompressibleSolver::~IncompressibleSolver() = default;
@@ -264,6 +285,7 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
+    turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
     if (nOldPhi_ >= 1) phiOldOld_ = std::move(phiOld_);
@@ -553,7 +575,7 @@ void IncompressibleSolver::writeFields() {
     data.push_back(toFieldData(*U_, Udata_));
     data.push_back(toFieldData(*p_, pdata_));
     data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
-    for (const auto& [f, dims] : turbulence_->writeFields()) data.push_back(toFieldData(*f, dims));
+    for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());

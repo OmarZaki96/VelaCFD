@@ -59,6 +59,42 @@ Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
+## Turbulence models
+
+`constant/turbulenceProperties` (or `momentumTransport`) selects the model:
+`simulationType laminar` (Stokes), or `simulationType RAS` with `RASModel
+kEpsilon`. `<model>Coeffs` overrides the coefficients. The model's fields are
+read from the start time (`nut`, `k`, `epsilon`) with their boundary
+conditions and written at output times.
+
+**kEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
+`kEpsilon::correct()`: G = nut (grad(U) && dev(twoSymm(grad(U)))), the
+epsilon equation, then the k equation, each relaxed, solved and bounded with
+OpenFOAM's `bound()` (negative values replaced by the face-area average of
+their neighbours), then nut = Cmu k^2/epsilon. Coefficients Cmu 0.09, C1 1.44,
+C2 1.92, C3 0, sigmak 1, sigmaEps 1.3. Scheme names are OpenFOAM's
+(`div(phi,k)`, `laplacian(DkEff,k)`, `laplacian(DepsilonEff,epsilon)`, ...).
+In PIMPLE the final outer iteration uses the `kFinal`/`epsilonFinal` solver
+and relaxation settings.
+
+Wall functions (`src/models/wall_functions.cpp`, kernels in
+`k_epsilon.cpp`):
+
+- `nutkWallFunction`: nut_w = nu (y+ kappa / ln(E y+) - 1) for
+  y+ = Cmu^0.25 y sqrt(k)/nu above yPlusLam (11.53), else 0.
+- `epsilonWallFunction`: in each wall cell epsilon = Cmu^0.75 k^1.5/(kappa y)
+  and G = (nut_w + nu) |snGrad(U)| Cmu^0.25 sqrt(k)/(kappa y), averaged over
+  the cell's wall faces; the cell values are then fixed in the epsilon
+  equation (`FvMatrix::setValues`) and copied to the wall faces.
+  `lowReCorrection` is not implemented (OpenFOAM's default is off).
+- `kqRWallFunction`: zero gradient.
+- y is OpenFOAM's `nearWallDist`: the distance from the cell centre to the
+  nearest face of the same wall patch that shares a point with the wall face,
+  computed once on the host.
+
+Other nut, k and epsilon wall functions (`nutUWallFunction`, low-Re models,
+...) are rejected with an error.
+
 ## Validation
 
 Compared with OpenFOAM v1912 (Ubuntu 24.04 `openfoam` package) on the same
@@ -70,6 +106,15 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | PISO (1 outer, 2 correctors), Euler, linear | U, p, phi identical to printed precision after 100 steps |
 | cavity, pimpleFoam | backward, 3 outer correctors, SIMPLEC, U/p relaxation, adjustable time step with `adjustableRunTime` writes, linearUpwind | identical time-step sequence and fields |
 | pitzDaily, simpleFoam, laminar (nu = 1e-3) | tutorial schemes (bounded linearUpwind, SIMPLEC, GAMG) | identical residual history; U and p identical to printed precision |
+| pitzDaily, simpleFoam, kEpsilon | tutorial schemes (bounded limitedLinear for k and epsilon), 10 iterations from a non-uniform start | U, p, k, epsilon, nut agree to about 1e-10 |
+| pitzDaily, pimpleFoam, kEpsilon | tutorial (Euler, PISO mode, adjustable time step, Final settings) | identical time steps; fields agree to about 1e-10 |
+| pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in 291 iterations (OpenFOAM: 282); fields within 2.5% |
+
+The steady k-epsilon comparison starts from 3 upwind iterations instead of
+the tutorial's uniform fields: on a uniform field the limitedLinear limiter
+is decided by the sign of round-off in the cell gradients, which differs
+between any two implementations, so the first iterations are not
+reproducible to round-off (OpenFOAM's own result depends on it too).
 
 With the tutorials' own tolerances the residual histories differ in the third
 digit because the linear solvers take different paths (multicolour smoothers
@@ -91,5 +136,5 @@ solvers against a real OpenFOAM installation on generated tutorial cases.
 - `pRefPoint` selects the cell whose centre is nearest the point.
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.
-- Not yet implemented: turbulence models (k-epsilon, k-omega SST and wall
-  functions are next), fvOptions, MRF, moving meshes, function objects.
+- Not yet implemented: other turbulence models (k-omega SST is next),
+  fvOptions, MRF, moving meshes, function objects.

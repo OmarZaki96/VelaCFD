@@ -79,6 +79,7 @@ public:
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
     const RunTime& runTime() const { return *time_; }
+    const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
 
     // First initial residual of each field in the last iteration
     // (vector fields: largest component), as OpenFOAM's residual control.
@@ -106,6 +107,7 @@ public:
     std::string num(double x) const;
 
 protected:
+    class SolverServices;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;
@@ -118,6 +120,7 @@ protected:
     std::unique_ptr<fv::volVectorField> U_;
     std::unique_ptr<fv::volScalarField> p_;
     std::unique_ptr<fv::surfaceScalarField> phi_;
+    std::unique_ptr<models::TransportServices> services_;
     std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
     scalar nu_ = 0;
 

@@ -60,6 +60,12 @@ public:
     // fvMatrix::setReference. Only meaningful for scalar equations.
     void setReference(label celli, scalar value);
 
+    // Fixes psi in the cells where mask[c] != 0 to value[c] by eliminating
+    // their equations (OpenFOAM fvMatrix::setValues, used by
+    // epsilonWallFunction / omegaWallFunction boundaryManipulate). Both
+    // arrays have one entry per cell.
+    void setValues(const Array<scalar>& mask, const Array<T>& value);
+
     // Solves for psi (each component of vector fields separately, skipping
     // empty directions) and updates its boundary values.
     std::vector<linalg::SolverPerformance> solve(const linalg::SolverControls& controls);

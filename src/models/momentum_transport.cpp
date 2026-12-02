@@ -7,6 +7,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/models/ras.hpp"
 
 namespace vela::models {
 
@@ -24,10 +25,8 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 
 }  // namespace
 
-IncompressibleMomentumTransport::IncompressibleMomentumTransport(fv::volVectorField& U,
-                                                                 const fv::surfaceScalarField& phi, scalar nu,
-                                                                 const fv::FvSchemes& schemes)
-    : U_(U), phi_(phi), nu_(nu), schemes_(schemes) {}
+IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
+    : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {}
 
 fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorField& U) const {
     const fv::volScalarField& nuEff = this->nuEff();
@@ -59,22 +58,26 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     return M;
 }
 
-LaminarStokes::LaminarStokes(fv::volVectorField& U, const fv::surfaceScalarField& phi, scalar nu,
-                             const fv::FvSchemes& schemes)
-    : IncompressibleMomentumTransport(U, phi, nu, schemes), nuEff_(U.context(), "nuEff", nu, "calculated") {}
+LaminarStokes::LaminarStokes(const ModelContext& mc)
+    : IncompressibleMomentumTransport(mc), nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated") {}
 
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
-                                                                       fv::volVectorField& U,
-                                                                       const fv::surfaceScalarField& phi, scalar nu,
-                                                                       const fv::FvSchemes& schemes) {
+                                                                       const ModelContext& mc) {
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");
     }
     if (props.simulationType == "laminar" || !props.turbulence) {
-        return std::make_unique<LaminarStokes>(U, phi, nu, schemes);
+        return std::make_unique<LaminarStokes>(mc);
     }
+    if (props.simulationType == "RAS" && props.model == "kEpsilon") {
+        return std::make_unique<KEpsilon>(mc, props.coeffs);
+    }
+    std::string list;
+    for (const auto& m : availableMomentumTransportModels()) list += " " + m;
     throw std::runtime_error("momentum transport: simulationType " + props.simulationType + " model '" + props.model +
-                             "' is not implemented yet (only laminar)");
+                             "' is not implemented (available:" + list + ")");
 }
+
+std::vector<std::string> availableMomentumTransportModels() { return {"laminar Stokes", "RAS kEpsilon"}; }
 
 }  // namespace vela::models
