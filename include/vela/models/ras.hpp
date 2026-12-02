@@ -86,6 +86,16 @@ public:
     static void fixPatchValues(fv::volScalarField& f, label patchi);
     // Boundary-face values of nut from nutkWallFunction on the given patches.
     void nutkWallFunction(const fv::volScalarField& k, const std::vector<label>& patches);
+    // nutUBlendedWallFunction on one patch: u_tau from the blended
+    // viscous/log law (exponent n, default 4), iterated from the previous
+    // wall nut, then nut_w = u_tau^2/|snGrad(U)| - nu.
+    void nutUBlendedWallFunction(label patchi);
+    // Finds the nut wall-function patches of the nut file; throws for
+    // wall functions that are not implemented.
+    void readNutWallFunctions(const std::string& model);
+    // All nut wall functions (OpenFOAM's evaluation in
+    // nut.correctBoundaryConditions()). Needs wall_ to be set up.
+    void nutWallFunctions(const fv::volScalarField& k);
 
 protected:
     io::FieldData nutData_;
@@ -94,6 +104,8 @@ protected:
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
     const PolyMesh& polyMesh_;
+    std::vector<label> nutkPatches_, nutUBlendedPatches_;
+    Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
 };
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
@@ -122,7 +134,6 @@ private:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
-    std::vector<label> nutWallPatches_;  // patches with nutkWallFunction
     std::vector<label> epsWallPatches_;  // patches with epsilonWallFunction
 };
 
@@ -168,7 +179,6 @@ private:
     io::FieldData kData_, omegaData_;
     fv::volScalarField k_, omega_;
     Array<scalar> yCells_, yBoundary_;
-    std::vector<label> nutWallPatches_;    // patches with nutkWallFunction
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;

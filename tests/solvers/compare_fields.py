@@ -3,9 +3,13 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Compare the internal fields of two ASCII OpenFOAM time directories:
-#   compare_fields.py <timeDirA> <timeDirB> <rtol> field...
+#   compare_fields.py [--l2] <timeDirA> <timeDirB> <rtol> field...
 # The maximum difference over all cells/faces must be below rtol times the
-# largest magnitude in the reference (B). Exit code 0 when all fields pass.
+# largest magnitude in the reference (B); with --l2, the L2 norm of the
+# difference must be below rtol times the L2 norm of the reference (for
+# fields that are not fully converged, where the maximum is too sensitive).
+# Exit code 0 when all fields pass.
+import math
 import re
 import sys
 
@@ -33,13 +37,24 @@ def read_internal(path):
 
 
 def main():
-    a, b, rtol = sys.argv[1], sys.argv[2], float(sys.argv[3])
+    args = sys.argv[1:]
+    l2 = args[0] == "--l2"
+    if l2:
+        args = args[1:]
+    a, b, rtol = args[0], args[1], float(args[2])
     ok = True
-    for name in sys.argv[4:]:
+    for name in args[3:]:
         A, B = read_internal(f"{a}/{name}"), read_internal(f"{b}/{name}")
         if len(A) != len(B):
             print(f"  {name}: size {len(A)} vs {len(B)}  FAILED")
             ok = False
+            continue
+        if l2:
+            ref = math.sqrt(sum(x * x for v in B for x in v)) or 1.0
+            err = math.sqrt(sum((x - y) ** 2 for u, v in zip(A, B) for x, y in zip(u, v)))
+            good = err <= rtol * ref
+            ok = ok and good
+            print(f"  {name}: L2 |diff| / L2 |ref| = {err / ref:.2e}" + ("" if good else "  FAILED"))
             continue
         ref = max((abs(x) for v in B for x in v), default=0.0) or 1.0
         err = max((abs(x - y) for u, v in zip(A, B) for x, y in zip(u, v)), default=0.0)

@@ -3,8 +3,9 @@
 //
 // k-omega SST model:
 //  * meshWave wall distance;
-//  * a turbulent channel run with velaSimple's solver: fields stay positive
-//    and the wall-cell omega follows the blended omegaWallFunction.
+//  * turbulent channel runs with velaSimple's solver (nutkWallFunction and
+//    nutUBlendedWallFunction): fields stay positive, the wall-cell omega
+//    follows the blended omegaWallFunction and the wall nut its law.
 // Agreement with OpenFOAM's kOmegaSST on pitzDaily is checked by
 // tests/solvers/openfoam_validation.sh.
 #include <algorithm>
@@ -87,8 +88,9 @@ void testWallDistance() {
     }
 }
 
-void testChannel() {
-    TempDir dir("channelKOmegaSST");
+// blended = true: nutUBlendedWallFunction on the walls, else nutkWallFunction.
+void testChannel(bool blended) {
+    TempDir dir(blended ? "channelKOmegaSSTBlended" : "channelKOmegaSST");
     const std::string c = dir.str();
     const scalar L = 2, H = 0.1;
     io::writePolyMesh(channelMesh(40, 20, {L, H, 0.01}), io::polyMeshDir(c));
@@ -146,8 +148,9 @@ void testChannel() {
     writeText(c + "/0/nut", header("volScalarField", "0", "nut") +
                                 "dimensions [0 2 -1 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n"
                                 "    inlet { type calculated; value uniform 0; }\n"
-                                "    outlet { type calculated; value uniform 0; }\n"
-                                "    walls { type nutkWallFunction; value uniform 0; }\n" +
+                                "    outlet { type calculated; value uniform 0; }\n" +
+                                std::string(blended ? "    walls { type nutUBlendedWallFunction; value uniform 0; }\n"
+                                                    : "    walls { type nutkWallFunction; value uniform 0; }\n") +
                                 sides);
 
     std::ostringstream log;
@@ -164,6 +167,7 @@ void testChannel() {
     const auto eps = ke->omega().internalToHost();
     const auto nut = ke->nut().internalToHost();
     const auto nutB = ke->nut().boundaryToHost();
+    const auto Uc = s.U().internalToHost();
     bool finite = true, positive = true;
     for (std::size_t i = 0; i < k.size(); ++i) {
         finite = finite && std::isfinite(k[i]) && std::isfinite(eps[i]) && std::isfinite(nut[i]);
@@ -192,14 +196,26 @@ void testChannel() {
             maxErrEps = std::max(maxErrEps, std::abs(eps[cell] - epsW) / epsW);
             const double yPlus = std::pow(0.09, 0.25) * y * std::sqrt(kc) / 1e-5;
             CHECK(yPlus > wf.yPlusLam());
-            const double nutW = 1e-5 * (yPlus * 0.41 / std::log(9.8 * yPlus) - 1);
-            maxErrNut = std::max(maxErrNut, std::abs(nutB[f - nIn] - nutW) / nutW);
+            if (blended) {
+                // u_tau from nut_w satisfies the blended law (n = 4) to the
+                // wall function's iteration tolerance.
+                const double magUp = std::hypot(Uc[cell].x, Uc[cell].z), magGradU = magUp / y;
+                const double ut = std::sqrt((nutB[f - nIn] + 1e-5) * magGradU);
+                const double yp = y * ut / 1e-5;
+                const double vis = magUp / yp, lg = 0.41 * magUp / std::log(9.8 * yp);
+                const double utLaw = std::pow(std::pow(vis, 4) + std::pow(lg, 4), 0.25);
+                maxErrNut = std::max(maxErrNut, std::abs(ut - utLaw) / utLaw);
+            } else {
+                const double nutW = 1e-5 * (yPlus * 0.41 / std::log(9.8 * yPlus) - 1);
+                maxErrNut = std::max(maxErrNut, std::abs(nutB[f - nIn] - nutW) / nutW);
+            }
         }
     }
     // omega is fixed in the wall cells before the k solve, so it follows
     // the k of the previous iteration: compare loosely.
     CHECK(maxErrEps < 0.05);
-    CHECK(maxErrNut < vela::test::tol(1e-10, 1e-4));
+    CHECK(maxErrNut < (blended ? 2e-3 : vela::test::tol(1e-10, 1e-4)));
+    if (maxErrNut >= 2e-3) std::fprintf(stderr, "wall nut error %g\n", maxErrNut);
     if (maxErrEps >= 0.05) std::fprintf(stderr, "wall omega error %g\n", maxErrEps);
     CHECK(io::fileExists(c + "/400/k") && io::fileExists(c + "/400/omega") && io::fileExists(c + "/400/nut"));
 }
@@ -208,6 +224,7 @@ void testChannel() {
 
 int main() {
     testWallDistance();
-    testChannel();
+    testChannel(false);
+    testChannel(true);
     return vela::test::failures() == 0 ? 0 : 1;
 }

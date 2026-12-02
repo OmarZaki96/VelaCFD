@@ -3,7 +3,8 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Validates velaSimple and velaPimple against a real OpenFOAM installation
-# (laminar, k-epsilon and k-omega SST).
+# (laminar, k-epsilon and k-omega SST on cavity, pitzDaily and
+# backwardFacingStep2D).
 # Each case is generated from an OpenFOAM tutorial, run with OpenFOAM and with
 # VelaCFD, and the written fields are compared. Linear-solver tolerances are
 # tightened (1e-12, relTol 0) so that the comparison checks the
@@ -158,6 +159,31 @@ fd -entry endTime -set 0.002 "$c8/system/controlDict"
 fd -entry writeInterval -set 0.002 "$c8/system/controlDict"
 cases+=("pitzDailyKOmegaSSTPimple pimpleFoam velaPimple 0.002 U p phi k omega nut")
 
+# backwardFacingStep2D (k-omega SST, nutUBlendedWallFunction, LUST for U,
+# symmetryPlane). From a developed state (500 iterations of the tutorial with
+# OpenFOAM), because on the early, nearly uniform fields nutUBlended's wall
+# nut = u_tau^2/|grad U| - nu cancels to a few digits and amplifies
+# round-off. Pressure uses PCG here: on this mesh GAMG does not reach the
+# tight 1e-12 tolerance (in either code), which would leave the comparison
+# to solver iteration paths.
+c9s="$WORK/backwardFacingStep2DStart"
+newCase "$TUT/incompressible/simpleFoam/backwardFacingStep2D" "$c9s"
+fd -entry functions -remove "$c9s/system/controlDict" || true
+fd -entry endTime -set 500 "$c9s/system/controlDict"
+fd -entry writeInterval -set 500 "$c9s/system/controlDict"
+(cd "$c9s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "backwardFacingStep2DStart: simpleFoam failed"; tail "$c9s/log.simpleFoam"; exit 1; }
+c9="$WORK/backwardFacingStep2D"
+newCase "$c9s" "$c9"
+rm -rf "$c9/0" && cp -r "$c9s/500" "$c9/0" && rm -rf "$c9/0/uniform"
+tight "$c9" '"(U|k|epsilon|omega)"'
+fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 20000; }" "$c9/system/fvSolution"
+fd -entry SIMPLE/residualControl -remove "$c9/system/fvSolution"
+fd -entry endTime -set 3 "$c9/system/controlDict"
+fd -entry writeInterval -set 3 "$c9/system/controlDict"
+fd -entry purgeWrite -set 0 "$c9/system/controlDict"
+cases+=("backwardFacingStep2D simpleFoam velaSimple 3 U p phi k omega nut")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 for entry in "${cases[@]}"; do
@@ -208,6 +234,23 @@ tutorial() {  # name RASModel tolerance fields...
 }
 tutorial pitzDailyTutorial kEpsilon 5e-2 U p k epsilon nut
 tutorial pitzDailyKOmegaSSTTutorial kOmegaSST 2e-1 U p k omega nut
+
+# backwardFacingStep2D as distributed: 2000 iterations without reaching
+# residualControl in either code (the separated flow keeps changing by about
+# 1% between iteration 1900 and 2000 in OpenFOAM itself), so the fields at
+# 2000 are compared in the L2 norm.
+c10="$WORK/backwardFacingStep2DTutorial"
+newCase "$TUT/incompressible/simpleFoam/backwardFacingStep2D" "$c10"
+fd -entry functions -remove "$c10/system/controlDict" || true
+fd -entry purgeWrite -set 0 "$c10/system/controlDict"
+fd -entry writeInterval -set 2000 "$c10/system/controlDict"
+(cd "$c10" && blockMesh > log.blockMesh 2>&1)
+v10="$WORK/backwardFacingStep2DTutorial_vela"
+rm -rf "$v10" && cp -r "$c10" "$v10"
+(cd "$c10" && simpleFoam > log.simpleFoam 2>&1) || { echo "backwardFacingStep2DTutorial: simpleFoam failed"; exit 1; }
+"$BUILD/velaSimple" -case "$v10" > "$v10/log.velaSimple" 2>&1 || { echo "backwardFacingStep2DTutorial: velaSimple failed"; fail=1; }
+echo "== backwardFacingStep2DTutorial (2000 iterations, L2 norm)"
+python3 "$HERE/compare_fields.py" --l2 "$v10/2000" "$c10/2000" 5e-2 U p k omega nut || fail=1
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all solver validation checks passed"

@@ -120,10 +120,16 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   nearest face of the same wall patch that shares a point with the wall face,
   computed once on the host.
 
+- `nutUBlendedWallFunction` (either model): u_tau from the blend
+  (u_tau,vis^n + u_tau,log^n)^(1/n) of the viscous and log-law values (n 4 by
+  default), iterated (at most 10 times, to 0.1%) from the previous wall nut,
+  then nut_w = max(0, u_tau^2/|snGrad(U)| - nu). It depends only on U, not on
+  k.
+
 Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
-`nutUBlendedWallFunction`, low-Re models, ...) are rejected with an error,
-so OpenFOAM's `backwardFacingStep2D` tutorial (which also uses the LUST
-scheme) does not run yet.
+`nutUSpaldingWallFunction`, low-Re models, ...) and wall-function
+coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
+error.
 
 ## Validation
 
@@ -141,6 +147,8 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in about 291 iterations (OpenFOAM: 282); fields within 2.5% |
 | pitzDaily, simpleFoam, kOmegaSST | tutorial schemes (bounded limitedLinear for k and omega), 10 iterations from a non-uniform start | U, p, k, omega agree to about 1e-9, nut to about 2e-8 |
 | pitzDaily, pimpleFoam, kOmegaSST | tutorial with omega added | identical time steps; fields agree to about 1e-11 |
+| backwardFacingStep2D, simpleFoam, kOmegaSST | tutorial schemes (LUST for U, limitedLinear for k and omega, nutUBlendedWallFunction, symmetryPlane), 3 iterations from OpenFOAM's iteration 500, PCG for p | fields agree to about 1e-8 |
+| backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
 
 The steady k-epsilon and k-omega SST comparisons start from 3 upwind
@@ -156,6 +164,14 @@ iterations are far from converged): for both models the fields agree to
 about 1e-9 after 10 iterations, 1e-6 after 30 and 1e-3 to 1e-2 after 50,
 and the converged solutions agree to the convergence level of the
 tutorial. The tight comparisons therefore stop at 10 iterations.
+
+On backwardFacingStep2D the comparison starts from a developed state: on
+the early, nearly uniform fields the nutUBlendedWallFunction value u_tau^2/
+|grad U| - nu cancels to a few significant digits, so round-off differences
+in the wall nut reach 1e-3 within two iterations (in OpenFOAM as well). The
+pressure equation uses PCG there because GAMG stalls above the tight 1e-12
+tolerance on this mesh, in both codes (OpenFOAM's at about 1e-11, VelaCFD's
+earlier); with the tutorial's relTol 0.1 both converge normally.
 
 With the tutorials' own tolerances the residual histories differ in the third
 digit because the linear solvers take different paths (multicolour smoothers
