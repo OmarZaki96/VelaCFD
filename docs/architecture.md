@@ -48,9 +48,10 @@ Lower layers never include higher ones.
 - `memory.hpp`: `Array<T>` owns backend memory (device memory with CUDA),
   is move-only, and only exposes contents through explicit copies
   (`assign`, `toHost`). `Span<T>` is the non-owning view captured by kernels.
-  With CUDA the memory comes from the device's stream-ordered pool
-  (`cudaMallocAsync`), which keeps freed blocks, so temporary fields cost no
-  `cudaMalloc` or device synchronisation.
+  With CUDA, freed blocks go to a size-keyed cache and are handed out again
+  directly (safe because all device work is ordered on one stream); new
+  blocks come from the device's stream-ordered pool (`cudaMallocAsync`). So
+  temporary fields cost neither `cudaMalloc` nor a device synchronisation.
 - `exec.hpp`: `parallel_for(n, f)`, `parallel_sum<T>(n, f)` and
   `parallel_max<T>(n, f, init)`. With CUDA these become a grid-stride kernel
   and a block reduction into preallocated buffers (partial results combined

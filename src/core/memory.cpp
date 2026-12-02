@@ -7,6 +7,8 @@
 #include <cstring>
 #include <new>
 #include <type_traits>
+#include <unordered_map>
+#include <vector>
 
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
@@ -43,14 +45,70 @@ TransferCounters& transferCounters() {
 }
 
 namespace {
+#if defined(VELA_ENABLE_CUDA)
+void* deviceAllocate(std::size_t bytes) {
+    void* p = nullptr;
+    const cudaError_t e = usePool() ? cudaMallocAsync(&p, bytes, cudaStreamLegacy) : cudaMalloc(&p, bytes);
+    if (e != cudaSuccess) {
+        (void)cudaGetLastError();
+        return nullptr;
+    }
+    return p;
+}
+
+void deviceFree(void* p) noexcept {
+    if (usePool()) {
+        cudaFreeAsync(p, cudaStreamLegacy);
+    } else {
+        cudaFree(p);
+    }
+}
+
+// Freed blocks kept for reuse, by rounded size. Measured on an A100,
+// cudaMallocAsync/cudaFreeAsync from the default pool cost 100-300 us per
+// pair inside the solver loop (about 260 per SIMPLE iteration), so blocks
+// are recycled here instead. All device work is ordered on the legacy
+// default stream (graphs are launched on it too), so a block freed by the
+// host can be handed out again at once: every kernel that used it was
+// launched, and therefore runs, before any kernel of the next owner.
+struct BlockCache {
+    std::unordered_map<std::size_t, std::vector<void*>> free;
+    std::unordered_map<void*, std::size_t> sizeOf;
+    void releaseAll() noexcept {
+        for (auto& [size, list] : free) {
+            for (void* p : list) {
+                sizeOf.erase(p);
+                deviceFree(p);
+            }
+        }
+        free.clear();
+    }
+};
+BlockCache& blockCache() {
+    static BlockCache* c = new BlockCache;  // never destroyed: CUDA may be torn down first at exit
+    return *c;
+}
+std::size_t roundedSize(std::size_t bytes) { return (bytes + 511) / 512 * 512; }
+#endif
+
 void* allocateImpl(std::size_t bytes) {
 #if defined(VELA_ENABLE_CUDA)
-    void* p = nullptr;
-    if (usePool()) {
-        VELA_CUDA_CHECK(cudaMallocAsync(&p, bytes, cudaStreamLegacy));
-    } else {
-        VELA_CUDA_CHECK(cudaMalloc(&p, bytes));
+    BlockCache& c = blockCache();
+    const std::size_t size = roundedSize(bytes);
+    auto it = c.free.find(size);
+    if (it != c.free.end() && !it->second.empty()) {
+        void* p = it->second.back();
+        it->second.pop_back();
+        return p;
     }
+    void* p = deviceAllocate(size);
+    if (!p) {  // out of memory: return the cached blocks and retry once
+        c.releaseAll();
+        VELA_CUDA_CHECK(cudaDeviceSynchronize());
+        p = deviceAllocate(size);
+        if (!p) throw std::bad_alloc();
+    }
+    c.sizeOf[p] = size;
     return p;
 #else
     // 256-byte alignment matches cudaMalloc and keeps vector loads aligned.
@@ -63,10 +121,17 @@ void* allocateImpl(std::size_t bytes) {
 
 void deallocateImpl(void* ptr) noexcept {
 #if defined(VELA_ENABLE_CUDA)
-    if (usePool()) {
-        cudaFreeAsync(ptr, cudaStreamLegacy);
-    } else {
-        cudaFree(ptr);
+    BlockCache& c = blockCache();
+    auto it = c.sizeOf.find(ptr);
+    if (it == c.sizeOf.end()) {
+        deviceFree(ptr);
+        return;
+    }
+    try {
+        c.free[it->second].push_back(ptr);
+    } catch (...) {
+        c.sizeOf.erase(it);
+        deviceFree(ptr);
     }
 #else
     std::free(ptr);
