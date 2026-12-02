@@ -64,17 +64,36 @@ def pods():
     return api("GET", "/instances").get("instances", [])
 
 
+def gpu_count(p):
+    if p.get("gpuCount"):
+        return int(p["gpuCount"])
+    head = (p.get("name") or "").strip().split(" x ", 1)[0]  # names look like "1 x NVIDIA RTX 4090 Dynamic"
+    return int(head) if head.isdigit() else 1
+
+
 def cmd_pick(pattern):
     opts = api("GET", "/instances/launch-options")
     pat = pattern.lower().replace(" ", "")
-    prods = [p for p in opts.get("products", [])
-             if pat in (p.get("name") or "").lower().replace(" ", "")
-             and p.get("available", True)
-             and (p.get("billingType") or "hourly") == "hourly"
-             and (p.get("gpuCount") or 1) == 1]
+    prods = []
+    for p in opts.get("products", []):
+        if pat not in (p.get("name") or "").lower().replace(" ", ""):
+            continue
+        why = []
+        if p.get("available") is False:
+            why.append("not available")
+        if (p.get("billingType") or "hourly") == "monthly":
+            why.append("monthly")
+        if gpu_count(p) != 1:
+            why.append(f"{gpu_count(p)} GPUs")
+        if not p.get("pricePerHourCents"):
+            why.append("no hourly price")
+        fields = {k: p.get(k) for k in ("name", "available", "billingType", "gpuCount", "pricePerHourCents", "serviceId")}
+        print(("skip " + ", ".join(why) + ": " if why else "candidate: ") + json.dumps(fields), file=sys.stderr)
+        if not why:
+            prods.append(p)
     if not prods:
-        names = sorted({p.get("name") for p in opts.get("products", [])})
-        sys.exit(f"No available hourly product matches '{pattern}'. Products: {names}")
+        names = sorted({(p.get("name") or "").strip() for p in opts.get("products", [])})
+        sys.exit(f"No usable hourly 1-GPU product matches '{pattern}'. Products: {names}")
     regions = [r["id"] for r in opts.get("regions", [])]
     # Prefer a region with free slots for the chosen service.
     for p in sorted(prods, key=lambda p: p.get("pricePerHourCents") or 1e9):
