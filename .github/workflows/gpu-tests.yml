@@ -146,8 +146,10 @@ jobs:
         if: always()
         run: |
           id="${{ steps.launch.outputs.id }}"
-          [ -n "$id" ] || id=$($PK find "$NAME" || true)
           rc=0
+          if [ -z "$id" ]; then
+            id=$($PK find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the packet.ai console."; exit 1; }
+          fi
           if [ -n "$id" ]; then
             $PK terminate "$id" || { sleep 30; $PK terminate "$id"; } || rc=1
           else

@@ -33,7 +33,8 @@ DEAD = {"terminating", "terminated"}
 
 def api(method, path, body=None, headers=None, ok404=False, tries=4):
     data = json.dumps(body).encode() if body is not None else None
-    h = {"X-API-Key": KEY, "Accept": "application/json"}
+    # A custom User-Agent: Cloudflare in front of the API blocks Python-urllib's default (error 1010).
+    h = {"X-API-Key": KEY, "Accept": "application/json", "User-Agent": "velacfd-ci/1.0 (+curl-compatible)"}
     if data is not None:
         h["Content-Type"] = "application/json"
     h.update(headers or {})
