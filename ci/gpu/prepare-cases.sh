@@ -30,7 +30,7 @@ done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found"; exit 1; }
 
 fd() { foamDictionary "$@" >/dev/null; }
-: > "$OUT/cases.txt"
+: > "$OUT/cases.txt.tmp"  # renamed to cases.txt only if every case was generated
 
 laminarPitzDaily() {  # dst
   local c=$1
@@ -44,26 +44,23 @@ laminarPitzDaily() {  # dst
 
 c="$OUT/pitzDailyLaminar"
 laminarPitzDaily "$c"
-echo "pitzDailyLaminar velaSimple" >> "$OUT/cases.txt"
+echo "pitzDailyLaminar velaSimple" >> "$OUT/cases.txt.tmp"
 
 c="$OUT/pitzDailyLaminar1M"
 laminarPitzDaily "$c"
 # Refine every block 9x in x and y (2D case: one cell in z).
-python3 - "$c/system/blockMeshDict" <<'PY'
-import re, sys
-p = sys.argv[1]; s = open(p).read()
-s = re.sub(r"\((\d+) (\d+) 1\)", lambda m: f"({int(m.group(1))*9} {int(m.group(2))*9} 1)", s)
-open(p, "w").write(s)
-PY
+perl -pi -e 's/\((\d+) (\d+) 1\)/"(".($1*9)." ".($2*9)." 1)"/ge' "$c/system/blockMeshDict"  # perl-base: python3 isn't in the CUDA image
 fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution" || true
 fd -entry endTime -set 100 "$c/system/controlDict"
 fd -entry writeInterval -set 100 "$c/system/controlDict"
-echo "pitzDailyLaminar1M velaSimple" >> "$OUT/cases.txt"
+echo "pitzDailyLaminar1M velaSimple" >> "$OUT/cases.txt.tmp"
 
+mv "$OUT/cases.txt.tmp" "$OUT/cases.txt.list"
 while read -r name _; do
   (cd "$OUT/$name" && blockMesh > log.blockMesh 2>&1) || { tail "$OUT/$name/log.blockMesh"; exit 1; }
   echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$OUT/$name/log.blockMesh")"
-done < "$OUT/cases.txt"
+done < "$OUT/cases.txt.list"
+mv "$OUT/cases.txt.list" "$OUT/cases.txt"
 
 if [ "$BASELINE" = "--baseline" ]; then
   : > "$OUT/openfoam-times.txt"
