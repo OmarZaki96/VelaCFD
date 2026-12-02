@@ -120,8 +120,10 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   nearest face of the same wall patch that shares a point with the wall face,
   computed once on the host.
 
-Other nut, k, epsilon and omega wall functions (`nutUWallFunction`, low-Re models,
-...) are rejected with an error.
+Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
+`nutUBlendedWallFunction`, low-Re models, ...) are rejected with an error,
+so OpenFOAM's `backwardFacingStep2D` tutorial (which also uses the LUST
+scheme) does not run yet.
 
 ## Validation
 
