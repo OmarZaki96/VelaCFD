@@ -72,12 +72,17 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
+        return std::make_unique<KOmegaSST>(mc, props.coeffs);
+    }
     std::string list;
     for (const auto& m : availableMomentumTransportModels()) list += " " + m;
     throw std::runtime_error("momentum transport: simulationType " + props.simulationType + " model '" + props.model +
                              "' is not implemented (available:" + list + ")");
 }
 
-std::vector<std::string> availableMomentumTransportModels() { return {"laminar Stokes", "RAS kEpsilon"}; }
+std::vector<std::string> availableMomentumTransportModels() {
+    return {"laminar Stokes", "RAS kEpsilon", "RAS kOmegaSST"};
+}
 
 }  // namespace vela::models

@@ -1,8 +1,10 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
-// Host-side set-up of the wall functions: near-wall distance (OpenFOAM
-// nearWallDist) and the wall-cell addressing used by epsilonWallFunction.
+// Host-side wall geometry for the RAS models: near-wall distance (OpenFOAM
+// nearWallDist), the wall-cell addressing used by the epsilon and omega wall
+// functions, and the distance to the nearest wall (OpenFOAM wallDist with the
+// meshWave method).
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -73,6 +75,37 @@ scalar faceDistance(const PolyMesh& mesh, label f, const Vec3& ctr, const Vec3& 
     return best;
 }
 
+// OpenFOAM SMALL and GREAT for the scalar type.
+constexpr scalar kSmall = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+constexpr scalar kGreat = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+
+// OpenFOAM wallPoint: nearest wall-face centre found so far and the squared
+// distance to it.
+struct WallPoint {
+    Vec3 origin{0, 0, 0};
+    scalar distSqr = -kGreat;
+    bool valid() const { return distSqr > -kSmall; }
+    // wallPoint::update with FaceCellWave's propagation tolerance.
+    bool update(const Vec3& pt, const WallPoint& w2) {
+        const scalar tol = scalar(0.01);
+        const scalar dist2 = magSqr(pt - w2.origin);
+        if (!valid()) {
+            distSqr = dist2;
+            origin = w2.origin;
+            return true;
+        }
+        const scalar diff = distSqr - dist2;
+        if (diff < 0) return false;
+        if (diff < kSmall || (distSqr > kSmall && diff / distSqr < tol)) return false;
+        distSqr = dist2;
+        origin = w2.origin;
+        return true;
+    }
+    bool sameOrigin(const WallPoint& o) const {
+        return valid() == o.valid() && origin.x == o.origin.x && origin.y == o.origin.y && origin.z == o.origin.z;
+    }
+};
+
 }  // namespace
 
 scalar WallFunctionCoeffs::yPlusLam() const {
@@ -111,6 +144,160 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
         }
     }
     return y;
+}
+
+WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls) {
+    const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
+    const auto& C = geom.cellCentres;
+    const auto& Cf = geom.faceCentres;
+
+    // Faces of each cell in OpenFOAM primitiveMesh::cells() order: the faces
+    // it owns, then those it neighbours, each in face order.
+    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
+    for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
+    for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
+    for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
+    {
+        std::vector<label> fill(cOff.begin(), cOff.end() - 1);
+        for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
+        for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
+    }
+
+    // FaceCellWave of wallPoint from the centres of the wall faces.
+    std::vector<WallPoint> faceInfo(static_cast<std::size_t>(nF)), cellInfo(static_cast<std::size_t>(nC));
+    std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<label> changedFaces, changedCells;
+    std::vector<label> wallPatches;
+    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+        const Patch& p = mesh.patches[pi];
+        if (p.type != "wall") continue;
+        wallPatches.push_back(static_cast<label>(pi));
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            faceInfo[f].origin = Cf[f];
+            faceInfo[f].distSqr = 0;
+            faceChanged[f] = 1;
+            changedFaces.push_back(f);
+        }
+    }
+    for (label iter = 0; iter <= nC; ++iter) {
+        for (label f : changedFaces) {
+            const WallPoint& info = faceInfo[f];
+            const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
+            for (label c : cs) {
+                if (c < 0 || cellInfo[c].sameOrigin(info)) continue;
+                if (cellInfo[c].update(C[c], info) && !cellChanged[c]) {
+                    cellChanged[c] = 1;
+                    changedCells.push_back(c);
+                }
+            }
+            faceChanged[f] = 0;
+        }
+        changedFaces.clear();
+        if (changedCells.empty()) break;
+        for (label c : changedCells) {
+            const WallPoint& info = cellInfo[c];
+            for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
+                const label f = cFaces[k];
+                if (faceInfo[f].sameOrigin(info)) continue;
+                if (faceInfo[f].update(Cf[f], info) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+            cellChanged[c] = 0;
+        }
+        changedCells.clear();
+        if (changedFaces.empty()) break;
+    }
+
+    WallDistance d;
+    d.cells.resize(static_cast<std::size_t>(nC));
+    d.boundary.resize(static_cast<std::size_t>(nF - nIn));
+    // Unreached cells (no walls): OpenFOAM keeps the squared distance; use
+    // GREAT instead.
+    for (label c = 0; c < nC; ++c) d.cells[c] = cellInfo[c].valid() ? std::sqrt(cellInfo[c].distSqr) : kGreat;
+    for (label f = nIn; f < nF; ++f)
+        d.boundary[f - nIn] = faceInfo[f].valid() ? std::sqrt(faceInfo[f].distSqr) + kSmall : kGreat;
+
+    // correctWalls: exact distances for the cells with a face on a wall
+    // (cellDistFuncs::correctBoundaryFaceCells; the last wall face of a
+    // cell sets its value), then for the cells with a point on a wall
+    // (correctBoundaryPointCells; the first wall point of a cell, in patch
+    // point order, sets it).
+    if (!correctWalls) return d;
+    std::vector<char> found(static_cast<std::size_t>(nC), 0);
+    std::vector<std::vector<label>> pointFaces(static_cast<std::size_t>(mesh.nPoints()));
+    std::vector<std::vector<Vec3>> ctrs(mesh.patches.size());
+    for (label pi : wallPatches) {
+        const Patch& p = mesh.patches[pi];
+        auto& ctr = ctrs[pi];
+        ctr.resize(static_cast<std::size_t>(p.size));
+        for (label i = 0; i < p.size; ++i) ctr[i] = faceCentre(mesh, p.start + i);
+        for (auto& pf : pointFaces) pf.clear();
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                auto& pf = pointFaces[mesh.face(f)[k]];
+                if (pf.empty() || pf.back() != i) pf.push_back(i);
+            }
+        }
+        std::vector<label> nbrs;
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i;
+            nbrs.assign(1, i);
+            for (label k = 0; k < mesh.faceSize(f); ++k)
+                for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
+            const label c = mesh.owner[f];
+            scalar dist = kGreat;
+            for (label j : nbrs) dist = std::min(dist, faceDistance(mesh, p.start + j, ctr[j], C[c]));
+            d.cells[c] = dist;
+            found[c] = 1;
+        }
+    }
+    if (!wallPatches.empty()) {
+        // Cells of each wall point, in cell order (primitiveMesh::pointCells).
+        std::vector<char> wallPoint(static_cast<std::size_t>(mesh.nPoints()), 0);
+        for (label pi : wallPatches) {
+            const Patch& p = mesh.patches[pi];
+            for (label f = p.start; f < p.start + p.size; ++f)
+                for (label k = 0; k < mesh.faceSize(f); ++k) wallPoint[mesh.face(f)[k]] = 1;
+        }
+        std::vector<std::vector<label>> pointCells(static_cast<std::size_t>(mesh.nPoints()));
+        for (label c = 0; c < nC; ++c) {
+            for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
+                const label f = cFaces[k];
+                for (label j = 0; j < mesh.faceSize(f); ++j) {
+                    auto& pc = pointCells[mesh.face(f)[j]];
+                    if (wallPoint[mesh.face(f)[j]] && (pc.empty() || pc.back() != c)) pc.push_back(c);
+                }
+            }
+        }
+        for (label pi : wallPatches) {
+            const Patch& p = mesh.patches[pi];
+            const auto& ctr = ctrs[pi];
+            for (auto& pf : pointFaces) pf.clear();
+            std::vector<label> meshPoints;
+            for (label i = 0; i < p.size; ++i) {
+                const label f = p.start + i;
+                for (label k = 0; k < mesh.faceSize(f); ++k) {
+                    const label pt = mesh.face(f)[k];
+                    auto& pf = pointFaces[pt];
+                    if (pf.empty()) meshPoints.push_back(pt);
+                    if (pf.empty() || pf.back() != i) pf.push_back(i);
+                }
+            }
+            for (label pt : meshPoints) {
+                for (label c : pointCells[pt]) {
+                    if (found[c]) continue;
+                    scalar dist = kGreat;
+                    for (label j : pointFaces[pt]) dist = std::min(dist, faceDistance(mesh, p.start + j, ctr[j], C[c]));
+                    d.cells[c] = dist;
+                    found[c] = 1;
+                }
+            }
+        }
+    }
+    return d;
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,

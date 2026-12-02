@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `epsilonWallFunction` and `kqRWallFunction`, for steady and transient
   runs. Matches OpenFOAM v1912 on the pitzDaily tutorials (see
   `docs/solvers.md`).
+- k-omega SST turbulence model (`RASModel kOmegaSST`) with the meshWave wall
+  distance and `omegaWallFunction`, for steady and transient runs. Matches
+  OpenFOAM v1912 on pitzDaily (see `docs/solvers.md`).
 - GPU test workflow that builds on free GitHub runners and runs the tests on
   short-lived packet.ai GPU pods, with timeouts, a stall guard, guaranteed
   termination and a reaper for leftover pods.

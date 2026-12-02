@@ -63,9 +63,9 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes), or `simulationType RAS` with `RASModel
-kEpsilon`. `<model>Coeffs` overrides the coefficients. The model's fields are
-read from the start time (`nut`, `k`, `epsilon`) with their boundary
-conditions and written at output times.
+kEpsilon` or `kOmegaSST`. `<model>Coeffs` overrides the coefficients. The
+model's fields are read from the start time (`nut`, `k`, `epsilon` or
+`omega`) with their boundary conditions and written at output times.
 
 **kEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
 `kEpsilon::correct()`: G = nut (grad(U) && dev(twoSymm(grad(U)))), the
@@ -77,8 +77,30 @@ C2 1.92, C3 0, sigmak 1, sigmaEps 1.3. Scheme names are OpenFOAM's
 In PIMPLE the final outer iteration uses the `kFinal`/`epsilonFinal` solver
 and relaxation settings.
 
+**kOmegaSST** (`src/models/k_omega_sst.cpp`) follows OpenFOAM v1912
+`kOmegaSSTBase::correct()`: G and GbyNu0 from grad(U), the omega wall
+function, CDkOmega = 2 alphaOmega2 (grad(k) & grad(omega))/omega, the
+blending functions F1 and F2 (F3 with `F3 on`), the omega equation (with
+GbyNu limited by c1/a1 betaStar omega max(a1 omega, b1 F2 sqrt(S2)) and the
+cross-diffusion term as SuSp), then the k equation with Pk = min(G, c1
+betaStar k omega), and nut = a1 k/max(a1 omega, b1 F2 sqrt(S2)).
+Coefficients alphaK1 0.85, alphaK2 1, alphaOmega1 0.5, alphaOmega2 0.856,
+gamma1 5/9, gamma2 0.44, beta1 0.075, beta2 0.0828, betaStar 0.09, a1 0.31,
+b1 1, c1 10; `decayControl` with `kInf`/`omegaInf` is supported. As in
+OpenFOAM, F1, F2, nut and the diffusivities DkEff and DomegaEff are evaluated
+on boundary faces too (with the boundary gradients and wall distance), since
+those values enter the face diffusivities at inlets and outlets.
+
+The wall distance y for kOmegaSST is OpenFOAM's `wallDist` with the
+`meshWave` method (`fvSchemes` `wallDist { method meshWave; }`; meshWave is
+assumed when the entry is missing, other methods are rejected): a face-cell
+wave of the nearest wall-face centre with OpenFOAM's update order and 1%
+propagation tolerance, then (`correctWalls`, default on) exact distances for
+the cells that share a face or a point with a wall. It is computed once on
+the host.
+
 Wall functions (`src/models/wall_functions.cpp`, kernels in
-`k_epsilon.cpp`):
+`k_epsilon.cpp` and `k_omega_sst.cpp`):
 
 - `nutkWallFunction`: nut_w = nu (y+ kappa / ln(E y+) - 1) for
   y+ = Cmu^0.25 y sqrt(k)/nu above yPlusLam (11.53), else 0.
@@ -87,13 +109,21 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   the cell's wall faces; the cell values are then fixed in the epsilon
   equation (`FvMatrix::setValues`) and copied to the wall faces.
   `lowReCorrection` is not implemented (OpenFOAM's default is off).
+- `omegaWallFunction`: in each wall cell omega = sqrt(omegaVis^2 +
+  omegaLog^2) with omegaVis = 6 nu/(beta1 y^2) and omegaLog =
+  sqrt(k)/(Cmu^0.25 kappa y) (`blended`, OpenFOAM's default; with `blended
+  false`, omegaLog above yPlusLam and omegaVis below it), and G as for
+  epsilon, averaged over the cell's wall faces and fixed in the omega
+  equation.
 - `kqRWallFunction`: zero gradient.
 - y is OpenFOAM's `nearWallDist`: the distance from the cell centre to the
   nearest face of the same wall patch that shares a point with the wall face,
   computed once on the host.
 
-Other nut, k and epsilon wall functions (`nutUWallFunction`, low-Re models,
-...) are rejected with an error.
+Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
+`nutUBlendedWallFunction`, low-Re models, ...) are rejected with an error,
+so OpenFOAM's `backwardFacingStep2D` tutorial (which also uses the LUST
+scheme) does not run yet.
 
 ## Validation
 
@@ -108,13 +138,24 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, laminar (nu = 1e-3) | tutorial schemes (bounded linearUpwind, SIMPLEC, GAMG) | identical residual history; U and p identical to printed precision |
 | pitzDaily, simpleFoam, kEpsilon | tutorial schemes (bounded limitedLinear for k and epsilon), 10 iterations from a non-uniform start | U, p, k, epsilon, nut agree to about 1e-10 |
 | pitzDaily, pimpleFoam, kEpsilon | tutorial (Euler, PISO mode, adjustable time step, Final settings) | identical time steps; fields agree to about 1e-10 |
-| pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in 291 iterations (OpenFOAM: 282); fields within 2.5% |
+| pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in about 291 iterations (OpenFOAM: 282); fields within 2.5% |
+| pitzDaily, simpleFoam, kOmegaSST | tutorial schemes (bounded limitedLinear for k and omega), 10 iterations from a non-uniform start | U, p, k, omega agree to about 1e-9, nut to about 2e-8 |
+| pitzDaily, pimpleFoam, kOmegaSST | tutorial with omega added | identical time steps; fields agree to about 1e-11 |
+| pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
 
-The steady k-epsilon comparison starts from 3 upwind iterations instead of
-the tutorial's uniform fields: on a uniform field the limitedLinear limiter
+The steady k-epsilon and k-omega SST comparisons start from 3 upwind
+iterations instead of the tutorial's uniform fields: on a uniform field the
+limitedLinear limiter
 is decided by the sign of round-off in the cell gradients, which differs
 between any two implementations, so the first iterations are not
 reproducible to round-off (OpenFOAM's own result depends on it too).
+
+Round-off differences grow during the first iterations of these steady runs
+(the limiter and the bounded schemes switch on round-off, and the early
+iterations are far from converged): for both models the fields agree to
+about 1e-9 after 10 iterations, 1e-6 after 30 and 1e-3 to 1e-2 after 50,
+and the converged solutions agree to the convergence level of the
+tutorial. The tight comparisons therefore stop at 10 iterations.
 
 With the tutorials' own tolerances the residual histories differ in the third
 digit because the linear solvers take different paths (multicolour smoothers

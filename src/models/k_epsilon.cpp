@@ -7,6 +7,7 @@
 #include <cmath>
 #include <stdexcept>
 
+#include "ras_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
@@ -15,34 +16,10 @@
 
 namespace vela::models {
 
-namespace {
-
-VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
-
-fv::volScalarField readModelField(const ModelContext& mc, const std::string& name, io::FieldData& data) {
-    data = mc.caseRef.readField(name, mc.startTime);
-    return solvers::makeVolField<scalar>(mc.U.context(), data);
-}
-
-scalar coeff(const io::Dictionary& d, const char* key, scalar def) {
-    double v = def;
-    d.readIfPresent(key, v);
-    return static_cast<scalar>(v);
-}
-
-// dev(twoSymm(g)) && g
-VELA_HD inline scalar devTwoSymmDdot(const Tensor& g) {
-    Tensor t = g + transpose(g);
-    const scalar d = tr(t) / scalar(3);
-    t.xx -= d;
-    t.yy -= d;
-    t.zz -= d;
-    scalar s = 0;
-    for (int i = 0; i < 9; ++i) s += t[i] * g[i];
-    return s;
-}
-
-}  // namespace
+using detail::coeff;
+using detail::devTwoSymmDdot;
+using detail::maxS;
+using detail::readModelField;
 
 // ================================================================ base
 
@@ -72,6 +49,20 @@ fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar si
     parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = ni[c] * rs + nu; });
     parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = nb[b] * rs + nu; });
     return D;
+}
+
+fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const {
+    const std::string n = psi.name();
+    const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
+    const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
+    fv::fvScalarMatrix M = fv::fvm::div(phi_, psi, ds, gs);
+    if (svc_.transient()) {
+        M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                          static_cast<scalar>(svc_.deltaT0()));
+    }
+    M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
+                            schemes_.grad("grad(" + n + ")"));
+    return M;
 }
 
 void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
@@ -283,7 +274,6 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
 void KEpsilon::correct(bool finalIter) {
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
-    const bool transient = svc_.transient();
 
     const auto divU = fv::fvc::div(phi_);
     Array<scalar> G(nc);
@@ -296,20 +286,6 @@ void KEpsilon::correct(bool finalIter) {
     }
     epsilonWallFunction(G);
 
-    auto transport = [&](fv::volScalarField& psi, const fv::volScalarField& D) {
-        const std::string n = psi.name();
-        const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
-        const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
-        fv::fvScalarMatrix M = fv::fvm::div(phi_, psi, ds, gs);
-        if (transient) {
-            M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
-                              static_cast<scalar>(svc_.deltaT0()));
-        }
-        M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
-                                schemes_.grad("grad(" + n + ")"));
-        return M;
-    };
-
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();
     Array<scalar> sp(nc), susp(nc), su(nc);
@@ -320,7 +296,7 @@ void KEpsilon::correct(bool finalIter) {
     // Dissipation equation.
     {
         const auto D = diffusivity("DepsilonEff", sigmaEps_);
-        fv::fvScalarMatrix eqn = transport(epsilon_, D);
+        fv::fvScalarMatrix eqn = transportMatrix(epsilon_, D);
         const scalar C1 = C1_, C2 = C2_, C3 = C3_;
         const scalar* ei = epsilon_.internal().data();
         const scalar* g = G.data();
@@ -342,7 +318,7 @@ void KEpsilon::correct(bool finalIter) {
     // Turbulent kinetic energy equation.
     {
         const auto D = diffusivity("DkEff", sigmak_);
-        fv::fvScalarMatrix eqn = transport(k_, D);
+        fv::fvScalarMatrix eqn = transportMatrix(k_, D);
         const scalar* ei = epsilon_.internal().data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
