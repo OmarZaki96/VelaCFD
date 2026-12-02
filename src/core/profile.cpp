@@ -43,6 +43,7 @@ std::string shortName(const char* mangled) {
 struct Stat {
     long long count = 0;
     double seconds = 0;
+    double maxSeconds = 0;
 };
 std::map<std::string, Stat>& stats() {
     static std::map<std::string, Stat> s;
@@ -52,24 +53,45 @@ std::map<const char*, std::string>& nameCache() {
     static std::map<const char*, std::string> s;
     return s;
 }
+std::string& currentTag() {
+    static std::string t;
+    return t;
+}
 }  // namespace
 
 namespace prof {
-bool kernelTiming() {
-    static const bool on = [] {
+int level() {
+    static const int l = [] {
         const char* e = std::getenv("VELA_PROFILE");
-        return e && std::atoi(e) >= 2;
+        return e ? std::atoi(e) : 0;
     }();
-    return on;
+    return l;
+}
+
+bool kernelTiming() { return level() >= 2; }
+
+bool graphsDisabled() { return level() >= 3; }
+
+ScopedTag::ScopedTag(std::string tag) {
+    if (!kernelTiming()) return;
+    active_ = true;
+    previous_ = std::move(currentTag());
+    currentTag() = std::move(tag);
+}
+
+ScopedTag::~ScopedTag() {
+    if (active_) currentTag() = std::move(previous_);
 }
 
 void record(const char* name, double seconds) {
     auto& cache = nameCache();
     auto it = cache.find(name);
     if (it == cache.end()) it = cache.emplace(name, shortName(name)).first;
-    Stat& st = stats()[it->second];
+    const std::string& tag = currentTag();
+    Stat& st = stats()[tag.empty() ? it->second : tag + ": " + it->second];
     ++st.count;
     st.seconds += seconds;
+    if (seconds > st.maxSeconds) st.maxSeconds = seconds;
 }
 
 void report(std::ostream& os, double perDivisor, const char* perWhat, int top) {
@@ -80,12 +102,12 @@ void report(std::ostream& os, double perDivisor, const char* perWhat, int top) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.4g", total);
     os << "Kernel timing (VELA_PROFILE=2; each operation waits for the device; total " << buf << " s):\n";
-    os << "      total s   calls/" << perWhat << "   us/call  name\n";
+    os << "      total s   calls/" << perWhat << "   us/call    max us  name\n";
     for (int i = 0; i < static_cast<int>(v.size()) && i < top; ++i) {
         const Stat& st = v[i].second;
-        char line[128];
-        std::snprintf(line, sizeof(line), "    %9.4f %12.1f %9.1f  ", st.seconds, st.count / perDivisor,
-                      1e6 * st.seconds / static_cast<double>(st.count));
+        char line[160];
+        std::snprintf(line, sizeof(line), "    %9.4f %12.1f %9.1f %9.1f  ", st.seconds, st.count / perDivisor,
+                      1e6 * st.seconds / static_cast<double>(st.count), 1e6 * st.maxSeconds);
         os << line << v[i].first << "\n";
     }
 }

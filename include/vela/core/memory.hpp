@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <iosfwd>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -48,10 +49,29 @@ inline ExecCounters& execCounters() {
 // copy) waits for the device and its wall time is accumulated under `name`
 // (a mangled type name for kernels). Slows the run down; for diagnosis only.
 namespace prof {
+// VELA_PROFILE level (0 when unset).
+int level();
+// VELA_PROFILE >= 2: every launch and copy waits for the device and is timed.
 bool kernelTiming();
+// VELA_PROFILE >= 3: CapturedGraph runs its launches directly instead of
+// replaying a graph, so the kernels inside appear in the timing table.
+bool graphsDisabled();
+// While alive (and kernel timing is on), timed operations are recorded as
+// "tag: name", e.g. per multigrid level.
+class ScopedTag {
+public:
+    explicit ScopedTag(std::string tag);
+    ~ScopedTag();
+    ScopedTag(const ScopedTag&) = delete;
+    ScopedTag& operator=(const ScopedTag&) = delete;
+
+private:
+    bool active_ = false;
+    std::string previous_;
+};
 void record(const char* name, double seconds);
 // Writes the `top` entries with the largest total time.
-void report(std::ostream& os, double perDivisor, const char* perWhat, int top = 40);
+void report(std::ostream& os, double perDivisor, const char* perWhat, int top = 60);
 }  // namespace prof
 
 // Non-owning view passed by value into kernels.
