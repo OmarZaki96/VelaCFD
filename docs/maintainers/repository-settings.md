@@ -26,6 +26,23 @@ reproduced or audited.
 Renaming a CI job changes its check name: update the required checks in the
 same PR's follow-up, or PRs will wait forever on a check that never reports.
 
+## Keeping notifications quiet
+
+Automation pushes and opens PRs under the owner's account, so every CI run
+can produce an email. To keep volume low:
+
+- Batch related changes into one commit and one push. Avoid chains of small
+  pushes to a PR branch, since each push reruns about 9 checks.
+- Don't re-request reviews, re-assign, or post status comments on PRs. Status
+  belongs in the project thread, not on GitHub.
+- Re-run a failed job at most once.
+- Dependabot opens one grouped PR per month.
+- GPU runs (label-gated) only when needed.
+
+Recommended personal settings (github.com/settings/notifications):
+GitHub Actions → "Only notify for failed workflows", delivered on the web only;
+Dependabot alerts → weekly email digest.
+
 ## Security
 
 - Dependabot alerts and security updates enabled; Dependabot version updates
