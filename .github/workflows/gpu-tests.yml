@@ -98,7 +98,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
-          ci/gpu/prepare-cases.sh /opt/vela/cases --baseline
+          bash ci/gpu/prepare-cases.sh /opt/vela/cases --baseline
       - name: Package
         if: steps.count.outputs.ntests != '0'
         run: |
