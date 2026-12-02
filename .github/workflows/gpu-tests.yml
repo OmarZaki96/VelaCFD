@@ -68,7 +68,7 @@ jobs:
     outputs:
       ntests: ${{ steps.count.outputs.ntests }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install CMake
         run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
       - name: Configure and build
@@ -107,7 +107,7 @@ jobs:
       NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
       PK: ci/gpu/packet.py
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { sparse-checkout: ci/gpu }
       - uses: actions/download-artifact@v4
         with: { name: vela-build }
