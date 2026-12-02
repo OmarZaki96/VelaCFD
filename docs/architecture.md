@@ -69,7 +69,8 @@ linear solver needs; each launch or sync costs microseconds, which dominates
 on small meshes (issue #10). The solvers log wall time for setup, iterations
 and writing before `End`; with `VELA_PROFILE=1` they also log time per
 phase (momentum and pressure assembly and solve, turbulence), synchronising
-the device at each phase boundary.
+the device at each phase boundary, with the number of kernel launches, graph
+launches and host-waiting reductions per iteration (`execCounters()`).
 
 **Rule:** a source file that includes `exec.hpp` must be listed in
 `VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in

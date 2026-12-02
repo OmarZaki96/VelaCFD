@@ -73,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   per cycle instead of about 15 per level. The GAMG solver computes the
   residual and its norm in one kernel.
 - The solvers log the wall time of setup, iterations and writing before
-  `End`; `VELA_PROFILE=1` adds a per-phase breakdown.
+  `End`; `VELA_PROFILE=1` adds a per-phase breakdown of wall time, kernel
+  launches, graph launches and host-waiting reductions.
 - Each test has a time limit (`VELA_TEST_TIMEOUT`, 120 s), and
   `test_fv_div`'s oblique-step check runs 100 partially solved outer
   iterations instead of 400 fully solved ones (#10).

@@ -14,7 +14,6 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "vela/fv/fv_dicts.hpp"
@@ -152,7 +151,13 @@ protected:
     double setupSeconds_ = 0, writeSeconds_ = 0;
     long long nIterations_ = 0;
     bool profile_ = false;
-    std::vector<std::pair<std::string, double>> phaseSeconds_;
+    struct Phase {
+        std::string name;
+        double seconds = 0;
+        long long kernels = 0, graphs = 0, hostReductions = 0;
+    };
+    std::vector<Phase> phases_;
+    long long markKernels_ = 0, markGraphs_ = 0, markReductions_ = 0;
 };
 
 class SimpleSolver : public IncompressibleSolver {

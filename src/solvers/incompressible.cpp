@@ -216,6 +216,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Setup ends once the case is on the device.
     mem::synchronize();
     loopStart_ = lastMark_ = std::chrono::steady_clock::now();
+    markKernels_ = execCounters().kernels;
+    markGraphs_ = execCounters().graphs;
+    markReductions_ = execCounters().hostReductions;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
     const char* prof = std::getenv("VELA_PROFILE");
     profile_ = prof && *prof && std::string(prof) != "0";
@@ -268,15 +271,23 @@ void IncompressibleSolver::profileMark(const char* phase) {
     if (!profile_) return;
     mem::synchronize();
     const auto now = std::chrono::steady_clock::now();
-    const double dt = std::chrono::duration<double>(now - lastMark_).count();
-    lastMark_ = now;
-    for (auto& [name, t] : phaseSeconds_) {
-        if (name == phase) {
-            t += dt;
-            return;
-        }
+    const ExecCounters& c = execCounters();
+    Phase* ph = nullptr;
+    for (auto& q : phases_) {
+        if (q.name == phase) ph = &q;
     }
-    phaseSeconds_.emplace_back(phase, dt);
+    if (!ph) {
+        phases_.push_back(Phase{phase});
+        ph = &phases_.back();
+    }
+    ph->seconds += std::chrono::duration<double>(now - lastMark_).count();
+    ph->kernels += c.kernels - markKernels_;
+    ph->graphs += c.graphs - markGraphs_;
+    ph->hostReductions += c.hostReductions - markReductions_;
+    lastMark_ = now;
+    markKernels_ = c.kernels;
+    markGraphs_ = c.graphs;
+    markReductions_ = c.hostReductions;
 }
 
 void IncompressibleSolver::logTimingSummary() {
@@ -287,11 +298,16 @@ void IncompressibleSolver::logTimingSummary() {
          << nIterations_ << (algorithm_ == "SIMPLE" ? " iterations " : " time steps ") << fmt("%.4g", iter) << " s ("
          << fmt("%.4g", nIterations_ > 0 ? iter / static_cast<double>(nIterations_) : 0.0) << " s each), writing "
          << fmt("%.3g", writeSeconds_) << " s\n";
-    if (profile_ && !phaseSeconds_.empty()) {
-        log_ << "Profile (VELA_PROFILE, wall clock with device synchronisation):\n";
-        for (const auto& [name, t] : phaseSeconds_) {
-            log_ << "    " << name << ": " << fmt("%.4g", t) << " s (" << fmt("%.1f", loop > 0 ? 100.0 * t / loop : 0.0)
-                 << "%)\n";
+    if (profile_ && !phases_.empty()) {
+        const double nIt = nIterations_ > 0 ? static_cast<double>(nIterations_) : 1.0;
+        log_ << "Profile (VELA_PROFILE; wall clock with device synchronisation; counts per "
+             << (algorithm_ == "SIMPLE" ? "iteration" : "time step") << "):\n";
+        for (const auto& ph : phases_) {
+            log_ << "    " << ph.name << ": " << fmt("%.4g", ph.seconds) << " s ("
+                 << fmt("%.1f", loop > 0 ? 100.0 * ph.seconds / loop : 0.0) << "%), kernels "
+                 << fmt("%.0f", static_cast<double>(ph.kernels) / nIt) << ", graphs "
+                 << fmt("%.0f", static_cast<double>(ph.graphs) / nIt) << ", host-waiting reductions "
+                 << fmt("%.0f", static_cast<double>(ph.hostReductions) / nIt) << "\n";
         }
     }
     log_ << "\n";
@@ -629,7 +645,12 @@ void IncompressibleSolver::writeFields() {
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
-    if (profile_) lastMark_ = t1;  // writing is reported separately
+    if (profile_) {  // writing is reported separately
+        lastMark_ = t1;
+        markKernels_ = execCounters().kernels;
+        markGraphs_ = execCounters().graphs;
+        markReductions_ = execCounters().hostReductions;
+    }
 }
 
 }  // namespace vela::solvers

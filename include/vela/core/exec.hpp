@@ -33,6 +33,17 @@
 
 namespace vela {
 
+// Counts of work submitted from the host (for VELA_PROFILE): kernel
+// launches, CUDA graph launches, and reductions the host waits for.
+// Launches recorded into a graph are not counted; the graph launch is.
+struct ExecCounters {
+    long long kernels = 0, graphs = 0, hostReductions = 0;
+};
+inline ExecCounters& execCounters() {
+    static ExecCounters c;
+    return c;
+}
+
 #if defined(VELA_ENABLE_CUDA)
 namespace detail {
 template <class F>
@@ -184,9 +195,19 @@ struct MaxOp {
 }  // namespace detail
 #endif
 
+namespace detail {
+inline void countKernel() {
+#if defined(VELA_ENABLE_CUDA)
+    if (currentStream() != nullptr) return;  // being recorded into a graph
+#endif
+    ++execCounters().kernels;
+}
+}  // namespace detail
+
 template <class F>
 void parallel_for(label n, F f) {
     if (n <= 0) return;
+    detail::countKernel();
 #if defined(VELA_ENABLE_CUDA)
     // Cap the grid; the grid-stride loop covers the rest. 65535*256 threads is
     // far more than enough to saturate any current GPU.
@@ -204,6 +225,7 @@ void parallel_for(label n, F f) {
 template <class T, class F>
 T parallel_sum(label n, F f) {
     if (n <= 0) return T(0);
+    ++execCounters().hostReductions;
 #if defined(VELA_ENABLE_CUDA)
     return detail::reduce<T>(n, f, detail::SumOp{}, T(0));
 #else
@@ -218,6 +240,7 @@ T parallel_sum(label n, F f) {
 template <class T, class F>
 T parallel_max(label n, F f, T init) {
     if (n <= 0) return init;
+    ++execCounters().hostReductions;
 #if defined(VELA_ENABLE_CUDA)
     return detail::reduce<T>(n, f, detail::MaxOp{}, init);
 #else
@@ -237,6 +260,7 @@ T parallel_max(label n, F f, T init) {
 // with T{} as zero and operator+.
 template <class T, class F>
 void parallel_sum_to(label n, F f, T* out) {
+    detail::countKernel();
 #if defined(VELA_ENABLE_CUDA)
     detail::reduceTo<T>(n, f, detail::SumOp{}, T{}, out);
 #elif defined(_OPENMP)
@@ -281,6 +305,7 @@ public:
             key_ = key;
         }
         VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr));
+        ++execCounters().graphs;
 #else
         (void)key;
         record();
