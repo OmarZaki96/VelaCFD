@@ -26,14 +26,14 @@ on:
       gpu:
         description: "Which GPU"
         type: choice
-        options: [dev (RTX 4090), bench (A100), profile (A100 + Nsight Systems)]
+        options: [dev (RTX 4090), bench (A100), profile (A100 + solver profiler)]
         default: dev (RTX 4090)
       ctest_args:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
         default: ""
   # PRs run only when labelled "gpu-test" (RTX 4090), "gpu-bench" (A100) or
-  # "gpu-profile" (A100, fixed 100-iteration cases under Nsight Systems). There is
+  # "gpu-profile" (A100, fixed 100-iteration cases also run with VELA_PROFILE=1 and 2). There is
   # deliberately no push-to-main trigger: every GPU run costs money, so runs are
   # always asked for (label or manual dispatch).
   pull_request:
@@ -49,7 +49,7 @@ concurrency:
 
 env:
   # "true" for the gpu-profile label or the "profile" dispatch choice: timing cases run a fixed 100
-  # iterations and each is also run under Nsight Systems (reports uploaded as an artifact).
+  # iterations and each is also run with VELA_PROFILE=1 and 2 (logs uploaded as an artifact).
   PROFILE: ${{ contains(github.event.pull_request.labels.*.name, 'gpu-profile') || startsWith(inputs.gpu, 'profile') }}
   CUDA_ARCHS: "80;89"        # A100 + RTX 4090, so one build serves both
   STALL_SECONDS: 900

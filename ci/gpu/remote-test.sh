@@ -3,8 +3,7 @@
 # a free GitHub runner, so paid GPU time is spent only on running tests.
 # Expects /tmp/vela-build.tgz (copied in by the workflow).
 # Env: CTEST_ARGS, TEST_TIMEOUT (s per test), CASE_TIMEOUT (s per timing case),
-#      PROFILE=true to also run each case with VELA_PROFILE=1 and under Nsight Systems
-#      (logs and reports in /tmp/prof).
+#      PROFILE=true to also run each case with VELA_PROFILE=1 and =2 (logs in /tmp/prof).
 set -uo pipefail
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
@@ -24,27 +23,7 @@ ctest --output-on-failure --timeout "${TEST_TIMEOUT:-900}" ${CTEST_ARGS:-}
 rc=$?
 
 # Solver timing cases, prepared on the build runner by prepare-cases.sh.
-findNsys() {
-  command -v nsys && return
-  ls -d /opt/nvidia/nsight-systems*/*/bin/nsys /opt/nvidia/nsight-systems*/bin/nsys /usr/local/cuda*/bin/nsys \
-    /usr/lib/nsight-systems/bin/nsys 2>/dev/null | sort -V | tail -1
-}
-installNsys() {  # newest nsight-systems-YYYY package from the CUDA repo
-  local pkg; pkg=$(apt-cache search --names-only '^nsight-systems-20' | awk '{print $1}' | sort -V | tail -1)
-  [ -n "$pkg" ] || { echo "no nsight-systems package found"; return 1; }
-  echo "installing $pkg"
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$pkg" 2>&1 | tail -3
-}
 if [ "${PROFILE:-}" = true ] && [ -s /opt/vela/cases/cases.txt ]; then
-  NSYS=$(findNsys)
-  if [ -z "$NSYS" ]; then
-    echo "== Installing Nsight Systems"
-    $SUDO apt-get update -qq 2>&1 | grep -vi 'legacy trusted.gpg' | tail -5
-    installNsys
-    NSYS=$(findNsys)
-  fi
-  echo "nsys: ${NSYS:-NOT AVAILABLE}"; [ -z "$NSYS" ] || { "$NSYS" --version; "$NSYS" status -e 2>&1 | tail -n 20; }
-  echo "kernel $(uname -r); perf_event_paranoid $(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
   mkdir -p /tmp/prof
   for d in /opt/vela/cases/*/; do cp -r "$d" "${d%/}.prof"; done  # pristine copies for the profiled runs
 fi
@@ -71,37 +50,19 @@ if [ -s /opt/vela/cases/cases.txt ]; then
     echo "..."; grep -E '^ExecutionTime' "$c/log.$solver" | tail -3
     grep -E '^Timing \(wall clock\)' "$c/log.$solver" || true
     [ -d /tmp/prof ] && cp "$c/log.$solver" "/tmp/prof/$name.log.$solver"
-    if [ "${PROFILE:-}" = true ]; then  # the solver's own timers (VELA_PROFILE=1), on a pristine copy
-      echo "-- $name with VELA_PROFILE=1"
-      cp -r "$c.prof" "$c.vprof"
-      VELA_PROFILE=1 timeout "${CASE_TIMEOUT:-600}" "/opt/vela/build/$solver" -case "$c.vprof" > "/tmp/prof/$name.vprof.log.$solver" 2>&1 \
-        || echo "VELA_PROFILE run failed"
-      grep -E '^Timing \(wall clock\)' "/tmp/prof/$name.vprof.log.$solver" || true
-      sed -n '/^Profile/,/^End/p' "/tmp/prof/$name.vprof.log.$solver"
-    fi
-    if [ -n "${NSYS:-}" ]; then
-      echo "-- $name under nsys"
-      # On packet.ai A100 pods (2026-12-02) nsys 2026.5 and 2024.2 both segfaulted at
-      # start with every flag set tried, so only one retry, without OS-runtime tracing.
-      for attempt in 1 2; do
-        rm -rf "$c.nsys"; cp -r "$c.prof" "$c.nsys"
-        nflags=${NSYS_FLAGS:---trace=cuda,osrt --sample=none --cpuctxsw=none}
-        echo "nsys attempt $attempt: $NSYS profile $nflags"
-        ( cd "$c.nsys" && timeout "${CASE_TIMEOUT:-600}" "$NSYS" profile $nflags --stats=false \
-            --force-overwrite=true -o "/tmp/prof/$name" "/opt/vela/build/$solver" -case "$c.nsys" \
-            > "/tmp/prof/$name.nsys-run.log" 2>&1 ); nrc=$?
-        [ $nrc -eq 0 ] && [ -f "/tmp/prof/$name.nsys-rep" ] && break
-        echo "nsys failed (exit $nrc):"; grep -v '^\(Time = \|smoothSolver\|GAMG\|time step\|ExecutionTime\|$\)' "/tmp/prof/$name.nsys-run.log" | tail -n 15
-        if [ $attempt -eq 1 ]; then NSYS_FLAGS="--trace=cuda --sample=none --cpuctxsw=none"
-        else echo "giving up on nsys"; NSYS=""; fi
+    if [ "${PROFILE:-}" = true ]; then  # the solver's own profiler, on pristine copies
+      # VELA_PROFILE=1: per-phase times and counts. VELA_PROFILE=2: every kernel, copy and
+      # allocation waits for the device, ending in a "Kernel timing" table (slower run).
+      # Nsight Systems is not used: it segfaults at start on packet.ai pods (2026-12-02).
+      for lvl in 1 2; do
+        echo "-- $name with VELA_PROFILE=$lvl"
+        rm -rf "$c.vprof"; cp -r "$c.prof" "$c.vprof"
+        lg="/tmp/prof/$name.vprof$lvl.log.$solver"
+        VELA_PROFILE=$lvl timeout "${CASE_TIMEOUT:-600}" "/opt/vela/build/$solver" -case "$c.vprof" > "$lg" 2>&1 \
+          || echo "VELA_PROFILE=$lvl run failed"
+        grep -E '^Timing \(wall clock\)' "$lg" || true
+        if [ $lvl -eq 1 ]; then sed -n '/^Profile/,/^End/p' "$lg"; else sed -n '/^Kernel timing/,$p' "$lg"; fi
       done
-      if [ -f "/tmp/prof/$name.nsys-rep" ]; then
-        for r in cuda_api_sum cuda_gpu_kern_sum cuda_gpu_mem_time_sum cuda_gpu_mem_size_sum; do
-          "$NSYS" stats --force-export=true --report "$r" "/tmp/prof/$name.nsys-rep" > "/tmp/prof/$name.$r.txt" 2>&1
-          echo "---- $name: $r"
-          if [ "$r" = cuda_gpu_kern_sum ]; then head -n 32 "/tmp/prof/$name.$r.txt"; else cat "/tmp/prof/$name.$r.txt"; fi
-        done
-      fi
     fi
     if [ $crc -eq 124 ]; then status="TIMED OUT after ${CASE_TIMEOUT:-600}s"; rc=1
     elif [ $crc -ne 0 ]; then status="FAILED (exit $crc)"; rc=1
