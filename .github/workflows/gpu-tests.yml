@@ -86,9 +86,22 @@ jobs:
           n=$(ctest --test-dir /opt/vela/build -N | sed -n 's/^Total Tests: //p')
           echo "ntests=${n:-0}" >> "$GITHUB_OUTPUT"
           echo "Tests found: ${n:-0}"
+      - name: Prepare solver timing cases
+        # Meshes are generated here with OpenFOAM's blockMesh (free runner), so the
+        # paid GPU pod only runs VelaCFD on them. Skipped until the solvers exist.
+        if: steps.count.outputs.ntests != '0' && hashFiles('apps/velaSimple.cpp') != ''
+        continue-on-error: true
+        run: |
+          # The CUDA image excludes /usr/share/doc from packages; the tutorials live there.
+          apt-get install -y -qq --no-install-recommends \
+            -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
+            openfoam openfoam-examples >/dev/null
+          ci/gpu/prepare-cases.sh /opt/vela/cases
       - name: Package
         if: steps.count.outputs.ntests != '0'
-        run: tar -C /opt/vela -czf vela-build.tgz src build
+        run: |
+          dirs="src build"; [ -s /opt/vela/cases/cases.txt ] && dirs="$dirs cases"
+          tar -C /opt/vela -czf vela-build.tgz $dirs
       - uses: actions/upload-artifact@v4
         if: steps.count.outputs.ntests != '0'
         with:

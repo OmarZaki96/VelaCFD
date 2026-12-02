@@ -36,6 +36,17 @@ length of one test run. Everything here is set up to keep that bill small.
 | PR with the `gpu-bench` label | A100 |
 | Push to `main` that touches `src/`, `include/`, `tests/`, CMake or `ci/gpu/` | RTX 4090 |
 
+## Solver timing cases
+
+When the solvers exist, the build job also generates timing cases with OpenFOAM's
+`blockMesh` (`prepare-cases.sh`, on the free runner). After `ctest`, the pod runs
+each case and the log ends with a `Timing summary` giving the wall time and the
+last `Time =` line. Each case has a 10 min timeout. Currently:
+
+- `pitzDailyLaminar` (`velaSimple`): the pitzDaily tutorial, laminar, `nu 1e-3`,
+  no function objects. OpenFOAM v1912 `simpleFoam` converges in 253 iterations,
+  in 3.7 s on one CPU core.
+
 ## What the build expects
 
 - Top-level `CMakeLists.txt` with `VELA_ENABLE_CUDA` and `VELA_BUILD_TESTS` options.
