@@ -37,12 +37,21 @@ if [ -s /opt/vela/cases/cases.txt ]; then
     crc=$?
     t1=$(date +%s.%N)
     wall=$(awk "BEGIN{printf \"%.1f\", $t1-$t0}")
-    last=$(grep -E '^Time = ' "$c/log.$solver" | tail -1)
+    iters=$(grep -cE '^Time = ' "$c/log.$solver")
     tail -n 25 "$c/log.$solver"
     if [ $crc -eq 124 ]; then status="TIMED OUT after ${CASE_TIMEOUT:-600}s"; rc=1
     elif [ $crc -ne 0 ]; then status="FAILED (exit $crc)"; rc=1
     else status="ok"; fi
-    summary+="$name  $solver  wall ${wall}s  last '${last}'  $status"$'\n'
+    of=""
+    if [ -s /opt/vela/cases/openfoam-times.txt ]; then
+      read -r _ ofwall ofiters < <(grep "^$name " /opt/vela/cases/openfoam-times.txt) || true
+      if [ -n "${ofwall:-}" ]; then
+        of=$(awk -v w="$wall" -v n="$iters" -v ow="$ofwall" -v on="$ofiters" 'BEGIN{
+          s = (n>0 && on>0) ? sprintf("%.1fx per iteration", (ow/on)/(w/n)) : "n/a";
+          printf "| OpenFOAM 1 core %ss, %s it | speedup %.1fx total, %s", ow, on, ow/w, s}')
+      fi
+    fi
+    summary+="$name  $solver  GPU ${wall}s, $iters it  $of  [$status]"$'\n'
   done < /opt/vela/cases/cases.txt
   echo "== Timing summary"
   printf '%s' "$summary"

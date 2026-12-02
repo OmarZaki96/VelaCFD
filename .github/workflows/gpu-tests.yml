@@ -11,11 +11,13 @@
 # auto-shutdown). A stopped pod still bills, so pods are only ever terminated.
 #
 # Needs repo secret PACKET_API_KEY. Optional repo variables:
-#   PACKET_GPU_DEV   (default "4090 Dedicated|4090 Dynamic")
-#   PACKET_GPU_BENCH (default "A100 PCIe Dedicated|A100 PCIe Dynamic")
+#   PACKET_GPU_DEV   (default "4090 Dedicated")
+#   PACKET_GPU_BENCH (default "A100 PCIe Dedicated")
 # '|'-separated product-name matches, tried in order; the first with capacity is
-# rented. "Dynamic" (pooled) pods share a GPU through a proxy and may wait for it,
-# so Dedicated comes first and the "Wait for GPU" step gives up after 3 minutes.
+# rented. If none has capacity, nothing is rented and the run ends with a warning
+# (not a failure). Pooled "Dynamic" pods are left out by default: on 2026-12-02 the
+# pooled 4090 never got its shared GPU in four tries; "Wait for GPU" gives up after
+# 3 minutes if one is used anyway.
 name: GPU tests
 
 on:
@@ -96,7 +98,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
-          ci/gpu/prepare-cases.sh /opt/vela/cases
+          ci/gpu/prepare-cases.sh /opt/vela/cases --baseline
       - name: Package
         if: steps.count.outputs.ntests != '0'
         run: |
@@ -130,14 +132,17 @@ jobs:
         run: |
           [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
           echo "Wallet: \$$($PK wallet)"
-          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated|A100 PCIe Dynamic' }}"
-          else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated|4090 Dynamic' }}"; fi
+          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
+          else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated' }}"; fi
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
           kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
           echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
-          read -r id cents pname < <($PK launch-any "$NAME" "$kid" "$want")
-          [ -n "$id" ] || exit 1
+          if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
+            echo "::warning::No GPU capacity for '$want' right now; nothing was rented and the GPU steps are skipped."
+            exit 0
+          fi
+          read -r id cents pname <<< "$out"
           echo "id=$id" >> "$GITHUB_OUTPUT"
           echo "Launched pod $id: $pname at $cents cents/hr"
           $PK wait "$id" 600
@@ -148,18 +153,21 @@ jobs:
           echo "DEST=$user@$ip" >> "$GITHUB_ENV"
 
       - name: Wait for SSH
+        if: steps.launch.outputs.id != ''
         timeout-minutes: 6
         run: |
           for i in $(seq 1 30); do $SSH true && exit 0; sleep 10; done
           echo "::error::pod never became reachable over SSH"; exit 1
 
       - name: Wait for GPU
+        if: steps.launch.outputs.id != ''
         # Fail fast (and terminate) if the pod's GPU isn't usable within 3 minutes,
         # instead of paying while the test step waits for it.
         timeout-minutes: 4
         run: $SSH "timeout 180 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv"
 
       - name: Run tests on GPU
+        if: steps.launch.outputs.id != ''
         timeout-minutes: 30
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"

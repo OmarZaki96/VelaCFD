@@ -44,8 +44,12 @@ each case and the log ends with a `Timing summary` giving the wall time and the
 last `Time =` line. Each case has a 10 min timeout. Currently:
 
 - `pitzDailyLaminar` (`velaSimple`): the pitzDaily tutorial, laminar, `nu 1e-3`,
-  no function objects. OpenFOAM v1912 `simpleFoam` converges in 253 iterations,
-  in 3.7 s on one CPU core.
+  no function objects, run to convergence (OpenFOAM v1912: 253 iterations).
+- `pitzDailyLaminar1M` (`velaSimple`): the same, refined 9x9 in-plane (~0.99M
+  cells), a fixed 100 SIMPLE iterations.
+
+The build runner also times OpenFOAM `simpleFoam` on each case (one core), and the
+summary reports the GPU speedup in total and per iteration.
 
 ## What the build expects
 
@@ -60,10 +64,11 @@ last `Time =` line. Each case has a 10 min timeout. Currently:
 ## Settings
 
 - Secret `PACKET_API_KEY` (required).
-- Variables `PACKET_GPU_DEV` (default `4090 Dedicated|4090 Dynamic`) and
-  `PACKET_GPU_BENCH` (default `A100 PCIe Dedicated|A100 PCIe Dynamic`), optional:
-  `|`-separated substrings of packet.ai product names, tried in order. If none has
-  capacity, the run fails before renting anything.
+- Variables `PACKET_GPU_DEV` (default `4090 Dedicated`) and `PACKET_GPU_BENCH`
+  (default `A100 PCIe Dedicated`), optional: `|`-separated substrings of packet.ai
+  product names, tried in order. If none has capacity, nothing is rented and the
+  run ends with a warning instead of a failure. Pooled "Dynamic" pods are left out
+  by default because the pooled 4090 never got its GPU in four tries.
 
 ## Talking to packet.ai by hand
 
