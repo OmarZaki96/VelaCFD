@@ -8,8 +8,10 @@ length of one test run. Everything here is set up to keep that bill small.
 1. **Build on a free GitHub runner.** `nvcc` compiles without a GPU, so the
    code is built for both the RTX 4090 (`sm_89`) and the A100 (`sm_80`) on
    GitHub's machines. If the build fails, or there are no tests yet, no GPU is rented.
-2. **Rent one GPU only to run tests.** The workflow launches a machine, the
-   machine downloads the prebuilt tree, runs `ctest`, and is **terminated**.
+2. **Rent one GPU only to run tests.** `packet.py` picks the cheapest available
+   hourly product matching the wanted GPU, registers a one-off SSH key, launches a
+   pod named `velacfd-ci-<run>`, copies the prebuilt tree over SSH, runs `ctest`,
+   then **terminates** the pod and deletes the SSH key.
 3. **Guards:**
    - the GPU job has a 45 min timeout,
    - the test step stops if it prints nothing for 15 min (`stall-guard.sh`),
@@ -17,7 +19,8 @@ length of one test run. Everything here is set up to keep that bill small.
    - termination runs even when the job fails or is cancelled, with retries,
    - `gpu-reaper.yml` terminates any `velacfd-ci-*` machine older than 90 min
      every 3 hours,
-   - the packet.ai team budget is the final hard stop.
+   - the packet.ai budget is the final hard stop: $50/month, $10/day, alerts at
+     50/80/100%, auto-shutdown on.
 
    Stopped packet.ai machines still bill, so machines are always terminated,
    never stopped.
@@ -32,7 +35,7 @@ length of one test run. Everything here is set up to keep that bill small.
 
 ## What the build expects
 
-- Top-level `CMakeLists.txt` with a `VELACFD_BUILD_TESTS` option.
+- Top-level `CMakeLists.txt` with `VELA_ENABLE_CUDA` and `VELA_BUILD_TESTS` options.
 - Tests registered with CTest (`add_test`). The build tree runs at
   `/opt/vela/build` with sources at `/opt/vela/src` on both machines.
 - The CUDA runtime is linked statically (`CMAKE_CUDA_RUNTIME_LIBRARY=Static`), so
@@ -43,6 +46,14 @@ length of one test run. Everything here is set up to keep that bill small.
 ## Settings
 
 - Secret `PACKET_API_KEY` (required).
-- Variables `PACKET_GPU_DEV`, `PACKET_GPU_BENCH`, `PACKET_REGION` (optional), in
-  case packet.ai's GPU names differ from `rtx-4090` and `a100-80gb`. The run log
-  prints `packet gpus` so the right names can be read off it.
+- Variables `PACKET_GPU_DEV` (default `4090`) and `PACKET_GPU_BENCH` (default
+  `A100`), optional: a substring of the packet.ai product name to rent. If nothing
+  matches, the run fails before renting anything and lists the product names.
+
+## Talking to packet.ai by hand
+
+`ci/gpu/packet.py` is a stdlib-only client for the packet.ai REST API
+(`https://dash.packet.ai/api/v2`, docs at `https://dash.packet.ai/llms-full.txt`).
+With `PACKET_API_KEY` set: `packet.py wallet`, `packet.py pick 4090`,
+`packet.py find <name>`, `packet.py terminate <id>`, `packet.py reap 0` (terminates
+every CI pod now).
