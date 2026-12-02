@@ -1,0 +1,21 @@
+# Categories for automatically generated release notes.
+changelog:
+  exclude:
+    labels:
+      - duplicate
+      - wontfix
+  categories:
+    - title: Breaking changes
+      labels: [breaking-change]
+    - title: New features
+      labels: [type:feature]
+    - title: Performance
+      labels: [type:performance]
+    - title: Bug fixes
+      labels: [type:bug]
+    - title: OpenFOAM compatibility
+      labels: [openfoam-compat]
+    - title: Documentation
+      labels: [type:docs]
+    - title: Other changes
+      labels: ["*"]
