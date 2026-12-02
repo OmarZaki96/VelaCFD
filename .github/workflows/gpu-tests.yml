@@ -26,7 +26,7 @@ on:
       gpu:
         description: "Which GPU"
         type: choice
-        options: [dev (RTX 4090), bench (A100)]
+        options: [dev (RTX 4090), bench (A100), profile (A100 + Nsight Systems)]
         default: dev (RTX 4090)
       ctest_args:
         description: "Extra ctest args (e.g. -R cavity)"
@@ -48,9 +48,9 @@ concurrency:
   cancel-in-progress: true   # a newer push cancels the old run; its pod is still terminated
 
 env:
-  # "true" when the PR carries the gpu-profile label: timing cases run a fixed 100
+  # "true" for the gpu-profile label or the "profile" dispatch choice: timing cases run a fixed 100
   # iterations and each is also run under Nsight Systems (reports uploaded as an artifact).
-  PROFILE: ${{ contains(github.event.pull_request.labels.*.name, 'gpu-profile') }}
+  PROFILE: ${{ contains(github.event.pull_request.labels.*.name, 'gpu-profile') || startsWith(inputs.gpu, 'profile') }}
   CUDA_ARCHS: "80;89"        # A100 + RTX 4090, so one build serves both
   STALL_SECONDS: 900
 
