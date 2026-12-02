@@ -1,0 +1,58 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vela/core/config.hpp"
+#include "vela/core/vector.hpp"
+
+namespace vela {
+
+// A boundary patch: a contiguous range of boundary faces, exactly as in
+// OpenFOAM's constant/polyMesh/boundary file.
+struct Patch {
+    std::string name;
+    std::string type;  // "patch", "wall", "symmetryPlane", "empty", "cyclic", ...
+    label start{0};    // first face index (global face numbering)
+    label size{0};     // number of faces
+};
+
+// Host-side mesh topology in OpenFOAM polyMesh layout:
+//  - faces are polygons (vertex lists, stored CSR-style),
+//  - every face has an owner cell; internal faces also have a neighbour,
+//  - internal faces come first, ordered upper-triangular (by owner, then
+//    neighbour), with owner < neighbour and the face normal pointing from
+//    owner to neighbour,
+//  - boundary faces follow, grouped by patch, normals pointing outwards.
+// This is the format read from and written to OpenFOAM cases; the GPU solver
+// works on the derived FvMesh.
+struct PolyMesh {
+    std::vector<Vec3> points;
+    std::vector<label> faceOffsets;   // size nFaces()+1
+    std::vector<label> faceVertices;  // point indices, faceOffsets-delimited
+    std::vector<label> owner;         // size nFaces()
+    std::vector<label> neighbour;     // size nInternalFaces()
+    std::vector<Patch> patches;
+    label nCells{0};
+
+    label nPoints() const { return static_cast<label>(points.size()); }
+    label nFaces() const { return static_cast<label>(owner.size()); }
+    label nInternalFaces() const { return static_cast<label>(neighbour.size()); }
+    label nBoundaryFaces() const { return nFaces() - nInternalFaces(); }
+
+    // Number of vertices of face f and pointer to them.
+    label faceSize(label f) const { return faceOffsets[f + 1] - faceOffsets[f]; }
+    const label* face(label f) const { return faceVertices.data() + faceOffsets[f]; }
+
+    // Validate structural invariants (sizes, index ranges, upper-triangular
+    // ordering, patch coverage). Throws std::runtime_error with a description
+    // of the first problem found.
+    void validate() const;
+
+    // Index of the patch containing boundary face f, or -1 for internal faces.
+    label whichPatch(label f) const;
+};
+
+}  // namespace vela

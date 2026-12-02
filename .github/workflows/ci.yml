@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  cpu:
+    name: CPU backend (${{ matrix.compiler }}, ${{ matrix.precision }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        compiler: [gcc, clang]
+        precision: [double, single]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenMP for clang
+        if: matrix.compiler == 'clang'
+        run: sudo apt-get update && sudo apt-get install -y libomp-dev
+      - name: Configure
+        run: |
+          if [ "${{ matrix.compiler }}" = clang ]; then export CC=clang CXX=clang++; fi
+          SP=OFF; [ "${{ matrix.precision }}" = single ] && SP=ON
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_SINGLE_PRECISION=$SP \
+                -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure
+
+  cuda-compile:
+    # GitHub-hosted runners have no GPU: this job checks that the CUDA
+    # backend compiles and links. GPU execution tests run on rented GPUs.
+    name: CUDA backend (compile only, CUDA ${{ matrix.cuda }})
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:${{ matrix.cuda }}-devel-ubuntu24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        cuda: ["12.6.3", "12.9.1"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CMake
+        run: apt-get update && apt-get install -y --no-install-recommends cmake g++ make
+      - name: Configure
+        run: cmake -S . -B build -DVELA_ENABLE_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="80;89"
+      - name: Build
+        run: cmake --build build -j

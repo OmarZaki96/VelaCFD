@@ -1,0 +1,147 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/mesh/geometry.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace vela {
+
+namespace {
+constexpr scalar vSmall = std::numeric_limits<scalar>::min() * 1e3;
+constexpr scalar pi = 3.14159265358979323846;
+}  // namespace
+
+MeshGeometry computeGeometry(const PolyMesh& mesh) {
+    const label nF = mesh.nFaces();
+    const label nC = mesh.nCells;
+    MeshGeometry g;
+    g.faceCentres.resize(nF);
+    g.faceAreas.resize(nF);
+    g.cellCentres.assign(nC, Vec3{});
+    g.cellVolumes.assign(nC, 0);
+
+    // Faces: triangles fanned around the vertex average (OpenFOAM
+    // primitiveMeshFaceCentresAndAreas). Triangles are exact.
+    for (label f = 0; f < nF; ++f) {
+        const label n = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        if (n == 3) {
+            const Vec3 &a = mesh.points[v[0]], &b = mesh.points[v[1]], &c = mesh.points[v[2]];
+            g.faceCentres[f] = (a + b + c) / scalar(3);
+            g.faceAreas[f] = scalar(0.5) * cross(b - a, c - a);
+            continue;
+        }
+        Vec3 est{};
+        for (label k = 0; k < n; ++k) est += mesh.points[v[k]];
+        est /= scalar(n);
+
+        Vec3 sumN{}, sumNc{};
+        scalar sumA = 0;
+        // Reference normal for orienting triangle areas.
+        for (label k = 0; k < n; ++k) {
+            const Vec3& p = mesh.points[v[k]];
+            const Vec3& q = mesh.points[v[(k + 1) % n]];
+            sumN += cross(q - p, est - p);
+        }
+        for (label k = 0; k < n; ++k) {
+            const Vec3& p = mesh.points[v[k]];
+            const Vec3& q = mesh.points[v[(k + 1) % n]];
+            const Vec3 c = p + q + est;
+            const Vec3 nTri = cross(q - p, est - p);
+            const scalar a = dot(nTri, sumN);  // signed, weighted by orientation
+            sumA += a;
+            sumNc += a * c;
+        }
+        g.faceAreas[f] = scalar(0.5) * sumN;
+        g.faceCentres[f] = (std::abs(sumA) < vSmall) ? est : sumNc / (scalar(3) * sumA);
+    }
+
+    // Cells: pyramids from each face to the face-centre average
+    // (OpenFOAM primitiveMeshCellCentresAndVols).
+    std::vector<Vec3> cEst(nC, Vec3{});
+    std::vector<label> nCellFaces(nC, 0);
+    for (label f = 0; f < nF; ++f) {
+        cEst[mesh.owner[f]] += g.faceCentres[f];
+        ++nCellFaces[mesh.owner[f]];
+    }
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        cEst[mesh.neighbour[f]] += g.faceCentres[f];
+        ++nCellFaces[mesh.neighbour[f]];
+    }
+    for (label c = 0; c < nC; ++c) cEst[c] /= scalar(std::max<label>(nCellFaces[c], 1));
+
+    auto addPyramid = [&](label c, scalar pyr3Vol, const Vec3& Cf) {
+        const Vec3 pc = scalar(0.75) * Cf + scalar(0.25) * cEst[c];
+        g.cellCentres[c] += pyr3Vol * pc;
+        g.cellVolumes[c] += pyr3Vol;
+    };
+    for (label f = 0; f < nF; ++f) {
+        const label o = mesh.owner[f];
+        addPyramid(o, std::max(dot(g.faceAreas[f], g.faceCentres[f] - cEst[o]), vSmall), g.faceCentres[f]);
+    }
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        const label n = mesh.neighbour[f];
+        addPyramid(n, std::max(dot(g.faceAreas[f], cEst[n] - g.faceCentres[f]), vSmall), g.faceCentres[f]);
+    }
+    for (label c = 0; c < nC; ++c) {
+        if (std::abs(g.cellVolumes[c]) > vSmall) {
+            g.cellCentres[c] /= g.cellVolumes[c];
+        } else {
+            g.cellCentres[c] = cEst[c];
+        }
+        g.cellVolumes[c] /= scalar(3);
+    }
+    return g;
+}
+
+MeshQuality checkMesh(const PolyMesh& mesh, const MeshGeometry& g) {
+    MeshQuality q;
+    const label nC = mesh.nCells;
+    q.minVolume = std::numeric_limits<scalar>::max();
+    for (label c = 0; c < nC; ++c) {
+        q.minVolume = std::min(q.minVolume, g.cellVolumes[c]);
+        q.maxVolume = std::max(q.maxVolume, g.cellVolumes[c]);
+        q.totalVolume += g.cellVolumes[c];
+    }
+
+    // Non-orthogonality and skewness over internal faces.
+    scalar sumNonOrth = 0;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        const Vec3& Co = g.cellCentres[mesh.owner[f]];
+        const Vec3& Cn = g.cellCentres[mesh.neighbour[f]];
+        const Vec3 d = Cn - Co;
+        const Vec3& Sf = g.faceAreas[f];
+        const scalar cosTheta = dot(d, Sf) / (mag(d) * mag(Sf) + vSmall);
+        const scalar deg = std::acos(std::clamp(cosTheta, scalar(-1), scalar(1))) * scalar(180) / pi;
+        q.maxNonOrthogonality = std::max(q.maxNonOrthogonality, deg);
+        sumNonOrth += deg;
+
+        // Skewness: distance from the face centre to where the owner-neighbour
+        // line crosses the face plane, relative to |d| (OpenFOAM's faceSkewness).
+        const scalar dOwn = dot(Sf, g.faceCentres[f] - Co);
+        const scalar dNei = dot(Sf, Cn - g.faceCentres[f]);
+        const Vec3 xi = (dOwn * Cn + dNei * Co) / (dOwn + dNei + vSmall);
+        q.maxSkewness = std::max(q.maxSkewness, mag(g.faceCentres[f] - xi) / (mag(d) + vSmall));
+    }
+    if (mesh.nInternalFaces() > 0) q.avgNonOrthogonality = sumNonOrth / scalar(mesh.nInternalFaces());
+
+    // Openness: sum of outward area vectors should vanish for a closed cell.
+    std::vector<Vec3> sumSf(nC, Vec3{});
+    std::vector<scalar> sumMagSf(nC, 0);
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        sumSf[mesh.owner[f]] += g.faceAreas[f];
+        sumMagSf[mesh.owner[f]] += mag(g.faceAreas[f]);
+    }
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        sumSf[mesh.neighbour[f]] -= g.faceAreas[f];
+        sumMagSf[mesh.neighbour[f]] += mag(g.faceAreas[f]);
+    }
+    for (label c = 0; c < nC; ++c) {
+        q.maxCellOpenness = std::max(q.maxCellOpenness, mag(sumSf[c]) / (sumMagSf[c] + vSmall));
+    }
+    return q;
+}
+
+}  // namespace vela

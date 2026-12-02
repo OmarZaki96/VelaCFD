@@ -1,0 +1,113 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <cstddef>
+#include <type_traits>
+#include <utility>
+#include <vector>
+
+#include "vela/core/config.hpp"
+
+namespace vela {
+
+// Raw allocation in the active backend's memory space (device memory for the
+// CUDA backend, host memory for the CPU backend). Implemented in
+// src/core/memory.cpp, which is the only file that talks to the CUDA runtime
+// for memory management.
+namespace mem {
+void* allocate(std::size_t bytes);
+void deallocate(void* ptr) noexcept;
+void copyHostToBackend(void* dst, const void* src, std::size_t bytes);
+void copyBackendToHost(void* dst, const void* src, std::size_t bytes);
+void copyBackendToBackend(void* dst, const void* src, std::size_t bytes);
+void synchronize();
+const char* backendName();
+}  // namespace mem
+
+// Non-owning view passed by value into kernels.
+template <class T>
+struct Span {
+    T* ptr{nullptr};
+    label n{0};
+
+    Span() = default;
+    VELA_HD Span(T* p, label size) : ptr(p), n(size) {}
+    // Span<T> converts to Span<const T>.
+    template <class U, class = std::enable_if_t<std::is_same_v<const U, T>>>
+    VELA_HD Span(const Span<U>& o) : ptr(o.ptr), n(o.n) {}
+
+    VELA_HD T& operator[](label i) const { return ptr[i]; }
+    VELA_HD label size() const { return n; }
+    VELA_HD T* data() const { return ptr; }
+};
+
+// Owning, move-only array in backend memory. Contents are only accessible on
+// the host through explicit copies, which keeps host<->device traffic visible
+// in the code.
+template <class T>
+class Array {
+public:
+    Array() = default;
+    explicit Array(label n) { resize(n); }
+    explicit Array(const std::vector<T>& host) { assign(host); }
+
+    Array(const Array&) = delete;
+    Array& operator=(const Array&) = delete;
+    Array(Array&& o) noexcept : ptr_(std::exchange(o.ptr_, nullptr)), n_(std::exchange(o.n_, 0)) {}
+    Array& operator=(Array&& o) noexcept {
+        if (this != &o) {
+            release();
+            ptr_ = std::exchange(o.ptr_, nullptr);
+            n_ = std::exchange(o.n_, 0);
+        }
+        return *this;
+    }
+    ~Array() { release(); }
+
+    void resize(label n) {
+        if (n == n_) return;
+        release();
+        if (n > 0) ptr_ = static_cast<T*>(mem::allocate(sizeof(T) * static_cast<std::size_t>(n)));
+        n_ = n;
+    }
+
+    void assign(const std::vector<T>& host) {
+        resize(static_cast<label>(host.size()));
+        if (n_ > 0) mem::copyHostToBackend(ptr_, host.data(), bytes());
+    }
+
+    std::vector<T> toHost() const {
+        std::vector<T> out(static_cast<std::size_t>(n_));
+        if (n_ > 0) mem::copyBackendToHost(out.data(), ptr_, bytes());
+        return out;
+    }
+
+    Array clone() const {
+        Array c(n_);
+        if (n_ > 0) mem::copyBackendToBackend(c.ptr_, ptr_, bytes());
+        return c;
+    }
+
+    label size() const { return n_; }
+    bool empty() const { return n_ == 0; }
+    std::size_t bytes() const { return sizeof(T) * static_cast<std::size_t>(n_); }
+    T* data() { return ptr_; }
+    const T* data() const { return ptr_; }
+
+    Span<T> span() { return {ptr_, n_}; }
+    Span<const T> span() const { return {ptr_, n_}; }
+    Span<const T> cspan() const { return {ptr_, n_}; }
+
+private:
+    void release() noexcept {
+        if (ptr_) mem::deallocate(ptr_);
+        ptr_ = nullptr;
+        n_ = 0;
+    }
+
+    T* ptr_{nullptr};
+    label n_{0};
+};
+
+}  // namespace vela

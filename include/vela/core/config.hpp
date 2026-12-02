@@ -1,0 +1,44 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <cstdint>
+
+// ---------------------------------------------------------------------------
+// Host/device annotations.
+//
+// Kernel bodies are written once as lambdas annotated with VELA_HD and run on
+// either backend (CUDA or the CPU reference backend). Any translation unit
+// that launches kernels (includes vela/core/exec.hpp) must be compiled by nvcc
+// when VELA_ENABLE_CUDA is set; CMake does that via vela_cuda_sources().
+// ---------------------------------------------------------------------------
+#if defined(__CUDACC__)
+#define VELA_HD __host__ __device__
+#define VELA_DEVICE __device__
+#define VELA_LAMBDA [=] __host__ __device__
+#else
+#define VELA_HD
+#define VELA_DEVICE
+#define VELA_LAMBDA [=]
+#endif
+
+
+namespace vela {
+
+// Index type for cells, faces and points. 32-bit like OpenFOAM's default
+// WM_LABEL_SIZE=32; halves index bandwidth compared with 64-bit and covers
+// meshes up to ~2 billion cells per GPU, far beyond device memory limits.
+using label = std::int32_t;
+
+// Floating-point type for fields and geometry. Double by default: CFD pressure
+// solves need FP64 to converge reliably. Single precision is available for
+// experiments and for mixed-precision components later.
+#if defined(VELA_SINGLE_PRECISION)
+using scalar = float;
+#else
+using scalar = double;
+#endif
+
+inline constexpr const char* versionString = "0.0.1";
+
+}  // namespace vela

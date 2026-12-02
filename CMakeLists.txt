@@ -1,0 +1,106 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(VelaCFD VERSION 0.0.1 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+
+option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
+option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
+option(VELA_BUILD_TESTS "Build unit tests" ON)
+option(VELA_ENABLE_OPENMP "Use OpenMP in the CPU backend" ON)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+if(VELA_ENABLE_CUDA)
+  # Default targets: A100 (80), RTX 30xx (86), RTX 40xx (89), H100 (90).
+  if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
+    set(CMAKE_CUDA_ARCHITECTURES 80 86 89 90)
+  endif()
+  # Static CUDA runtime: binaries run on any machine with a driver, no toolkit needed.
+  if(NOT DEFINED CMAKE_CUDA_RUNTIME_LIBRARY)
+    set(CMAKE_CUDA_RUNTIME_LIBRARY Static)
+  endif()
+  enable_language(CUDA)
+  set(CMAKE_CUDA_STANDARD 17)
+  set(CMAKE_CUDA_STANDARD_REQUIRED ON)
+  find_package(CUDAToolkit REQUIRED)
+endif()
+
+if(NOT VELA_ENABLE_CUDA AND VELA_ENABLE_OPENMP)
+  find_package(OpenMP)
+endif()
+
+# ---------------------------------------------------------------------------
+# Sources.
+#   VELA_HOST_SOURCES: plain C++ (parsing, mesh topology, setup code).
+#   VELA_CUDA_SOURCES: files that launch kernels (include vela/core/exec.hpp);
+#                      compiled by nvcc in CUDA builds, by the C++ compiler in
+#                      CPU builds.
+# Add new files to the matching list.
+# ---------------------------------------------------------------------------
+set(VELA_HOST_SOURCES
+  src/mesh/poly_mesh.cpp
+  src/mesh/geometry.cpp
+  src/mesh/box_mesh.cpp
+)
+set(VELA_CUDA_SOURCES
+  src/core/memory.cpp
+  src/mesh/fv_mesh.cpp
+)
+
+# Marks sources as CUDA when the CUDA backend is enabled.
+function(vela_cuda_sources)
+  if(VELA_ENABLE_CUDA)
+    set_source_files_properties(${ARGN} PROPERTIES LANGUAGE CUDA)
+  endif()
+endfunction()
+vela_cuda_sources(${VELA_CUDA_SOURCES})
+
+add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
+add_library(Vela::vela ALIAS vela)
+target_include_directories(vela PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_compile_features(vela PUBLIC cxx_std_17)
+
+set(_vela_warn_cxx -Wall -Wextra -Wpedantic)
+target_compile_options(vela PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${_vela_warn_cxx}>)
+
+if(VELA_SINGLE_PRECISION)
+  target_compile_definitions(vela PUBLIC VELA_SINGLE_PRECISION)
+endif()
+
+if(VELA_ENABLE_CUDA)
+  target_compile_definitions(vela PUBLIC VELA_ENABLE_CUDA)
+  target_link_libraries(vela PUBLIC CUDA::cudart_static)
+  target_compile_options(vela PUBLIC
+    $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda --expt-relaxed-constexpr>)
+  set_target_properties(vela PROPERTIES CUDA_SEPARABLE_COMPILATION OFF)
+elseif(OpenMP_CXX_FOUND)
+  target_link_libraries(vela PUBLIC OpenMP::OpenMP_CXX)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+if(VELA_BUILD_TESTS)
+  enable_testing()
+  # vela_add_test(<name> <source>...): one executable per test; sources are
+  # compiled as CUDA in GPU builds so tests may launch kernels.
+  function(vela_add_test name)
+    vela_cuda_sources(${ARGN})
+    add_executable(${name} ${ARGN})
+    target_link_libraries(${name} PRIVATE vela)
+    target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests)
+    add_test(NAME ${name} COMMAND ${name})
+  endfunction()
+  add_subdirectory(tests)
+endif()
+
+if(VELA_ENABLE_CUDA)
+  set(_vela_backend "cuda (archs: ${CMAKE_CUDA_ARCHITECTURES})")
+else()
+  set(_vela_backend "cpu")
+endif()
+message(STATUS "VelaCFD ${PROJECT_VERSION}: backend=${_vela_backend} single_precision=${VELA_SINGLE_PRECISION}")

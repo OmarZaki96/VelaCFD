@@ -1,0 +1,101 @@
+# VelaCFD architecture
+
+This document records the design decisions that every module builds on.
+Change it in the same PR as any change to these rules.
+
+## Goals
+
+1. **GPU-resident.** After start-up, the mesh, fields, matrices and solver
+   workspaces stay in GPU memory. Host-device copies happen only for I/O,
+   logging of scalar residuals, and boundary-condition dispatch metadata.
+2. **OpenFOAM-compatible.** Cases are read and written in OpenFOAM's format,
+   and numerics follow OpenFOAM's definitions (geometry, interpolation
+   weights, schemes, boundary conditions, solver controls), so results can be
+   compared directly and users can migrate without rewriting cases.
+3. **One kernel source, two backends.** Every kernel is written once and runs
+   on CUDA or on the CPU reference backend. The CPU build lets tests run in CI
+   without a GPU and gives a reference for debugging GPU results.
+4. **Deterministic.** The same case on the same GPU gives bitwise-identical
+   results run to run. Reductions use fixed-order trees; face-to-cell
+   accumulation uses gather loops instead of atomics.
+
+## Layers
+
+```
+apps/        solver executables (velaSimple, velaPimple, ...)       [later]
+models/      turbulence, transport                                    [later]
+fv/          fvc/fvm operators, schemes, boundary conditions         [numerics thread]
+linalg/      LDU matrix, Krylov solvers, preconditioners, AMG        [numerics thread]
+io/          OpenFOAM dictionaries, polyMesh, fields, time folders   [I/O thread]
+mesh/        PolyMesh (topology) -> FvMesh (device geometry)
+core/        config types, Vec3, Array/Span memory, parallel_for
+```
+
+Lower layers never include higher ones.
+
+## Core (`include/vela/core`)
+
+- `config.hpp`: `vela::label` is `int32_t` (as OpenFOAM's default 32-bit
+  labels), `vela::scalar` is `double` unless `VELA_SINGLE_PRECISION`.
+  `VELA_HD` marks host/device functions; `VELA_LAMBDA` is a host/device
+  capture-by-value lambda.
+- `vector.hpp`: `Vec3`, an array-of-structs 3-vector. A warp reading
+  consecutive `Vec3`s still reads one contiguous span, so loads coalesce.
+- `memory.hpp`: `Array<T>` owns backend memory (device memory with CUDA),
+  is move-only, and only exposes contents through explicit copies
+  (`assign`, `toHost`). `Span<T>` is the non-owning view captured by kernels.
+- `exec.hpp`: `parallel_for(n, f)`, `parallel_sum<T>(n, f)` and
+  `parallel_max<T>(n, f, init)`. With CUDA these become a grid-stride kernel
+  and Thrust reductions; on the CPU, OpenMP loops.
+
+**Rule:** a source file that includes `exec.hpp` must be listed in
+`VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in
+GPU builds. A compile-time `#error` enforces this.
+
+## Mesh (`include/vela/mesh`)
+
+- `PolyMesh` is the host-side topology in OpenFOAM's polyMesh layout: points,
+  polygonal faces (CSR), owner, neighbour, patches. Internal faces come
+  first in upper-triangular order with normals from owner to neighbour;
+  boundary faces follow, grouped by patch, with outward normals.
+  `validate()` checks all of these invariants.
+- `computeGeometry` uses the same face-triangle and cell-pyramid
+  decomposition as OpenFOAM, so cell centres and volumes match to round-off.
+- `FvMesh` is built once from a `PolyMesh` and uploads the solver-facing
+  data: owner, neighbour, `Sf`, `magSf`, `Cf`, `C`, `V`, linear interpolation
+  `weights`, `deltaCoeffs`, `nonOrthDeltaCoeffs`, and a cell-to-face CSR
+  (`cellFaceOffsets`, `cellFaces`). Kernels receive the POD `FvMeshView`.
+- Patches stay on the host. Boundary conditions are launched per patch over
+  the contiguous face range `[start, start+size)`.
+
+### Face loops versus cell-gather loops
+
+Flux computation is a loop over faces. Summing face contributions into cells
+would need atomics in a face loop (non-deterministic with floating point and
+contended on the GPU), so cell updates use a loop over cells that gathers its
+faces through `cellFaces`, with `faceSign(c, f)` giving +1 for owned faces.
+The LDU matrix's off-diagonal addressing follows the same pattern.
+
+## Precision
+
+Double precision by default. Consumer GPUs (RTX series) have roughly 1/64-rate
+FP64, data-centre GPUs (A100, H100) roughly 1/2 rate; performance work should
+be measured on both. Mixed precision (for example FP32 preconditioners inside
+an FP64 Krylov solve) is planned as an option, not a default.
+
+## Testing
+
+- Unit tests are dependency-free executables (`tests/test_util.hpp`),
+  registered with `vela_add_test()` and run by CTest.
+- CI builds and runs every test on the CPU backend, and compiles the CUDA
+  backend. GPU execution tests run on rented GPU machines (see the GPU
+  testing setup) before merging numerics changes.
+- Validation against OpenFOAM uses its tutorial cases (cavity, pitzDaily,
+  backward-facing step) and compares fields and residual histories.
+
+## Performance roadmap (not yet implemented)
+
+- Cell renumbering (reverse Cuthill-McKee) at load time for memory locality.
+- Kernel fusion for assembly of momentum and pressure equations.
+- CUDA Graphs to remove launch overhead in the SIMPLE/PIMPLE loop.
+- Multi-GPU domain decomposition with CUDA-aware MPI.
