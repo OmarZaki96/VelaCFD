@@ -291,7 +291,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "symmetry",
             "slip",
             "fixedFluxPressure",
-            "wall functions (nutkWallFunction, kqRWallFunction, "
+            "wall functions (nutkWallFunction, nutUBlendedWallFunction, kqRWallFunction, "
             "epsilonWallFunction, omegaWallFunction) as their base types"};
 }
 
@@ -335,8 +335,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
-    if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "epsilonWallFunction" ||
-        t == "omegaWallFunction") {
+    if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
+        t == "epsilonWallFunction" || t == "omegaWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);

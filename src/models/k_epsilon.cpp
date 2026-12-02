@@ -158,6 +158,92 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
     }
 }
 
+void EddyViscosity::readNutWallFunctions(const std::string& model) {
+    const auto& patches = nut_.context().patches();
+    const label nIn = polyMesh_.nInternalFaces();
+    std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const std::string& nt = nutData_.patches[i].type;
+        const label pi = static_cast<label>(i);
+        if (nt == "nutkWallFunction") {
+            nutkPatches_.push_back(pi);
+        } else if (nt == "nutUBlendedWallFunction") {
+            nutUBlendedPatches_.push_back(pi);
+            const scalar n = coeff(nutData_.patches[i].dict, "n", 4);
+            for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) blendN[f - nIn] = n;
+        } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
+            throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
+                                     " is not implemented (use nutkWallFunction or nutUBlendedWallFunction)");
+        } else {
+            continue;
+        }
+        const io::Dictionary& d = nutData_.patches[i].dict;
+        double v = 0;
+        if ((d.readIfPresent("Cmu", v) && v != 0.09) || (d.readIfPresent("kappa", v) && v != 0.41) ||
+            (d.readIfPresent("E", v) && v != 9.8)) {
+            throw std::runtime_error(model +
+                                     ": nut wall-function coefficients other than Cmu 0.09, kappa 0.41, E 9.8"
+                                     " are not implemented (patch " +
+                                     patches[i].name + ")");
+        }
+        if (patches[i].type != "wall") {
+            throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
+                                     ", which is not of type wall");
+        }
+    }
+    nutBlendN_.assign(blendN);
+}
+
+void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
+    nutkWallFunction(k, nutkPatches_);
+    for (label pi : nutUBlendedPatches_) nutUBlendedWallFunction(pi);
+}
+
+void EddyViscosity::nutUBlendedWallFunction(label patchi) {
+    const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&nut_.patchField(patchi));
+    if (!mp) throw std::runtime_error("nutUBlendedWallFunction: unexpected patch field");
+    const FvMeshView m = nut_.context().mesh().view();
+    const Patch& p = nut_.context().patches()[patchi];
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu = nu_, kappa = wf_.kappa, E = wf_.E;
+    // OpenFOAM ROOTVSMALL and GREAT.
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+    const scalar* y = wall_.y.data();
+    const scalar* bn = nutBlendN_.data();
+    const scalar* old = mp->refValue().data();  // nut_w from the last update
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            Vec3 Up = Ui[c] - Ub[b];
+            Up = Up - n * dot(n, Up);
+            const scalar magUp = mag(Up);
+            const scalar nExp = bn[b];
+            // nutUBlendedWallFunction::calcUTau
+            scalar ut = std::sqrt((old[i] + nu) * magGradU);
+            if (std::abs(ut) > rootVSmall) {
+                scalar error = great;
+                int iter = 0;
+                while (iter++ < 10 && error > scalar(0.001)) {
+                    const scalar yPlus = y[b] * ut / nu;
+                    const scalar uTauVis = magUp / yPlus;
+                    const scalar uTauLog = kappa * magUp / std::log(E * yPlus);
+                    const scalar utNew =
+                        std::pow(std::pow(uTauVis, nExp) + std::pow(uTauLog, nExp), scalar(1.0) / nExp);
+                    error = std::abs(ut - utNew) / (ut + rootVSmall);
+                    ut = scalar(0.5) * (ut + utNew);
+                }
+            }
+            const scalar r = ut * ut / (magGradU + rootVSmall) - nu;
+            nb[b] = r > 0 ? r : scalar(0);
+        });
+}
+
 // ============================================================ kEpsilon
 
 KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
@@ -169,18 +255,12 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     sigmak_ = coeff(coeffs, "sigmak", sigmak_);
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 
+    readNutWallFunctions("kEpsilon");
     const auto& patches = mc.U.context().patches();
     std::vector<bool> epsWall(patches.size(), false);
     for (std::size_t i = 0; i < patches.size(); ++i) {
-        const std::string& nt = nutData_.patches[i].type;
         const std::string& et = epsData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
-        if (nt == "nutkWallFunction") {
-            nutWallPatches_.push_back(static_cast<label>(i));
-        } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
-            throw std::runtime_error("kEpsilon: nut boundary condition " + nt + " on patch " + patches[i].name +
-                                     " is not implemented (use nutkWallFunction)");
-        }
         if (et == "epsilonWallFunction") {
             epsWall[i] = true;
             epsWallPatches_.push_back(static_cast<label>(i));
@@ -190,7 +270,7 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
             throw std::runtime_error("kEpsilon: k boundary condition " + kt + " is not implemented");
         }
-        if ((epsWall[i] || nt == "nutkWallFunction") && patches[i].type != "wall") {
+        if (epsWall[i] && patches[i].type != "wall") {
             throw std::runtime_error("kEpsilon: wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -221,7 +301,7 @@ void KEpsilon::correctNut() {
     parallel_for(
         v.nBoundaryFaces,
         VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * kb[b] * kb[b] / eb[b] : scalar(0); });
-    nutkWallFunction(k_, nutWallPatches_);
+    nutWallFunctions(k_);
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
     // nut = ...; nut.correctBoundaryConditions().

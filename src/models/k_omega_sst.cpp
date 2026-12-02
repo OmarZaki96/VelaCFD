@@ -84,21 +84,15 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
         omegaInf_ = coeff(coeffs, "omegaInf", 0);
     }
 
+    readNutWallFunctions("kOmegaSST");
     const auto& patches = mc.U.context().patches();
     const label nIn = polyMesh_.nInternalFaces();
     std::vector<bool> omegaWall(patches.size(), false);
     std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
-        const std::string& nt = nutData_.patches[i].type;
         const std::string& ot = omegaData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
-        if (nt == "nutkWallFunction") {
-            nutWallPatches_.push_back(static_cast<label>(i));
-        } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
-            throw std::runtime_error("kOmegaSST: nut boundary condition " + nt + " on patch " + patches[i].name +
-                                     " is not implemented (use nutkWallFunction)");
-        }
         if (ot == "omegaWallFunction") {
             omegaWall[i] = true;
             omegaWallPatches_.push_back(static_cast<label>(i));
@@ -115,7 +109,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
             throw std::runtime_error("kOmegaSST: k boundary condition " + kt + " is not implemented");
         }
-        if ((omegaWall[i] || nt == "nutkWallFunction") && patches[i].type != "wall") {
+        if (omegaWall[i] && patches[i].type != "wall") {
             throw std::runtime_error("kOmegaSST: wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -235,7 +229,7 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
             nb[b] = v.boundaryActive[b] != 0 ? a1 * kb[b] / maxS(a1 * wb[b], b1 * fb[b] * std::sqrt(sb[b])) : scalar(0);
         });
-    nutkWallFunction(k_, nutWallPatches_);
+    nutWallFunctions(k_);
     for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
     nut_.correctBoundaryConditions();
     updateNuEff();

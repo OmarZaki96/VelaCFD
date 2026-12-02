@@ -46,6 +46,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - k-omega SST turbulence model (`RASModel kOmegaSST`) with the meshWave wall
   distance and `omegaWallFunction`, for steady and transient runs. Matches
   OpenFOAM v1912 on pitzDaily (see `docs/solvers.md`).
+- `nutUBlendedWallFunction` for both RAS models, validated against OpenFOAM
+  on the `backwardFacingStep2D` tutorial (k-omega SST, LUST,
+  symmetryPlane).
 - GPU test workflow that builds on free GitHub runners and runs the tests on
   short-lived packet.ai GPU pods, with timeouts, a stall guard, guaranteed
   termination and a reaper for leftover pods.
