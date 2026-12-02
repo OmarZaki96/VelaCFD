@@ -34,6 +34,7 @@ length of one test run. Everything here is set up to keep that bill small.
 | Manual: Actions > GPU tests > Run workflow | RTX 4090 (dev) or A100 80GB (bench) |
 | PR with the `gpu-test` label | RTX 4090 |
 | PR with the `gpu-bench` label | A100 |
+| PR with the `gpu-profile` label | A100: cases fixed at 100 iterations and also run under Nsight Systems; reports uploaded as the `gpu-profiles` artifact (7 days) |
 
 ## Solver timing cases
 
