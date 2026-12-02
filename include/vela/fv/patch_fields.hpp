@@ -8,7 +8,7 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/fv/fv_context.hpp"
-#include "vela/fv/tensor.hpp"
+#include "vela/core/tensor.hpp"
 
 namespace vela::fv {
 
