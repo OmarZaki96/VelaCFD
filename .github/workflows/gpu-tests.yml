@@ -26,13 +26,14 @@ on:
       gpu:
         description: "Which GPU"
         type: choice
-        options: [dev (RTX 4090), bench (A100)]
+        options: [dev (RTX 4090), bench (A100), profile (A100 + Nsight Systems)]
         default: dev (RTX 4090)
       ctest_args:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
         default: ""
-  # PRs run only when labelled "gpu-test" (RTX 4090) or "gpu-bench" (A100). There is
+  # PRs run only when labelled "gpu-test" (RTX 4090), "gpu-bench" (A100) or
+  # "gpu-profile" (A100, fixed 100-iteration cases under Nsight Systems). There is
   # deliberately no push-to-main trigger: every GPU run costs money, so runs are
   # always asked for (label or manual dispatch).
   pull_request:
@@ -43,10 +44,13 @@ permissions:
 
 concurrency:
   # A "labeled" event for some other label gets its own group, so it can't cancel a real run.
-  group: gpu-tests-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-test' && github.event.label.name != 'gpu-bench' && format('-{0}', github.run_id) || '' }}
+  group: gpu-tests-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-test' && github.event.label.name != 'gpu-bench' && github.event.label.name != 'gpu-profile' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true   # a newer push cancels the old run; its pod is still terminated
 
 env:
+  # "true" for the gpu-profile label or the "profile" dispatch choice: timing cases run a fixed 100
+  # iterations and each is also run under Nsight Systems (reports uploaded as an artifact).
+  PROFILE: ${{ contains(github.event.pull_request.labels.*.name, 'gpu-profile') || startsWith(inputs.gpu, 'profile') }}
   CUDA_ARCHS: "80;89"        # A100 + RTX 4090, so one build serves both
   STALL_SECONDS: 900
 
@@ -59,9 +63,10 @@ jobs:
       github.event_name != 'pull_request' || (
         github.event.pull_request.head.repo.full_name == github.repository &&
         (contains(github.event.pull_request.labels.*.name, 'gpu-test') ||
-         contains(github.event.pull_request.labels.*.name, 'gpu-bench')) &&
+         contains(github.event.pull_request.labels.*.name, 'gpu-bench') ||
+         contains(github.event.pull_request.labels.*.name, 'gpu-profile')) &&
         (github.event.action != 'labeled' || github.event.label.name == 'gpu-test' ||
-         github.event.label.name == 'gpu-bench'))
+         github.event.label.name == 'gpu-bench' || github.event.label.name == 'gpu-profile'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
     timeout-minutes: 60
@@ -96,7 +101,8 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
-          bash ci/gpu/prepare-cases.sh /opt/vela/cases --baseline
+          fixed=""; [ "$PROFILE" = true ] && fixed=--fixed100
+          bash ci/gpu/prepare-cases.sh /opt/vela/cases --baseline $fixed
       - name: Package
         if: steps.count.outputs.ntests != '0'
         run: |
@@ -130,7 +136,7 @@ jobs:
         run: |
           [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
           echo "Wallet: \$$($PK wallet)"
-          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
+          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true || "$PROFILE" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
           else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated' }}"; fi
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
@@ -170,7 +176,23 @@ jobs:
         run: |
           $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
-            "CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+            "PROFILE='$PROFILE' CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+
+      - name: Fetch profiles
+        if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
+        timeout-minutes: 5
+        run: |
+          mkdir -p prof
+          $SCP -r "$DEST:/tmp/prof/." prof/ || echo "::warning::no profiles to fetch"
+          ls -la prof
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.launch.outputs.id != '' && env.PROFILE == 'true'
+        with:
+          name: gpu-profiles
+          path: prof
+          retention-days: 7
+          if-no-files-found: ignore
 
       - name: Terminate pod
         if: always()
