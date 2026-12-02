@@ -34,7 +34,6 @@ length of one test run. Everything here is set up to keep that bill small.
 | Manual: Actions > GPU tests > Run workflow | RTX 4090 (dev) or A100 80GB (bench) |
 | PR with the `gpu-test` label | RTX 4090 |
 | PR with the `gpu-bench` label | A100 |
-| Push to `main` that touches `src/`, `include/`, `tests/`, CMake or `ci/gpu/` | RTX 4090 |
 
 ## Solver timing cases
 

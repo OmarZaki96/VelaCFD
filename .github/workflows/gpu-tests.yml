@@ -32,13 +32,11 @@ on:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
         default: ""
-  # PRs run only when labelled "gpu-test" (RTX 4090) or "gpu-bench" (A100);
-  # pushes to main run when solver code changes.
+  # PRs run only when labelled "gpu-test" (RTX 4090) or "gpu-bench" (A100). There is
+  # deliberately no push-to-main trigger: every GPU run costs money, so runs are
+  # always asked for (label or manual dispatch).
   pull_request:
     types: [labeled, synchronize]
-  push:
-    branches: [main]
-    paths: ["src/**", "include/**", "tests/**", "CMakeLists.txt", "cmake/**", "ci/gpu/**"]
 
 permissions:
   contents: read
