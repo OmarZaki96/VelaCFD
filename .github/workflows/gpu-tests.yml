@@ -11,10 +11,11 @@
 # auto-shutdown). A stopped pod still bills, so pods are only ever terminated.
 #
 # Needs repo secret PACKET_API_KEY. Optional repo variables:
-#   PACKET_GPU_DEV   (default "4090 Dedicated")  product-name match for routine runs
-#   PACKET_GPU_BENCH (default "A100 Dedicated")  product-name match for FP64/benchmark runs
-# "Dynamic" (pooled) products are cheaper but share a GPU through a proxy; on the
-# first live run the GPU never became ready in 25 min, so Dedicated is the default.
+#   PACKET_GPU_DEV   (default "4090 Dedicated|4090 Dynamic")
+#   PACKET_GPU_BENCH (default "A100 PCIe Dedicated|A100 PCIe Dynamic")
+# '|'-separated product-name matches, tried in order; the first with capacity is
+# rented. "Dynamic" (pooled) pods share a GPU through a proxy and may wait for it,
+# so Dedicated comes first and the "Wait for GPU" step gives up after 3 minutes.
 name: GPU tests
 
 on:
@@ -108,28 +109,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: vela-build }
 
-      - name: Pick GPU
-        id: pick
-        run: |
-          [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
-          echo "Wallet: \$$($PK wallet)"
-          if [[ "${{ inputs.gpu }}" == bench* ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 Dedicated' }}"
-          else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated' }}"; fi
-          read -r product region cents pname < <($PK pick "$want")
-          echo "Using $pname at $cents cents/hr, regions to try: $region"
-          echo "product=$product" >> "$GITHUB_OUTPUT"
-          echo "region=$region" >> "$GITHUB_OUTPUT"
-
       - name: Launch pod
         id: launch
         run: |
+          [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
+          echo "Wallet: \$$($PK wallet)"
+          if [[ "${{ inputs.gpu }}" == bench* ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated|A100 PCIe Dynamic' }}"
+          else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated|4090 Dynamic' }}"; fi
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
           kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
           echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
-          id=$($PK launch "$NAME" "${{ steps.pick.outputs.product }}" "${{ steps.pick.outputs.region }}" "$kid")
+          read -r id cents pname < <($PK launch-any "$NAME" "$kid" "$want")
+          [ -n "$id" ] || exit 1
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "Launched pod $id"
+          echo "Launched pod $id: $pname at $cents cents/hr"
           $PK wait "$id" 600
           read -r user ip port < <($PK conn "$id")
           opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"

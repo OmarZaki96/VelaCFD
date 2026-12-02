@@ -10,6 +10,7 @@ Subcommands
   sshkey-add <name> <pubkey-file>  register an SSH public key, print its id
   sshkey-del <id>                  remove an SSH key (ignores 404)
   launch <name> <product> <regions> <sshkey-id>  launch in the first region that accepts, print id
+  launch-any <name> <sshkey-id> "<pat1>|<pat2>"  first pattern with capacity wins; print "id cents name"
   wait <id> <timeout-s>            wait until state is running (exit 1 on failed/timeout)
   conn <id>                        print "username ip port"
   terminate <id>                   terminate (idempotent) and confirm it is going away
@@ -154,6 +155,33 @@ def cmd_launch(name, product, regions, sshkey):
         print(pid)
         return
     sys.exit(f"No region accepted product {product} (tried {regions}).")
+
+
+def cmd_launch_any(name, sshkey, patterns):
+    """Try each '|'-separated product pattern in order (cheapest product first within
+    a pattern, every region with capacity) and launch the first that is accepted.
+    Prints "pod_id price_cents product name"."""
+    import contextlib
+    import io
+    for pat in [x.strip() for x in patterns.split("|") if x.strip()]:
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                cmd_pick(pat)
+        except SystemExit as e:
+            print(f"{pat}: {e}", file=sys.stderr)
+            continue
+        product, regions, cents, pname = out.getvalue().strip().split(" ", 3)
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                cmd_launch(name, product, regions, sshkey)
+        except SystemExit as e:
+            print(f"{pname}: {e}", file=sys.stderr)
+            continue
+        print(out.getvalue().strip(), cents, pname)
+        return
+    sys.exit(f"No GPU capacity for any of: {patterns}. Nothing was rented; try again later.")
 
 
 def cmd_wait(pid, timeout):
