@@ -215,10 +215,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
     // Setup ends once the case is on the device.
     mem::synchronize();
-    loopStart_ = lastMark_ = std::chrono::steady_clock::now();
-    markKernels_ = execCounters().kernels;
-    markGraphs_ = execCounters().graphs;
-    markReductions_ = execCounters().hostReductions;
+    resetProfileMark();
+    loopStart_ = lastMark_;
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
     const char* prof = std::getenv("VELA_PROFILE");
     profile_ = prof && *prof && std::string(prof) != "0";
@@ -267,11 +265,18 @@ void IncompressibleSolver::logExecutionTime() {
          << std::flush;
 }
 
+void IncompressibleSolver::resetProfileMark() {
+    lastMark_ = std::chrono::steady_clock::now();
+    markExec_ = execCounters();
+    markMem_ = mem::transferCounters();
+}
+
 void IncompressibleSolver::profileMark(const char* phase) {
     if (!profile_) return;
     mem::synchronize();
     const auto now = std::chrono::steady_clock::now();
     const ExecCounters& c = execCounters();
+    const mem::TransferCounters& m = mem::transferCounters();
     Phase* ph = nullptr;
     for (auto& q : phases_) {
         if (q.name == phase) ph = &q;
@@ -281,13 +286,16 @@ void IncompressibleSolver::profileMark(const char* phase) {
         ph = &phases_.back();
     }
     ph->seconds += std::chrono::duration<double>(now - lastMark_).count();
-    ph->kernels += c.kernels - markKernels_;
-    ph->graphs += c.graphs - markGraphs_;
-    ph->hostReductions += c.hostReductions - markReductions_;
+    ph->kernels += c.kernels - markExec_.kernels;
+    ph->graphs += c.graphs - markExec_.graphs;
+    ph->hostReductions += c.hostReductions - markExec_.hostReductions;
+    ph->copiesIn += m.hostToDevice - markMem_.hostToDevice;
+    ph->copiesOut += m.deviceToHost - markMem_.deviceToHost;
+    ph->bytesIn += m.hostToDeviceBytes - markMem_.hostToDeviceBytes;
+    ph->bytesOut += m.deviceToHostBytes - markMem_.deviceToHostBytes;
+    ph->allocations += m.allocations - markMem_.allocations;
+    resetProfileMark();
     lastMark_ = now;
-    markKernels_ = c.kernels;
-    markGraphs_ = c.graphs;
-    markReductions_ = c.hostReductions;
 }
 
 void IncompressibleSolver::logTimingSummary() {
@@ -303,11 +311,14 @@ void IncompressibleSolver::logTimingSummary() {
         log_ << "Profile (VELA_PROFILE; wall clock with device synchronisation; counts per "
              << (algorithm_ == "SIMPLE" ? "iteration" : "time step") << "):\n";
         for (const auto& ph : phases_) {
+            const auto per = [&](long long v) { return fmt("%.0f", static_cast<double>(v) / nIt); };
             log_ << "    " << ph.name << ": " << fmt("%.4g", ph.seconds) << " s ("
-                 << fmt("%.1f", loop > 0 ? 100.0 * ph.seconds / loop : 0.0) << "%), kernels "
-                 << fmt("%.0f", static_cast<double>(ph.kernels) / nIt) << ", graphs "
-                 << fmt("%.0f", static_cast<double>(ph.graphs) / nIt) << ", host-waiting reductions "
-                 << fmt("%.0f", static_cast<double>(ph.hostReductions) / nIt) << "\n";
+                 << fmt("%.1f", loop > 0 ? 100.0 * ph.seconds / loop : 0.0) << "%), kernels " << per(ph.kernels)
+                 << ", graphs " << per(ph.graphs) << ", host-waiting reductions " << per(ph.hostReductions)
+                 << ", copies to device " << per(ph.copiesIn) << " ("
+                 << fmt("%.3g", static_cast<double>(ph.bytesIn) / nIt / 1e6) << " MB), to host " << per(ph.copiesOut)
+                 << " (" << fmt("%.3g", static_cast<double>(ph.bytesOut) / nIt / 1e6) << " MB), allocations "
+                 << per(ph.allocations) << "\n";
         }
     }
     log_ << "\n";
@@ -645,12 +656,7 @@ void IncompressibleSolver::writeFields() {
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
-    if (profile_) {  // writing is reported separately
-        lastMark_ = t1;
-        markKernels_ = execCounters().kernels;
-        markGraphs_ = execCounters().graphs;
-        markReductions_ = execCounters().hostReductions;
-    }
+    if (profile_) resetProfileMark();  // writing is reported separately
 }
 
 }  // namespace vela::solvers

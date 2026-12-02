@@ -74,7 +74,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   residual and its norm in one kernel.
 - The solvers log the wall time of setup, iterations and writing before
   `End`; `VELA_PROFILE=1` adds a per-phase breakdown of wall time, kernel
-  launches, graph launches and host-waiting reductions.
+  launches, graph launches, host-waiting reductions, host-device copies and
+  allocations.
+- Fields and boundary conditions with uniform values (all temporaries in
+  the solver loop) are filled on the device instead of being built on the
+  host and copied, which removed about 170 host-to-device copies per SIMPLE
+  iteration (4.5 MB per iteration at 12k cells, about 370 MB at 1M).
 - Each test has a time limit (`VELA_TEST_TIMEOUT`, 120 s), and
   `test_fv_div`'s oblique-step check runs 100 partially solved outer
   iterations instead of 400 fully solved ones (#10).

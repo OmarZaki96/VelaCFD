@@ -63,6 +63,7 @@ set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
 )
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
+  src/core/fill.cpp
   src/mesh/fv_mesh.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp

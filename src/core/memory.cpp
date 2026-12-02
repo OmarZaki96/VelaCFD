@@ -35,8 +35,14 @@ bool usePool() {
 }  // namespace
 #endif
 
+TransferCounters& transferCounters() {
+    static TransferCounters c;
+    return c;
+}
+
 void* allocate(std::size_t bytes) {
     if (bytes == 0) return nullptr;
+    ++transferCounters().allocations;
 #if defined(VELA_ENABLE_CUDA)
     void* p = nullptr;
     if (usePool()) {
@@ -68,6 +74,8 @@ void deallocate(void* ptr) noexcept {
 }
 
 void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
+    ++transferCounters().hostToDevice;
+    transferCounters().hostToDeviceBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
     VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
 #else
@@ -76,6 +84,8 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
 }
 
 void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
+    ++transferCounters().deviceToHost;
+    transferCounters().deviceToHostBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
     VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
 #else

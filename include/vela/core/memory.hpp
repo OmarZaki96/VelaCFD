@@ -23,7 +23,25 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes);
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes);
 void synchronize();
 const char* backendName();
+
+// Host<->device copies and allocations since start (for VELA_PROFILE).
+struct TransferCounters {
+    long long hostToDevice = 0, deviceToHost = 0, allocations = 0;
+    long long hostToDeviceBytes = 0, deviceToHostBytes = 0;
+};
+TransferCounters& transferCounters();
 }  // namespace mem
+
+// Counts of work submitted from the host (for VELA_PROFILE): kernel
+// launches, CUDA graph launches, and reductions the host waits for.
+// Launches recorded into a graph are not counted; the graph launch is.
+struct ExecCounters {
+    long long kernels = 0, graphs = 0, hostReductions = 0;
+};
+inline ExecCounters& execCounters() {
+    static ExecCounters c;
+    return c;
+}
 
 // Non-owning view passed by value into kernels.
 template <class T>
