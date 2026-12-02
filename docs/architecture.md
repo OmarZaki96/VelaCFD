@@ -24,11 +24,11 @@ Change it in the same PR as any change to these rules.
 ```
 apps/        solver executables (velaSimple, velaPimple, ...)       [later]
 models/      turbulence, transport                                    [later]
-fv/          fvc/fvm operators, schemes, boundary conditions         [numerics thread]
-linalg/      LDU matrix, Krylov solvers, preconditioners, AMG        [numerics thread]
+fv/          fields, boundary conditions, fvMatrix, fvc/fvm, schemes (docs/numerics.md)
+linalg/      LDU matrix, Krylov solvers, preconditioners, GAMG       (docs/numerics.md)
 io/          OpenFOAM dictionaries, polyMesh, fields, time folders   [I/O thread]
 mesh/        PolyMesh (topology) -> FvMesh (device geometry)
-core/        config types, Vec3, Array/Span memory, parallel_for
+core/        config types, Vec3, Tensor, Array/Span memory, parallel_for
 ```
 
 Lower layers never include higher ones.
@@ -41,6 +41,9 @@ Lower layers never include higher ones.
   capture-by-value lambda.
 - `vector.hpp`: `Vec3`, an array-of-structs 3-vector. A warp reading
   consecutive `Vec3`s still reads one contiguous span, so loads coalesce.
+- `tensor.hpp`: `Tensor` (rank 2, OpenFOAM index convention
+  `grad(U)_ij = dU_j/dx_i`) and `FieldTraits<T>` / component helpers that let
+  operators be written once for `scalar`, `Vec3` and `Tensor`.
 - `memory.hpp`: `Array<T>` owns backend memory (device memory with CUDA),
   is move-only, and only exposes contents through explicit copies
   (`assign`, `toHost`). `Span<T>` is the non-owning view captured by kernels.

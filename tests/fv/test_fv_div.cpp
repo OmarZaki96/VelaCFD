@@ -1,0 +1,217 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Convection: fvm/fvc consistency for every scheme, 1D convection-
+// diffusion against the exact solution, boundedness of TVD schemes.
+#include <cstdlib>
+
+#include "fv/fv_test_util.hpp"
+#include "test_util.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+
+using namespace vela;
+using namespace vela::fv;
+using vela::test::tol;
+
+namespace {
+
+Vec3 velocity(const Vec3& x) {
+    return {1 + scalar(0.5) * x.y, scalar(-0.3) + x.x * x.z, scalar(0.2) * std::sin(3 * x.x)};
+}
+scalar scalarField(const Vec3& x) { return std::sin(2 * x.x) + x.y * x.z + 0.5; }
+Vec3 vectorField(const Vec3& x) { return {x.y, std::cos(x.z), x.x * x.x}; }
+
+const char* schemes[] = {"Gauss upwind",
+                         "Gauss linear",
+                         "Gauss linearUpwind grad(T)",
+                         "Gauss LUST grad(T)",
+                         "Gauss limitedLinear 1",
+                         "Gauss vanLeer",
+                         "Gauss MUSCL",
+                         "Gauss Minmod",
+                         "bounded Gauss upwind",
+                         "bounded Gauss limitedLinear 0.5",
+                         "Gauss limitedLinearV 1",
+                         "Gauss linearUpwindV grad(U)"};
+
+void testConsistency() {
+    test::Case c(test::distortedBox(7, 6, 5, 0.1));
+    volVectorField U(*c.ctx, "U", test::cellValues<Vec3>(c, velocity), test::fixedValueSpecs<Vec3>(c, velocity));
+    const auto phi = fvc::flux(U);
+    for (const char* sch : schemes) {
+        const DivScheme s = parseDivScheme(sch);
+        if (!s.interp.vectorLimiter) {
+            volScalarField T(*c.ctx, "T", test::cellValues<scalar>(c, scalarField),
+                             test::fixedValueSpecs<scalar>(c, scalarField));
+            auto M = fvm::div(phi, T, s);
+            const auto lhs = test::applyOperator(M);
+            const auto rhs = fvc::div(phi, T, s).internalToHost();
+            const double e = test::maxAbs(lhs, rhs);
+            if (!(e < tol(1e-9, 1e-2))) std::printf("  scalar %s: %.3e\n", sch, e);
+            CHECK(e < tol(1e-9, 1e-2));
+        }
+        volVectorField V(*c.ctx, "V", test::cellValues<Vec3>(c, vectorField),
+                         test::fixedValueSpecs<Vec3>(c, vectorField));
+        auto M = fvm::div(phi, V, s);
+        const auto lhs = test::applyOperator(M);
+        const auto rhs = fvc::div(phi, V, s).internalToHost();
+        double e = 0;
+        for (std::size_t i = 0; i < lhs.size(); ++i) e = std::max(e, double(mag(lhs[i] - rhs[i])));
+        if (!(e < tol(1e-9, 1e-2))) std::printf("  vector %s: %.3e\n", sch, e);
+        CHECK(e < tol(1e-9, 1e-2));
+    }
+    // Discrete divergence of the flux of a linear velocity field is exact
+    // on a uniform mesh.
+    test::Case box(makeBoxMesh(5, 5, 5));
+    auto lin = [](const Vec3& x) { return Vec3{2 * x.x, -x.y, 3 * x.z + x.x}; };
+    volVectorField Ul(*box.ctx, "U", test::cellValues<Vec3>(box, lin), test::fixedValueSpecs<Vec3>(box, lin));
+    const auto d = fvc::div(fvc::flux(Ul)).internalToHost();
+    for (scalar v : d) CHECK_NEAR(v, 4.0, tol(1e-10, 1e-4));
+}
+
+// 1D steady convection-diffusion u dT/dx = G d2T/dx2, T(0)=0, T(1)=1.
+struct OneD {
+    test::Case c;
+    std::unique_ptr<volVectorField> U;
+    std::unique_ptr<surfaceScalarField> phi;
+    explicit OneD(label n)
+        : c([n] {
+              PolyMesh m = makeBoxMesh(n, 1, 1);
+              for (const char* p : {"yMin", "yMax", "zMin", "zMax"}) test::setPatchType(m, p, "empty");
+              return m;
+          }()) {
+        U = std::make_unique<volVectorField>(*c.ctx, "U", Vec3{1, 0, 0}, "fixedValue");
+        phi = std::make_unique<surfaceScalarField>(fvc::flux(*U));
+    }
+};
+
+double solve1D(label n, const char* scheme, double Pe, std::vector<scalar>* out = nullptr) {
+    OneD d(n);
+    std::vector<PatchFieldSpec<scalar>> specs(d.c.poly.patches.size());
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const std::string& name = d.c.poly.patches[i].name;
+        if (name == "xMin") {
+            specs[i].type = "fixedValue";
+            specs[i].value = {0};
+        } else if (name == "xMax") {
+            specs[i].type = "fixedValue";
+            specs[i].value = {1};
+        }
+    }
+    volScalarField T(*d.c.ctx, "T", std::vector<scalar>(n, 0), specs);
+    const DivScheme s = parseDivScheme(scheme);
+    linalg::SolverControls ctl;
+    ctl.solver = "PBiCGStab";
+    ctl.preconditioner = "DILU";
+    ctl.tolerance = tol(1e-13, 1e-7);
+    for (int it = 0; it < 200; ++it) {  // outer iterations for deferred corrections / limiters
+        auto eqn = fvm::div(*d.phi, T, s) - fvm::laplacian(scalar(1 / Pe), T);
+        auto perf = eqn.solve(ctl);
+        if (std::getenv("VELA_DEBUG")) std::printf("    it %d %s\n", it, perf[0].str().c_str());
+        if (perf[0].initialResidual < tol(1e-11, 1e-6)) break;
+    }
+    const auto v = T.internalToHost();
+    if (out) *out = v;
+    double e = 0;
+    for (label i = 0; i < n; ++i) {
+        const double x = d.c.geo().cellCentres[i].x;
+        const double ex = (std::exp(Pe * x) - 1) / (std::exp(Pe) - 1);
+        e = std::max(e, std::abs(v[i] - ex));
+    }
+    return e;
+}
+
+void testConvectionDiffusion() {
+    const double Pe = 5;
+    std::printf("1D convection-diffusion, Pe=%g (max error):\n", Pe);
+    struct Expect {
+        const char* s;
+        double minRatio;
+    };
+    for (Expect e :
+         {Expect{"Gauss upwind", 1.5}, Expect{"Gauss linear", 3.5}, Expect{"Gauss linearUpwind grad(T)", 3.0},
+          Expect{"Gauss limitedLinear 1", 2.5}, Expect{"Gauss vanLeer", 2.5}}) {
+        const double e1 = solve1D(20, e.s, Pe), e2 = solve1D(40, e.s, Pe);
+        std::printf("  %-28s n=20 %.3e  n=40 %.3e  ratio %.2f\n", e.s, e1, e2, e1 / e2);
+        CHECK(e1 / e2 > e.minRatio);
+    }
+}
+
+// Convection of a step across a 2D mesh at 45 degrees (classic
+// oblique-step test): upwind and TVD schemes stay within [0,1]; outflow
+// boundaries use inletOutlet.
+void obliqueStep(const char* scheme, double& mn, double& mx) {
+    PolyMesh m = makeBoxMesh(24, 24, 1);
+    test::setPatchType(m, "zMin", "empty");
+    test::setPatchType(m, "zMax", "empty");
+    test::Case c(std::move(m));
+    volVectorField U(*c.ctx, "U", Vec3{1, 1, 0}, "fixedValue");
+    const auto phi = fvc::flux(U);
+    std::vector<PatchFieldSpec<scalar>> specs(c.poly.patches.size());
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const Patch& p = c.poly.patches[i];
+        if (p.name == "xMin") {
+            specs[i].type = "fixedValue";
+            for (label k = 0; k < p.size; ++k)
+                specs[i].value.push_back(c.geo().faceCentres[p.start + k].y > 0.3 ? 1 : 0);
+        } else if (p.name == "yMin") {
+            specs[i].type = "fixedValue";
+            specs[i].value = {0};
+        } else if (p.name == "xMax" || p.name == "yMax") {
+            specs[i].type = "inletOutlet";
+            specs[i].inletValue = {0};
+        }
+    }
+    volScalarField T(*c.ctx, "T", std::vector<scalar>(c.mesh->nCells(), 0), specs);
+    const DivScheme s = parseDivScheme(scheme);
+    linalg::SolverControls ctl;
+    ctl.solver = "PBiCGStab";
+    ctl.preconditioner = "DILU";
+    ctl.tolerance = tol(1e-12, 1e-7);
+    int it = 0;
+    double res = 1;
+    for (; it < 400; ++it) {
+        // Small diffusion (cell Peclet ~40) and under-relaxation, as in a
+        // steady OpenFOAM run: pure central/TVD convection alone can give a
+        // zero diagonal.
+        auto eqn = fvm::div(phi, T, s) - fvm::laplacian(scalar(1e-3), T);
+        eqn.relax(0.9);
+        auto perf = eqn.solve(ctl);
+        res = perf[0].initialResidual;
+        if (res < tol(1e-9, 1e-5)) break;
+    }
+    if (std::getenv("VELA_DEBUG")) std::printf("    %s: %d outer iterations, residual %.2e\n", scheme, it, res);
+    mn = 1e30;
+    mx = -1e30;
+    for (scalar x : T.internalToHost()) {
+        mn = std::min(mn, double(x));
+        mx = std::max(mx, double(x));
+    }
+}
+
+void testBoundedness() {
+    for (const char* s : {"Gauss upwind", "Gauss limitedLinear 1", "Gauss vanLeer", "Gauss MUSCL", "Gauss Minmod"}) {
+        double mn, mx;
+        obliqueStep(s, mn, mx);
+        // TVD iterations stall at small residuals (limiter switching, as in
+        // OpenFOAM), so allow tiny excursions; linear overshoots by ~10%.
+        if (!(mn > -5e-3 && mx < 1 + 5e-3)) std::printf("  %s: range [%g, %g]\n", s, mn, mx);
+        CHECK(mn > -5e-3);
+        CHECK(mx < 1 + 5e-3);
+    }
+    // Linear (central) differencing oscillates on the same problem.
+    double mn, mx;
+    obliqueStep("Gauss linear", mn, mx);
+    CHECK(mn < -2e-2 || mx > 1 + 2e-2);
+}
+
+void run() {
+    testConsistency();
+    testBoundedness();
+    if (test::tol(1, 0) == 1) testConvectionDiffusion();
+}
+
+}  // namespace
+
+VELA_TEST_MAIN(run)

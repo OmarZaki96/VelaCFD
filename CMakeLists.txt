@@ -54,9 +54,24 @@ set(VELA_HOST_SOURCES
   src/io/field_io.cpp
   src/io/case.cpp
 )
+set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
+  src/linalg/ldu_addressing.cpp
+  src/fv/schemes.cpp
+  src/fv/vol_field.cpp
+)
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
   src/mesh/fv_mesh.cpp
+  src/linalg/vector_ops.cpp
+  src/linalg/ldu_matrix.cpp
+  src/linalg/solver.cpp
+  src/linalg/krylov.cpp
+  src/linalg/preconditioners.cpp
+  src/linalg/gamg.cpp
+  src/fv/fv_context.cpp
+  src/fv/patch_fields.cpp
+  src/fv/fv_matrix.cpp
+  src/fv/fv_ops.cpp
 )
 
 # Marks sources as CUDA when the CUDA backend is enabled.

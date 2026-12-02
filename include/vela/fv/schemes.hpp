@@ -1,0 +1,81 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Discretisation schemes, parsed from OpenFOAM fvSchemes entry strings.
+
+#include <string>
+
+#include "vela/core/config.hpp"
+
+namespace vela::fv {
+
+// --------------------------------------------------------------- grad
+struct GradScheme {
+    enum class Kind { gaussLinear, leastSquares };
+    Kind kind = Kind::gaussLinear;
+    // cellLimited <base> k  (Barth-Jespersen style minmod limiter, k in [0,1]).
+    bool cellLimited = false;
+    scalar limitCoeff = 1;
+};
+// "Gauss linear", "leastSquares", "cellLimited Gauss linear 1", ...
+GradScheme parseGradScheme(const std::string& entry);
+
+// ------------------------------------------------------ interpolation
+enum class Interp {
+    linear,
+    upwind,
+    linearUpwind,  // upwind weights + explicit gradient correction
+    LUST,          // 0.75 linear + 0.25 linearUpwind
+    limitedLinear,
+    vanLeer,
+    MUSCL,
+    Minmod,
+};
+
+struct InterpScheme {
+    Interp kind = Interp::linear;
+    scalar coeff = 1;            // limitedLinear k
+    bool vectorLimiter = false;  // ...V variants: limiter from the direction of steepest change
+    std::string gradName;        // linearUpwind/LUST gradient name, e.g. grad(U)
+    bool isTVD() const {
+        return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
+               kind == Interp::Minmod;
+    }
+    bool needsGrad() const { return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD(); }
+};
+
+// ---------------------------------------------------------------- div
+struct DivScheme {
+    bool bounded = false;  // "bounded Gauss ...": subtracts fvm::Sp(div(phi))
+    InterpScheme interp;
+};
+// "Gauss linearUpwind grad(U)", "bounded Gauss limitedLinear 1", ...
+DivScheme parseDivScheme(const std::string& entry);
+
+// -------------------------------------------------------------- snGrad
+struct SnGradScheme {
+    enum class Kind { corrected, uncorrected, orthogonal, limited };
+    Kind kind = Kind::corrected;
+    // limited: 0 = uncorrected, 1 = corrected, 0.333/0.5 typical.
+    scalar limitCoeff = 1;
+};
+// "corrected", "uncorrected", "orthogonal", "limited corrected 0.33", "limited 0.5"
+SnGradScheme parseSnGradScheme(const std::string& entry);
+
+// ----------------------------------------------------------- laplacian
+struct LaplacianScheme {
+    SnGradScheme snGrad;  // interpolation of gamma is linear
+};
+// "Gauss linear corrected", "Gauss linear limited corrected 0.33", ...
+LaplacianScheme parseLaplacianScheme(const std::string& entry);
+
+// ----------------------------------------------------------------- ddt
+struct DdtScheme {
+    enum class Kind { steadyState, Euler, backward, CrankNicolson };
+    Kind kind = Kind::Euler;
+    scalar psi = 0.9;  // CrankNicolson off-centering coefficient
+};
+DdtScheme parseDdtScheme(const std::string& entry);
+
+}  // namespace vela::fv
