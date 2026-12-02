@@ -25,16 +25,27 @@ rc=$?
 # Solver timing cases, prepared on the build runner by prepare-cases.sh.
 findNsys() {
   command -v nsys && return
-  ls -d /opt/nvidia/nsight-systems*/*/bin/nsys /usr/local/cuda*/bin/nsys 2>/dev/null | sort -V | tail -1
+  ls -d /opt/nvidia/nsight-systems*/*/bin/nsys /opt/nvidia/nsight-systems*/bin/nsys /usr/local/cuda*/bin/nsys \
+    /usr/lib/nsight-systems/bin/nsys 2>/dev/null | sort -V | tail -1
 }
 if [ "${PROFILE:-}" = true ] && [ -s /opt/vela/cases/cases.txt ]; then
   NSYS=$(findNsys)
   if [ -z "$NSYS" ]; then
     echo "== Installing Nsight Systems"
-    $SUDO apt-get update -qq >/dev/null 2>&1
-    pkg=$(apt-cache search --names-only '^nsight-systems' | awk '{print $1}' | grep -v -- '-cli$' | sort -V | tail -1)
-    [ -n "$pkg" ] && $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$pkg" >/dev/null 2>&1
-    NSYS=$(findNsys)
+    # Headless CLI first (NVIDIA devtools repo, signed with the same key as the CUDA
+    # repo already on the image), then the CUDA repo's packages. Errors are shown.
+    . /etc/os-release
+    echo "deb https://developer.download.nvidia.com/devtools/repos/ubuntu${VERSION_ID/./}/$(dpkg --print-architecture) /" \
+      | $SUDO tee /etc/apt/sources.list.d/nvidia-devtools.list >/dev/null
+    $SUDO apt-get update -qq 2>&1 | grep -vi 'legacy trusted.gpg' | tail -5
+    apt-cache search --names-only 'nsight-systems' | sort -V | tail -8
+    for pkg in nsight-systems-cli \
+        $(apt-cache search --names-only '^nsight-systems-20' | awk '{print $1}' | sort -V | tail -1) \
+        $(apt-cache search --names-only '^cuda-nsight-systems' | awk '{print $1}' | sort -V | tail -1); do
+      echo "trying $pkg"
+      $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$pkg" 2>&1 | tail -5
+      NSYS=$(findNsys); [ -z "$NSYS" ] || break
+    done
   fi
   echo "nsys: ${NSYS:-NOT AVAILABLE}"; [ -z "$NSYS" ] || "$NSYS" --version
   mkdir -p /tmp/prof
