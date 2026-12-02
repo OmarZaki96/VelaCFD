@@ -6,7 +6,8 @@
    execution layer, polyhedral mesh with OpenFOAM-matching geometry,
    device-resident `FvMesh`, CI, license.
 2. **OpenFOAM case I/O**: dictionary parser (`#include`, macros, `$var`),
-   `constant/polyMesh` (ASCII and binary), `0/` fields, writing time folders.
+   `constant/polyMesh` (ASCII and binary), `0/` fields, writing time folders
+   (done, see [io.md](io.md)).
 3. **GPU numerics**: `fvc`/`fvm` grad, div, laplacian, interpolation schemes
    (linear, upwind, linearUpwind, limitedLinear, Gauss linear corrected),
    boundary conditions (fixedValue, zeroGradient, noSlip, inletOutlet,

@@ -1,0 +1,81 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Parsing of OpenFOAM-format dictionary files.
+//
+// Supported: FoamFile headers (ascii/binary, arch), // and /* */ comments,
+// sub-dictionaries, regex keywords, $variable expansion with OpenFOAM's
+// scoping rules (both ESI "a.b"/":a" and Foundation "a/b"/"!a" spellings,
+// ${...} braces), #include / #includeIfPresent / #sinclude, #includeEtc
+// (with a built-in caseDicts/setConstraintTypes), #remove, #inputMode,
+// gzip-compressed files (*.gz), and List<T> compound values read in bulk.
+//
+// Ignored with a warning: #includeFunc / #includeModel (function objects and
+// run-time models are not part of the core solver yet).
+// Rejected with a clear error: #calc, #codeStream, #eval and other
+// directives that need code compilation or expression evaluation.
+#pragma once
+
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/io/lexer.hpp"
+
+namespace vela::io {
+
+struct ParseOptions {
+    // Case directory, used for $FOAM_CASE, <case>, <system>, <constant>.
+    std::string caseDir;
+    // Directories searched by #includeEtc before the built-in fallbacks.
+    // If empty, $FOAM_ETC and $WM_PROJECT_DIR/etc are used when set.
+    std::vector<std::string> etcDirs;
+    // Collects non-fatal warnings (ignored directives). May be null.
+    std::vector<std::string>* warnings = nullptr;
+};
+
+// Contents of a FoamFile { ... } header.
+struct FileHeader {
+    bool present = false;
+    std::string format = "ascii";
+    std::string className;  // "class" entry
+    std::string object;
+    std::string location;
+    std::string arch;
+    std::string note;
+    StreamFormat stream;
+    Dictionary dict;  // the full header
+};
+
+// Read a file into memory. If `path` does not exist but `path.gz` does, the
+// compressed file is read. Files ending in .gz are decompressed. On success
+// `resolved` (if non-null) receives the path actually read.
+std::string readFileContents(const std::string& path, std::string* resolved = nullptr);
+// True if `path` or `path.gz` exists.
+bool fileExists(const std::string& path);
+
+// Reads "FoamFile { ... }" if it is the next item, fills `header` and applies
+// its format to the lexer. Returns false (consuming nothing) otherwise.
+bool readHeader(Lexer& lexer, FileHeader& header);
+
+// Parse dictionary entries from `lexer` into `dict` until `closing`
+// ('}' or 0 for end of input). `fileDir` resolves relative #include paths.
+void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
+                         char closing);
+
+// Parse a complete dictionary file held in memory.
+Dictionary parseDictionary(std::string text, const std::string& sourceName, const ParseOptions& opts = {},
+                           FileHeader* header = nullptr);
+
+// Read and parse a dictionary file from disk (handles .gz).
+Dictionary readDictionary(const std::string& path, const ParseOptions& opts = {}, FileHeader* header = nullptr);
+
+// Tokenize a snippet without dictionary structure (e.g. "uniform (1 0 0)").
+TokenList tokenize(std::string_view text, const std::string& sourceName = "<string>");
+
+// Built-in replacement for $WM_PROJECT_DIR/etc/<name> (currently
+// "caseDicts/setConstraintTypes"). Returns nullptr if unknown.
+const char* builtinEtcFile(std::string_view name);
+
+}  // namespace vela::io

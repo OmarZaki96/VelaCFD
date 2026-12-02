@@ -1,0 +1,112 @@
+# OpenFOAM case I/O (`include/vela/io`)
+
+VelaCFD reads and writes OpenFOAM case directories directly, so an existing
+case runs without conversion and results open in ParaView or OpenFOAM's own
+utilities. Everything here is host-only C++17 in namespace `vela::io`.
+
+| Header | Contents |
+|---|---|
+| `lexer.hpp`, `token.hpp` | Tokenizer for ASCII and binary files; bulk `List<T>` reading |
+| `dictionary.hpp`, `values.hpp` | `Dictionary` / `Entry`, typed `get<T>()`, dimensions |
+| `parser.hpp` | Dictionary files: headers, directives, `$variables`, `.gz` |
+| `mesh_io.hpp` | `constant/polyMesh` ⇄ `vela::PolyMesh`, zones |
+| `field_io.hpp` | Field files (`0/U`, `0.5/p`, `phi`) ⇄ `FieldData` |
+| `case.hpp` | `controlDict`, `fvSchemes`, `fvSolution`, `constant/`, time directories, `Case` |
+| `writer.hpp` | Headers, ASCII/binary lists, compressed output |
+
+## Typical use
+
+```cpp
+#include "vela/io/case.hpp"
+
+vela::io::Case c("pitzDaily");
+const vela::PolyMesh& mesh = c.readMesh();               // validated topology
+auto start = vela::io::startTimeDir(c.dir(), c.control()); // honours startFrom
+vela::io::FieldData U = c.readField("U", start.name);
+std::vector<double> Ui = U.internalValues(mesh.nCells);  // xyz interleaved
+for (std::size_t i = 0; i < U.patches.size(); ++i) {
+    const auto& bc = U.patches[i];                       // resolved per mesh patch
+    // bc.type, bc.dict (all parameters), U.patchValues(i, size)
+}
+double nu = vela::io::readTransportProperties(c.dir()).nu;
+const auto& divU = vela::io::schemeFor(c.fvSchemes(), "divSchemes", "div(phi,U)");
+const auto& pSolver = vela::io::solverDict(c.fvSolution(), "p");
+
+c.writeTime(t, {&U, &p}, timeIndex, deltaT);  // uses controlDict writeFormat etc.
+c.purgeOldTimes();                            // purgeWrite
+c.writeParaViewStub();                        // <case>.foam for ParaView
+```
+
+## What the parser supports
+
+- `FoamFile` headers, `format ascii|binary`, `arch "LSB;label=32|64;scalar=32|64"`.
+- `//` and `/* */` comments; words with balanced parentheses (`div(phi,U)`).
+- Sub-dictionaries; regex keywords (`".*"`, `"(U|k|epsilon)Final"`), matched
+  as whole strings after exact keywords, most recent first, as in OpenFOAM.
+- `$var` / `${var}` expansion with both scoping spellings: `$a.b`, `$:a`,
+  `$..a` (OpenFOAM.com) and `$a/b`, `$!a`, `$../a` (OpenFOAM.org);
+  `$dict;` merges a dictionary, `key $dict;` copies one; `$FOAM_CASE` and
+  environment variables.
+- `#include`, `#includeIfPresent`, `#sinclude` (with `$FOAM_CASE`, `<case>`,
+  `<system>`, `<constant>`), `#includeEtc` (searches `$FOAM_ETC` and
+  `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),
+  `#remove`, `#inputMode merge|overwrite|protect|error`.
+- `#includeFunc` / `#includeModel` are ignored with a warning (function objects
+  are not implemented yet). `#calc`, `#codeStream` and `#eval` need run-time
+  compilation or expression evaluation and are rejected with a message
+  asking for a literal value.
+- Gzip-compressed files: `points.gz` is read when `points` is absent
+  (needs zlib at build time, which CMake picks up automatically).
+- Dimensions as exponents (`[0 2 -1 0 0 0 0]`) or units (`[m^2/s]`).
+
+Errors are `vela::io::ParseError` with `file:line` and the entry path, for
+example `0/U: boundaryField/outlet/value has 6 values but the patch has 3 faces`.
+
+## Mesh
+
+`readPolyMesh` reads `points`, `faces` (`faceList` or `faceCompactList`),
+`owner`, `neighbour` (also the old layout padded with `-1`) and `boundary`,
+ASCII or binary, plain or gzip, and `cellZones` / `faceZones` / `pointZones`
+when present. The result is a `vela::PolyMesh`: CSR face-vertex arrays and
+flat `owner`/`neighbour` arrays, already in the internal-faces-first,
+upper-triangular order that `FvMesh` uploads to the GPU. Labels are checked
+to fit in 32 bits. `MeshExtras` keeps patch groups (`inGroups`), extra patch
+entries (`neighbourPatch`, `transform`, ...) and zones, and is written back
+unchanged by `writePolyMesh`.
+
+## Fields and boundary conditions
+
+`FieldData` is a solver-agnostic host representation: doubles,
+component-interleaved, uniform values kept as one tuple. Each mesh patch gets
+a `PatchFieldData` resolved the way OpenFOAM does it: exact patch name, then
+patch groups (`inGroups`, and the patch type for constraint patches such as
+`empty`, `cyclic`, `symmetryPlane`, `wedge`), then regex keys. The full entry
+is kept in `dict`, so any boundary condition can read its own parameters,
+for example `readPatchEntry(bc.dict, "inletValue", 3, patchSize)`.
+
+## Writing
+
+`WriteOptions{binary, precision, compress}` mirrors `writeFormat`,
+`writePrecision` and `writeCompression`; `ControlDict::writeOptions()` builds
+it from the case. Precision 0 writes the shortest decimal that reads back
+bit-exactly. Binary files are written as `label=32;scalar=64`. ASCII meshes
+use `faceList` and binary meshes `faceCompactList`, like OpenFOAM (ParaView's
+reader only accepts `faceCompactList` in binary). Each time directory also
+gets `uniform/time` so OpenFOAM and VelaCFD can restart from it.
+
+## Compatibility testing
+
+Unit tests (`tests/io/`) cover the parser, mesh and field round trips, and a
+synthetic case. `tests/io/openfoam_compat.sh` runs against a real OpenFOAM
+installation (the CI job `OpenFOAM case compatibility` uses Ubuntu's
+`openfoam` package): it generates the cavity and pitzDaily tutorials with
+OpenFOAM's own tools in ASCII and binary, checks that VelaCFD reads them
+(and that ASCII and binary versions agree), rewrites every case in ASCII,
+binary and compressed binary, and then checks the rewritten cases with
+OpenFOAM's `checkMesh`, with solver restarts (icoFoam, simpleFoam) whose
+residual history must match restarts from OpenFOAM's own files, and with
+`vtkOpenFOAMReader`, the reader ParaView uses. The tutorial files are not
+stored in this repository because they are GPL-licensed.
+
+Performance on a 1M-cell hex mesh (one CPU core, Release build): binary
+mesh read 0.3 s, binary `volVectorField` read 0.04 s; ASCII mesh read 1.0 s.

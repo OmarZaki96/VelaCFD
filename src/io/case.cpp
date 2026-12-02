@@ -1,0 +1,328 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/io/case.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+
+#include "vela/io/lexer.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::io {
+
+// ---- controlDict -----------------------------------------------------------------
+
+WriteOptions ControlDict::writeOptions() const {
+    WriteOptions o;
+    o.binary = writeFormat == "binary";
+    o.precision = writePrecision;
+    o.compress = writeCompression;
+    return o;
+}
+
+ControlDict readControlDict(const std::string& caseDir) {
+    ParseOptions po;
+    po.caseDir = caseDir;
+    ControlDict c;
+    c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
+    const Dictionary& d = c.dict;
+    d.readIfPresent("application", c.application);
+    d.readIfPresent("startFrom", c.startFrom);
+    d.readIfPresent("startTime", c.startTime);
+    d.readIfPresent("stopAt", c.stopAt);
+    d.readIfPresent("endTime", c.endTime);
+    d.readIfPresent("deltaT", c.deltaT);
+    d.readIfPresent("writeControl", c.writeControl);
+    d.readIfPresent("writeInterval", c.writeInterval);
+    d.readIfPresent("purgeWrite", c.purgeWrite);
+    d.readIfPresent("writeFormat", c.writeFormat);
+    d.readIfPresent("writePrecision", c.writePrecision);
+    if (d.found("writeCompression")) {
+        // "on"/"off" or the older "compressed"/"uncompressed"
+        const TokenList& t = d.lookupStream("writeCompression");
+        if (t.size() == 1 && t[0].isWord("compressed"))
+            c.writeCompression = true;
+        else if (t.size() == 1 && t[0].isWord("uncompressed"))
+            c.writeCompression = false;
+        else
+            c.writeCompression = d.get<bool>("writeCompression");
+    }
+    d.readIfPresent("timeFormat", c.timeFormat);
+    d.readIfPresent("timePrecision", c.timePrecision);
+    d.readIfPresent("runTimeModifiable", c.runTimeModifiable);
+    d.readIfPresent("adjustTimeStep", c.adjustTimeStep);
+    d.readIfPresent("maxCo", c.maxCo);
+    d.readIfPresent("maxDeltaT", c.maxDeltaT);
+    if (c.writeFormat != "ascii" && c.writeFormat != "binary")
+        throw ParseError(caseDir + "/system/controlDict: unknown writeFormat '" + c.writeFormat + "'");
+    return c;
+}
+
+std::string timeName(double t, const std::string& timeFormat, int timePrecision) {
+    std::ostringstream os;
+    if (timeFormat == "fixed")
+        os.setf(std::ios::fixed, std::ios::floatfield);
+    else if (timeFormat == "scientific")
+        os.setf(std::ios::scientific, std::ios::floatfield);
+    os.precision(timePrecision);
+    // Avoid "-0" for times that round to zero.
+    if (std::abs(t) < 1e-300) t = 0;
+    os << t;
+    return os.str();
+}
+
+std::string timeName(double t, const ControlDict& c) { return timeName(t, c.timeFormat, c.timePrecision); }
+
+std::vector<TimeDir> listTimes(const std::string& caseDir) {
+    std::vector<TimeDir> times;
+    std::error_code ec;
+    for (const auto& e : fs::directory_iterator(caseDir, ec)) {
+        if (!e.is_directory(ec)) continue;
+        const std::string name = e.path().filename().string();
+        if (name.empty()) continue;
+        double v = 0;
+        const char* b = name.data();
+        const char* end = name.data() + name.size();
+        if (*b == '+') ++b;
+        auto r = std::from_chars(b, end, v);
+        if (r.ec == std::errc() && r.ptr == end) times.push_back({v, name});
+    }
+    std::sort(times.begin(), times.end(), [](const TimeDir& a, const TimeDir& b) { return a.value < b.value; });
+    return times;
+}
+
+TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
+    const auto times = listTimes(caseDir);
+    if (times.empty()) throw ParseError(caseDir + ": no time directories found");
+    if (c.startFrom == "firstTime") return times.front();
+    if (c.startFrom == "latestTime") return times.back();
+    if (c.startFrom != "startTime") throw ParseError(caseDir + ": unknown startFrom '" + c.startFrom + "'");
+    // Closest existing time to startTime, as OpenFOAM does.
+    const TimeDir* best = &times.front();
+    for (const auto& t : times)
+        if (std::abs(t.value - c.startTime) < std::abs(best->value - c.startTime)) best = &t;
+    return *best;
+}
+
+// ---- fvSchemes / fvSolution ------------------------------------------------------------
+
+const TokenList& schemeFor(const Dictionary& fvSchemes, const std::string& section, const std::string& term) {
+    const Dictionary& s = fvSchemes.subDict(section);
+    if (const Entry* e = s.findEntry(term); e && e->isStream()) return e->stream();
+    if (const Entry* e = s.findEntry("default"); e && e->isStream()) {
+        const TokenList& t = e->stream();
+        if (!(t.size() == 1 && t[0].isWord("none"))) return t;
+    }
+    throw ParseError(fvSchemes.sourceName() + ": no " + section + " entry for '" + term + "' and no default");
+}
+
+const Dictionary& solverDict(const Dictionary& fvSolution, const std::string& field) {
+    const Dictionary& solvers = fvSolution.subDict("solvers");
+    const Entry* e = solvers.findEntry(field);
+    if (!e) throw ParseError(fvSolution.sourceName() + ": no solver settings for '" + field + "' in solvers");
+    if (!e->isDict()) throw ParseError(fvSolution.sourceName() + ": solvers/" + field + " is not a dictionary");
+    return e->dict();
+}
+
+double relaxationFactor(const Dictionary& fvSolution, const std::string& kind, const std::string& name, double deflt) {
+    const Dictionary* rf = fvSolution.findDict("relaxationFactors");
+    if (!rf) return deflt;
+    if (const Dictionary* sec = rf->findDict(kind)) {
+        if (const Entry* e = sec->findEntry(name); e && e->isStream()) return sec->get<double>(e->keyword());
+        if (sec->found("default", false)) return sec->get<double>("default");
+        return deflt;
+    }
+    if (const Entry* e = rf->findEntry(name); e && e->isStream()) return rf->get<double>(e->keyword());
+    return deflt;
+}
+
+// ---- constant/ -----------------------------------------------------------------------------
+
+namespace {
+
+std::string firstExisting(const std::string& caseDir, std::initializer_list<const char*> names) {
+    for (const char* n : names) {
+        const std::string p = (fs::path(caseDir) / "constant" / n).string();
+        if (fileExists(p)) return p;
+    }
+    return {};
+}
+
+}  // namespace
+
+TransportProperties readTransportProperties(const std::string& caseDir) {
+    TransportProperties tp;
+    tp.file = firstExisting(caseDir, {"physicalProperties", "transportProperties"});
+    if (tp.file.empty())
+        throw ParseError(caseDir + "/constant: neither physicalProperties nor transportProperties found");
+    ParseOptions po;
+    po.caseDir = caseDir;
+    tp.dict = readDictionary(tp.file, po);
+    if (!tp.dict.readIfPresent("transportModel", tp.model)) tp.dict.readIfPresent("viscosityModel", tp.model);
+    if (tp.model == "constant") tp.model = "Newtonian";
+    if (const Entry* e = tp.dict.findEntry("nu"); e && e->isStream()) {
+        // "nu 1e-05;", "nu [0 2 -1 0 0 0 0] 1e-05;" or "nu nu [..] 1e-05;"
+        const TokenList& t = e->stream();
+        bool found = false;
+        for (auto it = t.rbegin(); it != t.rend(); ++it) {
+            if (it->isNumber()) {
+                tp.nu = it->number();
+                found = true;
+                break;
+            }
+            if (it->isPunct(']')) break;
+        }
+        if (!found) throw ParseError(tp.file + ": cannot read a value for nu");
+    } else if (tp.model == "Newtonian") {
+        throw ParseError(tp.file + ": nu not found");
+    }
+    return tp;
+}
+
+TurbulenceProperties readTurbulenceProperties(const std::string& caseDir) {
+    TurbulenceProperties t;
+    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"});
+    if (t.file.empty()) return t;  // laminar
+    ParseOptions po;
+    po.caseDir = caseDir;
+    t.dict = readDictionary(t.file, po);
+    t.dict.readIfPresent("simulationType", t.simulationType);
+    if (t.simulationType == "laminar") {
+        if (const Dictionary* lam = t.dict.findDict("laminar")) {
+            lam->readIfPresent("model", t.model) || lam->readIfPresent("laminarModel", t.model);
+        }
+        return t;
+    }
+    if (t.simulationType != "RAS" && t.simulationType != "LES")
+        throw ParseError(t.file + ": unknown simulationType '" + t.simulationType + "'");
+    const Dictionary& sub = t.dict.subDict(t.simulationType);
+    if (!sub.readIfPresent("model", t.model))
+        t.model = sub.get<std::string>(t.simulationType == "RAS" ? "RASModel" : "LESModel");
+    sub.readIfPresent("turbulence", t.turbulence);
+    sub.readIfPresent("printCoeffs", t.printCoeffs);
+    if (const Dictionary* c = sub.findDict(t.model + "Coeffs")) t.coeffs = *c;
+    return t;
+}
+
+// ---- Case ------------------------------------------------------------------------------------
+
+Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
+    parse_.caseDir = dir_;
+    control_ = readControlDict(dir_);
+    reloadSystem();
+}
+
+void Case::reloadSystem() {
+    control_ = readControlDict(dir_);
+    fs::path sys = fs::path(dir_) / "system";
+    if (!region_.empty()) sys /= region_;
+    const std::string schemes = (sys / "fvSchemes").string();
+    const std::string solution = (sys / "fvSolution").string();
+    fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
+    fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+}
+
+const PolyMesh& Case::readMesh(bool validate) {
+    mesh_ = readPolyMesh(polyMeshDir(dir_, region_), &extras_, validate);
+    patchSizes_.clear();
+    for (const auto& p : mesh_.patches) patchSizes_.push_back(p.size);
+    meshRead_ = true;
+    return mesh_;
+}
+
+namespace {
+std::string fieldPath(const std::string& dir, const std::string& region, const std::string& time,
+                      const std::string& name) {
+    fs::path p = fs::path(dir) / time;
+    if (!region.empty()) p /= region;
+    return (p / name).string();
+}
+}  // namespace
+
+bool Case::hasField(const std::string& name, const std::string& time) const {
+    return fileExists(fieldPath(dir_, region_, time, name));
+}
+
+FieldData Case::readField(const std::string& name, const std::string& time) const {
+    if (!meshRead_) throw ParseError("Case::readField: read the mesh first");
+    const std::string path = fieldPath(dir_, region_, time, name);
+    FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
+    long long expected = -1;
+    if (f.className.rfind("vol", 0) == 0)
+        expected = mesh_.nCells;
+    else if (f.className.rfind("surface", 0) == 0)
+        expected = mesh_.nInternalFaces();
+    else if (f.className.rfind("point", 0) == 0)
+        expected = mesh_.nPoints();
+    if (expected >= 0 && !f.internalUniform &&
+        f.internal.size() != static_cast<std::size_t>(expected) * static_cast<std::size_t>(f.nComponents)) {
+        throw ParseError(path + ": internalField has " +
+                         std::to_string(f.internal.size() / static_cast<std::size_t>(f.nComponents)) +
+                         " values, expected " + std::to_string(expected));
+    }
+    return f;
+}
+
+void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex, double deltaT) const {
+    writeTime(t, fields, control_.writeOptions(), timeIndex, deltaT);
+}
+
+void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
+                     long long timeIndex, double deltaT) const {
+    const std::string tn = timeName(t, control_);
+    fs::path dir = fs::path(dir_) / tn;
+    if (!region_.empty()) dir /= region_;
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) throw ParseError("cannot create directory " + dir.string() + ": " + ec.message());
+    for (const FieldData* f : fields) writeField((dir / f->name).string(), *f, tn, opts);
+
+    // <time>/uniform/time: lets OpenFOAM and VelaCFD restart from this time.
+    WriteOptions ascii = opts;
+    ascii.binary = false;
+    ascii.compress = false;
+    ascii.precision = 0;
+    std::string s = fileHeader("dictionary", tn + "/uniform", "time", ascii);
+    std::string v;
+    appendScalar(v, t, 0);
+    s += "value           " + v + ";\n";
+    s += "name            \"" + tn + "\";\n";
+    s += "index           " + std::to_string(timeIndex) + ";\n";
+    std::string dt;
+    appendScalar(dt, deltaT > 0 ? deltaT : control_.deltaT, 0);
+    s += "deltaT          " + dt + ";\n";
+    s += "deltaT0         " + dt + ";\n";
+    s += fileFooter();
+    writeFileContents((fs::path(dir_) / tn / "uniform" / "time").string(), s, false);
+}
+
+void Case::purgeOldTimes() const {
+    if (control_.purgeWrite <= 0) return;
+    auto times = listTimes(dir_);
+    std::vector<TimeDir> written;
+    for (const auto& t : times)
+        if (t.value > control_.startTime) written.push_back(t);
+    const std::size_t keep = static_cast<std::size_t>(control_.purgeWrite);
+    if (written.size() <= keep) return;
+    for (std::size_t i = 0; i + keep < written.size(); ++i) {
+        std::error_code ec;
+        fs::remove_all(fs::path(dir_) / written[i].name, ec);
+    }
+}
+
+void Case::writeParaViewStub() const {
+    const fs::path d = fs::absolute(dir_).lexically_normal();
+    std::string base = d.filename().string();
+    if (base.empty()) base = d.parent_path().filename().string();
+    const fs::path stub = fs::path(dir_) / (base + ".foam");
+    std::error_code ec;
+    if (fs::exists(stub, ec)) return;
+    std::ofstream(stub.string()).flush();
+}
+
+}  // namespace vela::io
