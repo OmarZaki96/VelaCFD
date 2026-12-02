@@ -1,0 +1,42 @@
+# Releasing VelaCFD
+
+VelaCFD uses [Semantic Versioning](https://semver.org/). Until 1.0, a minor
+bump (`0.x.0`) may include breaking changes; patch releases (`0.x.y`) contain
+fixes only.
+
+## Checklist
+
+1. Make sure `main` is green and every PR for the milestone is merged or moved
+   to the next milestone.
+2. Open a release PR titled `chore(release): vX.Y.Z` that:
+   - sets `project(VelaCFD VERSION X.Y.Z ...)` in `CMakeLists.txt`;
+   - renames `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`,
+     adds a fresh empty `## [Unreleased]` above it, and updates the compare
+     links at the bottom.
+3. Merge the release PR (squash).
+4. Tag the merge commit and push the tag:
+
+   ```bash
+   git switch main && git pull
+   git tag -a vX.Y.Z -m "VelaCFD vX.Y.Z"
+   git push origin vX.Y.Z
+   ```
+
+   Release candidates use `vX.Y.Z-rc.N` and are published as pre-releases.
+5. The `Release` workflow checks that the tag matches the CMake version,
+   extracts the changelog section, attaches a source tarball with
+   `SHA256SUMS`, and publishes the GitHub Release with an auto-generated list
+   of merged PRs (grouped by label, see `.github/release.yml`).
+6. Close the milestone and announce the release.
+
+## Hotfixes
+
+Fix on `main` through a normal PR, then cut a patch release `vX.Y.(Z+1)`.
+There are no long-lived release branches before 1.0.
+
+## Labels and milestones
+
+Every PR gets one `type:*` label (drives release-note grouping), one or more
+`area:*` labels (applied automatically by path where possible) and a milestone.
+Add `breaking-change` for anything that changes public behaviour or how an
+OpenFOAM case is interpreted.

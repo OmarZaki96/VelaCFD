@@ -1,0 +1,48 @@
+name: OpenFOAM compatibility gap
+description: A case file, keyword, boundary condition, scheme or utility that OpenFOAM supports but VelaCFD does not (or handles differently).
+title: "[Compat]: "
+labels: ["openfoam-compat", "status:needs-triage"]
+body:
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of feature?
+      options:
+        - Mesh / polyMesh format
+        - Field file (0/) or boundary condition
+        - Dictionary keyword (system/ or constant/)
+        - Discretisation scheme (fvSchemes)
+        - Linear solver or algorithm setting (fvSolution)
+        - Turbulence or physical model
+        - Function object / post-processing
+        - Utility (blockMesh, decomposePar, ...)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: feature
+    attributes:
+      label: OpenFOAM name of the feature
+      placeholder: e.g. fixedFluxPressure, linearUpwind grad(U), GAMG, nCorrectors
+    validations:
+      required: true
+  - type: input
+    id: of-version
+    attributes:
+      label: OpenFOAM distribution and version
+      placeholder: OpenFOAM v2406 (openfoam.com) or OpenFOAM-12 (openfoam.org)
+    validations:
+      required: true
+  - type: textarea
+    id: example
+    attributes:
+      label: Example
+      description: The relevant snippet of the case file and what VelaCFD does with it (error message or different result).
+      render: cpp
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Which cases or workflows does this block? Any workaround?

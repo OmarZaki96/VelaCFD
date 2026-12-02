@@ -1,0 +1,15 @@
+* text=auto eol=lf
+
+*.cu    linguist-language=Cuda
+*.cuh   linguist-language=Cuda
+
+# OpenFOAM case files in tests/tutorials have no extension; keep them as text.
+**/polyMesh/* text
+**/system/*   text
+**/constant/* text
+
+# Binary mesh/field data used in tests
+*.gz   binary
+*.png  binary
+*.vtk  -diff
+*.vtu  -diff

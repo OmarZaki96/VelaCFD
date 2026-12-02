@@ -1,0 +1,40 @@
+# Path-based area labels applied automatically to pull requests.
+"area:io":
+  - changed-files:
+      - any-glob-to-any-file: ["src/io/**", "include/vela/io/**"]
+"area:mesh":
+  - changed-files:
+      - any-glob-to-any-file: ["src/mesh/**", "include/vela/mesh/**"]
+"area:numerics":
+  - changed-files:
+      - any-glob-to-any-file: ["src/numerics/**", "src/fv/**", "include/vela/numerics/**", "include/vela/fv/**"]
+"area:linear-solvers":
+  - changed-files:
+      - any-glob-to-any-file: ["src/linsolve/**", "src/linear/**", "include/vela/linsolve/**", "include/vela/linear/**"]
+"area:solvers":
+  - changed-files:
+      - any-glob-to-any-file: ["src/solvers/**", "apps/**", "include/vela/solvers/**"]
+"area:turbulence":
+  - changed-files:
+      - any-glob-to-any-file: ["src/turbulence/**", "include/vela/turbulence/**"]
+"area:bc":
+  - changed-files:
+      - any-glob-to-any-file: ["src/bc/**", "include/vela/bc/**"]
+"area:build":
+  - changed-files:
+      - any-glob-to-any-file: ["CMakeLists.txt", "cmake/**", "**/CMakeLists.txt"]
+"area:ci":
+  - changed-files:
+      - any-glob-to-any-file: [".github/workflows/**"]
+"area:validation":
+  - changed-files:
+      - any-glob-to-any-file: ["validation/**", "benchmarks/**", "tests/validation/**"]
+"type:docs":
+  - changed-files:
+      - any-glob-to-any-file: ["docs/**", "*.md"]
+"area:cuda":
+  - changed-files:
+      - any-glob-to-any-file: ["**/*.cu", "**/*.cuh", "include/vela/core/cuda_*.hpp"]
+"type:test":
+  - changed-files:
+      - any-glob-to-any-file: ["tests/**"]
