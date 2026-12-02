@@ -137,7 +137,7 @@ void testPoiseuille(bool consistent) {
     const label ny = 20;
     const bool dp64 = vela::test::tol(1, 0) == 1;
     const std::string endTime = dp64 ? "3000" : "600";
-    writeMesh(c, 10, ny, {L, H, 0.01},
+    writeMesh(c, 10, ny, {scalar(L), scalar(H), scalar(0.01)},
               {{"inlet", "patch"},
                {"outlet", "patch"},
                {"walls", "wall"},
