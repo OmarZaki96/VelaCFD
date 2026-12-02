@@ -163,6 +163,30 @@ scalar invertDense(label n, std::vector<double>& a, std::vector<double>& inv) {
     return minPivot;
 }
 
+// Kernels used by the V-cycle (free functions: nvcc does not allow
+// extended lambdas inside private member functions).
+void denseMatVec(label n, const scalar* inv, const scalar* b, scalar* x) {
+    parallel_for(n, VELA_LAMBDA(label i) {
+        scalar s = 0;
+        const scalar* row = inv + static_cast<std::size_t>(i) * n;
+        for (label j = 0; j < n; ++j) s += row[j] * b[j];
+        x[i] = s;
+    });
+}
+
+void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const scalar* fine,
+                 scalar* coarse) {
+    parallel_for(nCoarse, VELA_LAMBDA(label c) {
+        scalar s = 0;
+        for (label k = offsets[c]; k < offsets[c + 1]; ++k) s += fine[fineCells[k]];
+        coarse[c] = s;
+    });
+}
+
+void prolong(label nFine, const label* agg, const scalar* coarse, scalar* fine) {
+    parallel_for(nFine, VELA_LAMBDA(label i) { fine[i] = coarse[agg[i]]; });
+}
+
 }  // namespace
 
 struct GAMGHierarchy::Level {
@@ -401,15 +425,7 @@ void GAMGHierarchy::cycle(label l, bool symmetric) {
 
     if (l == L) {
         if (coarseDenseN_ > 0) {
-            const scalar* inv = coarseInv_.data();
-            const scalar* pb = lev.b.data();
-            scalar* px = lev.x.data();
-            parallel_for(n, VELA_LAMBDA(label i) {
-                scalar s = 0;
-                const scalar* row = inv + static_cast<std::size_t>(i) * n;
-                for (label j = 0; j < n; ++j) s += row[j] * pb[j];
-                px[i] = s;
-            });
+            denseMatVec(n, coarseInv_.data(), lev.b.data(), lev.x.data());
         } else {
             fill(lev.x.span(), 0);
             coarseSolver_->solve(A, lev.x.span(), lev.b.cspan());
@@ -427,27 +443,13 @@ void GAMGHierarchy::cycle(label l, bool symmetric) {
     // r = b - A x; coarse b = R r
     A.residual(lev.r.span(), lev.x.cspan(), lev.b.cspan());
     Level& coarse = *levels_[l + 1];
-    {
-        const label* co = coarse.cellOffsets.data();
-        const label* fc = coarse.fineCells.data();
-        const scalar* pr = lev.r.data();
-        scalar* cb = coarse.b.data();
-        parallel_for(coarse.addr->nCells(), VELA_LAMBDA(label c) {
-            scalar s = 0;
-            for (label k = co[c]; k < co[c + 1]; ++k) s += pr[fc[k]];
-            cb[c] = s;
-        });
-    }
+    restrictSum(coarse.addr->nCells(), coarse.cellOffsets.data(), coarse.fineCells.data(),
+                lev.r.data(), coarse.b.data());
 
     cycle(l + 1, symmetric);
 
     // Prolongate: t = P x_coarse
-    {
-        const label* agg = coarse.agg.data();
-        const scalar* cx = coarse.x.data();
-        scalar* pt = lev.t.data();
-        parallel_for(n, VELA_LAMBDA(label i) { pt[i] = cx[agg[i]]; });
-    }
+    prolong(n, coarse.agg.data(), coarse.x.data(), lev.t.data());
     scalar sf = 1;
     if (!symmetric && controls_.scaleCorrection) {
         // Minimise the A-norm of the error along the correction direction:
