@@ -1,0 +1,26 @@
+# Safety net: terminate any CI pod (velacfd-ci-*) older than 90 minutes and remove
+# leftover CI SSH keys. Normal runs terminate their own pod (the GPU job times out
+# at 45 min); this catches anything a crashed run left behind.
+name: GPU pod reaper
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"   # every 3h; each run uses about 1 free Actions minute
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci/gpu }
+      - name: Terminate stale CI pods
+        run: |
+          [ -n "$PACKET_API_KEY" ] || { echo "PACKET_API_KEY not set; nothing to do."; exit 0; }
+          ci/gpu/packet.py reap 5400

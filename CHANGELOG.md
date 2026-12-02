@@ -39,5 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   adjustable time step and the controlDict write controls; laminar (Stokes)
   momentum transport. Results match OpenFOAM v1912 to printed precision on
   the cavity and laminar pitzDaily cases (see `docs/solvers.md`).
+- GPU test workflow that builds on free GitHub runners and runs the tests on
+  short-lived packet.ai GPU pods, with timeouts, a stall guard, guaranteed
+  termination and a reaper for leftover pods.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main

@@ -22,7 +22,7 @@ jobs:
         compiler: [gcc, clang]
         precision: [double, single]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install OpenMP for clang
         if: matrix.compiler == 'clang'
         run: sudo apt-get update && sudo apt-get install -y libomp-dev
@@ -53,7 +53,7 @@ jobs:
           - cuda: "12.9.1"
             pkg: "12-9"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install CUDA compiler
         run: |
           wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
@@ -81,7 +81,7 @@ jobs:
     name: OpenFOAM case compatibility
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install OpenFOAM and VTK
         run: |
           sudo apt-get update
