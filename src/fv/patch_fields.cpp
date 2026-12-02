@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 
 namespace vela::fv {
 
@@ -55,42 +56,57 @@ PatchField<T>::PatchField(const FvContext& ctx, label patchi) : ctx_(ctx), patch
 }
 
 // ------------------------------------------------------------ mixed
+// Sets a patch array from a dictionary entry (one value or one per face)
+// without a host copy when the value is uniform.
+template <class T>
+void setPatchArray(Array<T>& dst, const std::vector<T>& v, label n, const T& def, const char* what,
+                   const std::string& patch, bool required) {
+    if (v.size() > 1) {
+        dst.assign(expand(v, n, def, what, patch, required));
+    } else {
+        if (v.empty() && required) throw std::runtime_error("patch " + patch + ": missing entry '" + what + "'");
+        fillArray(dst, n, v.empty() ? def : v[0]);
+    }
+}
+
 template <class T>
 MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kind, const PatchFieldSpec<T>& spec)
     : PatchField<T>(ctx, patchi), kind_(kind), typeName_(spec.type) {
     const label n = this->size_;
     const std::string& pn = ctx.patches()[patchi].name;
     const T z = zeroOf<T>();
-    std::vector<T> rv(n, z), rg(n, z);
-    std::vector<scalar> vf(n, 0);
     switch (kind) {
         case Kind::fixedValue:
         case Kind::calculated:
-            rv = expand(spec.value, n, z, "value", pn, kind == Kind::fixedValue);
-            vf.assign(n, 1);
+            setPatchArray(refValue_, spec.value, n, z, "value", pn, kind == Kind::fixedValue);
+            fillArray(refGrad_, n, z);
+            fillArray(valueFraction_, n, scalar(1));
             break;
         case Kind::zeroGradient:
+            fillArray(refValue_, n, z);
+            fillArray(refGrad_, n, z);
+            fillArray(valueFraction_, n, scalar(0));
             break;
         case Kind::fixedGradient:
-            rg = expand(spec.gradient, n, z, "gradient", pn, true);
+            fillArray(refValue_, n, z);
+            setPatchArray(refGrad_, spec.gradient, n, z, "gradient", pn, true);
+            fillArray(valueFraction_, n, scalar(0));
             break;
         case Kind::inletOutlet:
         case Kind::outletInlet: {
             const char* key = kind == Kind::inletOutlet ? "inletValue" : "outletValue";
-            rv = expand(spec.inletValue, n, z, key, pn, true);
-            vf.assign(n, 1);  // until the first updateCoeffs with a flux
+            setPatchArray(refValue_, spec.inletValue, n, z, key, pn, true);
+            fillArray(refGrad_, n, z);
+            fillArray(valueFraction_, n, scalar(1));  // until the first updateCoeffs with a flux
             break;
         }
         case Kind::mixed:
-            rv = expand(spec.refValue, n, z, "refValue", pn, true);
-            rg = expand(spec.refGradient, n, z, "refGradient", pn, true);
-            vf = expand(spec.valueFraction, n, scalar(0), "valueFraction", pn, true);
+            setPatchArray(refValue_, spec.refValue, n, z, "refValue", pn, true);
+            setPatchArray(refGrad_, spec.refGradient, n, z, "refGradient", pn, true);
+            setPatchArray(valueFraction_, spec.valueFraction, n, scalar(0), "valueFraction", pn, true);
             break;
     }
     if (typeName_.empty()) typeName_ = "mixed";
-    refValue_.assign(rv);
-    refGrad_.assign(rg);
-    valueFraction_.assign(vf);
 }
 
 template <class T>

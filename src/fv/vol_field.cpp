@@ -4,6 +4,8 @@
 
 #include <stdexcept>
 
+#include "vela/core/fill.hpp"
+
 namespace vela::fv {
 
 template <class T>
@@ -27,7 +29,7 @@ template <class T>
 VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformValue,
                       const std::string& defaultPatchType)
     : ctx_(&ctx), name_(std::move(name)) {
-    internal_.assign(std::vector<T>(ctx.nCells(), uniformValue));
+    fillArray(internal_, ctx.nCells(), uniformValue);
     boundary_ = Array<T>(ctx.nBoundaryFaces());
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
@@ -104,7 +106,7 @@ SurfaceField<T>::SurfaceField(const FvContext& ctx, std::string name)
 
 template <class T>
 SurfaceField<T>::SurfaceField(const FvContext& ctx, std::string name, const T& v) : ctx_(&ctx), name_(std::move(name)) {
-    values_.assign(std::vector<T>(ctx.nFaces(), v));
+    fillArray(values_, ctx.nFaces(), v);
 }
 
 template class VolField<scalar>;

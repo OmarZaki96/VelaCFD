@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "vela/core/config.hpp"
+#include "vela/core/memory.hpp"
 
 #if !defined(VELA_ENABLE_CUDA) && defined(_OPENMP)
 #include <omp.h>
@@ -32,17 +33,6 @@
 #endif
 
 namespace vela {
-
-// Counts of work submitted from the host (for VELA_PROFILE): kernel
-// launches, CUDA graph launches, and reductions the host waits for.
-// Launches recorded into a graph are not counted; the graph launch is.
-struct ExecCounters {
-    long long kernels = 0, graphs = 0, hostReductions = 0;
-};
-inline ExecCounters& execCounters() {
-    static ExecCounters c;
-    return c;
-}
 
 #if defined(VELA_ENABLE_CUDA)
 namespace detail {

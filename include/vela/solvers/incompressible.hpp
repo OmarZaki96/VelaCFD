@@ -155,9 +155,13 @@ protected:
         std::string name;
         double seconds = 0;
         long long kernels = 0, graphs = 0, hostReductions = 0;
+        long long copiesIn = 0, copiesOut = 0, bytesIn = 0, bytesOut = 0, allocations = 0;
     };
     std::vector<Phase> phases_;
-    long long markKernels_ = 0, markGraphs_ = 0, markReductions_ = 0;
+    // Counter values at the last profile mark.
+    ExecCounters markExec_;
+    mem::TransferCounters markMem_;
+    void resetProfileMark();
 };
 
 class SimpleSolver : public IncompressibleSolver {
