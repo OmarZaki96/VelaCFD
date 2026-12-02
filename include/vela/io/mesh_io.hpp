@@ -1,0 +1,66 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Reading and writing OpenFOAM constant/polyMesh directories.
+//
+// Reads points, faces (faceList or faceCompactList), owner, neighbour and
+// boundary in ASCII or binary, optionally gzip-compressed, plus cellZones /
+// faceZones / pointZones when present. The result is a vela::PolyMesh: CSR
+// face-vertex arrays and flat owner/neighbour arrays, ready to be turned into
+// the GPU structure-of-arrays FvMesh.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/io/writer.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::io {
+
+// Everything in a boundary file entry beyond name/type/start/size.
+struct PatchInfo {
+    std::string name;
+    std::string type;
+    std::vector<std::string> groups;  // inGroups, plus the type for constraint patches
+    Dictionary dict;                  // full entry (neighbourPatch, transform, ...)
+};
+
+struct Zone {
+    std::string name;
+    std::string type;  // cellZone, faceZone, pointZone
+    std::vector<label> labels;
+    std::vector<bool> flipMap;  // faceZone only
+};
+
+// Data from polyMesh that is not part of the topology itself.
+struct MeshExtras {
+    std::vector<PatchInfo> patches;  // same order as PolyMesh::patches
+    std::vector<Zone> cellZones;
+    std::vector<Zone> faceZones;
+    std::vector<Zone> pointZones;
+    bool binary = false;  // format of the points file
+};
+
+// Path of the polyMesh directory: <case>/constant[/<region>]/polyMesh.
+std::string polyMeshDir(const std::string& caseDir, const std::string& region = "");
+
+// Read a polyMesh directory. Validates the topology (PolyMesh::validate)
+// unless `validate` is false.
+PolyMesh readPolyMesh(const std::string& polyMeshDirectory, MeshExtras* extras = nullptr, bool validate = true);
+
+// Read only the boundary file.
+std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
+
+// Write a polyMesh directory (points, faces, owner, neighbour, boundary and
+// any zones in `extras`). Faces are written as faceList in ASCII and
+// faceCompactList in binary, like OpenFOAM.
+void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
+                   const MeshExtras* extras = nullptr);
+
+// True for patch types OpenFOAM treats as constraint types (empty, cyclic,
+// symmetryPlane, wedge, processor, ...).
+bool isConstraintPatchType(const std::string& type);
+
+}  // namespace vela::io

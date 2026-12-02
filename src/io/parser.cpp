@@ -1,0 +1,513 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/io/parser.hpp"
+
+#include <cctype>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <regex>
+#include <sstream>
+
+#if defined(VELA_HAVE_ZLIB)
+#include <zlib.h>
+#endif
+
+namespace fs = std::filesystem;
+
+namespace vela::io {
+
+// ---- files ------------------------------------------------------------------------
+
+namespace {
+
+bool endsWith(const std::string& s, const std::string& suffix) {
+    return s.size() >= suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::string readPlain(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) throw ParseError("cannot open file " + path);
+    std::ostringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+std::string readGzip(const std::string& path) {
+#if defined(VELA_HAVE_ZLIB)
+    gzFile f = gzopen(path.c_str(), "rb");
+    if (!f) throw ParseError("cannot open file " + path);
+    gzbuffer(f, 1 << 20);
+    std::string out;
+    std::vector<char> chunk(1 << 20);
+    for (;;) {
+        const int n = gzread(f, chunk.data(), static_cast<unsigned>(chunk.size()));
+        if (n < 0) {
+            int err = 0;
+            const std::string msg = gzerror(f, &err);
+            gzclose(f);
+            throw ParseError("error decompressing " + path + ": " + msg);
+        }
+        if (n == 0) break;
+        out.append(chunk.data(), static_cast<std::size_t>(n));
+    }
+    gzclose(f);
+    return out;
+#else
+    throw ParseError("cannot read compressed file " + path + ": VelaCFD was built without zlib");
+#endif
+}
+
+}  // namespace
+
+bool fileExists(const std::string& path) {
+    std::error_code ec;
+    return fs::is_regular_file(path, ec) || fs::is_regular_file(path + ".gz", ec);
+}
+
+std::string readFileContents(const std::string& path, std::string* resolved) {
+    std::error_code ec;
+    std::string actual = path;
+    if (!fs::is_regular_file(path, ec)) {
+        if (fs::is_regular_file(path + ".gz", ec))
+            actual = path + ".gz";
+        else
+            throw ParseError("cannot find file " + path);
+    }
+    if (resolved) *resolved = actual;
+    return endsWith(actual, ".gz") ? readGzip(actual) : readPlain(actual);
+}
+
+// ---- built-in etc files -------------------------------------------------------------
+
+const char* builtinEtcFile(std::string_view name) {
+    if (name == "caseDicts/setConstraintTypes") {
+        return R"(
+cyclic { type cyclic; }
+cyclicAMI { type cyclicAMI; }
+cyclicACMI { type cyclicACMI; value $internalField; }
+cyclicSlip { type cyclicSlip; }
+empty { type empty; }
+nonConformalCyclic { type nonConformalCyclic; value $internalField; }
+nonConformalError { type nonConformalError; }
+nonuniformTransformCyclic { type nonuniformTransformCyclic; }
+processor { type processor; value $internalField; }
+processorCyclic { type processorCyclic; value $internalField; }
+symmetryPlane { type symmetryPlane; }
+symmetry { type symmetry; }
+wedge { type wedge; }
+overset { type overset; }
+internal { type internal; }
+)";
+    }
+    return nullptr;
+}
+
+// ---- header --------------------------------------------------------------------------
+
+bool readHeader(Lexer& lexer, FileHeader& header) {
+    Token t;
+    if (!lexer.next(t)) return false;
+    if (!t.isWord("FoamFile")) {
+        lexer.putBack(std::move(t));
+        return false;
+    }
+    Token open;
+    if (!lexer.next(open) || !open.isPunct('{')) lexer.error("expected '{' after FoamFile");
+
+    // The header itself is always ASCII; parse with compounds disabled.
+    lexer.setReadCompounds(false);
+    Dictionary d("FoamFile");
+    parseDictionaryBody(lexer, d, ParseOptions{}, "", '}');
+    lexer.setReadCompounds(true);
+
+    header.present = true;
+    header.dict = d;
+    header.format = d.getOrDefault<std::string>("format", "ascii");
+    header.className = d.getOrDefault<std::string>("class", "");
+    header.object = d.getOrDefault<std::string>("object", "");
+    header.location = d.getOrDefault<std::string>("location", "");
+    header.arch = d.getOrDefault<std::string>("arch", "");
+    header.note = d.getOrDefault<std::string>("note", "");
+
+    StreamFormat f;
+    if (header.format == "binary")
+        f.binary = true;
+    else if (header.format != "ascii")
+        lexer.error("unknown format '" + header.format + "'");
+    if (!header.arch.empty()) {
+        try {
+            f.applyArch(header.arch);
+        } catch (const ParseError& e) {
+            lexer.error(e.what());
+        }
+    }
+    header.stream = f;
+    lexer.setFormat(f);
+    return true;
+}
+
+// ---- parser ----------------------------------------------------------------------------
+
+namespace {
+
+constexpr int kMaxIncludeDepth = 64;
+
+class Parser {
+public:
+    Parser(const ParseOptions& opts, int depth) : opts_(opts), depth_(depth) {}
+
+    void parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDir, char closing);
+
+private:
+    void parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, bool pattern, int line,
+                           const std::string& fileDir);
+    void readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out);
+    void expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out);
+    void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
+    void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
+    std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
+    void warn(const std::string& msg) const {
+        if (opts_.warnings) opts_.warnings->push_back(msg);
+    }
+
+    const ParseOptions& opts_;
+    int depth_;
+    Dictionary::MergeMode mode_ = Dictionary::MergeMode::Merge;
+};
+
+void Parser::parseEntries(Lexer& lx, Dictionary& dict, const std::string& fileDir, char closing) {
+    Token tok;
+    for (;;) {
+        if (!lx.next(tok)) {
+            if (closing) lx.error(std::string("unexpected end of input, expected '") + closing + "'");
+            return;
+        }
+        if (closing && tok.isPunct(closing)) return;
+        if (tok.isPunct(';')) continue;  // stray semicolons are harmless
+
+        switch (tok.type) {
+            case Token::Type::Word:
+                parseKeywordEntry(lx, dict, tok.text, false, tok.line, fileDir);
+                break;
+            case Token::Type::String:
+                parseKeywordEntry(lx, dict, tok.text, looksLikePattern(tok.text), tok.line, fileDir);
+                break;
+            case Token::Type::Label:
+            case Token::Type::Scalar:
+                parseKeywordEntry(lx, dict, tok.toString(), false, tok.line, fileDir);
+                break;
+            case Token::Type::Variable: {
+                // "$name;" at keyword position merges a dictionary's entries.
+                const Entry* e = dict.findScoped(tok.text);
+                if (!e) lx.error("undefined variable $" + tok.text);
+                if (!e->isDict()) lx.error("$" + tok.text + " used as an entry must be a dictionary");
+                const Dictionary copy = e->dict();  // copy: `e` may live inside `dict`
+                dict.merge(copy, Dictionary::MergeMode::Merge);
+                Token semi;
+                if (lx.next(semi) && !semi.isPunct(';')) lx.putBack(std::move(semi));
+                break;
+            }
+            case Token::Type::Directive:
+                directive(lx, dict, tok, fileDir);
+                break;
+            default:
+                lx.error("unexpected '" + tok.toString() + "' where a keyword was expected");
+        }
+    }
+}
+
+void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, bool pattern, int line,
+                               const std::string& fileDir) {
+    Token t;
+    if (!lx.next(t)) lx.error("unexpected end of input after keyword '" + key + "'");
+
+    if (t.isPunct('{')) {
+        // Attach a temporary parent so $variables inside resolve outwards.
+        Dictionary& subRef = dict.set("\x01parsing", Dictionary()).dict();
+        subRef.setName(key);
+        parseEntries(lx, subRef, fileDir, '}');
+        Dictionary done = std::move(subRef);
+        dict.remove("\x01parsing");
+        auto entry = std::make_unique<Entry>(std::move(key), pattern, std::make_unique<Dictionary>(std::move(done)));
+        entry->setLine(line);
+        dict.add(std::move(entry), mode_);
+        return;
+    }
+
+    // "key $dictVar;" copies a dictionary.
+    if (t.isVariable()) {
+        Token after;
+        const bool haveAfter = lx.next(after);
+        if (haveAfter && after.isPunct(';')) {
+            const Entry* e = dict.findScoped(t.text);
+            if (e && e->isDict()) {
+                Dictionary copy = e->dict();
+                auto entry =
+                    std::make_unique<Entry>(std::move(key), pattern, std::make_unique<Dictionary>(std::move(copy)));
+                entry->setLine(line);
+                dict.add(std::move(entry), mode_);
+                return;
+            }
+        }
+        if (haveAfter) lx.putBack(std::move(after));
+    }
+    lx.putBack(std::move(t));
+
+    TokenList value;
+    readPrimitive(lx, dict, value);
+    auto entry = std::make_unique<Entry>(std::move(key), pattern, std::move(value));
+    entry->setLine(line);
+    dict.add(std::move(entry), mode_);
+}
+
+void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
+    int depth = 0;
+    Token t;
+    for (;;) {
+        if (!lx.next(t)) lx.error("unexpected end of input, missing ';'");
+        if (t.isPunct()) {
+            const char c = t.punct;
+            if (c == ';' && depth == 0) return;
+            if (c == '(' || c == '[' || c == '{')
+                ++depth;
+            else if (c == ')' || c == ']' || c == '}') {
+                if (depth == 0) lx.error(std::string("unbalanced '") + c + "' (missing ';'?)");
+                --depth;
+            }
+            out.push_back(std::move(t));
+            continue;
+        }
+        if (t.isVariable()) {
+            expandVariable(lx, t, ctx, out);
+            continue;
+        }
+        if (t.isDirective()) {
+            if (t.text == "calc" || t.text == "codeStream" || t.text == "eval" || t.text == "neg") {
+                lx.error("#" + t.text +
+                         " is not supported (it requires run-time code compilation or expression "
+                         "evaluation); replace it with a literal value");
+            }
+            lx.error("unexpected directive #" + t.text + " inside an entry");
+        }
+        out.push_back(std::move(t));
+    }
+}
+
+void Parser::expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out) {
+    const std::string& name = var.text;
+    if (const Entry* e = ctx.findScoped(name)) {
+        if (e->isDict()) lx.error("$" + name + " is a dictionary and cannot be used inside a value");
+        for (Token t : e->stream()) {
+            t.line = var.line;
+            out.push_back(std::move(t));
+        }
+        return;
+    }
+    if (name == "FOAM_CASE" && !opts_.caseDir.empty()) {
+        out.push_back(Token::makeString(opts_.caseDir, var.line));
+        return;
+    }
+    if (const char* env = std::getenv(name.c_str())) {
+        out.push_back(Token::makeWord(env, var.line));
+        return;
+    }
+    lx.error("undefined variable $" + name);
+}
+
+std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const {
+    std::string p;
+    std::size_t i = 0;
+    auto caseDir = [&]() -> std::string {
+        if (opts_.caseDir.empty()) lx.error("include path '" + raw + "' needs the case directory");
+        return opts_.caseDir;
+    };
+    // Tags used by OpenFOAM.com.
+    if (raw.rfind("<case>", 0) == 0) {
+        p = caseDir();
+        i = 6;
+    } else if (raw.rfind("<system>", 0) == 0) {
+        p = caseDir() + "/system";
+        i = 8;
+    } else if (raw.rfind("<constant>", 0) == 0) {
+        p = caseDir() + "/constant";
+        i = 10;
+    } else if (raw.rfind("~/", 0) == 0) {
+        const char* home = std::getenv("HOME");
+        p = home ? home : "";
+        i = 1;
+    }
+    while (i < raw.size()) {
+        if (raw[i] == '$') {
+            std::size_t j = i + 1;
+            std::string name;
+            if (j < raw.size() && raw[j] == '{') {
+                const std::size_t close = raw.find('}', j);
+                if (close == std::string::npos) lx.error("bad variable in path '" + raw + "'");
+                name = raw.substr(j + 1, close - j - 1);
+                j = close + 1;
+            } else {
+                while (j < raw.size() && (std::isalnum(static_cast<unsigned char>(raw[j])) || raw[j] == '_')) ++j;
+                name = raw.substr(i + 1, j - i - 1);
+            }
+            if (name == "FOAM_CASE")
+                p += caseDir();
+            else if (name == "FOAM_CASESYSTEM")
+                p += caseDir() + "/system";
+            else if (const char* env = std::getenv(name.c_str()))
+                p += env;
+            else
+                lx.error("undefined variable $" + name + " in path '" + raw + "'");
+            i = j;
+        } else {
+            p += raw[i++];
+        }
+    }
+    fs::path fp(p);
+    if (fp.is_relative() && !fileDir.empty()) fp = fs::path(fileDir) / fp;
+    return fp.lexically_normal().string();
+}
+
+void Parser::includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional) {
+    if (depth_ >= kMaxIncludeDepth) lx.error("#include nesting too deep (recursive include?)");
+    if (!fileExists(path)) {
+        if (optional) return;
+        lx.error("cannot find included file " + path);
+    }
+    std::string resolved;
+    std::string text = readFileContents(path, &resolved);
+    Lexer sub(std::move(text), resolved);
+    FileHeader h;
+    readHeader(sub, h);  // included files may carry their own header
+    Parser p(opts_, depth_ + 1);
+    p.mode_ = mode_;
+    p.parseEntries(sub, dict, fs::path(resolved).parent_path().string(), 0);
+}
+
+void Parser::directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir) {
+    const std::string& d = tok.text;
+    auto nextWord = [&](const char* what) {
+        Token t;
+        if (!lx.next(t) || !(t.isStringOrWord() || t.isVariable())) lx.error(std::string("#") + d + " expects " + what);
+        if (t.isVariable()) return "$" + t.text;
+        return t.text;
+    };
+
+    if (d == "include" || d == "includeIfPresent" || d == "sinclude") {
+        const std::string raw = nextWord("a file name");
+        includeFile(lx, dict, expandPath(lx, raw, fileDir), d != "include");
+        return;
+    }
+    if (d == "includeEtc" || d == "includeEtcIfPresent") {
+        const std::string name = nextWord("a file name");
+        std::vector<std::string> dirs = opts_.etcDirs;
+        if (dirs.empty()) {
+            if (const char* e = std::getenv("FOAM_ETC")) dirs.emplace_back(e);
+            if (const char* w = std::getenv("WM_PROJECT_DIR")) dirs.push_back(std::string(w) + "/etc");
+        }
+        for (const auto& dir : dirs) {
+            const std::string candidate = dir + "/" + name;
+            if (fileExists(candidate)) {
+                includeFile(lx, dict, candidate, false);
+                return;
+            }
+        }
+        if (const char* builtin = builtinEtcFile(name)) {
+            Lexer sub(builtin, "<builtin etc/" + name + ">");
+            Parser p(opts_, depth_ + 1);
+            p.mode_ = mode_;
+            p.parseEntries(sub, dict, fileDir, 0);
+            return;
+        }
+        if (d == "includeEtcIfPresent") return;
+        lx.error("cannot find etc file '" + name + "' (set FOAM_ETC or WM_PROJECT_DIR)");
+    }
+    if (d == "includeFunc" || d == "includeModel" || d == "includeFuncIfPresent") {
+        const std::string rest = lx.readRestOfLine();
+        warn(lx.sourceName() + ":" + std::to_string(tok.line) + ": ignoring #" + d + rest);
+        return;
+    }
+    if (d == "remove") {
+        Token t;
+        if (!lx.next(t)) lx.error("#remove expects a keyword or a list of keywords");
+        std::vector<std::string> names;
+        if (t.isPunct('(')) {
+            for (;;) {
+                if (!lx.next(t)) lx.error("unterminated #remove list");
+                if (t.isPunct(')')) break;
+                names.push_back(t.isStringOrWord() ? t.text : t.toString());
+            }
+        } else {
+            names.push_back(t.isStringOrWord() ? t.text : t.toString());
+        }
+        for (const auto& n : names) {
+            if (looksLikePattern(n)) {
+                const std::regex re(n);
+                for (const auto& k : dict.keys())
+                    if (std::regex_match(k, re)) dict.remove(k);
+            } else {
+                dict.remove(n);
+            }
+        }
+        return;
+    }
+    if (d == "inputMode") {
+        const std::string m = nextWord("a mode");
+        if (m == "merge" || m == "default")
+            mode_ = Dictionary::MergeMode::Merge;
+        else if (m == "overwrite")
+            mode_ = Dictionary::MergeMode::Overwrite;
+        else if (m == "protect")
+            mode_ = Dictionary::MergeMode::Protect;
+        else if (m == "error")
+            mode_ = Dictionary::MergeMode::Error;
+        else if (m == "warn")
+            mode_ = Dictionary::MergeMode::Merge;
+        else
+            lx.error("unknown #inputMode " + m);
+        return;
+    }
+    if (d == "calc" || d == "codeStream" || d == "eval") {
+        lx.error("#" + d +
+                 " is not supported (it requires run-time code compilation or expression "
+                 "evaluation); replace it with a literal value");
+    }
+    lx.error("unsupported directive #" + d);
+}
+
+}  // namespace
+
+void parseDictionaryBody(Lexer& lexer, Dictionary& dict, const ParseOptions& opts, const std::string& fileDir,
+                         char closing) {
+    Parser p(opts, 0);
+    p.parseEntries(lexer, dict, fileDir, closing);
+}
+
+Dictionary parseDictionary(std::string text, const std::string& sourceName, const ParseOptions& opts,
+                           FileHeader* header) {
+    Lexer lx(std::move(text), sourceName);
+    FileHeader h;
+    readHeader(lx, h);
+    Dictionary d;
+    d.setSourceName(sourceName);
+    const std::string dir = fs::path(sourceName).parent_path().string();
+    parseDictionaryBody(lx, d, opts, dir, 0);
+    if (header) *header = std::move(h);
+    return d;
+}
+
+Dictionary readDictionary(const std::string& path, const ParseOptions& opts, FileHeader* header) {
+    std::string resolved;
+    std::string text = readFileContents(path, &resolved);
+    return parseDictionary(std::move(text), resolved, opts, header);
+}
+
+TokenList tokenize(std::string_view text, const std::string& sourceName) {
+    Lexer lx(std::string(text), sourceName);
+    TokenList out;
+    Token t;
+    while (lx.next(t)) out.push_back(std::move(t));
+    return out;
+}
+
+}  // namespace vela::io

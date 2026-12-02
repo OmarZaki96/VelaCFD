@@ -1,0 +1,81 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Reading and writing OpenFOAM field files (0/U, 0.5/p, ...).
+//
+// This is a host-side, solver-agnostic representation: values are doubles,
+// component-interleaved (vector i, component c at [i*nComponents + c]). The
+// solver builds its device fields and boundary conditions from it.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+
+namespace vela::io {
+
+// Boundary condition entry resolved for one mesh patch.
+struct PatchFieldData {
+    std::string name;  // mesh patch name
+    std::string type;  // "fixedValue", "zeroGradient", ...
+    Dictionary dict;   // the full entry (type, value, inletValue, ...)
+    bool hasValue = false;
+    bool valueUniform = true;
+    std::vector<double> value;  // from the "value" entry; 1 tuple if uniform
+};
+
+struct FieldData {
+    std::string name;       // object name, e.g. "U"
+    std::string className;  // "volScalarField", "volVectorField", "surfaceScalarField", ...
+    int nComponents = 1;
+    DimensionSet dimensions;
+    bool internalUniform = true;
+    std::vector<double> internal;  // 1 tuple if uniform, else one per cell (or face)
+    // Raw boundaryField dictionary as written in the file.
+    Dictionary boundaryField;
+    // One entry per mesh patch (filled when the mesh patches are known).
+    std::vector<PatchFieldData> patches;
+    // Other top-level entries (e.g. "referenceLevel"), preserved on write.
+    Dictionary extra;
+
+    // Internal values expanded to n tuples (uniform values replicated).
+    std::vector<double> internalValues(std::size_t n) const;
+    // Patch "value" expanded to the patch size (empty if there is none).
+    std::vector<double> patchValues(std::size_t patchIndex, std::size_t size) const;
+    const PatchFieldData* findPatch(const std::string& name) const;
+};
+
+// Number of components for a field class ("volVectorField" -> 3), or 0 if
+// the class is not a recognised geometric field.
+int fieldComponents(const std::string& className);
+
+// Read a field file. If `patches` is given, boundary entries are resolved
+// for every mesh patch in the same order (exact name, then patch groups /
+// constraint type, then regex keys) and checked against `patchSizes`
+// (when non-empty). `nValues` (cells or faces), if non-negative, is checked
+// against a nonuniform internalField.
+FieldData readField(const std::string& path, const std::vector<PatchInfo>* patches = nullptr,
+                    const std::vector<label>* patchSizes = nullptr, long long nValues = -1,
+                    const ParseOptions& opts = {});
+
+// Resolve the boundaryField entry for a patch; nullptr if none matches.
+const Dictionary* findPatchEntry(const Dictionary& boundaryField, const PatchInfo& patch);
+
+// Read a "uniform X" / "nonuniform List<T> ..." entry of a patch (e.g.
+// "inletValue", "gradient", "refValue") expanded to `size` tuples. Throws if
+// the entry is missing or has the wrong size.
+std::vector<double> readPatchEntry(const Dictionary& patchDict, const std::string& key, int nComponents,
+                                   std::size_t size);
+
+// Write a field file. `location` is the time directory name, e.g. "0.5".
+// When `patches` is non-empty it is written as the boundaryField (with each
+// patch's dict, replacing "value" with the stored values); otherwise the raw
+// boundaryField dictionary is written.
+void writeField(const std::string& path, const FieldData& field, const std::string& location,
+                const WriteOptions& opts = {});
+
+}  // namespace vela::io
