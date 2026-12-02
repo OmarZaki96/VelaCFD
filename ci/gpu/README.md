@@ -34,7 +34,7 @@ length of one test run. Everything here is set up to keep that bill small.
 | Manual: Actions > GPU tests > Run workflow | RTX 4090 (dev), A100 80GB (bench), or A100 with the solver profiler (profile, as for the `gpu-profile` label) |
 | PR with the `gpu-test` label | RTX 4090 |
 | PR with the `gpu-bench` label | A100 |
-| PR with the `gpu-profile` label | A100: cases fixed at 100 iterations and also run with `VELA_PROFILE=1` (phase times and counts) and `=2` (per-kernel table); Nsight Systems segfaults on packet.ai pods. Logs uploaded as the `gpu-profiles` artifact (7 days) |
+| PR with the `gpu-profile` label | A100: cases fixed at 100 iterations and also run with `VELA_PROFILE=1` (phase times and counts) , `=2` (per-kernel table) and `=3` (the same with GAMG V-cycles run without CUDA graphs, per level); Nsight Systems segfaults on packet.ai pods. Logs uploaded as the `gpu-profiles` artifact (7 days) |
 
 ## Solver timing cases
 

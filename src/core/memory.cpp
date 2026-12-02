@@ -142,6 +142,7 @@ void deallocateImpl(void* ptr) noexcept {
 template <class F>
 auto timed(const char* name, F f) {
     if (!prof::kernelTiming()) return f();
+    synchronize();
     const auto t0 = std::chrono::steady_clock::now();
     if constexpr (std::is_void_v<decltype(f())>) {
         f();

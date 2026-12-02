@@ -75,8 +75,12 @@ launches and host-waiting reductions (`execCounters()`), and host-device
 copies and allocations (`mem::transferCounters()`), per iteration. Use
 `fillArray` (`vela/core/fill.hpp`) for uniform values instead of copying a
 host vector. `VELA_PROFILE=2` additionally times each kernel (by its lambda's
-enclosing function), allocation and copy, waiting for the device after each
-one, and logs a table of the most expensive.
+enclosing function), allocation and copy, waiting for the device before and
+after each one, and logs a table of the most expensive with the mean and
+maximum time per call. GAMG work is listed per level. `VELA_PROFILE=3` also
+runs `CapturedGraph` launches directly instead of replaying the graph, so the
+kernels inside a V-cycle appear in the table (slower overall; use it to see
+where a cycle's time goes, not for totals).
 
 **Rule:** a source file that includes `exec.hpp` must be listed in
 `VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in

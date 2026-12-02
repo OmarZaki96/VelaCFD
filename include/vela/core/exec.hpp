@@ -197,10 +197,13 @@ inline bool capturing() {
 }
 
 // Runs launch(); under VELA_PROFILE=2 (and not while recording a graph) waits
-// for the device and records the time under the type name of F.
+// for the device and records the time under the type name of F. Waiting
+// before starting the clock too keeps work queued by anything untimed out
+// of this operation's time.
 template <class F, class L>
 auto profiled(L&& launch) {
     if (!prof::kernelTiming() || capturing()) return launch();
+    mem::synchronize();
     const auto t0 = std::chrono::steady_clock::now();
     if constexpr (std::is_void_v<decltype(launch())>) {
         launch();
@@ -286,7 +289,7 @@ template <class T, class F>
 void parallel_sum_to(label n, F f, T* out) {
     detail::countKernel();
 #if defined(VELA_ENABLE_CUDA)
-    detail::reduceTo<T>(n, f, detail::SumOp{}, T{}, out);
+    detail::profiled<F>([&] { detail::reduceTo<T>(n, f, detail::SumOp{}, T{}, out); });
 #elif defined(_OPENMP)
     // Per-thread partial sums, combined in thread order (deterministic).
     std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
@@ -324,6 +327,10 @@ public:
     template <class F>
     void run(const std::vector<const void*>& key, F&& record) {
 #if defined(VELA_ENABLE_CUDA)
+        if (prof::graphsDisabled()) {
+            record();
+            return;
+        }
         if (!exec_ || key != key_) {
             capture(std::forward<F>(record));
             key_ = key;

@@ -3,8 +3,10 @@
 #include "vela/linalg/gamg.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <stdexcept>
+#include <string>
 
 #include "detail.hpp"
 #include "vela/core/exec.hpp"
@@ -437,6 +439,7 @@ void GAMGHierarchy::updateCoarsest() {
         mem::copyBackendToHost(up.data(), A.upper().data(), sizeof(scalar) * ad.nFaces());
         mem::copyBackendToHost(lo.data(), A.lower().data(), sizeof(scalar) * ad.nFaces());
     }
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<double> dense(static_cast<std::size_t>(n) * n, 0), inv;
     double maxDiag = 0;
     for (label c = 0; c < n; ++c) {
@@ -460,11 +463,17 @@ void GAMGHierarchy::updateCoarsest() {
         invertDense(n, work, inv);
     }
     std::vector<scalar> invS(inv.begin(), inv.end());
+    if (prof::kernelTiming()) {
+        // Host part only (the copies are timed separately).
+        prof::record("GAMG coarsest-level inverse (host)",
+                     std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
     coarseInv_.assign(invS);
     coarseDenseN_ = n;
 }
 
 void GAMGHierarchy::cycle(label l, bool symmetric) {
+    const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG level " + std::to_string(l) : std::string());
     Level& lev = *levels_[l];
     const LduMatrix& A = matrix(l);
     const label n = A.nCells();

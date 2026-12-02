@@ -3,7 +3,7 @@
 # a free GitHub runner, so paid GPU time is spent only on running tests.
 # Expects /tmp/vela-build.tgz (copied in by the workflow).
 # Env: CTEST_ARGS, TEST_TIMEOUT (s per test), CASE_TIMEOUT (s per timing case),
-#      PROFILE=true to also run each case with VELA_PROFILE=1 and =2 (logs in /tmp/prof).
+#      PROFILE=true to also run each case with VELA_PROFILE=1, 2 and 3 (logs in /tmp/prof).
 set -uo pipefail
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
@@ -53,8 +53,9 @@ if [ -s /opt/vela/cases/cases.txt ]; then
     if [ "${PROFILE:-}" = true ]; then  # the solver's own profiler, on pristine copies
       # VELA_PROFILE=1: per-phase times and counts. VELA_PROFILE=2: every kernel, copy and
       # allocation waits for the device, ending in a "Kernel timing" table (slower run).
+      # VELA_PROFILE=3: as 2, with GAMG V-cycles run without CUDA graphs (per-level kernels).
       # Nsight Systems is not used: it segfaults at start on packet.ai pods (2026-12-02).
-      for lvl in 1 2; do
+      for lvl in 1 2 3; do
         echo "-- $name with VELA_PROFILE=$lvl"
         rm -rf "$c.vprof"; cp -r "$c.prof" "$c.vprof"
         lg="/tmp/prof/$name.vprof$lvl.log.$solver"
