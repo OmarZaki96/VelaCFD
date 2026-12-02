@@ -46,5 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GPU test workflow that builds on free GitHub runners and runs the tests on
   short-lived packet.ai GPU pods, with timeouts, a stall guard, guaranteed
   termination and a reaper for leftover pods.
+- GPU test runs also time the solvers on OpenFOAM tutorial cases (laminar
+  pitzDaily with velaSimple), with the meshes generated on the free build runner.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main

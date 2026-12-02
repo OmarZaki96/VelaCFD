@@ -34,7 +34,21 @@ length of one test run. Everything here is set up to keep that bill small.
 | Manual: Actions > GPU tests > Run workflow | RTX 4090 (dev) or A100 80GB (bench) |
 | PR with the `gpu-test` label | RTX 4090 |
 | PR with the `gpu-bench` label | A100 |
-| Push to `main` that touches `src/`, `include/`, `tests/`, CMake or `ci/gpu/` | RTX 4090 |
+
+## Solver timing cases
+
+When the solvers exist, the build job also generates timing cases with OpenFOAM's
+`blockMesh` (`prepare-cases.sh`, on the free runner). After `ctest`, the pod runs
+each case and the log ends with a `Timing summary` giving the wall time and the
+last `Time =` line. Each case has a 10 min timeout. Currently:
+
+- `pitzDailyLaminar` (`velaSimple`): the pitzDaily tutorial, laminar, `nu 1e-3`,
+  no function objects, run to convergence (OpenFOAM v1912: 253 iterations).
+- `pitzDailyLaminar1M` (`velaSimple`): the same, refined 9x9 in-plane (~0.99M
+  cells), a fixed 100 SIMPLE iterations.
+
+The build runner also times OpenFOAM `simpleFoam` on each case (one core), and the
+summary reports the GPU speedup in total and per iteration.
 
 ## What the build expects
 
@@ -49,10 +63,11 @@ length of one test run. Everything here is set up to keep that bill small.
 ## Settings
 
 - Secret `PACKET_API_KEY` (required).
-- Variables `PACKET_GPU_DEV` (default `4090 Dedicated|4090 Dynamic`) and
-  `PACKET_GPU_BENCH` (default `A100 PCIe Dedicated|A100 PCIe Dynamic`), optional:
-  `|`-separated substrings of packet.ai product names, tried in order. If none has
-  capacity, the run fails before renting anything.
+- Variables `PACKET_GPU_DEV` (default `4090 Dedicated`) and `PACKET_GPU_BENCH`
+  (default `A100 PCIe Dedicated`), optional: `|`-separated substrings of packet.ai
+  product names, tried in order. If none has capacity, nothing is rented and the
+  run ends with a warning instead of a failure. Pooled "Dynamic" pods are left out
+  by default because the pooled 4090 never got its GPU in four tries.
 
 ## Talking to packet.ai by hand
 
