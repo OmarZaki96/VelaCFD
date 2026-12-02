@@ -1,0 +1,90 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <memory>
+#include <string>
+
+#include "vela/core/config.hpp"
+#include "vela/core/memory.hpp"
+#include "vela/linalg/ldu_matrix.hpp"
+
+namespace vela::linalg {
+
+// Mirrors the per-field entries of OpenFOAM system/fvSolution.
+struct SolverControls {
+    std::string solver = "PCG";            // PCG | PBiCGStab | GAMG | smoothSolver | AmgX
+    std::string preconditioner = "DIC";    // none | diagonal | DIC | DILU | GAMG
+    std::string smoother = "GaussSeidel";  // mapped to GPU-parallel smoothers
+    scalar tolerance = 1e-6;
+    scalar relTol = 0;
+    label maxIter = 1000;
+    label minIter = 0;
+    label nSweeps = 1;  // smoothSolver
+
+    // GAMG options (OpenFOAM names)
+    label nCellsInCoarsestLevel = 10;
+    label nPreSweeps = 0;
+    label nPostSweeps = 2;
+    label nFinestSweeps = 2;
+    bool scaleCorrection = true;
+    bool directSolveCoarsest = true;
+    label maxLevels = 50;
+};
+
+// Same quantities OpenFOAM prints in its solver log line.
+struct SolverPerformance {
+    std::string solverName;
+    std::string fieldName;
+    scalar initialResidual = 0;
+    scalar finalResidual = 0;
+    label nIterations = 0;
+    bool converged = false;
+    bool singular = false;
+
+    bool checkConvergence(scalar tolerance, scalar relTol) const {
+        return finalResidual < tolerance ||
+               (relTol > 0 && finalResidual < relTol * initialResidual);
+    }
+    std::string str() const;  // OpenFOAM-style log line
+};
+
+class Preconditioner {
+public:
+    virtual ~Preconditioner() = default;
+    // Called once per solve, after matrix coefficients change.
+    virtual void update(const LduMatrix& A) = 0;
+    // w = M^{-1} r
+    virtual void precondition(Span<scalar> w, Span<const scalar> r) const = 0;
+    // w = M^{-T} r (defaults to precondition for symmetric M)
+    virtual void preconditionT(Span<scalar> w, Span<const scalar> r) const {
+        precondition(w, r);
+    }
+};
+
+class LinearSolver {
+public:
+    explicit LinearSolver(SolverControls controls) : controls_(std::move(controls)) {}
+    virtual ~LinearSolver() = default;
+
+    virtual SolverPerformance solve(const LduMatrix& A, Span<scalar> x,
+                                    Span<const scalar> b) = 0;
+
+    const SolverControls& controls() const { return controls_; }
+
+protected:
+    SolverControls controls_;
+};
+
+// OpenFOAM residual normalisation factor:
+// sum(|A x - xRef*sumA| + |b - xRef*sumA|) + 1e-20, xRef = average(x).
+// `Ax` must hold A*x on entry; `tmp` is workspace of size nCells.
+scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b,
+                  Span<const scalar> Ax, Span<scalar> tmp);
+
+std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c,
+                                                   const LduMatrix& A);
+// Factory honouring the solver/preconditioner names of fvSolution.
+std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c);
+
+}  // namespace vela::linalg

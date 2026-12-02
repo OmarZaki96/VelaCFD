@@ -1,0 +1,46 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <memory>
+
+#include "vela/linalg/solver.hpp"
+
+namespace vela::linalg {
+
+// Preconditioned conjugate gradient (symmetric matrices). Same algorithm,
+// residual definition and convergence test as OpenFOAM PCG.
+class PCG final : public LinearSolver {
+public:
+    explicit PCG(SolverControls c);
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+
+private:
+    std::unique_ptr<Preconditioner> precon_;
+    Array<scalar> r_, w_, p_;
+};
+
+// Preconditioned BiCGStab (asymmetric matrices), as OpenFOAM PBiCGStab.
+class PBiCGStab final : public LinearSolver {
+public:
+    explicit PBiCGStab(SolverControls c);
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+
+private:
+    std::unique_ptr<Preconditioner> precon_;
+    Array<scalar> r_, r0_, p_, y_, Ay_, s_, z_, t_;
+};
+
+// OpenFOAM smoothSolver: repeated smoother sweeps, residual checked every
+// nSweeps. GaussSeidel/symGaussSeidel/DIC/DILU smoothers map to
+// multicolour Gauss-Seidel; "Jacobi" uses damped Jacobi.
+class SmoothSolver final : public LinearSolver {
+public:
+    explicit SmoothSolver(SolverControls c);
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+
+private:
+    Array<scalar> r_, tmp_;
+};
+
+}  // namespace vela::linalg
