@@ -1,0 +1,38 @@
+# Safety net: terminate any CI GPU machine older than 90 minutes (the GPU job itself times out at 45).
+# Normal runs terminate their own machine; this catches anything a crashed
+# or cancelled run left behind, so a forgotten machine can't bill for days.
+name: GPU machine reaper
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"   # every 3h; each run uses ~1 free Actions minute
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  reap:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      PACKET_API: https://dash.packet.ai/api/v2
+    steps:
+      - uses: actions/checkout@v4
+      - name: Terminate stale CI machines
+        run: |
+          [ -n "$PACKET_API_KEY" ] || { echo "PACKET_API_KEY not set; nothing to do."; exit 0; }
+          now=$(date +%s); left=0
+          while IFS=$'\t' read -r id name created; do
+            [ -n "$id" ] || continue
+            age=$(( now - $(date -d "$created" +%s 2>/dev/null || echo 0) ))
+            # Unknown creation time counts as stale.
+            if [ "$age" -gt 5400 ] || [ -z "$created" ]; then
+              echo "Terminating $name ($id), age ${age}s"
+              curl -fsS -X DELETE -H "Authorization: Bearer $PACKET_API_KEY" "$PACKET_API/instances/$id" || left=1
+            else
+              echo "Keeping $name ($id), age ${age}s"
+            fi
+          done < <(ci/gpu/list-ci-instances.sh)
+          exit $left

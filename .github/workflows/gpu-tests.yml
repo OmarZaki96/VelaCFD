@@ -1,0 +1,166 @@
+# GPU tests on a short-lived packet.ai machine, built to spend as little as possible.
+#
+#   1. build (free GitHub runner): compile with nvcc (no GPU needed). If the build
+#      fails, or there are no tests yet, nothing is rented.
+#   2. gpu (paid): launch one machine, download the prebuilt tree, run ctest,
+#      terminate. Paid time is only machine boot + tests.
+#
+# Cost guards: job timeout, stall guard (kills a run that prints nothing for
+# STALL_SECONDS), per-test timeout, terminate in an always() step with retries,
+# a reaper workflow for anything left behind, and the packet.ai team budget cap.
+# Stopped packet.ai machines still bill, so we only ever terminate.
+#
+# Needs repo secret PACKET_API_KEY. Optional repo variables:
+#   PACKET_GPU_DEV   (default rtx-4090)   GPU name for routine runs
+#   PACKET_GPU_BENCH (default a100-80gb)  GPU name for FP64/benchmark runs
+#   PACKET_REGION    (optional)           region id passed to --region
+name: GPU tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Which machine"
+        type: choice
+        options: [dev (RTX 4090), bench (A100 80GB)]
+        default: dev (RTX 4090)
+      ctest_args:
+        description: "Extra ctest args (e.g. -R cavity)"
+        required: false
+        default: ""
+  # PRs run only when labelled "gpu-test"; pushes to main run when solver code changes.
+  pull_request:
+    types: [labeled, synchronize]
+  push:
+    branches: [main]
+    paths: ["src/**", "include/**", "tests/**", "CMakeLists.txt", "cmake/**", "ci/gpu/**"]
+
+permissions:
+  contents: read
+  actions: read   # lets the GPU machine download the build artifact with the run token
+
+concurrency:
+  group: gpu-tests-${{ github.ref }}
+  cancel-in-progress: true   # a newer push cancels the old run; its machine is still terminated
+
+env:
+  PACKET_CLI_URL: https://dash.packet.ai/downloads/packet-v2.1.0-linux-amd64
+  PACKET_API: https://dash.packet.ai/api/v2
+  CUDA_ARCHS: "80;89"        # A100 + RTX 4090, so one build serves both machines
+  STALL_SECONDS: 900
+
+jobs:
+  build:
+    if: >
+      github.event_name != 'pull_request' ||
+      contains(github.event.pull_request.labels.*.name, 'gpu-test')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    outputs:
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      ntests: ${{ steps.count.outputs.ntests }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - name: Install CUDA toolkit (compiler only)
+        run: |
+          curl -fsSLo /tmp/keyring.deb https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i /tmp/keyring.deb
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends cuda-nvcc-12-8 cuda-cudart-dev-12-8 \
+            cuda-cccl-12-8 libcublas-dev-12-8 libcusparse-dev-12-8 ninja-build
+          echo /usr/local/cuda-12.8/bin >> "$GITHUB_PATH"
+      - name: Configure and build
+        run: |
+          # Fixed path so the build tree works unchanged on the GPU machine.
+          sudo mkdir -p /opt/vela && sudo chown "$(id -u)" /opt/vela
+          cp -a "$GITHUB_WORKSPACE" /opt/vela/src
+          cmake -S /opt/vela/src -B /opt/vela/build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHS" \
+            -DCMAKE_CUDA_RUNTIME_LIBRARY=Static \
+            -DVELACFD_BUILD_TESTS=ON
+          cmake --build /opt/vela/build -j"$(nproc)"
+      - name: Count tests
+        id: count
+        run: |
+          n=$(ctest --test-dir /opt/vela/build -N | sed -n 's/^Total Tests: //p')
+          echo "ntests=${n:-0}" >> "$GITHUB_OUTPUT"
+          echo "Tests found: ${n:-0}"
+      - name: Package
+        if: steps.count.outputs.ntests != '0'
+        run: |
+          mkdir -p /opt/vela/tools && cp "$(command -v ctest)" /opt/vela/tools/
+          rm -rf /opt/vela/src/.git
+          tar -C /opt/vela -czf vela-build.tgz src build tools
+      - uses: actions/upload-artifact@v4
+        id: upload
+        if: steps.count.outputs.ntests != '0'
+        with:
+          name: vela-build-${{ github.run_id }}-${{ github.run_attempt }}
+          path: vela-build.tgz
+          retention-days: 1
+          compression-level: 0
+
+  gpu:
+    needs: build
+    if: needs.build.outputs.ntests != '0' && needs.build.outputs.artifact_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci/gpu }
+
+      - name: Install packet CLI
+        run: |
+          [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
+          sudo curl -fsSLo /usr/local/bin/packet "$PACKET_CLI_URL"
+          sudo chmod +x /usr/local/bin/packet
+          packet whoami
+          packet gpus
+
+      - name: Launch GPU machine
+        id: launch
+        run: |
+          if [[ "${{ inputs.gpu }}" == bench* ]]; then gpu="${{ vars.PACKET_GPU_BENCH || 'a100-80gb' }}"
+          else gpu="${{ vars.PACKET_GPU_DEV || 'rtx-4090' }}"; fi
+          region=(); [ -n "${{ vars.PACKET_REGION }}" ] && region=(--region "${{ vars.PACKET_REGION }}")
+          echo "Launching $gpu as $NAME"
+          timeout 600 packet launch --gpu "$gpu" "${region[@]}" --name "$NAME" --wait
+          id=$(ci/gpu/find-instance.sh "$NAME")
+          [ -n "$id" ] || { echo "::error::could not find launched instance $NAME"; exit 1; }
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          for i in $(seq 1 30); do
+            timeout 30 packet ssh "$id" --command "true" && exit 0
+            sleep 10
+          done
+          echo "::error::machine never became reachable over SSH"; exit 1
+
+      - name: Run tests on GPU
+        timeout-minutes: 30
+        env:
+          ARTIFACT_URL: ${{ github.api_url }}/repos/${{ github.repository }}/actions/artifacts/${{ needs.build.outputs.artifact_id }}/zip
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          script=$(base64 -w0 ci/gpu/remote-test.sh)
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" packet ssh "${{ steps.launch.outputs.id }}" --command \
+            "echo $script | base64 -d > /tmp/remote-test.sh && \
+             ARTIFACT_URL='$ARTIFACT_URL' GH_TOKEN='$GH_TOKEN' CTEST_ARGS='${{ inputs.ctest_args }}' \
+             timeout 1700 bash /tmp/remote-test.sh"
+
+      - name: Terminate GPU machine
+        if: always()
+        run: |
+          id="${{ steps.launch.outputs.id }}"
+          [ -n "$id" ] || id=$(ci/gpu/find-instance.sh "$NAME" || true)
+          if [ -z "$id" ]; then echo "No instance named $NAME, nothing to terminate."; exit 0; fi
+          for i in 1 2 3 4 5; do
+            timeout 120 packet terminate "$id" --force && { echo "Terminated $id"; exit 0; }
+            curl -fsS -X DELETE -H "Authorization: Bearer $PACKET_API_KEY" "$PACKET_API/instances/$id" && { echo "Terminated $id via API"; exit 0; }
+            sleep $((i * 15))
+          done
+          echo "::error::FAILED TO TERMINATE $id. It is still billing; the reaper will retry, or terminate it in the packet.ai console."
+          exit 1
