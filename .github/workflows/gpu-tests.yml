@@ -116,7 +116,7 @@ jobs:
           if [[ "${{ inputs.gpu }}" == bench* ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 Dedicated' }}"
           else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated' }}"; fi
           read -r product region cents pname < <($PK pick "$want")
-          echo "Using $pname in region $region at $cents cents/hr"
+          echo "Using $pname at $cents cents/hr, regions to try: $region"
           echo "product=$product" >> "$GITHUB_OUTPUT"
           echo "region=$region" >> "$GITHUB_OUTPUT"
 

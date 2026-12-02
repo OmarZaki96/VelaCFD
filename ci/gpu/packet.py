@@ -5,11 +5,11 @@ API: https://dash.packet.ai/llms-full.txt  (base /api/v2, X-API-Key header).
 Every CI pod is named velacfd-ci-*, so the reaper can find leftovers.
 
 Subcommands
-  pick <name-substring>            print "product_id region_id price_cents name" of the
+  pick <name-substring>            print "product_id region1,region2,.. price_cents name" of the
                                    cheapest available hourly 1-GPU product matching
   sshkey-add <name> <pubkey-file>  register an SSH public key, print its id
   sshkey-del <id>                  remove an SSH key (ignores 404)
-  launch <name> <product> <region> <sshkey-id>   launch a pod, print its id
+  launch <name> <product> <regions> <sshkey-id>  launch in the first region that accepts, print id
   wait <id> <timeout-s>            wait until state is running (exit 1 on failed/timeout)
   conn <id>                        print "username ip port"
   terminate <id>                   terminate (idempotent) and confirm it is going away
@@ -31,6 +31,10 @@ KEY = os.environ.get("PACKET_API_KEY", "")
 DEAD = {"terminating", "terminated"}
 
 
+class RegionRefused(Exception):
+    """The platform said this product can't be deployed in the chosen region."""
+
+
 def api(method, path, body=None, headers=None, ok404=False, tries=4):
     data = json.dumps(body).encode() if body is not None else None
     # A custom User-Agent: Cloudflare in front of the API blocks Python-urllib's default (error 1010).
@@ -49,6 +53,8 @@ def api(method, path, body=None, headers=None, ok404=False, tries=4):
             if e.code == 404 and ok404:
                 return None
             # Retry only transient errors; 409 = same Idempotency-Key still in flight.
+            if e.code == 409 and "region" in msg.lower():
+                raise RegionRefused(msg)
             if e.code in (409, 429, 500, 502, 503, 504) and attempt < tries - 1:
                 time.sleep(5 * (attempt + 1))
                 continue
@@ -94,21 +100,29 @@ def cmd_pick(pattern):
     if not prods:
         names = sorted({(p.get("name") or "").strip() for p in opts.get("products", [])})
         sys.exit(f"No usable hourly 1-GPU product matches '{pattern}'. Products: {names}")
-    regions = [r["id"] for r in opts.get("regions", [])]
-    # Prefer a region with free slots for the chosen service.
+    all_regions = [r["id"] for r in opts.get("regions", [])]
     for p in sorted(prods, key=lambda p: p.get("pricePerHourCents") or 1e9):
-        region = regions[0] if regions else None
         sid = p.get("serviceId")
+        regions = list(all_regions)
         if sid:
             chk = api("GET", f"/instances/category-check?serviceId={sid}") or {}
-            free = (chk.get("freeSlots") or {}).get(sid) or {}
-            avail = [int(r) for r, n in free.items() if (n or 0) > 0]
-            if avail:
-                region = avail[0]
-            elif free and not chk.get("checkFailed"):
-                continue  # sold out everywhere; try the next product
-        if region is not None:
-            print(p["id"], region, p.get("pricePerHourCents"), p.get("name"))
+            print("category-check: " + json.dumps(chk)[:800], file=sys.stderr)
+            served = []
+            for r in (chk.get("serviceRegions") or {}).get(sid) or []:
+                rid = r.get("id") if isinstance(r, dict) else r
+                if rid is not None:
+                    served.append(int(rid))
+            free = {int(r): (n or 0) for r, n in ((chk.get("freeSlots") or {}).get(sid) or {}).items()}
+            if served:
+                regions = served
+            if free:
+                # Regions with free slots first (most slots first); sold-out regions dropped
+                # unless the check itself failed.
+                with_slots = sorted([r for r in regions if free.get(r, 0) > 0], key=lambda r: -free[r])
+                with_slots += [r for r, n in sorted(free.items(), key=lambda kv: -kv[1]) if n > 0 and r not in with_slots]
+                regions = with_slots if (with_slots or not chk.get("checkFailed")) else regions
+        if regions:
+            print(p["id"], ",".join(str(r) for r in regions), p.get("pricePerHourCents"), p.get("name"))
             return
     sys.exit(f"Products matching '{pattern}' exist but none has free capacity right now.")
 
@@ -124,12 +138,22 @@ def cmd_sshkey_del(kid):
     api("DELETE", f"/account/ssh-keys?id={kid}", ok404=True)
 
 
-def cmd_launch(name, product, region, sshkey):
-    body = {"product_id": product, "region_id": int(region), "name": name,
-            "ssh_key_ids": [sshkey]}
-    # Fixed Idempotency-Key per pod name: a retried launch never creates a second pod.
-    key = str(uuid.uuid5(uuid.NAMESPACE_URL, "velacfd/" + name))
-    print(api("POST", "/instances", body, headers={"Idempotency-Key": key})["id"])
+def cmd_launch(name, product, regions, sshkey):
+    """Launch in the first region that accepts; regions is a comma-separated list."""
+    for region in regions.split(","):
+        body = {"product_id": product, "region_id": int(region), "name": name,
+                "ssh_key_ids": [sshkey]}
+        # Fixed key per (pod name, region): a retried launch never creates a second pod.
+        key = str(uuid.uuid5(uuid.NAMESPACE_URL, f"velacfd/{name}/{region}"))
+        try:
+            pid = api("POST", "/instances", body, headers={"Idempotency-Key": key})["id"]
+        except RegionRefused as e:
+            print(f"region {region} refused: {e}", file=sys.stderr)
+            continue
+        print(f"launched in region {region}", file=sys.stderr)
+        print(pid)
+        return
+    sys.exit(f"No region accepted product {product} (tried {regions}).")
 
 
 def cmd_wait(pid, timeout):
