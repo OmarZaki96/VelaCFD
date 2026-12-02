@@ -1,0 +1,174 @@
+# GPU tests on a short-lived packet.ai pod, built to spend as little as possible.
+#
+#   1. build (free GitHub runner): compile with nvcc (no GPU needed). If the build
+#      fails, or there are no tests, nothing is rented.
+#   2. gpu (paid): launch the cheapest matching pod, copy the prebuilt tree over
+#      SSH, run ctest, terminate. Paid time is pod boot + tests only.
+#
+# Cost guards: job timeout, stall guard (kills a run that prints nothing for
+# STALL_SECONDS), per-test timeout, terminate in an always() step, a reaper
+# workflow for leftovers, and the packet.ai budget ($50/month, $10/day,
+# auto-shutdown). A stopped pod still bills, so pods are only ever terminated.
+#
+# Needs repo secret PACKET_API_KEY. Optional repo variables:
+#   PACKET_GPU_DEV   (default "4090 Dedicated|4090 Dynamic")
+#   PACKET_GPU_BENCH (default "A100 PCIe Dedicated|A100 PCIe Dynamic")
+# '|'-separated product-name matches, tried in order; the first with capacity is
+# rented. "Dynamic" (pooled) pods share a GPU through a proxy and may wait for it,
+# so Dedicated comes first and the "Wait for GPU" step gives up after 3 minutes.
+name: GPU tests
+
+on:
+  workflow_dispatch:
+    inputs:
+      gpu:
+        description: "Which GPU"
+        type: choice
+        options: [dev (RTX 4090), bench (A100)]
+        default: dev (RTX 4090)
+      ctest_args:
+        description: "Extra ctest args (e.g. -R cavity)"
+        required: false
+        default: ""
+  # PRs run only when labelled "gpu-test" (RTX 4090) or "gpu-bench" (A100);
+  # pushes to main run when solver code changes.
+  pull_request:
+    types: [labeled, synchronize]
+  push:
+    branches: [main]
+    paths: ["src/**", "include/**", "tests/**", "CMakeLists.txt", "cmake/**", "ci/gpu/**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A "labeled" event for some other label gets its own group, so it can't cancel a real run.
+  group: gpu-tests-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-test' && github.event.label.name != 'gpu-bench' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: true   # a newer push cancels the old run; its pod is still terminated
+
+env:
+  CUDA_ARCHS: "80;89"        # A100 + RTX 4090, so one build serves both
+  STALL_SECONDS: 900
+
+jobs:
+  build:
+    # PRs: only same-repo PRs (fork PRs get no secrets) carrying gpu-test or gpu-bench,
+    # and on a "labeled" event only when the label just added is one of those, so adding
+    # other labels doesn't start (or cancel) a paid run.
+    if: >
+      github.event_name != 'pull_request' || (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        (contains(github.event.pull_request.labels.*.name, 'gpu-test') ||
+         contains(github.event.pull_request.labels.*.name, 'gpu-bench')) &&
+        (github.event.action != 'labeled' || github.event.label.name == 'gpu-test' ||
+         github.event.label.name == 'gpu-bench'))
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    timeout-minutes: 60
+    outputs:
+      ntests: ${{ steps.count.outputs.ntests }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CMake
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+      - name: Configure and build
+        run: |
+          # Fixed path so the build tree works unchanged on the GPU pod.
+          mkdir -p /opt/vela/src
+          tar -C "$GITHUB_WORKSPACE" --exclude=.git -cf - . | tar -C /opt/vela/src -xf -
+          cmake -S /opt/vela/src -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release \
+            -DVELA_ENABLE_CUDA=ON -DVELA_BUILD_TESTS=ON \
+            -DCMAKE_CUDA_ARCHITECTURES="$CUDA_ARCHS" -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+          cmake --build /opt/vela/build -j"$(nproc)"
+      - name: Count tests
+        id: count
+        run: |
+          n=$(ctest --test-dir /opt/vela/build -N | sed -n 's/^Total Tests: //p')
+          echo "ntests=${n:-0}" >> "$GITHUB_OUTPUT"
+          echo "Tests found: ${n:-0}"
+      - name: Package
+        if: steps.count.outputs.ntests != '0'
+        run: tar -C /opt/vela -czf vela-build.tgz src build
+      - uses: actions/upload-artifact@v4
+        if: steps.count.outputs.ntests != '0'
+        with:
+          name: vela-build
+          path: vela-build.tgz
+          retention-days: 1
+          compression-level: 0
+
+  gpu:
+    needs: build
+    if: needs.build.outputs.ntests != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      PK: ci/gpu/packet.py
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci/gpu }
+      - uses: actions/download-artifact@v4
+        with: { name: vela-build }
+
+      - name: Launch pod
+        id: launch
+        run: |
+          [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
+          echo "Wallet: \$$($PK wallet)"
+          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated|A100 PCIe Dynamic' }}"
+          else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated|4090 Dynamic' }}"; fi
+          mkdir -p ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
+          kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
+          echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
+          read -r id cents pname < <($PK launch-any "$NAME" "$kid" "$want")
+          [ -n "$id" ] || exit 1
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "Launched pod $id: $pname at $cents cents/hr"
+          $PK wait "$id" 600
+          read -r user ip port < <($PK conn "$id")
+          opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
+          echo "SSH=ssh $opts -p $port -o ServerAliveInterval=30 -o ServerAliveCountMax=4 $user@$ip" >> "$GITHUB_ENV"
+          echo "SCP=scp $opts -P $port" >> "$GITHUB_ENV"
+          echo "DEST=$user@$ip" >> "$GITHUB_ENV"
+
+      - name: Wait for SSH
+        timeout-minutes: 6
+        run: |
+          for i in $(seq 1 30); do $SSH true && exit 0; sleep 10; done
+          echo "::error::pod never became reachable over SSH"; exit 1
+
+      - name: Wait for GPU
+        # Fail fast (and terminate) if the pod's GPU isn't usable within 3 minutes,
+        # instead of paying while the test step waits for it.
+        timeout-minutes: 4
+        run: $SSH "timeout 180 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv"
+
+      - name: Run tests on GPU
+        timeout-minutes: 30
+        run: |
+          $SCP vela-build.tgz ci/gpu/remote-test.sh "$DEST:/tmp/"
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH \
+            "CTEST_ARGS='${{ inputs.ctest_args }}' timeout 1700 bash /tmp/remote-test.sh"
+
+      - name: Terminate pod
+        if: always()
+        run: |
+          id="${{ steps.launch.outputs.id }}"
+          rc=0
+          if [ -z "$id" ]; then
+            id=$($PK find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the packet.ai console."; exit 1; }
+          fi
+          if [ -n "$id" ]; then
+            $PK terminate "$id" || { sleep 30; $PK terminate "$id"; } || rc=1
+          else
+            echo "No pod named $NAME, nothing to terminate."
+          fi
+          kid="${{ steps.launch.outputs.sshkey }}"
+          [ -z "$kid" ] || $PK sshkey-del "$kid" || true
+          if [ $rc -ne 0 ]; then
+            echo "::error::FAILED TO TERMINATE pod $id. It is still billing; the reaper will retry, or terminate it in the packet.ai console."
+          fi
+          exit $rc

@@ -32,5 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and transport/turbulence properties, and writing time directories that
   OpenFOAM and ParaView read; CI job checking compatibility against a real
   OpenFOAM installation.
+- GPU test workflow that builds on free GitHub runners and runs the tests on
+  short-lived packet.ai GPU pods, with timeouts, a stall guard, guaranteed
+  termination and a reaper for leftover pods.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main
