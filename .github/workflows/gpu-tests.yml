@@ -70,7 +70,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Install CMake
-        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make
+        run: apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
       - name: Configure and build
         run: |
           # Fixed path so the build tree works unchanged on the GPU pod.
