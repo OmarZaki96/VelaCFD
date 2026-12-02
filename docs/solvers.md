@@ -175,10 +175,10 @@ earlier); with the tutorial's relTol 0.1 both converge normally.
 
 With the tutorials' own tolerances the residual histories differ in the third
 digit because the linear solvers take different paths (multicolour smoothers
-and GPU-oriented GAMG agglomeration, see `numerics.md`); converged fields
-agree. On laminar pitzDaily the GPU-oriented GAMG needs more iterations per
-pressure solve than OpenFOAM's (46 vs 18 on the first iteration), and
-`residualControl` is reached after 294 instead of 253 iterations.
+and coefficient-weighted GAMG agglomeration, see `numerics.md`); converged
+fields agree. On laminar pitzDaily GAMG takes 22 cycles on the first
+pressure solve (OpenFOAM 18), and `residualControl` is reached after 318
+instead of 253.
 
 `tests/solvers/test_incompressible.cpp` runs in CI: the cavity against
 OpenFOAM values, and plane Poiseuille flow (SIMPLE and SIMPLEC) against the

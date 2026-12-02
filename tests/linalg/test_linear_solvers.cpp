@@ -185,7 +185,8 @@ void testGamgHierarchy() {
     GAMGHierarchy amg(c);
     amg.update(p->A);
     CHECK(amg.nLevels() >= 3);
-    for (label l = 1; l < amg.nLevels(); ++l) CHECK(amg.nCells(l) * 2 < amg.nCells(l - 1));
+    // One pairing pass per level: about 2x coarsening.
+    for (label l = 1; l < amg.nLevels(); ++l) CHECK(amg.nCells(l) * 3 < amg.nCells(l - 1) * 2);
     CHECK(amg.nCells(amg.nLevels() - 1) <= 1024);
     std::printf("GAMG levels:");
     for (label l = 0; l < amg.nLevels(); ++l) std::printf(" %d", amg.nCells(l));

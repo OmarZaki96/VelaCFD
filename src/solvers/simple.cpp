@@ -26,7 +26,9 @@ void SimpleSolver::iterate() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
+    profileMark("pressure correction");
     turbulence_->correct(false);
+    profileMark("turbulence");
 }
 
 bool SimpleSolver::converged() const {
@@ -54,10 +56,13 @@ int SimpleSolver::run() {
         storePrevIter();
         time_->increment();
         log_ << "Time = " << time_->timeName() << "\n\n";
+        profileMark("other (logging, time control)");
         iterate();
+        ++nIterations_;
         if (time_->writeTime()) writeFields();
         logExecutionTime();
     }
+    logTimingSummary();
     log_ << "End\n\n" << std::flush;
     return 0;
 }

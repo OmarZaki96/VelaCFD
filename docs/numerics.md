@@ -80,12 +80,17 @@ These change iteration counts slightly but not the converged solution:
 1. **Multicolour ordering for DIC/DILU and Gauss-Seidel.** OpenFOAM's sweeps
    are sequential in cell order. VelaCFD colours the matrix graph (2 colours on
    hex meshes) and sweeps one colour at a time in parallel.
-2. **GAMG agglomeration.** Pairwise matching on matrix-coefficient magnitude,
-   two passes per level (about 4x coarsening, so fewer levels and kernel
-   launches), computed once from the first matrix and reused. The coarsest
+2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
+   per level, about 2x coarsening, alternating the cell order between
+   levels) but weights faces by matrix-coefficient magnitude instead of face
+   area, and is computed once from the first matrix and reused. The V-cycle
+   is OpenFOAM's (post-smoothing only by default, correction scaling with
+   its Jacobi step, no scaling of the coarsest correction). The coarsest
    level (at most 1024 cells, typically below 128) is solved with a dense
-   inverse on the device instead of PCG. The level-count target is
-   `max(nCellsInCoarsestLevel, 128)`.
+   inverse on the device instead of PCG; the level-count target is
+   `max(nCellsInCoarsestLevel, 128)`. The scaling factors stay on the
+   device, so a V-cycle never waits for the host and is replayed as one
+   CUDA graph.
 3. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 

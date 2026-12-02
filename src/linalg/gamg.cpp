@@ -28,9 +28,11 @@ constexpr label gpuCoarsestTarget = 128;
 
 // One pairwise matching pass (OpenFOAM pairGAMGAgglomeration logic):
 // each unmatched cell pairs with its strongest unmatched neighbour; if all
-// neighbours are taken it joins the strongest neighbour's aggregate.
+// neighbours are taken it joins the strongest neighbour's aggregate. Cells
+// are visited in reverse order when !forward (OpenFOAM alternates the
+// direction from level to level, which gives better-shaped aggregates).
 std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, const std::vector<label>& upper,
-                             const std::vector<scalar>& weight, label& nCoarse) {
+                             const std::vector<scalar>& weight, label& nCoarse, bool forward) {
     std::vector<label> rowOff(nCells + 1, 0);
     for (std::size_t f = 0; f < lower.size(); ++f) {
         ++rowOff[lower[f] + 1];
@@ -48,7 +50,8 @@ std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, cons
 
     std::vector<label> agg(nCells, -1);
     nCoarse = 0;
-    for (label c = 0; c < nCells; ++c) {
+    for (label cc = 0; cc < nCells; ++cc) {
+        const label c = forward ? cc : nCells - 1 - cc;
         if (agg[c] >= 0) continue;
         label bestFree = -1, bestAny = -1;
         scalar wFree = -1, wAny = -1;
@@ -72,6 +75,9 @@ std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, cons
         } else {
             agg[c] = nCoarse++;
         }
+    }
+    if (!forward) {
+        for (label& a : agg) a = nCoarse - 1 - a;
     }
     return agg;
 }
@@ -189,6 +195,49 @@ void prolong(label nFine, const label* agg, const scalar* coarse, scalar* fine) 
     parallel_for(nFine, VELA_LAMBDA(label i) { fine[i] = coarse[agg[i]]; });
 }
 
+// The two sums of the correction scaling factor.
+struct Dot2 {
+    scalar a = 0, b = 0;
+    VELA_HD Dot2 operator+(const Dot2& o) const { return Dot2{a + o.a, b + o.b}; }
+};
+
+// OpenFOAM GAMGSolver::scale applied to the prolonged correction t, with r
+// the residual it corrects: sf = (t.r)/(t.At), then
+// dx = sf t + (r - sf A t)/D (scaling plus one Jacobi step), and x += dx
+// (or x = dx). sf is computed and used on the device, so this does not
+// synchronise with the host.
+void scaledCorrection(const LduMatrix& A, const scalar* r, const scalar* t, scalar* q, scalar* x, bool add,
+                      Dot2* sums) {
+    const LduMatrixView M = A.view();
+    parallel_sum_to<Dot2>(
+        M.addr.nCells,
+        VELA_LAMBDA(label c) {
+            const scalar At = M.diag[c] * t[c] + M.rowOffDiagProduct(c, t);
+            q[c] = At;
+            return Dot2{t[c] * r[c], t[c] * At};
+        },
+        sums);
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            const Dot2 s = *sums;
+            scalar sf = s.a / (s.b >= 0 ? s.b + detail::vSmall : s.b - detail::vSmall);
+            if (!(sf - sf == 0)) sf = 1;  // not finite
+            const scalar dx = sf * t[c] + (r[c] - sf * q[c]) / M.diag[c];
+            x[c] = add ? x[c] + dx : dx;
+        });
+}
+
+// r = b - A x, returning sum |r| (one kernel instead of two).
+scalar residualSumMag(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b) {
+    const LduMatrixView M = A.view();
+    return parallel_sum<scalar>(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            const scalar rc = b[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x);
+            r[c] = rc;
+            return rc < 0 ? -rc : rc;
+        });
+}
+
 }  // namespace
 
 struct GAMGHierarchy::Level {
@@ -203,7 +252,7 @@ struct GAMGHierarchy::Level {
     Array<label> faceOffsets, fineFaces;    // coarse face -> signed fine faces
 
     // Work vectors for this level.
-    Array<scalar> x, b, r, t;
+    Array<scalar> x, b, r, t, q;
 };
 
 GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
@@ -235,20 +284,13 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     }
     label nFine = fineAddr_->nCells();
 
+    bool forward = true;
     while (nFine > target && static_cast<label>(levels_.size()) < controls_.maxLevels) {
-        // Two pairing passes -> ~4x coarsening.
-        label n1 = 0, n2 = 0;
-        std::vector<label> agg1 = pairMatch(nFine, lower, upper, weight, n1);
-        std::vector<label> l1, u1, f2c1;
-        coarseFaces(lower, upper, agg1, l1, u1, f2c1);
-        std::vector<scalar> w1(l1.size(), 0);
-        for (std::size_t f = 0; f < f2c1.size(); ++f) {
-            if (f2c1[f] != insideAggregate) w1[entryFace(f2c1[f])] += weight[f];
-        }
-        std::vector<label> agg2 = pairMatch(n1, l1, u1, w1, n2);
-        std::vector<label> agg(nFine);
-        for (label c = 0; c < nFine; ++c) agg[c] = agg2[agg1[c]];
-        const label nCoarse = n2;
+        // One pairing pass per level (~2x coarsening), as in OpenFOAM:
+        // two passes per level save levels but cost 1.4-2x more cycles.
+        label nCoarse = 0;
+        std::vector<label> agg = pairMatch(nFine, lower, upper, weight, nCoarse, forward);
+        forward = !forward;
         if (nCoarse >= nFine * 0.9 || nCoarse < 1) break;  // stagnation
 
         std::vector<label> cLower, cUpper, f2c;
@@ -302,7 +344,10 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         lev.b = Array<scalar>(n);
         lev.r = Array<scalar>(n);
         lev.t = Array<scalar>(n);
+        lev.q = Array<scalar>(n);
     }
+    scaleSums_ = Array<scalar>(2 * static_cast<label>(levels_.size()));
+    for (auto& g : graphs_) g = std::make_unique<CapturedGraph>();
 }
 
 void GAMGHierarchy::update(const LduMatrix& A) {
@@ -439,41 +484,62 @@ void GAMGHierarchy::cycle(label l, bool symmetric) {
     const label nPre = symmetric ? std::max<label>(nPost, 1) : controls_.nPreSweeps;
     const label nPostEff = symmetric ? nPre : nPost;
 
-    fill(lev.x.span(), 0);
-    for (label s = 0; s < nPre; ++s) gaussSeidelSweep(A, lev.x.span(), lev.b.cspan(), true);
-
-    // r = b - A x; coarse b = R r
-    A.residual(lev.r.span(), lev.x.cspan(), lev.b.cspan());
+    // Residual to restrict: b - A x after pre-smoothing from x = 0, which
+    // without pre-smoothing is b itself (x is then set by the correction).
+    const scalar* r = lev.b.data();
+    if (nPre > 0) {
+        fill(lev.x.span(), 0);
+        for (label s = 0; s < nPre; ++s) gaussSeidelSweep(A, lev.x.span(), lev.b.cspan(), true);
+        A.residual(lev.r.span(), lev.x.cspan(), lev.b.cspan());
+        r = lev.r.data();
+    }
     Level& coarse = *levels_[l + 1];
-    restrictSum(coarse.addr->nCells(), coarse.cellOffsets.data(), coarse.fineCells.data(), lev.r.data(),
-                coarse.b.data());
+    restrictSum(coarse.addr->nCells(), coarse.cellOffsets.data(), coarse.fineCells.data(), r, coarse.b.data());
 
     cycle(l + 1, symmetric);
 
     // Prolongate: t = P x_coarse
     prolong(n, coarse.agg.data(), coarse.x.data(), lev.t.data());
-    scalar sf = 1;
-    if (!symmetric && controls_.scaleCorrection) {
-        // Minimise the A-norm of the error along the correction direction:
-        // sf = (t . r) / (t . A t). r is no longer needed, so it holds A t.
-        const scalar tr = dot(lev.t.cspan(), lev.r.cspan());
-        A.Amul(lev.r.span(), lev.t.cspan());
-        const scalar tAt = dot(lev.t.cspan(), lev.r.cspan());
-        if (std::abs(tAt) > detail::vSmall) sf = tr / tAt;
-        if (!(sf > 0) || !std::isfinite(sf)) sf = 1;
+    // OpenFOAM scales every correction except the one from the coarsest
+    // level (where the factor is 1 for an exact coarse solve).
+    if (!symmetric && controls_.scaleCorrection && (l == 0 || l < L - 1)) {
+        scaledCorrection(A, r, lev.t.data(), lev.q.data(), lev.x.data(), nPre > 0,
+                         reinterpret_cast<Dot2*>(scaleSums_.data()) + l);
+    } else if (nPre > 0) {
+        axpy(lev.x.span(), 1, lev.t.cspan());
+    } else {
+        copy(lev.x.span(), lev.t.cspan());
     }
-    axpy(lev.x.span(), sf, lev.t.cspan());
 
     for (label s = 0; s < nPostEff; ++s) {
         gaussSeidelSweep(A, lev.x.span(), lev.b.cspan(), /*forward=*/!symmetric);
     }
 }
 
-void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric) {
+void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric, bool accumulate) {
     Level& top = *levels_[0];
-    copy(top.b.span(), b);
-    cycle(0, symmetric);
-    copy(x, top.x.cspan());
+    auto record = [&] {
+        copy(top.b.span(), b);
+        cycle(0, symmetric);
+        if (accumulate) {
+            axpy(x, 1, top.x.cspan());
+        } else {
+            copy(x, top.x.cspan());
+        }
+    };
+    // The iterative coarsest-level solver synchronises with the host, so
+    // only cycles with a dense coarsest level are recorded as a graph.
+    if (coarseDenseN_ == 0) {
+        record();
+        return;
+    }
+    // Everything the recorded launches depend on.
+    std::vector<const void*> key{x.data(), b.data(), coarseInv_.data(), accumulate ? &top : nullptr};
+    for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
+        const LduMatrixView v = matrix(l).view();
+        key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower});
+    }
+    graphs_[symmetric ? 1 : 0]->run(key, record);
 }
 
 // ------------------------------------------------------------ solver
@@ -497,10 +563,8 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         amg_->update(A);
         do {
-            amg_->vcycle(e_.span(), r_.cspan(), false);
-            axpy(x, 1, e_.cspan());
-            A.residual(r_.span(), x, b);
-            perf.finalResidual = sumMag(r_.cspan()) / nf;
+            amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+            perf.finalResidual = residualSumMag(A, r_.data(), x.data(), b.data()) / nf;
         } while (
             (++perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
             perf.nIterations < controls_.minIter);

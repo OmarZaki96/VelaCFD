@@ -101,6 +101,12 @@ public:
     void writeFields();
     void logSolve(const std::vector<linalg::SolverPerformance>& perf, bool record = true);
     void logExecutionTime();
+    // Wall time of setup, iterations and field writing, logged before End.
+    void logTimingSummary();
+    // With the environment variable VELA_PROFILE set: waits for the device
+    // and charges the wall time since the previous mark to `phase`; the
+    // totals are logged by logTimingSummary(). Does nothing otherwise.
+    void profileMark(const char* phase);
     linalg::LinearSolver& linearSolver(const std::string& name);
     // Numbers in the log use the controlDict writePrecision, as OpenFOAM.
     int logPrecision() const;
@@ -139,6 +145,19 @@ protected:
     std::map<std::string, scalar> residuals_;
     std::chrono::steady_clock::time_point start_;
     double cpu0_ = 0;
+
+    // Timing summary (logTimingSummary).
+    std::chrono::steady_clock::time_point loopStart_, lastMark_;
+    double setupSeconds_ = 0, writeSeconds_ = 0;
+    long long nIterations_ = 0;
+    bool profile_ = false;
+    struct Phase {
+        std::string name;
+        double seconds = 0;
+        long long kernels = 0, graphs = 0, hostReductions = 0;
+    };
+    std::vector<Phase> phases_;
+    long long markKernels_ = 0, markGraphs_ = 0, markReductions_ = 0;
 };
 
 class SimpleSolver : public IncompressibleSolver {

@@ -7,19 +7,27 @@
 
 #include "vela/linalg/solver.hpp"
 
+namespace vela {
+class CapturedGraph;
+}
+
 namespace vela::linalg {
 
 // Aggregation AMG in the style of OpenFOAM's GAMG, restructured for GPUs:
 //
-//  * Agglomeration: pairwise matching on face-coefficient magnitude, two
-//    passes per level (~4x coarsening, so fewer levels and kernel launches
-//    than OpenFOAM's ~2x). Computed once on the host from the first matrix
-//    and kept fixed, like OpenFOAM's geometric agglomeration.
+//  * Agglomeration: pairwise matching on face-coefficient magnitude, one
+//    pass per level in alternating directions (~2x coarsening, as in
+//    OpenFOAM). Computed once on the host from the first matrix and kept
+//    fixed, like OpenFOAM's geometric agglomeration.
 //  * Coarse matrices: piecewise-constant Galerkin product, which for LDU
 //    storage is a pure sum of fine coefficients. Implemented as gathers
 //    over precomputed coarse-cell and coarse-face lists, so updating the
 //    hierarchy after the fine matrix changes is a few atomic-free kernels.
 //  * Smoother: multicolour Gauss-Seidel (parallel within each colour).
+//  * Correction scaling as in OpenFOAM (scale factor plus a Jacobi step),
+//    with the factor kept on the device. A V-cycle therefore never waits
+//    for the host and is replayed as a CUDA graph: one launch instead of
+//    ~15 per level.
 //  * Coarsest level: dense inverse computed on the host and applied on the
 //    device as a dense mat-vec (exact, linear). Singular (pure Neumann)
 //    systems are regularised with a rank-one constant-mode shift.
@@ -35,7 +43,8 @@ public:
     // x = approximate solution of A x = b with one V-cycle from x = 0.
     // symmetric: equal pre/post sweeps (forward/backward GS) and no
     // correction scaling, so the cycle is a fixed SPD operator for PCG.
-    void vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric);
+    // accumulate: x += the result instead of x = the result.
+    void vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric, bool accumulate = false);
 
     label nLevels() const { return static_cast<label>(levels_.size()); }
     label nCells(label level) const;
@@ -56,6 +65,11 @@ private:
     Array<scalar> coarseInv_;
     label coarseDenseN_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
+
+    // Device sums of the correction scaling factor, two per level.
+    Array<scalar> scaleSums_;
+    // Recorded V-cycles: [0] scaled (solver), [1] symmetric (preconditioner).
+    std::unique_ptr<CapturedGraph> graphs_[2];
 };
 
 class GAMGSolver final : public LinearSolver {
@@ -67,7 +81,7 @@ public:
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
-    Array<scalar> r_, e_;
+    Array<scalar> r_, e_;  // residual, scratch for the norm factor
 };
 
 class GAMGPreconditioner final : public Preconditioner {
