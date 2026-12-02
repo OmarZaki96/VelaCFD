@@ -78,6 +78,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   allocations. `VELA_PROFILE=2` times every kernel, allocation and copy
   separately (waiting for the device after each) and logs the 40 most
   expensive, a substitute for Nsight Systems where it is unavailable.
+- CUDA backend: freed device blocks are kept in a size-keyed cache and
+  reused instead of going back to the stream-ordered pool, whose
+  allocate/free pairs cost 100-300 us each on an A100 (about 260 per SIMPLE
+  iteration).
 - Fields and boundary conditions with uniform values (all temporaries in
   the solver loop) are filled on the device instead of being built on the
   host and copied, which removed about 170 host-to-device copies per SIMPLE
