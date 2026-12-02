@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/OmarZaki96/VelaCFD/security/advisories/new
+    about: Please report security issues privately, not as public issues.
+  - name: Commercial licensing
+    url: https://github.com/OmarZaki96/VelaCFD/blob/main/COMMERCIAL.md
+    about: How to request a commercial license.

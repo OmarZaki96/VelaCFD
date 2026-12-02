@@ -1,5 +1,11 @@
 # VelaCFD
 
+[![CI](https://github.com/OmarZaki96/VelaCFD/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/OmarZaki96/VelaCFD/actions/workflows/ci.yml)
+[![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)](LICENSE.md)
+[![CUDA 12.x](https://img.shields.io/badge/CUDA-12.x-76B900?logo=nvidia&logoColor=white)](https://developer.nvidia.com/cuda-toolkit)
+[![C++17](https://img.shields.io/badge/C%2B%2B-17-00599C?logo=cplusplus&logoColor=white)](https://en.cppreference.com/w/cpp/17)
+[![Conventional Commits](https://img.shields.io/badge/Conventional%20Commits-1.0.0-fe5196?logo=conventionalcommits&logoColor=white)](https://www.conventionalcommits.org)
+
 **A GPU-native finite-volume CFD solver, built on CUDA, that runs OpenFOAM cases.**
 
 VelaCFD aims to cover as much of OpenFOAM's functionality as possible while
@@ -58,3 +64,11 @@ OpenFOAM® is a registered trademark of OpenCFD Ltd. VelaCFD is not approved
 or endorsed by OpenCFD Ltd or the OpenFOAM Foundation, and contains no
 OpenFOAM source code. It reads and writes the OpenFOAM case file format for
 compatibility.
+
+## Contributing
+
+Contributions are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
+(including the contribution licensing terms) and the
+[Code of Conduct](CODE_OF_CONDUCT.md). Report security issues privately as
+described in [SECURITY.md](SECURITY.md). Notable changes are listed in the
+[changelog](CHANGELOG.md).
