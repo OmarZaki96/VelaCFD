@@ -3,6 +3,7 @@
 #pragma once
 
 #include <cstddef>
+#include <iosfwd>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -42,6 +43,16 @@ inline ExecCounters& execCounters() {
     static ExecCounters c;
     return c;
 }
+
+// Per-kernel timing for VELA_PROFILE=2: each launch (and each allocation and
+// copy) waits for the device and its wall time is accumulated under `name`
+// (a mangled type name for kernels). Slows the run down; for diagnosis only.
+namespace prof {
+bool kernelTiming();
+void record(const char* name, double seconds);
+// Writes the `top` entries with the largest total time.
+void report(std::ostream& os, double perDivisor, const char* perWhat, int top = 40);
+}  // namespace prof
 
 // Non-owning view passed by value into kernels.
 template <class T>

@@ -42,6 +42,7 @@ endif()
 # Add new files to the matching list.
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
+  src/core/profile.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp

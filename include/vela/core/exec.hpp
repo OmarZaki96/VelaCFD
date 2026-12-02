@@ -12,6 +12,8 @@
 // is therefore written once, and the CPU build serves as a reference for
 // testing on machines without a GPU.
 
+#include <chrono>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -186,6 +188,32 @@ struct MaxOp {
 #endif
 
 namespace detail {
+inline bool capturing() {
+#if defined(VELA_ENABLE_CUDA)
+    return currentStream() != nullptr;
+#else
+    return false;
+#endif
+}
+
+// Runs launch(); under VELA_PROFILE=2 (and not while recording a graph) waits
+// for the device and records the time under the type name of F.
+template <class F, class L>
+auto profiled(L&& launch) {
+    if (!prof::kernelTiming() || capturing()) return launch();
+    const auto t0 = std::chrono::steady_clock::now();
+    if constexpr (std::is_void_v<decltype(launch())>) {
+        launch();
+        mem::synchronize();
+        prof::record(typeid(F).name(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    } else {
+        auto r = launch();
+        mem::synchronize();
+        prof::record(typeid(F).name(), std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        return r;
+    }
+}
+
 inline void countKernel() {
 #if defined(VELA_ENABLE_CUDA)
     if (currentStream() != nullptr) return;  // being recorded into a graph
@@ -198,17 +226,19 @@ template <class F>
 void parallel_for(label n, F f) {
     if (n <= 0) return;
     detail::countKernel();
+    detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-    // Cap the grid; the grid-stride loop covers the rest. 65535*256 threads is
-    // far more than enough to saturate any current GPU.
-    const long long blocks = (static_cast<long long>(n) + detail::blockSize - 1) / detail::blockSize;
-    const unsigned grid = static_cast<unsigned>(blocks < 65535 ? blocks : 65535);
-    detail::parallelForKernel<<<grid, detail::blockSize, 0, detail::currentStream()>>>(n, f);
-    VELA_CUDA_CHECK(cudaGetLastError());
+        // Cap the grid; the grid-stride loop covers the rest. 65535*256 threads is
+        // far more than enough to saturate any current GPU.
+        const long long blocks = (static_cast<long long>(n) + detail::blockSize - 1) / detail::blockSize;
+        const unsigned grid = static_cast<unsigned>(blocks < 65535 ? blocks : 65535);
+        detail::parallelForKernel<<<grid, detail::blockSize, 0, detail::currentStream()>>>(n, f);
+        VELA_CUDA_CHECK(cudaGetLastError());
 #else
 #pragma omp parallel for schedule(static)
-    for (label i = 0; i < n; ++i) f(i);
+        for (label i = 0; i < n; ++i) f(i);
 #endif
+    });
 }
 
 // Sum of f(i) for i in [0, n). Deterministic for a fixed backend and n.
@@ -216,14 +246,16 @@ template <class T, class F>
 T parallel_sum(label n, F f) {
     if (n <= 0) return T(0);
     ++execCounters().hostReductions;
+    return detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-    return detail::reduce<T>(n, f, detail::SumOp{}, T(0));
+        return detail::reduce<T>(n, f, detail::SumOp{}, T(0));
 #else
-    T sum = T(0);
+        T sum = T(0);
 #pragma omp parallel for reduction(+ : sum) schedule(static)
-    for (label i = 0; i < n; ++i) sum += f(i);
-    return sum;
+        for (label i = 0; i < n; ++i) sum += f(i);
+        return sum;
 #endif
+    });
 }
 
 // Max of f(i) for i in [0, n); returns `init` for empty ranges.
@@ -231,17 +263,19 @@ template <class T, class F>
 T parallel_max(label n, F f, T init) {
     if (n <= 0) return init;
     ++execCounters().hostReductions;
+    return detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-    return detail::reduce<T>(n, f, detail::MaxOp{}, init);
+        return detail::reduce<T>(n, f, detail::MaxOp{}, init);
 #else
-    T m = init;
+        T m = init;
 #pragma omp parallel for reduction(max : m) schedule(static)
-    for (label i = 0; i < n; ++i) {
-        const T v = f(i);
-        m = v > m ? v : m;
-    }
-    return m;
+        for (label i = 0; i < n; ++i) {
+            const T v = f(i);
+            m = v > m ? v : m;
+        }
+        return m;
 #endif
+    });
 }
 
 // Sum of f(i) for i in [0, n), written to backend memory *out without the
@@ -294,7 +328,7 @@ public:
             capture(std::forward<F>(record));
             key_ = key;
         }
-        VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr));
+        detail::profiled<CapturedGraph>([&] { VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr)); });
         ++execCounters().graphs;
 #else
         (void)key;
