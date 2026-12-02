@@ -6,7 +6,7 @@ set -euo pipefail
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 
 echo "== GPU"
-nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
+timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 
 $SUDO mkdir -p /opt/vela && $SUDO chown "$(id -u)" /opt/vela
 tar -xzf /tmp/vela-build.tgz -C /opt/vela

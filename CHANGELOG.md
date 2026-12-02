@@ -17,5 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CODEOWNERS, Dependabot, release-note categories and PR title linting.
 - Release workflow that publishes GitHub Releases from version tags, and
   maintainer docs for releasing and repository settings.
+- GPU test workflow that builds on free GitHub runners and runs the tests on
+  short-lived packet.ai GPU pods, with timeouts, a stall guard, guaranteed
+  termination and a reaper for leftover pods.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main

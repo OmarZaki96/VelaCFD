@@ -14,6 +14,8 @@ length of one test run. Everything here is set up to keep that bill small.
    then **terminates** the pod and deletes the SSH key.
 3. **Guards:**
    - the GPU job has a 45 min timeout,
+   - the run fails within 3 min if the pod's GPU isn't usable (pooled "Dynamic"
+     pods can wait indefinitely for a shared GPU, so Dedicated is the default),
    - the test step stops if it prints nothing for 15 min (`stall-guard.sh`),
    - each test has a 15 min timeout,
    - termination runs even when the job fails or is cancelled, with retries,
@@ -46,8 +48,8 @@ length of one test run. Everything here is set up to keep that bill small.
 ## Settings
 
 - Secret `PACKET_API_KEY` (required).
-- Variables `PACKET_GPU_DEV` (default `4090`) and `PACKET_GPU_BENCH` (default
-  `A100`), optional: a substring of the packet.ai product name to rent. If nothing
+- Variables `PACKET_GPU_DEV` (default `4090 Dedicated`) and `PACKET_GPU_BENCH`
+  (default `A100 Dedicated`), optional: a substring of the packet.ai product name to rent. If nothing
   matches, the run fails before renting anything and lists the product names.
 
 ## Talking to packet.ai by hand
