@@ -20,10 +20,6 @@
 
 #if defined(VELA_ENABLE_CUDA)
 #include <cuda_runtime.h>
-#include <thrust/execution_policy.h>
-#include <thrust/functional.h>
-#include <thrust/iterator/counting_iterator.h>
-#include <thrust/transform_reduce.h>
 
 #include "vela/core/cuda_check.hpp"
 #endif
@@ -40,6 +36,74 @@ __global__ void parallelForKernel(label n, F f) {
     }
 }
 inline constexpr int blockSize = 256;
+// Reductions use at most this many blocks; each writes one partial result,
+// which the host combines in block order (deterministic for a fixed n).
+inline constexpr int maxReduceBlocks = 1024;
+
+// Device buffer for the partial results and pinned host buffer for their
+// copy, allocated once per process (enough for 16-byte values).
+inline void* reduceDeviceBuffer() {
+    static void* p = [] {
+        void* q = nullptr;
+        VELA_CUDA_CHECK(cudaMalloc(&q, maxReduceBlocks * 16));
+        return q;
+    }();
+    return p;
+}
+inline void* reduceHostBuffer() {
+    static void* p = [] {
+        void* q = nullptr;
+        VELA_CUDA_CHECK(cudaMallocHost(&q, maxReduceBlocks * 16));
+        return q;
+    }();
+    return p;
+}
+
+template <class T, class F, class Op>
+__global__ void reduceKernel(label n, F f, Op op, T init, T* partial) {
+    __shared__ alignas(16) unsigned char smem[blockSize * sizeof(T)];
+    T* sh = reinterpret_cast<T*>(smem);
+    T acc = init;
+    const label stride = static_cast<label>(blockDim.x * gridDim.x);
+    for (label i = static_cast<label>(blockIdx.x * blockDim.x + threadIdx.x); i < n; i += stride) acc = op(acc, f(i));
+    sh[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = blockSize / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) sh[threadIdx.x] = op(sh[threadIdx.x], sh[threadIdx.x + s]);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) partial[blockIdx.x] = sh[0];
+}
+
+// One kernel, one small device-to-host copy and no allocation (unlike
+// thrust::transform_reduce, which allocates temporary storage per call).
+template <class T, class F, class Op>
+T reduce(label n, F f, Op op, T init) {
+    static_assert(sizeof(T) <= 16, "reduction value type too large");
+    const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
+    const int grid = static_cast<int>(blocks < maxReduceBlocks ? blocks : maxReduceBlocks);
+    T* dev = static_cast<T*>(reduceDeviceBuffer());
+    T* host = static_cast<T*>(reduceHostBuffer());
+    reduceKernel<T><<<grid, blockSize>>>(n, f, op, init, dev);
+    VELA_CUDA_CHECK(cudaGetLastError());
+    VELA_CUDA_CHECK(cudaMemcpy(host, dev, sizeof(T) * static_cast<std::size_t>(grid), cudaMemcpyDeviceToHost));
+    T r = init;
+    for (int b = 0; b < grid; ++b) r = op(r, host[b]);
+    return r;
+}
+
+struct SumOp {
+    template <class T>
+    VELA_HD T operator()(const T& a, const T& b) const {
+        return a + b;
+    }
+};
+struct MaxOp {
+    template <class T>
+    VELA_HD T operator()(const T& a, const T& b) const {
+        return a < b ? b : a;
+    }
+};
 }  // namespace detail
 #endif
 
@@ -64,8 +128,7 @@ template <class T, class F>
 T parallel_sum(label n, F f) {
     if (n <= 0) return T(0);
 #if defined(VELA_ENABLE_CUDA)
-    return thrust::transform_reduce(thrust::device, thrust::counting_iterator<label>(0),
-                                    thrust::counting_iterator<label>(n), f, T(0), thrust::plus<T>());
+    return detail::reduce<T>(n, f, detail::SumOp{}, T(0));
 #else
     T sum = T(0);
 #pragma omp parallel for reduction(+ : sum) schedule(static)
@@ -79,8 +142,7 @@ template <class T, class F>
 T parallel_max(label n, F f, T init) {
     if (n <= 0) return init;
 #if defined(VELA_ENABLE_CUDA)
-    return thrust::transform_reduce(thrust::device, thrust::counting_iterator<label>(0),
-                                    thrust::counting_iterator<label>(n), f, init, thrust::maximum<T>());
+    return detail::reduce<T>(n, f, detail::MaxOp{}, init);
 #else
     T m = init;
 #pragma omp parallel for reduction(max : m) schedule(static)

@@ -139,12 +139,16 @@ if(VELA_BUILD_TESTS)
   enable_testing()
   # vela_add_test(<name> <source>...): one executable per test; sources are
   # compiled as CUDA in GPU builds so tests may launch kernels.
+  # Per-test time limit (seconds), so a performance regression fails the
+  # test run instead of only slowing it down.
+  set(VELA_TEST_TIMEOUT 120 CACHE STRING "Time limit of each test in seconds")
   function(vela_add_test name)
     vela_cuda_sources(${ARGN})
     add_executable(${name} ${ARGN})
     target_link_libraries(${name} PRIVATE vela)
     target_include_directories(${name} PRIVATE ${PROJECT_SOURCE_DIR}/tests)
     add_test(NAME ${name} COMMAND ${name})
+    set_tests_properties(${name} PROPERTIES TIMEOUT ${VELA_TEST_TIMEOUT})
   endfunction()
   add_subdirectory(tests)
 endif()

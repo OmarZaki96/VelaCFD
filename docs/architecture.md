@@ -48,9 +48,19 @@ Lower layers never include higher ones.
 - `memory.hpp`: `Array<T>` owns backend memory (device memory with CUDA),
   is move-only, and only exposes contents through explicit copies
   (`assign`, `toHost`). `Span<T>` is the non-owning view captured by kernels.
+  With CUDA the memory comes from the device's stream-ordered pool
+  (`cudaMallocAsync`), which keeps freed blocks, so temporary fields cost no
+  `cudaMalloc` or device synchronisation.
 - `exec.hpp`: `parallel_for(n, f)`, `parallel_sum<T>(n, f)` and
   `parallel_max<T>(n, f, init)`. With CUDA these become a grid-stride kernel
-  and Thrust reductions; on the CPU, OpenMP loops.
+  and a block reduction into preallocated buffers (partial results combined
+  on the host in block order, so deterministic for a given n); on the CPU,
+  OpenMP loops.
+
+**Performance rule:** inside iteration loops, avoid host copies of field
+data and anything that synchronises the device other than the reductions a
+linear solver needs; each launch or sync costs microseconds, which dominates
+on small meshes (issue #10).
 
 **Rule:** a source file that includes `exec.hpp` must be listed in
 `VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in

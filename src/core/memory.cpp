@@ -12,11 +12,38 @@
 
 namespace vela::mem {
 
+#if defined(VELA_ENABLE_CUDA)
+namespace {
+// Stream-ordered allocation from the device's default memory pool, which
+// keeps freed memory for reuse (release threshold: never). cudaMalloc and
+// cudaFree cost tens of microseconds and cudaFree synchronises the device,
+// so per-field temporaries would otherwise dominate small solver steps.
+// Falls back to cudaMalloc where memory pools are not supported.
+bool usePool() {
+    static const bool use = [] {
+        int dev = 0, supported = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess) return false;
+        if (cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, dev) != cudaSuccess || !supported)
+            return false;
+        cudaMemPool_t pool;
+        if (cudaDeviceGetDefaultMemPool(&pool, dev) != cudaSuccess) return false;
+        unsigned long long threshold = ~0ULL;
+        return cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &threshold) == cudaSuccess;
+    }();
+    return use;
+}
+}  // namespace
+#endif
+
 void* allocate(std::size_t bytes) {
     if (bytes == 0) return nullptr;
 #if defined(VELA_ENABLE_CUDA)
     void* p = nullptr;
-    VELA_CUDA_CHECK(cudaMalloc(&p, bytes));
+    if (usePool()) {
+        VELA_CUDA_CHECK(cudaMallocAsync(&p, bytes, cudaStreamLegacy));
+    } else {
+        VELA_CUDA_CHECK(cudaMalloc(&p, bytes));
+    }
     return p;
 #else
     // 256-byte alignment matches cudaMalloc and keeps vector loads aligned.
@@ -30,7 +57,11 @@ void* allocate(std::size_t bytes) {
 void deallocate(void* ptr) noexcept {
     if (!ptr) return;
 #if defined(VELA_ENABLE_CUDA)
-    cudaFree(ptr);
+    if (usePool()) {
+        cudaFreeAsync(ptr, cudaStreamLegacy);
+    } else {
+        cudaFree(ptr);
+    }
 #else
     std::free(ptr);
 #endif

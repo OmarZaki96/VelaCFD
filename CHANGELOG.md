@@ -52,4 +52,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GPU test runs also time the solvers on OpenFOAM tutorial cases (laminar
   pitzDaily with velaSimple), with the meshes generated on the free build runner.
 
+### Changed
+
+- CUDA backend: device memory comes from the stream-ordered pool
+  (`cudaMallocAsync`, memory kept for reuse) instead of `cudaMalloc`/`cudaFree`
+  per field, and `parallel_sum`/`parallel_max` use a single reduction kernel
+  with preallocated buffers instead of `thrust::transform_reduce`, which
+  allocated temporary storage on every call. This removes a device
+  synchronisation and allocation from every temporary field and reduction.
+- Each test has a time limit (`VELA_TEST_TIMEOUT`, 120 s), and
+  `test_fv_div`'s oblique-step check runs 100 partially solved outer
+  iterations instead of 400 fully solved ones (#10).
+
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main
