@@ -57,10 +57,19 @@ Lower layers never include higher ones.
   on the host in block order, so deterministic for a given n); on the CPU,
   OpenMP loops.
 
+`parallel_sum_to(n, f, out)` writes a sum to device memory without the host
+waiting (the last block combines the partial results), and `CapturedGraph`
+records a fixed sequence of such launches once as a CUDA graph and replays
+it, re-recording when the pointers it depends on change. GAMG V-cycles run
+this way.
+
 **Performance rule:** inside iteration loops, avoid host copies of field
 data and anything that synchronises the device other than the reductions a
 linear solver needs; each launch or sync costs microseconds, which dominates
-on small meshes (issue #10).
+on small meshes (issue #10). The solvers log wall time for setup, iterations
+and writing before `End`; with `VELA_PROFILE=1` they also log time per
+phase (momentum and pressure assembly and solve, turbulence), synchronising
+the device at each phase boundary.
 
 **Rule:** a source file that includes `exec.hpp` must be listed in
 `VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in
@@ -111,5 +120,6 @@ an FP64 Krylov solve) is planned as an option, not a default.
 
 - Cell renumbering (reverse Cuthill-McKee) at load time for memory locality.
 - Kernel fusion for assembly of momentum and pressure equations.
-- CUDA Graphs to remove launch overhead in the SIMPLE/PIMPLE loop.
+- CUDA Graphs for the rest of the SIMPLE/PIMPLE loop (GAMG V-cycles already
+  use them).
 - Multi-GPU domain decomposition with CUDA-aware MPI.

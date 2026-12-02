@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
 #include <ostream>
 #include <stdexcept>
@@ -211,6 +212,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
     turbulence_->validate();
+
+    // Setup ends once the case is on the device.
+    mem::synchronize();
+    loopStart_ = lastMark_ = std::chrono::steady_clock::now();
+    setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+    const char* prof = std::getenv("VELA_PROFILE");
+    profile_ = prof && *prof && std::string(prof) != "0";
 }
 
 IncompressibleSolver::~IncompressibleSolver() = default;
@@ -256,6 +264,39 @@ void IncompressibleSolver::logExecutionTime() {
          << std::flush;
 }
 
+void IncompressibleSolver::profileMark(const char* phase) {
+    if (!profile_) return;
+    mem::synchronize();
+    const auto now = std::chrono::steady_clock::now();
+    const double dt = std::chrono::duration<double>(now - lastMark_).count();
+    lastMark_ = now;
+    for (auto& [name, t] : phaseSeconds_) {
+        if (name == phase) {
+            t += dt;
+            return;
+        }
+    }
+    phaseSeconds_.emplace_back(phase, dt);
+}
+
+void IncompressibleSolver::logTimingSummary() {
+    mem::synchronize();
+    const double loop = std::chrono::duration<double>(std::chrono::steady_clock::now() - loopStart_).count();
+    const double iter = loop - writeSeconds_;
+    log_ << "Timing (wall clock): setup " << fmt("%.3g", setupSeconds_) << " s (reading the case, device upload), "
+         << nIterations_ << (algorithm_ == "SIMPLE" ? " iterations " : " time steps ") << fmt("%.4g", iter) << " s ("
+         << fmt("%.4g", nIterations_ > 0 ? iter / static_cast<double>(nIterations_) : 0.0) << " s each), writing "
+         << fmt("%.3g", writeSeconds_) << " s\n";
+    if (profile_ && !phaseSeconds_.empty()) {
+        log_ << "Profile (VELA_PROFILE, wall clock with device synchronisation):\n";
+        for (const auto& [name, t] : phaseSeconds_) {
+            log_ << "    " << name << ": " << fmt("%.4g", t) << " s (" << fmt("%.1f", loop > 0 ? 100.0 * t / loop : 0.0)
+                 << "%)\n";
+        }
+    }
+    log_ << "\n";
+}
+
 std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
     fv::volVectorField& U = *U_;
     const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
@@ -280,7 +321,9 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
     Vec3* pg = g.data();
     parallel_for(g.size(), VELA_LAMBDA(label c) { pg[c] = -pg[c]; });
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
+    profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), g));
+    profileMark("momentum solve");
 }
 
 void IncompressibleSolver::storeOldTimes() {
@@ -522,7 +565,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(*rAtU, p, lapS, gradP) == divPhiHbyA.internal();
         if (p.needReference()) pEqn.setReference(pRefCell_, pRefValue_);
         const bool finalInner = o.transient && o.finalOuter && o.finalCorrector && finalNonOrth;
+        profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+        profileMark("pressure solve");
         if (finalNonOrth) {
             const auto fl = pEqn.flux();
             const scalar* a = phiHbyA.values().data();
@@ -571,6 +616,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
 }
 
 void IncompressibleSolver::writeFields() {
+    mem::synchronize();
+    const auto t0 = std::chrono::steady_clock::now();
     std::vector<io::FieldData> data;
     data.push_back(toFieldData(*U_, Udata_));
     data.push_back(toFieldData(*p_, pdata_));
@@ -580,6 +627,9 @@ void IncompressibleSolver::writeFields() {
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     case_.purgeOldTimes();
+    const auto t1 = std::chrono::steady_clock::now();
+    writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();
+    if (profile_) lastMark_ = t1;  // writing is reported separately
 }
 
 }  // namespace vela::solvers

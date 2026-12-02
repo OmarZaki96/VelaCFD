@@ -12,7 +12,14 @@
 // is therefore written once, and the CPU build serves as a reference for
 // testing on machines without a GPU.
 
+#include <utility>
+#include <vector>
+
 #include "vela/core/config.hpp"
+
+#if !defined(VELA_ENABLE_CUDA) && defined(_OPENMP)
+#include <omp.h>
+#endif
 
 #if defined(VELA_ENABLE_CUDA) && !defined(__CUDACC__)
 #error "Files that launch kernels must be compiled as CUDA: add them with vela_cuda_sources() in CMake."
@@ -36,6 +43,13 @@ __global__ void parallelForKernel(label n, F f) {
     }
 }
 inline constexpr int blockSize = 256;
+
+// Stream that parallel_for and the reductions launch on: the legacy default
+// stream, except while a CapturedGraph records.
+inline cudaStream_t& currentStream() {
+    static cudaStream_t s = nullptr;
+    return s;
+}
 // Reductions use at most this many blocks; each writes one partial result,
 // which the host combines in block order (deterministic for a fixed n).
 inline constexpr int maxReduceBlocks = 1024;
@@ -84,12 +98,75 @@ T reduce(label n, F f, Op op, T init) {
     const int grid = static_cast<int>(blocks < maxReduceBlocks ? blocks : maxReduceBlocks);
     T* dev = static_cast<T*>(reduceDeviceBuffer());
     T* host = static_cast<T*>(reduceHostBuffer());
-    reduceKernel<T><<<grid, blockSize>>>(n, f, op, init, dev);
+    reduceKernel<T><<<grid, blockSize, 0, currentStream()>>>(n, f, op, init, dev);
     VELA_CUDA_CHECK(cudaGetLastError());
     VELA_CUDA_CHECK(cudaMemcpy(host, dev, sizeof(T) * static_cast<std::size_t>(grid), cudaMemcpyDeviceToHost));
     T r = init;
     for (int b = 0; b < grid; ++b) r = op(r, host[b]);
     return r;
+}
+
+// Counter of finished blocks for reduceToKernel; the last block resets it.
+inline unsigned* reduceCounter() {
+    static unsigned* p = [] {
+        void* q = nullptr;
+        VELA_CUDA_CHECK(cudaMalloc(&q, sizeof(unsigned)));
+        VELA_CUDA_CHECK(cudaMemset(q, 0, sizeof(unsigned)));
+        return static_cast<unsigned*>(q);
+    }();
+    return p;
+}
+
+// Load bypassing the (non-coherent) L1 cache, for values other blocks wrote.
+template <class T>
+__device__ T loadCoherent(const T* p) {
+    static_assert(sizeof(T) % sizeof(int) == 0, "reduction value size must be a multiple of 4 bytes");
+    T r;
+    const volatile int* src = reinterpret_cast<const volatile int*>(p);
+    int* dst = reinterpret_cast<int*>(&r);
+    for (unsigned k = 0; k < sizeof(T) / sizeof(int); ++k) dst[k] = src[k];
+    return r;
+}
+
+// Like reduceKernel, but the last block to finish combines the partial
+// results (in block order, as reduce() does on the host) and writes *out.
+template <class T, class F, class Op>
+__global__ void reduceToKernel(label n, F f, Op op, T init, T* partial, unsigned* counter, T* out) {
+    __shared__ alignas(16) unsigned char smem[blockSize * sizeof(T)];
+    __shared__ bool last;
+    T* sh = reinterpret_cast<T*>(smem);
+    T acc = init;
+    const label stride = static_cast<label>(blockDim.x * gridDim.x);
+    for (label i = static_cast<label>(blockIdx.x * blockDim.x + threadIdx.x); i < n; i += stride) acc = op(acc, f(i));
+    sh[threadIdx.x] = acc;
+    __syncthreads();
+    for (int s = blockSize / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) sh[threadIdx.x] = op(sh[threadIdx.x], sh[threadIdx.x + s]);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        partial[blockIdx.x] = sh[0];
+        __threadfence();
+        last = atomicAdd(counter, 1u) == gridDim.x - 1;
+    }
+    __syncthreads();
+    if (last && threadIdx.x == 0) {
+        __threadfence();
+        T r = init;
+        for (unsigned b = 0; b < gridDim.x; ++b) r = op(r, loadCoherent(partial + b));
+        *out = r;
+        *counter = 0;
+    }
+}
+
+template <class T, class F, class Op>
+void reduceTo(label n, F f, Op op, T init, T* out) {
+    static_assert(sizeof(T) <= 16, "reduction value type too large");
+    const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
+    const int grid = static_cast<int>(blocks < 1 ? 1 : (blocks < maxReduceBlocks ? blocks : maxReduceBlocks));
+    reduceToKernel<T><<<grid, blockSize, 0, currentStream()>>>(n, f, op, init, static_cast<T*>(reduceDeviceBuffer()),
+                                                               reduceCounter(), out);
+    VELA_CUDA_CHECK(cudaGetLastError());
 }
 
 struct SumOp {
@@ -115,7 +192,7 @@ void parallel_for(label n, F f) {
     // far more than enough to saturate any current GPU.
     const long long blocks = (static_cast<long long>(n) + detail::blockSize - 1) / detail::blockSize;
     const unsigned grid = static_cast<unsigned>(blocks < 65535 ? blocks : 65535);
-    detail::parallelForKernel<<<grid, detail::blockSize>>>(n, f);
+    detail::parallelForKernel<<<grid, detail::blockSize, 0, detail::currentStream()>>>(n, f);
     VELA_CUDA_CHECK(cudaGetLastError());
 #else
 #pragma omp parallel for schedule(static)
@@ -153,5 +230,111 @@ T parallel_max(label n, F f, T init) {
     return m;
 #endif
 }
+
+// Sum of f(i) for i in [0, n), written to backend memory *out without the
+// host waiting for it (no synchronisation; usable inside a CapturedGraph).
+// Same value as parallel_sum. T must be a plain struct of 4-byte multiples
+// with T{} as zero and operator+.
+template <class T, class F>
+void parallel_sum_to(label n, F f, T* out) {
+#if defined(VELA_ENABLE_CUDA)
+    detail::reduceTo<T>(n, f, detail::SumOp{}, T{}, out);
+#elif defined(_OPENMP)
+    // Per-thread partial sums, combined in thread order (deterministic).
+    std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
+#pragma omp parallel
+    {
+        T acc{};
+#pragma omp for schedule(static)
+        for (label i = 0; i < n; ++i) acc = acc + f(i);
+        part[static_cast<std::size_t>(omp_get_thread_num())] = acc;
+    }
+    T r{};
+    for (const T& p : part) r = r + p;
+    *out = r;
+#else
+    T r{};
+    for (label i = 0; i < n; ++i) r = r + f(i);
+    *out = r;
+#endif
+}
+
+// Records a fixed sequence of parallel_for / parallel_sum_to launches once
+// as a CUDA graph and replays it, which removes the per-launch CPU cost
+// (several microseconds per kernel, dominant for small kernels). The
+// sequence is recorded again whenever `key` (the pointers and sizes the
+// launches depend on) changes. The recorded code must not synchronise with
+// the host (no parallel_sum, parallel_max or copies to the host). On the
+// CPU backend run() simply calls the function.
+class CapturedGraph {
+public:
+    CapturedGraph() = default;
+    CapturedGraph(const CapturedGraph&) = delete;
+    CapturedGraph& operator=(const CapturedGraph&) = delete;
+    ~CapturedGraph() { reset(); }
+
+    template <class F>
+    void run(const std::vector<const void*>& key, F&& record) {
+#if defined(VELA_ENABLE_CUDA)
+        if (!exec_ || key != key_) {
+            capture(std::forward<F>(record));
+            key_ = key;
+        }
+        VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr));
+#else
+        (void)key;
+        record();
+#endif
+    }
+
+    void reset() noexcept {
+#if defined(VELA_ENABLE_CUDA)
+        if (exec_) cudaGraphExecDestroy(exec_);
+        exec_ = nullptr;
+#endif
+        key_.clear();
+    }
+
+private:
+#if defined(VELA_ENABLE_CUDA)
+    template <class F>
+    void capture(F&& record) {
+        static cudaStream_t stream = [] {
+            cudaStream_t q = nullptr;
+            VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&q, cudaStreamNonBlocking));
+            return q;
+        }();
+        // Allocate the reduction buffers now: allocation is not allowed while capturing.
+        detail::reduceDeviceBuffer();
+        detail::reduceCounter();
+        cudaGraph_t graph = nullptr;
+        VELA_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
+        detail::currentStream() = stream;
+        try {
+            record();
+        } catch (...) {
+            detail::currentStream() = nullptr;
+            cudaStreamEndCapture(stream, &graph);
+            if (graph) cudaGraphDestroy(graph);
+            reset();
+            throw;
+        }
+        detail::currentStream() = nullptr;
+        VELA_CUDA_CHECK(cudaStreamEndCapture(stream, &graph));
+        if (exec_) {
+            cudaGraphExecUpdateResultInfo info;
+            if (cudaGraphExecUpdate(exec_, graph, &info) != cudaSuccess) {
+                (void)cudaGetLastError();
+                cudaGraphExecDestroy(exec_);
+                exec_ = nullptr;
+            }
+        }
+        if (!exec_) VELA_CUDA_CHECK(cudaGraphInstantiate(&exec_, graph, 0));
+        VELA_CUDA_CHECK(cudaGraphDestroy(graph));
+    }
+    cudaGraphExec_t exec_ = nullptr;
+#endif
+    std::vector<const void*> key_;
+};
 
 }  // namespace vela

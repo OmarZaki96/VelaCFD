@@ -69,8 +69,10 @@ void PimpleSolver::step() {
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
             correctPressure(*UEqn, o);
+            profileMark("pressure correction");
         }
         if (!turbFinalOnly || final) turbulence_->correct(finalU);
+        profileMark("turbulence");
     }
 }
 
@@ -86,10 +88,13 @@ int PimpleSolver::run() {
         setDeltaT(false);
         time_->increment();
         log_ << "Time = " << time_->timeName() << "\n\n";
+        profileMark("other (logging, time control)");
         step();
+        ++nIterations_;
         if (time_->writeTime()) writeFields();
         logExecutionTime();
     }
+    logTimingSummary();
     log_ << "End\n\n" << std::flush;
     return 0;
 }
