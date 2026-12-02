@@ -76,7 +76,7 @@ the changelog, so it must follow the format (checked by CI):
 | `ci`       | CI configuration                                    |
 | `chore`    | Other maintenance                                   |
 
-Common scopes: `io`, `mesh`, `numerics`, `linsolve`, `solvers`, `turbulence`,
+Common scopes: `io`, `mesh`, `numerics`, `linalg`, `solvers`, `turbulence`,
 `bc`, `cuda`, `build`, `ci`, `docs`.
 
 Breaking changes (including anything that changes how an OpenFOAM case is
@@ -87,7 +87,7 @@ Examples:
 
 ```
 feat(io): read polyMesh boundary file with inGroups entries
-fix(linsolve): correct PCG residual normalisation to match OpenFOAM
+fix(linalg): correct PCG residual normalisation to match OpenFOAM
 perf(numerics): fuse face-flux and divergence kernels
 ```
 

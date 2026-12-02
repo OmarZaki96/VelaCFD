@@ -15,5 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Community and governance files: contributing guide, code of conduct,
   security policy, support guide, issue forms, pull request template,
   CODEOWNERS, Dependabot, release-note categories and PR title linting.
+- Release workflow that publishes GitHub Releases from version tags, and
+  maintainer docs for releasing and repository settings.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main
