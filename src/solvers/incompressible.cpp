@@ -1,0 +1,585 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Shared parts of the incompressible SIMPLE and PIMPLE solvers: case set-up,
+// momentum assembly, and the Rhie-Chow pressure corrector (simpleFoam and
+// pimpleFoam pEqn.H). Every field operation is a device kernel.
+#include "vela/solvers/incompressible.hpp"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <ctime>
+#include <ostream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/linalg/vector_ops.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::solvers {
+
+namespace {
+
+constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL
+constexpr double kVSmall = 1e-300;
+
+VELA_HD inline scalar absS(scalar x) { return x < 0 ? -x : x; }
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+
+std::string fmt(const char* f, double a) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), f, a);
+    return buf;
+}
+
+// Value of a face-interpolated cell field: linear on internal faces,
+// boundary value on boundary faces.
+template <class T>
+VELA_HD inline T faceValue(const FvMeshView& m, const T* vi, const T* vb, label f) {
+    if (f < m.nInternalFaces) {
+        const scalar w = m.weights[f];
+        return w * (vi[m.owner[f]] - vi[m.neighbour[f]]) + vi[m.neighbour[f]];
+    }
+    return vb[f - m.nInternalFaces];
+}
+
+double cpuSeconds() { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; }
+
+}  // namespace
+
+// ============================================================== RunTime
+
+RunTime::RunTime(const io::ControlDict& control, double startTime, long long startIndex)
+    : control_(control),
+      start_(startTime),
+      t_(startTime),
+      dt_(control.deltaT),
+      dt0_(control.deltaT),
+      index_(startIndex),
+      startIndex_(startIndex) {
+    name_ = io::timeName(t_, control_);
+}
+
+bool RunTime::running() const { return t_ < control_.endTime - 0.5 * dt_; }
+
+void RunTime::setDeltaT(double dt, bool adjustToWrite) {
+    dt_ = dt;
+    if (adjustToWrite && (control_.writeControl == "adjustableRunTime" || control_.writeControl == "adjustable"))
+        adjustDeltaTForWrite();
+}
+
+// OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
+void RunTime::adjustDeltaTForWrite() {
+    const double wi = control_.writeInterval;
+    if (wi <= 0) return;
+    const double toNext = std::max(0.0, double(writeTimeIndex_ + 1) * wi - (t_ - start_));
+    const double nSteps = toNext / dt_;
+    if (nSteps < 2147483647.0) {
+        const double nStepsToNext = std::max(1.0, std::round(nSteps));
+        const double newDt = toNext / nStepsToNext;
+        dt_ = newDt >= dt_ ? std::min(newDt, 2.0 * dt_) : std::max(newDt, 0.2 * dt_);
+    }
+}
+
+void RunTime::increment() {
+    dt0_ = index_ > startIndex_ ? lastDt_ : dt_;
+    lastDt_ = dt_;
+    t_ += dt_;
+    ++index_;
+    // Snap to round-off of the time name, as OpenFOAM does for clean names.
+    name_ = io::timeName(t_, control_);
+    writeTime_ = false;
+    const std::string& wc = control_.writeControl;
+    if (wc == "timeStep") {
+        const long long wi = std::max<long long>(1, static_cast<long long>(control_.writeInterval));
+        writeTime_ = index_ % wi == 0;
+    } else if (wc == "runTime" || wc == "adjustableRunTime" || wc == "adjustable") {
+        const long long wIndex = static_cast<long long>(((t_ - start_) + 0.5 * dt_) / control_.writeInterval);
+        if (wIndex > writeTimeIndex_) {
+            writeTime_ = true;
+            writeTimeIndex_ = wIndex;
+        }
+    } else {
+        throw std::runtime_error("controlDict: writeControl " + wc + " is not supported");
+    }
+}
+
+// ============================================================== solver
+
+// What the momentum transport models use from the solver.
+class IncompressibleSolver::SolverServices final : public models::TransportServices {
+public:
+    explicit SolverServices(IncompressibleSolver& s) : s_(s) {}
+    linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { s_.logSolve(perf); }
+    std::ostream& log() override { return s_.log_; }
+    std::string num(double x) const override { return s_.num(x); }
+    const io::Dictionary& fvSolution() const override { return s_.case_.fvSolution(); }
+    bool transient() const override { return s_.algorithm_ != "SIMPLE"; }
+    double deltaT() const override { return s_.time_->deltaT(); }
+    double deltaT0() const override { return s_.time_->deltaT0(); }
+
+private:
+    IncompressibleSolver& s_;
+};
+
+IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
+    : log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
+    start_ = std::chrono::steady_clock::now();
+    cpu0_ = cpuSeconds();
+    const io::ControlDict& control = case_.control();
+    const io::TimeDir t0 = io::startTimeDir(caseDir, control);
+    log_ << "Create time\n\n";
+    long long startIndex = 0;
+    {
+        const std::string tf = caseDir + "/" + t0.name + "/uniform/time";
+        if (io::fileExists(tf)) {
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary d = io::readDictionary(tf, po);
+            std::int64_t idx = 0;
+            if (d.readIfPresent("index", idx)) startIndex = idx;
+        }
+    }
+    time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+
+    log_ << "Create mesh for time = " << t0.name << "\n\n";
+    const PolyMesh& pm = case_.readMesh();
+    mesh_ = std::make_unique<FvMesh>(pm);
+    ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+
+    log_ << "Reading field p\n\n";
+    pdata_ = case_.readField("p", t0.name);
+    p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
+    log_ << "Reading field U\n\n";
+    Udata_ = case_.readField("U", t0.name);
+    U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
+
+    log_ << "Reading/calculating face flux field phi\n\n";
+    if (case_.hasField("phi", t0.name)) {
+        phi_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(*ctx_, case_.readField("phi", t0.name)));
+    } else {
+        phi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*U_));
+    }
+
+    // Pressure reference (OpenFOAM setRefCell).
+    const io::Dictionary& fvSol = case_.fvSolution();
+    if (p_->needReference()) {
+        const io::Dictionary* ad = fvSol.findDict(algorithm_);
+        if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
+        if (ad->found("pRefCell")) {
+            pRefCell_ = ad->get<label>("pRefCell");
+            if (pRefCell_ < 0 || pRefCell_ >= ctx_->nCells())
+                throw std::runtime_error(algorithm_ + "/pRefCell out of range");
+        } else if (ad->found("pRefPoint")) {
+            const Vec3 pt = ad->get<Vec3>("pRefPoint");
+            // Cell whose centre is nearest the point (OpenFOAM uses the
+            // cell containing it; identical for points inside convex cells
+            // except near faces).
+            const auto& C = mesh_->hostGeometry().cellCentres;
+            scalar best = 1e300;
+            for (std::size_t c = 0; c < C.size(); ++c) {
+                const scalar d = magSqr(C[c] - pt);
+                if (d < best) {
+                    best = d;
+                    pRefCell_ = static_cast<label>(c);
+                }
+            }
+        } else {
+            throw std::runtime_error("fvSolution/" + algorithm_ +
+                                     ": p needs a reference level; set pRefCell or pRefPoint, and pRefValue");
+        }
+        pRefValue_ = ad->get<scalar>("pRefValue");
+    }
+
+    const io::TransportProperties tp = io::readTransportProperties(caseDir);
+    if (tp.model != "Newtonian") {
+        throw std::runtime_error("transport model " + tp.model + " is not implemented (only Newtonian)");
+    }
+    nu_ = static_cast<scalar>(tp.nu);
+    log_ << "Selecting incompressible transport model Newtonian\n";
+    const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
+    log_ << "Selecting momentum transport model type "
+         << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
+    services_ = std::make_unique<SolverServices>(*this);
+    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm};
+    turbulence_ = models::makeMomentumTransport(turb, mc);
+    log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
+         << turbulence_->type() << "\n\n";
+    turbulence_->validate();
+}
+
+IncompressibleSolver::~IncompressibleSolver() = default;
+
+int IncompressibleSolver::logPrecision() const { return std::max(1, case_.control().writePrecision); }
+
+std::string IncompressibleSolver::num(double x) const {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", logPrecision(), x);
+    return buf;
+}
+
+linalg::LinearSolver& IncompressibleSolver::linearSolver(const std::string& name) {
+    auto it = solvers_.find(name);
+    if (it != solvers_.end()) return *it->second;
+    auto s = linalg::makeSolver(fv::solverControls(io::solverDict(case_.fvSolution(), name)));
+    auto& ref = *s;
+    solvers_.emplace(name, std::move(s));
+    return ref;
+}
+
+void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>& perfs, bool record) {
+    scalar maxInit = 0;
+    for (const auto& p : perfs) {
+        log_ << p.str(logPrecision()) << "\n";
+        maxInit = std::max(maxInit, p.initialResidual);
+    }
+    if (record && !perfs.empty()) {
+        // Field name without component suffix.
+        std::string n = perfs.front().fieldName;
+        if (perfs.size() > 1 || (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
+                                 n.substr(0, n.size() - 1) == U_->name())) {
+            n = U_->name();
+        }
+        residuals_.emplace(n, maxInit);
+    }
+}
+
+void IncompressibleSolver::logExecutionTime() {
+    const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_).count();
+    log_ << "ExecutionTime = " << fmt("%g", cpuSeconds() - cpu0_) << " s  ClockTime = " << std::llround(wall)
+         << " s\n\n"
+         << std::flush;
+}
+
+std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool transient, bool finalIter) {
+    fv::volVectorField& U = *U_;
+    const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
+    const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
+    std::unique_ptr<fv::fvVectorMatrix> M;
+    if (transient) {
+        M = std::make_unique<fv::fvVectorMatrix>(
+            fv::fvm::ddt(U, time_->deltaT(), schemes_.ddt("ddt(" + U.name() + ")"), time_->deltaT0()));
+        *M += fv::fvm::div(*phi_, U, ds, dg);
+    } else {
+        M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
+    }
+    *M += turbulence_->divDevReff(U);
+    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient && finalIter);
+    if (alpha > 0) M->relax(static_cast<scalar>(alpha));
+    return M;
+}
+
+void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter) {
+    auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
+    Array<Vec3>& g = gradp.internal();
+    Vec3* pg = g.data();
+    parallel_for(g.size(), VELA_LAMBDA(label c) { pg[c] = -pg[c]; });
+    const std::string name = finalIter ? U_->name() + "Final" : U_->name();
+    logSolve(UEqn.solve(linearSolver(name), g));
+}
+
+void IncompressibleSolver::storeOldTimes() {
+    U_->storeOldTime();
+    turbulence_->storeOldTimes();
+    if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
+    UoldB_ = U_->boundary().clone();
+    if (nOldPhi_ >= 1) phiOldOld_ = std::move(phiOld_);
+    phiOld_ = phi_->values().clone();
+    nOldPhi_ = nOldPhi_ >= 1 ? 2 : 1;
+}
+
+void IncompressibleSolver::storePrevIter() { pPrevIter_ = p_->internal().clone(); }
+
+void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
+    const fv::FvView v = ctx_->view();
+    const scalar* phi = phi_->values().data();
+    Array<scalar> sumPhi(ctx_->nCells());
+    scalar* sp = sumPhi.data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = v.m.cellFaces[k];
+                s += v.active(f) * absS(phi[f]);
+            }
+            sp[c] = s;
+        });
+    const scalar* cs = sumPhi.data();
+    const scalar mx = parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0));
+    const scalar sumS = linalg::sum(sumPhi.cspan());
+    const scalar sumV = parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; });
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    maxCo = scalar(0.5) * mx * dt;
+    meanCo = scalar(0.5) * (sumS / sumV) * dt;
+}
+
+void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const std::string pName = p.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+
+    // rAU = 1/A, boundary extrapolated (OpenFOAM extrapolatedCalculated).
+    fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
+    {
+        const Array<scalar> A = UEqn.A();
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
+        rAU.correctBoundaryConditions();
+    }
+
+    // HbyA = constrainHbyA(rAU*H, U, p).
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* ph = H.data();
+        const scalar* r = rAU.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
+        HbyA.correctBoundaryConditions();
+        const Vec3* ub = U.boundary().data();
+        Vec3* hbb = HbyA.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.assignable() || pf.isEmpty()) continue;
+            const label b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
+        }
+    }
+
+    // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
+    fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    const fv::DdtScheme ddtU = o.transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
+    if (o.transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
+        const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2;
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar dt0 = static_cast<scalar>(time_->deltaT0());
+        const scalar rDt = scalar(1) / dt;
+        scalar c0 = 1, c00 = 0;
+        if (backward) {
+            const scalar ct = 1 + dt / (dt + dt0);
+            c00 = dt * dt / (dt0 * (dt + dt0));
+            c0 = ct + c00;
+        }
+        const Vec3* uo = U.oldTime().data();
+        const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
+        const Vec3* uob = UoldB_.data();
+        const Vec3* uoob = backward ? UoldOldB_.data() : uob;
+        const scalar* po = phiOld_.data();
+        const scalar* poo = backward ? phiOldOld_.data() : po;
+        const scalar* ri = rAU.internal().data();
+        const scalar* rb = rAU.boundary().data();
+        // Faces of patches where U fixes the value get no correction.
+        Array<scalar> fixMask(nb);
+        {
+            scalar* fm = fixMask.data();
+            parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (!pf.fixesValue()) continue;
+                const label b0 = pf.boundaryStart();
+                parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
+            }
+        }
+        const scalar* fm = fixMask.data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                const scalar a = v.active(f);
+                const Vec3 Sf = v.m.Sf[f];
+                // Coupling coefficient from the old-time flux mismatch.
+                const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
+                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                if (f >= v.m.nInternalFaces) coeff *= fm[f - v.m.nInternalFaces];
+                scalar phiCorr = corrOld;
+                if (backward) {
+                    const Vec3 uf = c0 * faceValue(v.m, uo, uob, f) - c00 * faceValue(v.m, uoo, uoob, f);
+                    phiCorr = (c0 * po[f] - c00 * poo[f]) - a * dot(Sf, uf);
+                }
+                ph[f] += faceValue(v.m, ri, rb, f) * coeff * rDt * phiCorr;
+            });
+    }
+
+    // adjustPhi: make the boundary flux balance when p has no fixed level.
+    if (p.needReference()) {
+        const scalar* ph = phiHbyA.values().data();
+        double massIn = 0, fixedOut = 0, adjOut = 0;
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.isEmpty() || pf.size() == 0) continue;
+            const label s0 = pf.start();
+            const scalar in = parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] < 0 ? -ph[s0 + k] : scalar(0); });
+            const scalar out = parallel_sum<scalar>(
+                pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
+            massIn += in;
+            (pf.fixesValue() ? fixedOut : adjOut) += out;
+        }
+        const double totalFlux =
+            kVSmall + parallel_sum<scalar>(v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); });
+        if (adjOut > kVSmall && adjOut / totalFlux > 1e-15) {
+            const scalar massCorr = static_cast<scalar>((massIn - fixedOut) / adjOut);
+            scalar* pw = phiHbyA.values().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (pf.isEmpty() || pf.fixesValue()) continue;
+                const label s0 = pf.start();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label k) {
+                        if (pw[s0 + k] > 0) pw[s0 + k] *= massCorr;
+                    });
+            }
+        } else if (std::abs(massIn - fixedOut) / totalFlux > 1e-8) {
+            throw std::runtime_error(
+                "Continuity error cannot be removed by adjusting the outflow.\n"
+                "Please check the velocity boundary conditions and/or run potentialFoam to initialise the "
+                "outflow.\nTotal flux: " +
+                fmt("%g", totalFlux) + ", specified mass inflow: " + fmt("%g", massIn) +
+                ", specified mass outflow: " + fmt("%g", fixedOut) + ", adjustable mass outflow: " + fmt("%g", adjOut));
+        }
+    }
+
+    // SIMPLEC: rAtU = 1/(1/rAU - H1), with the flux and HbyA corrections.
+    std::unique_ptr<fv::volScalarField> rAtUField;
+    const fv::volScalarField* rAtU = &rAU;
+    std::string lapName = "laplacian((1|A(U))," + pName + ")";
+    if (o.consistent) {
+        rAtUField = std::make_unique<fv::volScalarField>(ctx, "rAtU", scalar(0), "zeroGradient");
+        {
+            const Array<scalar> H1 = UEqn.H1();
+            const scalar* h1 = H1.data();
+            const scalar* r = rAU.internal().data();
+            scalar* rt = rAtUField->internal().data();
+            const bool limit = o.transient;
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    scalar d = scalar(1) / r[c] - h1[c];
+                    if (limit) d = maxS(d, scalar(0.1) / r[c]);
+                    rt[c] = scalar(1) / d;
+                });
+            rAtUField->correctBoundaryConditions();
+        }
+        rAtU = rAtUField.get();
+        lapName = "laplacian((1|((1|(1|A(U)))-H(1)))," + pName + ")";
+
+        const auto snGradp = fv::fvc::snGrad(p, schemes_.snGrad("snGrad(" + pName + ")"), gradP);
+        const scalar* sg = snGradp.values().data();
+        const scalar* ri = rAU.internal().data();
+        const scalar* rb = rAU.boundary().data();
+        const scalar* ti = rAtU->internal().data();
+        const scalar* tb = rAtU->boundary().data();
+        scalar* ph = phiHbyA.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                scalar d;
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    const label P = v.m.owner[f], N = v.m.neighbour[f];
+                    d = w * (ti[P] - ri[P]) + (scalar(1) - w) * (ti[N] - ri[N]);
+                } else {
+                    const label b = f - v.m.nInternalFaces;
+                    d = tb[b] - rb[b];
+                }
+                ph[f] += v.active(f) * d * sg[f] * v.m.magSf[f];
+            });
+        const auto gp = fv::fvc::grad(p, gradP);
+        const Vec3* g = gp.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] -= (ri[c] - ti[c]) * g[c]; });
+    }
+
+    // constrainPressure: fixedFluxPressure gradient consistent with phiHbyA.
+    for (label i = 0; i < p.nPatches(); ++i) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
+        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        const label s0 = mp->start(), b0 = mp->boundaryStart();
+        const scalar* ph = phiHbyA.values().data();
+        const Vec3* ub = U.boundary().data();
+        const scalar* tb = rAtU->boundary().data();
+        scalar* g = mp->refGrad().data();
+        parallel_for(
+            mp->size(), VELA_LAMBDA(label k) {
+                const label f = s0 + k;
+                g[k] = (ph[f] - dot(v.m.Sf[f], ub[b0 + k])) / (v.m.magSf[f] * tb[b0 + k]);
+            });
+        p.correctBoundaryConditions();
+    }
+
+    // Non-orthogonal pressure corrector loop.
+    const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
+    const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
+        const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        fv::fvScalarMatrix pEqn = fv::fvm::laplacian(*rAtU, p, lapS, gradP) == divPhiHbyA.internal();
+        if (p.needReference()) pEqn.setReference(pRefCell_, pRefValue_);
+        const bool finalInner = o.transient && o.finalOuter && o.finalCorrector && finalNonOrth;
+        logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+        if (finalNonOrth) {
+            const auto fl = pEqn.flux();
+            const scalar* a = phiHbyA.values().data();
+            const scalar* b = fl.values().data();
+            scalar* out = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = a[f] - b[f]; });
+        }
+    }
+
+    // Continuity errors (continuityErrs.H).
+    {
+        const auto contErr = fv::fvc::div(*phi_);
+        const scalar* ce = contErr.internal().data();
+        const scalar sumV = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; });
+        const scalar sumLocal = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * absS(ce[c]); });
+        const scalar global = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * ce[c]; });
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar sl = dt * sumLocal / sumV, gl = dt * global / sumV;
+        cumulativeContErr_ += gl;
+        log_ << "time step continuity errors : sum local = " << num(sl) << ", global = " << num(gl)
+             << ", cumulative = " << num(cumulativeContErr_) << "\n";
+    }
+
+    // Explicit pressure relaxation for the momentum corrector.
+    {
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
+        if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == nc) {
+            const scalar a = static_cast<scalar>(alpha);
+            const scalar* prev = pPrevIter_.data();
+            scalar* pi = p.internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = prev[c] + a * (pi[c] - prev[c]); });
+            p.correctBoundaryConditions();
+        }
+    }
+
+    // Momentum corrector.
+    {
+        const auto gp = fv::fvc::grad(p, gradP);
+        const Vec3* g = gp.internal().data();
+        const Vec3* hb = HbyA.internal().data();
+        const scalar* rt = rAtU->internal().data();
+        Vec3* u = U.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - rt[c] * g[c]; });
+        U.correctBoundaryConditions();
+    }
+}
+
+void IncompressibleSolver::writeFields() {
+    std::vector<io::FieldData> data;
+    data.push_back(toFieldData(*U_, Udata_));
+    data.push_back(toFieldData(*p_, pdata_));
+    data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    std::vector<const io::FieldData*> ptrs;
+    for (const auto& d : data) ptrs.push_back(&d);
+    case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    case_.purgeOldTimes();
+}
+
+}  // namespace vela::solvers

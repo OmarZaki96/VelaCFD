@@ -1,0 +1,368 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Linear eddy-viscosity base and the standard k-epsilon model, following
+// OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
+// field work runs in device kernels.
+#include <cmath>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/models/ras.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::models {
+
+namespace {
+
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+
+fv::volScalarField readModelField(const ModelContext& mc, const std::string& name, io::FieldData& data) {
+    data = mc.caseRef.readField(name, mc.startTime);
+    return solvers::makeVolField<scalar>(mc.U.context(), data);
+}
+
+scalar coeff(const io::Dictionary& d, const char* key, scalar def) {
+    double v = def;
+    d.readIfPresent(key, v);
+    return static_cast<scalar>(v);
+}
+
+// dev(twoSymm(g)) && g
+VELA_HD inline scalar devTwoSymmDdot(const Tensor& g) {
+    Tensor t = g + transpose(g);
+    const scalar d = tr(t) / scalar(3);
+    t.xx -= d;
+    t.yy -= d;
+    t.zz -= d;
+    scalar s = 0;
+    for (int i = 0; i < 9; ++i) s += t[i] * g[i];
+    return s;
+}
+
+}  // namespace
+
+// ================================================================ base
+
+EddyViscosity::EddyViscosity(const ModelContext& mc)
+    : IncompressibleMomentumTransport(mc),
+      nut_(readModelField(mc, "nut", nutData_)),
+      nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated"),
+      polyMesh_(mc.polyMesh) {}
+
+void EddyViscosity::updateNuEff() {
+    const scalar nu = nu_;
+    const scalar* ni = nut_.internal().data();
+    const scalar* nb = nut_.boundary().data();
+    scalar* ei = nuEff_.internal().data();
+    scalar* eb = nuEff_.boundary().data();
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { ei[c] = ni[c] + nu; });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { eb[b] = nb[b] + nu; });
+}
+
+fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar sigma) const {
+    fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
+    const scalar nu = nu_, rs = scalar(1) / sigma;
+    const scalar* ni = nut_.internal().data();
+    const scalar* nb = nut_.boundary().data();
+    scalar* di = D.internal().data();
+    scalar* db = D.boundary().data();
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = ni[c] * rs + nu; });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = nb[b] * rs + nu; });
+    return D;
+}
+
+void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
+    const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", eqn.psi().name(), finalIter);
+    if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+}
+
+void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
+    const std::string& n = eqn.psi().name();
+    svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+}
+
+void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
+    const fv::FvView v = psi.context().view();
+    const label nc = v.m.nCells, nb = v.nBoundaryFaces;
+    scalar* pi = psi.internal().data();
+    scalar* pb = psi.boundary().data();
+    const scalar big = scalar(1e30);
+    const scalar minI = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -pi[c]; }, -big);
+    const scalar minB =
+        -parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] != 0 ? -pb[b] : -big; }, -big);
+    const scalar minV = minI < minB ? minI : minB;
+    if (!(minV < psiMin)) return;
+
+    const scalar maxI = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; }, -big);
+    const scalar maxB =
+        parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] != 0 ? pb[b] : -big; }, -big);
+    const scalar avg = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; }) / static_cast<scalar>(nc);
+    svc_.log() << "bounding " << psi.name() << ", min: " << svc_.num(minV)
+               << " max: " << svc_.num(maxI > maxB ? maxI : maxB) << " average: " << svc_.num(avg) << "\n";
+
+    // psi = max(max(psi, average(max(psi, psiMin))*pos0(-psi)), psiMin), with
+    // fvc::average the face-area weighted mean of the linear face values.
+    Array<scalar> out(nc);
+    scalar* o = out.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar p = pi[c];
+            scalar r = p;
+            if (p <= 0) {
+                scalar s = 0, a = 0;
+                for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                    const label f = v.m.cellFaces[k];
+                    scalar val;
+                    if (f < v.m.nInternalFaces) {
+                        const scalar w = v.m.weights[f];
+                        const scalar a = maxS(pi[v.m.owner[f]], psiMin), b = maxS(pi[v.m.neighbour[f]], psiMin);
+                        val = w * (a - b) + b;
+                    } else {
+                        const label b = f - v.m.nInternalFaces;
+                        if (v.boundaryActive[b] == 0) continue;
+                        val = maxS(pb[b], psiMin);
+                    }
+                    s += v.m.magSf[f] * val;
+                    a += v.m.magSf[f];
+                }
+                r = maxS(p, s / a);
+            }
+            o[c] = maxS(r, psiMin);
+        });
+    parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
+    parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
+    for (label i = 0; i < psi.nPatches(); ++i) fixPatchValues(psi, i);
+}
+
+void EddyViscosity::fixPatchValues(fv::volScalarField& f, label patchi) {
+    auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&f.patchField(patchi));
+    if (!mp) return;
+    using K = fv::MixedPatchField<scalar>::Kind;
+    if (mp->kind() != K::calculated && mp->kind() != K::fixedValue) return;
+    // A fixedValue patch keeps its value unless bound() clipped it.
+    const scalar* b = f.boundary().data() + mp->boundaryStart();
+    scalar* rv = mp->refValue().data();
+    parallel_for(mp->size(), VELA_LAMBDA(label i) { rv[i] = b[i]; });
+}
+
+void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vector<label>& patches) {
+    const FvMeshView m = k.context().mesh().view();
+    const scalar* ki = k.internal().data();
+    scalar* nb = nut_.boundary().data();
+    const scalar nu = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* y = wall_.y.data();
+    for (label pi : patches) {
+        const Patch& p = k.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label b = bstart + i;
+                const scalar yPlus = Cmu25 * y[b] * std::sqrt(ki[m.owner[start + i]]) / nu;
+                nb[b] = yPlus > ypl ? nu * (yPlus * kappa / std::log(E * yPlus) - 1) : scalar(0);
+            });
+    }
+}
+
+// ============================================================ kEpsilon
+
+KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    C3_ = coeff(coeffs, "C3", C3_);
+    sigmak_ = coeff(coeffs, "sigmak", sigmak_);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+
+    const auto& patches = mc.U.context().patches();
+    std::vector<bool> epsWall(patches.size(), false);
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const std::string& nt = nutData_.patches[i].type;
+        const std::string& et = epsData_.patches[i].type;
+        const std::string& kt = kData_.patches[i].type;
+        if (nt == "nutkWallFunction") {
+            nutWallPatches_.push_back(static_cast<label>(i));
+        } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
+            throw std::runtime_error("kEpsilon: nut boundary condition " + nt + " on patch " + patches[i].name +
+                                     " is not implemented (use nutkWallFunction)");
+        }
+        if (et == "epsilonWallFunction") {
+            epsWall[i] = true;
+            epsWallPatches_.push_back(static_cast<label>(i));
+        } else if (et.find("WallFunction") != std::string::npos) {
+            throw std::runtime_error("kEpsilon: epsilon boundary condition " + et + " is not implemented");
+        }
+        if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
+            throw std::runtime_error("kEpsilon: k boundary condition " + kt + " is not implemented");
+        }
+        if ((epsWall[i] || nt == "nutkWallFunction") && patches[i].type != "wall") {
+            throw std::runtime_error("kEpsilon: wall function on patch " + patches[i].name +
+                                     ", which is not of type wall");
+        }
+    }
+    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall);
+
+    bound(k_, kMin_);
+    bound(epsilon_, epsilonMin_);
+}
+
+void KEpsilon::validate() { correctNut(); }
+
+void KEpsilon::storeOldTimes() {
+    k_.storeOldTime();
+    epsilon_.storeOldTime();
+}
+
+void KEpsilon::correctNut() {
+    const fv::FvView v = k_.context().view();
+    const scalar Cmu = Cmu_;
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* ei = epsilon_.internal().data();
+    const scalar* eb = epsilon_.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * ki[c] * ki[c] / ei[c]; });
+    parallel_for(
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * kb[b] * kb[b] / eb[b] : scalar(0); });
+    nutkWallFunction(k_, nutWallPatches_);
+    // Calculated and wall-function patches keep these values; other
+    // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
+    // nut = ...; nut.correctBoundaryConditions().
+    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    nut_.correctBoundaryConditions();
+    updateNuEff();
+}
+
+void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
+    if (wall_.nWallCells == 0) return;
+    const FvMeshView m = k_.context().mesh().view();
+    const scalar nu = nu_, kappa = wf_.kappa;
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25)), Cmu75 = std::pow(wf_.Cmu, scalar(0.75));
+    const scalar* y = wall_.y.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* nutb = nut_.boundary().data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    const label* cells = wall_.wallCells.data();
+    const label* off = wall_.wallOffsets.data();
+    const label* faces = wall_.wallFaces.data();
+    scalar* ei = epsilon_.internal().data();
+    scalar* g = G.data();
+    parallel_for(
+        wall_.nWallCells, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar w = scalar(1) / static_cast<scalar>(off[i + 1] - off[i]);
+            const scalar kc = ki[c];
+            scalar eps = 0, gc = 0;
+            for (label j = off[i]; j < off[i + 1]; ++j) {
+                const label b = faces[j];
+                const label f = m.nInternalFaces + b;
+                const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
+                gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
+            }
+            ei[c] = eps;
+            g[c] = gc;
+        });
+    // Wall-face values follow the cell values.
+    scalar* eb = epsilon_.boundary().data();
+    for (label pi : epsWallPatches_) {
+        const Patch& p = k_.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(p.size, VELA_LAMBDA(label i) { eb[bstart + i] = ei[m.owner[start + i]]; });
+        fixPatchValues(epsilon_, pi);
+    }
+}
+
+void KEpsilon::correct(bool finalIter) {
+    const fv::FvView v = k_.context().view();
+    const label nc = v.m.nCells;
+    const bool transient = svc_.transient();
+
+    const auto divU = fv::fvc::div(phi_);
+    Array<scalar> G(nc);
+    {
+        const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+        const Tensor* gu = gradU.internal().data();
+        const scalar* ni = nut_.internal().data();
+        scalar* g = G.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { g[c] = ni[c] * devTwoSymmDdot(gu[c]); });
+    }
+    epsilonWallFunction(G);
+
+    auto transport = [&](fv::volScalarField& psi, const fv::volScalarField& D) {
+        const std::string n = psi.name();
+        const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
+        const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
+        fv::fvScalarMatrix M = fv::fvm::div(phi_, psi, ds, gs);
+        if (transient) {
+            M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                              static_cast<scalar>(svc_.deltaT0()));
+        }
+        M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
+                                schemes_.grad("grad(" + n + ")"));
+        return M;
+    };
+
+    const scalar* dU = divU.internal().data();
+    const scalar* ki = k_.internal().data();
+    Array<scalar> sp(nc), susp(nc), su(nc);
+    scalar* spp = sp.data();
+    scalar* susv = susp.data();
+    scalar* sup = su.data();
+
+    // Dissipation equation.
+    {
+        const auto D = diffusivity("DepsilonEff", sigmaEps_);
+        fv::fvScalarMatrix eqn = transport(epsilon_, D);
+        const scalar C1 = C1_, C2 = C2_, C3 = C3_;
+        const scalar* ei = epsilon_.internal().data();
+        const scalar* g = G.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                sup[c] = C1 * g[c] * ei[c] / ki[c];
+                susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
+                spp[c] = C2 * ei[c] / ki[c];
+            });
+        eqn += fv::fvm::SuSp(susp, epsilon_);
+        eqn += fv::fvm::Sp(sp, epsilon_);
+        eqn.addSource(su, 1);
+        relax(eqn, finalIter);
+        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        solve(eqn, finalIter);
+        bound(epsilon_, epsilonMin_);
+    }
+
+    // Turbulent kinetic energy equation.
+    {
+        const auto D = diffusivity("DkEff", sigmak_);
+        fv::fvScalarMatrix eqn = transport(k_, D);
+        const scalar* ei = epsilon_.internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                susv[c] = scalar(2) / scalar(3) * dU[c];
+                spp[c] = ei[c] / ki[c];
+            });
+        eqn += fv::fvm::SuSp(susp, k_);
+        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSource(G, 1);
+        relax(eqn, finalIter);
+        solve(eqn, finalIter);
+        bound(k_, kMin_);
+    }
+
+    correctNut();
+}
+
+std::vector<io::FieldData> KEpsilon::writeData() const {
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_),
+            solvers::toFieldData(epsilon_, epsData_)};
+}
+
+}  // namespace vela::models

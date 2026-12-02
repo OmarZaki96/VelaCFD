@@ -1,0 +1,170 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Incompressible pressure-velocity solvers reading OpenFOAM cases:
+//   SimpleSolver  steady SIMPLE / SIMPLEC   (simpleFoam equivalent)
+//   PimpleSolver  transient PISO / PIMPLE   (pimpleFoam equivalent)
+// Both use Rhie-Chow interpolation through the HbyA flux, as OpenFOAM.
+// All field data stays on the device; only scalar residuals and diagnostics
+// are copied to the host inside the iteration loop.
+
+#include <chrono>
+#include <iosfwd>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/io/case.hpp"
+#include "vela/mesh/fv_mesh.hpp"
+#include "vela/models/momentum_transport.hpp"
+
+namespace vela::solvers {
+
+// OpenFOAM's Time: current time, step and write control.
+class RunTime {
+public:
+    RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+
+    double value() const { return t_; }
+    double deltaT() const { return dt_; }
+    double deltaT0() const { return dt0_; }
+    long long timeIndex() const { return index_; }
+    const std::string& timeName() const { return name_; }
+    // True while time + 0.5*deltaT < endTime (stopAt endTime).
+    bool running() const;
+    // Advance by deltaT, updating the write flag.
+    void increment();
+    bool writeTime() const { return writeTime_; }
+    void setDeltaT(double dt, bool adjustToWrite = true);
+    // Force a write at the current time (writeNow / converged).
+    void forceWrite() { writeTime_ = true; }
+    double endTime() const { return control_.endTime; }
+    const io::ControlDict& control() const { return control_; }
+
+private:
+    void adjustDeltaTForWrite();
+
+    io::ControlDict control_;
+    double start_, t_, dt_, dt0_, lastDt_ = 0;
+    long long index_, startIndex_;
+    long long writeTimeIndex_ = 0;
+    bool writeTime_ = false;
+    std::string name_;
+};
+
+// Options of the pressure corrector shared by SIMPLE and PIMPLE.
+struct PressureCorrectorOptions {
+    bool consistent = false;  // SIMPLEC
+    bool transient = false;   // pimpleFoam form (ddtCorr, rAtU limiter)
+    label nNonOrthCorr = 0;
+    bool finalOuter = true;      // last outer (PIMPLE) iteration
+    bool finalCorrector = true;  // last PISO corrector of the outer iteration
+};
+
+class IncompressibleSolver {
+public:
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
+    virtual ~IncompressibleSolver();
+
+    // Runs the time / iteration loop to the end. Returns 0 on success.
+    virtual int run() = 0;
+
+    // Access for tests.
+    const fv::volVectorField& U() const { return *U_; }
+    const fv::volScalarField& p() const { return *p_; }
+    const fv::surfaceScalarField& phi() const { return *phi_; }
+    const fv::FvContext& context() const { return *ctx_; }
+    const RunTime& runTime() const { return *time_; }
+    const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
+
+    // First initial residual of each field in the last iteration
+    // (vector fields: largest component), as OpenFOAM's residual control.
+    const std::map<std::string, scalar>& initialResiduals() const { return residuals_; }
+
+    // Algorithm building blocks. Public because nvcc does not allow device
+    // lambdas inside private or protected member functions.
+
+    // Momentum equation without the pressure gradient (relaxed).
+    std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
+    // Solves UEqn == -grad(p) and records residuals.
+    void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
+    // One pressure correction (pEqn.H of simpleFoam / pimpleFoam).
+    void correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+
+    void storeOldTimes();
+    void storePrevIter();
+    void courantNumber(scalar& mean, scalar& max) const;
+    void writeFields();
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf, bool record = true);
+    void logExecutionTime();
+    linalg::LinearSolver& linearSolver(const std::string& name);
+    // Numbers in the log use the controlDict writePrecision, as OpenFOAM.
+    int logPrecision() const;
+    std::string num(double x) const;
+
+protected:
+    class SolverServices;
+    std::ostream& log_;
+    std::string algorithm_;
+    io::Case case_;
+    std::unique_ptr<FvMesh> mesh_;
+    std::unique_ptr<fv::FvContext> ctx_;
+    fv::FvSchemes schemes_;
+    std::unique_ptr<RunTime> time_;
+
+    io::FieldData Udata_, pdata_;
+    std::unique_ptr<fv::volVectorField> U_;
+    std::unique_ptr<fv::volScalarField> p_;
+    std::unique_ptr<fv::surfaceScalarField> phi_;
+    std::unique_ptr<models::TransportServices> services_;
+    std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
+    scalar nu_ = 0;
+
+    // Old-time data for transient runs (boundary values of U and the flux,
+    // which VolField's old-time storage does not keep).
+    Array<Vec3> UoldB_, UoldOldB_;
+    Array<scalar> phiOld_, phiOldOld_;
+    label nOldPhi_ = 0;
+    Array<scalar> pPrevIter_;
+
+    label pRefCell_ = -1;
+    scalar pRefValue_ = 0;
+    scalar cumulativeContErr_ = 0;
+
+    std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers_;
+    std::map<std::string, scalar> residuals_;
+    std::chrono::steady_clock::time_point start_;
+    double cpu0_ = 0;
+};
+
+class SimpleSolver : public IncompressibleSolver {
+public:
+    SimpleSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    // One SIMPLE iteration (without time increment / write).
+    void iterate();
+    // OpenFOAM residualControl check on the last iteration's residuals.
+    bool converged() const;
+
+private:
+    const io::Dictionary& dict() const;
+};
+
+class PimpleSolver : public IncompressibleSolver {
+public:
+    PimpleSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    // One time step (all outer and PISO correctors), after time increment.
+    void step();
+
+private:
+    static std::string case_dict_name(const std::string& caseDir);
+    const io::Dictionary& dict() const;
+    void setDeltaT(bool initial);
+};
+
+}  // namespace vela::solvers

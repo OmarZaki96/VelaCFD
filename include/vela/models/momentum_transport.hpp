@@ -1,0 +1,103 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Incompressible momentum transport (OpenFOAM incompressible::
+// momentumTransportModel / turbulenceModel): supplies the effective
+// viscosity and the viscous/Reynolds stress term of the momentum equation,
+// and solves its own transport equations (RAS models) after each pressure
+// correction.
+
+#include <iosfwd>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/io/case.hpp"
+
+namespace vela::models {
+
+// What a model needs from the solver that runs it: linear solvers cached
+// by fvSolution name, logging, and the time-step state.
+class TransportServices {
+public:
+    virtual ~TransportServices() = default;
+    virtual linalg::LinearSolver& linearSolver(const std::string& name) = 0;
+    // Logs solver lines and records initial residuals for residualControl.
+    virtual void logSolve(const std::vector<linalg::SolverPerformance>& perf) = 0;
+    virtual std::ostream& log() = 0;
+    // Number formatting of the log (controlDict writePrecision).
+    virtual std::string num(double x) const = 0;
+    virtual const io::Dictionary& fvSolution() const = 0;
+    virtual bool transient() const = 0;
+    virtual double deltaT() const = 0;
+    virtual double deltaT0() const = 0;
+};
+
+struct ModelContext {
+    fv::volVectorField& U;
+    const fv::surfaceScalarField& phi;
+    scalar nu;
+    const fv::FvSchemes& schemes;
+    TransportServices& services;
+    const io::Case& caseRef;
+    std::string startTime;  // time directory the fields are read from
+    const PolyMesh& polyMesh;
+};
+
+class IncompressibleMomentumTransport {
+public:
+    explicit IncompressibleMomentumTransport(const ModelContext& mc);
+    virtual ~IncompressibleMomentumTransport() = default;
+
+    virtual std::string type() const = 0;
+    // Effective viscosity nu + nut, with boundary values.
+    virtual const fv::volScalarField& nuEff() const = 0;
+    // Called once after construction (OpenFOAM turbulence->validate()).
+    virtual void validate() {}
+    // Update the model (solve transport equations) after the pressure
+    // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
+    // "<field>Final" solver and relaxation settings in PIMPLE.
+    virtual void correct(bool /*finalIter*/) {}
+    // Start of a new time step: store old-time levels.
+    virtual void storeOldTimes() {}
+    // Fields written at output times (nut, k, epsilon, ...).
+    virtual std::vector<io::FieldData> writeData() const { return {}; }
+
+    // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
+    // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
+
+    scalar nu() const { return nu_; }
+
+protected:
+    fv::volVectorField& U_;
+    const fv::surfaceScalarField& phi_;
+    scalar nu_;
+    const fv::FvSchemes& schemes_;
+    TransportServices& svc_;
+};
+
+// simulationType laminar (laminarModel Stokes): nuEff = nu.
+class LaminarStokes : public IncompressibleMomentumTransport {
+public:
+    explicit LaminarStokes(const ModelContext& mc);
+    std::string type() const override { return "Stokes"; }
+    const fv::volScalarField& nuEff() const override { return nuEff_; }
+
+private:
+    fv::volScalarField nuEff_;
+};
+
+// Creates the model named in constant/momentumTransport (or
+// turbulenceProperties). Throws for models that are not implemented.
+std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
+                                                                       const ModelContext& mc);
+
+// Names of implemented models, for diagnostics.
+std::vector<std::string> availableMomentumTransportModels();
+
+}  // namespace vela::models

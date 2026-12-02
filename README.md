@@ -15,10 +15,21 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: early development.** The core data structures are in place. The
-> first milestone is incompressible flow, steady (`simpleFoam`) and
-> transient (`pimpleFoam`), with k-epsilon and k-omega SST turbulence. See
-> the [roadmap](docs/roadmap.md).
+> **Status: early development.** Incompressible flow works, steady
+> (`velaSimple`, for simpleFoam cases) and transient (`velaPimple`, for
+> pimpleFoam/pisoFoam cases), laminar or with the k-epsilon model and
+> standard wall functions, matching OpenFOAM's results. k-omega SST comes
+> next. See the [roadmap](docs/roadmap.md).
+
+## Running
+
+```bash
+velaSimple -case path/to/case   # steady SIMPLE/SIMPLEC
+velaPimple -case path/to/case   # transient PISO/PIMPLE
+```
+
+The executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
+for supported settings and validation results.
 
 ## Building
 
@@ -45,6 +56,7 @@ Options:
 | `CMAKE_CUDA_ARCHITECTURES` | `80;86;89;90` | GPU architectures to compile for |
 | `VELA_SINGLE_PRECISION` | `OFF` | Use `float` instead of `double` |
 | `VELA_BUILD_TESTS` | `ON` | Build unit tests |
+| `VELA_BUILD_APPS` | `ON` | Build the solver executables |
 
 ## Design
 

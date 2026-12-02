@@ -35,7 +35,10 @@ struct Tensor {
         for (int k = 0; k < 9; ++k) (*this)[k] *= s;
         return *this;
     }
-    VELA_HD Tensor& operator/=(scalar s) { return *this *= (scalar(1) / s); }
+    VELA_HD Tensor& operator/=(scalar s) {
+        for (int k = 0; k < 9; ++k) (&xx)[k] /= s;
+        return *this;
+    }
 };
 
 VELA_HD inline Tensor operator+(Tensor a, const Tensor& b) { return a += b; }
@@ -140,6 +143,10 @@ VELA_HD inline scalar cmptMaxMag(const Vec3& a) {
     const scalar x = a.x < 0 ? -a.x : a.x, y = a.y < 0 ? -a.y : a.y, z = a.z < 0 ? -a.z : a.z;
     return x > y ? (x > z ? x : z) : (y > z ? y : z);
 }
+
+// Smallest component (OpenFOAM cmptMin).
+VELA_HD inline scalar cmptMin(scalar a) { return a; }
+VELA_HD inline scalar cmptMin(const Vec3& a) { return a.x < a.y ? (a.x < a.z ? a.x : a.z) : (a.y < a.z ? a.y : a.z); }
 
 VELA_HD inline scalar magSqrT(scalar a) { return a * a; }
 VELA_HD inline scalar magSqrT(const Vec3& a) { return magSqr(a); }

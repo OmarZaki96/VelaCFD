@@ -1,0 +1,140 @@
+# Solvers: velaSimple and velaPimple
+
+VelaCFD's incompressible solvers run OpenFOAM case directories unchanged and
+follow OpenFOAM's algorithms step by step, so logs and results can be
+compared directly. Everything inside the iteration loop runs on the device;
+only scalar residuals and diagnostics are copied to the host.
+
+| VelaCFD | OpenFOAM | Algorithm | fvSolution dictionary |
+|---|---|---|---|
+| `velaSimple` | `simpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`) | `SIMPLE` |
+| `velaPimple` | `pimpleFoam`, `pisoFoam` | transient PIMPLE; PISO with `nOuterCorrectors 1` | `PIMPLE` (or `PISO`) |
+
+```bash
+velaSimple -case path/to/pitzDaily
+velaPimple -case path/to/cavity
+```
+
+Both read `system/controlDict`, `fvSchemes`, `fvSolution`,
+`constant/polyMesh`, `constant/transportProperties` (or
+`physicalProperties`), `constant/turbulenceProperties` (or
+`momentumTransport`; laminar if absent), and `p`, `U` and optionally `phi`
+from the start time. They write `U`, `p` and `phi` (plus model fields) into
+time directories that OpenFOAM and ParaView read.
+
+## Algorithm (src/solvers)
+
+Momentum (`UEqn.H`): `ddt(U) + div(phi,U) + turbulence->divDevReff(U)`, with
+`divDevReff = -div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff,U)`, relaxed
+with the `equations` factor, then `solve(UEqn == -grad(p))` when
+`momentumPredictor` is on (default).
+
+Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
+
+1. `rAU = 1/A`, `HbyA = constrainHbyA(rAU*H, U, p)` (fixed-value U patches
+   keep U on the boundary).
+2. `phiHbyA = flux(HbyA)`, plus `interpolate(rAU)*ddtCorr(U, phi)` for
+   transient runs (Euler and backward forms, with OpenFOAM's
+   `ddtCouplingCoeff`, zero on fixed-value patches).
+3. `adjustPhi` when p has no fixed level.
+4. SIMPLEC: `rAtU = 1/(1/rAU - H1)` (PIMPLE limits it to `0.1/rAU`), with the
+   matching `phiHbyA` and `HbyA` corrections.
+5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`.
+6. Non-orthogonal loop on `laplacian(rAtU, p) == div(phiHbyA)`, with
+   `setReference` from `pRefCell`/`pRefPoint` and `pRefValue`; the final
+   pass sets `phi = phiHbyA - pEqn.flux()`.
+7. Continuity errors, explicit `p` relaxation (`fields` factor), and
+   `U = HbyA - rAtU*grad(p)`.
+
+Controls honoured: `nNonOrthogonalCorrectors`, `consistent`,
+`momentumPredictor`, `residualControl` (SIMPLE; first initial residual of
+each field, largest component for vectors), `nOuterCorrectors`,
+`nCorrectors`, `turbOnFinalIterOnly`; solver dictionaries `<field>` and
+`<field>Final` (final outer iteration; for PISO cases only `pFinal`);
+controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,
+`adjustableRunTime`), `writeInterval`, `purgeWrite`, `adjustTimeStep`,
+`maxCo`, `maxDeltaT`.
+
+Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
+factors (regex keys and `default` included), so it is unrelaxed unless such
+a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
+
+## Turbulence models
+
+`constant/turbulenceProperties` (or `momentumTransport`) selects the model:
+`simulationType laminar` (Stokes), or `simulationType RAS` with `RASModel
+kEpsilon`. `<model>Coeffs` overrides the coefficients. The model's fields are
+read from the start time (`nut`, `k`, `epsilon`) with their boundary
+conditions and written at output times.
+
+**kEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
+`kEpsilon::correct()`: G = nut (grad(U) && dev(twoSymm(grad(U)))), the
+epsilon equation, then the k equation, each relaxed, solved and bounded with
+OpenFOAM's `bound()` (negative values replaced by the face-area average of
+their neighbours), then nut = Cmu k^2/epsilon. Coefficients Cmu 0.09, C1 1.44,
+C2 1.92, C3 0, sigmak 1, sigmaEps 1.3. Scheme names are OpenFOAM's
+(`div(phi,k)`, `laplacian(DkEff,k)`, `laplacian(DepsilonEff,epsilon)`, ...).
+In PIMPLE the final outer iteration uses the `kFinal`/`epsilonFinal` solver
+and relaxation settings.
+
+Wall functions (`src/models/wall_functions.cpp`, kernels in
+`k_epsilon.cpp`):
+
+- `nutkWallFunction`: nut_w = nu (y+ kappa / ln(E y+) - 1) for
+  y+ = Cmu^0.25 y sqrt(k)/nu above yPlusLam (11.53), else 0.
+- `epsilonWallFunction`: in each wall cell epsilon = Cmu^0.75 k^1.5/(kappa y)
+  and G = (nut_w + nu) |snGrad(U)| Cmu^0.25 sqrt(k)/(kappa y), averaged over
+  the cell's wall faces; the cell values are then fixed in the epsilon
+  equation (`FvMatrix::setValues`) and copied to the wall faces.
+  `lowReCorrection` is not implemented (OpenFOAM's default is off).
+- `kqRWallFunction`: zero gradient.
+- y is OpenFOAM's `nearWallDist`: the distance from the cell centre to the
+  nearest face of the same wall patch that shares a point with the wall face,
+  computed once on the host.
+
+Other nut, k and epsilon wall functions (`nutUWallFunction`, low-Re models,
+...) are rejected with an error.
+
+## Validation
+
+Compared with OpenFOAM v1912 (Ubuntu 24.04 `openfoam` package) on the same
+meshes, with linear-solver tolerances tightened to 1e-12 so that differences
+in solver iteration paths do not hide discretisation differences:
+
+| Case | Settings | Result |
+|---|---|---|
+| cavity, pimpleFoam | PISO (1 outer, 2 correctors), Euler, linear | U, p, phi identical to printed precision after 100 steps |
+| cavity, pimpleFoam | backward, 3 outer correctors, SIMPLEC, U/p relaxation, adjustable time step with `adjustableRunTime` writes, linearUpwind | identical time-step sequence and fields |
+| pitzDaily, simpleFoam, laminar (nu = 1e-3) | tutorial schemes (bounded linearUpwind, SIMPLEC, GAMG) | identical residual history; U and p identical to printed precision |
+| pitzDaily, simpleFoam, kEpsilon | tutorial schemes (bounded limitedLinear for k and epsilon), 10 iterations from a non-uniform start | U, p, k, epsilon, nut agree to about 1e-10 |
+| pitzDaily, pimpleFoam, kEpsilon | tutorial (Euler, PISO mode, adjustable time step, Final settings) | identical time steps; fields agree to about 1e-10 |
+| pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in 291 iterations (OpenFOAM: 282); fields within 2.5% |
+
+The steady k-epsilon comparison starts from 3 upwind iterations instead of
+the tutorial's uniform fields: on a uniform field the limitedLinear limiter
+is decided by the sign of round-off in the cell gradients, which differs
+between any two implementations, so the first iterations are not
+reproducible to round-off (OpenFOAM's own result depends on it too).
+
+With the tutorials' own tolerances the residual histories differ in the third
+digit because the linear solvers take different paths (multicolour smoothers
+and GPU-oriented GAMG agglomeration, see `numerics.md`); converged fields
+agree. On laminar pitzDaily the GPU-oriented GAMG needs more iterations per
+pressure solve than OpenFOAM's (46 vs 18 on the first iteration), and
+`residualControl` is reached after 294 instead of 253 iterations.
+
+`tests/solvers/test_incompressible.cpp` runs in CI: the cavity against
+OpenFOAM values, and plane Poiseuille flow (SIMPLE and SIMPLEC) against the
+analytical profile. `tests/io/openfoam_compat.sh` additionally runs both
+solvers against a real OpenFOAM installation on generated tutorial cases.
+
+## Notes and differences
+
+- `icoFoam` cases run with `velaPimple` (PISO dictionary, no
+  `div((nuEff*dev2(T(grad(U)))))` entry needed); the result is pimpleFoam's,
+  which differs slightly from icoFoam's.
+- `pRefPoint` selects the cell whose centre is nearest the point.
+- The Uy residual in the first iteration of 2D cases is round-off noise in
+  both codes (the right-hand side is ~1e-18), so it differs between them.
+- Not yet implemented: other turbulence models (k-omega SST is next),
+  fvOptions, MRF, moving meshes, function objects.

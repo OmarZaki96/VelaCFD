@@ -51,6 +51,10 @@ public:
     virtual bool fixesValue() const { return false; }
     // Constraint/coupled-like patches that do not enter the equations.
     virtual bool isEmpty() const { return false; }
+    // False if the condition prescribes the face value, so a derived field
+    // (e.g. HbyA in the pressure equation) must take this field's boundary
+    // value instead of its own (OpenFOAM's fvPatchField::assignable()).
+    virtual bool assignable() const { return true; }
 
     virtual void updateCoeffs(const PatchUpdateArgs&) {}
     // Compute face values from the internal field.
@@ -85,6 +89,7 @@ public:
 
     std::string type() const override;
     bool fixesValue() const override { return kind_ == Kind::fixedValue || kind_ == Kind::calculated; }
+    bool assignable() const override { return kind_ != Kind::fixedValue; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
@@ -96,6 +101,9 @@ public:
     Array<T>& refValue() { return refValue_; }
     Array<T>& refGrad() { return refGrad_; }
     Array<scalar>& valueFraction() { return valueFraction_; }
+    const Array<T>& refValue() const { return refValue_; }
+    const Array<T>& refGrad() const { return refGrad_; }
+    const Array<scalar>& valueFraction() const { return valueFraction_; }
     Kind kind() const { return kind_; }
 
 private:
@@ -127,6 +135,7 @@ public:
     SymmetryPatchField(const FvContext& ctx, label patchi, std::string typeName)
         : PatchField<T>(ctx, patchi), typeName_(std::move(typeName)) {}
     std::string type() const override { return typeName_; }
+    bool assignable() const override { return typeName_ != "slip"; }
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;

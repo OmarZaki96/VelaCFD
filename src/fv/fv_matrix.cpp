@@ -3,6 +3,7 @@
 #include "vela/fv/fv_matrix.hpp"
 
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -62,7 +63,7 @@ void insertComponent(T* dst, const scalar* src, label n, int d) {
 
 // diagD = diag0 + sum_b ic_d ; bD = source_d + sum_b bc_d
 template <class T>
-void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, int d,
+void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, const T* su, int d,
                      scalar* diagD, scalar* bD) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -77,7 +78,9 @@ void componentSystem(const FvView v, const scalar* diag0, const T* source, const
                 }
             }
             diagD[c] = diag0[c] + sd;
-            bD[c] = FieldTraits<T>::cmpt(source[c], d) + sb;
+            scalar src = FieldTraits<T>::cmpt(source[c], d);
+            if (su) src += v.m.V[c] * FieldTraits<T>::cmpt(su[c], d);
+            bD[c] = src + sb;
         });
 }
 
@@ -97,20 +100,23 @@ void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S,
                 const scalar a = A.offDiag(A.addr.rowEntries[k]);
                 sumOff += a < 0 ? -a : a;
             }
-            // Maximum-magnitude boundary diagonal contribution (non-coupled).
-            scalar bDiag = 0;
+            // Non-coupled boundaries: the maximum-magnitude diagonal
+            // contribution is added for the dominance check, and the
+            // smallest component removed again after relaxing (OpenFOAM).
+            scalar bMax = 0, bMin = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label fc = v.m.cellFaces[k];
                 if (fc >= v.m.nInternalFaces) {
                     const label bf = fc - v.m.nInternalFaces;
-                    bDiag += v.boundaryActive[bf] * cmptMaxMag(ic[bf]);
+                    bMax += v.boundaryActive[bf] * cmptMaxMag(ic[bf]);
+                    bMin += v.boundaryActive[bf] * cmptMin(ic[bf]);
                 }
             }
-            scalar Dn = D0 + bDiag;
+            scalar Dn = D0 + bMax;
             const scalar magD = Dn < 0 ? -Dn : Dn;
             Dn = magD > sumOff ? magD : sumOff;
             Dn /= alpha;
-            Dn -= bDiag;
+            Dn -= bMin;
             D[c] = Dn;
             S[c] += (Dn - D0) * psi[c];
         });
@@ -248,6 +254,52 @@ void FvMatrix<T>::setReference(label celli, scalar value) {
 }
 
 template <class T>
+void FvMatrix<T>::setValues(const Array<scalar>& maskA, const Array<T>& valueA) {
+    const FvView v = context().view();
+    const scalar* mask = maskA.data();
+    const T* val = valueA.data();
+    T* psi = psi_->internal().data();
+    T* src = source_.data();
+    const scalar* D = A_.diag().data();
+    {
+        const linalg::LduMatrixView A = A_.view();
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label c) {
+                if (mask[c] != 0) {
+                    psi[c] = val[c];
+                    src[c] = D[c] * val[c];
+                    return;
+                }
+                T s = src[c];
+                for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                    const label n = A.addr.rowCols[k];
+                    if (mask[n] != 0) s -= A.offDiag(A.addr.rowEntries[k]) * val[n];
+                }
+                src[c] = s;
+            });
+    }
+    scalar* up = A_.upper().data();
+    scalar* lo = A_.asymmetric() ? A_.lower().data() : nullptr;
+    parallel_for(
+        v.m.nInternalFaces, VELA_LAMBDA(label f) {
+            if (mask[v.m.owner[f]] != 0 || mask[v.m.neighbour[f]] != 0) {
+                up[f] = 0;
+                if (lo) lo[f] = 0;
+            }
+        });
+    T* ic = internalCoeffs_.data();
+    T* bc = boundaryCoeffs_.data();
+    const T z = FieldTraits<T>::uniform(0);
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (mask[v.m.owner[v.m.nInternalFaces + b]] != 0) {
+                ic[b] = z;
+                bc[b] = z;
+            }
+        });
+}
+
+template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverControls& controls) {
     auto solver = linalg::makeSolver(controls);
     return solve(*solver);
@@ -255,6 +307,16 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverCo
 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver) {
+    return solveImpl(solver, nullptr);
+}
+
+template <class T>
+std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& solver, const Array<T>& su) {
+    return solveImpl(solver, &su);
+}
+
+template <class T>
+std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
     const FvView v = ctx.view();
     const label n = ctx.nCells();
@@ -268,8 +330,8 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
     static const char* names[] = {"x", "y", "z"};
     for (int d = 0; d < nc; ++d) {
         if (nc == 3 && !ctx.solveDirection(d)) continue;
-        componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(), d,
-                        A_.diag().data(), b.data());
+        componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
+                        su ? su->data() : nullptr, d, A_.diag().data(), b.data());
         extractComponent(psi_->internal().data(), x.data(), n, d);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
         perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names[d];
@@ -298,6 +360,37 @@ Array<T> FvMatrix<T>::H() const {
     Array<T> out(context().nCells());
     HKernel(context().view(), A_.view(), psi_->internal().data(), source_.data(), internalCoeffs_.data(),
             boundaryCoeffs_.data(), out.data());
+    if constexpr (std::is_same_v<T, Vec3>) {
+        // Components in empty directions are zero (OpenFOAM fvMatrix::H
+        // replaces them), so round-off there cannot grow in 2D cases.
+        const bool sx = context().solveDirection(0), sy = context().solveDirection(1), sz = context().solveDirection(2);
+        if (!(sx && sy && sz)) {
+            Vec3* o = out.data();
+            parallel_for(
+                out.size(), VELA_LAMBDA(label c) {
+                    if (!sx) o[c].x = 0;
+                    if (!sy) o[c].y = 0;
+                    if (!sz) o[c].z = 0;
+                });
+        }
+    }
+    return out;
+}
+
+template <class T>
+Array<scalar> FvMatrix<T>::H1() const {
+    const FvView v = context().view();
+    const linalg::LduMatrixView A = A_.view();
+    Array<scalar> out(context().nCells());
+    scalar* po = out.data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                s -= A.offDiag(A.addr.rowEntries[k]);
+            }
+            po[c] = s / v.m.V[c];
+        });
     return out;
 }
 

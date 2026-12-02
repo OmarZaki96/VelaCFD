@@ -58,6 +58,8 @@ set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
   src/fv/schemes.cpp
   src/fv/vol_field.cpp
+  src/fv/fv_dicts.cpp
+  src/models/wall_functions.cpp
 )
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
@@ -72,6 +74,12 @@ set(VELA_CUDA_SOURCES
   src/fv/patch_fields.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
+  src/models/momentum_transport.cpp
+  src/models/k_epsilon.cpp
+  src/solvers/case_fields.cpp
+  src/solvers/incompressible.cpp
+  src/solvers/simple.cpp
+  src/solvers/pimple.cpp
 )
 
 # Marks sources as CUDA when the CUDA backend is enabled.
@@ -109,6 +117,18 @@ if(VELA_ENABLE_CUDA)
   set_target_properties(vela PROPERTIES CUDA_SEPARABLE_COMPILATION OFF)
 elseif(OpenMP_CXX_FOUND)
   target_link_libraries(vela PUBLIC OpenMP::OpenMP_CXX)
+endif()
+
+# ---------------------------------------------------------------------------
+# Solver executables
+# ---------------------------------------------------------------------------
+option(VELA_BUILD_APPS "Build the solver executables" ON)
+if(VELA_BUILD_APPS)
+  foreach(_app velaSimple velaPimple)
+    add_executable(${_app} apps/${_app}.cpp)
+    target_link_libraries(${_app} PRIVATE vela)
+    install(TARGETS ${_app} RUNTIME DESTINATION bin)
+  endforeach()
 endif()
 
 # ---------------------------------------------------------------------------
