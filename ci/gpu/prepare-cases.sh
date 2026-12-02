@@ -4,7 +4,9 @@
 # blockMesh, so the GPU pod only has to run VelaCFD on them. With --baseline it
 # also times OpenFOAM itself on each case (serial, on this runner) for comparison.
 #
-# Usage: prepare-cases.sh <out-dir> [--baseline]
+# Usage: prepare-cases.sh <out-dir> [--baseline] [--fixed100]
+# --fixed100: every case runs exactly 100 SIMPLE iterations (no residualControl),
+#             as used for profiling.
 # Writes <out-dir>/<case>/, <out-dir>/cases.txt ("<case> <solver>" per line) and,
 # with --baseline, <out-dir>/openfoam-times.txt ("<case> <wall-s> <iterations>").
 #
@@ -14,8 +16,16 @@
 #   pitzDailyLaminar1M  velaSimple  the same refined 9x9 in-plane (~0.99M cells),
 #                                   fixed 100 SIMPLE iterations (no residualControl)
 set -eo pipefail
-OUT=${1:?usage: prepare-cases.sh <out-dir> [--baseline]}
-BASELINE=${2:-}
+OUT=${1:?usage: prepare-cases.sh <out-dir> [--baseline] [--fixed100]}
+shift
+BASELINE=""; FIXED=""
+for a in "$@"; do
+  case "$a" in
+    --baseline) BASELINE=--baseline ;;
+    --fixed100) FIXED=1 ;;
+    *) echo "unknown option $a"; exit 1 ;;
+  esac
+done
 mkdir -p "$OUT"
 OUT=$(cd "$OUT" && pwd)
 
@@ -42,17 +52,22 @@ laminarPitzDaily() {  # dst
   rm -f "$c"/0/{k,epsilon,omega,nut,nuTilda,f,v2}
 }
 
+fixed100() {  # case dir
+  fd -entry SIMPLE/residualControl -remove "$1/system/fvSolution" || true
+  fd -entry endTime -set 100 "$1/system/controlDict"
+  fd -entry writeInterval -set 100 "$1/system/controlDict"
+}
+
 c="$OUT/pitzDailyLaminar"
 laminarPitzDaily "$c"
+[ -z "$FIXED" ] || fixed100 "$c"
 echo "pitzDailyLaminar velaSimple" >> "$OUT/cases.txt.tmp"
 
 c="$OUT/pitzDailyLaminar1M"
 laminarPitzDaily "$c"
 # Refine every block 9x in x and y (2D case: one cell in z).
 perl -pi -e 's/\((\d+) (\d+) 1\)/"(".($1*9)." ".($2*9)." 1)"/ge' "$c/system/blockMeshDict"  # perl-base: python3 isn't in the CUDA image
-fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution" || true
-fd -entry endTime -set 100 "$c/system/controlDict"
-fd -entry writeInterval -set 100 "$c/system/controlDict"
+fixed100 "$c"
 echo "pitzDailyLaminar1M velaSimple" >> "$OUT/cases.txt.tmp"
 
 mv "$OUT/cases.txt.tmp" "$OUT/cases.txt.list"
