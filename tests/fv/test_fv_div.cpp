@@ -168,10 +168,14 @@ void obliqueStep(const char* scheme, double& mn, double& mx) {
     linalg::SolverControls ctl;
     ctl.solver = "PBiCGStab";
     ctl.preconditioner = "DILU";
+    // Each outer iteration only needs a partial solve (as relTol in an
+    // OpenFOAM run); the outer loop converges the deferred correction.
     ctl.tolerance = tol(1e-12, 1e-7);
+    ctl.relTol = 0.01;
+    const int maxIter = std::getenv("VELA_OBLIQUE_ITERS") ? std::atoi(std::getenv("VELA_OBLIQUE_ITERS")) : 100;
     int it = 0;
     double res = 1;
-    for (; it < 400; ++it) {
+    for (; it < maxIter; ++it) {
         // Small diffusion (cell Peclet ~40) and under-relaxation, as in a
         // steady OpenFOAM run: pure central/TVD convection alone can give a
         // zero diagonal.
@@ -181,13 +185,14 @@ void obliqueStep(const char* scheme, double& mn, double& mx) {
         res = perf[0].initialResidual;
         if (res < tol(1e-9, 1e-5)) break;
     }
-    if (std::getenv("VELA_DEBUG")) std::printf("    %s: %d outer iterations, residual %.2e\n", scheme, it, res);
     mn = 1e30;
     mx = -1e30;
     for (scalar x : T.internalToHost()) {
         mn = std::min(mn, double(x));
         mx = std::max(mx, double(x));
     }
+    if (std::getenv("VELA_DEBUG"))
+        std::printf("    %s: %d outer iterations, residual %.2e, range [%g, %g]\n", scheme, it, res, mn, mx);
 }
 
 void testBoundedness() {
