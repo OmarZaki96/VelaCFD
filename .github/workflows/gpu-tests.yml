@@ -30,7 +30,8 @@ on:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
         default: ""
-  # PRs run only when labelled "gpu-test"; pushes to main run when solver code changes.
+  # PRs run only when labelled "gpu-test" (RTX 4090) or "gpu-bench" (A100);
+  # pushes to main run when solver code changes.
   pull_request:
     types: [labeled, synchronize]
   push:
@@ -42,7 +43,7 @@ permissions:
 
 concurrency:
   # A "labeled" event for some other label gets its own group, so it can't cancel a real run.
-  group: gpu-tests-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-test' && format('-{0}', github.run_id) || '' }}
+  group: gpu-tests-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-test' && github.event.label.name != 'gpu-bench' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: true   # a newer push cancels the old run; its pod is still terminated
 
 env:
@@ -51,14 +52,16 @@ env:
 
 jobs:
   build:
-    # PRs: only same-repo PRs (fork PRs get no secrets) carrying the gpu-test label,
-    # and on a "labeled" event only when the label just added is gpu-test, so adding
+    # PRs: only same-repo PRs (fork PRs get no secrets) carrying gpu-test or gpu-bench,
+    # and on a "labeled" event only when the label just added is one of those, so adding
     # other labels doesn't start (or cancel) a paid run.
     if: >
       github.event_name != 'pull_request' || (
         github.event.pull_request.head.repo.full_name == github.repository &&
-        contains(github.event.pull_request.labels.*.name, 'gpu-test') &&
-        (github.event.action != 'labeled' || github.event.label.name == 'gpu-test'))
+        (contains(github.event.pull_request.labels.*.name, 'gpu-test') ||
+         contains(github.event.pull_request.labels.*.name, 'gpu-bench')) &&
+        (github.event.action != 'labeled' || github.event.label.name == 'gpu-test' ||
+         github.event.label.name == 'gpu-bench'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
     timeout-minutes: 60
@@ -114,7 +117,7 @@ jobs:
         run: |
           [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
           echo "Wallet: \$$($PK wallet)"
-          if [[ "${{ inputs.gpu }}" == bench* ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated|A100 PCIe Dynamic' }}"
+          if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated|A100 PCIe Dynamic' }}"
           else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated|4090 Dynamic' }}"; fi
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
