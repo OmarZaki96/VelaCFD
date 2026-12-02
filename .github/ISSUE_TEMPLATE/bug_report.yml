@@ -1,0 +1,65 @@
+name: Bug report
+description: Something crashes, gives wrong results, or behaves unexpectedly.
+title: "[Bug]: "
+labels: ["type:bug", "status:needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a problem. Please search existing issues first.
+        For wrong numerical results, a comparison with OpenFOAM on the same case is very helpful.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, and the case (or a minimal case / tutorial name). Attach a zip of the case if you can.
+      placeholder: |
+        1. Copy the pitzDaily tutorial
+        2. Run `vela-simple -case pitzDaily`
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log output
+      description: Relevant log output. It is formatted as code automatically.
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: VelaCFD version or commit
+      placeholder: v0.1.0 or a1b2c3d
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU, driver and CUDA version
+      placeholder: RTX 4090, driver 560.35, CUDA 12.6
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and compiler
+      placeholder: Ubuntu 24.04, GCC 13
+  - type: input
+    id: openfoam
+    attributes:
+      label: OpenFOAM version the case was written for (if relevant)
+      placeholder: OpenFOAM v2406 / OpenFOAM-12
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and this has not been reported.
+          required: true
