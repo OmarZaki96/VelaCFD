@@ -76,7 +76,8 @@ jobs:
     # Generates the cavity and pitzDaily tutorials with a real OpenFOAM
     # (Ubuntu's openfoam package), then checks that VelaCFD reads them and
     # that OpenFOAM (checkMesh, solver restarts) and ParaView's reader
-    # (vtkOpenFOAMReader) accept the files VelaCFD writes.
+    # (vtkOpenFOAMReader) accept the files VelaCFD writes; then runs
+    # velaSimple/velaPimple and OpenFOAM on the same cases and compares fields.
     name: OpenFOAM case compatibility
     runs-on: ubuntu-24.04
     steps:
@@ -95,3 +96,7 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           PYTHON="$RUNNER_TEMP/venv/bin/python" tests/io/openfoam_compat.sh build "$RUNNER_TEMP/compat"
+      - name: Solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/solvers/openfoam_validation.sh build "$RUNNER_TEMP/validation"

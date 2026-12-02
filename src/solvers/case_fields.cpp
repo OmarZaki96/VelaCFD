@@ -1,0 +1,213 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/solvers/case_fields.hpp"
+
+#include <cstdio>
+#include <stdexcept>
+
+namespace vela::solvers {
+
+namespace {
+
+template <class T>
+T fromDoubles(const double* v);
+template <>
+scalar fromDoubles<scalar>(const double* v) {
+    return static_cast<scalar>(v[0]);
+}
+template <>
+Vec3 fromDoubles<Vec3>(const double* v) {
+    return {static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
+}
+
+template <class T>
+std::vector<T> toValues(const std::vector<double>& v) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    std::vector<T> out(v.size() / nc);
+    for (std::size_t i = 0; i < out.size(); ++i) out[i] = fromDoubles<T>(v.data() + i * nc);
+    return out;
+}
+
+template <class T>
+void appendDoubles(std::vector<double>& out, const T& v) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    for (int d = 0; d < nc; ++d) out.push_back(static_cast<double>(FieldTraits<T>::cmpt(v, d)));
+}
+
+template <class T>
+std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t size) {
+    if (!d.found(key)) return {};
+    return toValues<T>(io::readPatchEntry(d, key, FieldTraits<T>::nComponents, size));
+}
+
+// Whether OpenFOAM writes a "value" entry for this patch type.
+bool writesValue(const std::string& type) {
+    return !(type == "zeroGradient" || type == "noSlip" || type == "empty" || type == "symmetryPlane" ||
+             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated");
+}
+
+bool isConstraint(const std::string& patchType) {
+    return patchType == "empty" || patchType == "symmetryPlane" || patchType == "symmetry";
+}
+
+}  // namespace
+
+io::DimensionSet dimensions(double mass, double length, double time) {
+    io::DimensionSet d;
+    d.exponents = {mass, length, time, 0, 0, 0, 0};
+    return d;
+}
+
+template <class T>
+fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    if (data.nComponents != nc) {
+        throw std::runtime_error("field " + data.name + ": expected " + std::to_string(nc) + " components, file has " +
+                                 std::to_string(data.nComponents));
+    }
+    const auto& patches = ctx.patches();
+    if (data.patches.size() != patches.size()) {
+        throw std::runtime_error("field " + data.name + ": boundary entries not resolved for the mesh patches");
+    }
+    std::vector<fv::PatchFieldSpec<T>> specs(patches.size());
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const io::PatchFieldData& pd = data.patches[i];
+        const std::size_t n = static_cast<std::size_t>(patches[i].size);
+        fv::PatchFieldSpec<T>& s = specs[i];
+        s.type = pd.type;
+        if (pd.hasValue && n > 0) s.value = toValues<T>(data.patchValues(i, n));
+        s.gradient = patchEntry<T>(pd.dict, "gradient", n);
+        s.inletValue = patchEntry<T>(pd.dict, "inletValue", n);
+        if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
+        s.refValue = patchEntry<T>(pd.dict, "refValue", n);
+        s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
+        if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
+        if (s.value.empty() && (s.type == "fixedValue" || s.type == "calculated") && n > 0 && pd.dict.found("value"))
+            s.value = patchEntry<T>(pd.dict, "value", n);
+    }
+    return fv::VolField<T>(ctx, data.name, toValues<T>(data.internalValues(static_cast<std::size_t>(ctx.nCells()))),
+                           specs);
+}
+
+template <class T>
+io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& original) {
+    io::FieldData out = original;
+    out.name = field.name();
+    out.internalUniform = false;
+    out.internal.clear();
+    for (const T& v : field.internalToHost()) appendDoubles(out.internal, v);
+    const std::vector<T> b = field.boundaryToHost();
+    const auto& patches = field.context().patches();
+    const label nInt = field.context().nInternalFaces();
+    for (std::size_t i = 0; i < patches.size() && i < out.patches.size(); ++i) {
+        io::PatchFieldData& pd = out.patches[i];
+        const fv::PatchField<T>& pf = field.patchField(static_cast<label>(i));
+        if (pd.type.empty()) pd.type = pf.type();
+        pd.hasValue = writesValue(pd.type);
+        pd.valueUniform = false;
+        pd.value.clear();
+        if (pd.hasValue) {
+            for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        }
+        // Gradient set by the solver (fixedFluxPressure) is written back.
+        if (pd.type == "fixedFluxPressure") {
+            if (const auto* m = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
+                const auto g = m->refGrad().toHost();
+                std::vector<double> gd;
+                for (const T& v : g) appendDoubles(gd, v);
+                std::string text;
+                bool same = true;
+                for (std::size_t k = 1; k < g.size(); ++k) same = same && gd[k] == gd[0];
+                char buf[64];
+                if (g.empty() || same) {
+                    std::snprintf(buf, sizeof(buf), "uniform %.17g", g.empty() ? 0.0 : gd[0]);
+                    text = buf;
+                } else {
+                    text = "nonuniform List<scalar> " + std::to_string(gd.size()) + "(";
+                    for (std::size_t k = 0; k < gd.size(); ++k) {
+                        std::snprintf(buf, sizeof(buf), k ? " %.17g" : "%.17g", gd[k]);
+                        text += buf;
+                    }
+                    text += ")";
+                }
+                pd.dict.setText("gradient", text);
+            }
+        }
+    }
+    return out;
+}
+
+template <class T>
+io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& dims, const std::string& patchType) {
+    io::FieldData out;
+    out.name = field.name();
+    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.nComponents = FieldTraits<T>::nComponents;
+    out.dimensions = dims;
+    out.internalUniform = false;
+    for (const T& v : field.internalToHost()) appendDoubles(out.internal, v);
+    const std::vector<T> b = field.boundaryToHost();
+    const auto& patches = field.context().patches();
+    const label nInt = field.context().nInternalFaces();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        io::PatchFieldData pd;
+        pd.name = patches[i].name;
+        const std::string ft = field.patchField(static_cast<label>(i)).type();
+        pd.type = isConstraint(patches[i].type) ? patches[i].type : (isConstraint(ft) ? ft : patchType);
+        pd.hasValue = writesValue(pd.type);
+        pd.valueUniform = false;
+        if (pd.hasValue) {
+            for (label f = 0; f < patches[i].size; ++f) appendDoubles(pd.value, b[patches[i].start - nInt + f]);
+        }
+        out.patches.push_back(std::move(pd));
+    }
+    return out;
+}
+
+fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::FieldData& data) {
+    if (data.nComponents != 1) throw std::runtime_error("field " + data.name + ": expected a scalar face field");
+    const label nInt = ctx.nInternalFaces();
+    std::vector<scalar> v(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
+    const auto in = data.internalValues(static_cast<std::size_t>(nInt));
+    for (label f = 0; f < nInt; ++f) v[f] = static_cast<scalar>(in[f]);
+    const auto& patches = ctx.patches();
+    for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
+        if (patches[i].type == "empty") continue;
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
+        for (std::size_t k = 0; k < pv.size(); ++k) v[patches[i].start + k] = static_cast<scalar>(pv[k]);
+    }
+    fv::surfaceScalarField phi(ctx, data.name);
+    phi.values().assign(v);
+    return phi;
+}
+
+io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
+    io::FieldData out;
+    out.name = phi.name();
+    out.className = "surfaceScalarField";
+    out.nComponents = 1;
+    out.dimensions = dims;
+    out.internalUniform = false;
+    const auto v = phi.toHost();
+    const label nInt = phi.context().nInternalFaces();
+    out.internal.assign(v.begin(), v.begin() + nInt);
+    for (const auto& p : phi.context().patches()) {
+        io::PatchFieldData pd;
+        pd.name = p.name;
+        pd.type = isConstraint(p.type) ? p.type : "calculated";
+        pd.hasValue = p.type != "empty";
+        pd.valueUniform = false;
+        if (pd.hasValue) pd.value.assign(v.begin() + p.start, v.begin() + p.start + p.size);
+        out.patches.push_back(std::move(pd));
+    }
+    return out;
+}
+
+template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
+template fv::VolField<Vec3> makeVolField<Vec3>(const fv::FvContext&, const io::FieldData&);
+template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::FieldData&);
+template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
+template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::DimensionSet&, const std::string&);
+template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::DimensionSet&, const std::string&);
+
+}  // namespace vela::solvers

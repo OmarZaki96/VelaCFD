@@ -1,0 +1,47 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Bridges system/fvSchemes and system/fvSolution dictionaries to the fv and
+// linalg settings structs, with OpenFOAM's lookup and default rules.
+
+#include <string>
+
+#include "vela/fv/schemes.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/linalg/solver.hpp"
+
+namespace vela::fv {
+
+// Scheme lookup by OpenFOAM term name ("div(phi,U)", "grad(p)", ...),
+// falling back to each section's "default" entry.
+class FvSchemes {
+public:
+    explicit FvSchemes(const io::Dictionary& dict) : dict_(&dict) {}
+
+    GradScheme grad(const std::string& term) const;
+    DivScheme div(const std::string& term) const;
+    LaplacianScheme laplacian(const std::string& term) const;
+    SnGradScheme snGrad(const std::string& term) const;
+    DdtScheme ddt(const std::string& term) const;
+    // Text of an entry ("bounded Gauss linearUpwind grad(U)").
+    std::string entry(const std::string& section, const std::string& term) const;
+
+    const io::Dictionary& dict() const { return *dict_; }
+
+private:
+    const io::Dictionary* dict_;
+};
+
+// Reads one fvSolution/solvers/<field> dictionary (OpenFOAM keywords and
+// defaults: tolerance 1e-6, relTol 0, maxIter 1000, ...).
+linalg::SolverControls solverControls(const io::Dictionary& dict);
+
+// Relaxation factor of a field ("fields") or equation ("equations"), or a
+// negative value if none applies (OpenFOAM relaxField/relaxEquation false).
+// When `final` is set (last PIMPLE outer iteration) only "<name>Final" is
+// looked up, so that iteration is unrelaxed unless a Final factor matches.
+double relaxFactor(const io::Dictionary& fvSolution, const std::string& kind, const std::string& name,
+                   bool final = false);
+
+}  // namespace vela::fv

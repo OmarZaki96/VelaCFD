@@ -1,0 +1,97 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Transient PISO / PIMPLE loop (OpenFOAM pimpleFoam; with
+// nOuterCorrectors 1 it is the PISO algorithm of pisoFoam/icoFoam).
+#include <algorithm>
+#include <cstdio>
+#include <ostream>
+
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log)
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir)) {}
+
+std::string PimpleSolver::case_dict_name(const std::string& caseDir) {
+    // pisoFoam-style cases keep their controls in a PISO dictionary.
+    io::Case c(caseDir);
+    return c.fvSolution().findDict("PIMPLE") || !c.fvSolution().findDict("PISO") ? "PIMPLE" : "PISO";
+}
+
+const io::Dictionary& PimpleSolver::dict() const {
+    static const io::Dictionary empty;
+    const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    return d ? *d : empty;
+}
+
+void PimpleSolver::setDeltaT(bool initial) {
+    const io::ControlDict& c = case_.control();
+    const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
+    if (!adjust) return;
+    const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
+    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
+    scalar mean = 0, co = 0;
+    courantNumber(mean, co);
+    const double dt = time_->deltaT();
+    if (initial) {
+        if (co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
+        return;
+    }
+    const double maxFact = maxCo / (co + 1e-15);
+    const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
+    time_->setDeltaT(std::min(fact * dt, maxDeltaT));
+    log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+}
+
+void PimpleSolver::step() {
+    residuals_.clear();
+    storeOldTimes();
+    const io::Dictionary& d = dict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.consistent = d.getOrDefault<bool>("consistent", false);
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
+        const bool finalU = final && algorithm_ == "PIMPLE";
+        storePrevIter();
+        auto UEqn = assembleMomentum(true, finalU);
+        if (momentumPredictor) solveMomentum(*UEqn, finalU);
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressure(*UEqn, o);
+        }
+        if (!turbFinalOnly || final) turbulence_->correct();
+    }
+}
+
+int PimpleSolver::run() {
+    scalar mean = 0, co = 0;
+    courantNumber(mean, co);
+    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+    setDeltaT(true);
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    while (time_->running()) {
+        courantNumber(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        setDeltaT(false);
+        time_->increment();
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        step();
+        if (time_->writeTime()) writeFields();
+        logExecutionTime();
+    }
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+}  // namespace vela::solvers

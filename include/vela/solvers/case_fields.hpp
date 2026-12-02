@@ -1,0 +1,39 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Conversion between the host-side io::FieldData read from (or written to)
+// an OpenFOAM time directory and the device-resident fv fields.
+
+#include <string>
+
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/field_io.hpp"
+
+namespace vela::solvers {
+
+// Builds a VolField with the boundary conditions of `data`. `data.patches`
+// must be resolved for the mesh patches (io::Case::readField does this).
+template <class T>
+fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data);
+
+// FieldData for writing `field`, keeping the boundary entries of `original`
+// (types, inletValue, ...) and replacing values with the current ones.
+template <class T>
+io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& original);
+
+// Same for a field created by the solver (e.g. nut): every non-constraint
+// patch is written with the given type and its values.
+template <class T>
+io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& dims,
+                          const std::string& patchType = "calculated");
+
+// Face flux field (phi): read values from a surfaceScalarField file, and
+// write them back with "calculated" patches.
+fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::FieldData& data);
+io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims);
+
+// OpenFOAM dimension sets used by the incompressible solvers.
+io::DimensionSet dimensions(double mass, double length, double time);
+
+}  // namespace vela::solvers

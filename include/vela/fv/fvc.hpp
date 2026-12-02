@@ -41,6 +41,10 @@ VolField<T> div(const surfaceScalarField& phi, const VolField<T>& vf, const DivS
                 const GradScheme& gradScheme = {});
 // div(Sf & ssf): divergence of a face-vector field.
 volScalarField div(const surfaceVectorField& ssf);
+// Gauss linear divergence of a cell tensor field: sum_f(Sf & T_f)/V with
+// T_f linearly interpolated (boundary faces take the boundary values). Used
+// for the explicit div(nuEff*dev2(T(grad(U)))) stress term.
+volVectorField div(const volTensorField& vf);
 
 // laplacian(gamma, vf) with gamma uniform, a face field, or a cell field
 // (linearly interpolated).

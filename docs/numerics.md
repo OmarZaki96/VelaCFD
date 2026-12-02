@@ -12,12 +12,18 @@ differs to run well on GPUs.
 | `volScalarField`, `volVectorField` | `fv::VolField<scalar>`, `fv::VolField<Vec3>` | Internal values plus boundary-face values in device memory. |
 | `surfaceScalarField` | `fv::SurfaceField<scalar>` | All faces, internal first. |
 | `fvPatchField` coefficients | `fv::PatchField<T>` | `valueInternalCoeffs`, `valueBoundaryCoeffs`, `gradientInternalCoeffs`, `gradientBoundaryCoeffs` with OpenFOAM's definitions. |
-| `fvMatrix<Type>` | `fv::FvMatrix<T>` | `source`, `internalCoeffs`, `boundaryCoeffs`, `faceFluxCorrection`, `relax`, `setReference`, `A()`, `H()`, `flux()`, `solve()`. Same sign conventions. |
+| `fvMatrix<Type>` | `fv::FvMatrix<T>` | `source`, `internalCoeffs`, `boundaryCoeffs`, `faceFluxCorrection`, `relax`, `setReference`, `A()`, `H()`, `H1()`, `flux()`, `solve()` (optionally `solve(eqn == su)` without modifying the stored equation). Same sign conventions. |
 | `fvc::`, `fvm::` | `fv::fvc::`, `fv::fvm::` | See below. |
 
 Everything runs as device kernels: face loops for face quantities, and
 cell loops that gather their faces through `FvMeshView::cellFaces` for cell
 quantities. Results are deterministic run to run.
+
+`fv::FvSchemes` looks up schemes by OpenFOAM term name (`div(phi,U)`,
+`grad(p)`, ...) with the `default` fallback, and `fv::solverControls` /
+`fv::relaxFactor` read fvSolution entries (`include/vela/fv/fv_dicts.hpp`).
+`fvc::div` of a cell tensor field (Gauss linear) serves the explicit
+`div(nuEff*dev2(T(grad(U))))` stress term.
 
 ## Schemes (`fvSchemes`)
 

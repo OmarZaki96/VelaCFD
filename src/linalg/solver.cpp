@@ -14,13 +14,14 @@
 
 namespace vela::linalg {
 
-std::string SolverPerformance::str() const {
-    char buf[256];
+std::string SolverPerformance::str(int precision) const {
+    char buf[320];
     std::snprintf(buf, sizeof(buf),
-                  "%s:  Solving for %s, Initial residual = %.6g, Final residual = %.6g, "
+                  "%s:  Solving for %s, Initial residual = %.*g, Final residual = %.*g, "
                   "No Iterations %d",
-                  solverName.c_str(), fieldName.empty() ? "x" : fieldName.c_str(), static_cast<double>(initialResidual),
-                  static_cast<double>(finalResidual), static_cast<int>(nIterations));
+                  solverName.c_str(), fieldName.empty() ? "x" : fieldName.c_str(), precision,
+                  static_cast<double>(initialResidual), precision, static_cast<double>(finalResidual),
+                  static_cast<int>(nIterations));
     return buf;
 }
 

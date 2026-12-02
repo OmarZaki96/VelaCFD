@@ -22,8 +22,9 @@ Change it in the same PR as any change to these rules.
 ## Layers
 
 ```
-apps/        solver executables (velaSimple, velaPimple, ...)       [later]
-models/      turbulence, transport                                    [later]
+apps/        solver executables velaSimple, velaPimple                (docs/solvers.md)
+solvers/     SIMPLE/PIMPLE algorithms, case field set-up and output    (docs/solvers.md)
+models/      momentum transport (laminar; turbulence models next)
 fv/          fields, boundary conditions, fvMatrix, fvc/fvm, schemes (docs/numerics.md)
 linalg/      LDU matrix, Krylov solvers, preconditioners, GAMG       (docs/numerics.md)
 io/          OpenFOAM dictionaries, polyMesh, fields, time folders   [I/O thread]

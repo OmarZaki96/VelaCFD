@@ -65,18 +65,26 @@ public:
     std::vector<linalg::SolverPerformance> solve(const linalg::SolverControls& controls);
     // Same, reusing a solver object across calls (keeps AMG hierarchies).
     std::vector<linalg::SolverPerformance> solve(linalg::LinearSolver& solver);
+    // Solves (this == su), i.e. with V*su added to the source, without
+    // modifying the stored equation (OpenFOAM solve(UEqn == -grad(p))).
+    std::vector<linalg::SolverPerformance> solve(linalg::LinearSolver& solver, const Array<T>& su);
 
     // Central coefficient A = (diag + cmptAv(internalCoeffs)) / V.
     Array<scalar> A() const;
     // OpenFOAM H(): (source + boundary sources - offdiag*psi + boundary
     // diagonal remainder) / V, so that psi = H/A.
     Array<T> H() const;
+    // OpenFOAM H(1): -(sum of the off-diagonal coefficients of each row)/V,
+    // used by SIMPLEC (consistent) as rAtU = 1/(A - H1).
+    Array<scalar> H1() const;
     // Face flux of the operator, for scalar (pressure) equations:
     // internal upper*psiN - lower*psiP, boundary ic*psiP - bc, plus
     // faceFluxCorrection.
     SurfaceField<T> flux() const;
 
 private:
+    std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
+
     VolField<T>* psi_;
     linalg::LduMatrix A_;
     Array<T> source_, internalCoeffs_, boundaryCoeffs_;

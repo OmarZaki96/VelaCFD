@@ -593,6 +593,30 @@ volScalarField div(const surfaceVectorField& ssf) {
     return out;
 }
 
+volVectorField div(const volTensorField& vf) {
+    const FvContext& ctx = vf.context();
+    const FvView v = ctx.view();
+    Array<Vec3> fl(ctx.nFaces());
+    Vec3* pf = fl.data();
+    const Tensor* vi = vf.internal().data();
+    const Tensor* vb = vf.boundary().data();
+    parallel_for(
+        v.m.nFaces, VELA_LAMBDA(label f) {
+            Tensor tf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                tf = w * vi[v.m.owner[f]] + (scalar(1) - w) * vi[v.m.neighbour[f]];
+            } else {
+                tf = vb[f - v.m.nInternalFaces];
+            }
+            pf[f] = v.active(f) * dot(v.m.Sf[f], tf);
+        });
+    auto out = derivedField<Vec3>(ctx, "div(" + vf.name() + ")");
+    surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
+    out.correctBoundaryConditions();
+    return out;
+}
+
 template <class T>
 VolField<T> div(const surfaceScalarField& phi, const VolField<T>& vf, const DivScheme& s, const GradScheme& gs) {
     const FvContext& ctx = vf.context();
