@@ -73,7 +73,9 @@ the device at each phase boundary, with the number of kernel launches, graph
 launches and host-waiting reductions (`execCounters()`), and host-device
 copies and allocations (`mem::transferCounters()`), per iteration. Use
 `fillArray` (`vela/core/fill.hpp`) for uniform values instead of copying a
-host vector.
+host vector. `VELA_PROFILE=2` additionally times each kernel (by its lambda's
+enclosing function), allocation and copy, waiting for the device after each
+one, and logs a table of the most expensive.
 
 **Rule:** a source file that includes `exec.hpp` must be listed in
 `VELA_CUDA_SOURCES` (or added with `vela_add_test`), so nvcc compiles it in

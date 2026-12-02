@@ -2,9 +2,11 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/core/memory.hpp"
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
@@ -40,9 +42,8 @@ TransferCounters& transferCounters() {
     return c;
 }
 
-void* allocate(std::size_t bytes) {
-    if (bytes == 0) return nullptr;
-    ++transferCounters().allocations;
+namespace {
+void* allocateImpl(std::size_t bytes) {
 #if defined(VELA_ENABLE_CUDA)
     void* p = nullptr;
     if (usePool()) {
@@ -60,8 +61,7 @@ void* allocate(std::size_t bytes) {
 #endif
 }
 
-void deallocate(void* ptr) noexcept {
-    if (!ptr) return;
+void deallocateImpl(void* ptr) noexcept {
 #if defined(VELA_ENABLE_CUDA)
     if (usePool()) {
         cudaFreeAsync(ptr, cudaStreamLegacy);
@@ -73,11 +73,47 @@ void deallocate(void* ptr) noexcept {
 #endif
 }
 
+// Under VELA_PROFILE=2, runs f, waits for the device and records the time.
+template <class F>
+auto timed(const char* name, F f) {
+    if (!prof::kernelTiming()) return f();
+    const auto t0 = std::chrono::steady_clock::now();
+    if constexpr (std::is_void_v<decltype(f())>) {
+        f();
+        synchronize();
+        prof::record(name, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    } else {
+        auto r = f();
+        synchronize();
+        prof::record(name, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+        return r;
+    }
+}
+}  // namespace
+
+void* allocate(std::size_t bytes) {
+    if (bytes == 0) return nullptr;
+    ++transferCounters().allocations;
+    return timed("mem::allocate", [&] { return allocateImpl(bytes); });
+}
+
+void deallocate(void* ptr) noexcept {
+    if (!ptr) return;
+    if (prof::kernelTiming()) {
+        try {
+            timed("mem::deallocate", [&] { deallocateImpl(ptr); });
+        } catch (...) {
+        }
+        return;
+    }
+    deallocateImpl(ptr);
+}
+
 void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
     ++transferCounters().hostToDevice;
     transferCounters().hostToDeviceBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
-    VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
+    timed("mem::copyHostToDevice", [&] { VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice)); });
 #else
     std::memcpy(dst, src, bytes);
 #endif
@@ -87,7 +123,7 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
     ++transferCounters().deviceToHost;
     transferCounters().deviceToHostBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
-    VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
+    timed("mem::copyDeviceToHost", [&] { VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost)); });
 #else
     std::memcpy(dst, src, bytes);
 #endif
@@ -95,7 +131,7 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
 
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
 #if defined(VELA_ENABLE_CUDA)
-    VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice));
+    timed("mem::copyDeviceToDevice", [&] { VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice)); });
 #else
     std::memcpy(dst, src, bytes);
 #endif

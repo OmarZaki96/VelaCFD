@@ -321,6 +321,10 @@ void IncompressibleSolver::logTimingSummary() {
                  << per(ph.allocations) << "\n";
         }
     }
+    if (prof::kernelTiming()) {
+        prof::report(log_, nIterations_ > 0 ? static_cast<double>(nIterations_) : 1.0,
+                     algorithm_ == "SIMPLE" ? "iteration" : "step");
+    }
     log_ << "\n";
 }
 
