@@ -71,3 +71,27 @@ jobs:
                 -DCMAKE_CUDA_COMPILER="$CUDAToolkit_ROOT/bin/nvcc"
       - name: Build
         run: cmake --build build -j
+
+  openfoam-compat:
+    # Generates the cavity and pitzDaily tutorials with a real OpenFOAM
+    # (Ubuntu's openfoam package), then checks that VelaCFD reads them and
+    # that OpenFOAM (checkMesh, solver restarts) and ParaView's reader
+    # (vtkOpenFOAMReader) accept the files VelaCFD writes.
+    name: OpenFOAM case compatibility
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OpenFOAM and VTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet vtk
+      - name: Build
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build -j
+      - name: Compatibility checks
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          PYTHON="$RUNNER_TEMP/venv/bin/python" tests/io/openfoam_compat.sh build "$RUNNER_TEMP/compat"

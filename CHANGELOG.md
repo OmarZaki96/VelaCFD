@@ -26,5 +26,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   div (upwind, linear, linearUpwind, LUST, TVD limiters), laplacian with
   non-orthogonal correction, ddt (Euler, backward) and sources, parsed from
   fvSchemes entries. See `docs/numerics.md`.
+- OpenFOAM case I/O (`vela::io`): dictionary parser (`#include`,
+  `$variables`, regex keys, `#includeEtc`), `constant/polyMesh` and field
+  files in ASCII, binary and gzip, `controlDict`/`fvSchemes`/`fvSolution`
+  and transport/turbulence properties, and writing time directories that
+  OpenFOAM and ParaView read; CI job checking compatibility against a real
+  OpenFOAM installation.
 
 [Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main

@@ -1,0 +1,158 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// OpenFOAM case directory: system/controlDict, fvSchemes, fvSolution,
+// constant/transportProperties (or physicalProperties),
+// momentumTransport (or turbulenceProperties), time directories, and
+// writing results back as time directories that ParaView and OpenFOAM
+// utilities read.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+
+namespace vela::io {
+
+// ---- system/controlDict ------------------------------------------------------
+
+struct ControlDict {
+    std::string application;
+    std::string startFrom = "startTime";  // firstTime | startTime | latestTime
+    double startTime = 0;
+    std::string stopAt = "endTime";  // endTime | writeNow | noWriteNow | nextWrite
+    double endTime = 0;
+    double deltaT = 1;
+    std::string writeControl = "timeStep";  // timeStep | runTime | adjustableRunTime | cpuTime | clockTime
+    double writeInterval = 1;
+    int purgeWrite = 0;
+    std::string writeFormat = "ascii";
+    int writePrecision = 6;
+    bool writeCompression = false;
+    std::string timeFormat = "general";  // general | fixed | scientific
+    int timePrecision = 6;
+    bool runTimeModifiable = true;
+    bool adjustTimeStep = false;
+    double maxCo = 1;
+    double maxDeltaT = 1e300;
+    Dictionary dict;  // everything, including function objects
+
+    // Write options matching writeFormat / writePrecision / writeCompression.
+    WriteOptions writeOptions() const;
+};
+
+ControlDict readControlDict(const std::string& caseDir);
+
+// Time directory name for time `t`, following timeFormat/timePrecision as
+// OpenFOAM does ("0.1", "1e-05", "100").
+std::string timeName(double t, const ControlDict& control);
+std::string timeName(double t, const std::string& timeFormat = "general", int timePrecision = 6);
+
+struct TimeDir {
+    double value;
+    std::string name;
+};
+
+// Numeric time directories in the case, sorted by value ("constant" excluded).
+std::vector<TimeDir> listTimes(const std::string& caseDir);
+
+// Directory to start from according to controlDict startFrom.
+TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
+
+// ---- system/fvSchemes, system/fvSolution --------------------------------------
+
+// Scheme for `term` in sub-dictionary `section` ("divSchemes", "div(phi,U)"),
+// falling back to the section's "default" entry. Throws if neither exists.
+const TokenList& schemeFor(const Dictionary& fvSchemes, const std::string& section, const std::string& term);
+
+// Solver settings for a field in fvSolution/solvers (regex keys honoured,
+// e.g. "(U|k|epsilon)Final"). Throws if not found.
+const Dictionary& solverDict(const Dictionary& fvSolution, const std::string& field);
+
+// Relaxation factor for a field or equation: relaxationFactors/{fields,equations}/<name>,
+// then the old flat layout relaxationFactors/<name>, then the section's "default".
+// Returns `deflt` if none is set.
+double relaxationFactor(const Dictionary& fvSolution, const std::string& kind /* "fields"|"equations" */,
+                        const std::string& name, double deflt = 1.0);
+
+// ---- constant/ -------------------------------------------------------------------
+
+struct TransportProperties {
+    std::string model = "Newtonian";  // transportModel / viscosityModel
+    double nu = 0;                    // kinematic viscosity [m^2/s]
+    std::string file;                 // file it was read from
+    Dictionary dict;
+};
+
+// constant/physicalProperties (OpenFOAM.org 10+) or constant/transportProperties.
+TransportProperties readTransportProperties(const std::string& caseDir);
+
+struct TurbulenceProperties {
+    std::string simulationType = "laminar";  // laminar | RAS | LES
+    std::string model;                       // "kEpsilon", "kOmegaSST", ... (empty if laminar)
+    bool turbulence = true;
+    bool printCoeffs = false;
+    Dictionary coeffs;  // <model>Coeffs if present
+    std::string file;
+    Dictionary dict;
+};
+
+// constant/momentumTransport (OpenFOAM.org 8+) or constant/turbulenceProperties.
+// Returns laminar if neither file exists.
+TurbulenceProperties readTurbulenceProperties(const std::string& caseDir);
+
+// ---- whole case -------------------------------------------------------------------
+
+class Case {
+public:
+    explicit Case(std::string caseDir, std::string region = "");
+
+    const std::string& dir() const { return dir_; }
+    const ParseOptions& parseOptions() const { return parse_; }
+
+    const ControlDict& control() const { return control_; }
+    const Dictionary& fvSchemes() const { return fvSchemes_; }
+    const Dictionary& fvSolution() const { return fvSolution_; }
+    // Re-read system/ files (runTimeModifiable).
+    void reloadSystem();
+
+    // Reads constant/polyMesh. Patch metadata is kept for field reading.
+    const PolyMesh& readMesh(bool validate = true);
+    const MeshExtras& meshExtras() const { return extras_; }
+
+    // Read <time>/<name>; the mesh must have been read first.
+    FieldData readField(const std::string& name, const std::string& time) const;
+    bool hasField(const std::string& name, const std::string& time) const;
+
+    // Write fields into <case>/<timeName>/ plus uniform/time, using the
+    // controlDict write options unless `opts` is given.
+    void writeTime(double t, const std::vector<const FieldData*>& fields, long long timeIndex = 0,
+                   double deltaT = 0) const;
+    void writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
+                   long long timeIndex = 0, double deltaT = 0) const;
+
+    // Delete old time directories beyond controlDict purgeWrite.
+    void purgeOldTimes() const;
+
+    // Create the empty "<case>.foam" file that ParaView uses to open a case.
+    void writeParaViewStub() const;
+
+private:
+    std::string dir_;
+    std::string region_;
+    ParseOptions parse_;
+    ControlDict control_;
+    Dictionary fvSchemes_;
+    Dictionary fvSolution_;
+    PolyMesh mesh_;
+    MeshExtras extras_;
+    std::vector<label> patchSizes_;
+    bool meshRead_ = false;
+};
+
+}  // namespace vela::io

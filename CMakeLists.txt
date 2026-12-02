@@ -45,6 +45,14 @@ set(VELA_HOST_SOURCES
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
+  src/io/lexer.cpp
+  src/io/values.cpp
+  src/io/dictionary.cpp
+  src/io/parser.cpp
+  src/io/writer.cpp
+  src/io/mesh_io.cpp
+  src/io/field_io.cpp
+  src/io/case.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -84,6 +92,13 @@ target_compile_options(vela PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${_vela_warn_cxx}>
 
 if(VELA_SINGLE_PRECISION)
   target_compile_definitions(vela PUBLIC VELA_SINGLE_PRECISION)
+endif()
+
+# zlib is optional: it enables reading/writing compressed (*.gz) case files.
+find_package(ZLIB)
+if(ZLIB_FOUND)
+  target_compile_definitions(vela PRIVATE VELA_HAVE_ZLIB)
+  target_link_libraries(vela PUBLIC ZLIB::ZLIB)
 endif()
 
 if(VELA_ENABLE_CUDA)
