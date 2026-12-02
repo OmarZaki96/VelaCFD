@@ -1,9 +1,15 @@
 version: 2
 updates:
+  # One grouped PR per month for all GitHub Actions updates, to keep
+  # notification volume low.
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: monthly
+    open-pull-requests-limit: 1
+    groups:
+      github-actions:
+        patterns: ["*"]
     labels:
       - dependencies
       - area:ci
