@@ -26,7 +26,7 @@ void SimpleSolver::iterate() {
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
-    turbulence_->correct();
+    turbulence_->correct(false);
 }
 
 bool SimpleSolver::converged() const {
@@ -37,7 +37,7 @@ bool SimpleSolver::converged() const {
         const io::Entry* e = rc->findEntry(field);
         if (!e || !e->isStream()) continue;
         checked = true;
-        achieved = achieved && res < rc->get<scalar>(e->keyword());
+        achieved = achieved && res < rc->get<scalar>(field);
     }
     return checked && achieved;
 }

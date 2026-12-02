@@ -3,6 +3,7 @@
 #include "vela/fv/fv_matrix.hpp"
 
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -99,20 +100,23 @@ void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S,
                 const scalar a = A.offDiag(A.addr.rowEntries[k]);
                 sumOff += a < 0 ? -a : a;
             }
-            // Maximum-magnitude boundary diagonal contribution (non-coupled).
-            scalar bDiag = 0;
+            // Non-coupled boundaries: the maximum-magnitude diagonal
+            // contribution is added for the dominance check, and the
+            // smallest component removed again after relaxing (OpenFOAM).
+            scalar bMax = 0, bMin = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label fc = v.m.cellFaces[k];
                 if (fc >= v.m.nInternalFaces) {
                     const label bf = fc - v.m.nInternalFaces;
-                    bDiag += v.boundaryActive[bf] * cmptMaxMag(ic[bf]);
+                    bMax += v.boundaryActive[bf] * cmptMaxMag(ic[bf]);
+                    bMin += v.boundaryActive[bf] * cmptMin(ic[bf]);
                 }
             }
-            scalar Dn = D0 + bDiag;
+            scalar Dn = D0 + bMax;
             const scalar magD = Dn < 0 ? -Dn : Dn;
             Dn = magD > sumOff ? magD : sumOff;
             Dn /= alpha;
-            Dn -= bDiag;
+            Dn -= bMin;
             D[c] = Dn;
             S[c] += (Dn - D0) * psi[c];
         });
@@ -250,6 +254,52 @@ void FvMatrix<T>::setReference(label celli, scalar value) {
 }
 
 template <class T>
+void FvMatrix<T>::setValues(const Array<scalar>& maskA, const Array<T>& valueA) {
+    const FvView v = context().view();
+    const scalar* mask = maskA.data();
+    const T* val = valueA.data();
+    T* psi = psi_->internal().data();
+    T* src = source_.data();
+    const scalar* D = A_.diag().data();
+    {
+        const linalg::LduMatrixView A = A_.view();
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label c) {
+                if (mask[c] != 0) {
+                    psi[c] = val[c];
+                    src[c] = D[c] * val[c];
+                    return;
+                }
+                T s = src[c];
+                for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                    const label n = A.addr.rowCols[k];
+                    if (mask[n] != 0) s -= A.offDiag(A.addr.rowEntries[k]) * val[n];
+                }
+                src[c] = s;
+            });
+    }
+    scalar* up = A_.upper().data();
+    scalar* lo = A_.asymmetric() ? A_.lower().data() : nullptr;
+    parallel_for(
+        v.m.nInternalFaces, VELA_LAMBDA(label f) {
+            if (mask[v.m.owner[f]] != 0 || mask[v.m.neighbour[f]] != 0) {
+                up[f] = 0;
+                if (lo) lo[f] = 0;
+            }
+        });
+    T* ic = internalCoeffs_.data();
+    T* bc = boundaryCoeffs_.data();
+    const T z = FieldTraits<T>::uniform(0);
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (mask[v.m.owner[v.m.nInternalFaces + b]] != 0) {
+                ic[b] = z;
+                bc[b] = z;
+            }
+        });
+}
+
+template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(const linalg::SolverControls& controls) {
     auto solver = linalg::makeSolver(controls);
     return solve(*solver);
@@ -310,6 +360,20 @@ Array<T> FvMatrix<T>::H() const {
     Array<T> out(context().nCells());
     HKernel(context().view(), A_.view(), psi_->internal().data(), source_.data(), internalCoeffs_.data(),
             boundaryCoeffs_.data(), out.data());
+    if constexpr (std::is_same_v<T, Vec3>) {
+        // Components in empty directions are zero (OpenFOAM fvMatrix::H
+        // replaces them), so round-off there cannot grow in 2D cases.
+        const bool sx = context().solveDirection(0), sy = context().solveDirection(1), sz = context().solveDirection(2);
+        if (!(sx && sy && sz)) {
+            Vec3* o = out.data();
+            parallel_for(
+                out.size(), VELA_LAMBDA(label c) {
+                    if (!sx) o[c].x = 0;
+                    if (!sy) o[c].y = 0;
+                    if (!sz) o[c].z = 0;
+                });
+        }
+    }
     return out;
 }
 

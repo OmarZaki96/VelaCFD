@@ -59,6 +59,7 @@ set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/fv/schemes.cpp
   src/fv/vol_field.cpp
   src/fv/fv_dicts.cpp
+  src/models/wall_functions.cpp
 )
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
@@ -74,6 +75,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
   src/models/momentum_transport.cpp
+  src/models/k_epsilon.cpp
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp

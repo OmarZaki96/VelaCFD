@@ -4,8 +4,11 @@
 
 // Incompressible momentum transport (OpenFOAM incompressible::
 // momentumTransportModel / turbulenceModel): supplies the effective
-// viscosity and the viscous/Reynolds stress term of the momentum equation.
+// viscosity and the viscous/Reynolds stress term of the momentum equation,
+// and solves its own transport equations (RAS models) after each pressure
+// correction.
 
+#include <iosfwd>
 #include <memory>
 #include <string>
 #include <utility>
@@ -17,20 +20,52 @@
 
 namespace vela::models {
 
+// What a model needs from the solver that runs it: linear solvers cached
+// by fvSolution name, logging, and the time-step state.
+class TransportServices {
+public:
+    virtual ~TransportServices() = default;
+    virtual linalg::LinearSolver& linearSolver(const std::string& name) = 0;
+    // Logs solver lines and records initial residuals for residualControl.
+    virtual void logSolve(const std::vector<linalg::SolverPerformance>& perf) = 0;
+    virtual std::ostream& log() = 0;
+    // Number formatting of the log (controlDict writePrecision).
+    virtual std::string num(double x) const = 0;
+    virtual const io::Dictionary& fvSolution() const = 0;
+    virtual bool transient() const = 0;
+    virtual double deltaT() const = 0;
+    virtual double deltaT0() const = 0;
+};
+
+struct ModelContext {
+    fv::volVectorField& U;
+    const fv::surfaceScalarField& phi;
+    scalar nu;
+    const fv::FvSchemes& schemes;
+    TransportServices& services;
+    const io::Case& caseRef;
+    std::string startTime;  // time directory the fields are read from
+    const PolyMesh& polyMesh;
+};
+
 class IncompressibleMomentumTransport {
 public:
-    IncompressibleMomentumTransport(fv::volVectorField& U, const fv::surfaceScalarField& phi, scalar nu,
-                                    const fv::FvSchemes& schemes);
+    explicit IncompressibleMomentumTransport(const ModelContext& mc);
     virtual ~IncompressibleMomentumTransport() = default;
 
     virtual std::string type() const = 0;
     // Effective viscosity nu + nut, with boundary values.
     virtual const fv::volScalarField& nuEff() const = 0;
+    // Called once after construction (OpenFOAM turbulence->validate()).
+    virtual void validate() {}
     // Update the model (solve transport equations) after the pressure
-    // corrector, as OpenFOAM turbulence->correct().
-    virtual void correct() {}
-    // Fields the model writes at output times (nut, k, epsilon, ...).
-    virtual std::vector<std::pair<const fv::volScalarField*, io::DimensionSet>> writeFields() const { return {}; }
+    // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
+    // "<field>Final" solver and relaxation settings in PIMPLE.
+    virtual void correct(bool /*finalIter*/) {}
+    // Start of a new time step: store old-time levels.
+    virtual void storeOldTimes() {}
+    // Fields written at output times (nut, k, epsilon, ...).
+    virtual std::vector<io::FieldData> writeData() const { return {}; }
 
     // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
@@ -43,12 +78,13 @@ protected:
     const fv::surfaceScalarField& phi_;
     scalar nu_;
     const fv::FvSchemes& schemes_;
+    TransportServices& svc_;
 };
 
 // simulationType laminar (laminarModel Stokes): nuEff = nu.
 class LaminarStokes : public IncompressibleMomentumTransport {
 public:
-    LaminarStokes(fv::volVectorField& U, const fv::surfaceScalarField& phi, scalar nu, const fv::FvSchemes& schemes);
+    explicit LaminarStokes(const ModelContext& mc);
     std::string type() const override { return "Stokes"; }
     const fv::volScalarField& nuEff() const override { return nuEff_; }
 
@@ -59,8 +95,9 @@ private:
 // Creates the model named in constant/momentumTransport (or
 // turbulenceProperties). Throws for models that are not implemented.
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
-                                                                       fv::volVectorField& U,
-                                                                       const fv::surfaceScalarField& phi, scalar nu,
-                                                                       const fv::FvSchemes& schemes);
+                                                                       const ModelContext& mc);
+
+// Names of implemented models, for diagnostics.
+std::vector<std::string> availableMomentumTransportModels();
 
 }  // namespace vela::models

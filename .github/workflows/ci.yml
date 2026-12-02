@@ -44,6 +44,7 @@ jobs:
     # pulling the multi-GB nvidia/cuda container, which can exhaust runner disk.
     name: CUDA backend (compile only, CUDA ${{ matrix.cuda }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -70,7 +71,9 @@ jobs:
           cmake -S . -B build -DVELA_ENABLE_CUDA=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES="80;89" \
                 -DCMAKE_CUDA_COMPILER="$CUDAToolkit_ROOT/bin/nvcc"
       - name: Build
-        run: cmake --build build -j
+        # Two parallel nvcc jobs: unbounded -j runs every translation unit at
+        # once (two architectures each) and exhausts the runner's memory.
+        run: cmake --build build -j 2
 
   openfoam-compat:
     # Generates the cavity and pitzDaily tutorials with a real OpenFOAM
