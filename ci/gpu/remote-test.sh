@@ -29,9 +29,8 @@ findNsys() {
   ls -d /opt/nvidia/nsight-systems*/*/bin/nsys /opt/nvidia/nsight-systems*/bin/nsys /usr/local/cuda*/bin/nsys \
     /usr/lib/nsight-systems/bin/nsys 2>/dev/null | sort -V | tail -1
 }
-installNsys() {  # newest nsight-systems-YYYY package from the CUDA repo (or the oldest with "oldest")
-  local pick=tail; [ "${1:-}" = oldest ] && pick=head
-  local pkg; pkg=$(apt-cache search --names-only '^nsight-systems-20' | awk '{print $1}' | sort -V | $pick -1)
+installNsys() {  # newest nsight-systems-YYYY package from the CUDA repo
+  local pkg; pkg=$(apt-cache search --names-only '^nsight-systems-20' | awk '{print $1}' | sort -V | tail -1)
   [ -n "$pkg" ] || { echo "no nsight-systems package found"; return 1; }
   echo "installing $pkg"
   $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "$pkg" 2>&1 | tail -3
@@ -44,7 +43,8 @@ if [ "${PROFILE:-}" = true ] && [ -s /opt/vela/cases/cases.txt ]; then
     installNsys
     NSYS=$(findNsys)
   fi
-  echo "nsys: ${NSYS:-NOT AVAILABLE}"; [ -z "$NSYS" ] || "$NSYS" --version
+  echo "nsys: ${NSYS:-NOT AVAILABLE}"; [ -z "$NSYS" ] || { "$NSYS" --version; "$NSYS" status -e 2>&1 | tail -n 20; }
+  echo "kernel $(uname -r); perf_event_paranoid $(cat /proc/sys/kernel/perf_event_paranoid 2>/dev/null)"
   mkdir -p /tmp/prof
   for d in /opt/vela/cases/*/; do cp -r "$d" "${d%/}.prof"; done  # pristine copies for the profiled runs
 fi
@@ -81,9 +81,9 @@ if [ -s /opt/vela/cases/cases.txt ]; then
     fi
     if [ -n "${NSYS:-}" ]; then
       echo "-- $name under nsys"
-      # nsys has segfaulted on these pods; on failure retry with fewer features,
-      # then with the oldest nsys in the repo, and keep what works for later cases.
-      for attempt in 1 2 3 4; do
+      # On packet.ai A100 pods (2026-12-02) nsys 2026.5 and 2024.2 both segfaulted at
+      # start with every flag set tried, so only one retry, without OS-runtime tracing.
+      for attempt in 1 2; do
         rm -rf "$c.nsys"; cp -r "$c.prof" "$c.nsys"
         nflags=${NSYS_FLAGS:---trace=cuda,osrt --sample=none --cpuctxsw=none}
         echo "nsys attempt $attempt: $NSYS profile $nflags"
@@ -92,13 +92,8 @@ if [ -s /opt/vela/cases/cases.txt ]; then
             > "/tmp/prof/$name.nsys-run.log" 2>&1 ); nrc=$?
         [ $nrc -eq 0 ] && [ -f "/tmp/prof/$name.nsys-rep" ] && break
         echo "nsys failed (exit $nrc):"; grep -v '^\(Time = \|smoothSolver\|GAMG\|time step\|ExecutionTime\|$\)' "/tmp/prof/$name.nsys-run.log" | tail -n 15
-        case $attempt in
-          1) NSYS_FLAGS="--trace=cuda --sample=none --cpuctxsw=none" ;;
-          2) installNsys oldest; NSYS=$(ls -d /opt/nvidia/nsight-systems/*/target-linux-x64/nsys 2>/dev/null | sort -V | head -1)
-             echo "now using $NSYS"; "$NSYS" --version; NSYS_FLAGS="" ;;
-          3) NSYS_FLAGS="--trace=cuda --sample=none --cpuctxsw=none" ;;
-          4) echo "giving up on nsys"; NSYS="" ;;
-        esac
+        if [ $attempt -eq 1 ]; then NSYS_FLAGS="--trace=cuda --sample=none --cpuctxsw=none"
+        else echo "giving up on nsys"; NSYS=""; fi
       done
       if [ -f "/tmp/prof/$name.nsys-rep" ]; then
         for r in cuda_api_sum cuda_gpu_kern_sum cuda_gpu_mem_time_sum cuda_gpu_mem_size_sum; do
