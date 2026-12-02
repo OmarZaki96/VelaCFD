@@ -1,0 +1,254 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Lexer, dictionary parser and typed value access.
+
+#include <cmath>
+
+#include "io_test_util.hpp"
+#include "vela/io/parser.hpp"
+
+using namespace vela;
+using namespace vela::io;
+using vela::test::TempDir;
+using vela::test::throwsParseError;
+using vela::test::writeText;
+
+static void testLexer() {
+    const TokenList t = tokenize(
+        "div(phi,U) Gauss linearUpwind grad(U); // comment\n"
+        "/* block\n comment */ -1 2.5e-3 .5 \"quo\\\"ted\" $var ${a.b} #include 0.orig 2D (1 2)");
+    CHECK(t.size() == 18);
+    CHECK(t[0].isWord("div(phi,U)"));
+    CHECK(t[1].isWord("Gauss"));
+    CHECK(t[2].isWord("linearUpwind"));
+    CHECK(t[3].isWord("grad(U)"));
+    CHECK(t[4].isPunct(';'));
+    CHECK(t[5].isLabel() && t[5].labelValue == -1);
+    CHECK(t[6].isScalar() && t[6].scalarValue == 2.5e-3);
+    CHECK(t[6].line == 3);
+    CHECK(t[7].isScalar() && t[7].scalarValue == 0.5);
+    CHECK(t[8].isString() && t[8].text == "quo\"ted");
+    CHECK(t[9].isVariable() && t[9].text == "var");
+    CHECK(t[10].isVariable() && t[10].text == "a.b");
+    CHECK(t[11].isDirective() && t[11].text == "include");
+    CHECK(t[12].isWord("0.orig"));
+    CHECK(t[13].isWord("2D"));
+    CHECK(t[14].isPunct('('));
+
+    // Compound lists are read in one go.
+    const TokenList c = tokenize("nonuniform List<vector> 2((1 2 3) (4 5 6)) List<scalar> 3{7} List<word> 1(wall)");
+    CHECK(c.size() == 8);
+    CHECK(c[1].isCompound() && c[1].compound->size() == 2 && c[1].compound->nComponents == 3);
+    CHECK(c[1].compound->data[5] == 6);
+    CHECK(c[2].isCompound() && c[2].compound->size() == 3 && c[2].compound->data[2] == 7);
+    CHECK(c[3].isWord("List<word>"));  // non-numeric lists stay as tokens
+    CHECK(toString(c) == "nonuniform List<vector> 2((1 2 3) (4 5 6)) List<scalar> 3(7 7 7) List<word> 1(wall)");
+
+    CHECK(throwsParseError([] { tokenize("\"unterminated"); }, "unterminated string"));
+    CHECK(throwsParseError([] { tokenize("/* never closed"); }, "unterminated"));
+}
+
+static void testBasicDictionary() {
+    const std::string text = std::string(test::kHeader("dictionary", "testDict")) + R"X(
+application     simpleFoam;
+endTime         2000;
+deltaT          1e-3;
+flag            on;
+vec             (1 2 3);
+dims            [0 2 -1 0 0 0 0];
+nuUnits         [m^2/s];
+list            3(1 2 3);
+words           (a b "c d");
+SIMPLE
+{
+    nNonOrthogonalCorrectors 0;
+    residualControl
+    {
+        p 1e-2;
+        "(U|k|epsilon)" 1e-3;
+    }
+}
+)X";
+    FileHeader h;
+    const Dictionary d = parseDictionary(text, "testDict", {}, &h);
+    CHECK(h.present && h.className == "dictionary" && h.object == "testDict" && !h.stream.binary);
+    CHECK(!d.found("FoamFile"));
+    CHECK(d.get<std::string>("application") == "simpleFoam");
+    CHECK(d.get<int>("endTime") == 2000);
+    CHECK(d.get<double>("deltaT") == 1e-3);
+    CHECK(d.get<bool>("flag"));
+    const Vec3 v = d.get<Vec3>("vec");
+    CHECK(v.x == 1 && v.y == 2 && v.z == 3);
+    const DimensionSet dims = d.get<DimensionSet>("dims");
+    CHECK(dims.exponents[1] == 2 && dims.exponents[2] == -1);
+    CHECK(d.get<DimensionSet>("nuUnits") == dims);
+    CHECK(d.get<std::vector<int>>("list") == (std::vector<int>{1, 2, 3}));
+    CHECK(d.get<std::vector<std::string>>("words") == (std::vector<std::string>{"a", "b", "c d"}));
+    CHECK(d.getOrDefault<double>("missing", 4.5) == 4.5);
+
+    const Dictionary& rc = d.subDict("SIMPLE").subDict("residualControl");
+    CHECK(rc.get<double>("p") == 1e-2);
+    CHECK(rc.get<double>("U") == 1e-3);  // regex keyword
+    CHECK(rc.get<double>("epsilon") == 1e-3);
+    CHECK(!rc.found("Ux"));  // full match only
+
+    CHECK(throwsParseError([&] { d.get<double>("application"); }, "application"));
+    CHECK(throwsParseError([&] { d.subDict("nothere"); }, "nothere"));
+    CHECK(throwsParseError([&] { d.get<Vec3>("list"); }));
+
+    // Errors carry file and line.
+    CHECK(throwsParseError([] { parseDictionary("a 1;\nb (1 2;\n}", "bad.dict"); }, "bad.dict:3"));
+    CHECK(throwsParseError([] { parseDictionary("a 1", "nosemi"); }, "missing ';'"));
+}
+
+static void testVariables() {
+    const Dictionary d = parseDictionary(R"X(
+U0          (10 0 0);
+nu          1e-5;
+internalField uniform $U0;
+sub
+{
+    a       1;
+    inner
+    {
+        fromParent  $a;          // found by searching upwards
+        fromTop     $:nu;        // ESI top-level scope
+        fromTop2    $!nu;        // Foundation top-level scope
+        dotted      $..a;        // parent scope (ESI)
+        slashed     $../a;       // parent scope (Foundation)
+    }
+    braces      ${..nu};
+}
+scopedDot   $sub.a;
+scopedSlash $sub/inner/fromTop;
+defaults
+{
+    type        fixedValue;
+    value       uniform 0;
+}
+copied      $defaults;
+merged
+{
+    $defaults;
+    value       uniform 1;
+}
+)X",
+                                         "vars");
+    CHECK(toString(d.lookupStream("internalField")) == "uniform (10 0 0)");
+    const Dictionary& inner = d.subDict("sub").subDict("inner");
+    CHECK(inner.get<int>("fromParent") == 1);
+    CHECK(inner.get<double>("fromTop") == 1e-5);
+    CHECK(inner.get<double>("fromTop2") == 1e-5);
+    CHECK(inner.get<int>("dotted") == 1);
+    CHECK(inner.get<int>("slashed") == 1);
+    CHECK(d.subDict("sub").get<double>("braces") == 1e-5);
+    CHECK(d.get<int>("scopedDot") == 1);
+    CHECK(d.get<double>("scopedSlash") == 1e-5);
+    CHECK(d.isDict("copied"));
+    CHECK(d.subDict("copied").get<std::string>("type") == "fixedValue");
+    CHECK(d.subDict("merged").get<std::string>("type") == "fixedValue");
+    CHECK(toString(d.subDict("merged").lookupStream("value")) == "uniform 1");
+    CHECK(d.subDict("sub").subDict("inner").path() == "sub/inner");
+
+    CHECK(throwsParseError([] { parseDictionary("a $nothing;", "x"); }, "undefined variable $nothing"));
+}
+
+static void testDirectives() {
+    TempDir tmp("dict_directives");
+    writeText(tmp / "case/system/common", R"X(
+FoamFile { version 2.0; format ascii; class dictionary; object common; }
+commonValue 42;
+nested { x 1; }
+)X");
+    writeText(tmp / "case/system/main", R"X(
+#include "common"
+#includeIfPresent "doesNotExist"
+#sinclude "$FOAM_CASE/system/alsoMissing"
+fromInclude $commonValue;
+nested { y 2; }              // merged with the included 'nested'
+toRemove 1;
+alsoRemove 2;
+#remove (toRemove alsoRemove)
+#inputMode protect
+commonValue 7;               // protected: keeps 42
+#inputMode overwrite
+nested { z 3; }              // replaces the whole dictionary
+#includeFunc streamlines(nLines=10, U=U)
+internalField uniform 5;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type fixedValue; value uniform 1; }
+}
+)X");
+    std::vector<std::string> warnings;
+    ParseOptions po;
+    po.caseDir = tmp / "case";
+    po.warnings = &warnings;
+    const Dictionary d = readDictionary(tmp / "case/system/main", po);
+    CHECK(!d.found("FoamFile"));
+    CHECK(d.get<int>("commonValue") == 42);
+    CHECK(d.get<int>("fromInclude") == 42);
+    CHECK(!d.found("toRemove") && !d.found("alsoRemove"));
+    CHECK(d.subDict("nested").found("z") && !d.subDict("nested").found("x"));
+    CHECK(warnings.size() == 1 && warnings[0].find("includeFunc") != std::string::npos);
+    const Dictionary& bf = d.subDict("boundaryField");
+    CHECK(bf.subDict("empty").get<std::string>("type") == "empty");
+    CHECK(bf.subDict("cyclic").get<std::string>("type") == "cyclic");
+    CHECK(bf.found("inlet"));
+
+    // Merge mode (default) merges sub-dictionaries recursively.
+    writeText(tmp / "case/system/merge", "a { x 1; y 2; }\na { y 3; z 4; }\n");
+    const Dictionary m = readDictionary(tmp / "case/system/merge", po);
+    CHECK(m.subDict("a").get<int>("x") == 1 && m.subDict("a").get<int>("y") == 3 && m.subDict("a").get<int>("z") == 4);
+
+    writeText(tmp / "case/system/calc", "a 1;\nb #calc \"$a*2\";\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/calc", po); }, "#calc is not supported"));
+    writeText(tmp / "case/system/recursive", "#include \"recursive\"\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/recursive", po); }, "too deep"));
+    writeText(tmp / "case/system/missingInclude", "#include \"nope\"\n");
+    CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
+}
+
+static void testWriteRoundTrip() {
+    const Dictionary d = parseDictionary(R"X(
+solvers
+{
+    p { solver GAMG; tolerance 1e-06; relTol 0.1; smoother GaussSeidel; }
+    "(U|k|epsilon)" { solver smoothSolver; tolerance 1e-05; nSweeps 2; }
+}
+SIMPLE { consistent yes; residualControl { p 0.01; } }
+value nonuniform List<scalar> 3(0.1 0.2 0.3);
+)X",
+                                         "fvSolution");
+    const std::string out = d.toString();
+    const Dictionary back = parseDictionary(out, "roundtrip");
+    CHECK(back.toString() == out);
+    CHECK(back.subDict("solvers").subDict("k").get<std::string>("solver") == "smoothSolver");
+    CHECK(back.subDict("solvers").findEntry("U")->isPattern());
+    CHECK(toString(back.lookupStream("value")) == "nonuniform List<scalar> 3(0.1 0.2 0.3)");
+
+    // Programmatic construction.
+    Dictionary built;
+    built.setText("nu", "[0 2 -1 0 0 0 0] 1e-05");
+    built.subDictOrAdd("RAS").setText("model", "kOmegaSST");
+    built.subDictOrAdd("RAS").setText("turbulence", "on");
+    const Dictionary reread = parseDictionary(built.toString(), "built");
+    CHECK(reread.subDict("RAS").get<std::string>("model") == "kOmegaSST");
+    CHECK(reread.subDict("RAS").get<bool>("turbulence"));
+    // Copies keep working parent links for scoped lookups.
+    Dictionary copy = reread;
+    CHECK(&copy.subDict("RAS").topDict() == &copy);
+    CHECK(copy.subDict("RAS").findScoped(":nu") != nullptr);
+}
+
+static void run() {
+    testLexer();
+    testBasicDictionary();
+    testVariables();
+    testDirectives();
+    testWriteRoundTrip();
+}
+
+VELA_TEST_MAIN(run)

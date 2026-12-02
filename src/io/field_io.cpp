@@ -1,0 +1,237 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/io/field_io.hpp"
+
+#include <algorithm>
+#include <cstring>
+#include <filesystem>
+#include <sstream>
+
+#include "vela/io/lexer.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::io {
+
+namespace {
+
+const char* elementTypeName(int nComp, const std::string& className) {
+    if (className.find("SphericalTensor") != std::string::npos) return "sphericalTensor";
+    if (className.find("SymmTensor") != std::string::npos) return "symmTensor";
+    switch (nComp) {
+        case 1:
+            return "scalar";
+        case 3:
+            return "vector";
+        case 6:
+            return "symmTensor";
+        case 9:
+            return "tensor";
+        default:
+            return "scalar";
+    }
+}
+
+std::vector<double> expand(const std::vector<double>& v, bool uniform, int nComp, std::size_t n) {
+    if (!uniform) return v;
+    std::vector<double> out(n * static_cast<std::size_t>(nComp));
+    for (std::size_t i = 0; i < n; ++i)
+        std::copy(v.begin(), v.begin() + nComp,
+                  out.begin() + static_cast<std::ptrdiff_t>(i * static_cast<std::size_t>(nComp)));
+    return out;
+}
+
+bool allEqual(const std::vector<double>& v, int nComp) {
+    const std::size_t nc = static_cast<std::size_t>(nComp);
+    if (v.size() < nc) return false;
+    for (std::size_t i = nc; i < v.size(); ++i)
+        if (v[i] != v[i % nc]) return false;
+    return true;
+}
+
+// "uniform (1 0 0)" or "nonuniform List<vector> N(...)" as text.
+std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp, const std::string& className,
+                           const WriteOptions& opts) {
+    const std::size_t nc = static_cast<std::size_t>(nComp);
+    std::string s;
+    if (uniform || (v.size() > nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
+        s = "uniform ";
+        if (nComp == 1) {
+            appendScalar(s, v.empty() ? 0.0 : v[0], opts.precision);
+        } else {
+            s += '(';
+            for (std::size_t k = 0; k < nc; ++k) {
+                if (k) s += ' ';
+                appendScalar(s, k < v.size() ? v[k] : 0.0, opts.precision);
+            }
+            s += ')';
+        }
+        return s;
+    }
+    s = "nonuniform List<";
+    s += elementTypeName(nComp, className);
+    s += "> ";
+    std::string list;
+    appendScalarList(list, v.data(), v.size() / nc, nComp, opts);
+    if (!list.empty() && list.back() == '\n') list.pop_back();
+    s += list;
+    return s;
+}
+
+}  // namespace
+
+int fieldComponents(const std::string& c) {
+    auto ends = [&](const char* suffix) {
+        const std::size_t n = std::strlen(suffix);
+        return c.size() >= n && c.compare(c.size() - n, n, suffix) == 0;
+    };
+    if (ends("SphericalTensorField")) return 1;
+    if (ends("SymmTensorField")) return 6;
+    if (ends("TensorField")) return 9;
+    if (ends("VectorField")) return 3;
+    if (ends("ScalarField")) return 1;
+    return 0;
+}
+
+std::vector<double> FieldData::internalValues(std::size_t n) const {
+    if (!internalUniform && internal.size() != n * static_cast<std::size_t>(nComponents))
+        throw ParseError("field " + name + ": internalField has " +
+                         std::to_string(internal.size() / static_cast<std::size_t>(nComponents)) +
+                         " values, expected " + std::to_string(n));
+    return expand(internal, internalUniform, nComponents, n);
+}
+
+std::vector<double> FieldData::patchValues(std::size_t i, std::size_t size) const {
+    const PatchFieldData& p = patches.at(i);
+    if (!p.hasValue) return {};
+    return expand(p.value, p.valueUniform, nComponents, size);
+}
+
+const PatchFieldData* FieldData::findPatch(const std::string& n) const {
+    for (const auto& p : patches)
+        if (p.name == n) return &p;
+    return nullptr;
+}
+
+const Dictionary* findPatchEntry(const Dictionary& bf, const PatchInfo& patch) {
+    if (const Entry* e = bf.findEntry(patch.name, false, false); e && e->isDict()) return &e->dict();
+    for (const auto& g : patch.groups)
+        if (const Entry* e = bf.findEntry(g, false, false); e && e->isDict()) return &e->dict();
+    if (const Entry* e = bf.findEntry(patch.name, false, true); e && e->isDict()) return &e->dict();
+    return nullptr;
+}
+
+std::vector<double> readPatchEntry(const Dictionary& d, const std::string& key, int nComp, std::size_t size) {
+    TokenStream ts(d.lookupStream(key), d.sourceName() + ": " + d.path() + "/" + key);
+    bool uniform = true;
+    std::vector<double> v;
+    readFieldValue(ts, nComp, uniform, v);
+    ts.expectEnd();
+    if (!uniform && v.size() != size * static_cast<std::size_t>(nComp))
+        ts.error("has " + std::to_string(v.size() / static_cast<std::size_t>(nComp)) + " values, patch has " +
+                 std::to_string(size) + " faces");
+    return expand(v, uniform, nComp, size);
+}
+
+FieldData readField(const std::string& path, const std::vector<PatchInfo>* patches,
+                    const std::vector<label>* patchSizes, long long nValues, const ParseOptions& opts) {
+    FileHeader h;
+    Dictionary d = readDictionary(path, opts, &h);
+    FieldData f;
+    f.name = h.object.empty() ? fs::path(path).filename().string() : h.object;
+    if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".gz") == 0) f.name.resize(f.name.size() - 3);
+    f.className = h.className;
+    f.nComponents = fieldComponents(h.className);
+    if (f.nComponents == 0) throw ParseError(path + ": unsupported field class '" + h.className + "'");
+
+    const std::string ctx = d.sourceName();
+    if (d.found("dimensions")) f.dimensions = d.get<DimensionSet>("dimensions");
+
+    {
+        TokenStream ts(d.lookupStream("internalField"), ctx + ": internalField");
+        readFieldValue(ts, f.nComponents, f.internalUniform, f.internal);
+        ts.expectEnd();
+        if (!f.internalUniform && nValues >= 0 &&
+            f.internal.size() != static_cast<std::size_t>(nValues) * static_cast<std::size_t>(f.nComponents)) {
+            throw ParseError(ctx + ": internalField has " +
+                             std::to_string(f.internal.size() / static_cast<std::size_t>(f.nComponents)) +
+                             " values but the mesh has " + std::to_string(nValues));
+        }
+    }
+
+    f.boundaryField = d.subDict("boundaryField");
+    for (const Entry* e : d.entries()) {
+        const std::string& k = e->keyword();
+        if (k == "dimensions" || k == "internalField" || k == "boundaryField") continue;
+        if (e->isDict())
+            f.extra.set(k, e->dict());
+        else
+            f.extra.set(k, e->stream());
+    }
+
+    if (patches) {
+        for (std::size_t i = 0; i < patches->size(); ++i) {
+            const PatchInfo& pi = (*patches)[i];
+            const Dictionary* pd = findPatchEntry(f.boundaryField, pi);
+            if (!pd) throw ParseError(ctx + ": boundaryField has no entry for patch '" + pi.name + "'");
+            PatchFieldData p;
+            p.name = pi.name;
+            p.dict = *pd;
+            p.type = pd->get<std::string>("type");
+            if (pd->found("value")) {
+                TokenStream ts(pd->lookupStream("value"), ctx + ": boundaryField/" + pi.name + "/value");
+                readFieldValue(ts, f.nComponents, p.valueUniform, p.value);
+                ts.expectEnd();
+                p.hasValue = true;
+                // Fields on empty patches have no values ("nonuniform 0()").
+                if (patchSizes && i < patchSizes->size() && !p.valueUniform && p.type != "empty" &&
+                    p.value.size() !=
+                        static_cast<std::size_t>((*patchSizes)[i]) * static_cast<std::size_t>(f.nComponents)) {
+                    throw ParseError(ctx + ": boundaryField/" + pi.name + "/value has " +
+                                     std::to_string(p.value.size() / static_cast<std::size_t>(f.nComponents)) +
+                                     " values but the patch has " + std::to_string((*patchSizes)[i]) + " faces");
+                }
+            }
+            f.patches.push_back(std::move(p));
+        }
+    }
+    return f;
+}
+
+void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
+    std::string s = fileHeader(f.className, location, f.name, opts);
+    s += "dimensions      " + f.dimensions.toString() + ";\n\n";
+    s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
+    if (!f.extra.empty()) {
+        writeDictionary(s, f.extra, 0, opts);
+        s += "\n";
+    }
+    s += "boundaryField\n{\n";
+    if (!f.patches.empty()) {
+        for (const auto& p : f.patches) {
+            s += "    " + p.name + "\n    {\n";
+            Dictionary d;
+            d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
+            for (const Entry* e : p.dict.entries()) {
+                if (e->keyword() == "type" || e->keyword() == "value") continue;
+                if (e->isDict())
+                    d.set(e->keyword(), e->dict());
+                else
+                    d.set(e->keyword(), e->stream());
+            }
+            writeDictionary(s, d, 8, opts);
+            if (p.hasValue) {
+                s += "        value           " +
+                     fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
+            }
+            s += "    }\n";
+        }
+    } else {
+        writeDictionary(s, f.boundaryField, 4, opts);
+    }
+    s += "}\n";
+    s += fileFooter();
+    writeFileContents(path, s, opts.compress);
+}
+
+}  // namespace vela::io

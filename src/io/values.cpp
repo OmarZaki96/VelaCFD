@@ -1,0 +1,349 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/io/values.hpp"
+
+#include <cmath>
+#include <cstdlib>
+#include <sstream>
+
+#include "vela/io/lexer.hpp"
+
+namespace vela::io {
+
+// ---- TokenStream ---------------------------------------------------------------
+
+const Token& TokenStream::peek() const {
+    if (eof()) error("unexpected end of entry");
+    return (*toks_)[pos_];
+}
+
+const Token& TokenStream::next() {
+    if (eof()) error("unexpected end of entry");
+    return (*toks_)[pos_++];
+}
+
+void TokenStream::expectPunct(char c) {
+    const Token& t = next();
+    if (!t.isPunct(c)) error(std::string("expected '") + c + "', found '" + t.toString() + "'");
+}
+
+void TokenStream::expectEnd() const {
+    if (!eof()) error("unexpected trailing tokens: '" + (*toks_)[pos_].toString() + "'");
+}
+
+void TokenStream::error(const std::string& msg) const {
+    std::ostringstream os;
+    os << context_;
+    if (!toks_->empty()) {
+        const std::size_t i = pos_ < toks_->size() ? pos_ : toks_->size() - 1;
+        if ((*toks_)[i].line > 0) os << " (line " << (*toks_)[i].line << ")";
+    }
+    os << ": " << msg;
+    throw ParseError(os.str());
+}
+
+// ---- scalar/label/bool/string ---------------------------------------------------
+
+void readValue(TokenStream& ts, double& v) {
+    const Token& t = ts.next();
+    if (t.isNumber()) {
+        v = t.number();
+        return;
+    }
+    if (t.isWord()) {
+        // OpenFOAM accepts these spellings for special values.
+        if (t.text == "GREAT" || t.text == "great") {
+            v = 1e15;
+            return;
+        }
+        if (t.text == "VGREAT" || t.text == "vGreat") {
+            v = 1e300;
+            return;
+        }
+        if (t.text == "SMALL" || t.text == "small") {
+            v = 1e-15;
+            return;
+        }
+        if (t.text == "VSMALL" || t.text == "vSmall") {
+            v = 1e-300;
+            return;
+        }
+        if (t.text == "inf" || t.text == "Inf") {
+            v = HUGE_VAL;
+            return;
+        }
+        if (t.text == "-inf" || t.text == "-Inf") {
+            v = -HUGE_VAL;
+            return;
+        }
+        if (t.text == "nan" || t.text == "NaN") {
+            v = std::nan("");
+            return;
+        }
+    }
+    ts.error("expected a number, found '" + t.toString() + "'");
+}
+
+void readValue(TokenStream& ts, float& v) {
+    double d = 0;
+    readValue(ts, d);
+    v = static_cast<float>(d);
+}
+
+void readValue(TokenStream& ts, std::int64_t& v) {
+    const Token& t = ts.next();
+    if (t.isLabel()) {
+        v = t.labelValue;
+        return;
+    }
+    if (t.isScalar() && std::floor(t.scalarValue) == t.scalarValue) {
+        v = static_cast<std::int64_t>(t.scalarValue);
+        return;
+    }
+    ts.error("expected an integer, found '" + t.toString() + "'");
+}
+
+void readValue(TokenStream& ts, std::int32_t& v) {
+    std::int64_t w = 0;
+    readValue(ts, w);
+    if (w > INT32_MAX || w < INT32_MIN) ts.error("integer out of 32-bit range");
+    v = static_cast<std::int32_t>(w);
+}
+
+bool parseSwitch(const std::string& w, bool& out) {
+    if (w == "on" || w == "yes" || w == "true" || w == "y" || w == "t" || w == "any") {
+        out = true;
+        return true;
+    }
+    if (w == "off" || w == "no" || w == "false" || w == "n" || w == "f" || w == "none") {
+        out = false;
+        return true;
+    }
+    return false;
+}
+
+void readValue(TokenStream& ts, bool& v) {
+    const Token& t = ts.next();
+    if (t.isLabel()) {
+        v = t.labelValue != 0;
+        return;
+    }
+    if (t.isStringOrWord() && parseSwitch(t.text, v)) return;
+    ts.error("expected a switch (on/off, yes/no, true/false), found '" + t.toString() + "'");
+}
+
+void readValue(TokenStream& ts, std::string& v) {
+    const Token& t = ts.next();
+    if (t.isStringOrWord()) {
+        v = t.text;
+        return;
+    }
+    if (t.isNumber()) {  // e.g. a time name used as a word
+        v = t.toString();
+        return;
+    }
+    ts.error("expected a word, found '" + t.toString() + "'");
+}
+
+void readValue(TokenStream& ts, Vec3& v) {
+    ts.expectPunct('(');
+    double x = 0, y = 0, z = 0;
+    readValue(ts, x);
+    readValue(ts, y);
+    readValue(ts, z);
+    ts.expectPunct(')');
+    v = Vec3(static_cast<scalar>(x), static_cast<scalar>(y), static_cast<scalar>(z));
+}
+
+// ---- dimensions -------------------------------------------------------------------
+
+bool DimensionSet::dimensionless() const {
+    for (double e : exponents)
+        if (e != 0.0) return false;
+    return true;
+}
+
+std::string DimensionSet::toString() const {
+    std::ostringstream os;
+    os << '[';
+    for (std::size_t i = 0; i < exponents.size(); ++i) {
+        if (i) os << ' ';
+        os << exponents[i];
+    }
+    os << ']';
+    return os.str();
+}
+
+namespace {
+
+// Base-unit exponents [kg m s K mol A cd] of a named unit; false if unknown.
+bool unitExponents(const std::string& u, std::array<double, 7>& e) {
+    e = {};
+    if (u == "kg")
+        e[0] = 1;
+    else if (u == "m")
+        e[1] = 1;
+    else if (u == "s")
+        e[2] = 1;
+    else if (u == "K")
+        e[3] = 1;
+    else if (u == "mol" || u == "kmol")
+        e[4] = 1;
+    else if (u == "A")
+        e[5] = 1;
+    else if (u == "cd")
+        e[6] = 1;
+    else if (u == "N")
+        e = {1, 1, -2, 0, 0, 0, 0};
+    else if (u == "Pa")
+        e = {1, -1, -2, 0, 0, 0, 0};
+    else if (u == "J")
+        e = {1, 2, -2, 0, 0, 0, 0};
+    else if (u == "W")
+        e = {1, 2, -3, 0, 0, 0, 0};
+    else if (u == "rad" || u == "sr" || u == "%" || u == "-" || u == "1") {
+    } else
+        return false;
+    return true;
+}
+
+// Parse a unit expression such as "m^2/s", "kg/m^3", "kg m^-1 s^-2".
+void parseUnitExpr(const std::string& expr, std::array<double, 7>& total, TokenStream& ts) {
+    double sign = 1.0;
+    std::size_t i = 0;
+    const std::size_t n = expr.size();
+    while (i < n) {
+        const char c = expr[i];
+        if (c == ' ' || c == '*') {
+            ++i;
+            continue;
+        }
+        if (c == '/') {
+            sign = -1.0;
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        while (j < n && expr[j] != ' ' && expr[j] != '*' && expr[j] != '/' && expr[j] != '^') ++j;
+        const std::string unit = expr.substr(i, j - i);
+        double power = 1.0;
+        if (j < n && expr[j] == '^') {
+            std::size_t k = j + 1;
+            while (k < n && expr[k] != ' ' && expr[k] != '*' && expr[k] != '/') ++k;
+            power = std::strtod(expr.substr(j + 1, k - j - 1).c_str(), nullptr);
+            j = k;
+        }
+        std::array<double, 7> e{};
+        if (!unitExponents(unit, e)) ts.error("unknown unit '" + unit + "' in dimensions");
+        for (std::size_t d = 0; d < 7; ++d) total[d] += sign * power * e[d];
+        sign = 1.0;
+        i = j;
+    }
+}
+
+}  // namespace
+
+DimensionSet readDimensions(TokenStream& ts) {
+    ts.expectPunct('[');
+    std::vector<double> numbers;
+    std::string unitText;
+    bool allNumbers = true;
+    while (!ts.peek().isPunct(']')) {
+        const Token& t = ts.next();
+        if (t.isNumber()) {
+            numbers.push_back(t.number());
+            unitText += t.toString();
+            unitText += ' ';
+        } else if (t.isWord() || t.isPunct('/') || t.isPunct('*') || t.isPunct('-')) {
+            allNumbers = false;
+            unitText += t.toString();
+            if (!t.isPunct()) unitText += ' ';
+        } else {
+            ts.error("unexpected '" + t.toString() + "' in dimensions");
+        }
+    }
+    ts.next();  // ']'
+    DimensionSet d;
+    if (allNumbers) {
+        if (numbers.size() != 7 && numbers.size() != 5 && !numbers.empty())
+            ts.error("dimensions need 5 or 7 exponents");
+        for (std::size_t i = 0; i < numbers.size(); ++i) d.exponents[i] = numbers[i];
+    } else {
+        parseUnitExpr(unitText, d.exponents, ts);
+    }
+    return d;
+}
+
+void readValue(TokenStream& ts, DimensionSet& v) { v = readDimensions(ts); }
+
+// ---- field values -------------------------------------------------------------------
+
+namespace {
+
+void readTuple(TokenStream& ts, int nComp, std::vector<double>& out) {
+    if (nComp == 1) {
+        double v = 0;
+        readValue(ts, v);
+        out.push_back(v);
+        return;
+    }
+    ts.expectPunct('(');
+    for (int k = 0; k < nComp; ++k) {
+        double v = 0;
+        readValue(ts, v);
+        out.push_back(v);
+    }
+    ts.expectPunct(')');
+}
+
+}  // namespace
+
+void readFieldValue(TokenStream& ts, int nComp, bool& uniform, std::vector<double>& values) {
+    values.clear();
+    const Token& first = ts.peek();
+    if (first.isWord("uniform")) {
+        ts.next();
+        uniform = true;
+        readTuple(ts, nComp, values);
+        return;
+    }
+    if (first.isWord("nonuniform")) {
+        ts.next();
+        uniform = false;
+        const Token& t = ts.peek();
+        if (t.isCompound()) {
+            const CompoundList& c = *ts.next().compound;
+            if (c.nComponents != nComp)
+                ts.error("field has " + c.typeName + " but " + std::to_string(nComp) + " components were expected");
+            if (c.isLabel) {
+                values.assign(c.labels.begin(), c.labels.end());
+            } else {
+                values = c.data;
+            }
+            return;
+        }
+        if (t.isWord() && t.text.compare(0, 5, "List<") == 0) ts.next();
+        // Generic list: "N(...)", "(...)" or "N{v}"
+        long long count = -1;
+        if (ts.peek().isLabel()) count = static_cast<long long>(ts.next().labelValue);
+        const Token& open = ts.next();
+        if (open.isPunct('{') && count >= 0) {
+            std::vector<double> one;
+            readTuple(ts, nComp, one);
+            ts.expectPunct('}');
+            for (long long i = 0; i < count; ++i) values.insert(values.end(), one.begin(), one.end());
+            return;
+        }
+        if (!open.isPunct('(')) ts.error("expected a list after 'nonuniform'");
+        while (!ts.peek().isPunct(')')) readTuple(ts, nComp, values);
+        ts.next();
+        if (count >= 0 && static_cast<long long>(values.size()) != count * nComp)
+            ts.error("nonuniform list size mismatch");
+        return;
+    }
+    // Bare value, as accepted by some boundary conditions.
+    uniform = true;
+    readTuple(ts, nComp, values);
+}
+
+}  // namespace vela::io
