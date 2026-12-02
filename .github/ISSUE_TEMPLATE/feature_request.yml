@@ -1,0 +1,45 @@
+name: Feature request
+description: Propose a new capability, solver, model or improvement.
+title: "[Feature]: "
+labels: ["type:feature", "status:needs-triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or motivation
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should it work? For numerics, include references (papers, OpenFOAM source) where possible.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - OpenFOAM case I/O
+        - Mesh
+        - Numerics / schemes
+        - Linear solvers
+        - Application solvers
+        - Turbulence models
+        - Boundary conditions
+        - CUDA / performance
+        - Build / packaging
+        - Documentation
+        - Other
+  - type: checkboxes
+    id: contribute
+    attributes:
+      label: Contribution
+      options:
+        - label: I would be willing to open a pull request for this.
