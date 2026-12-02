@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/mesh/geometry.hpp"
 #include "vela/models/momentum_transport.hpp"
 
 namespace vela::models {
@@ -38,6 +39,18 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
                       const std::vector<bool>& wallFunctionPatch);
 
+// Distance from each cell centre and boundary face centre to the nearest
+// wall (patches of type wall), as OpenFOAM wallDist with the meshWave method
+// and correctWalls: a face-cell wave of the nearest wall-face centre, with
+// (if correctWalls) exact distances for the cells that share a face or a
+// point with a wall.
+// Boundary values include OpenFOAM's +SMALL (so wall faces are not 0).
+struct WallDistance {
+    std::vector<scalar> cells;     // [nCells]
+    std::vector<scalar> boundary;  // [nBoundaryFaces]
+};
+WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true);
+
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
     scalar Cmu = 0.09, kappa = 0.41, E = 9.8;
@@ -58,6 +71,9 @@ public:
     void updateNuEff();
     // nut/sigma + nu on cells and boundary faces (DkEff, DepsilonEff, ...).
     fv::volScalarField diffusivity(const std::string& name, scalar sigma) const;
+    // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
+    // (ddt only for transient runs).
+    fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
     // Equation relaxation and solution with the "<name>[Final]" settings.
     void relax(fv::fvScalarMatrix& eqn, bool finalIter) const;
     void solve(fv::fvScalarMatrix& eqn, bool finalIter);
@@ -108,6 +124,54 @@ private:
     fv::volScalarField k_, epsilon_;
     std::vector<label> nutWallPatches_;  // patches with nutkWallFunction
     std::vector<label> epsWallPatches_;  // patches with epsilonWallFunction
+};
+
+// k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
+// omegaWallFunction and kqRWallFunction, and the meshWave wall distance.
+class KOmegaSST : public EddyViscosity {
+public:
+    KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSST"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+
+    const fv::volScalarField& k() const { return k_; }
+    const fv::volScalarField& omega() const { return omega_; }
+    // Wall distance on cells and boundary faces.
+    const Array<scalar>& yCells() const { return yCells_; }
+    const Array<scalar>& yBoundary() const { return yBoundary_; }
+
+    // Public for nvcc (device lambdas).
+    // S2 = 2 |symm(grad U)|^2 on cells and boundary faces.
+    void strainRate(const fv::volTensorField& gradU, fv::volScalarField& S2) const;
+    // Blending functions on cells and boundary faces.
+    void F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const;
+    // F2, times F3 when the F3 switch is on.
+    void F23(fv::volScalarField& F23) const;
+    // F1*(psi1 - psi2) + psi2 blended diffusivity alpha(F1)*nut + nu.
+    fv::volScalarField blendedDiffusivity(const std::string& name, const fv::volScalarField& F1, scalar a1,
+                                          scalar a2) const;
+    // nut = a1 k/max(a1 omega, b1 F23 sqrt(S2)), then the nut wall functions.
+    void correctNut(const fv::volScalarField& S2);
+    // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
+    void omegaWallFunction(Array<scalar>& G);
+
+private:
+    scalar alphaK1_ = 0.85, alphaK2_ = 1.0, alphaOmega1_ = 0.5, alphaOmega2_ = 0.856;
+    scalar gamma1_ = scalar(5.0 / 9.0), gamma2_ = 0.44, beta1_ = 0.075, beta2_ = 0.0828, betaStar_ = 0.09;
+    scalar a1_ = 0.31, b1_ = 1.0, c1_ = 10.0;
+    bool F3_ = false;
+    scalar kInf_ = 0, omegaInf_ = 0;  // decay control (0 when off)
+    scalar kMin_ = 1e-15, omegaMin_ = 1e-15;
+    io::FieldData kData_, omegaData_;
+    fv::volScalarField k_, omega_;
+    Array<scalar> yCells_, yBoundary_;
+    std::vector<label> nutWallPatches_;    // patches with nutkWallFunction
+    std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
+    // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
+    Array<scalar> wallBeta1_, wallBlended_;
 };
 
 }  // namespace vela::models

@@ -1,0 +1,416 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// k-omega SST, following OpenFOAM v1912 kOmegaSSTBase and
+// omegaWallFunction. Blending functions, eddy viscosity and diffusivities
+// are evaluated on cells and boundary faces, as OpenFOAM's volScalarField
+// expressions are, because the boundary values enter the face diffusivities
+// of the k and omega equations. All field work runs in device kernels.
+#include <cmath>
+#include <stdexcept>
+
+#include "ras_util.hpp"
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/models/ras.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::models {
+
+using detail::coeff;
+using detail::devTwoSymmDdot;
+using detail::maxS;
+using detail::minS;
+using detail::readModelField;
+
+namespace {
+
+VELA_HD inline scalar sqrS(scalar a) { return a * a; }
+
+// 2*magSqr(symm(g)), with OpenFOAM's symmTensor magSqr.
+VELA_HD inline scalar twoMagSqrSymm(const Tensor& g) {
+    const scalar xy = scalar(0.5) * (g.xy + g.yx), xz = scalar(0.5) * (g.xz + g.zx), yz = scalar(0.5) * (g.yz + g.zy);
+    return 2 * (sqrS(g.xx) + 2 * sqrS(xy) + 2 * sqrS(xz) + sqrS(g.yy) + 2 * sqrS(yz) + sqrS(g.zz));
+}
+
+struct SstCoeffs {
+    scalar betaStar, alphaOmega2, nu;
+    bool F3;
+};
+
+// kOmegaSSTBase::F1 for one cell or face.
+VELA_HD inline scalar blendF1(const SstCoeffs& c, scalar k, scalar omega, scalar y, scalar CDkOmega) {
+    const scalar CDkOmegaPlus = maxS(CDkOmega, scalar(1.0e-10));
+    const scalar arg1 =
+        minS(minS(maxS((scalar(1) / c.betaStar) * std::sqrt(k) / (omega * y), scalar(500) * c.nu / (sqrS(y) * omega)),
+                  (4 * c.alphaOmega2) * k / (CDkOmegaPlus * sqrS(y))),
+             scalar(10));
+    return std::tanh(sqrS(sqrS(arg1)));
+}
+
+// kOmegaSSTBase::F23 (F2, times F3 if enabled) for one cell or face.
+VELA_HD inline scalar blendF23(const SstCoeffs& c, scalar k, scalar omega, scalar y) {
+    const scalar arg2 =
+        minS(maxS((scalar(2) / c.betaStar) * std::sqrt(k) / (omega * y), scalar(500) * c.nu / (sqrS(y) * omega)),
+             scalar(100));
+    scalar f = std::tanh(sqrS(arg2));
+    if (c.F3) {
+        const scalar arg3 = minS(150 * c.nu / (omega * sqrS(y)), scalar(10));
+        f *= 1 - std::tanh(sqrS(sqrS(arg3)));
+    }
+    return f;
+}
+
+}  // namespace
+
+KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
+    : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), omega_(readModelField(mc, "omega", omegaData_)) {
+    alphaK1_ = coeff(coeffs, "alphaK1", alphaK1_);
+    alphaK2_ = coeff(coeffs, "alphaK2", alphaK2_);
+    alphaOmega1_ = coeff(coeffs, "alphaOmega1", alphaOmega1_);
+    alphaOmega2_ = coeff(coeffs, "alphaOmega2", alphaOmega2_);
+    gamma1_ = coeff(coeffs, "gamma1", gamma1_);
+    gamma2_ = coeff(coeffs, "gamma2", gamma2_);
+    beta1_ = coeff(coeffs, "beta1", beta1_);
+    beta2_ = coeff(coeffs, "beta2", beta2_);
+    betaStar_ = coeff(coeffs, "betaStar", betaStar_);
+    a1_ = coeff(coeffs, "a1", a1_);
+    b1_ = coeff(coeffs, "b1", b1_);
+    c1_ = coeff(coeffs, "c1", c1_);
+    F3_ = coeffs.getOrDefault<bool>("F3", false);
+    if (coeffs.getOrDefault<bool>("decayControl", false)) {
+        kInf_ = coeff(coeffs, "kInf", 0);
+        omegaInf_ = coeff(coeffs, "omegaInf", 0);
+    }
+
+    const auto& patches = mc.U.context().patches();
+    const label nIn = polyMesh_.nInternalFaces();
+    std::vector<bool> omegaWall(patches.size(), false);
+    std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    std::vector<scalar> blended(beta1.size(), 0);
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const std::string& nt = nutData_.patches[i].type;
+        const std::string& ot = omegaData_.patches[i].type;
+        const std::string& kt = kData_.patches[i].type;
+        if (nt == "nutkWallFunction") {
+            nutWallPatches_.push_back(static_cast<label>(i));
+        } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
+            throw std::runtime_error("kOmegaSST: nut boundary condition " + nt + " on patch " + patches[i].name +
+                                     " is not implemented (use nutkWallFunction)");
+        }
+        if (ot == "omegaWallFunction") {
+            omegaWall[i] = true;
+            omegaWallPatches_.push_back(static_cast<label>(i));
+            const io::Dictionary& d = omegaData_.patches[i].dict;
+            const scalar b = coeff(d, "beta1", scalar(0.075));
+            const scalar bl = d.getOrDefault<bool>("blended", true) ? scalar(1) : scalar(0);
+            for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
+                beta1[f - nIn] = b;
+                blended[f - nIn] = bl;
+            }
+        } else if (ot.find("WallFunction") != std::string::npos) {
+            throw std::runtime_error("kOmegaSST: omega boundary condition " + ot + " is not implemented");
+        }
+        if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
+            throw std::runtime_error("kOmegaSST: k boundary condition " + kt + " is not implemented");
+        }
+        if ((omegaWall[i] || nt == "nutkWallFunction") && patches[i].type != "wall") {
+            throw std::runtime_error("kOmegaSST: wall function on patch " + patches[i].name +
+                                     ", which is not of type wall");
+        }
+    }
+    wallBeta1_.assign(beta1);
+    wallBlended_.assign(blended);
+    const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall);
+    // fvSchemes wallDist (OpenFOAM requires it; meshWave is assumed if absent).
+    bool correctWalls = true;
+    if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
+        const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
+        if (method != "meshWave") {
+            throw std::runtime_error("kOmegaSST: wallDist method " + method + " is not implemented (use meshWave)");
+        }
+        correctWalls = wd->getOrDefault<bool>("correctWalls", true);
+    }
+    const WallDistance wd = meshWaveWallDistance(polyMesh_, geom, correctWalls);
+    yCells_.assign(wd.cells);
+    yBoundary_.assign(wd.boundary);
+
+    bound(k_, kMin_);
+    bound(omega_, omegaMin_);
+}
+
+void KOmegaSST::validate() {
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    fv::volScalarField S2(k_.context(), "S2", scalar(0), "calculated");
+    strainRate(gradU, S2);
+    correctNut(S2);
+}
+
+void KOmegaSST::storeOldTimes() {
+    k_.storeOldTime();
+    omega_.storeOldTime();
+}
+
+void KOmegaSST::strainRate(const fv::volTensorField& gradU, fv::volScalarField& S2) const {
+    const Tensor* gi = gradU.internal().data();
+    const Tensor* gb = gradU.boundary().data();
+    scalar* si = S2.internal().data();
+    scalar* sb = S2.boundary().data();
+    parallel_for(S2.internal().size(), VELA_LAMBDA(label c) { si[c] = twoMagSqrSymm(gi[c]); });
+    parallel_for(S2.boundary().size(), VELA_LAMBDA(label b) { sb[b] = twoMagSqrSymm(gb[b]); });
+}
+
+void KOmegaSST::F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const {
+    const fv::FvView v = k_.context().view();
+    const SstCoeffs sc{betaStar_, alphaOmega2_, nu_, F3_};
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* wb = omega_.boundary().data();
+    const scalar* yi = yCells_.data();
+    const scalar* yb = yBoundary_.data();
+    const scalar* cdi = CDkOmega.internal().data();
+    const scalar* cdb = CDkOmega.boundary().data();
+    scalar* fi = F1.internal().data();
+    scalar* fb = F1.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { fi[c] = blendF1(sc, ki[c], wi[c], yi[c], cdi[c]); });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            fb[b] = v.boundaryActive[b] != 0 ? blendF1(sc, kb[b], wb[b], yb[b], cdb[b]) : scalar(0);
+        });
+}
+
+void KOmegaSST::F23(fv::volScalarField& F23) const {
+    const fv::FvView v = k_.context().view();
+    const SstCoeffs sc{betaStar_, alphaOmega2_, nu_, F3_};
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* wb = omega_.boundary().data();
+    const scalar* yi = yCells_.data();
+    const scalar* yb = yBoundary_.data();
+    scalar* fi = F23.internal().data();
+    scalar* fb = F23.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { fi[c] = blendF23(sc, ki[c], wi[c], yi[c]); });
+    parallel_for(
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { fb[b] = v.boundaryActive[b] != 0 ? blendF23(sc, kb[b], wb[b], yb[b]) : scalar(0); });
+}
+
+fv::volScalarField KOmegaSST::blendedDiffusivity(const std::string& name, const fv::volScalarField& F1, scalar a1,
+                                                 scalar a2) const {
+    fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
+    const scalar nu = nu_, da = a1 - a2;
+    const scalar* ni = nut_.internal().data();
+    const scalar* nb = nut_.boundary().data();
+    const scalar* fi = F1.internal().data();
+    const scalar* fb = F1.boundary().data();
+    scalar* di = D.internal().data();
+    scalar* db = D.boundary().data();
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = (fi[c] * da + a2) * ni[c] + nu; });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = (fb[b] * da + a2) * nb[b] + nu; });
+    return D;
+}
+
+void KOmegaSST::correctNut(const fv::volScalarField& S2) {
+    const fv::FvView v = k_.context().view();
+    fv::volScalarField F(k_.context(), "F23", scalar(0), "calculated");
+    F23(F);
+    const scalar a1 = a1_, b1 = b1_;
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* wb = omega_.boundary().data();
+    const scalar* fi = F.internal().data();
+    const scalar* fb = F.boundary().data();
+    const scalar* si = S2.internal().data();
+    const scalar* sb = S2.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) { ni[c] = a1 * ki[c] / maxS(a1 * wi[c], b1 * fi[c] * std::sqrt(si[c])); });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            nb[b] = v.boundaryActive[b] != 0 ? a1 * kb[b] / maxS(a1 * wb[b], b1 * fb[b] * std::sqrt(sb[b])) : scalar(0);
+        });
+    nutkWallFunction(k_, nutWallPatches_);
+    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    nut_.correctBoundaryConditions();
+    updateNuEff();
+}
+
+void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
+    if (wall_.nWallCells == 0) return;
+    const FvMeshView m = k_.context().mesh().view();
+    const scalar nu = nu_, kappa = wf_.kappa, ypl = wf_.yPlusLam();
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* y = wall_.y.data();
+    const scalar* bt = wallBeta1_.data();
+    const scalar* bl = wallBlended_.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* nutb = nut_.boundary().data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    const label* cells = wall_.wallCells.data();
+    const label* off = wall_.wallOffsets.data();
+    const label* faces = wall_.wallFaces.data();
+    scalar* wi = omega_.internal().data();
+    scalar* g = G.data();
+    parallel_for(
+        wall_.nWallCells, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar w = scalar(1) / static_cast<scalar>(off[i + 1] - off[i]);
+            const scalar sk = std::sqrt(ki[c]);
+            scalar om = 0, gc = 0;
+            for (label j = off[i]; j < off[i + 1]; ++j) {
+                const label b = faces[j];
+                const label f = m.nInternalFaces + b;
+                const scalar yPlus = Cmu25 * y[b] * sk / nu;
+                const scalar omegaVis = 6 * nu / (bt[b] * sqrS(y[b]));
+                const scalar omegaLog = sk / (Cmu25 * kappa * y[b]);
+                bool includeG = true;
+                if (bl[b] != 0) {
+                    om += w * std::sqrt(sqrS(omegaVis) + sqrS(omegaLog));
+                } else if (ypl < yPlus) {
+                    om += w * omegaLog;
+                } else {
+                    om += w * omegaVis;
+                    includeG = false;
+                }
+                if (includeG) {
+                    const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                    gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * sk / (kappa * y[b]);
+                }
+            }
+            wi[c] = om;
+            g[c] = gc;
+        });
+    scalar* wb = omega_.boundary().data();
+    for (label pi : omegaWallPatches_) {
+        const Patch& p = k_.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(p.size, VELA_LAMBDA(label i) { wb[bstart + i] = wi[m.owner[start + i]]; });
+        fixPatchValues(omega_, pi);
+    }
+}
+
+void KOmegaSST::correct(bool finalIter) {
+    const fv::FvView v = k_.context().view();
+    const label nc = v.m.nCells;
+    const fv::FvContext& ctx = k_.context();
+
+    const auto divU = fv::fvc::div(phi_);
+    fv::volScalarField S2(ctx, "S2", scalar(0), "calculated");
+    Array<scalar> GbyNu0(nc), G(nc);
+    {
+        const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+        strainRate(gradU, S2);
+        const Tensor* gu = gradU.internal().data();
+        const scalar* ni = nut_.internal().data();
+        scalar* g0 = GbyNu0.data();
+        scalar* g = G.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                g0[c] = devTwoSymmDdot(gu[c]);
+                g[c] = ni[c] * g0[c];
+            });
+    }
+    omegaWallFunction(G);
+
+    // CDkOmega = 2 alphaOmega2 (grad k & grad omega)/omega, then F1 and F23.
+    fv::volScalarField CDkOmega(ctx, "CDkOmega", scalar(0), "calculated");
+    {
+        const auto gk = fv::fvc::grad(k_, schemes_.grad("grad(" + k_.name() + ")"));
+        const auto gw = fv::fvc::grad(omega_, schemes_.grad("grad(" + omega_.name() + ")"));
+        const scalar ao2 = 2 * alphaOmega2_;
+        const Vec3* gki = gk.internal().data();
+        const Vec3* gkb = gk.boundary().data();
+        const Vec3* gwi = gw.internal().data();
+        const Vec3* gwb = gw.boundary().data();
+        const scalar* wi = omega_.internal().data();
+        const scalar* wb = omega_.boundary().data();
+        scalar* ci = CDkOmega.internal().data();
+        scalar* cb = CDkOmega.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ci[c] = ao2 * dot(gki[c], gwi[c]) / wi[c]; });
+        parallel_for(
+            v.nBoundaryFaces,
+            VELA_LAMBDA(label b) { cb[b] = v.boundaryActive[b] != 0 ? ao2 * dot(gkb[b], gwb[b]) / wb[b] : scalar(0); });
+    }
+    fv::volScalarField F1f(ctx, "F1", scalar(0), "calculated");
+    fv::volScalarField F23f(ctx, "F23", scalar(0), "calculated");
+    F1(CDkOmega, F1f);
+    F23(F23f);
+
+    const scalar* dU = divU.internal().data();
+    const scalar* f1 = F1f.internal().data();
+    const scalar* cd = CDkOmega.internal().data();
+    Array<scalar> sp(nc), susp(nc), susp2(nc), su(nc);
+    scalar* spp = sp.data();
+    scalar* susv = susp.data();
+    scalar* susv2 = susp2.data();
+    scalar* sup = su.data();
+
+    // Turbulent frequency equation.
+    {
+        const auto D = blendedDiffusivity("DomegaEff", F1f, alphaOmega1_, alphaOmega2_);
+        fv::fvScalarMatrix eqn = transportMatrix(omega_, D);
+        const scalar g1 = gamma1_, g2 = gamma2_, be1 = beta1_, be2 = beta2_, bs = betaStar_;
+        const scalar a1 = a1_, b1 = b1_, c1 = c1_, wInf = omegaInf_;
+        const scalar* wi = omega_.internal().data();
+        const scalar* f23 = F23f.internal().data();
+        const scalar* s2 = S2.internal().data();
+        const scalar* g0 = GbyNu0.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar gamma = f1[c] * (g1 - g2) + g2;
+                const scalar beta = f1[c] * (be1 - be2) + be2;
+                const scalar w = wi[c];
+                const scalar GbyNu = minS(g0[c], (c1 / a1) * bs * w * maxS(a1 * w, b1 * f23[c] * std::sqrt(s2[c])));
+                sup[c] = gamma * GbyNu + beta * sqrS(wInf);
+                susv[c] = (scalar(2) / scalar(3)) * gamma * dU[c];
+                spp[c] = beta * w;
+                susv2[c] = (f1[c] - scalar(1)) * cd[c] / w;
+            });
+        eqn += fv::fvm::SuSp(susp, omega_);
+        eqn += fv::fvm::Sp(sp, omega_);
+        eqn += fv::fvm::SuSp(susp2, omega_);
+        eqn.addSource(su, 1);
+        relax(eqn, finalIter);
+        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
+        solve(eqn, finalIter);
+        bound(omega_, omegaMin_);
+    }
+
+    // Turbulent kinetic energy equation.
+    {
+        const auto D = blendedDiffusivity("DkEff", F1f, alphaK1_, alphaK2_);
+        fv::fvScalarMatrix eqn = transportMatrix(k_, D);
+        const scalar bs = betaStar_, c1 = c1_, kwInf = betaStar_ * omegaInf_ * kInf_;
+        const scalar* ki = k_.internal().data();
+        const scalar* wi = omega_.internal().data();
+        const scalar* g = G.data();
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                sup[c] = minS(g[c], (c1 * bs) * ki[c] * wi[c]) + kwInf;
+                susv[c] = (scalar(2) / scalar(3)) * dU[c];
+                spp[c] = bs * wi[c];
+            });
+        eqn += fv::fvm::SuSp(susp, k_);
+        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSource(su, 1);
+        relax(eqn, finalIter);
+        solve(eqn, finalIter);
+        bound(k_, kMin_);
+    }
+
+    correctNut(S2);
+}
+
+std::vector<io::FieldData> KOmegaSST::writeData() const {
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_),
+            solvers::toFieldData(omega_, omegaData_)};
+}
+
+}  // namespace vela::models

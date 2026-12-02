@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validates velaSimple and velaPimple against a real OpenFOAM installation.
+# Validates velaSimple and velaPimple against a real OpenFOAM installation
+# (laminar, k-epsilon and k-omega SST).
 # Each case is generated from an OpenFOAM tutorial, run with OpenFOAM and with
 # VelaCFD, and the written fields are compared. Linear-solver tolerances are
 # tightened (1e-12, relTol 0) so that the comparison checks the
@@ -121,6 +122,42 @@ fd -entry endTime -set 0.002 "$c5/system/controlDict"
 fd -entry writeInterval -set 0.002 "$c5/system/controlDict"
 cases+=("pitzDailyKEpsilonPimple pimpleFoam velaPimple 0.002 U p phi k epsilon nut")
 
+# pitzDaily with k-omega SST (the simpleFoam tutorial ships 0/omega and the
+# wallDist scheme), from the same kind of non-uniform start.
+c7s="$WORK/pitzDailyKOmegaSSTStart"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c7s"
+fd -entry functions -remove "$c7s/system/controlDict" || true
+fd -entry RAS/RASModel -set kOmegaSST "$c7s/constant/turbulenceProperties"
+tight "$c7s" p '"(U|k|epsilon|omega|f|v2)"'
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c7s/system/fvSchemes"
+fd -entry "divSchemes/div(phi,omega)" -set "bounded Gauss upwind" "$c7s/system/fvSchemes"
+fd -entry endTime -set 3 "$c7s/system/controlDict"
+fd -entry writeInterval -set 3 "$c7s/system/controlDict"
+(cd "$c7s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyKOmegaSSTStart: simpleFoam failed"; tail "$c7s/log.simpleFoam"; exit 1; }
+c7="$WORK/pitzDailyKOmegaSST"
+newCase "$c7s" "$c7"
+rm -rf "$c7/0" && cp -r "$c7s/3" "$c7/0" && rm -rf "$c7/0/uniform"
+cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c7/system/fvSchemes"
+fd -entry endTime -set 10 "$c7/system/controlDict"
+fd -entry writeInterval -set 10 "$c7/system/controlDict"
+cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
+
+# Transient pitzDaily with k-omega SST: the pimpleFoam tutorial with omega
+# from the simpleFoam tutorial.
+c8="$WORK/pitzDailyKOmegaSSTPimple"
+newCase "$TUT/incompressible/pimpleFoam/RAS/pitzDaily" "$c8"
+fd -entry functions -remove "$c8/system/controlDict" || true
+cp "$TUT/incompressible/simpleFoam/pitzDaily/0/omega" "$c8/0/omega"
+fd -entry RAS/RASModel -set kOmegaSST "$c8/constant/turbulenceProperties"
+fd -entry "divSchemes/div(phi,omega)" -add "Gauss upwind" "$c8/system/fvSchemes"
+fd -entry wallDist -add "{ method meshWave; }" "$c8/system/fvSchemes"
+sed -i 's/"(U|k|epsilon)"/"(U|k|epsilon|omega)"/; s/"(U|k|epsilon)Final"/"(U|k|epsilon|omega)Final"/' "$c8/system/fvSolution"
+tight "$c8" p pFinal '"(U|k|epsilon|omega)"' '"(U|k|epsilon|omega)Final"'
+fd -entry endTime -set 0.002 "$c8/system/controlDict"
+fd -entry writeInterval -set 0.002 "$c8/system/controlDict"
+cases+=("pitzDailyKOmegaSSTPimple pimpleFoam velaPimple 0.002 U p phi k omega nut")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 for entry in "${cases[@]}"; do
@@ -143,25 +180,34 @@ for entry in "${cases[@]}"; do
     fi
 done
 
-# The k-epsilon pitzDaily tutorial as distributed (its own tolerances and
-# residualControl): both codes must converge, to the same solution within the
-# convergence criteria.
-c6="$WORK/pitzDailyTutorial"
-newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c6"
-fd -entry functions -remove "$c6/system/controlDict" || true
-(cd "$c6" && blockMesh > log.blockMesh 2>&1)
-v6="$WORK/pitzDailyTutorial_vela"
-rm -rf "$v6" && cp -r "$c6" "$v6"
-(cd "$c6" && simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailyTutorial: simpleFoam failed"; exit 1; }
-"$BUILD/velaSimple" -case "$v6" > "$v6/log.velaSimple" 2>&1 || { echo "pitzDailyTutorial: velaSimple failed"; fail=1; }
-nOF=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$c6/log.simpleFoam")
-nV=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$v6/log.velaSimple")
-echo "== pitzDailyTutorial (converged in $nV iterations, OpenFOAM $nOF)"
-if [ -z "$nOF" ] || [ -z "$nV" ]; then
-    echo "  not converged"; fail=1
-else
-    python3 "$HERE/compare_fields.py" "$v6/$nV" "$c6/$nOF" 5e-2 U p k epsilon nut || fail=1
-fi
+# The pitzDaily tutorial as distributed (its own tolerances and
+# residualControl), with k-epsilon and with k-omega SST: both codes must
+# converge, to the same solution within the convergence criteria. The two
+# runs follow different linear-solver paths, so the fields agree only to the
+# accuracy of the converged state (a few per cent where k and omega are
+# small).
+tutorial() {  # name RASModel tolerance fields...
+    local name=$1 model=$2 tol=$3; shift 3
+    local c6="$WORK/$name" v6="$WORK/${name}_vela"
+    newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c6"
+    fd -entry functions -remove "$c6/system/controlDict" || true
+    fd -entry RAS/RASModel -set "$model" "$c6/constant/turbulenceProperties"
+    (cd "$c6" && blockMesh > log.blockMesh 2>&1)
+    rm -rf "$v6" && cp -r "$c6" "$v6"
+    (cd "$c6" && simpleFoam > log.simpleFoam 2>&1) || { echo "$name: simpleFoam failed"; exit 1; }
+    "$BUILD/velaSimple" -case "$v6" > "$v6/log.velaSimple" 2>&1 || { echo "$name: velaSimple failed"; fail=1; }
+    local nOF nV
+    nOF=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$c6/log.simpleFoam")
+    nV=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$v6/log.velaSimple")
+    echo "== $name (converged in $nV iterations, OpenFOAM $nOF)"
+    if [ -z "$nOF" ] || [ -z "$nV" ]; then
+        echo "  not converged"; fail=1
+    else
+        python3 "$HERE/compare_fields.py" "$v6/$nV" "$c6/$nOF" "$tol" "$@" || fail=1
+    fi
+}
+tutorial pitzDailyTutorial kEpsilon 5e-2 U p k epsilon nut
+tutorial pitzDailyKOmegaSSTTutorial kOmegaSST 2e-1 U p k omega nut
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
 echo "== all solver validation checks passed"

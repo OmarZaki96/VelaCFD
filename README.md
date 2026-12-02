@@ -17,9 +17,9 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
 > **Status: early development.** Incompressible flow works, steady
 > (`velaSimple`, for simpleFoam cases) and transient (`velaPimple`, for
-> pimpleFoam/pisoFoam cases), laminar or with the k-epsilon model and
-> standard wall functions, matching OpenFOAM's results. k-omega SST comes
-> next. See the [roadmap](docs/roadmap.md).
+> pimpleFoam/pisoFoam cases), laminar or with the k-epsilon and k-omega SST
+> models and standard wall functions, matching OpenFOAM's results. See the
+> [roadmap](docs/roadmap.md).
 
 ## Running
 
