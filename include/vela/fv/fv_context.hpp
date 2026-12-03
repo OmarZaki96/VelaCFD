@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -37,6 +38,38 @@ struct FvView {
     }
 };
 
+template <class T>
+class VolField;
+template <class T>
+class SurfaceField;
+
+// Fields and time that boundary conditions look up by name (the part of
+// OpenFOAM's objectRegistry that patch fields use: totalPressure reads U and
+// phi, turbulent inlet conditions read U or k, Function1 conditions read the
+// time). Solvers and models register the fields they own; registered fields
+// must outlive their registration (remove() before destroying them).
+class FieldRegistry {
+public:
+    void setTime(double t) { time_ = t; }
+    double time() const { return time_; }
+
+    void add(const VolField<scalar>& f);
+    void add(const VolField<Vec3>& f);
+    void add(const SurfaceField<scalar>& f);
+    void remove(const std::string& name);
+
+    // Null if no field of that name and type is registered.
+    const VolField<scalar>* scalarField(const std::string& name) const;
+    const VolField<Vec3>* vectorField(const std::string& name) const;
+    const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
+
+private:
+    double time_ = 0;
+    std::map<std::string, const VolField<scalar>*> scalars_;
+    std::map<std::string, const VolField<Vec3>*> vectors_;
+    std::map<std::string, const SurfaceField<scalar>*> surfaces_;
+};
+
 // Everything fv operators need beyond the raw mesh: LDU matrix addressing,
 // empty-patch mask, correction vectors, cached least-squares data. Create
 // one per mesh and keep it alive (fields and matrices point to it).
@@ -61,6 +94,8 @@ public:
     bool solveDirection(int d) const { return solveDir_[d]; }
     // Builds the least-squares matrices on first use.
     void leastSquares() const;
+    // Registered fields and the current time, for boundary conditions.
+    FieldRegistry& registry() const { return registry_; }
 
 private:
     const FvMesh& mesh_;
@@ -69,6 +104,7 @@ private:
     Array<Vec3> corrVecs_;
     mutable Array<scalar> lsInvDd_;
     bool solveDir_[3] = {true, true, true};
+    mutable FieldRegistry registry_;
 };
 
 }  // namespace vela::fv

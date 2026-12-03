@@ -192,6 +192,130 @@ fd -entry writeInterval -set 3 "$c9/system/controlDict"
 fd -entry purgeWrite -set 0 "$c9/system/controlDict"
 cases+=("backwardFacingStep2D simpleFoam velaSimple 3 U p phi k omega nut")
 
+# --- 0.2 boundary conditions and schemes --------------------------------------
+# Each case switches a validated case to the new conditions or schemes and is
+# compared at the same tight tolerance (with its must-fail control).
+bc() {  # case field patch "dictionary body"
+    fd -entry "boundaryField/$3" -set "{ $4 }" "$1/0/$2"
+}
+
+# pitzDaily k-epsilon (from the non-uniform start): flow-rate inlet with a
+# Function1 table (the steady "time" is the iteration), total-pressure outlet
+# with pressureInletOutletVelocity, and turbulence inlet conditions.
+c11="$WORK/pitzDailyInletOutletBCs"
+newCase "$c4" "$c11"
+bc "$c11" U inlet "type flowRateInletVelocity; volumetricFlowRate table ((0 2.0e-4) (6 2.54e-4)); value uniform (10 0 0);"
+bc "$c11" U outlet "type pressureInletOutletVelocity; value uniform (0 0 0);"
+bc "$c11" p outlet "type totalPressure; p0 uniform 0; value uniform 0;"
+bc "$c11" k inlet "type turbulentIntensityKineticEnergyInlet; intensity 0.05; value uniform 0.375;"
+bc "$c11" epsilon inlet "type turbulentMixingLengthDissipationRateInlet; mixingLength 0.005; value uniform 14.855;"
+cases+=("pitzDailyInletOutletBCs simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily k-omega SST: surface-normal inlet with a ramp and a fixedMean
+# outlet pressure; then the frequency inlet, the intensity inlet and a scalar
+# freestream outlet for k. Two cases of 6 iterations: together the ramped
+# inlet velocity and the intensity inlet amplify round-off in nut near the
+# walls beyond the 1e-6 gate (each alone stays below 1e-7).
+c12="$WORK/pitzDailyKOmegaSSTInletRamp"
+newCase "$c7" "$c12"
+bc "$c12" U inlet "type surfaceNormalFixedValue; refValue uniform -10; ramp table ((0 0.5) (5 1)); value uniform (10 0 0);"
+bc "$c12" p outlet "type fixedMean; meanValue constant 0; value uniform 0;"
+c12b="$WORK/pitzDailyKOmegaSSTTurbulenceInlets"
+newCase "$c7" "$c12b"
+bc "$c12b" k inlet "type turbulentIntensityKineticEnergyInlet; intensity 0.05; value uniform 0.375;"
+bc "$c12b" k outlet "type freestream; freestreamValue uniform 0.375; value uniform 0.375;"
+bc "$c12b" omega inlet "type turbulentMixingLengthFrequencyInlet; mixingLength 0.005; value uniform 440.15;"
+for cc in "$c12" "$c12b"; do
+    fd -entry endTime -set 6 "$cc/system/controlDict"
+    fd -entry writeInterval -set 6 "$cc/system/controlDict"
+    cases+=("$(basename "$cc") simpleFoam velaSimple 6 U p phi k omega nut")
+done
+
+# Cavity lid driven by uniformFixedValue with a vector table (PISO).
+c13="$WORK/cavityUniformFixedValue"
+newCase "$c" "$c13"
+bc "$c13" U movingWall "type uniformFixedValue; uniformValue table ((0 (0 0 0)) (0.25 (1 0 0))); value uniform (0 0 0);"
+cases+=("cavityUniformFixedValue pimpleFoam velaPimple 0.5 U p phi")
+
+# Laminar pitzDaily with the vanAlbada, linearUpwindV and limitedLinearV
+# convection schemes for U. From a developed state (5 OpenFOAM iterations
+# with the tutorial scheme) and over 5 iterations only: limited schemes
+# switch on round-off where the flow is nearly uniform, and the differences
+# then grow by a factor of about 3 per iteration in either code.
+c14s="$WORK/pitzDailyLaminarStart"
+newCase "$c3" "$c14s"
+fd -entry endTime -set 5 "$c14s/system/controlDict"
+fd -entry writeInterval -set 5 "$c14s/system/controlDict"
+(cd "$c14s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyLaminarStart: simpleFoam failed"; tail "$c14s/log.simpleFoam"; exit 1; }
+for scheme in vanAlbada "linearUpwindV grad(U)" "limitedLinearV 1"; do
+    n=pitzDailyScheme_${scheme%% *}
+    cs="$WORK/$n"
+    newCase "$c14s" "$cs"
+    rm -rf "$cs/0" && cp -r "$c14s/5" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry "divSchemes/div(phi,U)" -set "bounded Gauss $scheme" "$cs/system/fvSchemes"
+    cases+=("$n simpleFoam velaSimple 5 U p phi")
+done
+
+# Axisymmetric laminar pipe flow on a 5-degree wedge, fixedMean outlet.
+c15="$WORK/wedgePipe"
+newCase "$c3" "$c15"
+rm -rf "$c15/0" && mkdir -p "$c15/0"
+fd -entry nu -set 1e-4 "$c15/constant/transportProperties"
+fd -entry endTime -set 30 "$c15/system/controlDict"
+fd -entry writeInterval -set 30 "$c15/system/controlDict"
+fd -entry SIMPLE/residualControl -remove "$c15/system/fvSolution"
+cat > "$c15/system/blockMeshDict" <<'MESH'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+// Pipe of radius 0.01 and length 0.1 along x; wedge of +-2.5 degrees about x.
+scale 1;
+vertices
+(
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822 -0.0004361939) (0 0.0099904822 -0.0004361939)
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822  0.0004361939) (0 0.0099904822  0.0004361939)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (40 12 1) simpleGrading (1 0.5 1) );
+edges ();
+boundary
+(
+    inlet  { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    wall   { type wall;  faces ((3 7 6 2)); }
+    front  { type wedge; faces ((0 3 2 1)); }
+    back   { type wedge; faces ((4 5 6 7)); }
+    axis   { type empty; faces ((0 1 5 4)); }
+);
+MESH
+cat > "$c15/0/U" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0.1 0 0);
+boundaryField
+{
+    inlet  { type fixedValue; value uniform (0.1 0 0); }
+    outlet { type zeroGradient; }
+    wall   { type noSlip; }
+    front  { type wedge; }
+    back   { type wedge; }
+    axis   { type empty; }
+}
+FIELD
+cat > "$c15/0/p" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    inlet  { type zeroGradient; }
+    outlet { type fixedMean; meanValue constant 0; value uniform 0; }
+    wall   { type zeroGradient; }
+    front  { type wedge; }
+    back   { type wedge; }
+    axis   { type empty; }
+}
+FIELD
+cases+=("wedgePipe simpleFoam velaSimple 30 U p phi")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -199,6 +323,8 @@ vela() {  # case-dir log-file
 }
 for entry in "${cases[@]}"; do
     read -r name ofSolver velaSolver t fields <<<"$entry"
+    # VELA_CASES=<regex>: run only the matching tight cases (development).
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && blockMesh > log.blockMesh 2>&1)
     v="$WORK/${name}_vela"
@@ -227,6 +353,11 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
 
 # Determinism gate: the same run twice gives identical bytes (binary
 # output); one ULP in nu gives different bytes.

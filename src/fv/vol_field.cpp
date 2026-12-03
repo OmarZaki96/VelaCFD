@@ -22,7 +22,30 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
         const PatchFieldSpec<T> spec = i < static_cast<label>(patches.size()) ? patches[i] : PatchFieldSpec<T>{};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
-    correctBoundaryConditions();
+    {
+        PatchUpdateArgs args;
+        args.internal = internal_.data();
+        args.boundary = boundary_.data();
+        for (auto& p : patches_) {
+            if (!p->updateOnConstruction()) continue;
+            p->update(args);
+            p->clearUpdated();
+        }
+    }
+    evaluateBoundaries();
+    // Conditions that start from the file's "value" entry.
+    for (label i = 0; i < np && i < static_cast<label>(patches.size()); ++i) {
+        const PatchField<T>& pf = *patches_[i];
+        const std::vector<T>& v = patches[i].value;
+        if (!pf.initialValueFromFile() || v.empty() || pf.size() == 0) continue;
+        if (v.size() != 1 && static_cast<label>(v.size()) != pf.size()) continue;
+        Array<T> tmp;
+        if (v.size() == 1)
+            fillArray(tmp, pf.size(), v[0]);
+        else
+            tmp.assign(v);
+        mem::copyBackendToBackend(boundary_.data() + pf.boundaryStart(), tmp.data(), sizeof(T) * pf.size());
+    }
 }
 
 template <class T>
@@ -34,12 +57,11 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformVa
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
         const std::string& pt = ctx.patches()[i].type;
-        const bool constraint = pt == "empty" || pt == "symmetryPlane" || pt == "symmetry";
-        spec.type = constraint ? pt : defaultPatchType;
+        spec.type = isConstraintPatchType(pt) ? pt : defaultPatchType;
         spec.value = {uniformValue};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
-    correctBoundaryConditions();
+    evaluateBoundaries();
 }
 
 template <class T>
@@ -48,13 +70,32 @@ void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
 }
 
 template <class T>
-void VolField<T>::correctBoundaryConditions() {
+void VolField<T>::evaluateBoundaries() {
     for (auto& p : patches_) p->evaluate(internal_.data(), boundary_.data());
 }
 
 template <class T>
-void VolField<T>::updateCoeffs(const PatchUpdateArgs& args) {
-    for (auto& p : patches_) p->updateCoeffs(args);
+void VolField<T>::correctBoundaryConditions() {
+    PatchUpdateArgs args;
+    args.internal = internal_.data();
+    args.boundary = boundary_.data();
+    for (auto& p : patches_) {
+        p->update(args);
+        p->evaluate(internal_.data(), boundary_.data());
+        p->clearUpdated();
+    }
+}
+
+template <class T>
+void VolField<T>::updateCoeffs(const PatchUpdateArgs& argsIn) {
+    PatchUpdateArgs args = argsIn;
+    args.internal = internal_.data();
+    args.boundary = boundary_.data();
+    for (auto& p : patches_) {
+        if (p->updated()) continue;
+        p->update(args);
+        if (p->updated() && p->valueSetOnUpdate()) p->evaluate(internal_.data(), boundary_.data());
+    }
 }
 
 template <class T>

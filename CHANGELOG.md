@@ -24,6 +24,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (nu changed by 0.1% must fail the comparison), and a determinism gate
   (bit-identical repeated runs, with a 1-ULP control) runs as a ctest and
   in the OpenFOAM validation job.
+- Boundary conditions: `totalPressure`, `pressureInletOutletVelocity`,
+  `flowRateInletVelocity` (volumetric or mass flow rate, optional
+  `extrapolateProfile`), `surfaceNormalFixedValue`, `uniformFixedValue`,
+  `fixedMean`, `wedge`, `freestream`, `freestreamVelocity`,
+  `freestreamPressure`, `turbulentIntensityKineticEnergyInlet`,
+  `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet`. Each is validated against OpenFOAM
+  v1912 except `freestreamVelocity` and `freestreamPressure`, which are
+  reported as approximated.
+- Function1 entries (`constant`, `uniform`, `zero`, `one`, `table`,
+  `polynomial`, `sine`, `square` and the ramps) for time-varying boundary
+  values.
+- Schemes: `vanAlbada` (and its V and 01 forms) and a direction-limited
+  `linearUpwindV`. `CrankNicolson` is recognised and refused by name.
 
 ### Changed
 
@@ -34,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `smoothSolver` with a Gauss-Seidel smoother solves the components of a
   vector equation (such as momentum) in the same kernels, with unchanged
   results.
+- Gradients on `symmetryPlane`, `symmetry` and `wedge` patches now use the
+  transformed neighbour value, matching OpenFOAM on tilted symmetry planes
+  (previous differences were about 3e-3).
+- `mixed`-type conditions (such as `inletOutlet`) now count as fixing the
+  level of pressure, so cases with only such outlets need no `pRef`.
+
 - The roadmap now plans 0.2 to 0.6 toward the full feature set of other GPU
   ports of OpenFOAM: compressible (0.4), VOF (0.5) and density-based (0.6)
   solvers, with multi-GPU in 0.3.

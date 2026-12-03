@@ -69,6 +69,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::MUSCL;
     else if (n == "Minmod")
         s.kind = Interp::Minmod;
+    else if (n == "vanAlbada")
+        s.kind = Interp::vanAlbada;
     else
         bad("interpolation", entry);
 
@@ -179,6 +181,7 @@ DdtScheme parseDdtScheme(const std::string& entry) {
     else if (t[0] == "CrankNicolson") {
         d.kind = DdtScheme::Kind::CrankNicolson;
         if (t.size() > 1) d.psi = toScalar(t[1], entry);
+        if (d.psi < 0 || d.psi > 1) bad("ddt (CrankNicolson coefficient must be in [0, 1])", entry);
     } else {
         bad("ddt", entry);
     }
@@ -187,11 +190,11 @@ DdtScheme parseDdtScheme(const std::string& entry) {
 
 std::vector<std::string> supportedSchemes() {
     return {
-        "ddtSchemes: steadyState, Euler, backward",
+        "ddtSchemes: steadyState, Euler, backward (CrankNicolson is recognised and refused)",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
-        "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, LUST "
-        "<grad>, "
-        "limitedLinear <k>, vanLeer, MUSCL, Minmod (and their V and 01 forms)",
+        "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
+        "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V and "
+        "01 forms)",
         "laplacianSchemes: Gauss linear <snGrad>",
         "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",
         "interpolationSchemes: linear",

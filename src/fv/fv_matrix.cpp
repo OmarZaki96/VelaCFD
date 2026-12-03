@@ -170,6 +170,9 @@ FvMatrix<T>::FvMatrix(VolField<T>& psi)
       source_(psi.context().nCells()),
       internalCoeffs_(psi.context().nBoundaryFaces()),
       boundaryCoeffs_(psi.context().nBoundaryFaces()) {
+    // As OpenFOAM's fvMatrix constructor: boundary coefficients are brought
+    // up to date before any operator reads them.
+    psi.updateCoeffs();
     const T z = FieldTraits<T>::uniform(0);
     fillT(source_, z);
     fillT(internalCoeffs_, z);
