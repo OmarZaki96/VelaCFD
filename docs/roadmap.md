@@ -93,7 +93,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Generalised Newtonian viscosity models.
 - `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,
   mean velocity force, velocity limit and damping, semi-implicit sources,
-  fixed-value constraints; MRF.
+  fixed-value constraints; MRF. Done ([fv-options.md](fv-options.md));
+  `rotorDisk` `targetCoeffTrim` remains.
 - `codedFixedValue` boundary conditions.
 - The motorBike tutorial as the flagship validation case.
 - Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`

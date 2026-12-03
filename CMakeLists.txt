@@ -84,6 +84,9 @@ set(VELA_CUDA_SOURCES
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
+  src/fv/fv_options.cpp
+  src/fv/fv_option_sources.cpp
+  src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp

@@ -114,6 +114,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/functionObjects/openfoam_validation.sh build "$RUNNER_TEMP/functionObjects"
+      - name: fvOptions and MRF validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/fvOptions/openfoam_validation.sh build "$RUNNER_TEMP/fvOptions"
       - name: Decomposed-run validation against OpenFOAM -parallel
         run: |
           source /usr/share/openfoam/etc/bashrc || true

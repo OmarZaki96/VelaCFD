@@ -1,0 +1,144 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Finite-volume options (OpenFOAM fvOptions): sources added to an equation
+// before it is relaxed, constraints applied to the relaxed equation, and
+// corrections applied to the solved field. Read from constant/fvOptions (or
+// system/fvOptions when the constant file is absent), as OpenFOAM v1912.
+//
+// Solvers call, for each equation of field psi:
+//   eqn == options.source(psi)   ->  options.addSup(eqn)     (before relax)
+//   options.constrain(eqn)                                    (after relax)
+//   solve; options.correct(psi)
+//
+// Cell selections (selectionMode all / cellZone / cellSet / points) are
+// device label lists; every source is a kernel over its selection.
+
+#include <functional>
+#include <iosfwd>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/io/mesh_io.hpp"
+
+namespace vela::fv {
+
+// What options read from the solver.
+struct OptionsHost {
+    const FvContext& ctx;
+    const PolyMesh& polyMesh;
+    const io::MeshExtras& extras;
+    std::string caseDir;
+    std::string startTime;  // time directory read at start (uniform/ data)
+    std::ostream& log;
+    std::function<double()> time;
+    std::function<bool()> writeTime;  // true while the current step is written
+    std::function<std::string(double)> num;
+    scalar nu;  // laminar kinematic viscosity (incompressible "nu")
+};
+
+// Cells an option acts on (OpenFOAM cellSetOption).
+struct CellSelection {
+    std::string mode = "all";  // all, cellZone, cellSet, points
+    std::vector<label> cells;  // host copy
+    Array<label> dev;          // device copy
+    scalar V = 0;              // total volume
+    // Reads selectionMode and its entry from `dict`, logs as OpenFOAM.
+    void read(const io::Dictionary& dict, const OptionsHost& host);
+    label size() const { return static_cast<label>(cells.size()); }
+};
+
+class FvOption {
+public:
+    FvOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host);
+    virtual ~FvOption() = default;
+
+    const std::string& name() const { return name_; }
+    const std::string& type() const { return type_; }
+    // active flag and timeStart/duration limits at the current time.
+    bool isActive() const;
+    // Index of `field` in the option's field list, or -1.
+    label applyToField(const std::string& field) const;
+
+    virtual void addSup(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
+    virtual void addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
+    virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
+    virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
+    virtual void correct(volVectorField& /*psi*/) {}
+    virtual void correct(volScalarField& /*psi*/) {}
+    // Writes option state (uniform/<name>Properties) into a time directory.
+    virtual void write(const std::string& /*timeDir*/) const {}
+    // A field the option writes with the solution fields (rotorDisk force).
+    virtual const volVectorField* outputField() const { return nullptr; }
+
+    // Field names the option was applied to (for the unused-field warning).
+    std::vector<bool>& applied() { return applied_; }
+    const std::vector<std::string>& fieldNames() const { return fieldNames_; }
+
+protected:
+    // The "<type>Coeffs" sub-dictionary if present, else the entry itself.
+    const io::Dictionary& coeffs() const { return *coeffs_; }
+    void setFieldNames(std::vector<std::string> names);
+
+    std::string name_, type_;
+    const io::Dictionary* dict_;
+    const io::Dictionary* coeffs_;
+    const OptionsHost& host_;
+    bool active_ = true;
+    double timeStart_ = -1, duration_ = 0;
+    std::vector<std::string> fieldNames_;
+    std::vector<bool> applied_;
+};
+
+class FvOptions {
+public:
+    // Reads the case's fvOptions file; empty when there is none.
+    explicit FvOptions(const OptionsHost& host);
+    ~FvOptions();
+    bool empty() const { return options_.empty(); }
+
+    // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
+    void addSup(fvVectorMatrix& eqn);
+    void addSup(fvScalarMatrix& eqn);
+    void constrain(fvVectorMatrix& eqn);
+    void constrain(fvScalarMatrix& eqn);
+    void correct(volVectorField& psi);
+    void correct(volScalarField& psi);
+    // State files at a write time.
+    void write(const std::string& timeDir) const;
+    std::vector<const volVectorField*> outputFields() const;
+    // Warns once about fields an option names but no equation used.
+    void checkApplied();
+
+    const std::vector<std::unique_ptr<FvOption>>& options() const { return options_; }
+
+private:
+    OptionsHost host_;
+    io::Dictionary dict_;
+    std::vector<std::unique_ptr<FvOption>> options_;
+    bool checked_ = false;
+};
+
+// Option type names VelaCFD implements (for `vela -help`).
+std::vector<std::string> supportedFvOptionTypes();
+
+// Kernels and helpers shared by the option implementations.
+namespace options_detail {
+// Cell containing `pt` (cells sorted by centre distance, first whose face
+// planes enclose the point), or -1 when outside the mesh.
+label findCell(const OptionsHost& host, const Vec3& pt);
+// "name [dims] value", "[dims] value" or "value": skips name and dimensions.
+Vec3 readDimensionedVector(const io::Dictionary& dict, const std::string& key);
+scalar readDimensionedScalar(const io::Dictionary& dict, const std::string& key);
+// Orthonormal axes (rows e1, e2, e3) of a coordinateSystem dictionary.
+void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Vec3& e2, Vec3& e3);
+}  // namespace options_detail
+
+std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
+                                           const OptionsHost& host);
+
+}  // namespace vela::fv

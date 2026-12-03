@@ -100,6 +100,12 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
 
 }  // namespace
 
+std::vector<label> readSetLabels(const std::string& path) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    return toLabels(lx.readLabelList(), lx);
+}
+
 bool isConstraintPatchType(const std::string& t) {
     static const char* types[] = {"empty",
                                   "cyclic",

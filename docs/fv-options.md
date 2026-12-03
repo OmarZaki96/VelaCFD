@@ -1,0 +1,90 @@
+# fvOptions and MRF
+
+VelaCFD's incompressible solvers (`simpleFoam`, `pimpleFoam`, `pisoFoam`
+cases) read finite-volume options from `constant/fvOptions` (or
+`system/fvOptions` when the constant file is absent) and rotating zones from
+`constant/MRFProperties`, in the OpenFOAM v1912 (openfoam.com) form. Every
+option and MRF are validated against OpenFOAM v1912 by
+`tests/fvOptions/openfoam_validation.sh`, which runs in CI; the fields agree
+to about 1e-11 of their largest value (porosity: 5e-10).
+
+## Where options act
+
+As OpenFOAM, for the momentum equation and the k, epsilon and omega
+equations of the RAS models:
+
+1. sources are added to the equation (`== fvOptions(psi)`) before it is
+   under-relaxed,
+2. constraints are applied to the relaxed equation,
+3. corrections are applied to the solved field (for `U`: after the momentum
+   predictor and after each pressure correction).
+
+Options are not applied to the pressure equation (OpenFOAM does not either)
+or to `scalarTransport` function objects (refused there).
+
+## Common keywords
+
+| Keyword | Meaning |
+|---|---|
+| `type` | option type (below) |
+| `active` | `true` by default |
+| `selectionMode` | `all`, `cellZone` (`cellZone name`), `cellSet` (`cellSet name`, read from `constant/polyMesh/sets`), `points` (`points ((x y z) ...)`: the cells containing the points) |
+| `timeStart`, `duration` | the option acts while `timeStart <= t <= timeStart + duration` |
+| `<type>Coeffs` | optional sub-dictionary holding the option's keywords (selection included); without it they are read from the entry itself |
+
+## Implemented types
+
+| Type | Field(s) | What it does |
+|---|---|---|
+| `scalarSemiImplicitSource`, `vectorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
+| `scalarFixedValueConstraint`, `vectorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells |
+| `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...` |
+| `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |
+| `velocityDampingConstraint` | `UNames` or `U` | adds `V^(2/3) (|U| - UMax)` to the diagonal where `|U| > UMax`; logs the number of damped cells |
+| `explicitPorositySource` | `UNames` / `U` | porosity with `selectionMode cellZone` and `type DarcyForchheimer` (`d`, `f`), `fixedCoeff` (`alpha`, `beta`) or `powerLaw` (`C0`, `C1`) in `<model>Coeffs`, with an optional `coordinateSystem` (cartesian, `axes` rotation from two of `e1`, `e2`, `e3`); negative resistances become `-value * max component` |
+| `actuationDiskSource` | `fields` | thrust `2 A (n.U_up)^2 a (1 - a)`, `a = 1 - Cp/Ct`, along the disk normal `diskDir`, `U_up` the velocity in the cell containing `upstreamPoint`, shared among the disk cells by volume |
+| `rotorDisk` | `fields` | blade-element rotor: `nBlades`, `rpm`, `tipEffect`, `inletFlowType` (`local`, `fixed` with `inletVelocity`, `surfaceNormal` with `inletNormalVelocity`), `geometryMode` (`specified`: `origin`, `axis`, `refDirection`; `auto`: from the zone, oriented by `pointAbove`), `flapCoeffs`, `trimModel fixedTrim`, blade sections `blade { data ((profile (radius twist chord)) ...) }`, profiles `lookup` (`data ((AOA Cd Cl) ...)`, degrees) and `series` (`CdCoeffs`, `ClCoeffs`); writes the force per unit volume as `<name>:rotorForce` and logs the angle-of-attack range and effective drag and lift |
+
+Not supported yet (named refusals, exit code 2): other option types,
+`rotorDisk` with `trimModel targetCoeffTrim` or data read from files,
+coordinate systems other than cartesian with `axes` rotation, MRF or
+rotor disks next to coupled patches. OpenFOAM.org `fvModels`/`fvConstraints`
+files are refused with `unsupported [fvModels]`.
+
+## MRF
+
+`constant/MRFProperties` lists zones:
+
+```
+MRF1
+{
+    cellZone    rotor;
+    active      yes;
+    nonRotatingPatches ();   // or excludedPatches; names or regular expressions
+    origin      (0 0 0);
+    axis        (0 0 1);
+    omega       104.72;      // rad/s; any Function1 of time (table, ...)
+}
+```
+
+With `Omega = omega(t) * axis/|axis|`:
+
+- the momentum equation of the absolute velocity gets `Omega x U` in the
+  zone cells;
+- the face flux is relative to the rotating frame:
+  `phi -= (Omega x (Cf - origin)) . Sf` on every internal face with a zone
+  cell on either side and on boundary faces of zone cells on
+  `nonRotatingPatches`; boundary faces of zone cells on other patches are
+  rotating walls (flux 0, velocity `Omega x (Cf - origin)`);
+- the fixedFluxPressure gradient uses the relative boundary flux;
+- in `pimpleFoam`, the `ddtCorr` flux correction is zero on the zone faces.
+
+`phi` written by the solver is the relative flux, as OpenFOAM.
+
+## GPU notes
+
+Selections are device label lists and every option is a kernel over its
+cells; geometry (rotor frames, porosity tensors, MRF face lists) is built on
+the host once. Host-waiting reductions: `meanVelocityForce` (2 per
+correction), `velocityDampingConstraint` (1 per momentum assembly, for its
+log line) and `rotorDisk` (4 per assembly, for its log lines).

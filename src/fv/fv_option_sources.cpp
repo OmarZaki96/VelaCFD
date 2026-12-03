@@ -1,0 +1,620 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Momentum sources of fvOptions: explicitPorositySource (DarcyForchheimer,
+// fixedCoeff, powerLaw), actuationDiskSource and rotorDisk (blade element
+// model with lookup/series profiles and fixedTrim). Geometry is prepared on
+// the host once; each application is one kernel over the selected cells.
+// Written from the OpenFOAM v1912 user documentation and checked against its
+// solvers (tests/fvOptions).
+#include <cmath>
+#include <map>
+#include <ostream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/core/tensor.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/values.hpp"
+#include "vela/parallel/comm.hpp"
+
+namespace vela::fv {
+
+namespace {
+
+constexpr double kPi = 3.14159265358979323846;
+inline double degToRad(double d) { return d * kPi / 180.0; }
+inline double radToDeg(double r) { return r * 180.0 / kPi; }
+
+// sum_k d_k e_k e_k^T: a diagonal tensor given in the axes (e1, e2, e3).
+Tensor toGlobal(const Vec3& d, const Vec3& e1, const Vec3& e2, const Vec3& e3) {
+    return d.x * outer(e1, e1) + d.y * outer(e2, e2) + d.z * outer(e3, e3);
+}
+
+// Negative resistance components become -value * (largest component).
+Vec3 adjustNegativeResistance(Vec3 r, const std::string& what) {
+    const scalar mx = std::max(r.x, std::max(r.y, r.z));
+    if (mx < 0) throw std::runtime_error(what + ": cannot have all resistances set to negative");
+    for (scalar* c : {&r.x, &r.y, &r.z})
+        if (*c < 0) *c *= -mx;
+    return r;
+}
+
+// ============================================================== porosity
+
+struct PorosityKernelData {
+    int model;          // 0 DarcyForchheimer / fixedCoeff (tensor Cd), 1 powerLaw
+    Tensor D, F;        // Cd = muD + |U| F
+    scalar mu;          // multiplies D
+    scalar C0, C1m1b2;  // powerLaw
+};
+
+void porosityKernel(fvVectorMatrix& eqn, const CellSelection& sel, const PorosityKernelData k) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    scalar* diag = eqn.ldu().diag().data();
+    Vec3* src = eqn.source().data();
+    const Vec3* U = eqn.psi().internal().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const Vec3 u = U[c];
+            if (k.model == 1) {
+                diag[c] += v.m.V[c] * k.C0 * pow(magSqr(u), k.C1m1b2);
+                return;
+            }
+            const Tensor Cd = k.mu * k.D + mag(u) * k.F;
+            const scalar iso = tr(Cd);
+            diag[c] += v.m.V[c] * iso;
+            src[c] -= v.m.V[c] * dot(Cd - iso * Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1}, u);
+        });
+}
+
+class ExplicitPorositySource final : public FvOption {
+public:
+    ExplicitPorositySource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        if (sel_.mode != "cellZone")
+            throw std::runtime_error(dict.path() + ": explicitPorositySource needs selectionMode cellZone");
+        std::vector<std::string> names{"U"};
+        if (!coeffs().readIfPresent("UNames", names)) {
+            std::string u;
+            if (coeffs().readIfPresent("U", u)) names = {u};
+        }
+        setFieldNames(std::move(names));
+
+        const std::string model = coeffs().get<std::string>("type");
+        const io::Dictionary* mc = coeffs().findDict(model + "Coeffs");
+        if (!mc) mc = &coeffs();
+        Vec3 origin, e1, e2, e3;
+        e1 = {1, 0, 0};
+        e2 = {0, 1, 0};
+        e3 = {0, 0, 1};
+        if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
+            options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
+        k_.mu = host.nu;
+        if (model == "DarcyForchheimer") {
+            const Vec3 d = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "d"), mc->path() + "/d");
+            const Vec3 f = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "f"), mc->path() + "/f");
+            k_.model = 0;
+            k_.D = toGlobal(d, e1, e2, e3);
+            k_.F = toGlobal(scalar(0.5) * f, e1, e2, e3);
+            for (const char* key : {"rho", "mu", "nu"}) {
+                std::string s;
+                if (mc->readIfPresent(key, s) && s != (std::string(key) == "mu" ? "thermo:mu" : key))
+                    io::refuse("fvOptions", mc->path() + "/" + key + ": only the default field names are supported");
+            }
+        } else if (model == "fixedCoeff") {
+            const Vec3 a =
+                adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "alpha"), mc->path() + "/alpha");
+            const Vec3 b =
+                adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "beta"), mc->path() + "/beta");
+            // Incompressible (kinematic) momentum: the reference density is
+            // not applied, as OpenFOAM.
+            if (const io::Entry* e = mc->findEntry("rhoRef")) e->markUsed();
+            k_.model = 0;
+            k_.mu = 1;
+            k_.D = toGlobal(a, e1, e2, e3);
+            k_.F = toGlobal(b, e1, e2, e3);
+        } else if (model == "powerLaw") {
+            k_.model = 1;
+            k_.C0 = options_detail::readDimensionedScalar(*mc, "C0");
+            k_.C1m1b2 = (options_detail::readDimensionedScalar(*mc, "C1") - 1) / 2;
+        } else {
+            io::refuse("fvOptions", coeffs().path() + "/type: porosity model " + model +
+                                        " is not supported (DarcyForchheimer, fixedCoeff, powerLaw)");
+        }
+    }
+    void addSup(fvVectorMatrix& eqn, label) override { porosityKernel(eqn, sel_, k_); }
+
+private:
+    CellSelection sel_;
+    PorosityKernelData k_{};
+};
+
+// ============================================================== actuation disk
+
+void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edir, scalar T, scalar Vtot,
+                         label upCell) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    Vec3* src = eqn.source().data();
+    const Vec3* U = eqn.psi().internal().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            // Thrust 2 A (n.U_up)^2 a (1 - a) along the disk normal n,
+            // shared among the disk cells by volume.
+            const scalar un = dot(Edir, U[upCell]);
+            src[c] -= ((v.m.V[c] / Vtot) * T * un * un) * Edir;
+        });
+}
+
+class ActuationDiskSource final : public FvOption {
+public:
+    ActuationDiskSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        setFieldNames(coeffs().get<std::vector<std::string>>("fields"));
+        const Vec3 dir = coeffs().get<Vec3>("diskDir");
+        const scalar Cp = coeffs().get<scalar>("Cp"), Ct = coeffs().get<scalar>("Ct");
+        const scalar area = coeffs().get<scalar>("diskArea");
+        const Vec3 up = coeffs().get<Vec3>("upstreamPoint");
+        if (Cp <= 0 || Ct <= 0) throw std::runtime_error(coeffs().path() + ": Cp and Ct must be greater than zero");
+        if (mag(dir) < 1e-300) throw std::runtime_error(coeffs().path() + "/diskDir: must be non-zero");
+        if (area <= 0) throw std::runtime_error(coeffs().path() + "/diskArea: must be positive");
+        if (parallel::active())
+            io::refuse("parallel", name_ + ": actuationDiskSource is not supported in decomposed runs yet");
+        upCell_ = options_detail::findCell(host, up);
+        if (upCell_ < 0) io::refuse("fvOptions", coeffs().path() + "/upstreamPoint: the point is outside the mesh");
+        const Vec3 u = dir / mag(dir);
+        E_ = u;
+        const scalar a = 1 - Cp / Ct;
+        T_ = 2 * area * a * (1 - a);  // times (n.U_up)^2 in the kernel (rho = 1)
+    }
+    void addSup(fvVectorMatrix& eqn, label) override { actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_); }
+
+private:
+    CellSelection sel_;
+    Vec3 E_;
+    scalar T_ = 0;
+    label upCell_ = -1;
+};
+
+// ============================================================== rotor disk
+
+// Per selected cell data of the rotor (host-prepared, device-resident).
+struct RotorCell {
+    label cell;
+    scalar area, radius, thetag;
+    Vec3 er, et, ez;  // local cylindrical frame (r, psi, z) at the cell
+    scalar cb, sb;    // cone rotation cos/sin(beta)
+    scalar twist, chord, invDr;
+    label p1, p2;  // profiles of the bounding blade sections
+};
+
+struct ProfileTable {
+    label type;   // 0 lookup, 1 series
+    label start;  // offset into the value arrays
+    label n;
+};
+
+struct RotorKernelData {
+    const RotorCell* cells;
+    label n;
+    const ProfileTable* profiles;
+    const scalar* aoa;  // lookup: angles [rad]; series: unused
+    const scalar* cd;   // lookup: Cd values; series: Cd coefficients
+    const scalar* cl;
+    scalar omega, rMax, tipEffect, nBlades;
+};
+
+VELA_HD inline void interpolateWeights(scalar x, const scalar* vals, label n, label& i1, label& i2, scalar& w) {
+    i2 = 0;
+    while (i2 < n && vals[i2] < x) ++i2;
+    if (n == 1 || i2 == 0) {
+        i1 = i2 = 0;
+        w = 0;
+    } else if (i2 == n) {
+        i1 = i2 = n - 1;
+        w = 0;
+    } else {
+        i1 = i2 - 1;
+        w = (x - vals[i1]) / (vals[i2] - vals[i1]);
+    }
+}
+
+VELA_HD inline void profileCdl(const RotorKernelData& k, label p, scalar alpha, scalar& Cd, scalar& Cl) {
+    const ProfileTable t = k.profiles[p];
+    if (t.type == 0) {
+        label i1, i2;
+        scalar w;
+        interpolateWeights(alpha, k.aoa + t.start, t.n, i1, i2, w);
+        const scalar* d = k.cd + t.start;
+        const scalar* l = k.cl + t.start;
+        Cd = w * (d[i2] - d[i1]) + d[i1];
+        Cl = w * (l[i2] - l[i1]) + l[i1];
+    } else {
+        Cd = 0;
+        Cl = 0;
+        for (label i = 0; i < t.n; ++i) {
+            Cd += k.cd[t.start + i] * cos(scalar(i) * alpha);
+            Cl += k.cl[t.start + i] * sin(scalar(i) * alpha);
+        }
+    }
+}
+
+// Adds the blade forces to the momentum equation and stores per-cell
+// diagnostics (angle of attack, drag, lift) for the log.
+void rotorKernel(fvVectorMatrix& eqn, const RotorKernelData k, const Vec3* Uin, bool uniformInlet, scalar* aoaOut,
+                 scalar* dragOut, scalar* liftOut, Vec3* forceOut) {
+    Vec3* src = eqn.source().data();
+    const FvView v = eqn.context().view();
+    const scalar pi = scalar(kPi);
+    parallel_for(
+        k.n, VELA_LAMBDA(label i) {
+            const RotorCell rc = k.cells[i];
+            aoaOut[i] = 0;
+            dragOut[i] = 0;
+            liftOut[i] = 0;
+            if (!(rc.area > scalar(1e-150))) return;
+            const Vec3 U = uniformInlet ? Uin[0] : Uin[rc.cell];
+            // Velocity in the cylindrical frame, then in the cone frame.
+            const Vec3 ul{dot(U, rc.er), dot(U, rc.et), dot(U, rc.ez)};
+            Vec3 uc{rc.cb * ul.x - rc.sb * ul.z, ul.y, rc.sb * ul.x + rc.cb * ul.z};
+            uc.x = 0;
+            uc.y = rc.radius * k.omega - uc.y;
+            scalar alphaGeom = rc.thetag + rc.twist;
+            if (k.omega < 0) alphaGeom = pi - alphaGeom;
+            scalar alphaEff = alphaGeom - atan2(-uc.z, uc.y);
+            if (alphaEff > pi) alphaEff -= 2 * pi;
+            if (alphaEff < -pi) alphaEff += 2 * pi;
+            scalar Cd1, Cl1, Cd2, Cl2;
+            profileCdl(k, rc.p1, alphaEff, Cd1, Cl1);
+            profileCdl(k, rc.p2, alphaEff, Cd2, Cl2);
+            const scalar Cd = rc.invDr * (Cd2 - Cd1) + Cd1;
+            const scalar Cl = rc.invDr * (Cl2 - Cl1) + Cl1;
+            const scalar tipFactor = rc.radius / k.rMax - k.tipEffect < 0 ? scalar(1) : scalar(0);
+            const scalar pDyn = scalar(0.5) * magSqr(uc);
+            const scalar f = pDyn * rc.chord * k.nBlades * rc.area / rc.radius / (2 * pi);
+            const Vec3 lf{0, -f * Cd, tipFactor * f * Cl};
+            // Back from the cone frame (inverse rotation) and to global.
+            const Vec3 lc{rc.cb * lf.x + rc.sb * lf.z, lf.y, -rc.sb * lf.x + rc.cb * lf.z};
+            const Vec3 F = lc.x * rc.er + lc.y * rc.et + lc.z * rc.ez;
+            src[rc.cell] -= F;
+            forceOut[rc.cell] = F / v.m.V[rc.cell];
+            aoaOut[i] = alphaEff;
+            dragOut[i] = lf.y;
+            liftOut[i] = lf.z;
+        });
+}
+
+class RotorDisk final : public FvOption {
+public:
+    RotorDisk(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host),
+          force_(host.ctx, name_ + ":rotorForce", Vec3{}, "calculated") {
+        if (parallel::active()) io::refuse("parallel", name_ + ": rotorDisk is not supported in decomposed runs yet");
+        sel_.read(coeffs(), host_);
+        const io::Dictionary& c = coeffs();
+        setFieldNames(c.get<std::vector<std::string>>("fields"));
+        omega_ = static_cast<scalar>(c.get<double>("rpm") * 2 * kPi / 60.0);
+        nBlades_ = static_cast<scalar>(c.get<label>("nBlades"));
+        const std::string inlet = c.get<std::string>("inletFlowType");
+        tipEffect_ = c.get<scalar>("tipEffect");
+        const io::Dictionary& flap = c.subDict("flapCoeffs");
+        const double beta0 = degToRad(flap.get<double>("beta0"));
+        const double beta1c = degToRad(flap.get<double>("beta1c"));
+        const double beta2s = degToRad(flap.get<double>("beta2s"));
+        rhoRef_ = c.get<scalar>("rhoRef");
+        if (const io::Entry* e = c.findEntry("rhoInf")) e->markUsed();
+
+        // Coordinate system (origin, axis, reference direction) and the
+        // area of the rotor plane faces in each selected cell.
+        const MeshGeometry& g = host.ctx.mesh().hostGeometry();
+        const label n = sel_.size();
+        Vec3 origin, axis, refDir;
+        const std::string gm = c.get<std::string>("geometryMode");
+        if (gm == "auto") {
+            double sumV = 0;
+            Vec3 o{};
+            for (label cell : sel_.cells) {
+                sumV += g.cellVolumes[cell];
+                o += g.cellVolumes[cell] * g.cellCentres[cell];
+            }
+            origin = o / static_cast<scalar>(sumV);
+            Vec3 dx1{};
+            scalar magR = -1e300;
+            for (label cell : sel_.cells) {
+                const Vec3 t = g.cellCentres[cell] - origin;
+                if (mag(t) > magR) {
+                    dx1 = t;
+                    magR = mag(t);
+                }
+            }
+            magR = mag(dx1);
+            for (label cell : sel_.cells) {
+                const Vec3 dx2 = g.cellCentres[cell] - origin;
+                if (mag(dx2) > 0.5 * magR) {
+                    axis = cross(dx1, dx2);
+                    if (mag(axis) > 1e-15) break;
+                }
+            }
+            axis = axis / mag(axis);
+            Vec3 dir = c.get<Vec3>("pointAbove") - origin;
+            dir = dir / mag(dir);
+            if (dot(dir, axis) < 0) axis = -axis;
+            refDir = c.get<Vec3>("refDirection");
+            setFaceArea(axis, true);
+        } else if (gm == "specified") {
+            origin = c.get<Vec3>("origin");
+            axis = c.get<Vec3>("axis");
+            refDir = c.get<Vec3>("refDirection");
+            setFaceArea(axis, false);
+        } else {
+            throw std::runtime_error(c.path() + "/geometryMode: " + gm + " (auto or specified)");
+        }
+        const Vec3 e3 = axis / mag(axis);
+        Vec3 e1 = refDir - dot(refDir, e3) * e3;
+        e1 = e1 / mag(e1);
+        const Vec3 e2 = cross(e3, e1);
+
+        // Blade and profiles.
+        readProfiles(c.subDict("profiles"));
+        std::vector<std::string> secProfile;
+        std::vector<scalar> secR, secTwist, secChord;
+        {
+            const io::Dictionary& blade = c.subDict("blade");
+            if (blade.found("file"))
+                io::refuse("fvOptions", blade.path() + "/file: blade data from a file is not supported; use data");
+            io::TokenStream ts(blade.lookupStream("data"), blade.path() + "/data");
+            if (!ts.eof() && ts.peek().isLabel()) ts.next();
+            ts.expectPunct('(');
+            while (!ts.peek().isPunct(')')) {
+                ts.expectPunct('(');
+                std::string pn;
+                io::readValue(ts, pn);
+                std::array<double, 3> v{};
+                io::readValue(ts, v);
+                ts.expectPunct(')');
+                secProfile.push_back(pn);
+                secR.push_back(static_cast<scalar>(v[0]));
+                secTwist.push_back(static_cast<scalar>(degToRad(v[1])));
+                secChord.push_back(static_cast<scalar>(v[2]));
+            }
+            ts.expectPunct(')');
+            ts.expectEnd();
+            if (secR.empty()) throw std::runtime_error(blade.path() + ": no blade data");
+        }
+        std::vector<label> secId(secProfile.size());
+        for (std::size_t i = 0; i < secProfile.size(); ++i) {
+            auto it = profileIndex_.find(secProfile[i]);
+            if (it == profileIndex_.end())
+                throw std::runtime_error(c.path() + "/blade: profile " + secProfile[i] + " is not defined in profiles");
+            secId[i] = it->second;
+        }
+
+        // Trim (blade pitch per cell).
+        const std::string trim = c.get<std::string>("trimModel");
+        if (trim != "fixedTrim")
+            io::refuse("fvOptions", c.path() + "/trimModel: " + trim + " is not supported yet (fixedTrim)");
+        const io::Dictionary* tc = c.findDict("fixedTrimCoeffs");
+        if (!tc) tc = &c;
+        const double theta0 = degToRad(tc->get<double>("theta0"));
+        const double theta1c = degToRad(tc->get<double>("theta1c"));
+        const double theta1s = degToRad(tc->get<double>("theta1s"));
+
+        // Per-cell geometry.
+        std::vector<RotorCell> rc(n);
+        rMax_ = 0;
+        for (label i = 0; i < n; ++i) {
+            RotorCell& r = rc[i];
+            r.cell = sel_.cells[i];
+            r.area = area_[i];
+            const Vec3 d = g.cellCentres[r.cell] - origin;
+            const scalar lx = dot(d, e1), ly = dot(d, e2);
+            r.radius = std::sqrt(lx * lx + ly * ly);
+            const scalar psi = std::atan2(ly, lx);
+            r.ez = e3;
+            r.er = r.radius > 0 ? (lx * e1 + ly * e2) / r.radius : e1;
+            r.et = cross(e3, r.er);
+            const double beta = beta0 - beta1c * std::cos(psi) - beta2s * std::sin(psi);
+            r.cb = static_cast<scalar>(std::cos(beta));
+            r.sb = static_cast<scalar>(std::sin(beta));
+            r.thetag = static_cast<scalar>(theta0 + theta1c * std::cos(psi) + theta1s * std::sin(psi));
+            if (r.area > 1e-150) rMax_ = std::max(rMax_, r.radius);
+            label i1, i2;
+            scalar w;
+            interpolateWeights(r.radius, secR.data(), static_cast<label>(secR.size()), i1, i2, w);
+            r.twist = w * (secTwist[i2] - secTwist[i1]) + secTwist[i1];
+            r.chord = w * (secChord[i2] - secChord[i1]) + secChord[i1];
+            r.invDr = w;
+            r.p1 = secId[i1];
+            r.p2 = secId[i2];
+        }
+        cells_.assign(rc);
+        aoa_.resize(n);
+        drag_.resize(n);
+        lift_.resize(n);
+
+        if (inlet == "fixed") {
+            uniformInlet_ = true;
+            UinFixed_.assign(std::vector<Vec3>{c.get<Vec3>("inletVelocity")});
+        } else if (inlet == "surfaceNormal") {
+            uniformInlet_ = true;
+            UinFixed_.assign(std::vector<Vec3>{-c.get<scalar>("inletNormalVelocity") * e3});
+        } else if (inlet == "local") {
+            if (const io::Entry* e = c.findEntry("inletVelocity")) e->markUsed();
+        } else {
+            throw std::runtime_error(c.path() + "/inletFlowType: " + inlet + " (fixed, surfaceNormal or local)");
+        }
+
+        double totalArea = 0;
+        for (scalar a : area_) totalArea += a;
+        host.log << "    Rotor gometry:\n"
+                 << "    - disk diameter = " << host.num(2 * std::sqrt(totalArea / kPi)) << "\n"
+                 << "    - disk area     = " << host.num(totalArea) << "\n"
+                 << "    - origin        = (" << host.num(origin.x) << ' ' << host.num(origin.y) << ' '
+                 << host.num(origin.z) << ")\n"
+                 << "    - r-axis        = (" << host.num(e1.x) << ' ' << host.num(e1.y) << ' ' << host.num(e1.z)
+                 << ")\n"
+                 << "    - psi-axis      = (" << host.num(e2.x) << ' ' << host.num(e2.y) << ' ' << host.num(e2.z)
+                 << ")\n"
+                 << "    - z-axis        = (" << host.num(e3.x) << ' ' << host.num(e3.y) << ' ' << host.num(e3.z)
+                 << ")\n";
+    }
+    const volVectorField* outputField() const override { return &force_; }
+
+    void addSup(fvVectorMatrix& eqn, label) override {
+        RotorKernelData k{cells_.data(), sel_.size(), profiles_.data(), aoaTab_.data(), cdTab_.data(), clTab_.data(),
+                          omega_,        rMax_,       tipEffect_,       nBlades_};
+        const Vec3* Uin = uniformInlet_ ? UinFixed_.data() : eqn.psi().internal().data();
+        rotorKernel(eqn, k, Uin, uniformInlet_, aoa_.data(), drag_.data(), lift_.data(), force_.internal().data());
+        logOutput();
+    }
+
+    // Public because nvcc does not allow device lambdas inside private
+    // member functions.
+    void logOutput() {
+        const label n = sel_.size();
+        const RotorCell* rc = cells_.data();
+        const scalar* a = aoa_.data();
+        const scalar* d = drag_.data();
+        const scalar* l = lift_.data();
+        // Global over the processes of a decomposed run.
+        const scalar aMax = parallel_max<scalar>(
+            n, VELA_LAMBDA(label i) { return rc[i].area > scalar(1e-150) ? a[i] : scalar(-1e30); }, scalar(-1e30));
+        const scalar aMin = -parallel_max<scalar>(
+            n, VELA_LAMBDA(label i) { return rc[i].area > scalar(1e-150) ? -a[i] : scalar(-1e30); }, scalar(-1e30));
+        const scalar aMaxG = parallel::max(aMax), aMinG = parallel::min(aMin);
+        const scalar drag = rhoRef_ * parallel_sum_global<scalar>(n, VELA_LAMBDA(label i) { return d[i]; });
+        const scalar lift = rhoRef_ * parallel_sum_global<scalar>(n, VELA_LAMBDA(label i) { return l[i]; });
+        host_.log << type_ << " output:\n"
+                  << "    min/max(AOA)   = " << host_.num(radToDeg(aMinG)) << ", " << host_.num(radToDeg(aMaxG)) << "\n"
+                  << "    Effective drag = " << host_.num(drag) << "\n"
+                  << "    Effective lift = " << host_.num(lift) << "\n";
+    }
+
+private:
+    void readProfiles(const io::Dictionary& pd) {
+        std::vector<ProfileTable> tabs;
+        std::vector<scalar> aoa, cd, cl;
+        for (const io::Entry* e : pd.entries()) {
+            if (!e->isDict()) continue;
+            e->markUsed();
+            const io::Dictionary& p = e->dict();
+            const std::string type = p.get<std::string>("type");
+            if (p.found("file"))
+                io::refuse("fvOptions", p.path() + "/file: profile data from a file is not supported; use data");
+            ProfileTable t{};
+            t.start = static_cast<label>(cd.size());
+            if (type == "lookup") {
+                t.type = 0;
+                io::TokenStream ts(p.lookupStream("data"), p.path() + "/data");
+                if (!ts.eof() && ts.peek().isLabel()) ts.next();
+                ts.expectPunct('(');
+                while (!ts.peek().isPunct(')')) {
+                    std::array<double, 3> v{};
+                    io::readValue(ts, v);
+                    aoa.push_back(static_cast<scalar>(degToRad(v[0])));
+                    cd.push_back(static_cast<scalar>(v[1]));
+                    cl.push_back(static_cast<scalar>(v[2]));
+                }
+                ts.expectPunct(')');
+                ts.expectEnd();
+            } else if (type == "series") {
+                t.type = 1;
+                const auto cdc = p.get<std::vector<double>>("CdCoeffs");
+                const auto clc = p.get<std::vector<double>>("ClCoeffs");
+                if (cdc.size() != clc.size())
+                    io::refuse("fvOptions",
+                               p.path() + ": CdCoeffs and ClCoeffs of different lengths are not supported");
+                for (std::size_t i = 0; i < cdc.size(); ++i) {
+                    aoa.push_back(0);
+                    cd.push_back(static_cast<scalar>(cdc[i]));
+                    cl.push_back(static_cast<scalar>(clc[i]));
+                }
+            } else {
+                throw std::runtime_error(p.path() + "/type: profile type " + type + " (lookup or series)");
+            }
+            t.n = static_cast<label>(cd.size()) - t.start;
+            if (t.n == 0) throw std::runtime_error(p.path() + ": empty profile");
+            profileIndex_[e->keyword()] = static_cast<label>(tabs.size());
+            tabs.push_back(t);
+        }
+        profiles_.assign(tabs);
+        aoaTab_.assign(aoa);
+        cdTab_.assign(cd);
+        clTab_.assign(cl);
+    }
+
+    // Area of the faces on the boundary of the selection whose normal is
+    // within ~37 degrees of the axis, per selected cell; with `correct`,
+    // the axis becomes their mean normal.
+    void setFaceArea(Vec3& axis, bool correct) {
+        const PolyMesh& pm = host_.polyMesh;
+        const MeshGeometry& g = host_.ctx.mesh().hostGeometry();
+        const scalar tol = 0.8;
+        std::vector<label> addr(pm.nCells, -1);
+        for (label i = 0; i < sel_.size(); ++i) addr[sel_.cells[i]] = i;
+        area_.assign(sel_.size(), 0);
+        Vec3 nsum{};
+        for (label f = 0; f < pm.nInternalFaces(); ++f) {
+            const label o = addr[pm.owner[f]], nb = addr[pm.neighbour[f]];
+            const Vec3& Sf = g.faceAreas[f];
+            const scalar m = mag(Sf);
+            if (o != -1 && nb == -1) {
+                if (dot(Sf / m, axis) > tol) {
+                    area_[o] += m;
+                    nsum += Sf;
+                }
+            } else if (o == -1 && nb != -1) {
+                if (dot(-Sf / m, axis) > tol) {
+                    area_[nb] += m;
+                    nsum -= Sf;
+                }
+            }
+        }
+        for (const Patch& p : pm.patches) {
+            if (p.type == "cyclic" || p.type == "processor")
+                io::refuse("fvOptions", "rotorDisk: coupled patches next to the rotor are not supported yet");
+            for (label j = 0; j < p.size; ++j) {
+                const label f = p.start + j;
+                const label o = addr[pm.owner[f]];
+                const Vec3& Sf = g.faceAreas[f];
+                const scalar m = mag(Sf);
+                if (o != -1 && dot(Sf / m, axis) > tol) {
+                    area_[o] += m;
+                    nsum += Sf;
+                }
+            }
+        }
+        if (correct) axis = nsum / mag(nsum);
+    }
+
+    CellSelection sel_;
+    scalar omega_ = 0, nBlades_ = 0, tipEffect_ = 1, rhoRef_ = 1, rMax_ = 0;
+    std::vector<scalar> area_;
+    std::map<std::string, label> profileIndex_;
+    Array<ProfileTable> profiles_;
+    Array<scalar> aoaTab_, cdTab_, clTab_;
+    Array<RotorCell> cells_;
+    Array<scalar> aoa_, drag_, lift_;
+    bool uniformInlet_ = false;
+    Array<Vec3> UinFixed_;
+    volVectorField force_;  // force per unit volume, written as <name>:rotorForce
+};
+
+}  // namespace
+
+std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
+                                           const OptionsHost& host) {
+    if (type == "explicitPorositySource") return std::make_unique<ExplicitPorositySource>(name, type, dict, host);
+    if (type == "actuationDiskSource") return std::make_unique<ActuationDiskSource>(name, type, dict, host);
+    if (type == "rotorDisk") return std::make_unique<RotorDisk>(name, type, dict, host);
+    return nullptr;
+}
+
+}  // namespace vela::fv
