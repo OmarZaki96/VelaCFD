@@ -12,6 +12,7 @@
 # maximum (cells that oscillate from iteration to iteration in both codes),
 # and prints the largest difference it left out.
 # Exit code 0 when all fields pass.
+import itertools
 import math
 import re
 import sys
@@ -31,7 +32,7 @@ def read_internal(path):
     n = int(re.match(r"\s*(\d+)", rest).group(1))
     body = rest[rest.index("(") + 1:]
     if body.lstrip().startswith("("):
-        vals = [[float(x) for x in t.group(1).split()] for t in re.finditer(r"\(([^()]*)\)", body)][:n]
+        vals = [[float(x) for x in t.group(1).split()] for t in itertools.islice(re.finditer(r"\(([^()]*)\)", body), n)]
     else:
         vals = [[float(x)] for x in body.split(")")[0].split()[:n]]
     if len(vals) != n:

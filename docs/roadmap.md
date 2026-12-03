@@ -94,7 +94,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   mean velocity force, velocity limit and damping, semi-implicit sources,
   fixed-value constraints; MRF. Done ([fv-options.md](fv-options.md));
   `rotorDisk` `targetCoeffTrim` remains.
-- `codedFixedValue` boundary conditions.
+- `codedFixedValue` boundary conditions, compiled at run time against a
+  subset of the OpenFOAM interface. Done ([coded.md](coded.md)).
 - The motorBike tutorial as the flagship validation case.
 - Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`
   cases (`processor*` directories) and writing them back.

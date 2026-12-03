@@ -76,6 +76,8 @@ OpenFOAM v1912 unless noted:
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; the compressible `psi` form is refused).
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `codedFixedValue`: values from C++ in the case, compiled at run time
+  ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
   and `freestreamPressure` blend between fixed value and zero gradient by the
   direction of the face velocity; their iteration history does not match

@@ -204,6 +204,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     mesh_ = std::make_unique<FvMesh>(pm);
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
     ctx_->registry().setTime(t0.value);
+    ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
     log_ << "Reading field p\n\n";
     pdata_ = case_.readField("p", t0.name);

@@ -394,6 +394,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
             "fixedMean",
+            "codedFixedValue",
             "freestream",
             "freestreamVelocity",
             "freestreamPressure",
@@ -451,6 +452,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             if (!spec.dict || !spec.dict->found("uniformValue"))
                 return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
             return std::make_unique<UniformFixedValuePatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "codedFixedValue") {
+        if constexpr (std::is_same_v<T, Tensor>) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<CodedFixedValuePatchField<T>>(ctx, patchi, spec);
         }
     }
     if (t == "fixedMean") {

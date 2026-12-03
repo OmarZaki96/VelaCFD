@@ -66,7 +66,16 @@ set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/fv/vol_field.cpp
   src/fv/fv_dicts.cpp
   src/models/wall_functions.cpp
+  src/fv/coded_library.cpp
 )
+
+# Headers written next to codedFixedValue code, embedded in the library.
+file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H VELA_CODED_API_TEXT)
+file(READ ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h VELA_CODED_ABI_TEXT)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+  ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_api.H ${PROJECT_SOURCE_DIR}/src/fv/coded/vela_coded_abi.h)
+configure_file(src/fv/coded/coded_texts.cpp.in ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp @ONLY)
+list(APPEND VELA_HOST_SOURCES ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp)
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
   src/core/fill.cpp
@@ -80,6 +89,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/coded_fixed_value.cpp
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
@@ -114,6 +124,9 @@ vela_cuda_sources(${VELA_CUDA_SOURCES})
 add_library(vela STATIC ${VELA_HOST_SOURCES} ${VELA_CUDA_SOURCES})
 add_library(Vela::vela ALIAS vela)
 target_include_directories(vela PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_include_directories(vela PRIVATE ${PROJECT_SOURCE_DIR}/src/fv ${PROJECT_SOURCE_DIR}/src/fv/coded)
+# codedFixedValue loads the libraries it compiles.
+target_link_libraries(vela PUBLIC ${CMAKE_DL_LIBS})
 target_compile_features(vela PUBLIC cxx_std_17)
 
 set(_vela_warn_cxx -Wall -Wextra -Wpedantic)
