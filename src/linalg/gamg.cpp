@@ -918,12 +918,17 @@ void GAMGHierarchy::updateCoarsest() {
 void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const {
     const label L = static_cast<label>(levels_.size()) - 1;
     const SolverControls& c = controls_;
-    // Coarse levels get more sweeps the coarser they are (cheap there).
+    // Coarse levels get more sweeps the coarser they are. By default only
+    // on the fused levels: on separate levels the extra multicolour sweeps
+    // cost more GPU time than the V-cycles they save (A100, 1M cells).
     const label k = std::max<label>(l - 1, 0);
+    const bool fused = l >= fuseStart_;
+    const auto mult = [fused](label m) { return m >= 0 ? m : (fused ? 1 : 0); };
     label post = c.nFinestSweeps, pre = c.nPreSweeps;
     if (l > 0) {
-        post = std::min(c.nPostSweeps + c.postSweepsLevelMultiplier * k, std::max(c.maxPostSweeps, c.nPostSweeps));
-        if (pre > 0) pre = std::min(pre + c.preSweepsLevelMultiplier * k, std::max(c.maxPreSweeps, pre));
+        post =
+            std::min(c.nPostSweeps + mult(c.postSweepsLevelMultiplier) * k, std::max(c.maxPostSweeps, c.nPostSweeps));
+        if (pre > 0) pre = std::min(pre + mult(c.preSweepsLevelMultiplier) * k, std::max(c.maxPreSweeps, pre));
     }
     nPre = symmetric ? std::max<label>(post, 1) : pre;
     nPost = symmetric ? nPre : post;

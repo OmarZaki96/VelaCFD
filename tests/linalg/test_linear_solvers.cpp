@@ -201,6 +201,9 @@ void testGamgFused() {
     for (bool symmetric : {false, true}) {
         auto p = makeProblem(24, false, symmetric ? 0 : 0.3);
         SolverControls c;
+        // By default the level-dependent sweeps apply to fused levels only;
+        // set explicitly, both paths run the same sweeps.
+        c.postSweepsLevelMultiplier = 1;
         GAMGHierarchy fused(c), plain(c);
         fused.update(p->A);
         plain.update(p->A);

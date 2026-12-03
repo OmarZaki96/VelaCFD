@@ -124,7 +124,11 @@ These change iteration counts slightly but not the converged solution:
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
    `min(nPostSweeps + postSweepsLevelMultiplier*(k-1), maxPostSweeps)`
-   smoothing sweeps (OpenFOAM's defaults: 2, 1 and 4). The V-cycle
+   smoothing sweeps. OpenFOAM's defaults (2, 1 and 4) apply when the
+   multiplier is not set, but only on the fused levels; elsewhere the
+   multiplier defaults to 0, because each extra multicolour sweep on a
+   mid-sized level is several small kernels and costs more than the
+   V-cycles it saves (A100, 1M cells: 39.4 vs 37.1 ms per iteration). The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

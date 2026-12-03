@@ -64,11 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default) instead of matrix-coefficient magnitude, which needs 15-30% fewer
   pressure V-cycles on pitzDaily (29% at 1M cells). `agglomerator
   algebraicPair` keeps the coefficient weights.
-- GAMG coarse levels run more smoothing sweeps the coarser they are
-  (`postSweepsLevelMultiplier`, `maxPostSweeps`, `preSweepsLevelMultiplier`,
-  `maxPreSweeps`, with OpenFOAM's defaults 1 and 4), which were previously
-  ignored. With face-area agglomeration, the 1M-cell pitzDaily case needs
-  342 pressure V-cycles over 30 iterations instead of 710 (OpenFOAM: 393).
+- GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
+  `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
+  coarser the level, as OpenFOAM). When they are not set, OpenFOAM's
+  defaults (1 and 4) apply only to the coarse levels that run fused in one
+  GPU kernel: on the other levels the extra sweeps cost more GPU time than
+  the V-cycles they save. With face-area agglomeration, the 1M-cell
+  pitzDaily case needs 468 pressure V-cycles over 30 iterations instead of
+  710 (OpenFOAM: 393; 342 with the multiplier set to 1 on all levels).
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200
