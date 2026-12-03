@@ -90,6 +90,9 @@ directly; otherwise they are staged through host memory.
 - `processorCyclic` patches (a cyclic split between processors) are not
   supported; keep cyclic faces on one processor with
   `preservePatches (<cyclic patches>);` in `decomposeParDict`.
+- Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
+  crosses processor patches like OpenFOAM's FaceCellWave, iterating until
+  no process has changes left.
 
 ## Validation
 
@@ -98,14 +101,15 @@ compatibility") runs decomposePar cases with OpenFOAM v1912 and with
 `mpirun -np N vela -parallel -strict`, reconstructs both with
 `reconstructPar`, and compares at 1e-6 relative (tight solver tolerances):
 cavity (pimpleFoam) on 4 (2x2) and 3 (1x3) processors, laminar pitzDaily
-(simpleFoam, GAMG) on 2 and 4, and pitzDaily k-epsilon on 4. Results agree
+(simpleFoam, GAMG) on 2 and 4, and pitzDaily k-epsilon and k-omega SST
+(wall distance across processors) on 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
 
-For pitzDaily k-epsilon the reference is OpenFOAM's serial run: OpenFOAM's
-own decomposed run differs from its serial run by up to 1e-3 (k, nut),
+For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
+OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
 starting in the wall-function cells next to processor boundaries, while
 VelaCFD's decomposed run reproduces the serial solution.
 

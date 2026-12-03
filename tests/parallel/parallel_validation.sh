@@ -122,14 +122,35 @@ cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c4/system/fvSch
 fd -entry endTime -set 10 "$c4/system/controlDict"
 fd -entry writeInterval -set 10 "$c4/system/controlDict"
 cases+=("pitzDailyKEpsilon simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
-# OpenFOAM v1912's own decomposed k-epsilon run is not decomposition
+# pitzDaily k-omega SST from the same kind of start: the wall distance
+# (meshWave) crosses processor boundaries.
+c5s="$WORK/pitzDailyKOmegaSSTStart"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c5s"
+fd -entry functions -remove "$c5s/system/controlDict" || true
+fd -entry RAS/RASModel -set kOmegaSST "$c5s/constant/turbulenceProperties"
+tight "$c5s" p '"(U|k|epsilon|omega|f|v2)"'
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c5s/system/fvSchemes"
+fd -entry "divSchemes/div(phi,omega)" -set "bounded Gauss upwind" "$c5s/system/fvSchemes"
+fd -entry endTime -set 3 "$c5s/system/controlDict"
+fd -entry writeInterval -set 3 "$c5s/system/controlDict"
+(cd "$c5s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyKOmegaSSTStart: simpleFoam failed"; tail "$c5s/log.simpleFoam"; exit 1; }
+c5="$WORK/pitzDailyKOmegaSST"
+newCase "$c5s" "$c5"
+rm -rf "$c5/0" && cp -r "$c5s/3" "$c5/0" && rm -rf "$c5/0/uniform"
+cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c5/system/fvSchemes"
+fd -entry endTime -set 10 "$c5/system/controlDict"
+fd -entry writeInterval -set 10 "$c5/system/controlDict"
+cases+=("pitzDailyKOmegaSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
+
+# OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
 # first iteration, amplified by the SIMPLE iterations). VelaCFD's decomposed
 # run reproduces the serial solution, so for this case the reference is
 # OpenFOAM's serial run; the difference of OpenFOAM's parallel run is
 # printed for information.
-serialRef=" pitzDailyKEpsilon "
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
