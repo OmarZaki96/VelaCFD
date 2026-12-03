@@ -3,7 +3,6 @@
 #include "vela/linalg/ldu_addressing.hpp"
 
 #include <algorithm>
-#include <numeric>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -32,29 +31,31 @@ LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, 
     hRowOffsets_.assign(nCells_ + 1, 0);
     for (label c = 0; c < nCells_; ++c) hRowOffsets_[c + 1] = hRowOffsets_[c] + count[c];
 
+    // Rows ordered by column without sorting: first group the entries by
+    // row in face order, then walk the cells in increasing order and append
+    // each cell j to the rows of its neighbours r. The pattern is
+    // symmetric, so row j lists exactly those r, and every row receives its
+    // columns in increasing order. The entry seen from row r is the
+    // opposite coefficient (~e) of the one seen from row j.
     const label nnz = hRowOffsets_[nCells_];
+    std::vector<label> byRow(nnz);
+    {
+        std::vector<label> fill(hRowOffsets_.begin(), hRowOffsets_.end() - 1);
+        for (label f = 0; f < nFaces_; ++f) {
+            byRow[fill[hLower_[f]]++] = f;   // row owner: upper coefficient
+            byRow[fill[hUpper_[f]]++] = ~f;  // row neighbour: lower coefficient
+        }
+    }
     hRowCols_.assign(nnz, 0);
     hRowEntries_.assign(nnz, 0);
     std::vector<label> fill(hRowOffsets_.begin(), hRowOffsets_.end() - 1);
-    for (label f = 0; f < nFaces_; ++f) {
-        const label l = hLower_[f], u = hUpper_[f];
-        hRowCols_[fill[l]] = u;
-        hRowEntries_[fill[l]++] = f;  // upper coefficient
-        hRowCols_[fill[u]] = l;
-        hRowEntries_[fill[u]++] = ~f;  // lower coefficient
-    }
-    for (label c = 0; c < nCells_; ++c) {
-        const label b = hRowOffsets_[c], e = hRowOffsets_[c + 1];
-        std::vector<label> idx(e - b);
-        std::iota(idx.begin(), idx.end(), 0);
-        std::sort(idx.begin(), idx.end(), [&](label i, label j) { return hRowCols_[b + i] < hRowCols_[b + j]; });
-        std::vector<label> cols(e - b), ents(e - b);
-        for (label i = 0; i < e - b; ++i) {
-            cols[i] = hRowCols_[b + idx[i]];
-            ents[i] = hRowEntries_[b + idx[i]];
+    for (label j = 0; j < nCells_; ++j) {
+        for (label k = hRowOffsets_[j]; k < hRowOffsets_[j + 1]; ++k) {
+            const label e = byRow[k];
+            const label r = e >= 0 ? hUpper_[e] : hLower_[~e];
+            hRowCols_[fill[r]] = j;
+            hRowEntries_[fill[r]++] = ~e;
         }
-        std::copy(cols.begin(), cols.end(), hRowCols_.begin() + b);
-        std::copy(ents.begin(), ents.end(), hRowEntries_.begin() + b);
     }
 
     lower_.assign(hLower_);
