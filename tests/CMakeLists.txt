@@ -19,6 +19,7 @@ vela_add_test(test_incompressible solvers/test_incompressible.cpp)
 vela_add_test(test_determinism solvers/test_determinism.cpp)
 vela_add_test(test_k_epsilon models/test_k_epsilon.cpp)
 vela_add_test(test_k_omega_sst models/test_k_omega_sst.cpp)
+vela_add_test(test_les_delta models/test_les_delta.cpp)
 vela_add_test(test_function_objects functionObjects/test_function_objects.cpp)
 
 # Decomposed-run building blocks, on 2 MPI ranks when MPI is available.
