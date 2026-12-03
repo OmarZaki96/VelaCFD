@@ -18,6 +18,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   k-epsilon). Other coupled patch types are refused by name.
 - A halo hook (`linalg::HaloExchange`) for distributed matrices, called
   before every row product.
+- fvOptions (`constant/fvOptions` or `system/fvOptions`) for the momentum
+  and turbulence equations: `scalar/vectorSemiImplicitSource`,
+  `scalar/vectorFixedValueConstraint`, `meanVelocityForce`, `limitVelocity`,
+  `velocityDampingConstraint`, `explicitPorositySource` (DarcyForchheimer,
+  fixedCoeff, powerLaw), `actuationDiskSource` and `rotorDisk`, with
+  `all`/`cellZone`/`cellSet`/`points` selections and time limits.
+- MRF zones (`constant/MRFProperties`) in simpleFoam and pimpleFoam cases.
+- `tests/fvOptions/openfoam_validation.sh`: every option and MRF against
+  OpenFOAM v1912, with a must-fail control per case
+  (`docs/fv-options.md`).
+- Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
+  SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
+  maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
+  kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
+  nutLowReWallFunction.
+
+### Fixed
+
+- `inletOutlet`, `outletInlet` and `freestream` conditions start from the
+  file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
+  with backflow at an outlet begin from the written state.
+
+## [0.2.0] - 2026-12-03
+
+### Added
+
 - Groundwork for decomposed (multi-GPU) runs (`docs/parallel.md`): optional
   MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
   fields and writes results back per processor, one GPU per process,
@@ -35,8 +61,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (often misspelt keywords, with a "did you mean" hint) are reported after
   setup and after the first iteration; `-notices all` lists everything and
   `-strict` stops on ignored or unread settings.
-- Named refusals (`unsupported [...]`, exit code 2) for active fvOptions,
-  fvModels or fvConstraints, MRF, dynamic meshes, decomposed-only cases,
+- Named refusals (`unsupported [...]`, exit code 2) for active
+  OpenFOAM.org fvModels or fvConstraints, dynamic meshes, decomposed-only cases,
   `-parallel` and unsupported applications.
 - Validation gates: every tight OpenFOAM comparison has a must-fail control
   (nu changed by 0.1% must fail the comparison), and a determinism gate
@@ -246,5 +272,6 @@ OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
 - Builds without zlib skip the compressed-file I/O test cases instead of
   failing them, and CMake says that `*.gz` case files are unsupported (#9).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OmarZaki96/VelaCFD/releases/tag/v0.1.0

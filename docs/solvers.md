@@ -52,8 +52,10 @@ coefficient dictionaries, `residualControl` entries) are only counted;
 `-notices all` lists them. The log ends with a count of the notices.
 
 Anything that would give a different answer if skipped stops the run with a
-named error and exit code 2: `unsupported [fvOptions]` (active entries in
-`fvOptions`, `fvModels` or `fvConstraints`), `[MRF]`, `[dynamicMesh]` (a
+named error and exit code 2: `unsupported [fvOptions]` (option types or
+settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
+`[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
+(unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic` (named by their type:
@@ -109,10 +111,13 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 ## Turbulence models
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
-`simulationType laminar` (Stokes), or `simulationType RAS` with `RASModel
-kEpsilon` or `kOmegaSST`. `<model>Coeffs` overrides the coefficients. The
-model's fields are read from the start time (`nut`, `k`, `epsilon` or
-`omega`) with their boundary conditions and written at output times.
+`simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
+kEpsilon, realizableKE, kOmegaSST or SpalartAllmaras; or `simulationType LES`
+with `LESModel` Smagorinsky, WALE, kEqn, SpalartAllmarasDES,
+SpalartAllmarasDDES, kOmegaSSTDES or kOmegaSSTDDES. `<model>Coeffs`
+overrides the coefficients. The model's fields are read from the start time
+(`nut`, `k`, `epsilon`, `omega` or `nuTilda`) with their boundary conditions
+and written at output times.
 
 **kEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
 `kEpsilon::correct()`: G = nut (grad(U) && dev(twoSymm(grad(U)))), the
@@ -138,7 +143,53 @@ OpenFOAM, F1, F2, nut and the diffusivities DkEff and DomegaEff are evaluated
 on boundary faces too (with the boundary gradients and wall distance), since
 those values enter the face diffusivities at inlets and outlets.
 
-The wall distance y for kOmegaSST is OpenFOAM's `wallDist` with the
+**realizableKE** (`src/models/realizable_ke.cpp`) follows OpenFOAM v1912
+`realizableKE`: nut = Cmu k^2/epsilon with Cmu = 1/(A0 + As U* k/epsilon)
+from the invariants of dev(symm(grad U)) and skew(grad U) (on cells and
+boundary faces), the epsilon equation with production C1 |S| epsilon, C1 =
+max(eta/(5 + eta), 0.43), and destruction C2 epsilon^2/(k + sqrt(nu
+epsilon)), and the k equation of kEpsilon. Coefficients A0 4, C2 1.9, sigmak
+1, sigmaEps 1.2. It uses the k-epsilon wall functions.
+
+**SpalartAllmaras** (`src/models/spalart_allmaras.cpp`) follows OpenFOAM
+v1912 `SpalartAllmaras` (no ft2 term): the nuTilda equation with production
+Cb1 Stilda nuTilda, Stilda = max(Omega + fv2 nuTilda/(kappa y)^2, Cs Omega),
+the explicit Cb2/sigmaNut |grad nuTilda|^2 term and destruction Cw1 fw
+(nuTilda/y)^2 (implicit), bounded at 0; nut = nuTilda fv1. Coefficients
+sigmaNut 0.66666, kappa 0.41, Cb1 0.1355, Cb2 0.622, Cw2 0.3, Cw3 2, Cv1
+7.1, Cs 0.3. The model defines no k, so `nutkWallFunction` gives nut_w = 0, as
+in OpenFOAM; use `nutUSpaldingWallFunction` or `nutLowReWallFunction`.
+
+**LES** (`src/models/les.cpp`) follows OpenFOAM v1912 `LESeddyViscosity`
+(Ce 1.048) and its models:
+
+- `Smagorinsky`: k from the equilibrium of the subgrid k equation, k =
+  ((-b + sqrt(b^2 + 4ac))/(2a))^2 with a = Ce/delta, b = 2/3 tr(D), c = 2 Ck
+  delta (dev(D) && D), D = symm(grad U); nut = Ck delta sqrt(k), Ck 0.094.
+- `WALE`: k from the traceless symmetric part of the squared velocity
+  gradient, Ck 0.094, Cw 0.325.
+- `kEqn`: the subgrid k equation with production G, dissipation Ce
+  k^1.5/delta and diffusivity nut + nu; nut = Ck sqrt(k) delta.
+
+The filter width `delta` is a property of the mesh, computed once on the
+host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
+thickness), with the thickness the mesh span in the empty direction),
+`maxDeltaxyz` (deltaCoeff, default 2, times the largest distance from the cell
+centre to the plane of one of its faces) and `Prandtl` (min of a geometric
+delta and kappa/Cdelta y). `vanDriest`, `smooth` and `IDDESDelta` are refused
+for now. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+before the nut boundary conditions are evaluated.
+
+**DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
+`DDES` (with the ft2 term and the low-Reynolds-number correction psi, on by
+default; the DES length scale min(psi CDES delta, y), or for DDES y - fd
+max(y - psi CDES delta, 0) with fd = 1 - tanh((Cd1 rd)^Cd2)) and
+`kOmegaSSTDES`/`DDES` (k dissipation sqrt(k)/dTilda with dTilda = min(CDES
+delta, sqrt(k)/(betaStar omega)), CDES blended between CDESkom 0.82 and
+CDESkeps 0.60 by F1, the DDES delay with Cd1 20 and Cd2 3, and no GbyNu
+limiter). They are selected with `simulationType LES` and use the LES delta.
+
+The wall distance y for kOmegaSST, SpalartAllmaras, Prandtl and DES is OpenFOAM's `wallDist` with the
 `meshWave` method (`fvSchemes` `wallDist { method meshWave; }`; meshWave is
 assumed when the entry is missing, other methods are rejected): a face-cell
 wave of the nearest wall-face centre with OpenFOAM's update order and 1%
@@ -173,8 +224,14 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   then nut_w = max(0, u_tau^2/|snGrad(U)| - nu). It depends only on U, not on
   k.
 
+- `nutUSpaldingWallFunction`: u_tau from Spalding's law, by Newton
+  iteration (at most `maxIter`, default 10, to a 1% change) from the previous
+  wall nut, then nut_w = max(0, u_tau^2/|snGrad(U)| - nu). Only the default
+  `tolerance` 0.01 is accepted.
+- `nutLowReWallFunction`: nut_w = 0.
+
 Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
-`nutUSpaldingWallFunction`, low-Re models, ...) and wall-function
+other low-Re models, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
 
@@ -197,6 +254,10 @@ in solver iteration paths do not hide discretisation differences:
 | backwardFacingStep2D, simpleFoam, kOmegaSST | tutorial schemes (LUST for U, limitedLinear for k and omega, nutUBlendedWallFunction, symmetryPlane), 3 iterations from OpenFOAM's iteration 500, PCG for p | fields agree to about 1e-8 |
 | backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
+| pitzDaily, simpleFoam, realizableKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 2e-8 |
+| pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
+| pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasDES/DDES (Spalding walls) and kOmegaSSTDES/DDES (k and omega wall functions); 20 steps from a 20-step DES start | identical time steps; fields agree to about 1e-9 |
 | pitzDaily, simpleFoam, kEpsilon | flowRateInletVelocity (table), pressureInletOutletVelocity, totalPressure, turbulentIntensityKineticEnergyInlet, turbulentMixingLengthDissipationRateInlet; 10 iterations | fields agree to about 1e-9 |
 | pitzDaily, simpleFoam, kOmegaSST | surfaceNormalFixedValue with a ramp, fixedMean p; 6 iterations | fields agree to about 1e-9 |
 | pitzDaily, simpleFoam, kOmegaSST | turbulentIntensityKineticEnergyInlet, freestream k, turbulentMixingLengthFrequencyInlet; 6 iterations | fields agree to about 1e-9 |
@@ -290,7 +351,8 @@ To see where the time goes, set `VELA_PROFILE`:
 - `pRefPoint` selects the cell whose centre is nearest the point.
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.
-- Not yet implemented: other turbulence models, LES, fvOptions, MRF,
+- fvOptions and MRF: see [fv-options.md](fv-options.md).
+- Not yet implemented: other turbulence models, LES,
   moving meshes, decomposed (multi-GPU) cases. Function objects: see
   [function-objects.md](function-objects.md). See the
   [roadmap](roadmap.md).

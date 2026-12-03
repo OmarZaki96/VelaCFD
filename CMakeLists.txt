@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.1.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.2.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -84,8 +84,15 @@ set(VELA_CUDA_SOURCES
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
+  src/fv/fv_options.cpp
+  src/fv/fv_option_sources.cpp
+  src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
+  src/models/realizable_ke.cpp
+  src/models/spalart_allmaras.cpp
+  src/models/les.cpp
+  src/models/des.cpp
   src/models/k_omega_sst.cpp
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp

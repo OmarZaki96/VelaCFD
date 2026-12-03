@@ -450,7 +450,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
             "turbulentMixingLengthFrequencyInlet",
-            "wall functions (nutkWallFunction, nutUBlendedWallFunction, kqRWallFunction, "
+            "wall functions (nutkWallFunction, nutUBlendedWallFunction, nutUSpaldingWallFunction, "
+            "nutLowReWallFunction, kqRWallFunction, "
             "epsilonWallFunction, omegaWallFunction) as their base types"};
 }
 
@@ -530,7 +531,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
-        t == "epsilonWallFunction" || t == "omegaWallFunction") {
+        t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "epsilonWallFunction" ||
+        t == "omegaWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
