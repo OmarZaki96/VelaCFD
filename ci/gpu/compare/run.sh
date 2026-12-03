@@ -81,7 +81,11 @@ printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartu
 # runtime looks every driver function up through cuGetProcAddress. For brae, build a
 # small preload library whose missing symbols jump to the function cuGetProcAddress
 # returns (with the per-thread-stream flag for *_ptsz/*_ptds), as the runtime does.
-BRAE_ENV="BRAE_AMG_CACHE=0"
+# The forwarding libcuda also rejects CUDA graph conditional nodes ("API call is not
+# supported"), which brae's device-resident PCG loop and device Gauss-Seidel use.
+# BRAE_PCG_DEVICE=0 selects its host-driven PCG loop (what a CUDA 12 build runs), and
+# the transient cases keep brae's default Gauss-Seidel smoother.
+BRAE_ENV="BRAE_AMG_CACHE=0 BRAE_PCG_DEVICE=0"
 makeCudaShim() {
   $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils >/dev/null 2>&1
   local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
@@ -116,7 +120,7 @@ makeCudaShim() {
     echo '}'
   } > /tmp/cuda-shim.c
   gcc -shared -fPIC -O1 -o /opt/brae/lib/libcuda-shim.so /tmp/cuda-shim.c "$lib" -ldl || { echo "cuda-shim build failed"; return 1; }
-  BRAE_ENV="BRAE_AMG_CACHE=0 LD_PRELOAD=/opt/brae/lib/libcuda-shim.so"
+  BRAE_ENV="$BRAE_ENV LD_PRELOAD=/opt/brae/lib/libcuda-shim.so"
 }
 makeCudaShim
 echo "== brae smoke test"
@@ -140,7 +144,7 @@ while read -r name kind; do
   [ -n "$name" ] || continue
   if [ "$kind" = transient ]; then
     runOne vela "$name" ""
-    runOne brae "$name" "" $BRAE_ENV BRAE_GS_HOST_SMOOTHER=0
+    runOne brae "$name" "" $BRAE_ENV
   else
     runOne vela "$name" ""
     runOne brae "$name" "" $BRAE_ENV
