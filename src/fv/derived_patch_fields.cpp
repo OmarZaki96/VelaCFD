@@ -1,0 +1,739 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/fv/derived_patch_fields.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/values.hpp"
+
+namespace vela::fv {
+
+// ------------------------------------------------------------- helpers
+namespace {
+VELA_HD inline void setCmpt(scalar& v, int, scalar x) { v = x; }
+VELA_HD inline void setCmpt(Vec3& v, int d, scalar x) { (d == 0 ? v.x : (d == 1 ? v.y : v.z)) = x; }
+VELA_HD inline void setCmpt(Tensor& v, int d, scalar x) { v[d] = x; }
+}  // namespace
+
+template <class T>
+std::vector<T> readPatchValues(const io::Dictionary& dict, const std::string& key, label n) {
+    constexpr int nc = FieldTraits<T>::nComponents;
+    const io::TokenList& toks = dict.lookupStream(key);
+    std::vector<double> d;
+    if (!toks.empty() && (toks.front().isNumber() || toks.front().isPunct('('))) {
+        // Plain value without "uniform".
+        io::TokenStream ts(toks, dict.path() + "/" + key);
+        if constexpr (nc == 1) {
+            double x = 0;
+            io::readValue(ts, x);
+            d.push_back(x);
+        } else if constexpr (nc == 3) {
+            Vec3 v;
+            io::readValue(ts, v);
+            d = {v.x, v.y, v.z};
+        } else {
+            ts.error("expected 'uniform' or 'nonuniform'");
+        }
+        ts.expectEnd();
+    } else {
+        d = io::readPatchEntry(dict, key, nc, static_cast<std::size_t>(n));
+    }
+    std::vector<T> out(d.size() / nc);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        T v = FieldTraits<T>::uniform(0);
+        for (int c = 0; c < nc; ++c) setCmpt(v, c, static_cast<scalar>(d[i * nc + c]));
+        out[i] = v;
+    }
+    // A uniform entry read through readPatchEntry is expanded; keep one value.
+    bool same = out.size() > 1;
+    for (std::size_t i = 1; same && i < out.size(); ++i) {
+        for (int c = 0; c < nc; ++c) same = same && FieldTraits<T>::cmpt(out[i], c) == FieldTraits<T>::cmpt(out[0], c);
+    }
+    if (same) out.resize(1);
+    return out;
+}
+
+namespace {
+
+const std::string& patchName(const FvContext& ctx, label patchi) { return ctx.patches()[patchi].name; }
+
+const io::Dictionary* needDict(const FvContext& ctx, label patchi, const std::shared_ptr<const io::Dictionary>& d,
+                               const std::string& type) {
+    if (!d) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs its dictionary entries");
+    return d.get();
+}
+
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+VELA_HD inline scalar absS(scalar a) { return a < 0 ? -a : a; }
+
+template <class T>
+void toDevice(Array<T>& dst, const std::vector<T>& v, label n) {
+    if (v.size() == 1)
+        fillArray(dst, n, v[0]);
+    else
+        dst.assign(v);
+}
+
+std::string word(const io::Dictionary& d, const char* key, const char* deflt) {
+    return d.found(key) ? d.get<std::string>(key) : std::string(deflt);
+}
+
+// --- kernels (free functions: nvcc forbids device lambdas in constructors
+// and non-public member functions) -------------------------------------------
+void totalPressureKernel(label n, const scalar* p0, const scalar* phi, const Vec3* Ub, scalar* rv) {
+    parallel_for(n, VELA_LAMBDA(label i) { rv[i] = p0[i] - (phi[i] < 0 ? scalar(0.5) * magSqr(Ub[i]) : scalar(0)); });
+}
+
+void inflowIndicatorKernel(label n, const scalar* phi, scalar* w) {
+    parallel_for(n, VELA_LAMBDA(label i) { w[i] = phi[i] < 0 ? scalar(1) : scalar(0); });
+}
+
+void tangentialKernel(const FvMeshView m, label start, label n, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            rv[i] = rv[i] - nf * dot(nf, rv[i]);
+        });
+}
+
+void uniformNormalKernel(const FvMeshView m, label start, label n, scalar Un, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = m.Sf[f] * (Un / m.magSf[f]);
+        });
+}
+
+void normalScaledKernel(const FvMeshView m, label start, label n, const scalar* val, scalar factor, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            rv[i] = m.Sf[f] * (factor * val[i] / m.magSf[f]);
+        });
+}
+
+void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar rho,
+                         scalar area, Vec3* rv) {
+    // Normal component of the adjacent cell velocity, without reverse flow.
+    const scalar estimated = -rho * parallel_sum<scalar>(
+                                        n, VELA_LAMBDA(label i) {
+                                            const label f = start + i;
+                                            const scalar un = dot(m.Sf[f], Ui[m.owner[f]]) / m.magSf[f];
+                                            return m.magSf[f] * minS(un, scalar(0));
+                                        });
+    const bool scale = flowRate != 0 && estimated / flowRate > scalar(0.5);
+    const scalar a = scale ? absS(flowRate) / absS(estimated) : scalar(1);
+    const scalar b = scale ? scalar(0) : -(flowRate - estimated) / (rho * area);
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 u = Ui[m.owner[f]];
+            const scalar un = dot(nf, u);
+            const Vec3 ut = u - nf * un;
+            rv[i] = ut + nf * (a * minS(un, scalar(0)) + b);
+        });
+}
+
+template <class T>
+void cellValuesKernel(const FvMeshView m, label start, label n, const T* internal, T* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = internal[m.owner[start + i]]; });
+}
+
+template <class T>
+void affineKernel(label n, scalar a, const T& b, T* v) {
+    parallel_for(n, VELA_LAMBDA(label i) { v[i] = a * v[i] + b; });
+}
+
+void turbulentInletKernel(label n, int model, scalar coeff, scalar Cmu, const scalar* src, const Vec3* Usrc,
+                          scalar* rv) {
+    const scalar Cmu75 = std::pow(Cmu, scalar(0.75)), Cmu25 = std::pow(Cmu, scalar(0.25));
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (model == 0) {
+                rv[i] = scalar(1.5) * coeff * coeff * magSqr(Usrc[i]);
+            } else {
+                const scalar k = maxS(src[i], scalar(0));
+                rv[i] = model == 1 ? Cmu75 * k * std::sqrt(k) / coeff : std::sqrt(k) / (Cmu25 * coeff);
+            }
+        });
+}
+
+// Up: face values of U on the patch; their direction sets the blend.
+void freestreamFractionKernel(const FvMeshView m, label start, label n, const Vec3* Up, scalar sign, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 u = Up[i];
+            const scalar mu = mag(u);
+            const scalar c = mu > 0 ? dot(u, m.Sf[f]) / (mu * m.magSf[f]) : scalar(0);
+            vf[i] = scalar(0.5) + sign * scalar(0.5) * c;
+        });
+}
+
+// --- pressureInletOutletVelocity (directionMixed) --------------------------
+// valueFraction = w (I - n n). Explicit/implicit split as OpenFOAM's
+// directionMixed: implicit diagonal sqrt(|valueFraction_ii|).
+VELA_HD inline Vec3 pioDiag(scalar w, const Vec3& nf) {
+    return {std::sqrt(absS(w * (1 - nf.x * nf.x))), std::sqrt(absS(w * (1 - nf.y * nf.y))),
+            std::sqrt(absS(w * (1 - nf.z * nf.z)))};
+}
+VELA_HD inline Vec3 pioValue(scalar w, const Vec3& nf, const Vec3& rv, const Vec3& iF) {
+    // valueFraction . refValue + (I - valueFraction) . iF  (refGrad = 0)
+    const Vec3 vfRef = (rv - nf * dot(nf, rv)) * w;
+    const Vec3 vfIF = (iF - nf * dot(nf, iF)) * w;
+    return vfRef + iF - vfIF;
+}
+
+}  // namespace
+
+// -------------------------------------------------------- totalPressure
+namespace {
+PatchFieldSpec<scalar> totalPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "totalPressure");
+    if (!d.found("p0")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": totalPressure needs p0");
+    d.found("rho");  // the kinematic (incompressible) form does not use rho
+    const std::string psi = word(d, "psi", "none");
+    if (psi != "none") {
+        io::refuse("totalPressure-compressible",
+                   "patch " + patchName(ctx, patchi) + ": totalPressure with psi (compressible) is not supported yet");
+    }
+    // gamma only enters the compressible forms.
+    d.found("gamma");
+    if (s.value.empty()) s.value = readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
+    return s;
+}
+}  // namespace
+
+TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, totalPressureSpec(ctx, patchi, spec), "totalPressure") {
+    toDevice(p0_, readPatchValues<scalar>(*spec.dict, "p0", size_), size_);
+    UName_ = word(*spec.dict, "U", "U");
+    phiName_ = word(*spec.dict, "phi", "phi");
+}
+
+void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), refValue().data());
+}
+
+// ------------------------------------------ pressureInletOutletVelocity
+PressureInletOutletVelocityPatchField::PressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                             const PatchFieldSpec<Vec3>& spec)
+    : PatchField<Vec3>(ctx, patchi) {
+    std::vector<Vec3> tv{Vec3{0, 0, 0}};
+    if (spec.dict) {
+        if (spec.dict->found("tangentialVelocity")) tv = readPatchValues<Vec3>(*spec.dict, "tangentialVelocity", size_);
+        phiName_ = word(*spec.dict, "phi", "phi");
+    } else {
+        phiName_ = "phi";
+    }
+    toDevice(refValue_, tv, size_);
+    fillArray(inflow_, size_, scalar(0));
+    if (size_ > 0) tangentialKernel(ctx.mesh().view(), start_, size_, refValue_.data());
+}
+
+void PressureInletOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    if (!args.phiBoundary && !ctx_.registry().surfaceScalar(phiName_)) {
+        updated_ = false;
+        return;
+    }
+    inflowIndicatorKernel(size_, patchFlux(args, phiName_), inflow_.data());
+}
+
+void PressureInletOutletVelocityPatchField::evaluate(const Vec3* internal, Vec3* boundary) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* b = boundary + bstart_;
+    const Vec3* rv = refValue_.data();
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            b[i] = pioValue(w[i], m.Sf[f] / m.magSf[f], rv[i], internal[m.owner[f]]);
+        });
+}
+
+void PressureInletOutletVelocityPatchField::valueInternalCoeffs(Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            o[i] = Vec3{1, 1, 1} - pioDiag(w[i], m.Sf[f] / m.magSf[f]);
+        });
+}
+
+void PressureInletOutletVelocityPatchField::valueBoundaryCoeffs(const Vec3* internal, const Vec3*, Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const Vec3* rv = refValue_.data();
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 iF = internal[m.owner[f]];
+            const Vec3 vic = Vec3{1, 1, 1} - pioDiag(w[i], nf);
+            o[i] = pioValue(w[i], nf, rv[i], iF) - cmptMultiply(vic, iF);
+        });
+}
+
+void PressureInletOutletVelocityPatchField::gradientInternalCoeffs(Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            o[i] = -m.deltaCoeffs[f] * pioDiag(w[i], m.Sf[f] / m.magSf[f]);
+        });
+}
+
+void PressureInletOutletVelocityPatchField::gradientBoundaryCoeffs(const Vec3* internal, const Vec3*, Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const Vec3* rv = refValue_.data();
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 iF = internal[m.owner[f]];
+            const scalar dc = m.deltaCoeffs[f];
+            const Vec3 snGrad = (pioValue(w[i], nf, rv[i], iF) - iF) * dc;
+            const Vec3 gic = -dc * pioDiag(w[i], nf);
+            o[i] = snGrad - cmptMultiply(gic, iF);
+        });
+}
+
+// ---------------------------------------------------- flowRateInletVelocity
+namespace {
+PatchFieldSpec<Vec3> needValueOrZero(PatchFieldSpec<Vec3> s) {
+    if (s.value.empty()) s.value = {Vec3{0, 0, 0}};
+    return s;
+}
+scalar patchArea(const FvContext& ctx, label patchi) {
+    const Patch& p = ctx.patches()[patchi];
+    const auto& g = ctx.mesh().hostGeometry().faceAreas;
+    double a = 0;
+    for (label i = 0; i < p.size; ++i) a += mag(g[p.start + i]);
+    return static_cast<scalar>(a);
+}
+}  // namespace
+
+FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "flowRateInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "flowRateInletVelocity");
+    const std::string& pn = patchName(ctx, patchi);
+    if (d.found("volumetricFlowRate")) {
+        flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
+    } else if (d.found("massFlowRate")) {
+        flowRate_ = Function1<scalar>::New("massFlowRate", d);
+        // Incompressible solvers have no density field: rhoInlet is required.
+        if (!d.found("rhoInlet")) {
+            throw std::runtime_error("patch " + pn +
+                                     ": flowRateInletVelocity with massFlowRate needs rhoInlet in an "
+                                     "incompressible case");
+        }
+        rho_ = static_cast<scalar>(d.get<double>("rhoInlet"));
+    } else {
+        throw std::runtime_error("patch " + pn + ": flowRateInletVelocity needs volumetricFlowRate or massFlowRate");
+    }
+    d.found("rhoInlet");  // only used with massFlowRate
+    extrapolate_ = d.getOrDefault<bool>("extrapolateProfile", false);
+    area_ = patchArea(ctx, patchi);
+    // OpenFOAM evaluates the condition at construction, whatever the file's
+    // "value" says: the uniform profile here, the extrapolated one through
+    // updateOnConstruction().
+    if (size_ > 0) {
+        const scalar Un = -flowRate_->value(ctx.registry().time()) / (rho_ * area_);
+        uniformNormalKernel(ctx.mesh().view(), start_, size_, Un, refValue().data());
+    }
+}
+
+void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const scalar Q = flowRate_->value(ctx_.registry().time());
+    const FvMeshView m = ctx_.mesh().view();
+    if (extrapolate_) {
+        if (!args.internal) return;
+        extrapolatedProfile(m, start_, size_, static_cast<const Vec3*>(args.internal), Q, rho_, area_,
+                            refValue().data());
+    } else {
+        uniformNormalKernel(m, start_, size_, -Q / (rho_ * area_), refValue().data());
+    }
+}
+
+// ------------------------------------------------- surfaceNormalFixedValue
+SurfaceNormalFixedValuePatchField::SurfaceNormalFixedValuePatchField(const FvContext& ctx, label patchi,
+                                                                     const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "surfaceNormalFixedValue") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "surfaceNormalFixedValue");
+    if (!d.found("refValue")) {
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": surfaceNormalFixedValue needs refValue");
+    }
+    toDevice(normalValue_, readPatchValues<scalar>(d, "refValue", size_), size_);
+    if (d.found("ramp")) ramp_ = Function1<scalar>::New("ramp", d);
+    const scalar r = ramp_ ? ramp_->value(ctx.registry().time()) : scalar(1);
+    if (size_ > 0) normalScaledKernel(ctx.mesh().view(), start_, size_, normalValue_.data(), r, refValue().data());
+}
+
+void SurfaceNormalFixedValuePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (!ramp_ || size_ == 0) return;
+    normalScaledKernel(ctx_.mesh().view(), start_, size_, normalValue_.data(), ramp_->value(ctx_.registry().time()),
+                       refValue().data());
+}
+
+// ------------------------------------------------------- uniformFixedValue
+namespace {
+template <class T>
+PatchFieldSpec<T> withValue(PatchFieldSpec<T> s) {
+    if (s.value.empty()) s.value = {FieldTraits<T>::uniform(0)};
+    return s;
+}
+}  // namespace
+
+template <class T>
+UniformFixedValuePatchField<T>::UniformFixedValuePatchField(const FvContext& ctx, label patchi,
+                                                            const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, withValue(spec), "uniformFixedValue") {
+    uniformValue_ = Function1<T>::New("uniformValue", *spec.dict);
+    // OpenFOAM evaluates the function at construction time.
+    fillArray(this->refValue(), this->size_, uniformValue_->value(ctx.registry().time()));
+}
+
+template <class T>
+void UniformFixedValuePatchField<T>::updateCoeffs(const PatchUpdateArgs&) {
+    if (uniformValue_->isConstant() && set_) return;
+    fillArray(this->refValue(), this->size_, uniformValue_->value(this->ctx_.registry().time()));
+    set_ = true;
+}
+
+// --------------------------------------------------------------- fixedMean
+template <class T>
+FixedMeanPatchField<T>::FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, withValue(spec), "fixedMean") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "fixedMean");
+    if (!d.found("meanValue"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": fixedMean needs meanValue");
+    meanValue_ = Function1<T>::New("meanValue", d);
+    area_ = patchArea(ctx, patchi);
+}
+
+template <class T>
+void FixedMeanPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    const label n = this->size_;
+    if (n == 0 || !args.internal) return;
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    T* rv = this->refValue().data();
+    cellValuesKernel(m, start, n, static_cast<const T*>(args.internal), rv);
+    constexpr int nc = FieldTraits<T>::nComponents;
+    T mean = FieldTraits<T>::uniform(0);
+    for (int c = 0; c < nc; ++c) {
+        const scalar s = parallel_sum<scalar>(
+            n, VELA_LAMBDA(label i) { return m.magSf[start + i] * FieldTraits<T>::cmpt(rv[i], c); });
+        setCmpt(mean, c, s / area_);
+    }
+    const T target = meanValue_->value(this->ctx_.registry().time());
+    scalar magTarget = 0, magMean = 0;
+    for (int c = 0; c < nc; ++c) {
+        magTarget += FieldTraits<T>::cmpt(target, c) * FieldTraits<T>::cmpt(target, c);
+        magMean += FieldTraits<T>::cmpt(mean, c) * FieldTraits<T>::cmpt(mean, c);
+    }
+    magTarget = std::sqrt(magTarget);
+    magMean = std::sqrt(magMean);
+    // Scale the profile when the target is well defined and the current mean
+    // is not far from it; otherwise shift it.
+    if (magTarget > scalar(1e-15) && magMean / magTarget > scalar(0.5)) {
+        affineKernel(n, magTarget / magMean, FieldTraits<T>::uniform(0), rv);
+    } else {
+        affineKernel(n, scalar(1), target - mean, rv);
+    }
+}
+
+// ------------------------------------------------------ freestream U and p
+namespace {
+PatchFieldSpec<Vec3> freestreamVelocitySpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "freestreamVelocity");
+    if (!d.found("freestreamValue"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": freestreamVelocity needs freestreamValue");
+    s.refValue = readPatchValues<Vec3>(d, "freestreamValue", ctx.patches()[patchi].size);
+    s.refGradient = {Vec3{0, 0, 0}};
+    s.valueFraction = {scalar(1)};
+    return s;
+}
+PatchFieldSpec<scalar> freestreamPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "freestreamPressure");
+    if (!d.found("freestreamValue"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": freestreamPressure needs freestreamValue");
+    s.refValue = readPatchValues<scalar>(d, "freestreamValue", ctx.patches()[patchi].size);
+    s.refGradient = {scalar(0)};
+    s.valueFraction = {scalar(1)};
+    return s;
+}
+}  // namespace
+
+FreestreamVelocityPatchField::FreestreamVelocityPatchField(const FvContext& ctx, label patchi,
+                                                           const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, freestreamVelocitySpec(ctx, patchi, spec), "freestreamVelocity") {
+    io::notices().approximated(*spec.dict, "freestreamValue",
+                               "freestreamVelocity blends by the face velocity direction; this blend does not yet "
+                               "reproduce OpenFOAM's iteration history (same type of condition, different path)");
+}
+
+void FreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    // Blend by the direction of the adjacent cell velocity.
+    if (size_ == 0 || !args.internal) return;
+    freestreamFractionKernel(ctx_.mesh().view(), start_, size_, static_cast<const Vec3*>(args.boundary) + bstart_,
+                             scalar(-1), valueFraction().data());
+}
+
+FreestreamPressurePatchField::FreestreamPressurePatchField(const FvContext& ctx, label patchi,
+                                                           const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::mixed, freestreamPressureSpec(ctx, patchi, spec),
+                              "freestreamPressure") {
+    UName_ = word(*spec.dict, "U", "U");
+    supersonic_ = spec.dict->getOrDefault<bool>("supersonic", false);
+    io::notices().approximated(*spec.dict, "freestreamValue",
+                               "freestreamPressure blends by the face velocity direction; this blend does not yet "
+                               "reproduce OpenFOAM's iteration history (same type of condition, different path)");
+}
+
+void FreestreamPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const VolField<Vec3>* U = ctx_.registry().vectorField(UName_);
+    if (!U) return;  // keeps the initial fixed value until U is available
+    const auto* fu = dynamic_cast<const FreestreamVelocityPatchField*>(&U->patchField(patchi_));
+    if (!fu) {
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": freestreamPressure needs freestreamVelocity for " + UName_ + " on the same patch");
+    }
+    // Blend by the direction of the adjacent cell velocity.
+    freestreamFractionKernel(ctx_.mesh().view(), start_, size_, U->boundary().data() + bstart_,
+                             supersonic_ ? scalar(-1) : scalar(1), valueFraction().data());
+}
+
+// ------------------------------------------------- turbulence inlet values
+namespace {
+PatchFieldSpec<scalar> turbulentInletSpec(PatchFieldSpec<scalar> s) {
+    // refValue is computed in updateCoeffs; start from the file value.
+    s.inletValue = s.value.empty() ? std::vector<scalar>{scalar(0)} : s.value;
+    return s;
+}
+const char* turbulentInletName(TurbulentInletPatchField::Model m) {
+    switch (m) {
+        case TurbulentInletPatchField::Model::intensityK:
+            return "turbulentIntensityKineticEnergyInlet";
+        case TurbulentInletPatchField::Model::mixingLengthEpsilon:
+            return "turbulentMixingLengthDissipationRateInlet";
+        default:
+            return "turbulentMixingLengthFrequencyInlet";
+    }
+}
+}  // namespace
+
+TurbulentInletPatchField::TurbulentInletPatchField(const FvContext& ctx, label patchi, Model model,
+                                                   const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::inletOutlet, turbulentInletSpec(spec), turbulentInletName(model)),
+      model_(model) {
+    const std::string type = turbulentInletName(model);
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
+    const char* key = model == Model::intensityK ? "intensity" : "mixingLength";
+    if (!d.found(key)) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
+    coeff_ = static_cast<scalar>(d.get<double>(key));
+    if (model == Model::intensityK) {
+        if (coeff_ < 0 || coeff_ > 1) {
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": intensity must be in [0, 1], got " +
+                                     std::to_string(coeff_));
+        }
+        sourceName_ = word(d, "U", "U");
+    } else {
+        if (!(coeff_ > 0))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": mixingLength must be positive");
+        sourceName_ = word(d, "k", "k");
+        Cmu_ = static_cast<scalar>(d.getOrDefault<double>("Cmu", 0.09));
+    }
+}
+
+void TurbulentInletPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const bool velocity = model_ == Model::intensityK;
+    turbulentInletKernel(size_, static_cast<int>(model_), coeff_, Cmu_, velocity ? nullptr : patchValues(sourceName_),
+                         velocity ? patchVectorValues(sourceName_) : nullptr, refValue().data());
+    MixedPatchField<scalar>::updateCoeffs(args);  // valueFraction from the flux
+}
+
+// ------------------------------------------------------------------ wedge
+Tensor rotationTensor(const Vec3& a, const Vec3& b) {
+    const scalar c = dot(a, b);
+    const Vec3 v = cross(a, b);
+    const scalar s2 = magSqr(v);
+    if (s2 < scalar(1e-30)) {
+        if (c > 0) return Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+        throw std::runtime_error("rotationTensor: opposite vectors");
+    }
+    // Rodrigues: R = c I + (1 - c)/|v|^2 v v + [v]x
+    const scalar k = (1 - c) / s2;
+    return Tensor(c + k * v.x * v.x, k * v.x * v.y - v.z, k * v.x * v.z + v.y,  //
+                  k * v.y * v.x + v.z, c + k * v.y * v.y, k * v.y * v.z - v.x,  //
+                  k * v.z * v.x - v.y, k * v.z * v.y + v.x, c + k * v.z * v.z);
+}
+
+void wedgeTransforms(const Vec3& n, Tensor& faceT, Tensor& cellT) {
+    // Centre-plane normal: components of the wedge normal larger than 1/2
+    // in magnitude, reduced by 1/2 (the coordinate axis the normal leans to).
+    auto part = [](scalar x) {
+        return x > 0 ? maxS(x, scalar(0.5)) - scalar(0.5) : -(maxS(-x, scalar(0.5)) - scalar(0.5));
+    };
+    Vec3 c{part(n.x), part(n.y), part(n.z)};
+    const scalar mc = mag(c);
+    if (!(mc > 0)) throw std::runtime_error("wedge: cannot find the centre plane (wedge angle too large)");
+    c = c / mc;
+    faceT = rotationTensor(c, n);
+    // cellT = faceT . faceT
+    Tensor r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            scalar s = 0;
+            for (int k = 0; k < 3; ++k) s += faceT[3 * i + k] * faceT[3 * k + j];
+            r[3 * i + j] = s;
+        }
+    cellT = r;
+}
+
+template <class T>
+WedgePatchField<T>::WedgePatchField(const FvContext& ctx, label patchi) : PatchField<T>(ctx, patchi) {
+    const auto& g = ctx.mesh().hostGeometry().faceAreas;
+    Vec3 s{0, 0, 0};
+    for (label i = 0; i < this->size_; ++i) s = s + g[this->start_ + i] / mag(g[this->start_ + i]);
+    const scalar ms = mag(s);
+    if (this->size_ == 0 || !(ms > 0)) {
+        faceT_ = cellT_ = Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+        return;
+    }
+    wedgeTransforms(s / ms, faceT_, cellT_);
+}
+
+namespace {
+// Rotated value (scalars unchanged, vectors R v, tensors R v R^T) and the
+// implicit diagonal 0.5 diag(I - cellT) (tensors: none, they are only
+// evaluated, never solved for).
+VELA_HD inline scalar rotate(const Tensor&, scalar v) { return v; }
+VELA_HD inline Vec3 rotate(const Tensor& R, const Vec3& v) { return dot(R, v); }
+VELA_HD inline Tensor rotate(const Tensor& R, const Tensor& v) {
+    Tensor r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            scalar s = 0;
+            for (int k = 0; k < 3; ++k)
+                for (int l = 0; l < 3; ++l) s += R[3 * i + k] * v[3 * k + l] * R[3 * j + l];
+            r[3 * i + j] = s;
+        }
+    return r;
+}
+VELA_HD inline scalar wedgeDiag(const Tensor&, scalar) { return 0; }
+VELA_HD inline Vec3 wedgeDiag(const Tensor& cT, const Vec3&) {
+    return {scalar(0.5) * (1 - cT.xx), scalar(0.5) * (1 - cT.yy), scalar(0.5) * (1 - cT.zz)};
+}
+VELA_HD inline Tensor wedgeDiag(const Tensor&, const Tensor&) { return Tensor{}; }
+
+template <class T>
+void wedgeEvaluate(const FvMeshView m, label start, label n, Tensor fT, const T* internal, T* b) {
+    parallel_for(n, VELA_LAMBDA(label i) { b[i] = rotate(fT, internal[m.owner[start + i]]); });
+}
+template <class T>
+void wedgeVIC(label n, Tensor cT, T* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(1) - wedgeDiag(cT, T{}); });
+}
+template <class T>
+void wedgeVBC(const FvMeshView m, label start, label n, Tensor fT, Tensor cT, const T* internal, T* o) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const T iF = internal[m.owner[start + i]];
+            const T vic = FieldTraits<T>::uniform(1) - wedgeDiag(cT, T{});
+            o[i] = rotate(fT, iF) - cmptMultiply(vic, iF);
+        });
+}
+template <class T>
+void wedgeGIC(const FvMeshView m, label start, label n, Tensor cT, T* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = -m.deltaCoeffs[start + i] * wedgeDiag(cT, T{}); });
+}
+template <class T>
+void wedgeSnGrad(const FvMeshView m, label start, label n, Tensor cT, const T* internal, T* o) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const T iF = internal[m.owner[f]];
+            o[i] = (rotate(cT, iF) - iF) * (scalar(0.5) * m.deltaCoeffs[f]);
+        });
+}
+template <class T>
+void wedgeGBC(const FvMeshView m, label start, label n, Tensor cT, const T* internal, T* o) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const scalar dc = m.deltaCoeffs[f];
+            const T iF = internal[m.owner[f]];
+            const T snGrad = (rotate(cT, iF) - iF) * (scalar(0.5) * dc);
+            const T gic = -dc * wedgeDiag(cT, T{});
+            o[i] = snGrad - cmptMultiply(gic, iF);
+        });
+}
+}  // namespace
+
+template <class T>
+void WedgePatchField<T>::snGrad(const T* internal, T* out) const {
+    wedgeSnGrad(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, internal, out + this->bstart_);
+}
+template <class T>
+void WedgePatchField<T>::evaluate(const T* internal, T* boundary) const {
+    wedgeEvaluate(this->ctx_.mesh().view(), this->start_, this->size_, faceT_, internal, boundary + this->bstart_);
+}
+template <class T>
+void WedgePatchField<T>::valueInternalCoeffs(T* out) const {
+    wedgeVIC(this->size_, cellT_, out + this->bstart_);
+}
+template <class T>
+void WedgePatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* out) const {
+    wedgeVBC(this->ctx_.mesh().view(), this->start_, this->size_, faceT_, cellT_, internal, out + this->bstart_);
+}
+template <class T>
+void WedgePatchField<T>::gradientInternalCoeffs(T* out) const {
+    wedgeGIC(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, out + this->bstart_);
+}
+template <class T>
+void WedgePatchField<T>::gradientBoundaryCoeffs(const T* internal, const T*, T* out) const {
+    wedgeGBC(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, internal, out + this->bstart_);
+}
+
+// ---------------------------------------------------------- instantiation
+template std::vector<scalar> readPatchValues<scalar>(const io::Dictionary&, const std::string&, label);
+template std::vector<Vec3> readPatchValues<Vec3>(const io::Dictionary&, const std::string&, label);
+template std::vector<Tensor> readPatchValues<Tensor>(const io::Dictionary&, const std::string&, label);
+template class UniformFixedValuePatchField<scalar>;
+template class UniformFixedValuePatchField<Vec3>;
+template class FixedMeanPatchField<scalar>;
+template class FixedMeanPatchField<Vec3>;
+template class WedgePatchField<scalar>;
+template class WedgePatchField<Vec3>;
+template class WedgePatchField<Tensor>;
+
+}  // namespace vela::fv

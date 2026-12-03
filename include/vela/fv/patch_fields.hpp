@@ -7,8 +7,12 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
-#include "vela/fv/fv_context.hpp"
 #include "vela/core/tensor.hpp"
+#include "vela/fv/fv_context.hpp"
+
+namespace vela::io {
+class Dictionary;
+}
 
 namespace vela::fv {
 
@@ -24,13 +28,24 @@ struct PatchFieldSpec {
     std::vector<T> refValue;            // mixed
     std::vector<T> refGradient;         // mixed
     std::vector<scalar> valueFraction;  // mixed
+    // The whole boundaryField entry, for conditions with further settings
+    // (totalPressure p0, flowRateInletVelocity volumetricFlowRate, Function1
+    // entries, ...). May be null for fields built in code.
+    std::shared_ptr<const io::Dictionary> dict;
 };
 
 // Data passed to updateCoeffs() each time a field is used in an equation.
 struct PatchUpdateArgs {
     // Face flux on boundary faces (indexed by boundary face), for
-    // flux-dependent conditions such as inletOutlet. May be null.
+    // flux-dependent conditions such as inletOutlet. May be null, in which
+    // case the condition looks up its flux field (default "phi") in the
+    // context's FieldRegistry.
     const scalar* phiBoundary{nullptr};
+    // Internal (cell) values of the field the patch belongs to, a T* for a
+    // PatchField<T>. Set by VolField; may be null in direct calls.
+    const void* internal{nullptr};
+    // Current boundary-face values of that field (full boundary array).
+    const void* boundary{nullptr};
 };
 
 // Boundary condition of one patch. Coefficients follow OpenFOAM's
@@ -56,9 +71,43 @@ public:
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).
     virtual bool assignable() const { return true; }
 
+    // Recomputes coefficients that depend on the flux, other fields or the
+    // time. Called through update(), at most once between evaluations, as
+    // OpenFOAM's updateCoeffs()/updated() pair: when a matrix is assembled
+    // for the field and, if that has not happened, before the field's
+    // boundary values are next evaluated.
     virtual void updateCoeffs(const PatchUpdateArgs&) {}
+    // An updateCoeffs() that lacks what it needs (no flux yet) may reset
+    // updated_ so that a later call with the data tries again.
+    void update(const PatchUpdateArgs& args) {
+        if (updated_) return;
+        updated_ = true;
+        updateCoeffs(args);
+    }
+    bool updated() const { return updated_; }
+    // Called after evaluate(): the next use updates the coefficients again.
+    void clearUpdated() { updated_ = false; }
+    // True for conditions whose initial face values are the "value" entry
+    // of the field file (as OpenFOAM, which evaluates them only once the
+    // coefficients have been updated) rather than computed from defaults.
+    virtual bool initialValueFromFile() const { return false; }
+    // True if updateCoeffs() sets the face values themselves, as
+    // OpenFOAM's fixedValue-derived conditions do (operator==): the field
+    // then evaluates this patch right after the update, so explicit terms
+    // assembled next already see the new values.
+    virtual bool valueSetOnUpdate() const { return false; }
+    // True for conditions whose initial value needs updateCoeffs() with the
+    // internal field (OpenFOAM evaluates them in the constructor).
+    virtual bool updateOnConstruction() const { return false; }
     // Compute face values from the internal field.
     virtual void evaluate(const T* internal, T* boundary) const = 0;
+
+    // Face-normal gradient. The default is (face value - cell value) *
+    // deltaCoeffs, which fvc operators use directly; conditions for which
+    // that is not the snGrad (wedge) return false and provide snGrad().
+    virtual bool snGradFromValue() const { return true; }
+    // Writes the snGrad of this patch's faces into out[boundary face].
+    virtual void snGrad(const T* /*internal*/, T* /*out*/) const {}
 
     virtual void valueInternalCoeffs(T* out) const = 0;
     virtual void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const = 0;
@@ -71,9 +120,18 @@ public:
     label boundaryStart() const { return bstart_; }  // index into boundary arrays
     const FvContext& context() const { return ctx_; }
 
+    // Boundary-face flux for this patch's faces: args.phiBoundary or the
+    // registered surface field `phiName`, offset to the patch start. Throws
+    // if neither is available.
+    const scalar* patchFlux(const PatchUpdateArgs& args, const std::string& phiName) const;
+    // Boundary values of a registered field on this patch's faces.
+    const scalar* patchValues(const std::string& scalarName) const;
+    const Vec3* patchVectorValues(const std::string& vectorName) const;
+
 protected:
     const FvContext& ctx_;
     label patchi_, start_, size_, bstart_;
+    bool updated_ = false;
 };
 
 // Mixed Robin-type condition with per-face refValue, refGrad and
@@ -86,10 +144,18 @@ public:
     enum class Kind { mixed, fixedValue, zeroGradient, fixedGradient, inletOutlet, outletInlet, calculated };
 
     MixedPatchField(const FvContext& ctx, label patchi, Kind kind, const PatchFieldSpec<T>& spec);
+    // A mixed condition under another type name (the derived conditions).
+    MixedPatchField(const FvContext& ctx, label patchi, Kind kind, const PatchFieldSpec<T>& spec, std::string typeName);
 
     std::string type() const override;
-    bool fixesValue() const override { return kind_ == Kind::fixedValue || kind_ == Kind::calculated; }
+    // As OpenFOAM, mixed conditions (inletOutlet, ...) count as fixing the
+    // value for the pressure-reference decision.
+    bool fixesValue() const override {
+        return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
+               kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
+    }
     bool assignable() const override { return kind_ != Kind::fixedValue; }
+    bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
@@ -105,10 +171,13 @@ public:
     const Array<T>& refGrad() const { return refGrad_; }
     const Array<scalar>& valueFraction() const { return valueFraction_; }
     Kind kind() const { return kind_; }
+    // Name of the flux field for flux-dependent kinds ("phi" keyword).
+    const std::string& phiName() const { return phiName_; }
 
 private:
     Kind kind_;
     std::string typeName_;
+    std::string phiName_ = "phi";
     Array<T> refValue_, refGrad_;
     Array<scalar> valueFraction_;
 };
@@ -154,5 +223,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
 
 // Supported type names, for diagnostics.
 std::vector<std::string> supportedPatchFieldTypes();
+
+// Constraint patch types (mesh patch types whose fields always take the
+// constraint condition of the same name).
+bool isConstraintPatchType(const std::string& patchType);
 
 }  // namespace vela::fv

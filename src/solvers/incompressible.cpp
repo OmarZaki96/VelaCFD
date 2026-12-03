@@ -199,6 +199,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     polyMesh_ = &pm;
     mesh_ = std::make_unique<FvMesh>(pm);
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->registry().setTime(t0.value);
 
     log_ << "Reading field p\n\n";
     pdata_ = case_.readField("p", t0.name);
@@ -213,6 +214,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     } else {
         phi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*U_));
     }
+    // Fields that boundary conditions may look up (totalPressure reads U and
+    // phi, turbulence inlet conditions read U, ...).
+    ctx_->registry().add(*p_);
+    ctx_->registry().add(*U_);
+    ctx_->registry().add(*phi_);
 
     // Pressure reference (OpenFOAM setRefCell).
     const io::Dictionary& fvSol = case_.fvSolution();

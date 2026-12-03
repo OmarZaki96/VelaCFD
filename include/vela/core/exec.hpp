@@ -13,6 +13,7 @@
 // testing on machines without a GPU.
 
 #include <chrono>
+#include <type_traits>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -32,6 +33,10 @@
 #include <cuda_runtime.h>
 
 #include "vela/core/cuda_check.hpp"
+// Conditional graph nodes (a device-side while loop) need CUDA 12.4.
+#if CUDART_VERSION >= 12040
+#define VELA_CONDITIONAL_GRAPHS 1
+#endif
 #endif
 
 namespace vela {
@@ -58,11 +63,12 @@ inline cudaStream_t& currentStream() {
 inline constexpr int maxReduceBlocks = 1024;
 
 // Device buffer for the partial results and pinned host buffer for their
-// copy, allocated once per process (enough for 16-byte values).
+// copy, allocated once per process (enough for 32-byte values).
+inline constexpr int maxReduceBytes = 32;
 inline void* reduceDeviceBuffer() {
     static void* p = [] {
         void* q = nullptr;
-        VELA_CUDA_CHECK(cudaMalloc(&q, maxReduceBlocks * 16));
+        VELA_CUDA_CHECK(cudaMalloc(&q, maxReduceBlocks * maxReduceBytes));
         return q;
     }();
     return p;
@@ -70,7 +76,7 @@ inline void* reduceDeviceBuffer() {
 inline void* reduceHostBuffer() {
     static void* p = [] {
         void* q = nullptr;
-        VELA_CUDA_CHECK(cudaMallocHost(&q, maxReduceBlocks * 16));
+        VELA_CUDA_CHECK(cudaMallocHost(&q, maxReduceBlocks * maxReduceBytes));
         return q;
     }();
     return p;
@@ -96,7 +102,7 @@ __global__ void reduceKernel(label n, F f, Op op, T init, T* partial) {
 // thrust::transform_reduce, which allocates temporary storage per call).
 template <class T, class F, class Op>
 T reduce(label n, F f, Op op, T init) {
-    static_assert(sizeof(T) <= 16, "reduction value type too large");
+    static_assert(sizeof(T) <= maxReduceBytes, "reduction value type too large");
     const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
     const int grid = static_cast<int>(blocks < maxReduceBlocks ? blocks : maxReduceBlocks);
     T* dev = static_cast<T*>(reduceDeviceBuffer());
@@ -164,7 +170,7 @@ __global__ void reduceToKernel(label n, F f, Op op, T init, T* partial, unsigned
 
 template <class T, class F, class Op>
 void reduceTo(label n, F f, Op op, T init, T* out) {
-    static_assert(sizeof(T) <= 16, "reduction value type too large");
+    static_assert(sizeof(T) <= maxReduceBytes, "reduction value type too large");
     const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
     const int grid = static_cast<int>(blocks < 1 ? 1 : (blocks < maxReduceBlocks ? blocks : maxReduceBlocks));
     reduceToKernel<T><<<grid, blockSize, 0, currentStream()>>>(n, f, op, init, static_cast<T*>(reduceDeviceBuffer()),
@@ -245,18 +251,41 @@ void parallel_for(label n, F f) {
 }
 
 // Sum of f(i) for i in [0, n). Deterministic for a fixed backend and n.
+// T is a scalar type or a plain struct (at most 32 bytes) with T{} as zero
+// and operator+; a struct is summed per member in the same order as a
+// scalar would be on the CUDA backend.
 template <class T, class F>
 T parallel_sum(label n, F f) {
-    if (n <= 0) return T(0);
+    if (n <= 0) return T{};
     ++execCounters().hostReductions;
     return detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-        return detail::reduce<T>(n, f, detail::SumOp{}, T(0));
+        return detail::reduce<T>(n, f, detail::SumOp{}, T{});
 #else
-        T sum = T(0);
+        if constexpr (std::is_arithmetic_v<T>) {
+            T sum = T(0);
 #pragma omp parallel for reduction(+ : sum) schedule(static)
-        for (label i = 0; i < n; ++i) sum += f(i);
-        return sum;
+            for (label i = 0; i < n; ++i) sum += f(i);
+            return sum;
+        } else {
+#if defined(_OPENMP)
+            std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
+#pragma omp parallel
+            {
+                T acc{};
+#pragma omp for schedule(static)
+                for (label i = 0; i < n; ++i) acc = acc + f(i);
+                part[static_cast<std::size_t>(omp_get_thread_num())] = acc;
+            }
+            T r{};
+            for (const T& q : part) r = r + q;
+            return r;
+#else
+            T r{};
+            for (label i = 0; i < n; ++i) r = r + f(i);
+            return r;
+#endif
+        }
 #endif
     });
 }
@@ -310,6 +339,94 @@ void parallel_sum_to(label n, F f, T* out) {
 #endif
 }
 
+// Thread context of single_block(): one thread block that runs a whole
+// sequence of small loops with block-wide barriers between them instead of
+// one kernel launch per loop. On the CPU backend it is a single "thread"
+// and the barriers are no-ops, so the same code runs on both backends.
+class BlockContext {
+public:
+    // Threads of a single_block() launch (power of two; at most 64 registers
+    // per thread are available at this size).
+    static constexpr int maxThreads = 512;
+
+    VELA_HD label thread() const {
+#if defined(__CUDA_ARCH__)
+        return static_cast<label>(threadIdx.x);
+#else
+        return 0;
+#endif
+    }
+    VELA_HD label nThreads() const {
+#if defined(__CUDA_ARCH__)
+        return static_cast<label>(blockDim.x);
+#else
+        return 1;
+#endif
+    }
+    // Barrier: every write before it is visible to every thread after it.
+    VELA_HD void sync() const {
+#if defined(__CUDA_ARCH__)
+        __syncthreads();
+#endif
+    }
+    // g(i) for i in [0, n) spread over the threads, followed by sync().
+    template <class G>
+    VELA_HD void forEach(label n, G&& g) const {
+        for (label i = thread(); i < n; i += nThreads()) g(i);
+        sync();
+    }
+    // Combines one value per thread with op in a fixed order (deterministic
+    // for a fixed block size); every thread gets the result. T must be at
+    // most 16 bytes.
+    template <class T, class Op>
+    VELA_HD T reduce(const T& v, Op op) const {
+#if defined(__CUDA_ARCH__)
+        static_assert(sizeof(T) <= 16, "block reduction value too large");
+        __shared__ alignas(16) unsigned char smem[maxThreads * 16];
+        T* sh = reinterpret_cast<T*>(smem);
+        const int t = threadIdx.x;
+        sh[t] = v;
+        __syncthreads();
+        for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+            if (t < s) sh[t] = op(sh[t], sh[t + s]);
+            __syncthreads();
+        }
+        const T r = sh[0];
+        __syncthreads();  // sh may be reused by the next reduction
+        return r;
+#else
+        (void)op;
+        return v;
+#endif
+    }
+};
+
+#if defined(VELA_ENABLE_CUDA)
+namespace detail {
+template <class F>
+__global__ void __launch_bounds__(BlockContext::maxThreads) singleBlockKernel(F f) {
+    f(BlockContext{});
+}
+}  // namespace detail
+#endif
+
+// Runs f(const BlockContext&) once on a single thread block. Meant for
+// chains of loops over a few thousand items, where per-launch latency
+// (several microseconds) would dominate the work. Does not synchronise with
+// the host, so it can be recorded in a CapturedGraph.
+template <class F>
+void single_block(F f) {
+    detail::countKernel();
+    detail::profiled<F>([&] {
+#if defined(VELA_ENABLE_CUDA)
+        detail::singleBlockKernel<<<1, BlockContext::maxThreads, 0, detail::currentStream()>>>(f);
+        VELA_CUDA_CHECK(cudaGetLastError());
+#else
+        f(BlockContext{});
+#endif
+    });
+}
+
 // Records a fixed sequence of parallel_for / parallel_sum_to launches once
 // as a CUDA graph and replays it, which removes the per-launch CPU cost
 // (several microseconds per kernel, dominant for small kernels). The
@@ -327,7 +444,9 @@ public:
     template <class F>
     void run(const std::vector<const void*>& key, F&& record) {
 #if defined(VELA_ENABLE_CUDA)
-        if (prof::graphsDisabled()) {
+        // Inside another recording (a DeviceLoop body) the launches simply
+        // become part of that graph.
+        if (prof::graphsDisabled() || detail::capturing()) {
             record();
             return;
         }
@@ -391,6 +510,183 @@ private:
     cudaGraphExec_t exec_ = nullptr;
 #endif
     std::vector<const void*> key_;
+};
+
+// Switch of a DeviceLoop, set at the end of each iteration by one thread
+// of the body's last kernel: set(true) runs another iteration.
+struct LoopControl {
+    int* flag = nullptr;  // backend memory
+#if defined(VELA_CONDITIONAL_GRAPHS)
+    cudaGraphConditionalHandle handle{};
+    bool hasHandle = false;
+#endif
+    VELA_HD void set(bool more) const {
+        *flag = more ? 1 : 0;
+#if defined(VELA_CONDITIONAL_GRAPHS) && defined(__CUDA_ARCH__)
+        if (hasHandle) cudaGraphSetConditional(handle, more ? 1u : 0u);
+#endif
+    }
+};
+
+namespace detail {
+// Body of DeviceLoop's self-test: count iterations, stop after three.
+inline void deviceLoopSelfTestStep(int* count, const LoopControl& ctl) {
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            const int c = ++*count;
+            ctl.set(c < 3);
+        });
+}
+}  // namespace detail
+
+// An iterative solver loop that runs without the host: body(ctl) records
+// one iteration (parallel_for / parallel_sum_to / single_block launches
+// only, no host synchronisation) and decides on the device whether to go
+// on. With CUDA 12.4+ the loop is one graph with a conditional while node,
+// launched once per solve; elsewhere (CPU backend, older CUDA, or
+// VELA_PROFILE=3) the host runs the body and reads the switch after each
+// iteration. The body always runs at least once (do-while). It is recorded
+// again whenever `key` changes.
+class DeviceLoop {
+public:
+    DeviceLoop() = default;
+    DeviceLoop(const DeviceLoop&) = delete;
+    DeviceLoop& operator=(const DeviceLoop&) = delete;
+    ~DeviceLoop() { reset(); }
+
+    template <class F>
+    void run(const std::vector<const void*>& key, F&& body) {
+        if (flag_.size() == 0) flag_ = Array<int>(1);
+#if defined(VELA_CONDITIONAL_GRAPHS)
+        if (!prof::graphsDisabled() && !detail::capturing() && supported()) {
+            if (!exec_ || key != key_) {
+                key_.clear();
+                if (!build(body)) {
+                    unsupported() = true;
+                } else {
+                    key_ = key;
+                }
+            }
+            if (exec_) {
+                detail::profiled<DeviceLoop>([&] { VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr)); });
+                ++execCounters().graphs;
+                return;
+            }
+        }
+#else
+        (void)key;
+#endif
+        LoopControl ctl;
+        ctl.flag = flag_.data();
+        int more = 1;
+        do {
+            body(ctl);
+            mem::copyBackendToHost(&more, flag_.data(), sizeof(int));
+        } while (more != 0);
+    }
+
+    void reset() noexcept {
+#if defined(VELA_CONDITIONAL_GRAPHS)
+        if (exec_) cudaGraphExecDestroy(exec_);
+        exec_ = nullptr;
+#endif
+        key_.clear();
+    }
+
+private:
+    Array<int> flag_;
+    std::vector<const void*> key_;
+#if defined(VELA_CONDITIONAL_GRAPHS)
+    cudaGraphExec_t exec_ = nullptr;
+
+    static bool& unsupported() {
+        static bool u = false;
+        return u;
+    }
+    static bool supported() {
+        // Driver 12.4+ and a self-test: a loop that must stop after exactly
+        // three iterations (virtualised drivers may lack conditional nodes
+        // or run them wrongly; the host loop is used then).
+        static const bool ok = [] {
+            int v = 0;
+            if (cudaDriverGetVersion(&v) != cudaSuccess || v < 12040) return false;
+            DeviceLoop probe;
+            probe.flag_ = Array<int>(2);
+            int zero[2] = {1, 0};
+            mem::copyHostToBackend(probe.flag_.data(), zero, sizeof(zero));
+            int* count = probe.flag_.data() + 1;
+            auto body = [count](const LoopControl& ctl) { detail::deviceLoopSelfTestStep(count, ctl); };
+            if (!probe.build(body)) return false;
+            if (cudaGraphLaunch(probe.exec_, nullptr) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
+                (void)cudaGetLastError();
+                return false;
+            }
+            int out[2] = {0, 0};
+            mem::copyBackendToHost(out, probe.flag_.data(), sizeof(out));
+            return out[1] == 3 && out[0] == 0;
+        }();
+        return ok && !unsupported();
+    }
+
+    // Records the body into the body graph of a while node. Returns false
+    // (leaving no graph) if the driver refuses any step.
+    template <class F>
+    bool build(F& body) {
+        static cudaStream_t stream = [] {
+            cudaStream_t q = nullptr;
+            VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&q, cudaStreamNonBlocking));
+            return q;
+        }();
+        detail::reduceDeviceBuffer();
+        detail::reduceCounter();
+        reset();
+        cudaGraph_t graph = nullptr;
+        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph);
+        LoopControl ctl;
+        ctl.flag = flag_.data();
+        ctl.hasHandle = true;
+        if (cudaGraphConditionalHandleCreate(&ctl.handle, graph, 1, cudaGraphCondAssignDefault) != cudaSuccess) {
+            return fail(graph);
+        }
+        cudaGraphNodeParams p{};
+        p.type = cudaGraphNodeTypeConditional;
+        p.conditional.handle = ctl.handle;
+        p.conditional.type = cudaGraphCondTypeWhile;
+        p.conditional.size = 1;
+        cudaGraphNode_t node = nullptr;
+        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph);
+        cudaGraph_t bodyGraph = p.conditional.phGraph_out[0];
+        if (cudaStreamBeginCaptureToGraph(stream, bodyGraph, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) !=
+            cudaSuccess) {
+            return fail(graph);
+        }
+        detail::currentStream() = stream;
+        try {
+            body(static_cast<const LoopControl&>(ctl));
+        } catch (...) {
+            detail::currentStream() = nullptr;
+            cudaGraph_t g = nullptr;
+            cudaStreamEndCapture(stream, &g);
+            cudaGraphDestroy(graph);
+            (void)cudaGetLastError();
+            throw;
+        }
+        detail::currentStream() = nullptr;
+        cudaGraph_t captured = nullptr;
+        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(graph);
+        if (cudaGraphInstantiate(&exec_, graph, 0) != cudaSuccess) {
+            exec_ = nullptr;
+            return fail(graph);
+        }
+        cudaGraphDestroy(graph);
+        return true;
+    }
+    static bool fail(cudaGraph_t graph) {
+        if (graph) cudaGraphDestroy(graph);
+        (void)cudaGetLastError();
+        return false;
+    }
+#endif
 };
 
 }  // namespace vela

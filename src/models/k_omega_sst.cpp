@@ -66,6 +66,10 @@ VELA_HD inline scalar blendF23(const SstCoeffs& c, scalar k, scalar omega, scala
 
 KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
     : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), omega_(readModelField(mc, "omega", omegaData_)) {
+    // Boundary conditions such as turbulentMixingLengthFrequencyInlet read k.
+    mc.U.context().registry().add(k_);
+    mc.U.context().registry().add(omega_);
+
     alphaK1_ = coeff(coeffs, "alphaK1", alphaK1_);
     alphaK2_ = coeff(coeffs, "alphaK2", alphaK2_);
     alphaOmega1_ = coeff(coeffs, "alphaOmega1", alphaOmega1_);

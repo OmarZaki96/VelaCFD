@@ -1,5 +1,7 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <random>
 
@@ -193,12 +195,152 @@ void testGamgHierarchy() {
     std::printf("\n");
 }
 
+// The fused single-block tail of the V-cycle computes what the per-level
+// kernels compute.
+void testGamgFused() {
+    for (bool symmetric : {false, true}) {
+        auto p = makeProblem(24, false, symmetric ? 0 : 0.3);
+        SolverControls c;
+        GAMGHierarchy fused(c), plain(c);
+        fused.update(p->A);
+        plain.update(p->A);
+        CHECK(fused.fusedStart() < fused.nLevels() - 1);
+        CHECK(fused.nCells(fused.fusedStart()) <= 4096);
+        plain.disableFusion();
+        Array<scalar> b(p->b), x1(p->h.n), x2(p->h.n);
+        fused.vcycle(x1.span(), b.cspan(), symmetric);
+        plain.vcycle(x2.span(), b.cspan(), symmetric);
+        auto h1 = x1.toHost(), h2 = x2.toHost();
+        double diff = 0, mag = 0;
+        for (label i = 0; i < p->h.n; ++i) {
+            diff = std::max(diff, std::abs(double(h1[i] - h2[i])));
+            mag = std::max(mag, std::abs(double(h2[i])));
+        }
+        std::printf("fused vs per-level V-cycle (%s): max diff %.3g of %.3g\n", symmetric ? "symmetric" : "scaled",
+                    diff, mag);
+        CHECK(mag > 0);
+        CHECK(diff <= test::tol(1e-9, 1e-3) * mag);
+    }
+    // Coarsest inverse on the device (<= 256 cells) and on the host.
+    for (label coarsest : {200, 600}) {
+        auto p = makeProblem(16, false, 0);
+        SolverControls c;
+        c.solver = "GAMG";
+        c.nCellsInCoarsestLevel = coarsest;
+        c.tolerance = test::tol(1e-10, 1e-5);
+        c.maxIter = 200;
+        SolverPerformance perf;
+        const double err = solveAndCheck(*p, c, true, perf);
+        std::printf("GAMG, coarsest level <= %d cells: %d cycles, error %.3g\n", coarsest, perf.nIterations, err);
+        CHECK(perf.converged);
+        CHECK(err < test::tol(1e-6, 1e-2));
+    }
+}
+
+// mixedPrecision: single-precision V-cycles inside the double-precision
+// GAMG iteration and PCG still reach tight tolerances, with about the same
+// number of cycles.
+void testGamgMixedPrecision() {
+    for (bool asym : {false, true}) {
+        for (const char* solver : {"GAMG", "PCG"}) {
+            if (asym && std::string(solver) == "PCG") continue;
+            // Pure Neumann (singular) Poisson, or Dirichlet convection-diffusion.
+            auto p = asym ? makeProblem(16, true, 0.6) : makeProblem(24, false, 0);
+            SolverControls c;
+            c.solver = solver;
+            if (std::string(solver) == "PCG") c.preconditioner = "GAMG";
+            c.tolerance = test::tol(1e-10, 1e-5);
+            c.maxIter = 200;
+            SolverPerformance dbl, mixed;
+            const double e1 = solveAndCheck(*p, c, !asym, dbl);
+            c.mixedPrecision = true;
+            const double e2 = solveAndCheck(*p, c, !asym, mixed);
+            std::printf("%s%s: %d cycles (double) vs %d (mixed), error %.3g vs %.3g\n", solver,
+                        asym ? " asymmetric" : "", dbl.nIterations, mixed.nIterations, e1, e2);
+            CHECK(mixed.converged);
+            CHECK(e2 < test::tol(1e-6, 1e-2));
+            CHECK(mixed.nIterations <= dbl.nIterations + 2);
+        }
+    }
+}
+
+// solveComponents gives exactly the results of separate solves.
+void testSolveComponents() {
+    for (const char* smoother : {"GaussSeidel", "symGaussSeidel", "Jacobi"}) {
+        auto p = makeProblem(12, true, 0.4);
+        SolverControls c;
+        c.solver = "smoothSolver";
+        c.smoother = smoother;
+        c.tolerance = test::tol(1e-7, 1e-4);
+        c.relTol = 0.01;
+        c.maxIter = 60;
+        const label n = p->h.n;
+        std::vector<std::vector<scalar>> diags, bs, x0;
+        const std::vector<scalar> d0(p->h.diag.begin(), p->h.diag.end());
+        for (int k = 0; k < 3; ++k) {
+            std::vector<scalar> d(d0), b(p->b), x(n);
+            for (label i = 0; i < n; ++i) {
+                d[i] *= 1 + 0.1 * k + 0.01 * (i % 7);
+                b[i] *= 1 - 0.3 * k;
+                x[i] = 0.01 * k * (i % 5);
+            }
+            diags.push_back(d);
+            bs.push_back(b);
+            x0.push_back(x);
+        }
+        // Separate solves
+        std::vector<std::vector<scalar>> xSep;
+        std::vector<SolverPerformance> pSep;
+        {
+            auto solver = makeSolver(c);
+            for (int k = 0; k < 3; ++k) {
+                Array<scalar> d(diags[k]), b(bs[k]), x(x0[k]);
+                copy(p->A.diag(), d.cspan());
+                pSep.push_back(solver->solve(p->A, x.span(), b.cspan()));
+                xSep.push_back(x.toHost());
+            }
+        }
+        auto solver = makeSolver(c);
+        std::vector<Array<scalar>> D, B, X;
+        std::vector<Span<const scalar>> dsp, bsp;
+        std::vector<Span<scalar>> xsp;
+        for (int k = 0; k < 3; ++k) {
+            D.emplace_back(diags[k]);
+            B.emplace_back(bs[k]);
+            X.emplace_back(x0[k]);
+        }
+        for (int k = 0; k < 3; ++k) {
+            dsp.push_back(D[k].cspan());
+            bsp.push_back(B[k].cspan());
+            xsp.push_back(X[k].span());
+        }
+        auto pJoint = solver->solveComponents(p->A, dsp, xsp, bsp);
+        CHECK(pJoint.size() == 3);
+        for (int k = 0; k < 3; ++k) {
+            CHECK(pJoint[k].nIterations == pSep[k].nIterations);
+            CHECK(std::abs(double(pJoint[k].initialResidual - pSep[k].initialResidual)) <=
+                  test::tol(1e-12, 1e-5) * std::abs(double(pSep[k].initialResidual)));
+            CHECK(std::abs(double(pJoint[k].finalResidual - pSep[k].finalResidual)) <=
+                  test::tol(1e-12, 1e-5) * std::abs(double(pSep[k].initialResidual)));
+            auto xh = X[k].toHost();
+            double diff = 0;
+            for (label i = 0; i < n; ++i) diff = std::max(diff, std::abs(double(xh[i] - xSep[k][i])));
+            CHECK(diff <= test::tol(1e-13, 1e-5));
+        }
+        std::printf("solveComponents (%s): iterations %d %d %d\n", smoother, pJoint[0].nIterations,
+                    pJoint[1].nIterations, pJoint[2].nIterations);
+    }
+}
+
 void run() {
     testSymmetric();
     testRelTolAndMaxIter();
     testSingularNeumann();
     testAsymmetric();
     testGamgHierarchy();
+    testGamgFused();
+    testGamgMixedPrecision();
+    testSolveComponents();
 }
 
 }  // namespace

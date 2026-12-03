@@ -6,6 +6,10 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/dictionary.hpp"
+#include "vela/io/notices.hpp"
 
 namespace vela::fv {
 
@@ -35,7 +39,23 @@ T zeroOf() {
 // Mirror of an internal value across a plane with unit normal n.
 VELA_HD inline scalar mirrorHalf(const Vec3&, scalar v) { return v; }
 VELA_HD inline Vec3 mirrorHalf(const Vec3& n, const Vec3& v) { return v - n * dot(n, v); }
-VELA_HD inline Tensor mirrorHalf(const Vec3&, const Tensor& v) { return v; }
+// Tensors: average of the value and its mirror image R v R^T, R = I - 2 n n.
+VELA_HD inline Tensor mirrorHalf(const Vec3& n, const Tensor& v) {
+    const scalar nn[3] = {n.x, n.y, n.z};
+    Tensor r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            scalar s = 0;
+            for (int k = 0; k < 3; ++k)
+                for (int l = 0; l < 3; ++l) {
+                    const scalar Rik = (i == k ? scalar(1) : scalar(0)) - 2 * nn[i] * nn[k];
+                    const scalar Rjl = (j == l ? scalar(1) : scalar(0)) - 2 * nn[j] * nn[l];
+                    s += Rik * v[3 * k + l] * Rjl;
+                }
+            r[3 * i + j] = scalar(0.5) * (v[3 * i + j] + s);
+        }
+    return r;
+}
 
 // snGradTransformDiag of basicSymmetry: |n| per component for vectors;
 // scalars (and, as a simplification, tensors) behave as zeroGradient.
@@ -53,6 +73,37 @@ PatchField<T>::PatchField(const FvContext& ctx, label patchi) : ctx_(ctx), patch
     start_ = p.start;
     size_ = p.size;
     bstart_ = p.start - ctx.nInternalFaces();
+}
+
+template <class T>
+const scalar* PatchField<T>::patchFlux(const PatchUpdateArgs& args, const std::string& phiName) const {
+    if (args.phiBoundary) return args.phiBoundary + bstart_;
+    const SurfaceField<scalar>* phi = ctx_.registry().surfaceScalar(phiName);
+    if (!phi) {
+        throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (" + type() + "): flux field '" + phiName +
+                                 "' is not available");
+    }
+    return phi->boundaryData() + bstart_;
+}
+
+template <class T>
+const scalar* PatchField<T>::patchValues(const std::string& name) const {
+    const VolField<scalar>* f = ctx_.registry().scalarField(name);
+    if (!f) {
+        throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (" + type() + "): field '" + name +
+                                 "' is not available");
+    }
+    return f->boundary().data() + bstart_;
+}
+
+template <class T>
+const Vec3* PatchField<T>::patchVectorValues(const std::string& name) const {
+    const VolField<Vec3>* f = ctx_.registry().vectorField(name);
+    if (!f) {
+        throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (" + type() + "): vector field '" + name +
+                                 "' is not available");
+    }
+    return f->boundary().data() + bstart_;
 }
 
 // ------------------------------------------------------------ mixed
@@ -107,6 +158,14 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
             break;
     }
     if (typeName_.empty()) typeName_ = "mixed";
+    if (spec.dict && spec.dict->found("phi")) phiName_ = spec.dict->template get<std::string>("phi");
+}
+
+template <class T>
+MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kind, const PatchFieldSpec<T>& spec,
+                                    std::string typeName)
+    : MixedPatchField(ctx, patchi, kind, spec) {
+    typeName_ = std::move(typeName);
 }
 
 template <class T>
@@ -117,8 +176,14 @@ std::string MixedPatchField<T>::type() const {
 template <class T>
 void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet) return;
-    if (!args.phiBoundary) return;
-    const scalar* phi = args.phiBoundary + this->bstart_;
+    if (this->size_ == 0) return;
+    // Without a flux (fields used outside a flow solver) the valueFraction
+    // stays as it is.
+    if (!args.phiBoundary && !this->ctx_.registry().surfaceScalar(phiName_)) {
+        this->updated_ = false;
+        return;
+    }
+    const scalar* phi = this->patchFlux(args, phiName_);
     scalar* vf = valueFraction_.data();
     const bool inlet = kind_ == Kind::inletOutlet;
     // inletOutlet: fixed value where flow enters (phi < 0), zero gradient where it leaves.
@@ -290,6 +355,10 @@ void SymmetryPatchField<T>::gradientBoundaryCoeffs(const T* internal, const T*, 
 }
 
 // ---------------------------------------------------------- factory
+bool isConstraintPatchType(const std::string& t) {
+    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge";
+}
+
 std::vector<std::string> supportedPatchFieldTypes() {
     return {"fixedValue",
             "uniformFixedValue",
@@ -306,10 +375,34 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "symmetryPlane",
             "symmetry",
             "slip",
+            "wedge",
             "fixedFluxPressure",
+            "totalPressure",
+            "pressureInletOutletVelocity",
+            "flowRateInletVelocity",
+            "surfaceNormalFixedValue",
+            "fixedMean",
+            "freestream",
+            "freestreamVelocity",
+            "freestreamPressure",
+            "turbulentIntensityKineticEnergyInlet",
+            "turbulentMixingLengthDissipationRateInlet",
+            "turbulentMixingLengthFrequencyInlet",
             "wall functions (nutkWallFunction, nutUBlendedWallFunction, kqRWallFunction, "
             "epsilonWallFunction, omegaWallFunction) as their base types"};
 }
+
+namespace {
+
+const char* rankName(int nc) { return nc == 1 ? "scalar" : nc == 3 ? "vector" : "tensor"; }
+
+template <class T>
+[[noreturn]] void wrongRank(const std::string& t, const Patch& p, const char* needed) {
+    throw std::runtime_error("boundary condition " + t + " on patch " + p.name + " applies to " + needed +
+                             " fields, not " + rankName(FieldTraits<T>::nComponents) + " fields");
+}
+
+}  // namespace
 
 template <class T>
 std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& specIn) {
@@ -319,22 +412,40 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     const Patch& p = ctx.patches().at(patchi);
     std::string t = spec.type;
     if (t.empty()) {
-        if (p.type == "empty" || p.type == "symmetryPlane" || p.type == "symmetry") {
-            t = p.type;
-        } else {
-            t = "zeroGradient";
-        }
+        t = isConstraintPatchType(p.type) ? p.type : "zeroGradient";
         spec.type = t;
     }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
+    if (p.type == "wedge") return std::make_unique<WedgePatchField<T>>(ctx, patchi);
 
     if (t == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
+    if (t == "wedge") {
+        throw std::runtime_error("patch " + p.name + ": wedge condition on a patch of type " + p.type +
+                                 " (the mesh patch must be of type wedge)");
+    }
     if (t == "symmetryPlane" || t == "symmetry" || t == "slip") {
         return std::make_unique<SymmetryPatchField<T>>(ctx, patchi, t);
     }
-    if (t == "fixedValue" || t == "uniformFixedValue" || t == "movingWallVelocity") {
+    if (t == "fixedValue" || t == "movingWallVelocity") {
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+    }
+    if (t == "uniformFixedValue") {
+        if constexpr (std::is_same_v<T, Tensor>) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            // Fields built in code may give just a value.
+            if (!spec.dict || !spec.dict->found("uniformValue"))
+                return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
+            return std::make_unique<UniformFixedValuePatchField<T>>(ctx, patchi, spec);
+        }
+    }
+    if (t == "fixedMean") {
+        if constexpr (std::is_same_v<T, Tensor>) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<FixedMeanPatchField<T>>(ctx, patchi, spec);
+        }
     }
     if (t == "noSlip") {
         spec.value = {FieldTraits<T>::uniform(0)};
@@ -361,7 +472,50 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
-    throw std::runtime_error("Unsupported boundary condition type '" + t + "' on patch " + p.name);
+    if (t == "freestream") {
+        // inletOutlet towards freestreamValue.
+        if (spec.dict && spec.dict->found("freestreamBC")) {
+            io::refuse("freestreamBC",
+                       "patch " + p.name + ": freestream with freestreamBC is not supported yet; give freestreamValue");
+        }
+        if (!spec.dict || !spec.dict->found("freestreamValue")) {
+            throw std::runtime_error("patch " + p.name + ": freestream needs freestreamValue");
+        }
+        spec.inletValue = readPatchValues<T>(*spec.dict, "freestreamValue", p.size);
+        return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec, "freestream");
+    }
+
+    if constexpr (std::is_same_v<T, scalar>) {
+        using TI = TurbulentInletPatchField;
+        if (t == "totalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec);
+        if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
+        if (t == "turbulentIntensityKineticEnergyInlet")
+            return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
+        if (t == "turbulentMixingLengthDissipationRateInlet")
+            return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthEpsilon, spec);
+        if (t == "turbulentMixingLengthFrequencyInlet")
+            return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthOmega, spec);
+    } else {
+        if (t == "totalPressure" || t == "freestreamPressure" || t == "turbulentIntensityKineticEnergyInlet" ||
+            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
+            wrongRank<T>(t, p, "scalar");
+    }
+    if constexpr (std::is_same_v<T, Vec3>) {
+        if (t == "pressureInletOutletVelocity")
+            return std::make_unique<PressureInletOutletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "flowRateInletVelocity") return std::make_unique<FlowRateInletVelocityPatchField>(ctx, patchi, spec);
+        if (t == "surfaceNormalFixedValue")
+            return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
+        if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+    } else {
+        if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
+            t == "freestreamVelocity")
+            wrongRank<T>(t, p, "vector");
+    }
+    std::string list;
+    for (const auto& n : supportedPatchFieldTypes()) list += "\n    " + n;
+    throw std::runtime_error("Unsupported boundary condition type '" + t + "' on patch " + p.name +
+                             ". Supported types:" + list);
 }
 
 #define VELA_INSTANTIATE_PATCH(T)         \

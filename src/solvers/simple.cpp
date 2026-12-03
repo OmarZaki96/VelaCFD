@@ -51,6 +51,7 @@ int SimpleSolver::run() {
     while (time_->running()) {
         storePrevIter();
         time_->increment();
+        ctx_->registry().setTime(time_->value());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         iterate();

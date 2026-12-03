@@ -1,0 +1,376 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/fv/function1.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <stdexcept>
+#include <utility>
+
+#include "vela/io/dictionary.hpp"
+#include "vela/io/values.hpp"
+
+namespace vela::fv {
+
+namespace {
+
+constexpr double pi = 3.14159265358979323846;
+
+[[noreturn]] void fail(const io::Dictionary& d, const std::string& key, const std::string& msg) {
+    throw std::runtime_error(d.path() + "/" + key + ": " + msg);
+}
+
+// --- value reading --------------------------------------------------------
+void readOne(io::TokenStream& ts, scalar& v) {
+    double x = 0;
+    io::readValue(ts, x);
+    v = static_cast<scalar>(x);
+}
+void readOne(io::TokenStream& ts, Vec3& v) { io::readValue(ts, v); }
+
+template <class T>
+T scaleBy(const T& a, scalar s) {
+    return a * s;
+}
+
+// Component-wise power for polynomial terms.
+scalar powCmpt(double x, const scalar& e) { return static_cast<scalar>(std::pow(x, e)); }
+Vec3 powCmpt(double x, const Vec3& e) {
+    return {static_cast<scalar>(std::pow(x, e.x)), static_cast<scalar>(std::pow(x, e.y)),
+            static_cast<scalar>(std::pow(x, e.z))};
+}
+scalar mulCmpt(const scalar& a, const scalar& b) { return a * b; }
+Vec3 mulCmpt(const Vec3& a, const Vec3& b) { return {a.x * b.x, a.y * b.y, a.z * b.z}; }
+
+template <class T>
+T zero() {
+    return FieldTraits<T>::uniform(0);
+}
+
+// --- types -----------------------------------------------------------------
+template <class T>
+class ConstantF : public Function1<T> {
+public:
+    ConstantF(T v, std::string name) : v_(v), name_(std::move(name)) {}
+    T value(double) const override { return v_; }
+    std::string type() const override { return name_; }
+    bool isConstant() const override { return true; }
+
+private:
+    T v_;
+    std::string name_;
+};
+
+template <class T>
+class TableF : public Function1<T> {
+public:
+    enum class Bounds { clamp, error, warn, repeat };
+    TableF(std::vector<std::pair<double, T>> pts, Bounds b, bool step, std::string ctx)
+        : pts_(std::move(pts)), bounds_(b), step_(step), ctx_(std::move(ctx)) {
+        if (pts_.empty()) throw std::runtime_error(ctx_ + ": table has no entries");
+        for (std::size_t i = 1; i < pts_.size(); ++i) {
+            if (!(pts_[i].first > pts_[i - 1].first))
+                throw std::runtime_error(ctx_ + ": table x values must increase strictly");
+        }
+    }
+    std::string type() const override { return "table"; }
+    bool isConstant() const override { return pts_.size() == 1; }
+    T value(double x) const override {
+        const double x0 = pts_.front().first, x1 = pts_.back().first;
+        if (pts_.size() == 1) return pts_[0].second;
+        if (x < x0 || x > x1) {
+            switch (bounds_) {
+                case Bounds::error:
+                    throw std::runtime_error(ctx_ + ": " + std::to_string(x) + " is outside the table range");
+                case Bounds::repeat: {
+                    const double span = x1 - x0;
+                    x = x0 + std::fmod(x - x0, span);
+                    if (x < x0) x += span;
+                    break;
+                }
+                case Bounds::clamp:
+                case Bounds::warn:
+                    return x < x0 ? pts_.front().second : pts_.back().second;
+            }
+        }
+        // First point with abscissa > x.
+        auto it = std::upper_bound(pts_.begin(), pts_.end(), x,
+                                   [](double v, const std::pair<double, T>& p) { return v < p.first; });
+        if (it == pts_.end()) return pts_.back().second;
+        if (it == pts_.begin()) return pts_.front().second;
+        const auto& hi = *it;
+        const auto& lo = *(it - 1);
+        if (step_) return lo.second;
+        const scalar f = static_cast<scalar>((x - lo.first) / (hi.first - lo.first));
+        return lo.second + (hi.second - lo.second) * f;
+    }
+
+private:
+    std::vector<std::pair<double, T>> pts_;
+    Bounds bounds_;
+    bool step_;
+    std::string ctx_;
+};
+
+template <class T>
+class PolynomialF : public Function1<T> {
+public:
+    explicit PolynomialF(std::vector<std::pair<T, T>> terms) : terms_(std::move(terms)) {}
+    std::string type() const override { return "polynomial"; }
+    T value(double x) const override {
+        T s = zero<T>();
+        for (const auto& [c, e] : terms_) s = s + mulCmpt(c, powCmpt(x, e));
+        return s;
+    }
+
+private:
+    std::vector<std::pair<T, T>> terms_;
+};
+
+// amplitude(t) * wave(frequency (t - t0)) * scale(t) + level(t)
+template <class T>
+class WaveF : public Function1<T> {
+public:
+    WaveF(bool square, std::unique_ptr<Function1<scalar>> amplitude, double frequency, double t0, double markSpace,
+          std::unique_ptr<Function1<T>> scale, std::unique_ptr<Function1<T>> level)
+        : square_(square),
+          amplitude_(std::move(amplitude)),
+          frequency_(frequency),
+          t0_(t0),
+          markSpace_(markSpace),
+          scale_(std::move(scale)),
+          level_(std::move(level)) {}
+    std::string type() const override { return square_ ? "square" : "sine"; }
+    T value(double t) const override {
+        const double cycles = frequency_ * (t - t0_);
+        double w;
+        if (square_) {
+            const double phase = cycles - std::floor(cycles);
+            w = phase < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
+        } else {
+            w = std::sin(2 * pi * cycles);
+        }
+        const scalar a = amplitude_->value(t) * static_cast<scalar>(w);
+        return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
+    }
+
+private:
+    bool square_;
+    std::unique_ptr<Function1<scalar>> amplitude_;
+    double frequency_, t0_, markSpace_;
+    std::unique_ptr<Function1<T>> scale_, level_;
+};
+
+// Scalar ramps from 0 (t <= start) to 1 (t >= start + duration). For a
+// vector entry the ramp value is applied to all components.
+template <class T>
+class RampF : public Function1<T> {
+public:
+    enum class Shape { linear, quadratic, halfCosine, quarterSine, quarterCosine };
+    RampF(Shape s, double start, double duration, std::string name)
+        : shape_(s), start_(start), duration_(duration), name_(std::move(name)) {}
+    std::string type() const override { return name_; }
+    T value(double t) const override {
+        const double x = std::clamp((t - start_) / duration_, 0.0, 1.0);
+        double r = x;
+        switch (shape_) {
+            case Shape::linear:
+                break;
+            case Shape::quadratic:
+                r = x * x;
+                break;
+            case Shape::halfCosine:
+                r = 0.5 * (1 - std::cos(pi * x));
+                break;
+            case Shape::quarterSine:
+                r = std::sin(0.5 * pi * x);
+                break;
+            case Shape::quarterCosine:
+                r = 1 - std::cos(0.5 * pi * x);
+                break;
+        }
+        return FieldTraits<T>::uniform(static_cast<scalar>(r));
+    }
+
+private:
+    Shape shape_;
+    double start_, duration_;
+    std::string name_;
+};
+
+// "(x y)" pairs: "((0 1) (1 2))", optionally with a leading count.
+template <class T>
+std::vector<std::pair<double, T>> readTable(io::TokenStream& ts) {
+    if (!ts.eof() && ts.peek().isLabel()) ts.next();
+    ts.expectPunct('(');
+    std::vector<std::pair<double, T>> out;
+    while (!ts.peek().isPunct(')')) {
+        ts.expectPunct('(');
+        double x = 0;
+        io::readValue(ts, x);
+        T y{};
+        readOne(ts, y);
+        ts.expectPunct(')');
+        out.emplace_back(x, y);
+    }
+    ts.expectPunct(')');
+    return out;
+}
+
+template <class T>
+std::vector<std::pair<T, T>> readPolynomial(io::TokenStream& ts) {
+    if (!ts.eof() && ts.peek().isLabel()) ts.next();
+    ts.expectPunct('(');
+    std::vector<std::pair<T, T>> out;
+    while (!ts.peek().isPunct(')')) {
+        ts.expectPunct('(');
+        T c{}, e{};
+        readOne(ts, c);
+        readOne(ts, e);
+        ts.expectPunct(')');
+        out.emplace_back(c, e);
+    }
+    ts.expectPunct(')');
+    return out;
+}
+
+template <class T>
+std::unique_ptr<Function1<T>> makeTable(std::vector<std::pair<double, T>> pts, const io::Dictionary& coeffs,
+                                        const std::string& ctx) {
+    using B = typename TableF<T>::Bounds;
+    const std::string ob = coeffs.getOrDefault<std::string>("outOfBounds", "clamp");
+    B b;
+    if (ob == "clamp")
+        b = B::clamp;
+    else if (ob == "error")
+        b = B::error;
+    else if (ob == "warn")
+        b = B::warn;
+    else if (ob == "repeat")
+        b = B::repeat;
+    else
+        throw std::runtime_error(ctx + ": outOfBounds " + ob + " is not supported (clamp, error, warn, repeat)");
+    const std::string is = coeffs.getOrDefault<std::string>("interpolationScheme", "linear");
+    if (is != "linear" && is != "step")
+        throw std::runtime_error(ctx + ": interpolationScheme " + is + " is not supported (linear, step)");
+    return std::make_unique<TableF<T>>(std::move(pts), b, is == "step", ctx);
+}
+
+template <class T>
+std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& type, io::TokenStream* inlineArgs,
+                                    const io::Dictionary& coeffs, const io::Dictionary& owner) {
+    const std::string ctx = owner.path() + "/" + key;
+    auto rest = [&]() -> io::TokenStream& {
+        if (!inlineArgs || inlineArgs->eof()) fail(owner, key, type + " needs a value");
+        return *inlineArgs;
+    };
+    if (type == "constant" || type == "uniform") {
+        T v{};
+        if (inlineArgs && !inlineArgs->eof()) {
+            readOne(*inlineArgs, v);
+        } else if (coeffs.found("value")) {
+            io::TokenStream ts(coeffs.lookupStream("value"), ctx);
+            readOne(ts, v);
+        } else {
+            fail(owner, key, type + " needs a value");
+        }
+        return std::make_unique<ConstantF<T>>(v, type);
+    }
+    if (type == "zero") return std::make_unique<ConstantF<T>>(zero<T>(), type);
+    if (type == "one") return std::make_unique<ConstantF<T>>(FieldTraits<T>::uniform(1), type);
+    if (type == "table") {
+        if (inlineArgs && !inlineArgs->eof()) return makeTable<T>(readTable<T>(*inlineArgs), coeffs, ctx);
+        if (!coeffs.found("values")) fail(owner, key, "table needs a 'values' list");
+        io::TokenStream ts(coeffs.lookupStream("values"), ctx);
+        return makeTable<T>(readTable<T>(ts), coeffs, ctx);
+    }
+    if (type == "polynomial") {
+        if (inlineArgs && !inlineArgs->eof()) return std::make_unique<PolynomialF<T>>(readPolynomial<T>(rest()));
+        if (!coeffs.found("coeffs")) fail(owner, key, "polynomial needs coefficients");
+        io::TokenStream ts(coeffs.lookupStream("coeffs"), ctx);
+        return std::make_unique<PolynomialF<T>>(readPolynomial<T>(ts));
+    }
+    if (type == "sine" || type == "square") {
+        if (!coeffs.found("frequency")) fail(owner, key, type + " needs 'frequency'");
+        auto amplitude = Function1<scalar>::NewOrDefault("amplitude", coeffs, scalar(1));
+        auto scale = Function1<T>::NewOrDefault("scale", coeffs, FieldTraits<T>::uniform(1));
+        auto level = Function1<T>::NewOrDefault("level", coeffs, zero<T>());
+        return std::make_unique<WaveF<T>>(type == "square", std::move(amplitude), coeffs.get<double>("frequency"),
+                                          coeffs.getOrDefault<double>("t0", 0.0),
+                                          coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale),
+                                          std::move(level));
+    }
+    using S = typename RampF<T>::Shape;
+    const std::pair<const char*, S> ramps[] = {{"linearRamp", S::linear},
+                                               {"quadraticRamp", S::quadratic},
+                                               {"halfCosineRamp", S::halfCosine},
+                                               {"quarterSineRamp", S::quarterSine},
+                                               {"quarterCosineRamp", S::quarterCosine}};
+    for (const auto& [name, shape] : ramps) {
+        if (type != name) continue;
+        if (!coeffs.found("duration")) fail(owner, key, type + " needs 'duration'");
+        const double duration = coeffs.get<double>("duration");
+        if (!(duration > 0)) fail(owner, key, type + ": duration must be positive");
+        return std::make_unique<RampF<T>>(shape, coeffs.getOrDefault<double>("start", 0.0), duration, type);
+    }
+    std::string list;
+    for (const auto& s : supportedFunction1Types()) list += (list.empty() ? "" : ", ") + s;
+    fail(owner, key, "Function1 type '" + type + "' is not supported (supported: " + list + ")");
+}
+
+}  // namespace
+
+std::vector<std::string> supportedFunction1Types() {
+    return {"constant",
+            "uniform",
+            "zero",
+            "one",
+            "table",
+            "polynomial",
+            "sine",
+            "square",
+            "linearRamp",
+            "quadraticRamp",
+            "halfCosineRamp",
+            "quarterSineRamp",
+            "quarterCosineRamp"};
+}
+
+template <class T>
+std::unique_ptr<Function1<T>> Function1<T>::New(const std::string& key, const io::Dictionary& dict) {
+    const io::Entry* e = dict.findEntry(key);
+    if (!e) fail(dict, key, "missing entry");
+    if (e->isDict()) {
+        const io::Dictionary& d = e->dict();
+        if (!d.found("type")) fail(dict, key, "Function1 dictionary needs a 'type'");
+        return build<T>(key, d.get<std::string>("type"), nullptr, d, dict);
+    }
+    io::TokenStream ts(e->stream(), dict.path() + "/" + key);
+    if (ts.eof()) fail(dict, key, "empty entry");
+    // A plain value is a constant.
+    if (ts.peek().isNumber() || ts.peek().isPunct('(')) {
+        T v{};
+        readOne(ts, v);
+        ts.expectEnd();
+        return std::make_unique<ConstantF<T>>(v, "constant");
+    }
+    if (!ts.peek().isWord()) fail(dict, key, "expected a Function1 type or value");
+    const std::string type = ts.next().text;
+    // Coefficients: "<key>Coeffs" if present, else the enclosing dictionary.
+    const io::Dictionary* coeffs = dict.findDict(key + "Coeffs");
+    auto f = build<T>(key, type, &ts, coeffs ? *coeffs : dict, dict);
+    if (!ts.eof()) fail(dict, key, "unexpected tokens after the " + type + " definition");
+    return f;
+}
+
+template <class T>
+std::unique_ptr<Function1<T>> Function1<T>::NewOrDefault(const std::string& key, const io::Dictionary& dict,
+                                                         const T& deflt) {
+    if (!dict.found(key)) return std::make_unique<ConstantF<T>>(deflt, "constant");
+    return New(key, dict);
+}
+
+template class Function1<scalar>;
+template class Function1<Vec3>;
+
+}  // namespace vela::fv

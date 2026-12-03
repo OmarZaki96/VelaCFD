@@ -28,8 +28,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `forceCoeffs`, `scalarTransport`, `solverInfo`, `residuals`, `yPlus` and
   `wallShearStress`, writing OpenFOAM's `postProcessing/` tables and fields
   and validated against OpenFOAM v1912 (`docs/function-objects.md`).
+- Boundary conditions: `totalPressure`, `pressureInletOutletVelocity`,
+  `flowRateInletVelocity` (volumetric or mass flow rate, optional
+  `extrapolateProfile`), `surfaceNormalFixedValue`, `uniformFixedValue`,
+  `fixedMean`, `wedge`, `freestream`, `freestreamVelocity`,
+  `freestreamPressure`, `turbulentIntensityKineticEnergyInlet`,
+  `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet`. Each is validated against OpenFOAM
+  v1912 except `freestreamVelocity` and `freestreamPressure`, which are
+  reported as approximated.
+- Function1 entries (`constant`, `uniform`, `zero`, `one`, `table`,
+  `polynomial`, `sine`, `square` and the ramps) for time-varying boundary
+  values.
+- Schemes: `vanAlbada` (and its V and 01 forms) and a direction-limited
+  `linearUpwindV`. `CrankNicolson` is recognised and refused by name.
+- `mixedPrecision yes;` for GAMG (solver or preconditioner): V-cycles run
+  in single precision inside the double-precision iteration, which halves
+  their memory traffic on large meshes. Off by default.
 
 ### Changed
+
+- Linear solvers copy the off-diagonal coefficients into row order once per
+  solve, so Gauss-Seidel sweeps, DIC/DILU and matrix products read them
+  contiguously instead of gathering them from the face arrays. Results are
+  unchanged.
+- Faster setup: matrix row addressing and GAMG coarse faces are built with
+  linear passes instead of sorts, which roughly halves GAMG agglomeration
+  (0.4-0.66 s to 0.24 s for 1M cells on 4 CPU threads). Results are
+  unchanged.
+
+- The GAMG, PCG and Gauss-Seidel `smoothSolver` iterations run entirely on
+  the GPU: with CUDA 12.4 or newer each solve is one CUDA graph with a
+  device-side loop (one launch and one status read per solve instead of a
+  host round trip per iteration). Results are unchanged.
+
+- GAMG runs all levels below 4096 cells as one GPU kernel per V-cycle and
+  inverts the coarsest level on the GPU (no host round trip), and its
+  hierarchy now goes down to about 32 cells. `VELA_GAMG_FUSE_CELLS` sets the
+  cell limit (0 restores separate kernels per level).
+- `smoothSolver` with a Gauss-Seidel smoother solves the components of a
+  vector equation (such as momentum) in the same kernels, with unchanged
+  results.
+- Gradients on `symmetryPlane`, `symmetry` and `wedge` patches now use the
+  transformed neighbour value, matching OpenFOAM on tilted symmetry planes
+  (previous differences were about 3e-3).
+- `mixed`-type conditions (such as `inletOutlet`) now count as fixing the
+  level of pressure, so cases with only such outlets need no `pRef`.
 
 - The roadmap now plans 0.2 to 0.6 toward the full feature set of other GPU
   ports of OpenFOAM: compressible (0.4), VOF (0.5) and density-based (0.6)

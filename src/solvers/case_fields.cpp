@@ -3,6 +3,7 @@
 #include "vela/solvers/case_fields.hpp"
 
 #include <cstdio>
+#include <memory>
 #include <stdexcept>
 
 namespace vela::solvers {
@@ -43,12 +44,10 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "noSlip" || type == "empty" || type == "symmetryPlane" ||
-             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated");
+             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" || type == "wedge");
 }
 
-bool isConstraint(const std::string& patchType) {
-    return patchType == "empty" || patchType == "symmetryPlane" || patchType == "symmetry";
-}
+bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
 
 }  // namespace
 
@@ -75,13 +74,18 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         const std::size_t n = static_cast<std::size_t>(patches[i].size);
         fv::PatchFieldSpec<T>& s = specs[i];
         s.type = pd.type;
+        s.dict = std::make_shared<io::Dictionary>(pd.dict);
         if (pd.hasValue && n > 0) s.value = toValues<T>(data.patchValues(i, n));
         s.gradient = patchEntry<T>(pd.dict, "gradient", n);
         s.inletValue = patchEntry<T>(pd.dict, "inletValue", n);
         if (s.inletValue.empty()) s.inletValue = patchEntry<T>(pd.dict, "outletValue", n);
-        s.refValue = patchEntry<T>(pd.dict, "refValue", n);
-        s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
-        if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
+        // Other conditions use these keywords with their own meaning (e.g.
+        // surfaceNormalFixedValue's scalar refValue) and read them themselves.
+        if (s.type == "mixed") {
+            s.refValue = patchEntry<T>(pd.dict, "refValue", n);
+            s.refGradient = patchEntry<T>(pd.dict, "refGradient", n);
+            if (pd.dict.found("valueFraction")) s.valueFraction = patchEntry<scalar>(pd.dict, "valueFraction", n);
+        }
         if (s.value.empty() && (s.type == "fixedValue" || s.type == "calculated") && n > 0 && pd.dict.found("value"))
             s.value = patchEntry<T>(pd.dict, "value", n);
     }

@@ -11,6 +11,10 @@ namespace vela {
 class CapturedGraph;
 }
 
+namespace vela::linalg::detail {
+struct DeviceSolveState;
+}
+
 namespace vela::linalg {
 
 // Aggregation AMG in the style of OpenFOAM's GAMG, restructured for GPUs:
@@ -28,9 +32,17 @@ namespace vela::linalg {
 //    with the factor kept on the device. A V-cycle therefore never waits
 //    for the host and is replayed as a CUDA graph: one launch instead of
 //    ~15 per level.
-//  * Coarsest level: dense inverse computed on the host and applied on the
-//    device as a dense mat-vec (exact, linear). Singular (pure Neumann)
-//    systems are regularised with a rank-one constant-mode shift.
+//  * Coarse levels below a few thousand cells (VELA_GAMG_FUSE_CELLS, default
+//    4096) run as one single-block kernel per V-cycle and per coefficient
+//    update instead of ~16 launches per level.
+//  * Coarsest level: dense inverse (Gauss-Jordan on the device up to 256
+//    cells, host LU above), applied as a dense mat-vec (exact, linear).
+//    Singular (pure Neumann) systems are regularised with a rank-one
+//    constant-mode shift.
+//  * mixedPrecision (opt-in): V-cycles run on single-precision copies of
+//    the level matrices, halving their memory traffic, while the solver's
+//    residuals and convergence test (or the Krylov method around the
+//    preconditioner) stay in double precision.
 class GAMGHierarchy {
 public:
     explicit GAMGHierarchy(const SolverControls& c);
@@ -48,12 +60,28 @@ public:
 
     label nLevels() const { return static_cast<label>(levels_.size()); }
     label nCells(label level) const;
+    // First level of the fused single-block tail (nLevels() if none).
+    label fusedStart() const { return fuseStart_; }
+    // A V-cycle never waits for the host (dense coarsest level), so it can
+    // be part of a DeviceLoop.
+    bool deviceResident() const { return coarseDenseN_ > 0; }
+    // Pointers a recorded V-cycle depends on (besides its x and b).
+    std::vector<const void*> cycleKey() const;
+    // Runs every level with separate kernels (for tests).
+    void disableFusion() { fuseStart_ = nLevels(); }
 
 private:
     struct Level;
     void agglomerate(const LduMatrix& A);
     void updateCoarsest();
-    void cycle(label l, bool symmetric);
+    // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
+    // single-precision copies, see refreshSingle).
+    template <class V>
+    void cycleIn(bool symmetric);
+    // Single-precision copies of all level matrices and the coarsest inverse.
+    void refreshSingle();
+    // Sweeps and scaling of level l, as cycle() applies them.
+    void levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const;
     const LduMatrix& matrix(label l) const;
 
     SolverControls controls_;
@@ -63,7 +91,11 @@ private:
 
     // Coarsest-level dense inverse (row-major), or a PCG fallback when too large.
     Array<scalar> coarseInv_;
+    Array<scalar> invAug_, invFac_;  // device inverse workspace
     label coarseDenseN_ = 0;
+    Array<float> coarseInvF_;  // single-precision copy for mixed-precision cycles
+    bool mixed_ = false;
+    label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
 
     // Device sums of the correction scaling factor, two per level.
@@ -81,7 +113,8 @@ public:
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
-    Array<scalar> r_, e_;  // residual, scratch for the norm factor
+    Array<scalar> r_, e_;                            // residual, scratch for the norm factor
+    std::unique_ptr<detail::DeviceSolveState> dev_;  // device-resident loop
 };
 
 class GAMGPreconditioner final : public Preconditioner {
@@ -90,6 +123,8 @@ public:
     ~GAMGPreconditioner() override;
     void update(const LduMatrix& A) override;
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    bool deviceResident() const override { return amg_->deviceResident(); }
+    std::vector<const void*> graphKey() const override { return amg_->cycleKey(); }
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;

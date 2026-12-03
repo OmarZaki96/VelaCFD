@@ -22,6 +22,7 @@ LduMatrix LduMatrix::clone() const {
 }
 
 Span<scalar> LduMatrix::lower() {
+    rowValuesValid_ = false;
     if (!asymmetric_) {
         lower_ = upper_.clone();
         asymmetric_ = true;
@@ -34,6 +35,7 @@ Span<const scalar> LduMatrix::upper() const { return upper_.cspan(); }
 Span<const scalar> LduMatrix::lower() const { return asymmetric_ ? lower_.cspan() : upper_.cspan(); }
 
 void LduMatrix::setZero() {
+    rowValuesValid_ = false;
     fill(diag_.span(), 0);
     fill(upper_.span(), 0);
     if (asymmetric_) fill(lower_.span(), 0);
@@ -45,7 +47,21 @@ LduMatrixView LduMatrix::view() const {
     v.diag = diag_.data();
     v.upper = upper_.data();
     v.lower = asymmetric_ ? lower_.data() : upper_.data();
+    v.rowValues = rowValuesValid_ ? rowValues_.data() : nullptr;
     return v;
+}
+
+void LduMatrix::cacheRowValues() const {
+    if (rowValuesValid_) return;
+    if (rowValues_.size() != addr_->nEntries()) rowValues_ = Array<scalar>(addr_->nEntries());
+    LduMatrixView A = view();
+    scalar* rv = rowValues_.data();
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label c) {
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k)
+                rv[k] = A.offDiag(A.addr.rowEntries[k]);
+        });
+    rowValuesValid_ = true;
 }
 
 void LduMatrix::negSumDiag() {
@@ -78,6 +94,7 @@ void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
     const scalar* up = A.upper;
     A.upper = A.lower;
     A.lower = up;
+    A.rowValues = nullptr;  // row values are those of A, not A^T
     scalar* py = y.data();
     const scalar* px = x.data();
     parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px); });

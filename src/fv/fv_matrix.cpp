@@ -170,6 +170,9 @@ FvMatrix<T>::FvMatrix(VolField<T>& psi)
       source_(psi.context().nCells()),
       internalCoeffs_(psi.context().nBoundaryFaces()),
       boundaryCoeffs_(psi.context().nBoundaryFaces()) {
+    // As OpenFOAM's fvMatrix constructor: boundary coefficients are brought
+    // up to date before any operator reads them.
+    psi.updateCoeffs();
     const T z = FieldTraits<T>::uniform(0);
     fillT(source_, z);
     fillT(internalCoeffs_, z);
@@ -324,19 +327,47 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
 
     Array<scalar> diag0(n);
     linalg::copy(diag0.span(), A_.diag());
-    Array<scalar> x(n), b(n);
 
     constexpr int nc = FieldTraits<T>::nComponents;
     static const char* names[] = {"x", "y", "z"};
-    for (int d = 0; d < nc; ++d) {
-        if (nc == 3 && !ctx.solveDirection(d)) continue;
+    if constexpr (nc == 1) {
+        Array<scalar> x(n), b(n);
         componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
-                        su ? su->data() : nullptr, d, A_.diag().data(), b.data());
-        extractComponent(psi_->internal().data(), x.data(), n, d);
+                        su ? su->data() : nullptr, 0, A_.diag().data(), b.data());
+        extractComponent(psi_->internal().data(), x.data(), n, 0);
         linalg::SolverPerformance perf = solver.solve(A_, x.span(), b.cspan());
-        perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names[d];
-        insertComponent(psi_->internal().data(), x.data(), n, d);
+        perf.fieldName = psi_->name();
+        insertComponent(psi_->internal().data(), x.data(), n, 0);
         perfs.push_back(perf);
+    } else {
+        // All solved components at once: they share the off-diagonal
+        // coefficients, so the solver can sweep them in the same kernels.
+        std::vector<int> dirs;
+        for (int d = 0; d < nc; ++d) {
+            if (nc != 3 || ctx.solveDirection(d)) dirs.push_back(d);
+        }
+        std::vector<Array<scalar>> xs, bs, ds;
+        std::vector<Span<scalar>> xsp;
+        std::vector<Span<const scalar>> bsp, dsp;
+        for (int d : dirs) {
+            xs.emplace_back(n);
+            bs.emplace_back(n);
+            ds.emplace_back(n);
+            componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
+                            su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
+            extractComponent(psi_->internal().data(), xs.back().data(), n, d);
+        }
+        for (std::size_t k = 0; k < dirs.size(); ++k) {
+            xsp.push_back(xs[k].span());
+            bsp.push_back(bs[k].cspan());
+            dsp.push_back(ds[k].cspan());
+        }
+        std::vector<linalg::SolverPerformance> res = solver.solveComponents(A_, dsp, xsp, bsp);
+        for (std::size_t k = 0; k < dirs.size(); ++k) {
+            res[k].fieldName = psi_->name() + names[dirs[k]];
+            insertComponent(psi_->internal().data(), xs[k].data(), n, dirs[k]);
+            perfs.push_back(res[k]);
+        }
     }
     linalg::copy(A_.diag(), diag0.cspan());
     psi_->correctBoundaryConditions();
