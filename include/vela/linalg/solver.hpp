@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "vela/core/config.hpp"
 #include "vela/core/memory.hpp"
@@ -67,6 +68,15 @@ public:
     virtual ~LinearSolver() = default;
 
     virtual SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) = 0;
+
+    // Solves A_d x_d = b_d for each d, where A_d is A with diagonal diags[d]
+    // (the components of a vector equation, which share the off-diagonal
+    // coefficients). A's diagonal is overwritten. Results are those of
+    // separate solve() calls; the default does exactly that, solvers that
+    // can share work between the systems override it.
+    virtual std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                           const std::vector<Span<scalar>>& xs,
+                                                           const std::vector<Span<const scalar>>& bs);
 
     const SolverControls& controls() const { return controls_; }
 

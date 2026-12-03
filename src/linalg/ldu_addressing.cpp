@@ -105,6 +105,7 @@ const Coloring& LduAddressing::coloring() const {
         std::vector<label> cells(nCells_);
         std::vector<label> fill(col->hostOffsets.begin(), col->hostOffsets.end() - 1);
         for (label c = 0; c < nCells_; ++c) cells[fill[color[c]]++] = c;
+        col->offsets.assign(col->hostOffsets);
         col->color.assign(color);
         col->cells.assign(cells);
         coloring_ = std::move(col);

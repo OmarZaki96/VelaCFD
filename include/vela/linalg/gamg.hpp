@@ -28,9 +28,13 @@ namespace vela::linalg {
 //    with the factor kept on the device. A V-cycle therefore never waits
 //    for the host and is replayed as a CUDA graph: one launch instead of
 //    ~15 per level.
-//  * Coarsest level: dense inverse computed on the host and applied on the
-//    device as a dense mat-vec (exact, linear). Singular (pure Neumann)
-//    systems are regularised with a rank-one constant-mode shift.
+//  * Coarse levels below a few thousand cells (VELA_GAMG_FUSE_CELLS, default
+//    4096) run as one single-block kernel per V-cycle and per coefficient
+//    update instead of ~16 launches per level.
+//  * Coarsest level: dense inverse (Gauss-Jordan on the device up to 256
+//    cells, host LU above), applied as a dense mat-vec (exact, linear).
+//    Singular (pure Neumann) systems are regularised with a rank-one
+//    constant-mode shift.
 class GAMGHierarchy {
 public:
     explicit GAMGHierarchy(const SolverControls& c);
@@ -48,12 +52,19 @@ public:
 
     label nLevels() const { return static_cast<label>(levels_.size()); }
     label nCells(label level) const;
+    // First level of the fused single-block tail (nLevels() if none).
+    label fusedStart() const { return fuseStart_; }
+    // Runs every level with separate kernels (for tests).
+    void disableFusion() { fuseStart_ = nLevels(); }
 
 private:
     struct Level;
     void agglomerate(const LduMatrix& A);
     void updateCoarsest();
     void cycle(label l, bool symmetric);
+    void fusedTail(bool symmetric);
+    // Sweeps and scaling of level l, as cycle() applies them.
+    void levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const;
     const LduMatrix& matrix(label l) const;
 
     SolverControls controls_;
@@ -63,7 +74,9 @@ private:
 
     // Coarsest-level dense inverse (row-major), or a PCG fallback when too large.
     Array<scalar> coarseInv_;
+    Array<scalar> invAug_, invFac_;  // device inverse workspace
     label coarseDenseN_ = 0;
+    label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
 
     // Device sums of the correction scaling factor, two per level.

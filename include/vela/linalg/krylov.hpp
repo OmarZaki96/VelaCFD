@@ -38,6 +38,13 @@ class SmoothSolver final : public LinearSolver {
 public:
     explicit SmoothSolver(SolverControls c);
     SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+    // Gauss-Seidel smoothers sweep all components in the same kernels (one
+    // launch per colour instead of one per colour and component) and check
+    // their residuals with one reduction; a converged component is no
+    // longer updated, so each result equals that of a separate solve.
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override;
 
 private:
     Array<scalar> r_, tmp_;

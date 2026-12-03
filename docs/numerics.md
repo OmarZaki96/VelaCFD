@@ -86,12 +86,22 @@ These change iteration counts slightly but not the converged solution:
    area, and is computed once from the first matrix and reused. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
-   level (at most 1024 cells, typically below 128) is solved with a dense
-   inverse on the device instead of PCG; the level-count target is
-   `max(nCellsInCoarsestLevel, 128)`. The scaling factors stay on the
-   device, so a V-cycle never waits for the host and is replayed as one
-   CUDA graph.
-3. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
+   level is solved with a dense inverse instead of PCG: Gauss-Jordan with
+   partial pivoting in one GPU thread block up to 256 cells, host LU above
+   (at most 1024 cells). All levels from the first one with at most 4096
+   cells down to the coarsest run as one single-block kernel per V-cycle
+   (and per coefficient update) instead of ~16 kernels per level, so the
+   level-count target is `max(nCellsInCoarsestLevel, 32)`
+   (`max(nCellsInCoarsestLevel, 128)` with `VELA_GAMG_FUSE_CELLS=0`, which
+   turns fusion off; any other value sets the cell limit). The scaling
+   factors stay on the device, so a V-cycle never waits for the host and is
+   replayed as one CUDA graph.
+3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
+   smoother sweep all components in the same kernels and check their
+   residuals with one reduction. A converged component is no longer
+   updated, so every component gets exactly the result and iteration count
+   of a separate solve.
+4. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 
 Boundary `deltaCoeffs` follow OpenFOAM's `fvPatch::delta()` (normal distance

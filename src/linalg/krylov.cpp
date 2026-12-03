@@ -31,6 +31,91 @@ scalar updateAndResidual(Span<scalar> x, Span<scalar> r, scalar a, Span<const sc
         });
 }
 
+// Up to three systems sharing the off-diagonal coefficients of a matrix.
+constexpr int maxComponents = 3;
+
+struct Components {
+    scalar* x[maxComponents] = {};
+    const scalar* b[maxComponents] = {};
+    const scalar* diag[maxComponents] = {};
+    bool active[maxComponents] = {};
+    int n = 0;
+};
+
+struct Mags {
+    scalar v[maxComponents] = {};
+    VELA_HD Mags operator+(const Mags& o) const {
+        Mags r;
+        for (int d = 0; d < maxComponents; ++d) r.v[d] = v[d] + o.v[d];
+        return r;
+    }
+};
+
+// Off-diagonal row products of all active components, accumulated in the
+// order of LduMatrixView::rowOffDiagProduct.
+VELA_HD inline void rowOffDiagProducts(const LduMatrixView& M, const Components& C, label c,
+                                       scalar (&s)[maxComponents]) {
+    for (int d = 0; d < maxComponents; ++d) s[d] = 0;
+    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+        const scalar a = M.offDiag(M.addr.rowEntries[k]);
+        const label j = M.addr.rowCols[k];
+        for (int d = 0; d < C.n; ++d) {
+            if (C.active[d]) s[d] += a * C.x[d][j];
+        }
+    }
+}
+
+void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
+    const Coloring& col = A.addressing().coloring();
+    const LduMatrixView M = A.view();
+    const label* cells = col.cells.data();
+    for (label kk = 0; kk < col.nColors; ++kk) {
+        const label k = forward ? kk : col.nColors - 1 - kk;
+        const label start = col.hostOffsets[k];
+        parallel_for(
+            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                scalar s[maxComponents];
+                rowOffDiagProducts(M, C, c, s);
+                for (int d = 0; d < C.n; ++d) {
+                    if (C.active[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+                }
+            });
+    }
+}
+
+// sum |b_d - A_d x_d| for every active component, in one reduction.
+Mags residualMagsComponents(const LduMatrix& A, const Components& C) {
+    const LduMatrixView M = A.view();
+    return parallel_sum<Mags>(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            scalar s[maxComponents];
+            rowOffDiagProducts(M, C, c, s);
+            Mags m;
+            for (int d = 0; d < C.n; ++d) {
+                if (C.active[d]) {
+                    const scalar r = C.b[d][c] - C.diag[d][c] * C.x[d][c] - s[d];
+                    m.v[d] = r < 0 ? -r : r;
+                }
+            }
+            return m;
+        });
+}
+
+// r = b - A x, returning sum |r| (one kernel instead of two).
+scalar residualSumMag(const LduMatrix& A, Span<scalar> r, Span<const scalar> x, Span<const scalar> b) {
+    const LduMatrixView M = A.view();
+    scalar* pr = r.data();
+    const scalar* px = x.data();
+    const scalar* pb = b.data();
+    return parallel_sum<scalar>(
+        M.addr.nCells, VELA_LAMBDA(label c) {
+            const scalar rc = pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px);
+            pr[c] = rc;
+            return rc < 0 ? -rc : rc;
+        });
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- PCG
@@ -235,8 +320,7 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
                     if (symmetric) gaussSeidelSweep(A, x, b, false);
                 }
             }
-            A.residual(r, cspan(x), b);
-            perf.finalResidual = sumMag(cspan(r)) / nf;
+            perf.finalResidual = residualSumMag(A, r, cspan(x), b) / nf;
             perf.nIterations += nSweeps;
         } while (
             (perf.nIterations < controls_.maxIter && !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
@@ -244,6 +328,68 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
+}
+
+}  // namespace vela::linalg
+
+namespace vela::linalg {
+
+std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                             const std::vector<Span<scalar>>& xs,
+                                                             const std::vector<Span<const scalar>>& bs) {
+    const std::string& sm = controls_.smoother;
+    const bool jacobi = (sm == "Jacobi" || sm == "diagonal");
+    const int nc = static_cast<int>(xs.size());
+    if (jacobi || nc < 2 || nc > maxComponents) return LinearSolver::solveComponents(A, diags, xs, bs);
+
+    const label n = A.nCells();
+    ensureSize(r_, n);
+    ensureSize(tmp_, n);
+    Span<scalar> r = r_.span(), tmp = tmp_.span();
+    const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
+    const label nSweeps = controls_.nSweeps > 0 ? controls_.nSweeps : 1;
+
+    // Normalisation and initial residuals exactly as solve() computes them.
+    std::vector<SolverPerformance> perfs(nc);
+    std::vector<scalar> nf(nc);
+    Components C;
+    C.n = nc;
+    bool any = false;
+    for (int d = 0; d < nc; ++d) {
+        SolverPerformance& perf = perfs[d];
+        perf.solverName = "smoothSolver";
+        copy(A.diag(), diags[d]);
+        A.Amul(r, cspan(xs[d]));
+        nf[d] = normFactor(A, cspan(xs[d]), bs[d], cspan(r), tmp);
+        perf.initialResidual = residualSumMag(A, r, cspan(xs[d]), bs[d]) / nf[d];
+        perf.finalResidual = perf.initialResidual;
+        C.x[d] = xs[d].data();
+        C.b[d] = bs[d].data();
+        C.diag[d] = diags[d].data();
+        C.active[d] = controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol);
+        any = any || C.active[d];
+    }
+
+    while (any) {
+        for (label k = 0; k < nSweeps; ++k) {
+            gaussSeidelSweepComponents(A, C, true);
+            if (symmetric) gaussSeidelSweepComponents(A, C, false);
+        }
+        const Mags m = residualMagsComponents(A, C);
+        any = false;
+        for (int d = 0; d < nc; ++d) {
+            if (!C.active[d]) continue;
+            SolverPerformance& perf = perfs[d];
+            perf.finalResidual = m.v[d] / nf[d];
+            perf.nIterations += nSweeps;
+            C.active[d] = (perf.nIterations < controls_.maxIter &&
+                           !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+                          perf.nIterations < controls_.minIter;
+            any = any || C.active[d];
+        }
+    }
+    for (SolverPerformance& perf : perfs) perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+    return perfs;
 }
 
 }  // namespace vela::linalg
