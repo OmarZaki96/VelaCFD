@@ -16,6 +16,15 @@ namespace vela::fv {
 // Cell-centred field (OpenFOAM GeometricField<T, fvPatchField, volMesh>):
 // internal values [nCells] plus boundary face values [nBoundaryFaces]
 // in device memory, and one boundary condition per patch.
+//
+// With coupled patches the internal array has nCells + nGhosts entries:
+// after the owned cells come the ghost cells' values (the neighbour side of
+// each coupled face, see vela/mesh/coupling.hpp). They are a cache of the
+// owned values: refreshed with the boundary values (correctBoundaryConditions,
+// evaluateBoundaries) and by every fvc/fvm operator before it reads the
+// field, so that, as with OpenFOAM's patchNeighbourField(), values across a
+// coupling always follow the current owned values. Kernels outside the
+// operators that read values across faces call updateGhosts() first.
 template <class T>
 class VolField {
 public:
@@ -60,6 +69,9 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args = {});
     // Face values from the current coefficients only (no update).
     void evaluateBoundaries();
+    // Ghost values only (no boundary update). Const: the ghost values are a
+    // cache of the owned values.
+    void updateGhosts() const;
 
     // True if any patch fixes the value (otherwise e.g. pressure needs a
     // reference level).
@@ -98,7 +110,8 @@ public:
     const CrankNicolson& crankNicolsonState() const { return cn_; }
 
     // Host copies, for I/O and tests.
-    std::vector<T> internalToHost() const { return internal_.toHost(); }
+    // Owned cells only (no ghosts).
+    std::vector<T> internalToHost() const;
     std::vector<T> boundaryToHost() const { return boundary_.toHost(); }
 
 private:

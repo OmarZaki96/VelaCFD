@@ -275,6 +275,9 @@ void FvMatrix<T>::setValues(const Array<scalar>& maskA, const Array<T>& valueA) 
                 }
                 T s = src[c];
                 for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                    // Coupled-patch entries keep their coefficient, as in
+                    // OpenFOAM (setValues eliminates internal faces only).
+                    if (A.addr.isInterfaceEntry(A.addr.rowEntries[k])) continue;
                     const label n = A.addr.rowCols[k];
                     if (mask[n] != 0) s -= A.offDiag(A.addr.rowEntries[k]) * val[n];
                 }
@@ -283,9 +286,14 @@ void FvMatrix<T>::setValues(const Array<scalar>& maskA, const Array<T>& valueA) 
     }
     scalar* up = A_.upper().data();
     scalar* lo = A_.asymmetric() ? A_.lower().data() : nullptr;
+    const label nTwoSided = A_.nFaces();
     parallel_for(
         v.m.nInternalFaces, VELA_LAMBDA(label f) {
-            if (mask[v.m.owner[f]] != 0 || mask[v.m.neighbour[f]] != 0) {
+            // Coupled faces (f >= nTwoSided): only the patch cell's own row
+            // is eliminated (OpenFOAM zeroes the patch coefficients of
+            // masked face cells); the ghost side has no row.
+            const bool coupledFace = f >= nTwoSided;
+            if (mask[v.m.owner[f]] != 0 || (!coupledFace && mask[v.m.neighbour[f]] != 0)) {
                 up[f] = 0;
                 if (lo) lo[f] = 0;
             }
@@ -427,6 +435,7 @@ Array<scalar> FvMatrix<T>::H1() const {
 
 template <class T>
 SurfaceField<T> FvMatrix<T>::flux() const {
+    psi_->updateGhosts();
     SurfaceField<T> out(context(), "flux(" + psi_->name() + ")");
     fluxKernel(context().view(), A_.view(), psi_->internal().data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
                faceFluxCorrection_ ? faceFluxCorrection_->data() : nullptr, out.values().data());

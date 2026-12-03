@@ -27,13 +27,47 @@ void computeCorrVecs(const FvMeshView m, Vec3* k) {
 }  // namespace
 
 FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
-    // LDU addressing from the device owner/neighbour lists.
+    // LDU addressing from the device owner/neighbour lists: the polyMesh
+    // internal faces are two-sided faces, the coupled faces one-sided
+    // interface entries (coefficient index = face index) from the patch
+    // cell to the ghost's donor cells, or to the ghost's halo slot
+    // (nCells + ghost) for ghosts without donors.
     {
         const FvMeshView v = mesh.view();
+        const label nPI = mesh.nPolyInternalFaces();
         Array<label> tmpO(v.nInternalFaces), tmpN(v.nInternalFaces);
         mem::copyBackendToBackend(tmpO.data(), v.owner, sizeof(label) * v.nInternalFaces);
         mem::copyBackendToBackend(tmpN.data(), v.neighbour, sizeof(label) * v.nInternalFaces);
-        ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), tmpO.toHost(), tmpN.toHost());
+        std::vector<label> o = tmpO.toHost(), n = tmpN.toHost();
+        const Couplings& cp = mesh.couplings();
+        linalg::InterfaceAddressing ifc;
+        ifc.nCoeffs = cp.nGhosts;
+        const bool weighted = cp.weighted();
+        for (label g = 0; g < cp.nGhosts; ++g) {
+            const label row = o[nPI + g];
+            const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
+            if (d0 == d1) {
+                ifc.coeff.push_back(g);
+                ifc.row.push_back(row);
+                ifc.col.push_back(mesh.nCells() + g);
+                if (weighted) ifc.weight.push_back(1);
+            }
+            for (label k = d0; k < d1; ++k) {
+                ifc.coeff.push_back(g);
+                ifc.row.push_back(row);
+                ifc.col.push_back(cp.donorCells[k]);
+                if (weighted) ifc.weight.push_back(cp.donorWeights[k]);
+            }
+        }
+        o.resize(nPI);
+        n.resize(nPI);
+        if (ifc.empty()) {
+            ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n);
+        } else {
+            ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n, std::move(ifc));
+        }
+        // GAMG faceAreaPair weights: the polyMesh internal faces, then the
+        // coupled faces (indexed like the coefficients).
         const auto& Sf = mesh.hostGeometry().faceAreas;
         std::vector<scalar> a(v.nInternalFaces);
         for (label f = 0; f < v.nInternalFaces; ++f) a[f] = mag(Sf[f]);
@@ -42,8 +76,9 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
 
     const label nif = mesh.nInternalFaces();
     std::vector<scalar> act(mesh.nFaces() - nif, scalar(1));
-    for (const Patch& p : mesh.patches()) {
-        if (p.type == "empty") {
+    for (label pi = 0; pi < static_cast<label>(mesh.patches().size()); ++pi) {
+        const Patch& p = mesh.patches()[pi];
+        if (p.type == "empty" || mesh.coupledPatch(pi)) {
             for (label i = 0; i < p.size; ++i) act[p.start - nif + i] = 0;
         }
     }
@@ -129,6 +164,32 @@ void FvContext::leastSquares() const {
             out[6 * c + 5] = c22 * id;
         });
 }
+
+// ------------------------------------------------------------- ghosts
+namespace {
+template <class T>
+void fillGhostsKernel(const GhostView g, T* x) {
+    parallel_for(
+        g.nGhosts, VELA_LAMBDA(label i) {
+            const label d0 = g.donorOffsets[i], d1 = g.donorOffsets[i + 1];
+            if (d1 == d0) return;  // halo ghost
+            T s = g.donorWeights[d0] * x[g.donorCells[d0]];
+            for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * x[g.donorCells[k]];
+            const label t = g.transform[i];
+            if (t >= 0) s = transform(g.transforms[t], s);
+            x[g.nCells + i] = s;
+        });
+}
+}  // namespace
+
+template <class T>
+void FvContext::fillGhosts(T* x) const {
+    if (mesh_.nGhosts() == 0) return;
+    fillGhostsKernel(mesh_.ghostView(), x);
+}
+template void FvContext::fillGhosts<scalar>(scalar*) const;
+template void FvContext::fillGhosts<Vec3>(Vec3*) const;
+template void FvContext::fillGhosts<Tensor>(Tensor*) const;
 
 // ------------------------------------------------------------ registry
 void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }

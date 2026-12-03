@@ -68,12 +68,20 @@ VELA_HD inline void rowOffDiagProducts(const LduMatrixView& M, const Components&
         const scalar a = M.rowCoeff(k);
         const label j = M.addr.rowCols[k];
         for (int d = 0; d < C.n; ++d) {
-            if (C.active[d]) s[d] += a * C.x[d][j];
+            if (C.active[d]) s[d] += a * M.colValue(C.x[d], j, d);
         }
     }
 }
 
+// Halo of every component (component d in halo slot block d; C.active is
+// device memory, so converged components are exchanged too).
+static_assert(maxComponents <= LduAddressing::maxHaloComponents, "halo slots per component");
+void updateHalos(const LduMatrix& A, const Components& C) {
+    for (int d = 0; d < C.n; ++d) A.addressing().updateHalo(C.x[d], d);
+}
+
 void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
+    updateHalos(A, C);
     const Coloring& col = A.addressing().coloring();
     const LduMatrixView M = A.view();
     const label* cells = col.cells.data();
@@ -105,6 +113,7 @@ struct ComponentStatus {
 // sum |b_d - A_d x_d| for every active component, in one reduction whose
 // result goes to *out without waiting for the host.
 void residualMagsComponents(const LduMatrix& A, const Components& C, Mags* out) {
+    updateHalos(A, C);
     const LduMatrixView M = A.view();
     parallel_sum_to_global<Mags>(
         M.addr.nCells,
@@ -129,6 +138,7 @@ scalar residualSumMag(const LduMatrix& A, Span<scalar> r, Span<const scalar> x, 
     scalar* pr = r.data();
     const scalar* px = x.data();
     const scalar* pb = b.data();
+    A.addressing().updateHalo(px);
     return parallel_sum_global<scalar>(
         M.addr.nCells, VELA_LAMBDA(label c) {
             const scalar rc = pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px);

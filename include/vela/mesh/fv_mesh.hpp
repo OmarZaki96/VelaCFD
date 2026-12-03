@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -40,38 +41,90 @@ struct FvMeshView {
     const label* cellFaceOffsets{nullptr};  // nCells+1
     const label* cellFaces{nullptr};        // faces of each cell (internal and boundary, without empty patches)
 
+    // Ghost cells of coupled patches (see vela/mesh/coupling.hpp): cell
+    // indices nCells .. nCells+nGhosts-1. Coupled faces are internal faces
+    // whose neighbour is a ghost; C and V have nCells+nGhosts entries.
+    label nGhosts{0};
+
     // +1 if cell c owns face f (normal points out of c), -1 otherwise.
     VELA_HD scalar faceSign(label c, label f) const { return owner[f] == c ? scalar(1) : scalar(-1); }
     // The cell on the other side of internal face f as seen from cell c.
     VELA_HD label otherCell(label c, label f) const { return owner[f] == c ? neighbour[f] : owner[f]; }
 };
 
+// Kernel view of the ghost-cell donors (Couplings, device copy).
+struct GhostView {
+    label nCells{0};
+    label nGhosts{0};
+    const label* donorOffsets{nullptr};  // nGhosts+1
+    const label* donorCells{nullptr};
+    const scalar* donorWeights{nullptr};
+    const label* transform{nullptr};  // per ghost, -1 for none
+    const Tensor* transforms{nullptr};
+};
+
 // Owns the device-resident finite-volume mesh. Built once from a PolyMesh:
 // geometry is computed on the host (matching OpenFOAM) and uploaded. Patch
 // definitions stay on the host because boundary conditions are dispatched per
 // patch from host code.
+//
+// Face numbering. Without coupled patches it is the PolyMesh numbering.
+// With them, each coupled patch face (cyclic, ...) appears twice:
+//   [0, nPolyInternal)                    polyMesh internal faces
+//   [nPolyInternal, nInternalFaces)       coupled faces, as internal faces
+//                                         (owner = patch cell, neighbour =
+//                                         its ghost), one per ghost
+//   [nInternalFaces, nFaces)              polyMesh boundary faces, in patch
+//                                         order, including the coupled
+//                                         patches' faces
+// The boundary copies of coupled faces take no part in the discretisation
+// (like empty faces); they only carry the patch values for output. Boundary
+// face indices (f - nInternalFaces) are the same as in the PolyMesh, so
+// boundary-face arrays need no remapping; patches() starts are shifted.
 class FvMesh {
 public:
     explicit FvMesh(const PolyMesh& mesh);
+    // With explicitly given couplings (e.g. processor patches, whose ghost
+    // geometry comes from another rank). `couplings` must cover the
+    // PolyMesh's coupled patches.
+    FvMesh(const PolyMesh& mesh, Couplings couplings);
 
     FvMeshView view() const;
+    GhostView ghostView() const;
 
     label nCells() const { return nCells_; }
+    label nGhosts() const { return couplings_.nGhosts; }
     label nFaces() const { return nFaces_; }
     label nInternalFaces() const { return nInternalFaces_; }
+    // Internal faces of the PolyMesh (the coupled faces follow them).
+    label nPolyInternalFaces() const { return nInternalFaces_ - couplings_.nGhosts; }
     const std::vector<Patch>& patches() const { return patches_; }
-    // Host copy of the geometry, kept for I/O, diagnostics and tests.
+    const Couplings& couplings() const { return couplings_; }
+    // True for the boundary faces of coupled patches (index f - nInternalFaces).
+    bool coupledPatch(label patchi) const { return couplings_.patchGhostStart.at(patchi) >= 0; }
+    // Coupled (internal) face of face i of coupled patch `patchi`.
+    label coupledFace(label patchi, label i) const {
+        return nPolyInternalFaces() + couplings_.patchGhostStart[patchi] + i;
+    }
+    // Host copy of the geometry in this face numbering (cell arrays without
+    // ghosts), kept for I/O, diagnostics and tests.
     const MeshGeometry& hostGeometry() const { return geometry_; }
 
 private:
+    void build(const PolyMesh& mesh);
+
     label nCells_{0}, nFaces_{0}, nInternalFaces_{0};
     std::vector<Patch> patches_;
+    Couplings couplings_;
     MeshGeometry geometry_;
 
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
     Array<label> cellFaceOffsets_, cellFaces_;
+    Array<label> donorOffsets_, donorCells_, ghostTransform_;
+    Array<scalar> donorWeights_;
+    Array<Tensor> transforms_;
 };
 
 }  // namespace vela

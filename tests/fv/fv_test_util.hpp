@@ -64,7 +64,7 @@ std::vector<T> cellValues(const Case& c, const std::function<T(const Vec3&)>& f)
 template <class T>
 std::vector<fv::PatchFieldSpec<T>> fixedValueSpecs(const Case& c, const std::function<T(const Vec3&)>& f) {
     std::vector<fv::PatchFieldSpec<T>> specs;
-    for (const Patch& p : c.poly.patches) {
+    for (const Patch& p : c.mesh->patches()) {  // fv numbering, like geo()
         fv::PatchFieldSpec<T> s;
         if (p.type == "empty") {
             s.type = "empty";

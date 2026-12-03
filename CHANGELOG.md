@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cyclic` patches (translational, and the default transform when the
+  halves are parallel; rotational ones are refused for now), as ghost cells
+  shared by every fv operator, interface entries in the LDU solvers (Krylov,
+  smoothers, GAMG agglomeration across the coupling) and meshWave wall
+  distance across the coupling. Validated against OpenFOAM v1912 on a
+  periodic laminar channel and on a duct with cyclic sides (k-omega SST and
+  k-epsilon). Other coupled patch types are refused by name.
+- A halo hook (`linalg::HaloExchange`) for distributed matrices, called
+  before every row product.
 - fvOptions (`constant/fvOptions` or `system/fvOptions`) for the momentum
   and turbulence equations: `scalar/vectorSemiImplicitSource`,
   `scalar/vectorFixedValueConstraint`, `meanVelocityForce`, `limitVelocity`,

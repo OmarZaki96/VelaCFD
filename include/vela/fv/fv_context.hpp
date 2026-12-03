@@ -83,10 +83,23 @@ public:
     const linalg::LduAddressing& ldu() const { return *ldu_; }
     const std::vector<Patch>& patches() const { return mesh_.patches(); }
     label nCells() const { return mesh_.nCells(); }
+    // Ghost cells of coupled patches (vela/mesh/coupling.hpp). Cell fields
+    // (VolField internal arrays) hold nCells + nGhosts values.
+    label nGhosts() const { return mesh_.nGhosts(); }
+    label nCellsWithGhosts() const { return mesh_.nCells() + mesh_.nGhosts(); }
+    // Sets the ghost values of a cell array of nCellsWithGhosts() entries
+    // from the owned values: ghost = R (sum_k w_k x[donor_k]). Ghosts
+    // without donors (processor patches) are left to the halo exchange.
+    // T: scalar, Vec3 or Tensor.
+    template <class T>
+    void fillGhosts(T* x) const;
     label nFaces() const { return mesh_.nFaces(); }
     label nInternalFaces() const { return mesh_.nInternalFaces(); }
     label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }
     label patchIndex(const std::string& name) const;  // -1 if absent
+    // True for coupled patches (cyclic, ...): their boundary faces are
+    // inactive copies of coupled internal faces.
+    bool coupledPatch(label patchi) const { return mesh_.coupledPatch(patchi); }
 
     FvView view() const;
     // Directions in which vector equations are solved: false for the

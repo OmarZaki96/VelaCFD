@@ -146,7 +146,8 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     return y;
 }
 
-WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls) {
+WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
+                                  const Couplings* couplings) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -179,6 +180,53 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             changedFaces.push_back(f);
         }
     }
+    // Cyclic patches: partner patch and forward transform of each coupled
+    // patch (FaceCellWave::handleCyclicPatches).
+    struct CyclicPatch {
+        label patch, nbr;
+        const Tensor* R;  // neighbour -> this side, null for none
+    };
+    std::vector<CyclicPatch> cyclics;
+    if (couplings) {
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            const label g0 = couplings->patchGhostStart[pi];
+            const Patch& p = mesh.patches[pi];
+            if (g0 < 0 || p.size == 0) continue;
+            label nbr = -1;
+            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                if (mesh.patches[q].name == p.coupling.neighbourPatch) nbr = static_cast<label>(q);
+            if (nbr < 0) continue;
+            const label t = couplings->ghostTransform[g0];
+            cyclics.push_back({static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr});
+        }
+    }
+    // Hands the changed faces of each cyclic's neighbour patch over to the
+    // cyclic's own faces: the wall point leaves the domain relative to the
+    // neighbour face centre, is rotated, and enters relative to this face.
+    auto handleCyclics = [&]() {
+        for (const CyclicPatch& cy : cyclics) {
+            const Patch& p = mesh.patches[cy.patch];
+            const Patch& nb = mesh.patches[cy.nbr];
+            std::vector<std::pair<label, WallPoint>> sent;
+            for (label i = 0; i < nb.size; ++i) {
+                const label fn = nb.start + i;
+                if (!faceChanged[fn]) continue;
+                WallPoint w = faceInfo[fn];
+                Vec3 rel = w.origin - Cf[fn];
+                if (cy.R) rel = dot(*cy.R, rel);
+                w.origin = Cf[p.start + i] + rel;
+                sent.emplace_back(p.start + i, w);
+            }
+            for (const auto& [f, w] : sent) {
+                if (faceInfo[f].sameOrigin(w)) continue;
+                if (faceInfo[f].update(Cf[f], w) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+    };
+    handleCyclics();
     for (label iter = 0; iter <= nC; ++iter) {
         for (label f : changedFaces) {
             const WallPoint& info = faceInfo[f];
@@ -207,6 +255,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             cellChanged[c] = 0;
         }
         changedCells.clear();
+        handleCyclics();
         if (changedFaces.empty()) break;
     }
 
