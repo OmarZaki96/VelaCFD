@@ -38,6 +38,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   values.
 - Schemes: `vanAlbada` (and its V and 01 forms) and a direction-limited
   `linearUpwindV`. `CrankNicolson` is recognised and refused by name.
+- `mixedPrecision yes;` for GAMG (solver or preconditioner): V-cycles run
+  in single precision inside the double-precision iteration, which halves
+  their memory traffic on large meshes. Off by default.
 
 ### Changed
 

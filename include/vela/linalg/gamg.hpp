@@ -39,6 +39,10 @@ namespace vela::linalg {
 //    cells, host LU above), applied as a dense mat-vec (exact, linear).
 //    Singular (pure Neumann) systems are regularised with a rank-one
 //    constant-mode shift.
+//  * mixedPrecision (opt-in): V-cycles run on single-precision copies of
+//    the level matrices, halving their memory traffic, while the solver's
+//    residuals and convergence test (or the Krylov method around the
+//    preconditioner) stay in double precision.
 class GAMGHierarchy {
 public:
     explicit GAMGHierarchy(const SolverControls& c);
@@ -70,8 +74,12 @@ private:
     struct Level;
     void agglomerate(const LduMatrix& A);
     void updateCoarsest();
-    void cycle(label l, bool symmetric);
-    void fusedTail(bool symmetric);
+    // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
+    // single-precision copies, see refreshSingle).
+    template <class V>
+    void cycleIn(bool symmetric);
+    // Single-precision copies of all level matrices and the coarsest inverse.
+    void refreshSingle();
     // Sweeps and scaling of level l, as cycle() applies them.
     void levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const;
     const LduMatrix& matrix(label l) const;
@@ -85,6 +93,8 @@ private:
     Array<scalar> coarseInv_;
     Array<scalar> invAug_, invFac_;  // device inverse workspace
     label coarseDenseN_ = 0;
+    Array<float> coarseInvF_;  // single-precision copy for mixed-precision cycles
+    bool mixed_ = false;
     label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
 

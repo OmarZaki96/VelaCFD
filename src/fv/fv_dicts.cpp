@@ -48,6 +48,10 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("scaleCorrection", c.scaleCorrection);
     d.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
     d.readIfPresent("maxLevels", c.maxLevels);
+    d.readIfPresent("mixedPrecision", c.mixedPrecision);
+    if (const io::Entry* e = d.findEntry("preconditioner"); e && e->isDict()) {
+        e->dict().readIfPresent("mixedPrecision", c.mixedPrecision);
+    }
 
     // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
     auto& n = io::notices();

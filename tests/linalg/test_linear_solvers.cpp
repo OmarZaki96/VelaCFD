@@ -237,6 +237,33 @@ void testGamgFused() {
     }
 }
 
+// mixedPrecision: single-precision V-cycles inside the double-precision
+// GAMG iteration and PCG still reach tight tolerances, with about the same
+// number of cycles.
+void testGamgMixedPrecision() {
+    for (bool asym : {false, true}) {
+        for (const char* solver : {"GAMG", "PCG"}) {
+            if (asym && std::string(solver) == "PCG") continue;
+            // Pure Neumann (singular) Poisson, or Dirichlet convection-diffusion.
+            auto p = asym ? makeProblem(16, true, 0.6) : makeProblem(24, false, 0);
+            SolverControls c;
+            c.solver = solver;
+            if (std::string(solver) == "PCG") c.preconditioner = "GAMG";
+            c.tolerance = test::tol(1e-10, 1e-5);
+            c.maxIter = 200;
+            SolverPerformance dbl, mixed;
+            const double e1 = solveAndCheck(*p, c, !asym, dbl);
+            c.mixedPrecision = true;
+            const double e2 = solveAndCheck(*p, c, !asym, mixed);
+            std::printf("%s%s: %d cycles (double) vs %d (mixed), error %.3g vs %.3g\n", solver,
+                        asym ? " asymmetric" : "", dbl.nIterations, mixed.nIterations, e1, e2);
+            CHECK(mixed.converged);
+            CHECK(e2 < test::tol(1e-6, 1e-2));
+            CHECK(mixed.nIterations <= dbl.nIterations + 2);
+        }
+    }
+}
+
 // solveComponents gives exactly the results of separate solves.
 void testSolveComponents() {
     for (const char* smoother : {"GaussSeidel", "symGaussSeidel", "Jacobi"}) {
@@ -312,6 +339,7 @@ void run() {
     testAsymmetric();
     testGamgHierarchy();
     testGamgFused();
+    testGamgMixedPrecision();
     testSolveComponents();
 }
 

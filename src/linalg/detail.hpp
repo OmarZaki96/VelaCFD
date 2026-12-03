@@ -8,8 +8,9 @@
 
 namespace vela::linalg::detail {
 
-inline void ensureSize(Array<scalar>& a, label n) {
-    if (a.size() != n) a = Array<scalar>(n);
+template <class T>
+inline void ensureSize(Array<T>& a, label n) {
+    if (a.size() != n) a = Array<T>(n);
 }
 
 template <class T>
