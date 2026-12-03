@@ -61,8 +61,9 @@ both spend money on packet.ai. Neither can be started by outside users:
 - `workflow_dispatch` and `schedule` require write access.
 - Fork PR workflows require maintainer approval for all outside contributors
   (Settings → Actions → General).
-- `pull_request_target` is used only by `labeler.yml` and `pr-title.yml`,
-  which never check out or run PR code.
+- No workflow uses `pull_request_target` (GitHub blocks it on public
+  repositories by default). `labeler.yml` and `pr-title.yml` use
+  `pull_request`; the labeler skips fork PRs, which get a read-only token.
 
 Workflow logs are public: never print account details, wallet balances, pod
 addresses or keys.
