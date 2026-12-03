@@ -79,8 +79,6 @@ struct DdtScheme {
     enum class Kind { steadyState, Euler, backward, CrankNicolson };
     Kind kind = Kind::Euler;
     scalar psi = 0.9;  // CrankNicolson off-centering coefficient
-    // Implemented by fvm::ddt (CrankNicolson is parsed but not supported yet).
-    bool supported() const { return kind != Kind::CrankNicolson; }
 };
 DdtScheme parseDdtScheme(const std::string& entry);
 

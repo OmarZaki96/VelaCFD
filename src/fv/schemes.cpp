@@ -190,7 +190,7 @@ DdtScheme parseDdtScheme(const std::string& entry) {
 
 std::vector<std::string> supportedSchemes() {
     return {
-        "ddtSchemes: steadyState, Euler, backward (CrankNicolson is recognised and refused)",
+        "ddtSchemes: steadyState, Euler, backward, CrankNicolson <psi>",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
         "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V and "

@@ -56,6 +56,9 @@ newCase() {  # src dst
 
 # --- cases -------------------------------------------------------------------
 cases=()
+# Per-case overrides (defaults: max difference 1e-6 of the reference, and a
+# must-fail control with nu x 1.001).
+declare -A tolerance=() controlNu=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -70,6 +73,20 @@ fd -entry PIMPLE -add "{ nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrec
 fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-05; relTol 0; }' "$c/system/fvSolution"
 tight "$c" p pFinal U UFinal
 cases+=("cavity pimpleFoam velaPimple 0.5 U p phi")
+
+# Same cavity with CrankNicolson 0.9. The ddt term matches OpenFOAM exactly,
+# but the ddtCorr flux term is an approximation (reported as such), so this
+# case has a looser tolerance (2e-3) and its control changes nu by 1%.
+cCN="$WORK/cavityCrankNicolson"
+newCase "$c" "$cCN"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCN/system/fvSchemes"
+# Compared at t = 0.05 (10 steps), while the flow still develops: by t = 0.5
+# it is nearly steady and the ddtCorr difference is no longer visible.
+fd -entry endTime -set 0.05 "$cCN/system/controlDict"
+fd -entry writeInterval -set 10 "$cCN/system/controlDict"
+cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
+tolerance[cavityCrankNicolson]=2e-3
+controlNu[cavityCrankNicolson]=1.01
 
 # Same cavity with backward ddt, PIMPLE outer correctors, SIMPLEC,
 # relaxation, linearUpwind and an adjustable time step.
@@ -335,7 +352,8 @@ for entry in "${cases[@]}"; do
     vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
-    python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
+    tol=${tolerance[$name]:-1e-6}
+    python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" "$tol" $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then
@@ -344,10 +362,11 @@ for entry in "${cases[@]}"; do
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
     # Must-fail control.
-    python3 "$HERE/perturb_nu.py" "${v}_control" 1.001
+    nuScale=${controlNu[$name]:-1.001}
+    python3 "$HERE/perturb_nu.py" "${v}_control" "$nuScale"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$HERE/compare_fields.py" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
-        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+    if python3 "$HERE/compare_fields.py" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see nu x $nuScale"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"
