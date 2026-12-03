@@ -488,9 +488,11 @@ private:
         try {
             record();
         } catch (...) {
+            // A failed call inside the recording invalidates the capture:
+            // EndCapture then fails and returns no graph to destroy.
             detail::currentStream() = nullptr;
-            cudaStreamEndCapture(stream, &graph);
-            if (graph) cudaGraphDestroy(graph);
+            if (cudaStreamEndCapture(stream, &graph) == cudaSuccess && graph) cudaGraphDestroy(graph);
+            (void)cudaGetLastError();
             reset();
             throw;
         }
@@ -664,16 +666,19 @@ private:
         try {
             body(static_cast<const LoopControl&>(ctl));
         } catch (...) {
+            // Destroy the parent graph only if the body capture ended
+            // cleanly: after an invalidated capture into the conditional
+            // node's body graph, destroying the parent crashed in the driver
+            // (A100, driver 595). Leaking it on this error path is harmless.
             detail::currentStream() = nullptr;
             cudaGraph_t g = nullptr;
-            cudaStreamEndCapture(stream, &g);
-            cudaGraphDestroy(graph);
+            if (cudaStreamEndCapture(stream, &g) == cudaSuccess) cudaGraphDestroy(graph);
             (void)cudaGetLastError();
             throw;
         }
         detail::currentStream() = nullptr;
         cudaGraph_t captured = nullptr;
-        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(graph);
+        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(nullptr);  // see the catch above
         if (cudaGraphInstantiate(&exec_, graph, 0) != cudaSuccess) {
             exec_ = nullptr;
             return fail(graph);

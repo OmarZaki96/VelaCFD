@@ -269,6 +269,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     const LduMatrixView M = A.view();
     std::vector<const void*> key = precon_->graphKey();
     key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower, M.rowValues});
+    (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
     dev_->loop.run(key, [&](const LoopControl& ctl) {
         precon_->precondition(w_.span(), r_.cspan());
         pcgDirection(n, pw, pr, pp, st);
@@ -491,6 +492,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     }
     if (!any) return;
     A.cacheRowValues();
+    (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
     if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
     constexpr label words = (sizeof(ComponentStatus) + sizeof(scalar) - 1) / sizeof(scalar);
     if (dev_->raw.size() != words) dev_->raw = Array<scalar>(words);
