@@ -95,6 +95,11 @@ public:
     // One pressure correction (pEqn.H of simpleFoam / pimpleFoam).
     void correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
 
+    // Prints the notices recorded so far (vela/io/notices.hpp); with
+    // `scanUnread`, first records the case keywords nothing has read.
+    // Called after setup and after the first iteration.
+    void reportNotices(bool scanUnread);
+
     void storeOldTimes();
     void storePrevIter();
     void courantNumber(scalar& mean, scalar& max) const;
@@ -118,6 +123,7 @@ protected:
     std::string algorithm_;
     io::Case case_;
     std::unique_ptr<FvMesh> mesh_;
+    bool unreadScanned_ = false;
     std::unique_ptr<fv::FvContext> ctx_;
     fv::FvSchemes schemes_;
     std::unique_ptr<RunTime> time_;

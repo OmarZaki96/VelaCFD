@@ -1,0 +1,140 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Notices: read tracking in dictionaries, unread/defaulted reports,
+// suggestions for misspelt keywords, and the case-level refusals.
+
+#include <sstream>
+
+#include "io_test_util.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+
+using namespace vela;
+using namespace vela::io;
+using vela::test::TempDir;
+using vela::test::writeText;
+
+namespace {
+
+const Notice* findNotice(NoticeKind k, const std::string& key) {
+    for (const auto& n : notices().list())
+        if (n.kind == k && n.key == key) return &n;
+    return nullptr;
+}
+
+template <class F>
+std::string refusalCode(F&& f) {
+    try {
+        f();
+    } catch (const UnsupportedError& e) {
+        return e.code();
+    }
+    return "";
+}
+
+}  // namespace
+
+static void testGlob() {
+    CHECK(globMatch("solvers/*", "solvers/p"));
+    CHECK(!globMatch("solvers/*", "solvers/p/tolerance"));
+    CHECK(globMatch("*Schemes/*", "divSchemes/div(phi,U)"));
+    CHECK(globMatch("relaxationFactors/**", "relaxationFactors/fields/p"));
+    CHECK(globMatch("**/value", "boundaryField/inlet/value"));
+    CHECK(!globMatch("*Coeffs", "RAS"));
+}
+
+static void testReadTracking() {
+    notices().clear();
+    Dictionary d = parseDictionary(
+        "a 1; b 2; sub { x 1; y 2; } unusedSub { z 1; } \"(U|k)Final\" { tol 1; }\n"
+        "U { solver PCG; } UFinal { $U; relTol 0; }\n",
+        "/case/system/fvSolution");
+    CHECK(d.get<int>("a") == 1);
+    // A copy shares the read flags with the original.
+    const Dictionary copy = d;
+    CHECK(copy.subDict("sub").get<int>("x") == 1);
+    CHECK(d.findEntry("sub")->used());
+    CHECK(d.subDict("sub").findEntry("x", false, false)->used());
+    // Pattern entries are marked when they match.
+    CHECK(d.findDict("kFinal") != nullptr);
+    // Reading UFinal/solver (copied from U by $U) marks U/solver too.
+    CHECK(d.subDict("UFinal").get<std::string>("solver") == "PCG");
+    CHECK(d.subDict("U").entries()[0]->used());
+
+    notices().setCaseDir("/case");
+    notices().watch(d, "/case/system/fvSolution", {{"unusedSub", UnreadLevel::quiet}});
+    CHECK(d.getOrDefault<int>("nCorrectors", 2) == 2);
+    CHECK(d.getOrDefault<int>("bb", 3) == 3);
+    notices().scanUnread();
+    CHECK(findNotice(NoticeKind::unread, "b") != nullptr);
+    CHECK(findNotice(NoticeKind::unread, "a") == nullptr);
+    CHECK(findNotice(NoticeKind::unread, "sub/y") != nullptr);
+    CHECK(findNotice(NoticeKind::unread, "sub/x") == nullptr);
+    const Notice* q = findNotice(NoticeKind::unread, "unusedSub");
+    CHECK(q && q->quiet);
+    CHECK(findNotice(NoticeKind::unread, "unusedSub/z") == nullptr);  // reported once, as the sub-dictionary
+    CHECK(findNotice(NoticeKind::defaulted, "nCorrectors") != nullptr);
+    CHECK(findNotice(NoticeKind::defaulted, "nCorrectors")->file == "system/fvSolution");
+    // "b" is unread and "bb" defaulted: a likely typo.
+    const Notice* b = findNotice(NoticeKind::unread, "b");
+    CHECK(b && b->message.find("did you mean bb?") != std::string::npos);
+
+    std::ostringstream os;
+    notices().print(os, false);
+    CHECK(os.str().find("[unread] system/fvSolution: sub/y") != std::string::npos);
+    CHECK(os.str().find("unusedSub") == std::string::npos);  // quiet
+    CHECK(os.str().find("list them with -notices all") != std::string::npos);
+    CHECK(notices().strictCount() == 4);  // b, sub/y, (U|k)Final/tol, UFinal/relTol
+
+    // Duplicates are dropped; dictionary forms record only present keys.
+    const std::size_t n = notices().list().size();
+    notices().ignored(d, "a", "x");
+    notices().ignored(d, "a", "x");
+    notices().ignored(d, "missing", "x");
+    CHECK(notices().list().size() == n + 1);
+    notices().clear();
+}
+
+static void testCaseSupport() {
+    TempDir dir("notices");
+    const std::string c = dir.str();
+    const std::string hdr = "FoamFile { version 2.0; format ascii; class dictionary; object x; }\n";
+    writeText(dir / "system/controlDict", hdr +
+                                              "application simpleFoam; libs (\"libfoo.so\");\n"
+                                              "functions { forces1 { type forces; patches (wall); } }\n");
+    const Dictionary control = readDictionary(dir / "system/controlDict");
+    notices().clear();
+    checkCaseSupport(c, control);
+    CHECK(findNotice(NoticeKind::ignored, "functions/forces1") != nullptr);
+    CHECK(findNotice(NoticeKind::ignored, "libs") != nullptr);
+
+    // Inactive fvOptions entries are fine; active ones stop the run.
+    writeText(dir / "constant/fvOptions", hdr + "src { type meanVelocityForce; active false; }\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
+    writeText(dir / "constant/fvOptions", hdr + "src { type meanVelocityForce; }\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "fvOptions");
+    std::filesystem::remove(dir / "constant/fvOptions");
+
+    writeText(dir / "constant/MRFProperties", hdr + "MRF1 { cellZone rotor; active yes; }\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "MRF");
+    std::filesystem::remove(dir / "constant/MRFProperties");
+
+    writeText(dir / "constant/dynamicMeshDict", hdr + "dynamicFvMesh staticFvMesh;\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
+    writeText(dir / "constant/dynamicMeshDict", hdr + "dynamicFvMesh dynamicMotionSolverFvMesh;\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "dynamicMesh");
+    std::filesystem::remove(dir / "constant/dynamicMeshDict");
+
+    std::filesystem::create_directories(dir / "processor0");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "decomposedCase");
+    notices().clear();
+}
+
+static void run() {
+    testGlob();
+    testReadTracking();
+    testCaseSupport();
+}
+
+VELA_TEST_MAIN(run)

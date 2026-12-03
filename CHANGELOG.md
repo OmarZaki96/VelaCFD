@@ -7,7 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `vela` command: runs the solver named by `application` in `controlDict`
+  (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
+  supported applications, models, boundary conditions, schemes and linear
+  solvers.
+- Notices: settings that are ignored, approximated, defaulted or never read
+  (often misspelt keywords, with a "did you mean" hint) are reported after
+  setup and after the first iteration; `-notices all` lists everything and
+  `-strict` stops on ignored or unread settings.
+- Named refusals (`unsupported [...]`, exit code 2) for active fvOptions,
+  fvModels or fvConstraints, MRF, dynamic meshes, decomposed-only cases,
+  `-parallel` and unsupported applications.
+- Validation gates: every tight OpenFOAM comparison has a must-fail control
+  (nu changed by 0.1% must fail the comparison), and a determinism gate
+  (bit-identical repeated runs, with a 1-ULP control) runs as a ctest and
+  in the OpenFOAM validation job.
+
 ### Changed
+
+- The roadmap now plans 0.2 to 0.6 toward the full feature set of other GPU
+  ports of OpenFOAM: compressible (0.4), VOF (0.5) and density-based (0.6)
+  solvers, with multi-GPU in 0.3.
 
 - The `Release` workflow can be run manually from `main` with a tag name;
   it then creates the tag itself before publishing.

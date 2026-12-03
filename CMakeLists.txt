@@ -54,6 +54,7 @@ set(VELA_HOST_SOURCES
   src/io/mesh_io.cpp
   src/io/field_io.cpp
   src/io/case.cpp
+  src/io/notices.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -131,6 +132,12 @@ endif()
 # ---------------------------------------------------------------------------
 option(VELA_BUILD_APPS "Build the solver executables" ON)
 if(VELA_BUILD_APPS)
+  # `vela` picks the solver from controlDict; the library target is
+  # already called vela, so the executable target is vela_cli.
+  add_executable(vela_cli apps/vela.cpp)
+  set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
+  target_link_libraries(vela_cli PRIVATE vela)
+  install(TARGETS vela_cli RUNTIME DESTINATION bin)
   foreach(_app velaSimple velaPimple)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)

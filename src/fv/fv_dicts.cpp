@@ -3,6 +3,7 @@
 #include "vela/fv/fv_dicts.hpp"
 
 #include "vela/io/case.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
 
 namespace vela::fv {
@@ -47,6 +48,32 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("scaleCorrection", c.scaleCorrection);
     d.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
     d.readIfPresent("maxLevels", c.maxLevels);
+
+    // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
+    auto& n = io::notices();
+    if (c.solver == "PPCG" || c.solver == "PPCR")
+        n.approximated(d, "solver", c.solver + " runs as PCG (same answer, different iteration path)");
+    if (c.solver == "PBiCG")
+        n.approximated(d, "solver", "PBiCG runs as PBiCGStab (same answer, different iteration path)");
+    if (c.preconditioner == "FDIC")
+        n.approximated(d, "preconditioner", "FDIC runs as DIC (same answer, different iteration path)");
+    if (c.solver == "GAMG") {
+        n.approximated(d, "agglomerator",
+                       "GAMG agglomerates by pairing faces with the largest matrix coefficients on the device "
+                       "(see docs/numerics.md), not with OpenFOAM's agglomerator; cycle counts may differ");
+        if (d.found("mergeLevels") && d.get<label>("mergeLevels") != 1)
+            n.ignored(d, "mergeLevels", "only one agglomeration pass per level is used (mergeLevels 1)");
+        d.findEntry("cacheAgglomeration");  // agglomeration is always cached
+    }
+    if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
+        c.smoother == "DIC" || c.smoother == "DILU" || c.preconditioner == "DIC" || c.preconditioner == "DILU") {
+        // Not a deviation in the result, only in iteration counts; listed
+        // with -notices all.
+        io::notices().add({io::NoticeKind::approximated, d.sourceName(), d.path(),
+                           "Gauss-Seidel, DIC and DILU run as multicolour (parallel) versions, so iteration counts "
+                           "may differ slightly from OpenFOAM",
+                           true});
+    }
     return c;
 }
 

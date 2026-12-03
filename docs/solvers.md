@@ -1,4 +1,4 @@
-# Solvers: velaSimple and velaPimple
+# Solvers: vela, velaSimple and velaPimple
 
 VelaCFD's incompressible solvers run OpenFOAM case directories unchanged and
 follow OpenFOAM's algorithms step by step, so logs and results can be
@@ -11,9 +11,54 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaPimple` | `pimpleFoam`, `pisoFoam` | transient PIMPLE; PISO with `nOuterCorrectors 1` | `PIMPLE` (or `PISO`) |
 
 ```bash
-velaSimple -case path/to/pitzDaily
-velaPimple -case path/to/cavity
+vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
+vela -case path/to/cavity           # application icoFoam -> PISO
+vela -solver pimpleFoam -case c     # override controlDict's application
+velaSimple -case path/to/pitzDaily  # direct entry points, same options
 ```
+
+`vela` reads `application` from `system/controlDict` and runs the matching
+solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
+and `icoFoam` with `velaPimple`'s. Other applications stop with
+`unsupported [application]` and the release they are planned for. `vela
+-help` lists the supported applications, turbulence models, boundary
+conditions, schemes and linear solvers.
+
+Options (all executables): `-case <dir>`, `-notices all`, `-strict`,
+`-help`, `-version`. `-parallel` is refused: decomposed multi-GPU runs are
+planned for 0.3.
+
+## Notices and refusals
+
+VelaCFD never changes an answer silently. Every case setting it does not
+apply exactly as OpenFOAM would is reported on standard error, after setup
+and after the first iteration:
+
+```
+--> VelaCFD notice [ignored] system/controlDict: functions/streamlines: function object of type streamLine is not run (function objects are planned for 0.2)
+--> VelaCFD notice [unread] system/fvSolution: SIMPLE/nNonOrthogonalCorrector: this keyword was not used; did you mean nNonOrthogonalCorrectors?
+```
+
+| Kind | Meaning |
+|---|---|
+| `ignored` | read, but has no effect in VelaCFD (function objects, `libs`, GAMG `mergeLevels`, ...) |
+| `approximated` | applied with a documented deviation (`pointLinear` gradients as `linear`, `limitedLinear01` without the [0,1] bound, PPCG as PCG, GAMG agglomeration, ...) |
+| `defaulted` | absent, so the default was used (listed with `-notices all`) |
+| `unread` | present in a case file but never looked at by any code: usually a misspelt keyword or an option VelaCFD does not know. A misspelling of a keyword that was then defaulted gets a "did you mean" hint |
+
+Unread entries that tutorials commonly carry for fields or algorithms the
+run does not use (schemes and solver settings for other fields, models'
+coefficient dictionaries, `residualControl` entries) are only counted;
+`-notices all` lists them. The log ends with a count of the notices.
+
+Anything that would give a different answer if skipped stops the run with a
+named error and exit code 2: `unsupported [fvOptions]` (active entries in
+`fvOptions`, `fvModels` or `fvConstraints`), `[MRF]`, `[dynamicMesh]` (a
+moving or changing mesh), `[decomposedCase]` (only `processor*`
+directories), `[application]`, `[foundationDialect]` (`foamRun`),
+`[parallel]`, plus the existing errors for unknown schemes, boundary
+conditions and models. `-strict` also stops on any `ignored` or loud
+`unread` notice, which the validation gates use.
 
 Both read `system/controlDict`, `fvSchemes`, `fvSolution`,
 `constant/polyMesh`, `constant/transportProperties` (or
@@ -182,8 +227,26 @@ instead of 253.
 
 `tests/solvers/test_incompressible.cpp` runs in CI: the cavity against
 OpenFOAM values, and plane Poiseuille flow (SIMPLE and SIMPLEC) against the
-analytical profile. `tests/io/openfoam_compat.sh` additionally runs both
-solvers against a real OpenFOAM installation on generated tutorial cases.
+analytical profile. `tests/io/openfoam_compat.sh` and
+`tests/solvers/openfoam_validation.sh` additionally run VelaCFD against a
+real OpenFOAM installation on generated tutorial cases (the comparisons in
+the table above), with `vela -strict`.
+
+### Gates
+
+Each tight comparison in `openfoam_validation.sh` has a **must-fail
+control**: the VelaCFD copy of the case is run again with nu changed by
+0.1%, and the same comparison must fail. This proves that the threshold
+would catch a real change rather than passing anything.
+
+**Determinism.** VelaCFD uses no atomic operations, so a run repeated on the
+same device gives bit-identical results, steady or transient.
+`tests/solvers/test_determinism.cpp` (a ctest, so it also runs on the GPU
+pods) repeats a transient cavity with outer correctors, SIMPLEC, relaxation
+and GAMG and compares U, p and phi bit for bit; the validation script
+repeats the k-epsilon pitzDaily with binary output and compares the files
+byte for byte. In both, a control run with nu moved by one unit in the last
+place must give different bits.
 
 ## Performance
 
