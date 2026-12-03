@@ -110,9 +110,16 @@ T reduce(label n, F f, Op op, T init) {
     reduceKernel<T><<<grid, blockSize, 0, currentStream()>>>(n, f, op, init, dev);
     VELA_CUDA_CHECK(cudaGetLastError());
     VELA_CUDA_CHECK(cudaMemcpy(host, dev, sizeof(T) * static_cast<std::size_t>(grid), cudaMemcpyDeviceToHost));
-    T r = init;
-    for (int b = 0; b < grid; ++b) r = op(r, host[b]);
-    return r;
+    // Same combination order as the last block of reduceToKernel.
+    T acc[blockSize];
+    for (int t = 0; t < blockSize; ++t) {
+        acc[t] = init;
+        for (int b = t; b < grid; b += blockSize) acc[t] = op(acc[t], host[b]);
+    }
+    for (int s = blockSize / 2; s > 0; s >>= 1) {
+        for (int t = 0; t < s; ++t) acc[t] = op(acc[t], acc[t + s]);
+    }
+    return acc[0];
 }
 
 // Counter of finished blocks for reduceToKernel; the last block resets it.
@@ -138,7 +145,9 @@ __device__ T loadCoherent(const T* p) {
 }
 
 // Like reduceKernel, but the last block to finish combines the partial
-// results (in block order, as reduce() does on the host) and writes *out.
+// results and writes *out: thread t sums partials t, t+blockSize, ... and
+// the block then combines those as a tree (the order reduce() uses on the
+// host). A single thread combining up to 1024 partials took ~200 us.
 template <class T, class F, class Op>
 __global__ void reduceToKernel(label n, F f, Op op, T init, T* partial, unsigned* counter, T* out) {
     __shared__ alignas(16) unsigned char smem[blockSize * sizeof(T)];
@@ -159,11 +168,18 @@ __global__ void reduceToKernel(label n, F f, Op op, T init, T* partial, unsigned
         last = atomicAdd(counter, 1u) == gridDim.x - 1;
     }
     __syncthreads();
-    if (last && threadIdx.x == 0) {
-        __threadfence();
-        T r = init;
-        for (unsigned b = 0; b < gridDim.x; ++b) r = op(r, loadCoherent(partial + b));
-        *out = r;
+    if (!last) return;
+    __threadfence();
+    T r = init;
+    for (unsigned b = threadIdx.x; b < gridDim.x; b += blockSize) r = op(r, loadCoherent(partial + b));
+    sh[threadIdx.x] = r;
+    __syncthreads();
+    for (int s = blockSize / 2; s > 0; s >>= 1) {
+        if (static_cast<int>(threadIdx.x) < s) sh[threadIdx.x] = op(sh[threadIdx.x], sh[threadIdx.x + s]);
+        __syncthreads();
+    }
+    if (threadIdx.x == 0) {
+        *out = sh[0];
         *counter = 0;
     }
 }
