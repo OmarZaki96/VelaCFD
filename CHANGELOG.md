@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
+  (`docs/parallel.md`). Processor patches are coupled patches with ghost
+  cells filled by the halo exchange (OpenFOAM's processorFvPatch weights
+  and deltas); matrices carry processor halo columns; GAMG keeps processor
+  faces as interface entries on every coarse level (coarsened halo) and
+  solves its coarsest level over all processes. Each process uses its
+  share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
 - `cyclic` patches (translational, and the default transform when the
   halves are parallel; rotational ones are refused for now), as ghost cells
   shared by every fv operator, interface entries in the LDU solvers (Krylov,
@@ -48,10 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
   fields and writes results back per processor, one GPU per process,
   deterministic global reductions (rank-ordered), and the processor-patch
-  halo exchange; PCG, PBiCGStab and smoothSolver reduce over all processes
+  halo exchange; PCG, PBiCGStab, smoothSolver and GAMG reduce over all processes
   (on identical blocks the distributed solve is bit-identical to the serial
-  one). Running a decomposed case still stops with `unsupported [parallel]`
-  until processor patches are coupled into the equations.
+  one).
 
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the

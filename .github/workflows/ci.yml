@@ -95,7 +95,7 @@ jobs:
       - name: Install OpenFOAM and VTK
         run: |
           sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet vtk
       - name: Build
@@ -118,3 +118,7 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/fvOptions/openfoam_validation.sh build "$RUNNER_TEMP/fvOptions"
+      - name: Decomposed-run validation against OpenFOAM -parallel
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/parallel/parallel_validation.sh build "$RUNNER_TEMP/parallel"

@@ -105,8 +105,8 @@ GPU builds. A compile-time `#error` enforces this.
 
 ### Coupled patches (`vela/mesh/coupling.hpp`)
 
-Coupled patches (`cyclic` now; `cyclicAMI` and multi-GPU `processor` patches
-use the same machinery) are ghost cells. Every face of a coupled patch gets
+Coupled patches (`cyclic` and, in decomposed runs, `processor`; `cyclicAMI`
+will use the same machinery) are ghost cells. Every face of a coupled patch gets
 one ghost, numbered after the owned cells (`nCells + g`, in patch order and
 patch face order), and `FvMesh` turns the face into an extra internal face
 whose neighbour is its ghost:

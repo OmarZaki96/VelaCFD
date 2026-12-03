@@ -110,7 +110,7 @@ jobs:
         if: steps.launch.outputs.id != ''
         timeout-minutes: 40
         run: |
-          $SCP vela-multi.tgz ci/gpu/multi/run.sh "$DEST:/tmp/"
+          $SCP vela-multi.tgz ci/gpu/multi/run.sh ci/gpu/multi/compare_decomposed.py "$DEST:/tmp/"
           ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "timeout 2100 bash /tmp/run.sh"
 
       - name: Fetch results

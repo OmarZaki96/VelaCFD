@@ -100,7 +100,10 @@ inline bool startParallel(int& argc, char**& argv, const char* name, const Optio
                      "an MPI library installed, or run the reconstructed case without -parallel\n";
         return false;
     }
-    if (parallel::active()) mem::selectDevice(parallel::localRank());
+    if (parallel::active()) {
+        mem::selectDevice(parallel::localRank());
+        mem::shareHostThreads(parallel::localSize());
+    }
     if (parallel::active() && !parallel::master()) {
         static std::ostream* null = new std::ostream(nullptr);
         std::cout.rdbuf(null->rdbuf());
