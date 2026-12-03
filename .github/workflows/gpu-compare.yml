@@ -172,7 +172,6 @@ jobs:
             read -r user ip port < <($RP wait "$id" 900)
           else
             [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
-            echo "Wallet: \$$($PK wallet)"
             # A dedicated A100 first, then a dedicated H100, then a pooled A100 (both builds embed compute_80 PTX,
             # which the driver JIT-compiles for sm_90). Both codes always share one GPU.
             want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}|A100 SXM|H100 PCIe Dedicated|H100 SXM|A100"
@@ -189,6 +188,8 @@ jobs:
             read -r user ip port < <($PK conn "$id")
           fi
           [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
+          # Actions logs are public: hide the pod address (it also appears in later steps' env).
+          echo "::add-mask::$ip"; [ ${#port} -lt 4 ] || echo "::add-mask::$port"
           opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
           echo "SSH=ssh $opts -p $port -o ServerAliveInterval=30 -o ServerAliveCountMax=4 $user@$ip" >> "$GITHUB_ENV"
           echo "SCP=scp $opts -P $port" >> "$GITHUB_ENV"
