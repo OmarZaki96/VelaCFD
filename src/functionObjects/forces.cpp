@@ -17,15 +17,6 @@ namespace vela::functionObjects {
 
 namespace {
 
-// Pressure and viscous force and moment sums; a plain struct for
-// parallel_sum_to.
-struct ForceSums {
-    Vec3 fp, fv, mp, mv;
-};
-VELA_HD inline ForceSums operator+(const ForceSums& a, const ForceSums& b) {
-    return {a.fp + b.fp, a.fv + b.fv, a.mp + b.mp, a.mv + b.mv};
-}
-
 // binData with one bin is the plain total; read its keys.
 void markBinData(const io::Dictionary& bd) {
     for (const io::Entry* e : bd.entries()) e->markUsed();
@@ -39,15 +30,18 @@ Vec3 normalised(Vec3 v, const std::string& what) {
     return v / m;
 }
 
-// Sums over the selected boundary faces (free function: nvcc does not allow
-// device lambdas in member functions with restricted access).
+// Sums over the selected boundary faces (free functions: nvcc does not allow
+// device lambdas in member functions with restricted access). The 12 per-face
+// contributions (pressure and viscous force and moment) go to a work array,
+// component-major, and are reduced one scalar at a time: the device
+// reduction holds at most 16 bytes per value.
 void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar* pb, const scalar* nuEffb,
-                     const Tensor* gradUb, scalar rho, scalar pRef, Vec3 CofR, ForceSums* out) {
+                     const Tensor* gradUb, scalar rho, scalar pRef, Vec3 CofR, scalar* work, scalar* out) {
     const label* fl = faces.data();
     const label nInt = v.m.nInternalFaces;
-    parallel_sum_to<ForceSums>(
-        faces.size(),
-        VELA_LAMBDA(label i) {
+    const label n = faces.size();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
             const label f = fl[i];
             const label b = f - nInt;
             const Vec3 Sf = v.m.Sf[f];
@@ -62,9 +56,19 @@ void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar
             T.zz -= t3;
             const Vec3 fV = dot(Sf, T) * (-rho * nuEffb[b]);
             const Vec3 r = v.m.Cf[f] - CofR;
-            return ForceSums{fP, fV, cross(r, fP), cross(r, fV)};
-        },
-        out);
+            const Vec3 mP = cross(r, fP);
+            const Vec3 mV = cross(r, fV);
+            const Vec3 c[4] = {fP, fV, mP, mV};
+            for (int k = 0; k < 4; ++k) {
+                work[(3 * k) * n + i] = c[k].x;
+                work[(3 * k + 1) * n + i] = c[k].y;
+                work[(3 * k + 2) * n + i] = c[k].z;
+            }
+        });
+    for (int k = 0; k < 12; ++k) {
+        const scalar* w = work + k * n;
+        parallel_sum_to<scalar>(n, VELA_LAMBDA(label i) { return w[i]; }, out + k);
+    }
 }
 
 }  // namespace
@@ -132,6 +136,7 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     }
     faces_.assign(faces);
     sums_.resize(12);
+    work_.resize(12 * faces_.size());
 
     host.log() << type() << " " << name_ << ":\n"
                << "    rho: rhoInf\n"
@@ -148,7 +153,7 @@ void Forces::calculate() {
     const fv::volScalarField& nuEff = host_.turbulence().nuEff();
     const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
     integrateForces(host_.context().view(), faces_, p->boundary().data(), nuEff.boundary().data(),
-                    gradU.boundary().data(), rhoInf_, pRef_, CofR_, reinterpret_cast<ForceSums*>(sums_.data()));
+                    gradU.boundary().data(), rhoInf_, pRef_, CofR_, work_.data(), sums_.data());
     const std::vector<scalar> s = sums_.toHost();
     forceP_ = {s[0], s[1], s[2]};
     forceV_ = {s[3], s[4], s[5]};

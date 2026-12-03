@@ -41,7 +41,8 @@ private:
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
     Vec3 dragDir_{}, liftDir_{}, sideDir_{};
     Array<label> faces_;
-    Array<scalar> sums_;  // device: 4 vectors of sums (ForceSums)
+    Array<scalar> sums_;  // device: force and moment sums, pressure then viscous
+    Array<scalar> work_;  // device: per-face contributions, 12 per face
     Vec3 forceP_{}, forceV_{}, momentP_{}, momentV_{};
     bool headerWritten_[2] = {false, false};
 };
