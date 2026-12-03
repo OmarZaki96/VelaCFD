@@ -31,6 +31,9 @@ struct SolverControls {
     bool scaleCorrection = true;
     bool directSolveCoarsest = true;
     label maxLevels = 50;
+    // faceAreaPair: pair across the largest faces (mesh face areas);
+    // algebraicPair: pair across the largest matrix coefficients.
+    std::string agglomerator = "faceAreaPair";
     // VelaCFD extension: run GAMG V-cycles in single precision (the outer
     // iteration, residuals and convergence test stay in double).
     bool mixedPrecision = false;

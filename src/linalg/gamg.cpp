@@ -703,6 +703,13 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         weight.resize(u.size());
         for (std::size_t f = 0; f < u.size(); ++f) weight[f] = std::abs(u[f]) + std::abs(l[f]);
     }
+    // faceAreaPair: geometric weights where the matrix comes from a mesh.
+    // On the pitzDaily cases they need 15-30% fewer V-cycles than the
+    // coefficient magnitudes (algebraicPair).
+    if (controls_.agglomerator != "algebraicPair" &&
+        fineAddr_->hostFaceAreas().size() == static_cast<std::size_t>(fineAddr_->nFaces())) {
+        weight = fineAddr_->hostFaceAreas();
+    }
     label nFine = fineAddr_->nCells();
 
     bool forward = true;

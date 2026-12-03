@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Courant number) no longer visit faces of `empty` patches, which in 2D
   cases are about half of all cell faces. Results are unchanged.
 
+- GAMG agglomerates by face area (`agglomerator faceAreaPair`, OpenFOAM's
+  default) instead of matrix-coefficient magnitude, which needs 15-30% fewer
+  pressure V-cycles on pitzDaily (29% at 1M cells). `agglomerator
+  algebraicPair` keeps the coefficient weights.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200

@@ -118,8 +118,11 @@ These change iteration counts slightly but not the converged solution:
    hex meshes) and sweeps one colour at a time in parallel.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
-   levels) but weights faces by matrix-coefficient magnitude instead of face
-   area, and is computed once from the first matrix and reused. The V-cycle
+   levels). Faces are weighted by their area (`agglomerator faceAreaPair`,
+   the default, as in OpenFOAM) or by matrix-coefficient magnitude
+   (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
+   15-30% fewer V-cycles. The agglomeration is computed once from the first
+   matrix and reused. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

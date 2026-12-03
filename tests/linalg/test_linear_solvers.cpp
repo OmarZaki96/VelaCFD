@@ -264,6 +264,25 @@ void testGamgMixedPrecision() {
     }
 }
 
+// Face-area agglomeration weights (faceAreaPair) and coefficient weights
+// (algebraicPair) both converge; uniform face areas on a box mesh.
+void testGamgAgglomerator() {
+    auto p = makeProblem(16, true, 0);
+    p->addr.setFaceAreas(std::vector<scalar>(p->addr.nFaces(), scalar(1)));
+    for (const char* agg : {"faceAreaPair", "algebraicPair"}) {
+        SolverControls c;
+        c.solver = "GAMG";
+        c.agglomerator = agg;
+        c.tolerance = test::tol(1e-10, 1e-5);
+        c.maxIter = 200;
+        SolverPerformance perf;
+        const double e = solveAndCheck(*p, c, false, perf);
+        std::printf("%s: %d cycles\n", agg, perf.nIterations);
+        CHECK(perf.converged);
+        CHECK(e < test::tol(1e-6, 1e-2));
+    }
+}
+
 // solveComponents gives exactly the results of separate solves.
 void testSolveComponents() {
     for (const char* smoother : {"GaussSeidel", "symGaussSeidel", "Jacobi"}) {
@@ -340,6 +359,7 @@ void run() {
     testGamgHierarchy();
     testGamgFused();
     testGamgMixedPrecision();
+    testGamgAgglomerator();
     testSolveComponents();
 }
 
