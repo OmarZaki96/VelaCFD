@@ -58,7 +58,7 @@ VELA_HD inline void rowOffDiagProducts(const LduMatrixView& M, const Components&
                                        scalar (&s)[maxComponents]) {
     for (int d = 0; d < maxComponents; ++d) s[d] = 0;
     for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
-        const scalar a = M.offDiag(M.addr.rowEntries[k]);
+        const scalar a = M.rowCoeff(k);
         const label j = M.addr.rowCols[k];
         for (int d = 0; d < C.n; ++d) {
             if (C.active[d]) s[d] += a * C.x[d][j];
@@ -219,6 +219,7 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         if (!precon_) precon_ = makePreconditioner(controls_, A);
         precon_->update(A);
+        A.cacheRowValues();
         if (precon_->deviceResident()) {
             solveOnDevice(A, x, b, nf, perf);
             perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
@@ -267,7 +268,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     scalar* pp = p_.data();
     const LduMatrixView M = A.view();
     std::vector<const void*> key = precon_->graphKey();
-    key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower});
+    key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower, M.rowValues});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
         precon_->precondition(w_.span(), r_.cspan());
         pcgDirection(n, pw, pr, pp, st);
@@ -312,6 +313,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         if (!precon_) precon_ = makePreconditioner(controls_, A);
         precon_->update(A);
+        A.cacheRowValues();
         copy(r0, cspan(r));
         scalar rA0rAold = 0, alpha = 0, omega = 0;
         do {
@@ -488,6 +490,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
         any = any || s0.active[d];
     }
     if (!any) return;
+    A.cacheRowValues();
     if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
     constexpr label words = (sizeof(ComponentStatus) + sizeof(scalar) - 1) / sizeof(scalar);
     if (dev_->raw.size() != words) dev_->raw = Array<scalar>(words);
