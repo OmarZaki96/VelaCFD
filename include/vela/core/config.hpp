@@ -39,6 +39,12 @@ using scalar = float;
 using scalar = double;
 #endif
 
-inline constexpr const char* versionString = "0.0.1";
+// Set from project(VERSION) in CMakeLists.txt; the fallback is for builds
+// that bypass CMake.
+#if defined(VELA_VERSION_STRING)
+inline constexpr const char* versionString = VELA_VERSION_STRING;
+#else
+inline constexpr const char* versionString = "0.1.0";
+#endif
 
 }  // namespace vela

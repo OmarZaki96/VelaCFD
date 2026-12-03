@@ -28,6 +28,10 @@ std::string fileHeader(const std::string& className, const std::string& location
 // Closing comment line OpenFOAM tools write at the end of each file.
 std::string fileFooter();
 
+// True when VelaCFD was built with zlib, so compressed (*.gz) case files can
+// be read and written.
+bool compressionSupported();
+
 // Write `content` to `path` (or `path.gz` when compress is set), removing a
 // stale file of the other variant so readers never see two versions.
 void writeFileContents(const std::string& path, const std::string& content, bool compress);

@@ -15,12 +15,13 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: early development.** Incompressible flow works, steady
+> **Status: 0.1, early development.** Incompressible flow works, steady
 > (`velaSimple`, for simpleFoam cases) and transient (`velaPimple`, for
 > pimpleFoam/pisoFoam cases), laminar or with the k-epsilon and k-omega SST
 > models and standard and blended wall functions, matching OpenFOAM's
-> results. See the
-> [roadmap](docs/roadmap.md).
+> results on its tutorials. On a 1M-cell case an A100 runs about 18x faster
+> than one OpenFOAM core ([details](docs/solvers.md#performance)). See the
+> [roadmap](docs/roadmap.md) for what comes next.
 
 ## Running
 

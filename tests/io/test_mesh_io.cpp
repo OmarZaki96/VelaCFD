@@ -52,6 +52,10 @@ static void testRoundTrip() {
     lowPrecision.precision = 6;
     const Variant variants[] = {{"ascii", ascii}, {"binary", binary}, {"gz", gz}, {"p6", lowPrecision}};
     for (const auto& v : variants) {
+        if (v.opts.compress && !compressionSupported()) {
+            std::printf("  %s: built without zlib, skipped\n", v.name);
+            continue;
+        }
         const std::string dir = tmp / (std::string(v.name) + "/constant/polyMesh");
         writePolyMesh(m, dir, v.opts);
         if (v.opts.compress) {

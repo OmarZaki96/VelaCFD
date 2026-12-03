@@ -245,9 +245,12 @@ static void testCase() {
     const FieldData Ua = c.readField("U", "0.4");
     CHECK_NEAR(Ua.internal[2], 1.0 / 3.0, 1e-6);
     WriteOptions gz;
-    gz.compress = true;
+    gz.compress = compressionSupported();
     c.writeTime(0.45, {&Uout}, gz);
-    CHECK(std::filesystem::exists(caseDir + "/0.45/U.gz"));
+    if (gz.compress)
+        CHECK(std::filesystem::exists(caseDir + "/0.45/U.gz"));
+    else
+        std::printf("  compressed output: built without zlib, skipped\n");
     CHECK(c.readField("U", "0.45").internal == Uout.internal);
 
     c.writeParaViewStub();

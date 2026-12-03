@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.0.1 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.1.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -101,6 +101,8 @@ target_compile_features(vela PUBLIC cxx_std_17)
 set(_vela_warn_cxx -Wall -Wextra -Wpedantic)
 target_compile_options(vela PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${_vela_warn_cxx}>)
 
+target_compile_definitions(vela PUBLIC VELA_VERSION_STRING="${PROJECT_VERSION}")
+
 if(VELA_SINGLE_PRECISION)
   target_compile_definitions(vela PUBLIC VELA_SINGLE_PRECISION)
 endif()
@@ -110,6 +112,8 @@ find_package(ZLIB)
 if(ZLIB_FOUND)
   target_compile_definitions(vela PRIVATE VELA_HAVE_ZLIB)
   target_link_libraries(vela PUBLIC ZLIB::ZLIB)
+else()
+  message(STATUS "zlib not found: compressed (*.gz) case files are not supported")
 endif()
 
 if(VELA_ENABLE_CUDA)

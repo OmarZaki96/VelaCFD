@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-03
+
+First release: incompressible steady and transient flow on the GPU, running
+OpenFOAM cases unchanged and matching OpenFOAM v1912 on the cavity,
+pitzDaily and backwardFacingStep2D tutorials. On a 990k-cell laminar
+pitzDaily, 100 SIMPLE iterations take 10.4 s on an A100, about 18x one
+OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
+1.0.0; commercial use needs the owner's approval (`COMMERCIAL.md`).
+
 ### Added
 
 - Project foundations: CMake/CUDA build, CPU and CUDA CI, PolyForm
@@ -91,8 +100,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the solver loop) are filled on the device instead of being built on the
   host and copied, which removed about 170 host-to-device copies per SIMPLE
   iteration (4.5 MB per iteration at 12k cells, about 370 MB at 1M).
+- The roadmap now plans 0.2 (speed for small and 2D meshes, function
+  objects, more boundary conditions), 0.3 (more turbulence models, LES,
+  multi-GPU) and later physics (`docs/roadmap.md`).
+- The library version string comes from `project(VERSION)` in CMake.
 - Each test has a time limit (`VELA_TEST_TIMEOUT`, 120 s), and
   `test_fv_div`'s oblique-step check runs 100 partially solved outer
   iterations instead of 400 fully solved ones (#10).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/commits/main
+### Fixed
+
+- Builds without zlib skip the compressed-file I/O test cases instead of
+  failing them, and CMake says that `*.gz` case files are unsupported (#9).
+
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/OmarZaki96/VelaCFD/releases/tag/v0.1.0

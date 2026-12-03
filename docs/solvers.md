@@ -185,6 +185,30 @@ OpenFOAM values, and plane Poiseuille flow (SIMPLE and SIMPLEC) against the
 analytical profile. `tests/io/openfoam_compat.sh` additionally runs both
 solvers against a real OpenFOAM installation on generated tutorial cases.
 
+## Performance
+
+Laminar pitzDaily refined to 990,225 cells, `velaSimple`, 100 SIMPLE
+iterations, tutorial schemes and GAMG for pressure, in double precision:
+
+| | Wall time | Per iteration |
+|---|---|---|
+| VelaCFD 0.1, NVIDIA A100 80GB PCIe | 10.4 s | 0.068 s |
+| OpenFOAM v1912 `simpleFoam`, one CPU core | 193 s | about 1.9 s |
+
+That is about 18x one OpenFOAM core. On the 12,225-cell tutorial mesh the
+GPU is about as fast as one CPU core (0.0089 s per iteration): small meshes
+are limited by kernel launch overhead, which the [roadmap](roadmap.md)
+addresses. The OpenFOAM timings come from a shared GitHub runner and vary
+by about 10% between runs.
+
+To see where the time goes, set `VELA_PROFILE`:
+
+- `1`: wall time, kernel launches, copies and allocations per solver phase;
+- `2`: every kernel, copy and allocation timed separately (60 most
+  expensive), with GAMG work listed per level;
+- `3`: as `2`, but V-cycles run without CUDA graphs so their kernels are
+  timed individually.
+
 ## Notes and differences
 
 - `icoFoam` cases run with `velaPimple` (PISO dictionary, no
@@ -193,5 +217,6 @@ solvers against a real OpenFOAM installation on generated tutorial cases.
 - `pRefPoint` selects the cell whose centre is nearest the point.
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.
-- Not yet implemented: other turbulence models (k-omega SST is next),
-  fvOptions, MRF, moving meshes, function objects.
+- Not yet implemented: other turbulence models, LES, fvOptions, MRF,
+  moving meshes, function objects, decomposed (multi-GPU) cases. See the
+  [roadmap](roadmap.md).

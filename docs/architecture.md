@@ -127,10 +127,8 @@ an FP64 Krylov solve) is planned as an option, not a default.
 - Validation against OpenFOAM uses its tutorial cases (cavity, pitzDaily,
   backward-facing step) and compares fields and residual histories.
 
-## Performance roadmap (not yet implemented)
+## Performance
 
-- Cell renumbering (reverse Cuthill-McKee) at load time for memory locality.
-- Kernel fusion for assembly of momentum and pressure equations.
-- CUDA Graphs for the rest of the SIMPLE/PIMPLE loop (GAMG V-cycles already
-  use them).
-- Multi-GPU domain decomposition with CUDA-aware MPI.
+Measured speed and the profiling tools are described in
+[solvers.md](solvers.md#performance); planned optimisations are in the
+[roadmap](roadmap.md).
