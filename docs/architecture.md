@@ -103,6 +103,39 @@ GPU builds. A compile-time `#error` enforces this.
 - Patches stay on the host. Boundary conditions are launched per patch over
   the contiguous face range `[start, start+size)`.
 
+### Coupled patches (`vela/mesh/coupling.hpp`)
+
+Coupled patches (`cyclic` and, in decomposed runs, `processor`; `cyclicAMI`
+will use the same machinery) are ghost cells. Every face of a coupled patch gets
+one ghost, numbered after the owned cells (`nCells + g`, in patch order and
+patch face order), and `FvMesh` turns the face into an extra internal face
+whose neighbour is its ghost:
+
+    FvMesh faces: [polyMesh internal][coupled faces, neighbour = ghost][boundary faces]
+
+Boundary-face indices (`f - nInternalFaces`) are those of the polyMesh, so
+boundary arrays need no remapping, but `FvMesh::patches()` starts are
+shifted by `nGhosts` and `hostGeometry()` face arrays are in FvMesh
+numbering (code that walks polyMesh faces must not index them directly).
+Coupled faces use the patch's own weights and delta (OpenFOAM
+`cyclicFvPatch`), so every fv operator treats them as internal faces.
+
+A ghost holds the neighbour value as seen from this side (OpenFOAM's
+`patchNeighbourField`): `ghost = R (sum_k w_k x[donor_k])`, one donor with
+weight 1 for cyclic, several for AMI, none for processor patches (filled by
+the halo exchange). Volume fields store `nCells + nGhosts` values;
+`VolField::updateGhosts()` refreshes the ghosts and every fvc/fvm operator
+calls it first, so ghosts never lag the owned values.
+
+In the matrix, coupled faces are one-sided *interface entries*
+(`linalg::InterfaceAddressing`): row `owner`, column `donor` (or the halo
+slot `nCells + g` for processor ghosts), coefficient `upper[nFaces + g]` times
+the donor weight. Row products, Gauss-Seidel and Jacobi include them, DIC/DILU
+skip them (as OpenFOAM's preconditioners skip interfaces), and GAMG
+agglomerates across them on the first level. Halo columns are read from a
+buffer that a `linalg::HaloExchange`, set on the `LduAddressing`, fills
+before every row product (`LduAddressing::updateHalo`).
+
 ### Face loops versus cell-gather loops
 
 Flux computation is a loop over faces. Summing face contributions into cells

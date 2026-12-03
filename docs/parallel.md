@@ -1,0 +1,118 @@
+# Decomposed (multi-GPU) runs
+
+Status: decomposed cases run on the CPU backend and on GPUs, validated
+against OpenFOAM v1912 run with `-parallel` (see Validation below).
+
+## Usage
+
+```
+decomposePar
+mpirun -np <n> vela -parallel
+reconstructPar
+```
+
+One process per `processor*` directory and per GPU: rank r uses GPU
+`localRank % nGPUs`, where localRank is the rank among the processes on the
+same node. The case's `system/` and `constant/` dictionaries are read from
+the case root; the mesh and the time directories from `processor<r>/`, and
+results are written to `processor<r>/<time>/`, as OpenFOAM does, so
+`reconstructPar` and ParaView's decomposed-case reader work unchanged.
+Only rank 0 writes the log and the `postProcessing/` tables; function-object
+values are reduced over all processors first.
+
+## Building
+
+MPI is optional. With `VELA_ENABLE_MPI=ON` (the default) and an MPI library
+found by CMake (`apt install libopenmpi-dev`), `-parallel` is available;
+without MPI it stops with `unsupported [parallel]`. If CMake stops with
+"Imported target MPI::MPI_C includes non-existent path", the MPI runtime is
+installed without its headers (OpenFOAM's packages do this): install
+`libopenmpi-dev`, or configure with `-DVELA_ENABLE_MPI=OFF`. Only
+`src/parallel/comm.cpp` includes `mpi.h`, so MPI's compiler flags never reach
+nvcc. With a CUDA-aware MPI (detected through `MPIX_Query_cuda_support`, or
+forced with `VELA_CUDA_AWARE_MPI=1`/`0`), halo buffers go from GPU to GPU
+directly; otherwise they are staged through host memory.
+
+## Design
+
+- `vela/parallel/comm.hpp`: rank, size, reductions, point-to-point
+  exchanges. Every floating-point reduction gathers all ranks' partial
+  values and adds them in rank order on every rank, so results are
+  identical on all ranks and from run to run, whatever MPI's reduction tree.
+  Integer reductions use `MPI_Allreduce` (exact).
+- **Rule:** any sum, minimum or maximum over cells or faces that decides
+  something (a log line, a branch, a boundary condition's flow rate) must be
+  reduced with `vela::parallel::sum/min/max`, and every rank must call the
+  reduction, including ranks with no faces on the patch in question. A rank
+  that returns early before a reduction hangs the run.
+- `vela/parallel/processor_patches.hpp`: processor patches (`myProcNo`,
+  `neighbProcNo`), the neighbouring cell centres across them (own face
+  centre plus the neighbour's cell-centre-minus-face-centre vector), and
+  `ProcessorHalo`, which fills one ghost slot per processor face (after the
+  processor's own cells, in patch face order) with the neighbouring
+  processor's cell values.
+- Linear solvers: `vela/core/distributed.hpp` holds a hook the MPI layer
+  sets when more than one process runs. `parallel_sum_global` and
+  `parallel_sum_to_global` (`exec.hpp`) add the hook's reduction to the
+  ordinary sums; PCG, PBiCGStab, smoothSolver and the residual
+  normalisation use them. While the hook is set, `DeviceLoop` and
+  `CapturedGraph` run their bodies directly instead of as CUDA graphs (a
+  reduction over processes needs the host). Preconditioners and smoothers
+  stay per processor, as in OpenFOAM.
+- Processor patches are coupled patches (`vela/mesh/coupling.hpp`), like
+  cyclics: `parallel::addProcessorCouplings` gives every processor face a
+  ghost cell after the cyclic ghosts, with OpenFOAM's processorFvPatch
+  weights and deltas computed from the neighbour's face normal and
+  cell-to-face vector. The FvMesh turns processor faces into internal faces
+  to those ghosts, so every fvc/fvm operator handles them like internal
+  faces. `FvContext::fillGhosts` fills the ghosts through the
+  `ProcessorHalo`, and the matrices get one-sided interface entries to halo
+  columns (column nCells + ghost), filled before every row product by the
+  LDU addressing's halo exchange. Processor patch fields are
+  `CoupledPatchField`s (type `processor`, written with their face values as
+  OpenFOAM does).
+- GAMG: residual norms and each level's correction scaling are summed over
+  all processes, and every process builds the same number of levels (a
+  process that has reached its coarsest size, or stagnates, repeats its
+  level unchanged while others still coarsen). Aggregates do not cross
+  processors: each processor face stays one interface entry on every coarse
+  level (row: the coarse cell of its fine cell; same halo slot), and the
+  coarse level's halo exchange sends the coarse cell values
+  (`ProcessorHalo::coarsened`). Smoothers update the halo once per sweep,
+  as OpenFOAM's interfaces do. The coarsest level is solved over all
+  processes with PCG (PBiCGStab for asymmetric matrices) to a relative
+  tolerance of 0.01 instead of a per-process dense inverse. Small levels
+  are not fused into one kernel and cycles are not recorded as CUDA graphs
+  in decomposed runs.
+- The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
+  in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
+  holds it.
+- `processorCyclic` patches (a cyclic split between processors) are not
+  supported; keep cyclic faces on one processor with
+  `preservePatches (<cyclic patches>);` in `decomposeParDict`.
+- Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
+  crosses processor patches like OpenFOAM's FaceCellWave, iterating until
+  no process has changes left.
+
+## Validation
+
+`tests/parallel/parallel_validation.sh` (CI job "OpenFOAM case
+compatibility") runs decomposePar cases with OpenFOAM v1912 and with
+`mpirun -np N vela -parallel -strict`, reconstructs both with
+`reconstructPar`, and compares at 1e-6 relative (tight solver tolerances):
+cavity (pimpleFoam) on 4 (2x2) and 3 (1x3) processors, laminar pitzDaily
+(simpleFoam, GAMG) on 2 and 4, and pitzDaily k-epsilon and k-omega SST
+(wall distance across processors) on 4. Results agree
+with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
+Each case has a must-fail control (nu changed by 0.1%), and a determinism
+gate requires identical bytes from two decomposed runs (and different bytes
+after a one-ULP change of nu).
+
+For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
+OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
+starting in the wall-function cells next to processor boundaries, while
+VelaCFD's decomposed run reproduces the serial solution.
+
+Each process uses its share of the node's cores for OpenMP (cores divided
+by the processes on the node) unless `OMP_NUM_THREADS` is set: oversubscribed
+OpenMP threads make the halo exchanges wait on each other's spinning threads.

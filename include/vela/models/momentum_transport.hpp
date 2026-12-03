@@ -35,6 +35,12 @@ public:
     virtual bool transient() const = 0;
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
+    // fvOptions of the model equations (OpenFOAM fvOptions(k), constrain,
+    // correct): sources before relaxation, constraints after it, and the
+    // correction of the solved field.
+    virtual void addSources(fv::fvScalarMatrix& /*eqn*/) {}
+    virtual void constrain(fv::fvScalarMatrix& /*eqn*/) {}
+    virtual void correctField(fv::volScalarField& /*psi*/) {}
 };
 
 struct ModelContext {

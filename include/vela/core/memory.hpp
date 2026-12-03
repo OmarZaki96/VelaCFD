@@ -25,6 +25,15 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes);
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes);
 void synchronize();
 const char* backendName();
+// Makes GPU (localRank % number of GPUs) current for this process, before
+// any allocation; decomposed runs start one process per GPU. Returns the
+// device index, or -1 on the CPU backend.
+int selectDevice(int localRank);
+// Decomposed runs: splits the host's cores between the processes on this
+// node (OpenMP threads = cores / processes), unless OMP_NUM_THREADS is set.
+// Oversubscribed OpenMP threads make the processes' halo exchanges wait on
+// each other's spinning threads.
+void shareHostThreads(int processesOnNode);
 
 // Host<->device copies and allocations since start (for VELA_PROFILE).
 struct TransferCounters {

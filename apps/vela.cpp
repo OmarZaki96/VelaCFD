@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "solver_main.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
@@ -62,6 +63,7 @@ void printHelp() {
     printList("Applications", apps);
     printList("Momentum transport models", models::availableMomentumTransportModels());
     printList("Boundary conditions", fv::supportedPatchFieldTypes());
+    printList("fvOptions sources and constraints", fv::supportedFvOptionTypes());
     printList("Schemes", fv::supportedSchemes());
     printList("Linear solvers",
               {"PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG",
@@ -98,6 +100,7 @@ int main(int argc, char** argv) {
         printHelp();
         return 0;
     }
+    if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     std::string app = o.solver;
     try {
         if (app.empty()) app = applicationOf(o.caseDir);

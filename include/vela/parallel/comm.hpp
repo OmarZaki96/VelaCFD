@@ -1,0 +1,95 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Inter-process communication for decomposed (multi-GPU) runs.
+//
+// One process (MPI rank) per processor directory of a decomposePar case and
+// per GPU. Built without MPI (VELA_ENABLE_MPI off) everything here is the
+// single-process identity, so serial code can call it unconditionally.
+//
+// Reductions are deterministic: every rank gathers all ranks' partial values
+// and combines them in rank order, so results do not depend on the MPI
+// library's reduction tree and are identical on every rank and run to run.
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+#include "vela/core/config.hpp"
+
+namespace vela::parallel {
+
+// Starts MPI when the executable was given -parallel (or runs under an MPI
+// launcher) and VelaCFD was built with MPI. Safe to call once at start-up;
+// returns false if -parallel was requested but MPI is not available.
+bool init(int& argc, char**& argv, bool requested);
+// Ends MPI (no-op otherwise). Called automatically at exit if init started it.
+void finalize();
+// Aborts all ranks after a fatal error on one of them.
+[[noreturn]] void abort(int code);
+
+// True if the run is decomposed (started with -parallel).
+bool active();
+int myRank();
+int nRanks();
+inline bool master() { return myRank() == 0; }
+// Rank among the processes on this node (picks the GPU).
+int localRank();
+// Number of processes on this node.
+int localSize();
+// True if built with MPI support.
+bool mpiAvailable();
+// True if the MPI library can read and write GPU memory directly.
+bool cudaAware();
+
+// ---- deterministic reductions (all ranks receive the result) -----------
+scalar sum(scalar local);
+long long sum(long long local);
+scalar max(scalar local);
+scalar min(scalar local);
+bool any(bool local);
+// Element-wise sum of n values (in place).
+void sum(scalar* values, int n);
+void max(scalar* values, int n);
+
+// ---- collectives --------------------------------------------------------
+void barrier();
+// Values of every rank, in rank order.
+std::vector<long long> allGather(long long local);
+// Broadcast from rank 0.
+void broadcast(std::string& s);
+void broadcast(scalar* values, int n);
+
+// ---- point to point -----------------------------------------------------
+// Non-blocking exchange of raw buffers with neighbouring ranks. Buffers are
+// host memory, or device memory when cudaAware(). Requests complete in
+// waitAll().
+class Exchange {
+public:
+    Exchange() = default;
+    ~Exchange();
+    Exchange(const Exchange&) = delete;
+    Exchange& operator=(const Exchange&) = delete;
+
+    void send(int rank, int tag, const void* data, std::size_t bytes);
+    void receive(int rank, int tag, void* data, std::size_t bytes);
+    void waitAll();
+    bool pending() const { return !requests_.empty(); }
+
+private:
+    std::vector<void*> requests_;  // MPI_Request*, opaque here
+};
+
+// Blocking send/receive of a host vector between two ranks (setup code).
+template <class T>
+std::vector<T> swap(int rank, int tag, const std::vector<T>& send, std::size_t receiveCount) {
+    std::vector<T> recv(receiveCount);
+    Exchange ex;
+    ex.receive(rank, tag, recv.data(), receiveCount * sizeof(T));
+    ex.send(rank, tag, send.data(), send.size() * sizeof(T));
+    ex.waitAll();
+    return recv;
+}
+
+}  // namespace vela::parallel

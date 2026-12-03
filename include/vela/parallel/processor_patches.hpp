@@ -1,0 +1,126 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Processor patches of a decomposePar case: the faces a processor shares
+// with a neighbouring processor (patch type "processor", entries myProcNo and
+// neighbProcNo in constant/polyMesh/boundary). Both processors list the
+// shared faces in the same order, so face i of procBoundary0to1 on
+// processor 0 is face i of procBoundary1to0 on processor 1.
+//
+// Each processor face has one ghost (halo) slot after the processor's own
+// cells, holding the value of the neighbouring processor's cell. The
+// ProcessorHalo fills those slots: it gathers the processor's own face-cell
+// values per patch, exchanges them with the neighbours and receives the
+// neighbours' values straight into the ghost slots.
+
+#include <memory>
+#include <vector>
+
+#include "vela/core/memory.hpp"
+#include "vela/linalg/ldu_addressing.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::io {
+struct MeshExtras;
+}
+
+namespace vela::parallel {
+
+struct ProcessorPatch {
+    label patchi = -1;      // index in PolyMesh::patches
+    int neighbProcNo = -1;  // rank of the neighbouring processor
+    label start = 0;        // first face (global face index)
+    label size = 0;
+    label ghostStart = 0;  // first ghost slot (offset after nCells)
+};
+
+// The processor patches of a mesh, in patch order, with ghost slots numbered
+// consecutively from 0. Throws for processorCyclic patches (not supported)
+// and for processor patches whose myProcNo is not this rank.
+std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::MeshExtras& extras);
+
+// Centres of the neighbouring cells across each processor face, as seen
+// from this processor: own face centre + (neighbour's cell centre -
+// neighbour's face centre), which is the neighbour's cell centre for
+// conforming faces and keeps the owner-to-neighbour distance exactly as the
+// neighbour computes it. One entry per processor face, patch after patch
+// (indexed by ghost slot).
+std::vector<Vec3> neighbourCellCentres(const PolyMesh& mesh, const MeshGeometry& geometry,
+                                       const std::vector<ProcessorPatch>& patches);
+
+// Exchanges host per-face values with the neighbours (setup data, e.g. the
+// neighbours' coarse-level cell labels for GAMG). `faceValues` and the
+// result are indexed by ghost slot.
+std::vector<label> exchangeFaceLabels(const std::vector<ProcessorPatch>& patches, const std::vector<label>& faceValues);
+std::vector<Vec3> exchangeFaceVectors(const std::vector<ProcessorPatch>& patches, const std::vector<Vec3>& faceValues);
+
+// Appends one ghost per processor face to `couplings`, after the ghosts it
+// already has (cyclic, ...), so that the FvMesh turns processor faces into
+// coupled internal faces like any other coupled patch. Weights and deltas
+// are OpenFOAM's processorFvPatch ones, from the neighbours' face normals
+// and cell-to-face vectors (exchanged here: every process must call it).
+// The ghosts have no donors; a ProcessorHalo over `patches` fills them.
+// Returns the ghost index of the halo's slot 0 (the ghostOffset of
+// ProcessorHalo::update).
+label addProcessorCouplings(Couplings& couplings, const PolyMesh& mesh, const MeshGeometry& geometry,
+                            const std::vector<ProcessorPatch>& patches);
+
+// The processor's cell next to each processor face, by ghost slot.
+std::vector<label> processorFaceCells(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches);
+
+// Fills the ghost slots of cell arrays from the neighbouring processors.
+class ProcessorHalo {
+public:
+    // faceCells: the processor's cell next to each processor face, by
+    // ghost slot.
+    ProcessorHalo(std::vector<ProcessorPatch> patches, const std::vector<label>& faceCells, label nCells);
+    ~ProcessorHalo();
+    ProcessorHalo(const ProcessorHalo&) = delete;
+    ProcessorHalo& operator=(const ProcessorHalo&) = delete;
+
+    label nGhosts() const { return nGhosts_; }
+    label nCells() const { return nCells_; }
+    const std::vector<ProcessorPatch>& patches() const { return patches_; }
+    // Device array of the face cells, by ghost slot.
+    Span<const label> faceCells() const { return faceCells_.cspan(); }
+
+    // x has nCells + nGhosts entries in backend memory (ghost slots of
+    // other couplings may come first: `ghostOffset` is the position of this
+    // halo's slot 0 after nCells). T is any trivially copyable cell type
+    // (scalar, float, Vec3, Tensor). Blocks until the ghosts are filled.
+    template <class T>
+    void update(T* x, label ghostOffset = 0) const {
+        updateBytes(x, sizeof(T), reinterpret_cast<unsigned char*>(x + nCells_ + ghostOffset));
+    }
+    // Same, with the ghost values written to ghosts[0 .. nGhosts) (backend
+    // memory) instead of after the owned cells of x.
+    template <class T>
+    void updateInto(const T* x, T* ghosts) const {
+        updateBytes(x, sizeof(T), reinterpret_cast<unsigned char*>(ghosts));
+    }
+
+    // The halo of an agglomerated (coarse) level: the same slots, each
+    // filled from the coarse cell agg[faceCell] (agg: fine cell -> coarse
+    // cell, nCoarse coarse cells).
+    std::shared_ptr<const ProcessorHalo> coarsened(const std::vector<label>& agg, label nCoarse) const;
+
+private:
+    void updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const;
+
+    std::vector<ProcessorPatch> patches_;
+    std::vector<label> hostFaceCells_;
+    Array<label> faceCells_;
+    label nCells_ = 0, nGhosts_ = 0;
+    mutable Array<unsigned char> sendDevice_;
+    mutable std::vector<unsigned char> sendHost_, recvHost_;
+};
+
+// Halo exchange of matrices whose halo columns are processor ghosts
+// (FvContext addressing: column nCells + ghost): fills halo slots
+// ghostOffset .. ghostOffset + nGhosts, and coarsens for GAMG.
+std::shared_ptr<const linalg::HaloExchange> makeLduHalo(std::shared_ptr<const ProcessorHalo> halo, label ghostOffset);
+
+}  // namespace vela::parallel

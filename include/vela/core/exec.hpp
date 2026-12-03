@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "vela/core/config.hpp"
+#include "vela/core/distributed.hpp"
 #include "vela/core/memory.hpp"
 
 #if !defined(VELA_ENABLE_CUDA) && defined(_OPENMP)
@@ -278,12 +279,10 @@ T parallel_sum(label n, F f) {
 #if defined(VELA_ENABLE_CUDA)
         return detail::reduce<T>(n, f, detail::SumOp{}, T{});
 #else
-        if constexpr (std::is_arithmetic_v<T>) {
-            T sum = T(0);
-#pragma omp parallel for reduction(+ : sum) schedule(static)
-            for (label i = 0; i < n; ++i) sum += f(i);
-            return sum;
-        } else {
+        // Per-thread partial sums combined in thread order: an OpenMP
+        // reduction clause combines the partials in whatever order the
+        // threads finish, which makes floating-point sums vary run to run.
+        {
 #if defined(_OPENMP)
             std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
 #pragma omp parallel
@@ -352,6 +351,40 @@ void parallel_sum_to(label n, F f, T* out) {
     T r{};
     for (label i = 0; i < n; ++i) r = r + f(i);
     *out = r;
+#endif
+}
+
+// Sums over all processes of a decomposed run (vela/core/distributed.hpp);
+// the same as parallel_sum / parallel_sum_to in serial runs. Use these for
+// the reductions of a distributed linear system (residual norms, dot
+// products). T must consist of scalars (scalar or a struct of scalars).
+template <class T>
+void globalSumInPlace(T* hostValue) {
+    static_assert(sizeof(T) % sizeof(scalar) == 0, "global sums need scalar components");
+    if (dist::active())
+        dist::sumHook()(reinterpret_cast<scalar*>(hostValue), static_cast<int>(sizeof(T) / sizeof(scalar)));
+}
+
+template <class T, class F>
+T parallel_sum_global(label n, F f) {
+    T r = parallel_sum<T>(n, f);
+    globalSumInPlace(&r);
+    return r;
+}
+
+// The device-resident result is read back, summed over the processes and
+// written back, so with several processes this waits for the device.
+template <class T, class F>
+void parallel_sum_to_global(label n, F f, T* out) {
+    parallel_sum_to<T>(n, f, out);
+    if (!dist::active()) return;
+#if defined(VELA_ENABLE_CUDA)
+    T v;
+    mem::copyBackendToHost(&v, out, sizeof(T));
+    globalSumInPlace(&v);
+    mem::copyHostToBackend(out, &v, sizeof(T));
+#else
+    globalSumInPlace(out);
 #endif
 }
 
@@ -491,7 +524,7 @@ public:
 #if defined(VELA_ENABLE_CUDA)
         // Inside another recording (a DeviceLoop body) the launches simply
         // become part of that graph.
-        if (prof::graphsDisabled() || detail::capturing()) {
+        if (prof::graphsDisabled() || dist::active() || detail::capturing()) {
             record();
             return;
         }
@@ -605,7 +638,7 @@ public:
     void run(const std::vector<const void*>& key, F&& body) {
         if (flag_.size() == 0) flag_ = Array<int>(1);
 #if defined(VELA_CONDITIONAL_GRAPHS)
-        if (!prof::graphsDisabled() && !detail::capturing() && supported()) {
+        if (!prof::graphsDisabled() && !dist::active() && !detail::capturing() && supported()) {
             if (!exec_ || key != key_) {
                 key_.clear();
                 if (!build(body)) {

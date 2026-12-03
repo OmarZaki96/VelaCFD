@@ -17,13 +17,20 @@ using detail::ensureSize;
 
 namespace {
 
+// Dot product over all processes of a decomposed run.
+scalar gdot(Span<const scalar> x, Span<const scalar> y) {
+    scalar d = dot(x, y);
+    globalSumInPlace(&d);
+    return d;
+}
+
 // x += a*p; r -= a*q; returns sum|r|. One fused kernel + reduction.
 scalar updateAndResidual(Span<scalar> x, Span<scalar> r, scalar a, Span<const scalar> p, Span<const scalar> q) {
     scalar* px = x.data();
     scalar* pr = r.data();
     const scalar* pp = p.data();
     const scalar* pq = q.data();
-    return parallel_sum<scalar>(
+    return parallel_sum_global<scalar>(
         x.size(), VELA_LAMBDA(label i) {
             px[i] += a * pp[i];
             const scalar ri = pr[i] - a * pq[i];
@@ -61,12 +68,20 @@ VELA_HD inline void rowOffDiagProducts(const LduMatrixView& M, const Components&
         const scalar a = M.rowCoeff(k);
         const label j = M.addr.rowCols[k];
         for (int d = 0; d < C.n; ++d) {
-            if (C.active[d]) s[d] += a * C.x[d][j];
+            if (C.active[d]) s[d] += a * M.colValue(C.x[d], j, d);
         }
     }
 }
 
+// Halo of every component (component d in halo slot block d; C.active is
+// device memory, so converged components are exchanged too).
+static_assert(maxComponents <= LduAddressing::maxHaloComponents, "halo slots per component");
+void updateHalos(const LduMatrix& A, const Components& C) {
+    for (int d = 0; d < C.n; ++d) A.addressing().updateHalo(C.x[d], d);
+}
+
 void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
+    updateHalos(A, C);
     const Coloring& col = A.addressing().coloring();
     const LduMatrixView M = A.view();
     const label* cells = col.cells.data();
@@ -98,8 +113,9 @@ struct ComponentStatus {
 // sum |b_d - A_d x_d| for every active component, in one reduction whose
 // result goes to *out without waiting for the host.
 void residualMagsComponents(const LduMatrix& A, const Components& C, Mags* out) {
+    updateHalos(A, C);
     const LduMatrixView M = A.view();
-    parallel_sum_to<Mags>(
+    parallel_sum_to_global<Mags>(
         M.addr.nCells,
         VELA_LAMBDA(label c) {
             scalar s[maxComponents];
@@ -122,7 +138,8 @@ scalar residualSumMag(const LduMatrix& A, Span<scalar> r, Span<const scalar> x, 
     scalar* pr = r.data();
     const scalar* px = x.data();
     const scalar* pb = b.data();
-    return parallel_sum<scalar>(
+    A.addressing().updateHalo(px);
+    return parallel_sum_global<scalar>(
         M.addr.nCells, VELA_LAMBDA(label c) {
             const scalar rc = pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px);
             pr[c] = rc;
@@ -133,7 +150,7 @@ scalar residualSumMag(const LduMatrix& A, Span<scalar> r, Span<const scalar> x, 
 // PCG steps of the device loop (free functions: nvcc does not allow
 // extended lambdas in private member functions).
 void pcgDirection(label n, const scalar* pw, const scalar* pr, scalar* pp, detail::LoopStatus* st) {
-    parallel_sum_to<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pr[i]; }, &st->wArA);
+    parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pr[i]; }, &st->wArA);
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const detail::LoopStatus& s = *st;
@@ -147,13 +164,13 @@ void pcgDirection(label n, const scalar* pw, const scalar* pr, scalar* pp, detai
 }
 
 void pcgUpdate(label n, scalar* px, scalar* pr, const scalar* pw, const scalar* pp, detail::LoopStatus* st) {
-    parallel_sum_to<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pp[i]; }, &st->wApA);
+    parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pp[i]; }, &st->wApA);
     parallel_for(
         1, VELA_LAMBDA(label) {
             const scalar m = st->wApA < 0 ? -st->wApA : st->wApA;
             if (m / st->normFactor < detail::vSmall) st->singular = 1;
         });
-    parallel_sum_to<scalar>(
+    parallel_sum_to_global<scalar>(
         n,
         VELA_LAMBDA(label i) {
             const detail::LoopStatus& s = *st;
@@ -205,7 +222,7 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
         scalar* pr = r.data();
         const scalar* pb = b.data();
         const scalar* pw = w.data();
-        perf.initialResidual = parallel_sum<scalar>(
+        perf.initialResidual = parallel_sum_global<scalar>(
                                    n,
                                    VELA_LAMBDA(label i) {
                                        const scalar ri = pb[i] - pw[i];
@@ -229,14 +246,14 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
         do {
             const scalar wArAold = wArA;
             precon_->precondition(w, cspan(r));
-            wArA = dot(cspan(w), cspan(r));
+            wArA = gdot(cspan(w), cspan(r));
             if (perf.nIterations == 0) {
                 copy(p, cspan(w));
             } else {
                 xpby(p, cspan(w), wArA / wArAold);
             }
             A.Amul(w, cspan(p));
-            const scalar wApA = dot(cspan(w), cspan(p));
+            const scalar wApA = gdot(cspan(w), cspan(p));
             if (std::abs(wApA) / nf < detail::vSmall) {
                 perf.singular = true;
                 break;
@@ -300,7 +317,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
         scalar* pr = r.data();
         const scalar* pb = b.data();
         const scalar* py = y.data();
-        perf.initialResidual = parallel_sum<scalar>(
+        perf.initialResidual = parallel_sum_global<scalar>(
                                    n,
                                    VELA_LAMBDA(label i) {
                                        const scalar ri = pb[i] - py[i];
@@ -318,7 +335,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
         copy(r0, cspan(r));
         scalar rA0rAold = 0, alpha = 0, omega = 0;
         do {
-            const scalar rA0rA = dot(cspan(r0), cspan(r));
+            const scalar rA0rA = gdot(cspan(r0), cspan(r));
             if (std::abs(rA0rA) < detail::vSmall) {
                 perf.singular = true;
                 break;
@@ -339,7 +356,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
             }
             precon_->precondition(y, cspan(p));
             A.Amul(Ay, cspan(y));
-            const scalar rA0AyA = dot(cspan(r0), cspan(Ay));
+            const scalar rA0AyA = gdot(cspan(r0), cspan(Ay));
             alpha = rA0rA / rA0AyA;
 
             // s = r - alpha*Ay, with fused residual of s
@@ -349,7 +366,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                 const scalar* pr = r.data();
                 const scalar* pAy = Ay.data();
                 const scalar al = alpha;
-                sRes = parallel_sum<scalar>(
+                sRes = parallel_sum_global<scalar>(
                     n, VELA_LAMBDA(label i) {
                         const scalar si = pr[i] - al * pAy[i];
                         ps[i] = si;
@@ -366,8 +383,8 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
 
             precon_->precondition(z, cspan(s));
             A.Amul(t, cspan(z));
-            const scalar tAtA = dot(cspan(t), cspan(t));
-            omega = dot(cspan(t), cspan(s)) / (tAtA + detail::vSmall);
+            const scalar tAtA = gdot(cspan(t), cspan(t));
+            omega = gdot(cspan(t), cspan(s)) / (tAtA + detail::vSmall);
 
             {
                 scalar* px = x.data();
@@ -377,7 +394,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                 const scalar* ps = s.data();
                 const scalar* pt = t.data();
                 const scalar al = alpha, om = omega;
-                perf.finalResidual = parallel_sum<scalar>(
+                perf.finalResidual = parallel_sum_global<scalar>(
                                          n,
                                          VELA_LAMBDA(label i) {
                                              px[i] += al * py[i] + om * pz[i];
@@ -411,7 +428,9 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     A.Amul(r, cspan(x));
     const scalar nf = normFactor(A, cspan(x), b, cspan(r), tmp);
     A.residual(r, cspan(x), b);
-    perf.initialResidual = sumMag(cspan(r)) / nf;
+    scalar r0 = sumMag(cspan(r));
+    globalSumInPlace(&r0);
+    perf.initialResidual = r0 / nf;
     perf.finalResidual = perf.initialResidual;
 
     const std::string& sm = controls_.smoother;
