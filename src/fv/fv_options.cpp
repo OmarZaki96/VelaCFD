@@ -190,6 +190,7 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     double sum = 0;
     for (label c : cells) sum += vol[c];
     V = static_cast<scalar>(sum);
+    globalSumInPlace(&V);  // over all processes of a decomposed run
     dev.assign(cells);
     host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
 }
@@ -306,19 +307,19 @@ label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax) {
             fl[i] = f;
         });
     const scalar* cf = flag.data();
-    return static_cast<label>(parallel_sum<scalar>(sel.size(), VELA_LAMBDA(label i) { return cf[i]; }));
+    return static_cast<label>(parallel_sum_global<scalar>(sel.size(), VELA_LAMBDA(label i) { return cf[i]; }));
 }
 
 // Volume-weighted sums over the selection of flowDir.U and rAU.
 void meanVelocitySums(const FvView v, const CellSelection& sel, const Vec3* U, const scalar* rAU, Vec3 dir,
                       scalar& sumU, scalar& sumR) {
     const label* cells = sel.dev.data();
-    sumU = parallel_sum<scalar>(
+    sumU = parallel_sum_global<scalar>(
         sel.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
             return dot(dir, U[c]) * v.m.V[c];
         });
-    sumR = parallel_sum<scalar>(
+    sumR = parallel_sum_global<scalar>(
         sel.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
             return rAU[c] * v.m.V[c];

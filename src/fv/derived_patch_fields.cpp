@@ -12,6 +12,7 @@
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/values.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -124,12 +125,17 @@ void normalScaledKernel(const FvMeshView m, label start, label n, const scalar* 
 void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar rho,
                          scalar area, Vec3* rv) {
     // Normal component of the adjacent cell velocity, without reverse flow.
-    const scalar estimated = -rho * parallel_sum<scalar>(
-                                        n, VELA_LAMBDA(label i) {
-                                            const label f = start + i;
-                                            const scalar un = dot(m.Sf[f], Ui[m.owner[f]]) / m.magSf[f];
-                                            return m.magSf[f] * minS(un, scalar(0));
-                                        });
+    // Decomposed runs: every processor takes part in the sum, also those
+    // without faces of this patch.
+    const scalar local = n == 0 ? scalar(0)
+                                : parallel_sum<scalar>(
+                                      n, VELA_LAMBDA(label i) {
+                                          const label f = start + i;
+                                          const scalar un = dot(m.Sf[f], Ui[m.owner[f]]) / m.magSf[f];
+                                          return m.magSf[f] * minS(un, scalar(0));
+                                      });
+    const scalar estimated = -rho * parallel::sum(local);
+    if (n == 0) return;
     const bool scale = flowRate != 0 && estimated / flowRate > scalar(0.5);
     const scalar a = scale ? absS(flowRate) / absS(estimated) : scalar(1);
     const scalar b = scale ? scalar(0) : -(flowRate - estimated) / (rho * area);
@@ -333,7 +339,7 @@ scalar patchArea(const FvContext& ctx, label patchi) {
     const auto& g = ctx.mesh().hostGeometry().faceAreas;
     double a = 0;
     for (label i = 0; i < p.size; ++i) a += mag(g[p.start + i]);
-    return static_cast<scalar>(a);
+    return parallel::sum(static_cast<scalar>(a));  // whole patch in decomposed runs
 }
 }  // namespace
 
@@ -369,7 +375,9 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
 }
 
 void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
-    if (size_ == 0) return;
+    // The extrapolated profile needs a sum over the whole patch, so every
+    // processor computes it, also those without faces of the patch.
+    if (size_ == 0 && !(extrapolate_ && parallel::active())) return;
     const scalar Q = flowRate_->value(ctx_.registry().time());
     const FvMeshView m = ctx_.mesh().view();
     if (extrapolate_) {
@@ -440,7 +448,7 @@ FixedMeanPatchField<T>::FixedMeanPatchField(const FvContext& ctx, label patchi, 
 template <class T>
 void FixedMeanPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     const label n = this->size_;
-    if (n == 0 || !args.internal) return;
+    if (!args.internal || (n == 0 && !parallel::active())) return;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* rv = this->refValue().data();
@@ -448,9 +456,11 @@ void FixedMeanPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     constexpr int nc = FieldTraits<T>::nComponents;
     T mean = FieldTraits<T>::uniform(0);
     for (int c = 0; c < nc; ++c) {
-        const scalar s = parallel_sum<scalar>(
-            n, VELA_LAMBDA(label i) { return m.magSf[start + i] * FieldTraits<T>::cmpt(rv[i], c); });
-        setCmpt(mean, c, s / area_);
+        const scalar s =
+            n == 0 ? scalar(0)
+                   : parallel_sum<scalar>(
+                         n, VELA_LAMBDA(label i) { return m.magSf[start + i] * FieldTraits<T>::cmpt(rv[i], c); });
+        setCmpt(mean, c, parallel::sum(s) / area_);
     }
     const T target = meanValue_->value(this->ctx_.registry().time());
     scalar magTarget = 0, magMean = 0;

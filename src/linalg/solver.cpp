@@ -28,12 +28,15 @@ std::string SolverPerformance::str(int precision) const {
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                   Span<scalar> tmp) {
     const label n = A.nCells();
-    const scalar xRef = sum(x) / scalar(n > 0 ? n : 1);
+    // Over all processes of a decomposed run: the average of x and the sum.
+    scalar sx[2] = {sum(x), scalar(n)};
+    if (dist::active()) dist::sumHook()(sx, 2);
+    const scalar xRef = sx[0] / (sx[1] > 0 ? sx[1] : scalar(1));
     A.sumA(tmp);
     const scalar* pAx = Ax.data();
     const scalar* pb = b.data();
     const scalar* ps = tmp.data();
-    const scalar s = parallel_sum<scalar>(
+    const scalar s = parallel_sum_global<scalar>(
         n, VELA_LAMBDA(label i) {
             const scalar ref = xRef * ps[i];
             const scalar a = pAx[i] - ref;

@@ -17,6 +17,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/values.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -166,6 +167,8 @@ public:
         if (Cp <= 0 || Ct <= 0) throw std::runtime_error(coeffs().path() + ": Cp and Ct must be greater than zero");
         if (mag(dir) < 1e-300) throw std::runtime_error(coeffs().path() + "/diskDir: must be non-zero");
         if (area <= 0) throw std::runtime_error(coeffs().path() + "/diskArea: must be positive");
+        if (parallel::active())
+            io::refuse("parallel", name_ + ": actuationDiskSource is not supported in decomposed runs yet");
         upCell_ = options_detail::findCell(host, up);
         if (upCell_ < 0) io::refuse("fvOptions", coeffs().path() + "/upstreamPoint: the point is outside the mesh");
         const Vec3 u = dir / mag(dir);
@@ -295,6 +298,7 @@ public:
     RotorDisk(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FvOption(std::move(name), std::move(type), dict, host),
           force_(host.ctx, name_ + ":rotorForce", Vec3{}, "calculated") {
+        if (parallel::active()) io::refuse("parallel", name_ + ": rotorDisk is not supported in decomposed runs yet");
         sel_.read(coeffs(), host_);
         const io::Dictionary& c = coeffs();
         setFieldNames(c.get<std::vector<std::string>>("fields"));
@@ -480,14 +484,16 @@ private:
         const scalar* a = aoa_.data();
         const scalar* d = drag_.data();
         const scalar* l = lift_.data();
+        // Global over the processes of a decomposed run.
         const scalar aMax = parallel_max<scalar>(
             n, VELA_LAMBDA(label i) { return rc[i].area > scalar(1e-150) ? a[i] : scalar(-1e30); }, scalar(-1e30));
         const scalar aMin = -parallel_max<scalar>(
             n, VELA_LAMBDA(label i) { return rc[i].area > scalar(1e-150) ? -a[i] : scalar(-1e30); }, scalar(-1e30));
-        const scalar drag = rhoRef_ * parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return d[i]; });
-        const scalar lift = rhoRef_ * parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return l[i]; });
+        const scalar aMaxG = parallel::max(aMax), aMinG = parallel::min(aMin);
+        const scalar drag = rhoRef_ * parallel_sum_global<scalar>(n, VELA_LAMBDA(label i) { return d[i]; });
+        const scalar lift = rhoRef_ * parallel_sum_global<scalar>(n, VELA_LAMBDA(label i) { return l[i]; });
         host_.log << type_ << " output:\n"
-                  << "    min/max(AOA)   = " << host_.num(radToDeg(aMin)) << ", " << host_.num(radToDeg(aMax)) << "\n"
+                  << "    min/max(AOA)   = " << host_.num(radToDeg(aMinG)) << ", " << host_.num(radToDeg(aMaxG)) << "\n"
                   << "    Effective drag = " << host_.num(drag) << "\n"
                   << "    Effective lift = " << host_.num(lift) << "\n";
     }

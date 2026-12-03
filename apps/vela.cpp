@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
         printHelp();
         return 0;
     }
+    if (!apps::startParallel(argc, argv, "vela", o)) return 2;
     std::string app = o.solver;
     try {
         if (app.empty()) app = applicationOf(o.caseDir);

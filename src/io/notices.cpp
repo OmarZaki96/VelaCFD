@@ -8,6 +8,7 @@
 #include <ostream>
 
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -208,6 +209,11 @@ void Notices::scanUnread() {
 
 std::size_t Notices::print(std::ostream& os, bool all) {
     std::size_t n = 0, hiddenDefaults = 0, hiddenQuiet = 0;
+    // Decomposed runs: rank 0 reports (the ranks read the same dictionaries).
+    if (parallel::active() && !parallel::master()) {
+        printed_ = notices_.size();
+        return 0;
+    }
     for (; printed_ < notices_.size(); ++printed_) {
         const Notice& x = notices_[printed_];
         const bool hidden = !all && (x.kind == NoticeKind::defaulted || x.quiet);
@@ -231,8 +237,10 @@ std::size_t Notices::print(std::ostream& os, bool all) {
 void Notices::report(std::ostream& log) {
     log << std::flush;
     print(std::cerr, showAll_);
-    if (strict_ && strictCount() > 0)
-        throw UnsupportedError("strict", std::to_string(strictCount()) +
+    // Every rank must take the same decision, or the others would wait for it.
+    const long long nStrict = strict_ ? parallel::sum(static_cast<long long>(strictCount())) : 0;
+    if (nStrict > 0)
+        throw UnsupportedError("strict", std::to_string(nStrict) +
                                              " setting(s) are ignored or unread (see the notices above); "
                                              "-strict turns these into errors");
 }
@@ -325,15 +333,33 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");
-    if (hasProcessors) {
+    if (parallel::active()) {
+        // Decomposed run: one rank per processor directory.
+        int nProc = 0;
+        while (fs::exists(c / ("processor" + std::to_string(nProc)))) ++nProc;
+        if (nProc == 0)
+            refuse("parallel",
+                   "-parallel was given but the case has no processor* directories; run decomposePar first");
+        if (nProc != parallel::nRanks())
+            refuse("parallel", "the case is decomposed into " + std::to_string(nProc) + " processor directories but " +
+                                   std::to_string(parallel::nRanks()) +
+                                   " processes were started; run with mpirun -np " + std::to_string(nProc));
+        // The MPI layer, decomposed reading and writing are in place; the
+        // coupling of the equations across processor patches comes with the
+        // coupled-patch (cyclic) machinery.
+        refuse("parallel",
+               "decomposed runs are not finished yet: processor patches are not coupled into the "
+               "equations. Run the reconstructed case on one GPU without -parallel");
+    } else if (hasProcessors) {
         const bool hasMesh =
             fs::exists(c / "constant" / "polyMesh" / "faces") || fs::exists(c / "constant" / "polyMesh" / "faces.gz");
         if (!hasMesh)
             refuse("decomposedCase",
-                   "the case exists only in decomposed form (processor* directories); run reconstructPar "
-                   "-constant first. Multi-GPU runs of decomposed cases are planned for 0.3");
+                   "the case exists only in decomposed form (processor* directories); run it with "
+                   "mpirun -np <n> vela -parallel, or reconstructPar -constant first to run on one GPU");
         notices().ignored((c / "processor0").string(), "processor*",
-                          "decomposed data is not read; the case runs on the reconstructed mesh on one GPU");
+                          "decomposed data is not read without -parallel; the case runs on the reconstructed mesh on "
+                          "one GPU");
     }
 
     // Function objects are read (and unknown types reported) by

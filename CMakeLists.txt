@@ -1,11 +1,12 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.1.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.2.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
 option(VELA_BUILD_TESTS "Build unit tests" ON)
 option(VELA_ENABLE_OPENMP "Use OpenMP in the CPU backend" ON)
+option(VELA_ENABLE_MPI "Build with MPI for decomposed (multi-GPU) runs when an MPI library is found" ON)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -57,6 +58,7 @@ set(VELA_HOST_SOURCES
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
   src/functionObjects/solver_info.cpp
+  src/parallel/comm.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -94,6 +96,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
+  src/parallel/processor_patches.cpp
 )
 
 # Marks sources as CUDA when the CUDA backend is enabled.
@@ -125,6 +128,24 @@ if(ZLIB_FOUND)
   target_link_libraries(vela PUBLIC ZLIB::ZLIB)
 else()
   message(STATUS "zlib not found: compressed (*.gz) case files are not supported")
+endif()
+
+# MPI is optional: without it, decomposed cases (-parallel) are refused.
+if(VELA_ENABLE_MPI)
+  enable_language(C)  # FindMPI probes the MPI C library with the C compiler
+  find_package(MPI COMPONENTS C)
+  if(MPI_C_FOUND)
+    # Only src/parallel/comm.cpp includes mpi.h; keep MPI's compile flags
+    # away from the nvcc-compiled sources.
+    target_compile_definitions(vela PUBLIC VELA_ENABLE_MPI)
+    set_source_files_properties(src/parallel/comm.cpp PROPERTIES INCLUDE_DIRECTORIES "${MPI_C_INCLUDE_DIRS}")
+    target_link_libraries(vela PUBLIC $<LINK_ONLY:MPI::MPI_C>)
+    message(STATUS "MPI found: decomposed (-parallel) runs enabled")
+    # Extra mpiexec flags for the multi-rank tests, e.g. --oversubscribe.
+    set(VELA_MPIEXEC_FLAGS "--oversubscribe" CACHE STRING "Extra mpiexec flags for multi-rank tests")
+  else()
+    message(STATUS "MPI not found: decomposed (-parallel) runs are disabled")
+  endif()
 endif()
 
 if(VELA_ENABLE_CUDA)

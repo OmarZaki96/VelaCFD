@@ -34,6 +34,10 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         mem::copyBackendToBackend(tmpO.data(), v.owner, sizeof(label) * v.nInternalFaces);
         mem::copyBackendToBackend(tmpN.data(), v.neighbour, sizeof(label) * v.nInternalFaces);
         ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), tmpO.toHost(), tmpN.toHost());
+        const auto& Sf = mesh.hostGeometry().faceAreas;
+        std::vector<scalar> a(v.nInternalFaces);
+        for (label f = 0; f < v.nInternalFaces; ++f) a[f] = mag(Sf[f]);
+        ldu_->setFaceAreas(std::move(a));
     }
 
     const label nif = mesh.nInternalFaces();
