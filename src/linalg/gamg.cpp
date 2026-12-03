@@ -213,6 +213,10 @@ struct CycleLevel {
     V *x = nullptr, *b = nullptr, *r = nullptr, *t = nullptr, *q = nullptr;
     label nPre = 0, nPost = 0;
     bool scale = false;  // scaled correction from the next coarser level
+    // Block-local Gauss-Seidel (one kernel per sweep, see blockLocalSweep);
+    // otherwise one kernel per colour.
+    bool blockLocal = false;
+    const label* color = nullptr;  // colour of each cell
     bool postForward = true;
     // Restriction from the next finer level into this one (unused on the
     // finest level): coarse cell -> fine cells, fine cell -> coarse cell.
@@ -241,6 +245,60 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
                 px[c] = (pb[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
             });
     }
+}
+
+// One Gauss-Seidel sweep as a single kernel: each thread block sweeps the
+// colours of its own range of BlockContext::maxThreads cells with block
+// barriers in between, reading neighbours in other blocks from xIn (Jacobi
+// coupling across blocks, like OpenFOAM's processor boundaries). Writes
+// xOut only, so the result does not depend on the order blocks run in.
+template <class V>
+void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut) {
+    const LduMatrixViewT<V> M = L.M;
+    const label n = M.addr.nCells;
+    constexpr label B = BlockContext::maxThreads;
+    const label nColors = L.nColors;
+    const label* color = L.color;
+    const V* pb = L.b;
+    parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
+        const label lo = j * B, hi = lo + B < n ? lo + B : n;
+        ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
+        for (label kk = 0; kk < nColors; ++kk) {
+            const label k = forward ? kk : nColors - 1 - kk;
+            ctx.forEach(hi - lo, [&](label i) {
+                const label c = lo + i;
+                if (color[c] != k) return;
+                V s = 0;
+                for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
+                    const label col = M.addr.rowCols[e];
+                    s += M.rowCoeff(e) * (col >= lo && col < hi ? xOut[col] : xIn[col]);
+                }
+                xOut[c] = (pb[c] - s) / M.diag[c];
+            });
+        }
+    });
+}
+
+template <class V>
+void copyV(label n, const V* src, V* dst) {
+    parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+}
+
+// nSweeps sweeps of x, alternating between x and the work vector t.
+template <class V>
+void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
+    if (!L.blockLocal) {
+        for (label s = 0; s < nSweeps; ++s) gsSweep(L, forward);
+        return;
+    }
+    for (label s = 0; s < nSweeps; ++s) {
+        if (s % 2 == 0) {
+            blockLocalSweep(L, forward, L.x, L.t);
+        } else {
+            blockLocalSweep(L, forward, static_cast<const V*>(L.t), L.x);
+        }
+    }
+    if (nSweeps % 2 == 1) copyV(L.M.addr.nCells, static_cast<const V*>(L.t), L.x);
 }
 
 template <class V>
@@ -632,6 +690,16 @@ void invertOnDevice(const DeviceInverse& D) {
 }
 
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
+// Block-local Gauss-Seidel on the separate coarse levels
+// (VELA_GAMG_BLOCK_GS=0 restores one kernel per colour).
+bool blockLocalSmoothing() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_GAMG_BLOCK_GS");
+        return e ? std::atoi(e) != 0 : false;
+    }();
+    return on;
+}
+
 label fuseThreshold() {
     static const label t = [] {
         const char* e = std::getenv("VELA_GAMG_FUSE_CELLS");
@@ -922,7 +990,8 @@ void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPo
     // on the fused levels: on separate levels the extra multicolour sweeps
     // cost more GPU time than the V-cycles they save (A100, 1M cells).
     const label k = std::max<label>(l - 1, 0);
-    const bool fused = l >= fuseStart_;
+    // With block-local smoothing an extra sweep is one kernel on every level.
+    const bool fused = l >= fuseStart_ || blockLocalSmoothing();
     const auto mult = [fused](label m) { return m >= 0 ? m : (fused ? 1 : 0); };
     label post = c.nFinestSweeps, pre = c.nPreSweeps;
     if (l > 0) {
@@ -980,7 +1049,7 @@ void runCycle(const CycleSetup<V>& S, label l) {
     const V* r = a.b;
     if (a.nPre > 0) {
         fillV(n, a.x, V(0));
-        for (label s = 0; s < a.nPre; ++s) gsSweep(a, true);
+        smoothLevel(a, a.nPre, true);
         residualV(a);
         r = a.r;
     }
@@ -996,7 +1065,7 @@ void runCycle(const CycleSetup<V>& S, label l) {
     } else {
         applyCorrection(n, a.x, a.t, a.nPre > 0);
     }
-    for (label s = 0; s < a.nPost; ++s) gsSweep(a, a.postForward);
+    smoothLevel(a, a.nPost, a.postForward);
 }
 
 }  // namespace
@@ -1034,6 +1103,8 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
             d.q = lev.qf.data();
         }
         if (l < L) levelSweeps(l, symmetric, d.nPre, d.nPost, d.scale);
+        d.color = col.color.data();
+        d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing();
         d.postForward = !symmetric;
         if (l > 0) {
             d.cellOffsets = lev.cellOffsets.data();

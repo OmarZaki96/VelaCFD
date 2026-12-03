@@ -427,6 +427,35 @@ void single_block(F f) {
     });
 }
 
+#if defined(VELA_ENABLE_CUDA)
+namespace detail {
+template <class F>
+__global__ void __launch_bounds__(BlockContext::maxThreads) blocksKernel(F f) {
+    f(BlockContext{}, static_cast<label>(blockIdx.x));
+}
+}  // namespace detail
+#endif
+
+// Runs f(const BlockContext&, label block) for block = 0..nBlocks-1, one
+// thread block each (BlockContext::maxThreads threads). Blocks run
+// concurrently and must not depend on each other's writes. On the CPU
+// backend each block is one OpenMP iteration.
+template <class F>
+void parallel_blocks(label nBlocks, F f) {
+    if (nBlocks <= 0) return;
+    detail::countKernel();
+    detail::profiled<F>([&] {
+#if defined(VELA_ENABLE_CUDA)
+        detail::blocksKernel<<<static_cast<unsigned>(nBlocks), BlockContext::maxThreads, 0, detail::currentStream()>>>(
+            f);
+        VELA_CUDA_CHECK(cudaGetLastError());
+#else
+#pragma omp parallel for schedule(static)
+        for (label j = 0; j < nBlocks; ++j) f(BlockContext{}, j);
+#endif
+    });
+}
+
 // Records a fixed sequence of parallel_for / parallel_sum_to launches once
 // as a CUDA graph and replays it, which removes the per-launch CPU cost
 // (several microseconds per kernel, dominant for small kernels). The
