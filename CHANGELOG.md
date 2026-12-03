@@ -10,13 +10,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `cyclic` patches (translational, and the default transform when the
-  halves are parallel; rotational ones are refused for now), as ghost cells shared by every fv operator, interface entries in the LDU
-  solvers (Krylov, smoothers, GAMG agglomeration across the coupling) and
-  meshWave wall distance across the coupling. Validated against OpenFOAM v1912
-  on a periodic laminar channel and on a duct with cyclic sides (k-omega SST
-  and k-epsilon). Other coupled patch types are refused by name.
+  halves are parallel; rotational ones are refused for now), as ghost cells
+  shared by every fv operator, interface entries in the LDU solvers (Krylov,
+  smoothers, GAMG agglomeration across the coupling) and meshWave wall
+  distance across the coupling. Validated against OpenFOAM v1912 on a
+  periodic laminar channel and on a duct with cyclic sides (k-omega SST and
+  k-epsilon). Other coupled patch types are refused by name.
 - A halo hook (`linalg::HaloExchange`) for distributed matrices, called
   before every row product.
+- Groundwork for decomposed (multi-GPU) runs (`docs/parallel.md`): optional
+  MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
+  fields and writes results back per processor, one GPU per process,
+  deterministic global reductions (rank-ordered), and the processor-patch
+  halo exchange; PCG, PBiCGStab and smoothSolver reduce over all processes
+  (on identical blocks the distributed solve is bit-identical to the serial
+  one). Running a decomposed case still stops with `unsupported [parallel]`
+  until processor patches are coupled into the equations.
+
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
   supported applications, models, boundary conditions, schemes and linear
@@ -49,7 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `polynomial`, `sine`, `square` and the ramps) for time-varying boundary
   values.
 - Schemes: `vanAlbada` (and its V and 01 forms) and a direction-limited
-  `linearUpwindV`. `CrankNicolson` is recognised and refused by name.
+  `linearUpwindV`.
+- `CrankNicolson <psi>` time stepping. The ddt term matches OpenFOAM to
+  round-off; the ddtCorr flux correction in the pressure equation is
+  approximated and reported as such (p within about 5e-4 of OpenFOAM on the
+  developing cavity flow).
 - `mixedPrecision yes;` for GAMG (solver or preconditioner): V-cycles run
   in single precision inside the double-precision iteration, which halves
   their memory traffic on large meshes. Off by default.
@@ -68,6 +82,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Courant number) no longer visit faces of `empty` patches, which in 2D
   cases are about half of all cell faces. Results are unchanged.
 
+- GAMG agglomerates by face area (`agglomerator faceAreaPair`, OpenFOAM's
+  default) instead of matrix-coefficient magnitude, which needs 15-30% fewer
+  pressure V-cycles on pitzDaily (29% at 1M cells). `agglomerator
+  algebraicPair` keeps the coefficient weights.
+- GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
+  `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
+  coarser the level, as OpenFOAM). When they are not set, OpenFOAM's
+  defaults (1 and 4) apply only to the coarse levels that run fused in one
+  GPU kernel: on the other levels the extra sweeps cost more GPU time than
+  the V-cycles they save. With face-area agglomeration, the 1M-cell
+  pitzDaily case needs 468 pressure V-cycles over 30 iterations instead of
+  710 (OpenFOAM: 393; 342 with the multiplier set to 1 on all levels).
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200
@@ -100,6 +126,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it then creates the tag itself before publishing.
 
 ### Fixed
+
+- CPU backend: scalar sums (`parallel_sum`) used OpenMP's reduction clause,
+  which combines the threads' partial sums in whatever order they finish, so
+  repeated runs could differ in the last bits; partial sums are now combined
+  in thread order.
 
 - CUDA runs on NVIDIA's standard driver: the first solve no longer fails
   with "operation not permitted when stream is capturing" (or a crash in

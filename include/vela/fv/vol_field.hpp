@@ -89,6 +89,25 @@ public:
     label nOldTimes() const { return nOld_; }
     const Array<T>& oldTime() const { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
+    // Boundary values at the old-time levels (stored with the internal ones).
+    const Array<T>& oldTimeBoundary() const { return oldB_; }
+    const Array<T>& oldOldTimeBoundary() const { return oldOldB_; }
+    // Number of storeOldTime() calls: identifies the current time step.
+    long long timeIndex() const { return timeIndex_; }
+
+    // Crank-Nicolson state (OpenFOAM's ddt0 field): the time derivative of
+    // the previous step, on cells and boundary faces, and the coefficients
+    // of the current step, D = coef*(psi - psi0)/dt - offCentre*ddt0.
+    // The first step after the start is Euler (coef 1, offCentre 0, ddt0 0).
+    struct CrankNicolson {
+        Array<T> ddt0, ddt0Boundary;
+        scalar coef = 1, offCentre = 0;
+        long long index = -1;  // timeIndex() of the last update
+        long long steps = 0;
+    };
+    // Advanced once per time step by fvm::crankNicolsonState().
+    CrankNicolson& crankNicolsonState() { return cn_; }
+    const CrankNicolson& crankNicolsonState() const { return cn_; }
 
     // Host copies, for I/O and tests.
     // Owned cells only (no ghosts).
@@ -100,8 +119,10 @@ private:
     std::string name_;
     Array<T> internal_, boundary_;
     std::vector<std::unique_ptr<PatchField<T>>> patches_;
-    Array<T> old_, oldOld_;
+    Array<T> old_, oldOld_, oldB_, oldOldB_;
     label nOld_ = 0;
+    long long timeIndex_ = 0;
+    CrankNicolson cn_;
 };
 
 // Face field (OpenFOAM surfaceField): one value per face, internal faces

@@ -145,6 +145,13 @@ public:
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
 
+    // Face area magnitudes of a mesh's internal faces (host), used by GAMG
+    // as agglomeration weights (OpenFOAM's faceAreaPair): nFaces two-sided
+    // faces, then (optionally) one per interface coefficient. Empty for
+    // matrices without a mesh.
+    void setFaceAreas(std::vector<scalar> magSf) { hFaceAreas_ = std::move(magSf); }
+    const std::vector<scalar>& hostFaceAreas() const { return hFaceAreas_; }
+
 private:
     void build();
     void mergeInterfaceEntries();
@@ -154,6 +161,7 @@ private:
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
     std::vector<scalar> hRowWeights_;
+    std::vector<scalar> hFaceAreas_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_;
     label nHalo_ = 0;

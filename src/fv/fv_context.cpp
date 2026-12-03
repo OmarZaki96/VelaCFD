@@ -66,6 +66,12 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         } else {
             ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n, std::move(ifc));
         }
+        // GAMG faceAreaPair weights: the polyMesh internal faces, then the
+        // coupled faces (indexed like the coefficients).
+        const auto& Sf = mesh.hostGeometry().faceAreas;
+        std::vector<scalar> a(v.nInternalFaces);
+        for (label f = 0; f < v.nInternalFaces; ++f) a[f] = mag(Sf[f]);
+        ldu_->setFaceAreas(std::move(a));
     }
 
     const label nif = mesh.nInternalFaces();

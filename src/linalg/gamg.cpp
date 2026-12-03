@@ -732,6 +732,16 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         weight.resize(fineAddr_->nFaces());  // two-sided faces (interface coefficients follow)
         for (std::size_t f = 0; f < weight.size(); ++f) weight[f] = std::abs(u[f]) + std::abs(l[f]);
     }
+    // faceAreaPair: geometric weights where the matrix comes from a mesh.
+    // On the pitzDaily cases they need 15-30% fewer V-cycles than the
+    // coefficient magnitudes (algebraicPair).
+    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas();
+    const bool areaWeights =
+        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
+    if (areaWeights) weight.assign(areas.begin(), areas.begin() + fineAddr_->nFaces());
+    // Interface entries weighted by their face area too when every coupled
+    // face has one.
+    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
     label nFine = fineAddr_->nCells();
 
     // Interface entries of the finest level (coupled patches) between local
@@ -757,7 +767,8 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
                 ifEntry.push_back(k);
                 ifRow.push_back(c);
                 ifCol.push_back(col[k]);
-                ifWeight.push_back(std::abs(u[ent[k]] * (rw.empty() ? scalar(1) : rw[k])));
+                const scalar w = rw.empty() ? scalar(1) : rw[k];
+                ifWeight.push_back(ifcAreaWeights ? areas[ent[k]] * w : std::abs(u[ent[k]] * w));
             }
         }
     }
@@ -1023,8 +1034,20 @@ void GAMGHierarchy::updateCoarsest() {
 
 void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const {
     const label L = static_cast<label>(levels_.size()) - 1;
-    const label post = l == 0 ? controls_.nFinestSweeps : controls_.nPostSweeps;
-    nPre = symmetric ? std::max<label>(post, 1) : controls_.nPreSweeps;
+    const SolverControls& c = controls_;
+    // Coarse levels get more sweeps the coarser they are. By default only
+    // on the fused levels: on separate levels the extra multicolour sweeps
+    // cost more GPU time than the V-cycles they save (A100, 1M cells).
+    const label k = std::max<label>(l - 1, 0);
+    const bool fused = l >= fuseStart_;
+    const auto mult = [fused](label m) { return m >= 0 ? m : (fused ? 1 : 0); };
+    label post = c.nFinestSweeps, pre = c.nPreSweeps;
+    if (l > 0) {
+        post =
+            std::min(c.nPostSweeps + mult(c.postSweepsLevelMultiplier) * k, std::max(c.maxPostSweeps, c.nPostSweeps));
+        if (pre > 0) pre = std::min(pre + mult(c.preSweepsLevelMultiplier) * k, std::max(c.maxPreSweeps, pre));
+    }
+    nPre = symmetric ? std::max<label>(post, 1) : pre;
     nPost = symmetric ? nPre : post;
     // OpenFOAM scales every correction except the one from the coarsest
     // level (where the factor is 1 for an exact coarse solve).

@@ -112,7 +112,11 @@ class Case {
 public:
     explicit Case(std::string caseDir, std::string region = "");
 
+    // Case root: system/ and constant/ dictionaries.
     const std::string& dir() const { return dir_; }
+    // Where the mesh and time directories live: the case root, or
+    // <case>/processor<rank> in a decomposed (-parallel) run.
+    const std::string& dataDir() const { return dataDir_; }
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }
@@ -144,6 +148,7 @@ public:
 
 private:
     std::string dir_;
+    std::string dataDir_;
     std::string region_;
     ParseOptions parse_;
     ControlDict control_;

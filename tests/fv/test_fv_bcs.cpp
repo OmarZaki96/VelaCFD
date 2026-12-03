@@ -227,24 +227,45 @@ void testWedgeGeometry() {
     CHECK_NEAR(r.x, 0, vela::test::tol(1e-14, 1e-5));
 }
 
+std::vector<scalar> spanToHost(Span<const scalar> s) {
+    std::vector<scalar> h(static_cast<std::size_t>(s.size()));
+    mem::copyBackendToHost(h.data(), s.data(), h.size() * sizeof(scalar));
+    return h;
+}
+
 void testSchemes() {
     auto d = parseDivScheme("Gauss vanAlbada");
     CHECK(d.interp.kind == Interp::vanAlbada && d.interp.isTVD());
     d = parseDivScheme("bounded Gauss linearUpwindV grad(U)");
     CHECK(d.interp.kind == Interp::linearUpwind && d.interp.vectorLimiter && d.interp.gradName == "grad(U)");
     const DdtScheme cn = parseDdtScheme("CrankNicolson 0.9");
-    CHECK(cn.kind == DdtScheme::Kind::CrankNicolson && !cn.supported());
+    CHECK(cn.kind == DdtScheme::Kind::CrankNicolson && cn.psi == scalar(0.9));
     CHECK(throws([] { parseDdtScheme("CrankNicolson 2"); }));
     test::Case c(makeBoxMesh(2, 2, 2));
     volScalarField T(*c.ctx, "T", scalar(1));
+    // First step: Euler. Second step: coef 1 + psi and the off-centred ddt0
+    // of the first step, D = 1.9 (T - T0)/dt - 0.9 (T0 - T00)/dt0.
     T.storeOldTime();
-    bool refused = false;
-    try {
-        fvm::ddt(T, 0.1, cn);
-    } catch (const io::UnsupportedError&) {
-        refused = true;
+    const scalar dt = 0.1;
+    {
+        auto M = fvm::ddt(T, dt, cn, dt);
+        const auto dg = spanToHost(static_cast<const FvMatrix<scalar>&>(M).ldu().diag());
+        const auto sr = M.source().toHost();
+        const scalar V = c.ctx->mesh().hostGeometry().cellVolumes[0];
+        CHECK_NEAR(dg[0], V / dt, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(sr[0], V / dt * 1, vela::test::tol(1e-12, 1e-5));
     }
-    CHECK(refused);
+    T.internal() = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(c.ctx->nCells()), scalar(2)));
+    T.storeOldTime();
+    {
+        auto M = fvm::ddt(T, dt, cn, dt);
+        auto M2 = fvm::ddt(T, dt, cn, dt);  // same step: same state
+        const auto dg = spanToHost(static_cast<const FvMatrix<scalar>&>(M2).ldu().diag());
+        const auto sr = M2.source().toHost();
+        const scalar V = c.ctx->mesh().hostGeometry().cellVolumes[0];
+        CHECK_NEAR(dg[0], scalar(1.9) * V / dt, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(sr[0], V * (scalar(1.9) / dt * 2 + scalar(0.9) * (2 - 1) / dt), vela::test::tol(1e-11, 1e-4));
+    }
     // linearUpwindV is for vectors only.
     volVectorField U(*c.ctx, "U", Vec3{1, 0, 0}, "fixedValue");
     const auto phi = fvc::flux(U);

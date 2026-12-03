@@ -20,3 +20,14 @@ vela_add_test(test_k_epsilon models/test_k_epsilon.cpp)
 vela_add_test(test_k_omega_sst models/test_k_omega_sst.cpp)
 vela_add_test(test_function_objects functionObjects/test_function_objects.cpp)
 vela_add_test(test_coupling fv/test_coupling.cpp)
+
+# Decomposed-run building blocks, on 2 MPI ranks when MPI is available.
+vela_add_test(test_processor_halo parallel/test_processor_halo.cpp)
+vela_add_test(test_distributed_solvers parallel/test_distributed_solvers.cpp)
+if(MPI_C_FOUND AND MPIEXEC_EXECUTABLE)
+  foreach(_t test_processor_halo test_distributed_solvers)
+    add_test(NAME ${_t}_np2 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${VELA_MPIEXEC_FLAGS} $<TARGET_FILE:${_t}>)
+    # Two processes share the runner: one OpenMP thread each.
+    set_tests_properties(${_t}_np2 PROPERTIES TIMEOUT ${VELA_TEST_TIMEOUT} ENVIRONMENT OMP_NUM_THREADS=1)
+  endforeach()
+endif()

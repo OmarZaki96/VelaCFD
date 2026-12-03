@@ -201,6 +201,9 @@ void testGamgFused() {
     for (bool symmetric : {false, true}) {
         auto p = makeProblem(24, false, symmetric ? 0 : 0.3);
         SolverControls c;
+        // By default the level-dependent sweeps apply to fused levels only;
+        // set explicitly, both paths run the same sweeps.
+        c.postSweepsLevelMultiplier = 1;
         GAMGHierarchy fused(c), plain(c);
         fused.update(p->A);
         plain.update(p->A);
@@ -261,6 +264,25 @@ void testGamgMixedPrecision() {
             CHECK(e2 < test::tol(1e-6, 1e-2));
             CHECK(mixed.nIterations <= dbl.nIterations + 2);
         }
+    }
+}
+
+// Face-area agglomeration weights (faceAreaPair) and coefficient weights
+// (algebraicPair) both converge; uniform face areas on a box mesh.
+void testGamgAgglomerator() {
+    auto p = makeProblem(16, true, 0);
+    p->addr.setFaceAreas(std::vector<scalar>(p->addr.nFaces(), scalar(1)));
+    for (const char* agg : {"faceAreaPair", "algebraicPair"}) {
+        SolverControls c;
+        c.solver = "GAMG";
+        c.agglomerator = agg;
+        c.tolerance = test::tol(1e-10, 1e-5);
+        c.maxIter = 200;
+        SolverPerformance perf;
+        const double e = solveAndCheck(*p, c, false, perf);
+        std::printf("%s: %d cycles\n", agg, perf.nIterations);
+        CHECK(perf.converged);
+        CHECK(e < test::tol(1e-6, 1e-2));
     }
 }
 
@@ -340,6 +362,7 @@ void run() {
     testGamgHierarchy();
     testGamgFused();
     testGamgMixedPrecision();
+    testGamgAgglomerator();
     testSolveComponents();
 }
 

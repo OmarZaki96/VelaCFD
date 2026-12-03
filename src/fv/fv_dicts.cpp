@@ -45,9 +45,14 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("nPreSweeps", c.nPreSweeps);
     d.readIfPresent("nPostSweeps", c.nPostSweeps);
     d.readIfPresent("nFinestSweeps", c.nFinestSweeps);
+    d.readIfPresent("preSweepsLevelMultiplier", c.preSweepsLevelMultiplier);
+    d.readIfPresent("maxPreSweeps", c.maxPreSweeps);
+    d.readIfPresent("postSweepsLevelMultiplier", c.postSweepsLevelMultiplier);
+    d.readIfPresent("maxPostSweeps", c.maxPostSweeps);
     d.readIfPresent("scaleCorrection", c.scaleCorrection);
     d.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
     d.readIfPresent("maxLevels", c.maxLevels);
+    d.readIfPresent("agglomerator", c.agglomerator);
     d.readIfPresent("mixedPrecision", c.mixedPrecision);
     if (const io::Entry* e = d.findEntry("preconditioner"); e && e->isDict()) {
         e->dict().readIfPresent("mixedPrecision", c.mixedPrecision);
@@ -62,9 +67,11 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     if (c.preconditioner == "FDIC")
         n.approximated(d, "preconditioner", "FDIC runs as DIC (same answer, different iteration path)");
     if (c.solver == "GAMG") {
-        n.approximated(d, "agglomerator",
-                       "GAMG agglomerates by pairing faces with the largest matrix coefficients on the device "
-                       "(see docs/numerics.md), not with OpenFOAM's agglomerator; cycle counts may differ");
+        if (c.agglomerator != "faceAreaPair" && c.agglomerator != "algebraicPair") {
+            n.approximated(d, "agglomerator",
+                           "agglomerator " + c.agglomerator + " runs as faceAreaPair (see docs/numerics.md)");
+            c.agglomerator = "faceAreaPair";
+        }
         if (d.found("mergeLevels") && d.get<label>("mergeLevels") != 1)
             n.ignored(d, "mergeLevels", "only one agglomeration pass per level is used (mergeLevels 1)");
         d.findEntry("cacheAgglomeration");  // agglomeration is always cached

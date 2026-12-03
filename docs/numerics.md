@@ -44,8 +44,15 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
-  the first step). `CrankNicolson` is parsed (coefficient in [0, 1]) and
-  refused by name; it is not implemented yet.
+  the first step), `CrankNicolson <psi>` (psi in [0, 1]; 1 is pure
+  Crank-Nicolson, 0 is Euler). CrankNicolson follows OpenFOAM's form: the
+  first step is Euler, later steps use the coefficient 1 + psi and keep the
+  stored old-time derivative of each field (`ddt0`), so the momentum
+  equation matches OpenFOAM to round-off. The `ddtCorr` flux correction in
+  the pressure equation is approximated (a notice says so): with
+  `CrankNicolson 0.9` on the cavity, p differs from OpenFOAM by about 5e-4
+  of its maximum while the flow develops, and the difference fades as it
+  becomes steady.
 
 ## Boundary conditions
 
@@ -121,8 +128,17 @@ These change iteration counts slightly but not the converged solution:
    hex meshes) and sweeps one colour at a time in parallel.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
-   levels) but weights faces by matrix-coefficient magnitude instead of face
-   area, and is computed once from the first matrix and reused. The V-cycle
+   levels). Faces are weighted by their area (`agglomerator faceAreaPair`,
+   the default, as in OpenFOAM) or by matrix-coefficient magnitude
+   (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
+   15-30% fewer V-cycles. The agglomeration is computed once from the first
+   matrix and reused. Coarse level k runs
+   `min(nPostSweeps + postSweepsLevelMultiplier*(k-1), maxPostSweeps)`
+   smoothing sweeps. OpenFOAM's defaults (2, 1 and 4) apply when the
+   multiplier is not set, but only on the fused levels; elsewhere the
+   multiplier defaults to 0, because each extra multicolour sweep on a
+   mid-sized level is several small kernels and costs more than the
+   V-cycles it saves (A100, 1M cells: 39.4 vs 37.1 ms per iteration). The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

@@ -20,6 +20,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -177,11 +178,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
     io::checkCaseSupport(caseDir, control.dict);
-    const io::TimeDir t0 = io::startTimeDir(caseDir, control);
+    const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     long long startIndex = 0;
     {
-        const std::string tf = caseDir + "/" + t0.name + "/uniform/time";
+        const std::string tf = case_.dataDir() + "/" + t0.name + "/uniform/time";
         if (io::fileExists(tf)) {
             io::ParseOptions po;
             po.caseDir = caseDir;
@@ -226,9 +227,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         if (ad->found("pRefCell")) {
+            // Decomposed runs: the cell index refers to processor 0's mesh,
+            // as in OpenFOAM.
             pRefCell_ = ad->get<label>("pRefCell");
-            if (pRefCell_ < 0 || pRefCell_ >= ctx_->nCells())
+            if (parallel::master() && (pRefCell_ < 0 || pRefCell_ >= ctx_->nCells()))
                 throw std::runtime_error(algorithm_ + "/pRefCell out of range");
+            if (!parallel::master()) pRefCell_ = -1;
         } else if (ad->found("pRefPoint")) {
             const Vec3 pt = ad->get<Vec3>("pRefPoint");
             // Cell whose centre is nearest the point (OpenFOAM uses the
@@ -242,6 +246,15 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                     best = d;
                     pRefCell_ = static_cast<label>(c);
                 }
+            }
+            // Decomposed runs: the processor with the nearest centre keeps
+            // it (the lowest rank on a tie).
+            if (parallel::active()) {
+                const scalar globalBest = parallel::min(best);
+                const long long mine = best == globalBest ? parallel::myRank() : parallel::nRanks();
+                long long owner = parallel::nRanks();
+                for (long long r : parallel::allGather(mine)) owner = std::min(owner, r);
+                if (owner != parallel::myRank()) pRefCell_ = -1;
             }
         } else {
             throw std::runtime_error("fvSolution/" + algorithm_ +
@@ -274,6 +287,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                 if (!e->isStream() || io::toString(e->stream()) != "Gauss linear")
                     io::notices().approximated(ds->sourceName(), std::string("divSchemes/") + k,
                                                "the stress divergence is always discretised with Gauss linear");
+            }
+        }
+    }
+    // Crank-Nicolson restarts: OpenFOAM continues from the ddt0(...) fields it
+    // wrote; VelaCFD restarts the scheme with one Euler step.
+    if (t0.value > 0) {
+        if (const io::Dictionary* ds = case_.fvSchemes().findDict("ddtSchemes")) {
+            for (const io::Entry* e : ds->entries()) {
+                if (e->isStream() && io::toString(e->stream()).rfind("CrankNicolson", 0) == 0)
+                    io::notices().approximated(ds->sourceName(), "ddtSchemes/" + e->keyword(),
+                                               "on a restart the first Crank-Nicolson step is Euler (ddt0 fields "
+                                               "written by OpenFOAM are not read)");
             }
         }
     }
@@ -473,6 +498,52 @@ void IncompressibleSolver::storeOldTimes() {
     nOldPhi_ = nOldPhi_ >= 1 ? 2 : 1;
 }
 
+// Resizes `a` to n zero entries (a named template: CUDA does not allow device
+// lambdas inside generic lambdas).
+template <class T>
+static void zeroedArray(Array<T>& a, label n) {
+    a = Array<T>(n);
+    T* d = a.data();
+    parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+}
+
+void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
+    // The flux correction keeps its own Crank-Nicolson history of U and phi
+    // (OpenFOAM writes it as ddtCorrDdt0(U) and ddtCorrDdt0(phi)), updated
+    // once per step:
+    //   c(U)   = (1 - psi) a (U0 - U00)/dt0     + psi^2 c(U),   a = 1 after the first step, else 1 + psi
+    //   c(phi) = (1 - psi) (1 + psi) (phi0 - phi00)/dt0 + psi^2 c(phi), from the third step on.
+    const fv::volVectorField& U = *U_;
+    if (cnCorrIndex_ == U.timeIndex()) return;
+    ++cnCorrSteps_;
+    cnCorrIndex_ = U.timeIndex();
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
+    if (cnCorrSteps_ == 1 || dt0 <= 0) {
+        zeroedArray(cnCorrU_, nc);
+        zeroedArray(cnCorrUB_, nb);
+        zeroedArray(cnCorrPhi_, nf);
+        return;
+    }
+    const scalar a = cnCorrSteps_ == 2 ? scalar(1) : 1 + psi;
+    const scalar cu = (1 - psi) * a / dt0, cp = (1 - psi) * (1 + psi) / dt0, keep = psi * psi;
+    {
+        Vec3* d = cnCorrU_.data();
+        const Vec3* o = U.oldTime().data();
+        const Vec3* oo = U.oldOldTime().data();
+        parallel_for(nc, VELA_LAMBDA(label i) { d[i] = cu * (o[i] - oo[i]) + keep * d[i]; });
+        Vec3* db = cnCorrUB_.data();
+        const Vec3* ob = U.oldTimeBoundary().data();
+        const Vec3* oob = U.oldOldTimeBoundary().data();
+        parallel_for(nb, VELA_LAMBDA(label i) { db[i] = cu * (ob[i] - oob[i]) + keep * db[i]; });
+    }
+    if (cnCorrSteps_ >= 3 && nOldPhi_ >= 2) {
+        scalar* d = cnCorrPhi_.data();
+        const scalar* o = phiOld_.data();
+        const scalar* oo = phiOldOld_.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { d[f] = cp * (o[f] - oo[f]) + keep * d[f]; });
+    }
+}
+
 void IncompressibleSolver::storePrevIter() { pPrevIter_ = p_->internal().clone(); }
 
 void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
@@ -490,9 +561,12 @@ void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
             sp[c] = s;
         });
     const scalar* cs = sumPhi.data();
-    const scalar mx = parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0));
-    const scalar sumS = linalg::sum(sumPhi.cspan());
-    const scalar sumV = parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; });
+    const scalar mx =
+        parallel::max(parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0)));
+    scalar sums[2] = {linalg::sum(sumPhi.cspan()),
+                      parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+    parallel::sum(sums, 2);
+    const scalar sumS = sums[0], sumV = sums[1];
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
     meanCo = scalar(0.5) * (sumS / sumV) * dt;
@@ -550,6 +624,25 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             c00 = dt * dt / (dt0 * (dt + dt0));
             c0 = ct + c00;
         }
+        // Crank-Nicolson: the correction carries the scheme's coefficient and
+        // the off-centred previous time derivatives of phi and U.
+        const bool cn = ddtU.kind == fv::DdtScheme::Kind::CrankNicolson;
+        scalar cnCoef = 1, cnOff = 0;
+        const Vec3* d0 = nullptr;
+        const Vec3* d0b = nullptr;
+        const scalar* pd0 = nullptr;
+        if (cn) {
+            io::notices().approximated(case_.fvSchemes().sourceName(), "ddtSchemes (CrankNicolson)",
+                                       "the pressure equation's flux correction (ddtCorr) under Crank-Nicolson is "
+                                       "VelaCFD's own form; transient fields differ from OpenFOAM's by about 1e-4 "
+                                       "(relative) on the cavity, the ddt terms themselves are identical");
+            advanceDdtCorrCrankNicolson(ddtU.psi, dt0);
+            cnCoef = cnCorrSteps_ == 1 ? scalar(1) : 1 + ddtU.psi;
+            cnOff = cnCorrSteps_ == 1 ? scalar(0) : ddtU.psi;
+            d0 = cnCorrU_.data();
+            d0b = cnCorrUB_.data();
+            pd0 = cnCorrPhi_.data();
+        }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
         const Vec3* uob = UoldB_.data();
@@ -584,6 +677,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 if (backward) {
                     const Vec3 uf = c0 * faceValue(v.m, uo, uob, f) - c00 * faceValue(v.m, uoo, uoob, f);
                     phiCorr = (c0 * po[f] - c00 * poo[f]) - a * dot(Sf, uf);
+                } else if (cn) {
+                    // Explicit part of ddt(phi) - flux(ddt(U)) under Crank-Nicolson.
+                    phiCorr = cnCoef * corrOld + cnOff * dt * (pd0[f] - a * dot(Sf, faceValue(v.m, d0, d0b, f)));
                 }
                 ph[f] += faceValue(v.m, ri, rb, f) * coeff * rDt * phiCorr;
             });
@@ -604,8 +700,13 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             massIn += in;
             (pf.fixesValue() ? fixedOut : adjOut) += out;
         }
-        const double totalFlux =
-            kVSmall + parallel_sum<scalar>(v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); });
+        scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
+        parallel::sum(sums, 3);
+        massIn = sums[0];
+        fixedOut = sums[1];
+        adjOut = sums[2];
+        const double totalFlux = kVSmall + parallel::sum(parallel_sum<scalar>(
+                                               v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
         if (adjOut > kVSmall && adjOut / totalFlux > 1e-15) {
             const scalar massCorr = static_cast<scalar>((massIn - fixedOut) / adjOut);
             scalar* pw = phiHbyA.values().data();
@@ -700,7 +801,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(*rAtU, p, lapS, gradP) == divPhiHbyA.internal();
-        if (p.needReference()) pEqn.setReference(pRefCell_, pRefValue_);
+        if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         const bool finalInner = o.transient && o.finalOuter && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
         logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
@@ -718,9 +819,13 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     {
         const auto contErr = fv::fvc::div(*phi_);
         const scalar* ce = contErr.internal().data();
-        const scalar sumV = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; });
-        const scalar sumLocal = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * absS(ce[c]); });
-        const scalar global = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * ce[c]; });
+        scalar sums[3] = {parallel_sum<scalar>(
+                              nc, VELA_LAMBDA(label c) { return v.m.V[c]; }),
+                          parallel_sum<scalar>(
+                              nc, VELA_LAMBDA(label c) { return v.m.V[c] * absS(ce[c]); }),
+                          parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * ce[c]; })};
+        parallel::sum(sums, 3);
+        const scalar sumV = sums[0], sumLocal = sums[1], global = sums[2];
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar sl = dt * sumLocal / sumV, gl = dt * global / sumV;
         cumulativeContErr_ += gl;
