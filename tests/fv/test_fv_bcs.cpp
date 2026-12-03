@@ -50,25 +50,25 @@ void testFunction1() {
     const Vec3 b = Function1<Vec3>::New("b", d)->value(0);
     CHECK(b.x == 1 && b.y == 2 && b.z == 3);
     auto c = Function1<scalar>::New("c", d);
-    CHECK_NEAR(c->value(1), 2, 1e-14);
+    CHECK_NEAR(c->value(1), 2, vela::test::tol(1e-14, 1e-5));
     CHECK_NEAR(c->value(-1), 0, 0);  // clamp
     CHECK_NEAR(c->value(5), 4, 0);
-    CHECK_NEAR(Function1<scalar>::New("d", d)->value(0.25), 1.5, 1e-14);
+    CHECK_NEAR(Function1<scalar>::New("d", d)->value(0.25), 1.5, vela::test::tol(1e-14, 1e-5));
     // 2 sin(2 pi 0.25 t) + 1 at t = 1: 3.
-    CHECK_NEAR(Function1<scalar>::New("e", d)->value(1), 3, 1e-12);
-    CHECK_NEAR(Function1<scalar>::New("g", d)->value(2), 1 + 4 + 12, 1e-12);
+    CHECK_NEAR(Function1<scalar>::New("e", d)->value(1), 3, vela::test::tol(1e-12, 1e-5));
+    CHECK_NEAR(Function1<scalar>::New("g", d)->value(2), 1 + 4 + 12, vela::test::tol(1e-12, 1e-5));
     const Vec3 v = Function1<Vec3>::New("v", d)->value(0.5);
-    CHECK_NEAR(v.x, 1, 1e-14);
-    CHECK_NEAR(v.z, 3, 1e-14);
+    CHECK_NEAR(v.x, 1, vela::test::tol(1e-14, 1e-5));
+    CHECK_NEAR(v.z, 3, vela::test::tol(1e-14, 1e-5));
     auto r = Function1<scalar>::New("r", d);
     CHECK_NEAR(r->value(0), 0, 0);
-    CHECK_NEAR(r->value(2), 0.5, 1e-14);
+    CHECK_NEAR(r->value(2), 0.5, vela::test::tol(1e-14, 1e-5));
     CHECK_NEAR(r->value(9), 1, 0);
-    CHECK_NEAR(Function1<scalar>::New("q", d)->value(1), 1, 1e-14);
+    CHECK_NEAR(Function1<scalar>::New("q", d)->value(1), 1, vela::test::tol(1e-14, 1e-5));
     CHECK_NEAR(Function1<scalar>::NewOrDefault("missing", d, 7)->value(0), 7, 0);
 
     const io::Dictionary rep = dict("t table ((0 0) (1 1)); outOfBounds repeat;");
-    CHECK_NEAR(Function1<scalar>::New("t", rep)->value(2.25), 0.25, 1e-12);
+    CHECK_NEAR(Function1<scalar>::New("t", rep)->value(2.25), 0.25, vela::test::tol(1e-12, 1e-5));
     const io::Dictionary err = dict("t table ((0 0) (1 1)); outOfBounds error;");
     CHECK(throws([&] { Function1<scalar>::New("t", err)->value(2); }));
     CHECK(throws([&] { Function1<scalar>::New("x", dict("x csvFile;")); }));
@@ -113,20 +113,20 @@ void testInletConditions() {
     volVectorField U2(*s.c.ctx, "U2", std::vector<Vec3>(s.c.mesh->nCells(), Vec3{0, 0, 0}),
                       s.specs<Vec3>("xMin", "type flowRateInletVelocity; volumetricFlowRate constant 0.5;"));
     for (const Vec3& u : s.patchValues(U2, "xMin")) {
-        CHECK_NEAR(u.x, 0.5, 1e-12);
-        CHECK_NEAR(u.y, 0, 1e-12);
+        CHECK_NEAR(u.x, 0.5, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(u.y, 0, vela::test::tol(1e-12, 1e-5));
     }
     // surfaceNormalFixedValue: refValue -2 on xMax (outward +x): U = (-2 0 0).
     volVectorField U3(*s.c.ctx, "U3", std::vector<Vec3>(s.c.mesh->nCells(), Vec3{0, 0, 0}),
                       s.specs<Vec3>("xMax", "type surfaceNormalFixedValue; refValue uniform -2;"));
-    for (const Vec3& u : s.patchValues(U3, "xMax")) CHECK_NEAR(u.x, -2, 1e-12);
+    for (const Vec3& u : s.patchValues(U3, "xMax")) CHECK_NEAR(u.x, -2, vela::test::tol(1e-12, 1e-5));
     // uniformFixedValue follows the time through updateCoeffs().
     volVectorField U4(*s.c.ctx, "U4", std::vector<Vec3>(s.c.mesh->nCells(), Vec3{0, 0, 0}),
                       s.specs<Vec3>("xMin", "type uniformFixedValue; uniformValue table ((0 (0 0 0)) (2 (4 0 0)));"));
     CHECK_NEAR(s.patchValues(U4, "xMin")[0].x, 0, 0);
     s.c.ctx->registry().setTime(1);
     U4.correctBoundaryConditions();
-    CHECK_NEAR(s.patchValues(U4, "xMin")[0].x, 2, 1e-12);
+    CHECK_NEAR(s.patchValues(U4, "xMin")[0].x, 2, vela::test::tol(1e-12, 1e-5));
     s.c.ctx->registry().setTime(0);
 
     // Turbulence inlets on the inflow patch xMin: |U|^2 = 5.
@@ -135,26 +135,28 @@ void testInletConditions() {
         s.specs<scalar>("xMin", "type turbulentIntensityKineticEnergyInlet; intensity 0.1; value uniform 1;"));
     s.c.ctx->registry().add(k);
     k.correctBoundaryConditions();
-    for (scalar v : s.patchValues(k, "xMin")) CHECK_NEAR(v, 1.5 * 0.01 * 5, 1e-12);
+    for (scalar v : s.patchValues(k, "xMin")) CHECK_NEAR(v, 1.5 * 0.01 * 5, vela::test::tol(1e-12, 1e-5));
     volScalarField eps(*s.c.ctx, "epsilon", std::vector<scalar>(s.c.mesh->nCells(), 1),
                        s.specs<scalar>("xMin",
                                        "type turbulentMixingLengthDissipationRateInlet; mixingLength 0.01; "
                                        "value uniform 1;"));
     eps.correctBoundaryConditions();
     const double kb = 0.075;
-    for (scalar v : s.patchValues(eps, "xMin")) CHECK_NEAR(v, std::pow(0.09, 0.75) * std::pow(kb, 1.5) / 0.01, 1e-10);
+    for (scalar v : s.patchValues(eps, "xMin"))
+        CHECK_NEAR(v, std::pow(0.09, 0.75) * std::pow(kb, 1.5) / 0.01, vela::test::tol(1e-10, 1e-5));
     volScalarField om(*s.c.ctx, "omega", std::vector<scalar>(s.c.mesh->nCells(), 1),
                       s.specs<scalar>("xMin",
                                       "type turbulentMixingLengthFrequencyInlet; mixingLength 0.01; "
                                       "value uniform 1;"));
     om.correctBoundaryConditions();
-    for (scalar v : s.patchValues(om, "xMin")) CHECK_NEAR(v, std::sqrt(kb) / (std::pow(0.09, 0.25) * 0.01), 1e-9);
+    for (scalar v : s.patchValues(om, "xMin"))
+        CHECK_NEAR(v, std::sqrt(kb) / (std::pow(0.09, 0.25) * 0.01), vela::test::tol(1e-9, 1e-5));
     // On the outflow patch the same conditions are zero gradient.
     volScalarField k2(
         *s.c.ctx, "k2", std::vector<scalar>(s.c.mesh->nCells(), 3),
         s.specs<scalar>("xMax", "type turbulentIntensityKineticEnergyInlet; intensity 0.1; value uniform 1;"));
     k2.correctBoundaryConditions();
-    for (scalar v : s.patchValues(k2, "xMax")) CHECK_NEAR(v, 3, 1e-12);
+    for (scalar v : s.patchValues(k2, "xMax")) CHECK_NEAR(v, 3, vela::test::tol(1e-12, 1e-5));
     s.c.ctx->registry().remove("k");
 
     // Wrong field rank and missing settings are errors.
@@ -179,19 +181,19 @@ void testPressureConditions() {
     volScalarField p(*s.c.ctx, "p", std::vector<scalar>(s.c.mesh->nCells(), 0), spec);
     CHECK(!p.needReference());
     p.correctBoundaryConditions();
-    for (scalar v : s.patchValues(p, "xMin")) CHECK_NEAR(v, 10 - 2.5, 1e-12);
-    for (scalar v : s.patchValues(p, "xMax")) CHECK_NEAR(v, 10, 1e-12);
+    for (scalar v : s.patchValues(p, "xMin")) CHECK_NEAR(v, 10 - 2.5, vela::test::tol(1e-12, 1e-5));
+    for (scalar v : s.patchValues(p, "xMax")) CHECK_NEAR(v, 10, vela::test::tol(1e-12, 1e-5));
 
     // fixedMean: cell values 3 scaled to the mean 1.
     volScalarField q(*s.c.ctx, "q", std::vector<scalar>(s.c.mesh->nCells(), 3),
                      s.specs<scalar>("xMax", "type fixedMean; meanValue constant 1; value uniform 0;"));
     q.correctBoundaryConditions();
-    for (scalar v : s.patchValues(q, "xMax")) CHECK_NEAR(v, 1, 1e-12);
+    for (scalar v : s.patchValues(q, "xMax")) CHECK_NEAR(v, 1, vela::test::tol(1e-12, 1e-5));
     // ... and offset when the mean is far from the target (0 -> 2).
     volScalarField z(*s.c.ctx, "z", std::vector<scalar>(s.c.mesh->nCells(), 0),
                      s.specs<scalar>("xMax", "type fixedMean; meanValue 2; value uniform 0;"));
     z.correctBoundaryConditions();
-    for (scalar v : s.patchValues(z, "xMax")) CHECK_NEAR(v, 2, 1e-12);
+    for (scalar v : s.patchValues(z, "xMax")) CHECK_NEAR(v, 2, vela::test::tol(1e-12, 1e-5));
 
     // pressureInletOutletVelocity: zero gradient on outflow, normal
     // component only on inflow.
@@ -203,10 +205,10 @@ void testPressureConditions() {
     volVectorField U(*s.c.ctx, "Uio", std::vector<Vec3>(s.c.mesh->nCells(), Vec3{1, 2, 0}), us);
     U.correctBoundaryConditions();
     for (const Vec3& u : s.patchValues(U, "xMin")) {
-        CHECK_NEAR(u.x, 1, 1e-12);
-        CHECK_NEAR(u.y, 0, 1e-12);
+        CHECK_NEAR(u.x, 1, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(u.y, 0, vela::test::tol(1e-12, 1e-5));
     }
-    for (const Vec3& u : s.patchValues(U, "xMax")) CHECK_NEAR(u.y, 2, 1e-12);
+    for (const Vec3& u : s.patchValues(U, "xMax")) CHECK_NEAR(u.y, 2, vela::test::tol(1e-12, 1e-5));
 }
 
 void testWedgeGeometry() {
@@ -215,14 +217,14 @@ void testWedgeGeometry() {
     Tensor fT, cT;
     wedgeTransforms(n, fT, cT);
     const Vec3 c = dot(fT, Vec3{0, 0, 1});
-    CHECK_NEAR(c.y, n.y, 1e-14);
-    CHECK_NEAR(c.z, n.z, 1e-14);
+    CHECK_NEAR(c.y, n.y, vela::test::tol(1e-14, 1e-5));
+    CHECK_NEAR(c.z, n.z, vela::test::tol(1e-14, 1e-5));
     // cellT rotates by the full wedge angle.
-    CHECK_NEAR(cT.yy, std::cos(2 * a), 1e-14);
+    CHECK_NEAR(cT.yy, std::cos(2 * a), vela::test::tol(1e-14, 1e-5));
     const Tensor R = rotationTensor(Vec3{1, 0, 0}, Vec3{0, 1, 0});
     const Vec3 r = dot(R, Vec3{1, 0, 0});
-    CHECK_NEAR(r.y, 1, 1e-14);
-    CHECK_NEAR(r.x, 0, 1e-14);
+    CHECK_NEAR(r.y, 1, vela::test::tol(1e-14, 1e-5));
+    CHECK_NEAR(r.x, 0, vela::test::tol(1e-14, 1e-5));
 }
 
 void testSchemes() {
@@ -251,7 +253,7 @@ void testSchemes() {
     auto a = fvm::div(phi, U, parseDivScheme("Gauss linearUpwindV grad(U)"));
     auto b = fvm::div(phi, U, parseDivScheme("Gauss upwind"));
     const auto ha = a.H().toHost(), hb = b.H().toHost();
-    for (std::size_t i = 0; i < ha.size(); ++i) CHECK_NEAR(ha[i].x, hb[i].x, 1e-12);
+    for (std::size_t i = 0; i < ha.size(); ++i) CHECK_NEAR(ha[i].x, hb[i].x, vela::test::tol(1e-12, 1e-5));
 }
 
 void run() {
