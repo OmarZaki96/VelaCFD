@@ -7,6 +7,8 @@
 #include <cstring>
 #include <stdexcept>
 
+#include "vela/core/distributed.hpp"
+
 #ifdef VELA_ENABLE_MPI
 #define OMPI_SKIP_MPICXX 1
 #define MPICH_SKIP_MPICXX 1
@@ -83,6 +85,8 @@ bool init(int& argc, char**& argv, bool requested) {
     MPI_Comm_free(&local);
     s.cudaAware = detectCudaAware();
     s.active = true;
+    // Linear-solver reductions in the core layer go through this hook.
+    if (s.size > 1) dist::sumHook() = [](scalar* v, int n) { sum(v, n); };
     return true;
 #else
     (void)argc;

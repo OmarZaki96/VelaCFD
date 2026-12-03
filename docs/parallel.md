@@ -26,7 +26,10 @@ values are reduced over all processors first.
 
 MPI is optional. With `VELA_ENABLE_MPI=ON` (the default) and an MPI library
 found by CMake (`apt install libopenmpi-dev`), `-parallel` is available;
-without MPI it stops with `unsupported [parallel]`. Only
+without MPI it stops with `unsupported [parallel]`. If CMake stops with
+"Imported target MPI::MPI_C includes non-existent path", the MPI runtime is
+installed without its headers (OpenFOAM's packages do this): install
+`libopenmpi-dev`, or configure with `-DVELA_ENABLE_MPI=OFF`. Only
 `src/parallel/comm.cpp` includes `mpi.h`, so MPI's compiler flags never reach
 nvcc. With a CUDA-aware MPI (detected through `MPIX_Query_cuda_support`, or
 forced with `VELA_CUDA_AWARE_MPI=1`/`0`), halo buffers go from GPU to GPU
@@ -50,6 +53,14 @@ directly; otherwise they are staged through host memory.
   `ProcessorHalo`, which fills one ghost slot per processor face (after the
   processor's own cells, in patch face order) with the neighbouring
   processor's cell values.
+- Linear solvers: `vela/core/distributed.hpp` holds a hook the MPI layer
+  sets when more than one process runs. `parallel_sum_global` and
+  `parallel_sum_to_global` (`exec.hpp`) add the hook's reduction to the
+  ordinary sums; PCG, PBiCGStab, smoothSolver and the residual
+  normalisation use them. While the hook is set, `DeviceLoop` and
+  `CapturedGraph` run their bodies directly instead of as CUDA graphs (a
+  reduction over processes needs the host). Preconditioners and smoothers
+  stay per processor, as in OpenFOAM.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
