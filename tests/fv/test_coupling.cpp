@@ -156,23 +156,6 @@ void testRefusals() {
         }
         CHECK(refused);
     }
-    // Rotational cyclics are refused until vector coupling rotates.
-    {
-        PolyMesh m = periodicBox(2, 2, 2);
-        for (Patch& p : m.patches) {
-            if (p.type != "cyclic") continue;
-            p.coupling.transform = "rotational";
-            p.coupling.rotationAxis = Vec3{0, 0, 1};
-            p.coupling.rotationCentre = Vec3{0, 0, 0};
-        }
-        bool refused = false;
-        try {
-            FvMesh fm(m);
-        } catch (const io::UnsupportedError& e) {
-            refused = std::string(e.what()).find("rotational") != std::string::npos;
-        }
-        CHECK(refused);
-    }
     // A cyclic whose neighbour does not exist is an error.
     PolyMesh m = periodicBox(2, 2, 2);
     m.patches[0].coupling.neighbourPatch = "nowhere";
@@ -183,6 +166,104 @@ void testRefusals() {
         threw = true;
     }
     CHECK(threw);
+}
+
+// Quarter annulus about the x axis: x in [0, 1], radius in [0.5, 1], angle
+// in [0, 90] degrees; the angle sides (zMin, zMax of the box) are a
+// rotational cyclic pair.
+PolyMesh sector(label nx, label nr, label nt) {
+    PolyMesh m = makeBoxMesh(nx, nr, nt);
+    for (Vec3& p : m.points) {
+        const double r = 0.5 + 0.5 * p.y, t = 0.5 * test::pi * p.z;
+        p = Vec3{p.x, scalar(r * std::cos(t)), scalar(r * std::sin(t))};
+    }
+    for (Patch& p : m.patches) {
+        if (p.name == "zMin" || p.name == "zMax") {
+            p.type = "cyclic";
+            p.coupling.neighbourPatch = p.name == "zMin" ? "zMax" : "zMin";
+            p.coupling.transform = "rotational";
+            p.coupling.rotationAxis = Vec3{1, 0, 0};
+            p.coupling.rotationCentre = Vec3{0, 0, 0};
+        }
+    }
+    return m;
+}
+
+// Swirl about x: invariant under rotations about x, so across the
+// rotational coupling the ghosts must hold the field at their own centres.
+Vec3 swirl(const Vec3& x) {
+    const scalar h = scalar(std::sin(test::pi * x.x));
+    return Vec3{0, -x.z * h, x.y * h};
+}
+
+std::vector<PatchFieldSpec<Vec3>> swirlSpecs(const test::Case& c) {
+    std::vector<PatchFieldSpec<Vec3>> s;
+    for (const Patch& p : c.mesh->patches()) {
+        PatchFieldSpec<Vec3> ps;
+        if (p.type == "cyclic") {
+            ps.type = "cyclic";
+        } else {
+            ps.type = "fixedValue";
+            for (label i = 0; i < p.size; ++i) ps.value.push_back(swirl(c.geo().faceCentres[p.start + i]));
+        }
+        s.push_back(ps);
+    }
+    return s;
+}
+
+void testRotationalGhosts() {
+    test::Case c(sector(4, 4, 6));
+    const FvMesh& m = *c.mesh;
+    CHECK(m.couplings().transforms.size() == 2);
+    volVectorField U(*c.ctx, "U", test::cellValues<Vec3>(c, swirl), swirlSpecs(c));
+    U.updateGhosts();
+    const auto all = U.internal().toHost();
+    std::vector<Vec3> C(m.nCells() + m.nGhosts());
+    mem::copyBackendToHost(C.data(), m.view().C, C.size() * sizeof(Vec3));
+    double err = 0;
+    for (label g = 0; g < m.nGhosts(); ++g) {
+        const Vec3 e = swirl(C[m.nCells() + g]);
+        const Vec3 d = all[m.nCells() + g] - e;
+        err = std::max(err, double(mag(d)));
+    }
+    std::printf("rotational cyclic: max ghost error %.3e\n", err);
+    CHECK(err < tol(1e-12, 1e-5));
+}
+
+// Vector Poisson problem through the rotational coupling: the components
+// are coupled across it, so this checks the segregated treatment converges
+// to the coupled solution at second order.
+double solveSwirlPoisson(label n) {
+    test::Case c(sector(n, n, n));
+    volVectorField U(*c.ctx, "U", std::vector<Vec3>(c.mesh->nCells(), Vec3{0, 0, 0}), swirlSpecs(c));
+    std::vector<Vec3> f;
+    for (const Vec3& x : c.geo().cellCentres) f.push_back(scalar(-test::pi * test::pi) * swirl(x));
+    Array<Vec3> F(f);
+    linalg::SolverControls ctl;
+    ctl.solver = "PBiCGStab";
+    ctl.preconditioner = "DILU";
+    ctl.tolerance = tol(1e-12, 1e-6);
+    ctl.maxIter = 2000;
+    // The cross terms of the rotation are explicit: iterate like an outer
+    // loop until the solution stops changing.
+    for (int it = 0; it < 60; ++it) {
+        auto eqn = fvm::laplacian(scalar(1), U) == F;
+        eqn.solve(ctl);
+    }
+    const auto u = U.internalToHost();
+    double e = 0, vol = 0;
+    for (label i = 0; i < c.mesh->nCells(); ++i) {
+        const double V = c.geo().cellVolumes[i];
+        e += V * magSqr(u[i] - swirl(c.geo().cellCentres[i]));
+        vol += V;
+    }
+    return std::sqrt(e / vol);
+}
+
+void testRotationalPoisson() {
+    const double e1 = solveSwirlPoisson(6), e2 = solveSwirlPoisson(12);
+    std::printf("rotational vector Poisson: n=6 %.3e  n=12 %.3e  ratio %.2f\n", e1, e2, e1 / e2);
+    CHECK(e1 / e2 > 3.0);
 }
 
 // meshWave wall distance crosses the cyclic: the only wall is the first
@@ -334,9 +415,13 @@ void run() {
     testGeometry();
     testGradientAcrossCyclic();
     testRefusals();
+    testRotationalGhosts();
     testWallDistanceAcrossCyclic();
     testHalo();
-    if (test::tol(1, 0) == 1) testPeriodicPoisson();  // double precision only
+    if (test::tol(1, 0) == 1) {  // double precision only
+        testPeriodicPoisson();
+        testRotationalPoisson();
+    }
 }
 
 }  // namespace

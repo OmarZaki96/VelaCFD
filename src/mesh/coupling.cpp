@@ -199,10 +199,6 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
         const Tensor R = forwardTransform(mesh, g, p, nb, isIdentity);
         label tIndex = -1;
         if (!isIdentity) {
-            // The ghost values would be rotated, but the implicit coupling of
-            // vector equations does not rotate yet.
-            io::refuse("cyclicRotational",
-                       "patch " + p.name + ": rotational cyclic patches are not supported yet (translational are)");
             tIndex = static_cast<label>(cp.transforms.size());
             cp.transforms.push_back(R);
         }
