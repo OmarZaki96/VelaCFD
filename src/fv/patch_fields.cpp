@@ -134,9 +134,7 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
             fillArray(valueFraction_, n, scalar(1));
             break;
         case Kind::zeroGradient:
-            fillArray(refValue_, n, z);
-            fillArray(refGrad_, n, z);
-            fillArray(valueFraction_, n, scalar(0));
+            implicitZero_ = n > 0;
             break;
         case Kind::fixedGradient:
             fillArray(refValue_, n, z);
@@ -166,6 +164,15 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
                                     std::string typeName)
     : MixedPatchField(ctx, patchi, kind, spec) {
     typeName_ = std::move(typeName);
+}
+
+template <class T>
+void MixedPatchField<T>::materialise() const {
+    if (!implicitZero_) return;
+    implicitZero_ = false;
+    fillArray(refValue_, this->size_, zeroOf<T>());
+    fillArray(refGrad_, this->size_, zeroOf<T>());
+    fillArray(valueFraction_, this->size_, scalar(0));
 }
 
 template <class T>
@@ -202,12 +209,13 @@ void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
     const T* rv = refValue_.data();
     const T* rg = refGrad_.data();
     const scalar* vf = valueFraction_.data();
+    const T z = zeroOf<T>();
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
             const label f = start + i;
-            const scalar w = vf[i];
+            const scalar w = vf ? vf[i] : scalar(0);
             const T iF = internal[m.owner[f]];
-            b[i] = w * rv[i] + (scalar(1) - w) * (iF + rg[i] / m.deltaCoeffs[f]);
+            b[i] = w * (rv ? rv[i] : z) + (scalar(1) - w) * (iF + (rg ? rg[i] : z) / m.deltaCoeffs[f]);
         });
 }
 
@@ -215,7 +223,8 @@ template <class T>
 void MixedPatchField<T>::valueInternalCoeffs(T* out) const {
     T* o = out + this->bstart_;
     const scalar* vf = valueFraction_.data();
-    parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(scalar(1) - vf[i]); });
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(scalar(1) - (vf ? vf[i] : scalar(0))); });
 }
 
 template <class T>
@@ -226,10 +235,11 @@ void MixedPatchField<T>::valueBoundaryCoeffs(const T*, const T*, T* out) const {
     const T* rv = refValue_.data();
     const T* rg = refGrad_.data();
     const scalar* vf = valueFraction_.data();
+    const T z = zeroOf<T>();
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
-            const scalar w = vf[i];
-            o[i] = w * rv[i] + (scalar(1) - w) * rg[i] / m.deltaCoeffs[start + i];
+            const scalar w = vf ? vf[i] : scalar(0);
+            o[i] = w * (rv ? rv[i] : z) + (scalar(1) - w) * (rg ? rg[i] : z) / m.deltaCoeffs[start + i];
         });
 }
 
@@ -240,7 +250,8 @@ void MixedPatchField<T>::gradientInternalCoeffs(T* out) const {
     T* o = out + this->bstart_;
     const scalar* vf = valueFraction_.data();
     parallel_for(
-        this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-vf[i] * m.deltaCoeffs[start + i]); });
+        this->size_,
+        VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-(vf ? vf[i] : scalar(0)) * m.deltaCoeffs[start + i]); });
 }
 
 template <class T>
@@ -251,10 +262,11 @@ void MixedPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
     const T* rv = refValue_.data();
     const T* rg = refGrad_.data();
     const scalar* vf = valueFraction_.data();
+    const T z = zeroOf<T>();
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
-            const scalar w = vf[i];
-            o[i] = (w * m.deltaCoeffs[start + i]) * rv[i] + (scalar(1) - w) * rg[i];
+            const scalar w = vf ? vf[i] : scalar(0);
+            o[i] = (w * m.deltaCoeffs[start + i]) * (rv ? rv[i] : z) + (scalar(1) - w) * (rg ? rg[i] : z);
         });
 }
 

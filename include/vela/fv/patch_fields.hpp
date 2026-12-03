@@ -164,12 +164,12 @@ public:
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
 
     // Device arrays of the patch parameters (size = patch size).
-    Array<T>& refValue() { return refValue_; }
-    Array<T>& refGrad() { return refGrad_; }
-    Array<scalar>& valueFraction() { return valueFraction_; }
-    const Array<T>& refValue() const { return refValue_; }
-    const Array<T>& refGrad() const { return refGrad_; }
-    const Array<scalar>& valueFraction() const { return valueFraction_; }
+    Array<T>& refValue() { return (materialise(), refValue_); }
+    Array<T>& refGrad() { return (materialise(), refGrad_); }
+    Array<scalar>& valueFraction() { return (materialise(), valueFraction_); }
+    const Array<T>& refValue() const { return (materialise(), refValue_); }
+    const Array<T>& refGrad() const { return (materialise(), refGrad_); }
+    const Array<scalar>& valueFraction() const { return (materialise(), valueFraction_); }
     Kind kind() const { return kind_; }
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
@@ -178,8 +178,13 @@ private:
     Kind kind_;
     std::string typeName_;
     std::string phiName_ = "phi";
-    Array<T> refValue_, refGrad_;
-    Array<scalar> valueFraction_;
+    // zeroGradient parameters (all zero) are only stored once someone asks
+    // for the arrays; until then the kernels use the zeros directly. This
+    // keeps temporary fields (extrapolatedCalculated) free of fill kernels.
+    void materialise() const;
+    mutable bool implicitZero_ = false;
+    mutable Array<T> refValue_, refGrad_;
+    mutable Array<scalar> valueFraction_;
 };
 
 // empty: faces dropped from the discretisation (2D/1D directions).

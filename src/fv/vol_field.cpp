@@ -65,6 +65,18 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformVa
 }
 
 template <class T>
+VolField<T>::VolField(const FvContext& ctx, std::string name, Unset, const std::string& defaultPatchType)
+    : ctx_(&ctx), name_(std::move(name)), internal_(ctx.nCells()), boundary_(ctx.nBoundaryFaces()) {
+    for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
+        PatchFieldSpec<T> spec;
+        const std::string& pt = ctx.patches()[i].type;
+        spec.type = isConstraintPatchType(pt) ? pt : defaultPatchType;
+        spec.value = {FieldTraits<T>::uniform(0)};
+        patches_.push_back(makePatchField<T>(ctx, i, spec));
+    }
+}
+
+template <class T>
 void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
     patches_.at(i) = std::move(pf);
 }

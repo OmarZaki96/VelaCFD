@@ -27,6 +27,11 @@ public:
     // (constraint patches keep their constraint type).
     VolField(const FvContext& ctx, std::string name, const T& uniformValue,
              const std::string& defaultPatchType = "zeroGradient");
+    // Result field of an operator that writes every internal and boundary
+    // value itself: storage is left unset and no boundary is evaluated,
+    // which saves the fill and evaluate kernels of a temporary.
+    struct Unset {};
+    VolField(const FvContext& ctx, std::string name, Unset, const std::string& defaultPatchType);
 
     VolField(VolField&&) noexcept = default;
     VolField(const VolField&) = delete;

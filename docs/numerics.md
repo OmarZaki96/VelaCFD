@@ -124,7 +124,7 @@ These change iteration counts slightly but not the converged solution:
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with
    partial pivoting in one GPU thread block up to 256 cells, host LU above
-   (at most 1024 cells). All levels from the first one with at most 4096
+   (at most 1024 cells). All levels from the first one with at most 1024
    cells down to the coarsest run as one single-block kernel per V-cycle
    (and per coefficient update) instead of ~16 kernels per level, so the
    level-count target is `max(nCellsInCoarsestLevel, 32)`
