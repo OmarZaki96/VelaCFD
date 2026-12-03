@@ -128,7 +128,9 @@ jobs:
         run: |
           [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
           echo "Wallet: \$$($PK wallet)"
-          want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
+          # Any dedicated A100 first; H100 as a fallback (both builds embed compute_80 PTX,
+          # which the driver JIT-compiles for sm_90). Both codes always share one GPU.
+          want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}|A100 SXM|A100|H100"
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
           kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
