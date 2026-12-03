@@ -33,6 +33,10 @@
 #include <cuda_runtime.h>
 
 #include "vela/core/cuda_check.hpp"
+// Conditional graph nodes (a device-side while loop) need CUDA 12.4.
+#if CUDART_VERSION >= 12040
+#define VELA_CONDITIONAL_GRAPHS 1
+#endif
 #endif
 
 namespace vela {
@@ -440,7 +444,9 @@ public:
     template <class F>
     void run(const std::vector<const void*>& key, F&& record) {
 #if defined(VELA_ENABLE_CUDA)
-        if (prof::graphsDisabled()) {
+        // Inside another recording (a DeviceLoop body) the launches simply
+        // become part of that graph.
+        if (prof::graphsDisabled() || detail::capturing()) {
             record();
             return;
         }
@@ -504,6 +510,183 @@ private:
     cudaGraphExec_t exec_ = nullptr;
 #endif
     std::vector<const void*> key_;
+};
+
+// Switch of a DeviceLoop, set at the end of each iteration by one thread
+// of the body's last kernel: set(true) runs another iteration.
+struct LoopControl {
+    int* flag = nullptr;  // backend memory
+#if defined(VELA_CONDITIONAL_GRAPHS)
+    cudaGraphConditionalHandle handle{};
+    bool hasHandle = false;
+#endif
+    VELA_HD void set(bool more) const {
+        *flag = more ? 1 : 0;
+#if defined(VELA_CONDITIONAL_GRAPHS) && defined(__CUDA_ARCH__)
+        if (hasHandle) cudaGraphSetConditional(handle, more ? 1u : 0u);
+#endif
+    }
+};
+
+namespace detail {
+// Body of DeviceLoop's self-test: count iterations, stop after three.
+inline void deviceLoopSelfTestStep(int* count, const LoopControl& ctl) {
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            const int c = ++*count;
+            ctl.set(c < 3);
+        });
+}
+}  // namespace detail
+
+// An iterative solver loop that runs without the host: body(ctl) records
+// one iteration (parallel_for / parallel_sum_to / single_block launches
+// only, no host synchronisation) and decides on the device whether to go
+// on. With CUDA 12.4+ the loop is one graph with a conditional while node,
+// launched once per solve; elsewhere (CPU backend, older CUDA, or
+// VELA_PROFILE=3) the host runs the body and reads the switch after each
+// iteration. The body always runs at least once (do-while). It is recorded
+// again whenever `key` changes.
+class DeviceLoop {
+public:
+    DeviceLoop() = default;
+    DeviceLoop(const DeviceLoop&) = delete;
+    DeviceLoop& operator=(const DeviceLoop&) = delete;
+    ~DeviceLoop() { reset(); }
+
+    template <class F>
+    void run(const std::vector<const void*>& key, F&& body) {
+        if (flag_.size() == 0) flag_ = Array<int>(1);
+#if defined(VELA_CONDITIONAL_GRAPHS)
+        if (!prof::graphsDisabled() && !detail::capturing() && supported()) {
+            if (!exec_ || key != key_) {
+                key_.clear();
+                if (!build(body)) {
+                    unsupported() = true;
+                } else {
+                    key_ = key;
+                }
+            }
+            if (exec_) {
+                detail::profiled<DeviceLoop>([&] { VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr)); });
+                ++execCounters().graphs;
+                return;
+            }
+        }
+#else
+        (void)key;
+#endif
+        LoopControl ctl;
+        ctl.flag = flag_.data();
+        int more = 1;
+        do {
+            body(ctl);
+            mem::copyBackendToHost(&more, flag_.data(), sizeof(int));
+        } while (more != 0);
+    }
+
+    void reset() noexcept {
+#if defined(VELA_CONDITIONAL_GRAPHS)
+        if (exec_) cudaGraphExecDestroy(exec_);
+        exec_ = nullptr;
+#endif
+        key_.clear();
+    }
+
+private:
+    Array<int> flag_;
+    std::vector<const void*> key_;
+#if defined(VELA_CONDITIONAL_GRAPHS)
+    cudaGraphExec_t exec_ = nullptr;
+
+    static bool& unsupported() {
+        static bool u = false;
+        return u;
+    }
+    static bool supported() {
+        // Driver 12.4+ and a self-test: a loop that must stop after exactly
+        // three iterations (virtualised drivers may lack conditional nodes
+        // or run them wrongly; the host loop is used then).
+        static const bool ok = [] {
+            int v = 0;
+            if (cudaDriverGetVersion(&v) != cudaSuccess || v < 12040) return false;
+            DeviceLoop probe;
+            probe.flag_ = Array<int>(2);
+            int zero[2] = {1, 0};
+            mem::copyHostToBackend(probe.flag_.data(), zero, sizeof(zero));
+            int* count = probe.flag_.data() + 1;
+            auto body = [count](const LoopControl& ctl) { detail::deviceLoopSelfTestStep(count, ctl); };
+            if (!probe.build(body)) return false;
+            if (cudaGraphLaunch(probe.exec_, nullptr) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
+                (void)cudaGetLastError();
+                return false;
+            }
+            int out[2] = {0, 0};
+            mem::copyBackendToHost(out, probe.flag_.data(), sizeof(out));
+            return out[1] == 3 && out[0] == 0;
+        }();
+        return ok && !unsupported();
+    }
+
+    // Records the body into the body graph of a while node. Returns false
+    // (leaving no graph) if the driver refuses any step.
+    template <class F>
+    bool build(F& body) {
+        static cudaStream_t stream = [] {
+            cudaStream_t q = nullptr;
+            VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&q, cudaStreamNonBlocking));
+            return q;
+        }();
+        detail::reduceDeviceBuffer();
+        detail::reduceCounter();
+        reset();
+        cudaGraph_t graph = nullptr;
+        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph);
+        LoopControl ctl;
+        ctl.flag = flag_.data();
+        ctl.hasHandle = true;
+        if (cudaGraphConditionalHandleCreate(&ctl.handle, graph, 1, cudaGraphCondAssignDefault) != cudaSuccess) {
+            return fail(graph);
+        }
+        cudaGraphNodeParams p{};
+        p.type = cudaGraphNodeTypeConditional;
+        p.conditional.handle = ctl.handle;
+        p.conditional.type = cudaGraphCondTypeWhile;
+        p.conditional.size = 1;
+        cudaGraphNode_t node = nullptr;
+        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph);
+        cudaGraph_t bodyGraph = p.conditional.phGraph_out[0];
+        if (cudaStreamBeginCaptureToGraph(stream, bodyGraph, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) !=
+            cudaSuccess) {
+            return fail(graph);
+        }
+        detail::currentStream() = stream;
+        try {
+            body(static_cast<const LoopControl&>(ctl));
+        } catch (...) {
+            detail::currentStream() = nullptr;
+            cudaGraph_t g = nullptr;
+            cudaStreamEndCapture(stream, &g);
+            cudaGraphDestroy(graph);
+            (void)cudaGetLastError();
+            throw;
+        }
+        detail::currentStream() = nullptr;
+        cudaGraph_t captured = nullptr;
+        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(graph);
+        if (cudaGraphInstantiate(&exec_, graph, 0) != cudaSuccess) {
+            exec_ = nullptr;
+            return fail(graph);
+        }
+        cudaGraphDestroy(graph);
+        return true;
+    }
+    static bool fail(cudaGraph_t graph) {
+        if (graph) cudaGraphDestroy(graph);
+        (void)cudaGetLastError();
+        return false;
+    }
+#endif
 };
 
 }  // namespace vela

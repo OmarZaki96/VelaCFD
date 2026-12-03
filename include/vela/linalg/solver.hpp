@@ -60,6 +60,11 @@ public:
     virtual void precondition(Span<scalar> w, Span<const scalar> r) const = 0;
     // w = M^{-T} r (defaults to precondition for symmetric M)
     virtual void preconditionT(Span<scalar> w, Span<const scalar> r) const { precondition(w, r); }
+    // precondition() never waits for the host, so it can be recorded in a
+    // device-resident solver loop.
+    virtual bool deviceResident() const { return true; }
+    // Device pointers a recorded precondition() depends on (besides w, r).
+    virtual std::vector<const void*> graphKey() const { return {this}; }
 };
 
 class LinearSolver {

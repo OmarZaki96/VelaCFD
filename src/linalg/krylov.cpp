@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "detail.hpp"
+#include "device_loop.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -38,7 +39,7 @@ struct Components {
     scalar* x[maxComponents] = {};
     const scalar* b[maxComponents] = {};
     const scalar* diag[maxComponents] = {};
-    bool active[maxComponents] = {};
+    const int* active = nullptr;  // backend memory: component still iterating
     int n = 0;
 };
 
@@ -84,11 +85,23 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
     }
 }
 
-// sum |b_d - A_d x_d| for every active component, in one reduction.
-Mags residualMagsComponents(const LduMatrix& A, const Components& C) {
+// Device state of a component solve.
+struct ComponentStatus {
+    scalar normFactor[maxComponents] = {};
+    scalar initialResidual[maxComponents] = {};
+    scalar finalResidual[maxComponents] = {};
+    Mags sums;
+    label nIterations[maxComponents] = {};
+    int active[maxComponents] = {};
+};
+
+// sum |b_d - A_d x_d| for every active component, in one reduction whose
+// result goes to *out without waiting for the host.
+void residualMagsComponents(const LduMatrix& A, const Components& C, Mags* out) {
     const LduMatrixView M = A.view();
-    return parallel_sum<Mags>(
-        M.addr.nCells, VELA_LAMBDA(label c) {
+    parallel_sum_to<Mags>(
+        M.addr.nCells,
+        VELA_LAMBDA(label c) {
             scalar s[maxComponents];
             rowOffDiagProducts(M, C, c, s);
             Mags m;
@@ -99,7 +112,8 @@ Mags residualMagsComponents(const LduMatrix& A, const Components& C) {
                 }
             }
             return m;
-        });
+        },
+        out);
 }
 
 // r = b - A x, returning sum |r| (one kernel instead of two).
@@ -116,10 +130,65 @@ scalar residualSumMag(const LduMatrix& A, Span<scalar> r, Span<const scalar> x, 
         });
 }
 
+// PCG steps of the device loop (free functions: nvcc does not allow
+// extended lambdas in private member functions).
+void pcgDirection(label n, const scalar* pw, const scalar* pr, scalar* pp, detail::LoopStatus* st) {
+    parallel_sum_to<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pr[i]; }, &st->wArA);
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const detail::LoopStatus& s = *st;
+            if (s.nIterations == 0) {
+                pp[i] = pw[i];
+            } else {
+                const scalar beta = s.wArA / s.wArAold;
+                pp[i] = pw[i] + beta * pp[i];
+            }
+        });
+}
+
+void pcgUpdate(label n, scalar* px, scalar* pr, const scalar* pw, const scalar* pp, detail::LoopStatus* st) {
+    parallel_sum_to<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pp[i]; }, &st->wApA);
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            const scalar m = st->wApA < 0 ? -st->wApA : st->wApA;
+            if (m / st->normFactor < detail::vSmall) st->singular = 1;
+        });
+    parallel_sum_to<scalar>(
+        n,
+        VELA_LAMBDA(label i) {
+            const detail::LoopStatus& s = *st;
+            if (s.singular) return scalar(0);
+            const scalar alpha = s.wArA / s.wApA;
+            px[i] += alpha * pp[i];
+            const scalar ri = pr[i] - alpha * pw[i];
+            pr[i] = ri;
+            return ri < 0 ? -ri : ri;
+        },
+        &st->sum);
+}
+
+void componentFinish(ComponentStatus* st, int nc, label nSweeps, const detail::Convergence& cv,
+                     const LoopControl& ctl) {
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            ComponentStatus& s = *st;
+            bool more = false;
+            for (int d = 0; d < nc; ++d) {
+                if (!s.active[d]) continue;
+                s.finalResidual[d] = s.sums.v[d] / s.normFactor[d];
+                s.nIterations[d] += nSweeps;
+                s.active[d] = cv.more(s.nIterations[d], s.finalResidual[d], s.initialResidual[d]) ? 1 : 0;
+                more = more || s.active[d];
+            }
+            ctl.set(more);
+        });
+}
+
 }  // namespace
 
 // ---------------------------------------------------------------- PCG
 PCG::PCG(SolverControls c) : LinearSolver(std::move(c)) {}
+PCG::~PCG() = default;
 
 SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
@@ -150,6 +219,11 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         if (!precon_) precon_ = makePreconditioner(controls_, A);
         precon_->update(A);
+        if (precon_->deviceResident()) {
+            solveOnDevice(A, x, b, nf, perf);
+            perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+            return perf;
+        }
         scalar wArA = 0;
         do {
             const scalar wArAold = wArA;
@@ -174,6 +248,37 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
+}
+
+// The PCG iteration with every scalar kept on the device (same arithmetic
+// as the host loop above), run as one DeviceLoop.
+void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scalar nf, SolverPerformance& perf) {
+    const label n = A.nCells();
+    if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
+    detail::LoopStatus s0;
+    s0.normFactor = nf;
+    s0.initialResidual = s0.finalResidual = perf.initialResidual;
+    detail::uploadStatus(dev_->status, s0);
+    detail::LoopStatus* st = dev_->status.data();
+    const detail::Convergence cv(controls_);
+    scalar* px = x.data();
+    scalar* pr = r_.data();
+    scalar* pw = w_.data();
+    scalar* pp = p_.data();
+    const LduMatrixView M = A.view();
+    std::vector<const void*> key = precon_->graphKey();
+    key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower});
+    dev_->loop.run(key, [&](const LoopControl& ctl) {
+        precon_->precondition(w_.span(), r_.cspan());
+        pcgDirection(n, pw, pr, pp, st);
+        A.Amul(w_.span(), p_.cspan());
+        pcgUpdate(n, px, pr, pw, pp, st);
+        detail::finishIteration(st, cv, ctl);
+    });
+    const detail::LoopStatus s = detail::downloadStatus(dev_->status);
+    perf.finalResidual = s.finalResidual;
+    perf.nIterations = s.nIterations;
+    perf.singular = s.singular != 0;
 }
 
 // ---------------------------------------------------------- PBiCGStab
@@ -290,6 +395,7 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
 
 // ------------------------------------------------------- smoothSolver
 SmoothSolver::SmoothSolver(SolverControls c) : LinearSolver(std::move(c)) {}
+SmoothSolver::~SmoothSolver() = default;
 
 SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
@@ -307,19 +413,16 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
 
     const std::string& sm = controls_.smoother;
     const bool jacobi = (sm == "Jacobi" || sm == "diagonal");
-    const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
     const label nSweeps = controls_.nSweeps > 0 ? controls_.nSweeps : 1;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
+        if (!jacobi) {
+            std::vector<SolverPerformance> perfs{perf};
+            gsIterate(A, {A.diag()}, {x}, {b}, {nf}, perfs);
+            return perfs[0];
+        }
         do {
-            for (label k = 0; k < nSweeps; ++k) {
-                if (jacobi) {
-                    jacobiSweep(A, x, b, scalar(2) / 3, tmp);
-                } else {
-                    gaussSeidelSweep(A, x, b, true);
-                    if (symmetric) gaussSeidelSweep(A, x, b, false);
-                }
-            }
+            for (label k = 0; k < nSweeps; ++k) jacobiSweep(A, x, b, scalar(2) / 3, tmp);
             perf.finalResidual = residualSumMag(A, r, cspan(x), b) / nf;
             perf.nIterations += nSweeps;
         } while (
@@ -346,15 +449,10 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
     ensureSize(r_, n);
     ensureSize(tmp_, n);
     Span<scalar> r = r_.span(), tmp = tmp_.span();
-    const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
-    const label nSweeps = controls_.nSweeps > 0 ? controls_.nSweeps : 1;
 
     // Normalisation and initial residuals exactly as solve() computes them.
     std::vector<SolverPerformance> perfs(nc);
     std::vector<scalar> nf(nc);
-    Components C;
-    C.n = nc;
-    bool any = false;
     for (int d = 0; d < nc; ++d) {
         SolverPerformance& perf = perfs[d];
         perf.solverName = "smoothSolver";
@@ -363,33 +461,67 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
         nf[d] = normFactor(A, cspan(xs[d]), bs[d], cspan(r), tmp);
         perf.initialResidual = residualSumMag(A, r, cspan(xs[d]), bs[d]) / nf[d];
         perf.finalResidual = perf.initialResidual;
+    }
+    gsIterate(A, diags, xs, bs, nf, perfs);
+    for (SolverPerformance& perf : perfs) perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+    return perfs;
+}
+
+// Gauss-Seidel iterations of up to three systems sharing A's off-diagonal
+// coefficients, as one DeviceLoop: sweeps of the components still
+// iterating, one reduction for their residuals and the convergence test on
+// the device. perfs holds the initial residuals on entry.
+void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                             const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                             const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+    const int nc = static_cast<int>(xs.size());
+    const std::string& sm = controls_.smoother;
+    const bool symmetric = (sm == "symGaussSeidel" || sm == "DIC" || sm == "DICGaussSeidel");
+    const label nSweeps = controls_.nSweeps > 0 ? controls_.nSweeps : 1;
+
+    ComponentStatus s0;
+    bool any = false;
+    for (int d = 0; d < nc; ++d) {
+        s0.normFactor[d] = nf[d];
+        s0.initialResidual[d] = s0.finalResidual[d] = perfs[d].initialResidual;
+        s0.active[d] = controls_.minIter > 0 || !perfs[d].checkConvergence(controls_.tolerance, controls_.relTol);
+        any = any || s0.active[d];
+    }
+    if (!any) return;
+    if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
+    constexpr label words = (sizeof(ComponentStatus) + sizeof(scalar) - 1) / sizeof(scalar);
+    if (dev_->raw.size() != words) dev_->raw = Array<scalar>(words);
+    mem::copyHostToBackend(dev_->raw.data(), &s0, sizeof(ComponentStatus));
+    ComponentStatus* st = reinterpret_cast<ComponentStatus*>(dev_->raw.data());
+
+    Components C;
+    C.n = nc;
+    C.active = st->active;
+    for (int d = 0; d < nc; ++d) {
         C.x[d] = xs[d].data();
         C.b[d] = bs[d].data();
         C.diag[d] = diags[d].data();
-        C.active[d] = controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol);
-        any = any || C.active[d];
     }
-
-    while (any) {
+    const detail::Convergence cv(controls_);
+    const LduMatrixView M = A.view();
+    std::vector<const void*> key{st,      &A.addressing(), M.diag,
+                                 M.upper, M.lower,         reinterpret_cast<const void*>(std::size_t(nc))};
+    for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
+    dev_->loop.run(key, [&](const LoopControl& ctl) {
         for (label k = 0; k < nSweeps; ++k) {
             gaussSeidelSweepComponents(A, C, true);
             if (symmetric) gaussSeidelSweepComponents(A, C, false);
         }
-        const Mags m = residualMagsComponents(A, C);
-        any = false;
-        for (int d = 0; d < nc; ++d) {
-            if (!C.active[d]) continue;
-            SolverPerformance& perf = perfs[d];
-            perf.finalResidual = m.v[d] / nf[d];
-            perf.nIterations += nSweeps;
-            C.active[d] = (perf.nIterations < controls_.maxIter &&
-                           !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
-                          perf.nIterations < controls_.minIter;
-            any = any || C.active[d];
-        }
+        residualMagsComponents(A, C, &st->sums);
+        componentFinish(st, nc, nSweeps, cv, ctl);
+    });
+    ComponentStatus s;
+    mem::copyBackendToHost(&s, dev_->raw.data(), sizeof(ComponentStatus));
+    for (int d = 0; d < nc; ++d) {
+        perfs[d].finalResidual = s.finalResidual[d];
+        perfs[d].nIterations = s.nIterations[d];
+        perfs[d].converged = perfs[d].checkConvergence(controls_.tolerance, controls_.relTol);
     }
-    for (SolverPerformance& perf : perfs) perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
-    return perfs;
 }
 
 }  // namespace vela::linalg

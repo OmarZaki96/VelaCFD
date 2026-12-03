@@ -11,6 +11,10 @@ namespace vela {
 class CapturedGraph;
 }
 
+namespace vela::linalg::detail {
+struct DeviceSolveState;
+}
+
 namespace vela::linalg {
 
 // Aggregation AMG in the style of OpenFOAM's GAMG, restructured for GPUs:
@@ -54,6 +58,11 @@ public:
     label nCells(label level) const;
     // First level of the fused single-block tail (nLevels() if none).
     label fusedStart() const { return fuseStart_; }
+    // A V-cycle never waits for the host (dense coarsest level), so it can
+    // be part of a DeviceLoop.
+    bool deviceResident() const { return coarseDenseN_ > 0; }
+    // Pointers a recorded V-cycle depends on (besides its x and b).
+    std::vector<const void*> cycleKey() const;
     // Runs every level with separate kernels (for tests).
     void disableFusion() { fuseStart_ = nLevels(); }
 
@@ -94,7 +103,8 @@ public:
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
-    Array<scalar> r_, e_;  // residual, scratch for the norm factor
+    Array<scalar> r_, e_;                            // residual, scratch for the norm factor
+    std::unique_ptr<detail::DeviceSolveState> dev_;  // device-resident loop
 };
 
 class GAMGPreconditioner final : public Preconditioner {
@@ -103,6 +113,8 @@ public:
     ~GAMGPreconditioner() override;
     void update(const LduMatrix& A) override;
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
+    bool deviceResident() const override { return amg_->deviceResident(); }
+    std::vector<const void*> graphKey() const override { return amg_->cycleKey(); }
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
