@@ -52,8 +52,10 @@ coefficient dictionaries, `residualControl` entries) are only counted;
 `-notices all` lists them. The log ends with a count of the notices.
 
 Anything that would give a different answer if skipped stops the run with a
-named error and exit code 2: `unsupported [fvOptions]` (active entries in
-`fvOptions`, `fvModels` or `fvConstraints`), `[MRF]`, `[dynamicMesh]` (a
+named error and exit code 2: `unsupported [fvOptions]` (option types or
+settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
+`[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
+(unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, plus the existing errors for unknown schemes, boundary
@@ -286,7 +288,8 @@ To see where the time goes, set `VELA_PROFILE`:
 - `pRefPoint` selects the cell whose centre is nearest the point.
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.
-- Not yet implemented: other turbulence models, LES, fvOptions, MRF,
+- fvOptions and MRF: see [fv-options.md](fv-options.md).
+- Not yet implemented: other turbulence models, LES,
   moving meshes, decomposed (multi-GPU) cases. Function objects: see
   [function-objects.md](function-objects.md). See the
   [roadmap](roadmap.md).

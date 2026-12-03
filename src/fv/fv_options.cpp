@@ -1,0 +1,667 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// fvOptions framework (selection, time limits, the option list) and the
+// general sources and constraints: scalar/vectorSemiImplicitSource,
+// meanVelocityForce, limitVelocity, velocityDampingConstraint and
+// scalar/vectorFixedValueConstraint. The behaviour follows the OpenFOAM v1912
+// user documentation and was checked against its solvers (tests/fvOptions).
+#include "vela/fv/fv_options.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <filesystem>
+#include <numeric>
+#include <ostream>
+#include <stdexcept>
+#include <type_traits>
+
+#include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::fv {
+
+namespace {
+
+std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : std::to_string(x); }
+
+}  // namespace
+
+// ============================================================== helpers
+
+namespace options_detail {
+
+label findCell(const OptionsHost& host, const Vec3& pt) {
+    const MeshGeometry& g = host.ctx.mesh().hostGeometry();
+    const PolyMesh& pm = host.polyMesh;
+    const label nc = pm.nCells;
+    std::vector<label> order(nc);
+    std::iota(order.begin(), order.end(), 0);
+    std::vector<scalar> d(nc);
+    for (label c = 0; c < nc; ++c) d[c] = magSqr(g.cellCentres[c] - pt);
+    const label nTry = std::min<label>(nc, 64);
+    std::partial_sort(order.begin(), order.begin() + nTry, order.end(),
+                      [&](label a, label b) { return d[a] < d[b] || (d[a] == d[b] && a < b); });
+    // Faces of each candidate: scan owner/neighbour once for the candidates.
+    std::vector<std::vector<label>> faces(nTry);
+    std::vector<label> slot(nc, -1);
+    for (label i = 0; i < nTry; ++i) slot[order[i]] = i;
+    for (label f = 0; f < pm.nFaces(); ++f) {
+        if (slot[pm.owner[f]] >= 0) faces[slot[pm.owner[f]]].push_back(f);
+        if (f < pm.nInternalFaces() && slot[pm.neighbour[f]] >= 0) faces[slot[pm.neighbour[f]]].push_back(f);
+    }
+    for (label i = 0; i < nTry; ++i) {
+        const label c = order[i];
+        bool inside = true;
+        for (label f : faces[i]) {
+            Vec3 n = g.faceAreas[f];
+            if (pm.owner[f] != c) n = -n;
+            if (dot(pt - g.faceCentres[f], n) > 0) {
+                inside = false;
+                break;
+            }
+        }
+        if (inside) return c;
+    }
+    return -1;
+}
+
+namespace {
+// Skips "name" and "[dims]" ahead of a dimensioned value.
+void skipDimensionedPrefix(io::TokenStream& ts) {
+    if (!ts.eof() && ts.peek().isWord()) ts.next();
+    if (!ts.eof() && ts.peek().isPunct('[')) io::readDimensions(ts);
+}
+}  // namespace
+
+Vec3 readDimensionedVector(const io::Dictionary& dict, const std::string& key) {
+    io::TokenStream ts(dict.lookupStream(key), dict.path() + "/" + key);
+    skipDimensionedPrefix(ts);
+    Vec3 v;
+    io::readValue(ts, v);
+    ts.expectEnd();
+    return v;
+}
+
+scalar readDimensionedScalar(const io::Dictionary& dict, const std::string& key) {
+    io::TokenStream ts(dict.lookupStream(key), dict.path() + "/" + key);
+    skipDimensionedPrefix(ts);
+    double v = 0;
+    io::readValue(ts, v);
+    ts.expectEnd();
+    return static_cast<scalar>(v);
+}
+
+namespace {
+Vec3 unit(const Vec3& v, const std::string& what) {
+    const scalar m = mag(v);
+    if (m < 1e-300) throw std::runtime_error(what + ": zero-length axis");
+    return v / m;
+}
+}  // namespace
+
+void readCoordinateSystem(const io::Dictionary& cs, Vec3& origin, Vec3& e1, Vec3& e2, Vec3& e3) {
+    origin = Vec3{};
+    cs.readIfPresent("origin", origin);
+    std::string csType = "cartesian";
+    cs.readIfPresent("type", csType);
+    if (csType != "cartesian" && csType != "coordinateSystem")
+        io::refuse("coordinateSystem", cs.path() + ": coordinate system type " + csType + " is not supported");
+    // The rotation: "rotation" (v1806+), "coordinateRotation" (older) or the
+    // axes written directly in the coordinate system dictionary.
+    const io::Dictionary* rd = cs.findDict("rotation");
+    if (!rd) rd = cs.findDict("coordinateRotation");
+    if (!rd) rd = &cs;
+    std::string rType = "axes";
+    rd->readIfPresent("type", rType);
+    if (rType != "axes" && rType != "axesRotation")
+        io::refuse("coordinateSystem", rd->path() + ": rotation type " + rType + " is not supported (use axes)");
+    const bool h1 = rd->found("e1"), h2 = rd->found("e2"), h3 = rd->found("e3");
+    if (h1 && h2) {
+        e1 = unit(rd->get<Vec3>("e1"), rd->path());
+        e3 = unit(cross(e1, rd->get<Vec3>("e2")), rd->path());
+        e2 = cross(e3, e1);
+    } else if (h2 && h3) {
+        e2 = unit(rd->get<Vec3>("e2"), rd->path());
+        e1 = unit(cross(e2, rd->get<Vec3>("e3")), rd->path());
+        e3 = cross(e1, e2);
+    } else if (h3 && h1) {
+        e3 = unit(rd->get<Vec3>("e3"), rd->path());
+        e2 = unit(cross(e3, rd->get<Vec3>("e1")), rd->path());
+        e1 = cross(e2, e3);
+    } else if (!h1 && !h2 && !h3 && rd == &cs) {
+        e1 = {1, 0, 0};
+        e2 = {0, 1, 0};
+        e3 = {0, 0, 1};
+    } else {
+        throw std::runtime_error(rd->path() + ": two of e1, e2, e3 are needed for an axes rotation");
+    }
+}
+
+}  // namespace options_detail
+
+// ============================================================== selection
+
+void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
+    mode = dict.get<std::string>("selectionMode");
+    const label nc = host.ctx.nCells();
+    cells.clear();
+    if (mode == "all") {
+        host.log << "    - selecting all cells\n";
+        cells.resize(nc);
+        std::iota(cells.begin(), cells.end(), 0);
+    } else if (mode == "cellZone") {
+        const std::string zn = dict.get<std::string>("cellZone");
+        host.log << "    - selecting cells using cellZone " << zn << "\n";
+        const io::Zone* z = nullptr;
+        for (const auto& cz : host.extras.cellZones)
+            if (cz.name == zn) z = &cz;
+        if (!z) throw std::runtime_error(dict.path() + ": cannot find cellZone " + zn);
+        cells = z->labels;
+    } else if (mode == "cellSet") {
+        const std::string sn = dict.get<std::string>("cellSet");
+        host.log << "    - selecting cells using cellSet " << sn << "\n";
+        const fs::path p = fs::path(io::polyMeshDir(host.caseDir)) / "sets" / sn;
+        if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
+            throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
+        cells = io::readSetLabels(p.string());
+        std::sort(cells.begin(), cells.end());
+    } else if (mode == "points") {
+        host.log << "    - selecting cells using points\n";
+        const auto pts = dict.get<std::vector<Vec3>>("points");
+        std::vector<bool> sel(nc, false);
+        for (const Vec3& p : pts) {
+            const label c = options_detail::findCell(host, p);
+            if (c >= 0) sel[c] = true;
+        }
+        for (label c = 0; c < nc; ++c)
+            if (sel[c]) cells.push_back(c);
+    } else {
+        io::refuse("fvOptions",
+                   dict.path() + ": selectionMode " + mode + " is not supported (all, cellZone, cellSet, points)");
+    }
+    for (label c : cells)
+        if (c < 0 || c >= nc) throw std::runtime_error(dict.path() + ": selected cell index out of range");
+    const auto& vol = host.ctx.mesh().hostGeometry().cellVolumes;
+    double sum = 0;
+    for (label c : cells) sum += vol[c];
+    V = static_cast<scalar>(sum);
+    dev.assign(cells);
+    host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
+}
+
+// ============================================================== option base
+
+FvOption::FvOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+    : name_(std::move(name)), type_(std::move(type)), dict_(&dict), coeffs_(&dict), host_(host) {
+    if (const io::Dictionary* c = dict.findDict(type_ + "Coeffs")) coeffs_ = c;
+    dict.readIfPresent("active", active_);
+    if (coeffs_->readIfPresent("timeStart", timeStart_)) duration_ = coeffs_->get<double>("duration");
+}
+
+bool FvOption::isActive() const {
+    if (!active_) return false;
+    if (timeStart_ < 0) return true;
+    const double t = host_.time();
+    return t >= timeStart_ && t <= timeStart_ + duration_;
+}
+
+label FvOption::applyToField(const std::string& field) const {
+    for (std::size_t i = 0; i < fieldNames_.size(); ++i)
+        if (fieldNames_[i] == field) return static_cast<label>(i);
+    return -1;
+}
+
+void FvOption::setFieldNames(std::vector<std::string> names) {
+    fieldNames_ = std::move(names);
+    applied_.assign(fieldNames_.size(), false);
+}
+
+// ============================================================== kernels
+
+namespace {
+
+// RHS += su (explicit, per unit volume) on the selected cells.
+template <class T>
+void addExplicitKernel(FvMatrix<T>& eqn, const CellSelection& sel, const T su) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    T* src = eqn.source().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            src[c] += v.m.V[c] * su;
+        });
+}
+
+// RHS += sp*psi, implicit where sp > 0 (OpenFOAM fvm::SuSp on the
+// right-hand side).
+template <class T>
+void addSuSpKernel(FvMatrix<T>& eqn, const CellSelection& sel, const scalar sp) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    T* src = eqn.source().data();
+    scalar* diag = eqn.ldu().diag().data();
+    const T* psi = eqn.psi().internal().data();
+    const scalar spPos = sp > 0 ? sp : scalar(0), spNeg = sp < 0 ? sp : scalar(0);
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            diag[c] -= v.m.V[c] * spPos;
+            src[c] += (v.m.V[c] * spNeg) * psi[c];
+        });
+}
+
+template <class T>
+void fillMaskKernel(Array<scalar>& mask, Array<T>& value, const CellSelection& sel, const T val) {
+    scalar* m = mask.data();
+    T* vv = value.data();
+    const label* cells = sel.dev.data();
+    parallel_for(
+        mask.size(), VELA_LAMBDA(label c) {
+            m[c] = 0;
+            vv[c] = val;
+        });
+    parallel_for(sel.size(), VELA_LAMBDA(label i) { m[cells[i]] = 1; });
+}
+
+void limitCellsKernel(Vec3* u, const label* cells, label n, scalar maxSqr) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar m2 = magSqr(u[c]);
+            if (m2 > maxSqr) u[c] *= std::sqrt(maxSqr / m2);
+        });
+}
+
+void limitFacesKernel(Vec3* ub, label b0, label n, scalar maxSqr) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const scalar m2 = magSqr(ub[b0 + k]);
+            if (m2 > maxSqr) ub[b0 + k] *= std::sqrt(maxSqr / m2);
+        });
+}
+
+label dampKernel(fvVectorMatrix& eqn, const CellSelection& sel, scalar UMax) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    scalar* diag = eqn.ldu().diag().data();
+    const Vec3* U = eqn.psi().internal().data();
+    Array<scalar> flag(sel.size());
+    scalar* fl = flag.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar magU = mag(U[c]);
+            scalar f = 0;
+            if (magU > UMax) {
+                const scalar l = ::cbrt(v.m.V[c]);
+                diag[c] += l * l * (magU - UMax);
+                f = 1;
+            }
+            fl[i] = f;
+        });
+    const scalar* cf = flag.data();
+    return static_cast<label>(parallel_sum<scalar>(sel.size(), VELA_LAMBDA(label i) { return cf[i]; }));
+}
+
+// Volume-weighted sums over the selection of flowDir.U and rAU.
+void meanVelocitySums(const FvView v, const CellSelection& sel, const Vec3* U, const scalar* rAU, Vec3 dir,
+                      scalar& sumU, scalar& sumR) {
+    const label* cells = sel.dev.data();
+    sumU = parallel_sum<scalar>(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            return dot(dir, U[c]) * v.m.V[c];
+        });
+    sumR = parallel_sum<scalar>(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            return rAU[c] * v.m.V[c];
+        });
+}
+
+void meanVelocityCorrectKernel(const CellSelection& sel, Vec3* U, const scalar* rAU, Vec3 dir, scalar dGradP) {
+    const label* cells = sel.dev.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            U[c] += dir * (rAU[c] * dGradP);
+        });
+}
+
+void reciprocalKernel(Array<scalar>& a) {
+    scalar* p = a.data();
+    parallel_for(a.size(), VELA_LAMBDA(label c) { p[c] = scalar(1) / p[c]; });
+}
+
+// ============================================================== options
+
+// scalarSemiImplicitSource / vectorSemiImplicitSource.
+template <class T>
+class SemiImplicitSource final : public FvOption {
+public:
+    SemiImplicitSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        const std::string vm = coeffs().get<std::string>("volumeMode");
+        if (vm == "absolute") {
+            VDash_ = sel_.V;
+        } else if (vm != "specific") {
+            throw std::runtime_error(coeffs().path() + "/volumeMode: " + vm + " (absolute or specific)");
+        }
+        const io::Dictionary& inj = coeffs().subDict("injectionRateSuSp");
+        std::vector<std::string> names;
+        for (const io::Entry* e : inj.entries()) {
+            e->markUsed();
+            names.push_back(e->keyword());
+            io::TokenStream ts(e->stream(), inj.path() + "/" + e->keyword());
+            ts.expectPunct('(');
+            T su{};
+            readOne(ts, su);
+            double sp = 0;
+            io::readValue(ts, sp);
+            ts.expectPunct(')');
+            ts.expectEnd();
+            Su_.push_back(su);
+            Sp_.push_back(static_cast<scalar>(sp));
+        }
+        setFieldNames(std::move(names));
+    }
+
+    void apply(FvMatrix<T>& eqn, label fi) {
+        addExplicitKernel(eqn, sel_, Su_[fi] / VDash_);
+        if (Sp_[fi] != 0) addSuSpKernel(eqn, sel_, Sp_[fi] / VDash_);
+    }
+    void addSup(fvScalarMatrix& eqn, label fi) override {
+        if constexpr (std::is_same_v<T, scalar>) apply(eqn, fi);
+    }
+    void addSup(fvVectorMatrix& eqn, label fi) override {
+        if constexpr (std::is_same_v<T, Vec3>) apply(eqn, fi);
+    }
+
+private:
+    static void readOne(io::TokenStream& ts, scalar& v) {
+        double d = 0;
+        io::readValue(ts, d);
+        v = static_cast<scalar>(d);
+    }
+    static void readOne(io::TokenStream& ts, Vec3& v) { io::readValue(ts, v); }
+
+    CellSelection sel_;
+    scalar VDash_ = 1;
+    std::vector<T> Su_;
+    std::vector<scalar> Sp_;
+};
+
+// scalarFixedValueConstraint / vectorFixedValueConstraint.
+template <class T>
+class FixedValueConstraint final : public FvOption {
+public:
+    FixedValueConstraint(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        const io::Dictionary& fv = coeffs().subDict("fieldValues");
+        std::vector<std::string> names;
+        for (const io::Entry* e : fv.entries()) {
+            names.push_back(e->keyword());
+            values_.push_back(fv.get<T>(e->keyword()));
+        }
+        setFieldNames(std::move(names));
+        mask_.resize(host.ctx.nCells());
+        value_.resize(host.ctx.nCells());
+    }
+
+    void apply(FvMatrix<T>& eqn, label fi) {
+        fillMaskKernel(mask_, value_, sel_, values_[fi]);
+        eqn.setValues(mask_, value_);
+    }
+    void constrain(fvScalarMatrix& eqn, label fi) override {
+        if constexpr (std::is_same_v<T, scalar>) apply(eqn, fi);
+    }
+    void constrain(fvVectorMatrix& eqn, label fi) override {
+        if constexpr (std::is_same_v<T, Vec3>) apply(eqn, fi);
+    }
+
+private:
+    CellSelection sel_;
+    std::vector<T> values_;
+    Array<scalar> mask_;
+    Array<T> value_;
+};
+
+class LimitVelocity final : public FvOption {
+public:
+    LimitVelocity(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        setFieldNames({coeffs().getOrDefault<std::string>("U", "U")});
+        max_ = coeffs().get<scalar>("max");
+    }
+    void correct(volVectorField& U) override {
+        const scalar maxSqr = max_ * max_;
+        limitCellsKernel(U.internal().data(), sel_.dev.data(), sel_.size(), maxSqr);
+        if (sel_.mode == "all") {
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const PatchField<Vec3>& pf = U.patchField(i);
+                if (pf.fixesValue() || pf.isEmpty() || pf.size() == 0) continue;
+                limitFacesKernel(U.boundary().data(), pf.boundaryStart(), pf.size(), maxSqr);
+            }
+        }
+    }
+
+private:
+    CellSelection sel_;
+    scalar max_ = 0;
+};
+
+class VelocityDampingConstraint final : public FvOption {
+public:
+    VelocityDampingConstraint(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        std::vector<std::string> names;
+        if (!coeffs().readIfPresent("UNames", names)) names = {coeffs().getOrDefault<std::string>("U", "U")};
+        setFieldNames(std::move(names));
+        UMax_ = coeffs().get<scalar>("UMax");
+    }
+    void constrain(fvVectorMatrix& eqn, label) override {
+        const label n = dampKernel(eqn, sel_, UMax_);
+        host_.log << type_ << ' ' << name_ << " damped " << n << " ("
+                  << fmtNum(host_, 100.0 * double(n) / double(host_.ctx.nCells())) << "%) of cells\n";
+    }
+
+private:
+    CellSelection sel_;
+    scalar UMax_ = 0;
+};
+
+class MeanVelocityForce final : public FvOption {
+public:
+    MeanVelocityForce(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        sel_.read(coeffs(), host_);
+        auto names = coeffs().get<std::vector<std::string>>("fields");
+        if (names.size() != 1)
+            throw std::runtime_error(coeffs().path() + "/fields: meanVelocityForce applies to one field");
+        setFieldNames(std::move(names));
+        Ubar_ = coeffs().get<Vec3>("Ubar");
+        coeffs().readIfPresent("relaxation", relaxation_);
+        flowDir_ = Ubar_ / mag(Ubar_);
+        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
+        if (fs::exists(props)) {
+            io::ParseOptions po;
+            po.caseDir = host.caseDir;
+            const io::Dictionary d = io::readDictionary(props.string(), po);
+            gradP0_ = d.get<scalar>("gradient");
+            host.log << "    Initial pressure gradient = " << fmtNum(host, gradP0_) << "\n\n";
+        }
+        rAU_.resize(host.ctx.nCells());
+    }
+
+    void addSup(fvVectorMatrix& eqn, label) override { addExplicitKernel(eqn, sel_, flowDir_ * (gradP0_ + dGradP_)); }
+    void constrain(fvVectorMatrix& eqn, label) override {
+        rAU_ = eqn.A();
+        reciprocalKernel(rAU_);
+        haveRAU_ = true;
+        gradP0_ += dGradP_;
+        dGradP_ = 0;
+    }
+    void correct(volVectorField& U) override {
+        if (!haveRAU_) return;
+        scalar sumU = 0, sumR = 0;
+        meanVelocitySums(host_.ctx.view(), sel_, U.internal().data(), rAU_.data(), flowDir_, sumU, sumR);
+        const scalar magUbarAve = sumU / sel_.V;
+        const scalar rAUave = sumR / sel_.V;
+        dGradP_ = relaxation_ * (mag(Ubar_) - magUbarAve) / rAUave;
+        meanVelocityCorrectKernel(sel_, U.internal().data(), rAU_.data(), flowDir_, dGradP_);
+        const scalar gradP = gradP0_ + dGradP_;
+        host_.log << "Pressure gradient source: uncorrected Ubar = " << fmtNum(host_, magUbarAve)
+                  << ", pressure gradient = " << fmtNum(host_, gradP) << "\n";
+    }
+    void write(const std::string& timeDir) const override {
+        const fs::path dir = fs::path(timeDir) / "uniform";
+        fs::create_directories(dir);
+        io::WriteOptions wo;
+        std::string s =
+            io::fileHeader("dictionary", fs::path(timeDir).filename().string() + "/uniform", name_ + "Properties", wo);
+        s += "gradient        ";
+        io::appendScalar(s, gradP0_ + dGradP_, 0);
+        s += ";\n\n" + io::fileFooter();
+        io::writeFileContents((dir / (name_ + "Properties")).string(), s, false);
+    }
+
+private:
+    CellSelection sel_;
+    Vec3 Ubar_, flowDir_;
+    scalar relaxation_ = 1, gradP0_ = 0, dGradP_ = 0;
+    Array<scalar> rAU_;
+    bool haveRAU_ = false;
+};
+
+}  // namespace
+
+// ============================================================== list
+
+std::vector<std::string> supportedFvOptionTypes() {
+    return {"scalarSemiImplicitSource",   "vectorSemiImplicitSource",
+            "scalarFixedValueConstraint", "vectorFixedValueConstraint",
+            "meanVelocityForce",          "limitVelocity",
+            "velocityDampingConstraint",  "explicitPorositySource",
+            "actuationDiskSource",        "rotorDisk"};
+}
+
+FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
+    const fs::path c(host.caseDir);
+    std::string file;
+    for (const char* f : {"constant/fvOptions", "system/fvOptions"}) {
+        if (fs::exists(c / f)) {
+            file = f;
+            break;
+        }
+    }
+    if (file.empty()) return;
+    io::ParseOptions po;
+    po.caseDir = host.caseDir;
+    dict_ = io::readDictionary((c / file).string(), po);
+    io::notices().watch(dict_, file);
+    host_.log << "Creating finite volume options from \"" << file << "\"\n\n";
+    for (const io::Entry* e : dict_.entries()) {
+        if (!e->isDict()) continue;
+        e->markUsed();
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.get<std::string>("type");
+        host_.log << "Selecting finite volume options type " << type << "\n";
+        host_.log << "    Source: " << e->keyword() << "\n";
+        std::unique_ptr<FvOption> o;
+        const std::string& n = e->keyword();
+        if (type == "scalarSemiImplicitSource") {
+            o = std::make_unique<SemiImplicitSource<scalar>>(n, type, d, host_);
+        } else if (type == "vectorSemiImplicitSource") {
+            o = std::make_unique<SemiImplicitSource<Vec3>>(n, type, d, host_);
+        } else if (type == "scalarFixedValueConstraint") {
+            o = std::make_unique<FixedValueConstraint<scalar>>(n, type, d, host_);
+        } else if (type == "vectorFixedValueConstraint") {
+            o = std::make_unique<FixedValueConstraint<Vec3>>(n, type, d, host_);
+        } else if (type == "limitVelocity") {
+            o = std::make_unique<LimitVelocity>(n, type, d, host_);
+        } else if (type == "velocityDampingConstraint") {
+            o = std::make_unique<VelocityDampingConstraint>(n, type, d, host_);
+        } else if (type == "meanVelocityForce") {
+            o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
+        } else {
+            o = makeSourceOption(n, type, d, host_);
+        }
+        if (!o) {
+            std::string list;
+            for (const auto& t : supportedFvOptionTypes()) list += (list.empty() ? "" : ", ") + t;
+            io::refuse("fvOptions", file + ": " + n + " has type " + type +
+                                        ", which VelaCFD does not implement (supported: " + list + ")");
+        }
+        options_.push_back(std::move(o));
+    }
+    host_.log << "\n";
+}
+
+FvOptions::~FvOptions() = default;
+
+namespace {
+template <class Fn>
+void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& field, Fn fn) {
+    for (auto& o : opts) {
+        if (!o->isActive()) continue;
+        const label fi = o->applyToField(field);
+        if (fi < 0) continue;
+        o->applied()[fi] = true;
+        fn(*o, fi);
+    }
+}
+}  // namespace
+
+void FvOptions::addSup(fvVectorMatrix& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+}
+void FvOptions::addSup(fvScalarMatrix& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+}
+void FvOptions::constrain(fvVectorMatrix& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
+}
+void FvOptions::constrain(fvScalarMatrix& eqn) {
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
+}
+void FvOptions::correct(volVectorField& psi) {
+    forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
+}
+void FvOptions::correct(volScalarField& psi) {
+    forField(options_, psi.name(), [&](FvOption& o, label) { o.correct(psi); });
+}
+
+void FvOptions::write(const std::string& timeDir) const {
+    for (const auto& o : options_) o->write(timeDir);
+}
+
+std::vector<const volVectorField*> FvOptions::outputFields() const {
+    std::vector<const volVectorField*> out;
+    for (const auto& o : options_)
+        if (const volVectorField* f = o->outputField()) out.push_back(f);
+    return out;
+}
+
+void FvOptions::checkApplied() {
+    if (checked_) return;
+    checked_ = true;
+    for (auto& o : options_) {
+        for (std::size_t i = 0; i < o->fieldNames().size(); ++i) {
+            if (!o->applied()[i])
+                host_.log << "--> FOAM Warning : Source " << o->name() << " defined for field " << o->fieldNames()[i]
+                          << " but never used\n";
+        }
+    }
+}
+
+}  // namespace vela::fv

@@ -67,13 +67,17 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
 }
 
 void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
+    // fvOptions sources enter before relaxation, constraints after it.
+    svc_.addSources(eqn);
     const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", eqn.psi().name(), finalIter);
     if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+    svc_.constrain(eqn);
 }
 
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+    svc_.correctField(eqn.psi());
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
