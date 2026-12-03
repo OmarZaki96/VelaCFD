@@ -12,6 +12,7 @@
 
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
+#include "vela/core/exec.hpp"
 #endif
 
 namespace vela::mem {
@@ -36,6 +37,37 @@ bool usePool() {
     }();
     return use;
 }
+
+// While this thread records a graph (CapturedGraph, DeviceLoop), the
+// capture mode is ThreadLocal, under which a real driver rejects
+// allocations and copies outside the captured stream ("operation not
+// permitted when stream is capturing"); some virtualised drivers accept
+// them. Data built lazily on first use (a colouring, a cache) may still
+// allocate and upload then, so these calls run in relaxed mode: they
+// execute at once, ahead of the graph, and are not recorded. Code inside a
+// recording must still never free memory the recorded kernels use, nor read
+// device results back.
+class RelaxedCapture {
+public:
+    RelaxedCapture() { cudaThreadExchangeStreamCaptureMode(&mode_); }
+    ~RelaxedCapture() { cudaThreadExchangeStreamCaptureMode(&mode_); }
+    RelaxedCapture(const RelaxedCapture&) = delete;
+    RelaxedCapture& operator=(const RelaxedCapture&) = delete;
+
+private:
+    cudaStreamCaptureMode mode_ = cudaStreamCaptureModeRelaxed;
+};
+
+// Waits for all device work, or (while recording a graph, when that is not
+// allowed) for the work on the legacy default stream only.
+void syncOutsideCapture() {
+    if (vela::detail::capturing()) {
+        RelaxedCapture relaxed;
+        VELA_CUDA_CHECK(cudaStreamSynchronize(cudaStreamLegacy));
+    } else {
+        VELA_CUDA_CHECK(cudaDeviceSynchronize());
+    }
+}
 }  // namespace
 #endif
 
@@ -47,6 +79,7 @@ TransferCounters& transferCounters() {
 namespace {
 #if defined(VELA_ENABLE_CUDA)
 void* deviceAllocate(std::size_t bytes) {
+    RelaxedCapture relaxed;
     void* p = nullptr;
     const cudaError_t e = usePool() ? cudaMallocAsync(&p, bytes, cudaStreamLegacy) : cudaMalloc(&p, bytes);
     if (e != cudaSuccess) {
@@ -57,6 +90,7 @@ void* deviceAllocate(std::size_t bytes) {
 }
 
 void deviceFree(void* p) noexcept {
+    RelaxedCapture relaxed;
     if (usePool()) {
         cudaFreeAsync(p, cudaStreamLegacy);
     } else {
@@ -104,7 +138,7 @@ void* allocateImpl(std::size_t bytes) {
     void* p = deviceAllocate(size);
     if (!p) {  // out of memory: return the cached blocks and retry once
         c.releaseAll();
-        VELA_CUDA_CHECK(cudaDeviceSynchronize());
+        syncOutsideCapture();
         p = deviceAllocate(size);
         if (!p) throw std::bad_alloc();
     }
@@ -141,6 +175,9 @@ void deallocateImpl(void* ptr) noexcept {
 // Under VELA_PROFILE=2, runs f, waits for the device and records the time.
 template <class F>
 auto timed(const char* name, F f) {
+#if defined(VELA_ENABLE_CUDA)
+    if (vela::detail::capturing()) return f();  // no device-wide waits while recording
+#endif
     if (!prof::kernelTiming()) return f();
     synchronize();
     const auto t0 = std::chrono::steady_clock::now();
@@ -179,7 +216,10 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
     ++transferCounters().hostToDevice;
     transferCounters().hostToDeviceBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
-    timed("mem::copyHostToDevice", [&] { VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice)); });
+    timed("mem::copyHostToDevice", [&] {
+        RelaxedCapture relaxed;
+        VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyHostToDevice));
+    });
 #else
     std::memcpy(dst, src, bytes);
 #endif
@@ -189,7 +229,10 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
     ++transferCounters().deviceToHost;
     transferCounters().deviceToHostBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
-    timed("mem::copyDeviceToHost", [&] { VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost)); });
+    timed("mem::copyDeviceToHost", [&] {
+        RelaxedCapture relaxed;
+        VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToHost));
+    });
 #else
     std::memcpy(dst, src, bytes);
 #endif
@@ -197,7 +240,10 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
 
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
 #if defined(VELA_ENABLE_CUDA)
-    timed("mem::copyDeviceToDevice", [&] { VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice)); });
+    timed("mem::copyDeviceToDevice", [&] {
+        RelaxedCapture relaxed;
+        VELA_CUDA_CHECK(cudaMemcpy(dst, src, bytes, cudaMemcpyDeviceToDevice));
+    });
 #else
     std::memcpy(dst, src, bytes);
 #endif

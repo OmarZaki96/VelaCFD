@@ -781,9 +781,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 
 void GAMGHierarchy::update(const LduMatrix& A) {
     if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) {
-        auto t0 = std::chrono::steady_clock::now();
         agglomerate(A);
-        fprintf(stderr, "AGG %g s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     }
     fine_ = &A;
 
@@ -826,6 +824,9 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     A.cacheRowValues();
     for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheRowValues();
     updateCoarsest();
+    // Build the lazily computed colourings now: the V-cycle is recorded as
+    // a graph, and nothing may allocate or copy to the device while recording.
+    for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
 }

@@ -85,6 +85,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `Release` workflow can be run manually from `main` with a tag name;
   it then creates the tag itself before publishing.
 
+### Fixed
+
+- CUDA runs on NVIDIA's standard driver: the first solve no longer fails
+  with "operation not permitted when stream is capturing" (or a crash in
+  `cudaGraphDestroy`). Matrix colourings are built before solver loops and
+  V-cycles are recorded as CUDA graphs, device allocations and copies that
+  still happen during a recording run in relaxed capture mode, and the
+  error paths of graph recording no longer destroy graphs the driver
+  already invalidated. Virtualised drivers had accepted these calls.
+
 ## [0.1.0] - 2026-12-03
 
 First release: incompressible steady and transient flow on the GPU, running
