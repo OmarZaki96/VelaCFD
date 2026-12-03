@@ -40,13 +40,25 @@ FvMesh::FvMesh(const PolyMesh& mesh)
     }
 
     // Cell -> faces CSR, faces of each cell in increasing face order.
+    // Faces of empty patches are left out: they carry no flux and every
+    // consumer weighted them by zero (FvView::boundaryActive), so dropping
+    // them only saves work (2D cases have about as many empty faces as
+    // internal ones).
+    std::vector<char> listed(nFaces_, 1);
+    for (const Patch& p : patches_) {
+        if (p.type != "empty") continue;
+        for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
+    }
     std::vector<label> offsets(nCells_ + 1, 0);
-    for (label f = 0; f < nFaces_; ++f) ++offsets[mesh.owner[f] + 1];
+    for (label f = 0; f < nFaces_; ++f) {
+        if (listed[f]) ++offsets[mesh.owner[f] + 1];
+    }
     for (label f = 0; f < nInternalFaces_; ++f) ++offsets[mesh.neighbour[f] + 1];
     for (label c = 0; c < nCells_; ++c) offsets[c + 1] += offsets[c];
     std::vector<label> cellFaces(offsets.back());
     std::vector<label> fill(offsets.begin(), offsets.end() - 1);
     for (label f = 0; f < nFaces_; ++f) {
+        if (!listed[f]) continue;
         cellFaces[fill[mesh.owner[f]]++] = f;
         if (f < nInternalFaces_) cellFaces[fill[mesh.neighbour[f]]++] = f;
     }
