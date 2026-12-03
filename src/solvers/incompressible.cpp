@@ -15,6 +15,7 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
@@ -129,6 +130,47 @@ private:
     IncompressibleSolver& s_;
 };
 
+// What function objects read from the solver.
+class IncompressibleSolver::FunctionObjectHost final : public functionObjects::Host {
+public:
+    explicit FunctionObjectHost(IncompressibleSolver& s) : s_(s) {}
+    const io::Case& caseRef() const override { return s_.case_; }
+    const fv::FvContext& context() const override { return *s_.ctx_; }
+    const PolyMesh& polyMesh() const override { return *s_.polyMesh_; }
+    const fv::FvSchemes& schemes() const override { return s_.schemes_; }
+    std::ostream& log() override { return s_.log_; }
+    std::string num(double x) const override { return s_.num(x); }
+    double time() const override { return s_.time_->value(); }
+    const std::string& timeName() const override { return s_.time_->timeName(); }
+    long long timeIndex() const override { return s_.time_->timeIndex(); }
+    const std::string& startTimeName() const override { return s_.startTimeName_; }
+    double startTime() const override { return s_.startTimeValue_; }
+    bool writeTime() const override { return s_.time_->writeTime(); }
+    double deltaT() const override { return s_.time_->deltaT(); }
+    double deltaT0() const override { return s_.time_->deltaT0(); }
+    bool transient() const override { return s_.algorithm_ != "SIMPLE"; }
+    const fv::volVectorField& U() const override { return *s_.U_; }
+    const fv::volScalarField& p() const override { return *s_.p_; }
+    const fv::surfaceScalarField& phi() const override { return *s_.phi_; }
+    const models::IncompressibleMomentumTransport& turbulence() const override { return *s_.turbulence_; }
+    scalar nu() const override { return s_.nu_; }
+    const fv::volScalarField* findScalarField(const std::string& name) const override {
+        if (name == s_.p_->name()) return s_.p_.get();
+        return s_.turbulence_->findField(name);
+    }
+    linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
+    // Solves of function objects do not take part in residualControl
+    // (OpenFOAM checks it before function objects run).
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { s_.logSolve(perf, false); }
+    const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
+        const override {
+        return s_.solverPerf_;
+    }
+
+private:
+    IncompressibleSolver& s_;
+};
+
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
     : log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
@@ -149,9 +191,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         }
     }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+    startTimeName_ = t0.name;
+    startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
     const PolyMesh& pm = case_.readMesh();
+    polyMesh_ = &pm;
     mesh_ = std::make_unique<FvMesh>(pm);
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
     ctx_->registry().setTime(t0.value);
@@ -286,15 +331,37 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
         log_ << p.str(logPrecision()) << "\n";
         maxInit = std::max(maxInit, p.initialResidual);
     }
-    if (record && !perfs.empty()) {
+    if (!perfs.empty()) {
         // Field name without component suffix.
         std::string n = perfs.front().fieldName;
         if (perfs.size() > 1 || (n.size() > 1 && (n.back() == 'x' || n.back() == 'y' || n.back() == 'z') &&
                                  n.substr(0, n.size() - 1) == U_->name())) {
             n = U_->name();
         }
-        residuals_.emplace(n, maxInit);
+        if (record) residuals_.emplace(n, maxInit);
+        solverPerf_[n].push_back(perfs);
     }
+}
+
+void IncompressibleSolver::clearSolverRecords() {
+    residuals_.clear();
+    solverPerf_.clear();
+}
+
+void IncompressibleSolver::startFunctionObjects() {
+    foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
+    resetProfileMark();
+}
+
+void IncompressibleSolver::executeFunctionObjects() {
+    if (!functionObjects_ || functionObjects_->empty()) return;
+    functionObjects_->execute();
+    profileMark("function objects");
+}
+
+void IncompressibleSolver::endFunctionObjects() {
+    if (functionObjects_) functionObjects_->end();
 }
 
 void IncompressibleSolver::logExecutionTime() {
@@ -693,6 +760,9 @@ void IncompressibleSolver::writeFields() {
     data.push_back(toFieldData(*p_, pdata_));
     data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
     for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    if (functionObjects_) {
+        for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
+    }
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());

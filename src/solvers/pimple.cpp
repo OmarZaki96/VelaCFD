@@ -47,7 +47,7 @@ void PimpleSolver::setDeltaT(bool initial) {
 }
 
 void PimpleSolver::step() {
-    residuals_.clear();
+    clearSolverRecords();
     storeOldTimes();
     const io::Dictionary& d = dict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
@@ -83,6 +83,7 @@ int PimpleSolver::run() {
     log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
     setDeltaT(true);
     log_ << "\nStarting time loop\n\n" << std::flush;
+    startFunctionObjects();
     while (time_->running()) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
@@ -93,10 +94,13 @@ int PimpleSolver::run() {
         profileMark("other (logging, time control)");
         step();
         ++nIterations_;
-        if (nIterations_ == 1) reportNotices(true);
         if (time_->writeTime()) writeFields();
         logExecutionTime();
+        executeFunctionObjects();
+        // Every keyword, function objects' included, has been read now.
+        if (nIterations_ == 1) reportNotices(true);
     }
+    endFunctionObjects();
     reportNotices(true);  // runs shorter than the usual scan point
     logTimingSummary();
     io::notices().printSummary(log_);

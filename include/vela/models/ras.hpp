@@ -64,6 +64,9 @@ public:
     explicit EddyViscosity(const ModelContext& mc);
     const fv::volScalarField& nuEff() const override { return nuEff_; }
     const fv::volScalarField& nut() const { return nut_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        return name == "nut" ? &nut_ : IncompressibleMomentumTransport::findField(name);
+    }
 
     // Building blocks for the derived models. Public because nvcc does not
     // allow device lambdas in private or protected member functions.
@@ -121,6 +124,11 @@ public:
 
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField& epsilon() const { return epsilon_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "k") return &k_;
+        if (name == "epsilon") return &epsilon_;
+        return EddyViscosity::findField(name);
+    }
 
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
@@ -150,6 +158,11 @@ public:
 
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField& omega() const { return omega_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "k") return &k_;
+        if (name == "omega") return &omega_;
+        return EddyViscosity::findField(name);
+    }
     // Wall distance on cells and boundary faces.
     const Array<scalar>& yCells() const { return yCells_; }
     const Array<scalar>& yBoundary() const { return yBoundary_; }

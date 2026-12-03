@@ -341,19 +341,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
                           "decomposed data is not read; the case runs on the reconstructed mesh on one GPU");
     }
 
-    // Function objects do not change the solution; report each one.
-    if (const Entry* f = control.findEntry("functions", false, false)) {
-        if (f->isDict()) {
-            for (const Entry* e : f->dict().entries()) {
-                e->markUsed();
-                std::string type;
-                if (e->isDict()) e->dict().readIfPresent("type", type);
-                notices().ignored(control.sourceName(), "functions/" + e->keyword(),
-                                  "function object" + (type.empty() ? std::string() : " of type " + type) +
-                                      " is not run (function objects are planned for 0.2)");
-            }
-        }
-    }
+    // Function objects are read (and unknown types reported) by
+    // functionObjects::FunctionObjectList when the time loop starts.
     notices().ignored(control, "libs", "OpenFOAM libraries cannot be loaded; VelaCFD has its own implementations");
 }
 

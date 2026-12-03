@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validates the function objects (forces, forceCoeffs, scalarTransport,
+# solverInfo, yPlus, wallShearStress) against a real OpenFOAM installation:
+# the same case runs in OpenFOAM and VelaCFD with tight linear-solver
+# tolerances, and the postProcessing/ files, the scalar field and the yPlus
+# and wallShearStress fields are compared.
+#
+# OpenFOAM v1912 as packaged by Ubuntu 24.04 aborts in
+# functionObjectList::read() (dictionary::digest() fails on its SHA1
+# stream). The script works around that with a small LD_PRELOAD library that
+# returns a fixed digest (only used to detect changed function-object
+# dictionaries).
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/functionObjects/openfoam_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v simpleFoam >/dev/null || { echo "OpenFOAM is not sourced (simpleFoam not found)"; exit 1; }
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/incompressible/simpleFoam/pitzDaily" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v simpleFoam), tutorials: $TUT, work dir: $WORK"
+
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+of() { LD_PRELOAD="$PRELOAD" "$@"; }
+
+fd() { foamDictionary "$@" >/dev/null; }
+tight() {  # case, solver dictionary keys...
+    local c=$1; shift
+    for k in "$@"; do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+}
+newCase() {  # src dst
+    rm -rf "$2"
+    cp -r "$1" "$2"
+    chmod -R u+w "$2"
+    rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/postProcessing
+}
+scalarField() {  # file, then "patch type" lines
+    local f=$1; shift
+    {
+        echo 'FoamFile { version 2.0; format ascii; class volScalarField; object s; }'
+        echo 'dimensions [0 0 0 0 0 0 0];'
+        echo 'internalField uniform 0;'
+        echo 'boundaryField {'
+        for p in "$@"; do echo "    $p"; done
+        echo '}'
+    } > "$f"
+}
+# Non-uniform smooth initial scalar s = 0.5 + 0.3 sin(kx x) cos(ky y): with a
+# uniform start the limitedLinear limiter depends on the sign of round-off
+# in the gradient, which differs between the codes.
+smoothScalar() {  # case kx ky
+    (cd "$1" && of postProcess -func writeCellCentres -time 0 > log.writeCellCentres 2>&1)
+    python3 - "$1/0/C" "$1/0/s" "$2" "$3" <<'PY'
+import math, re, sys
+c, s, kx, ky = sys.argv[1], sys.argv[2], float(sys.argv[3]), float(sys.argv[4])
+txt = open(c).read()
+m = re.search(r"internalField\s+nonuniform\s+List<vector>\s*(\d+)\s*\(", txt)
+pts = re.findall(r"\(([^()]+)\)", txt[m.end():])[: int(m.group(1))]
+vals = []
+for p in pts:
+    x, y, _ = map(float, p.split())
+    vals.append("%.15g" % (0.5 + 0.3 * math.sin(kx * x) * math.cos(ky * y)))
+f = open(s).read()
+f = f.replace("internalField uniform 0;", "internalField nonuniform List<scalar> %d\n(\n%s\n);" % (len(vals), "\n".join(vals)))
+open(s, "w").write(f)
+PY
+    rm -f "$1"/0/C "$1"/0/Cx "$1"/0/Cy "$1"/0/Cz
+}
+setFunctions() {  # case, functions dictionary body
+    fd -entry functions -remove "$1/system/controlDict" || true
+    printf 'functions\n{\n%s\n}\n' "$2" >> "$1/system/controlDict"
+}
+
+fail=0
+run() {  # name ofSolver velaSolver time patchFields...
+    local name=$1 ofSolver=$2 velaSolver=$3 t=$4; shift 4
+    local c="$WORK/$name" v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    (cd "$c" && of $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    # -strict: every function-object keyword must be read and honoured.
+    "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1 ||
+        { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; return; }
+    echo "== $name (vela -strict as $ofSolver)"
+    python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time "$t" --patch-fields "$@" || fail=1
+    python3 "$HERE/../solvers/compare_fields.py" "$v/$t" "$c/$t" 1e-6 s || fail=1
+    # Must-fail control: nu changed by 0.1% must fail the comparison.
+    python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
+    "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 ||
+        { echo "$name: control run failed"; fail=1; return; }
+    if python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 --time "$t" --patch-fields "$@" \
+        > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+
+# --- pitzDaily, simpleFoam, k-epsilon --------------------------------------
+# From a non-uniform start (3 OpenFOAM iterations with upwind k and epsilon),
+# as in tests/solvers/openfoam_validation.sh, then 10 iterations with the
+# tutorial schemes and the function objects.
+s="$WORK/pitzDailyStart"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$s"
+fd -entry functions -remove "$s/system/controlDict" || true
+tight "$s" p '"(U|k|epsilon|omega|f|v2)"'
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$s/system/fvSchemes"
+fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$s/system/fvSchemes"
+fd -entry endTime -set 3 "$s/system/controlDict"
+fd -entry writeInterval -set 3 "$s/system/controlDict"
+(cd "$s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyStart: simpleFoam failed"; tail "$s/log.simpleFoam"; exit 1; }
+
+c="$WORK/pitzDaily"
+newCase "$s" "$c"
+rm -rf "$c/0" && cp -r "$s/3" "$c/0" && rm -rf "$c/0/uniform"
+cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(phi,s)" -add "bounded Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry 'solvers/"(U|k|epsilon|omega|f|v2|s)"' -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+fd -entry endTime -set 10 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+scalarField "$c/0/s" 'inlet { type fixedValue; value uniform 1; }' \
+    'outlet { type inletOutlet; inletValue uniform 0; value uniform 0; }' \
+    'upperWall { type zeroGradient; }' 'lowerWall { type zeroGradient; }' 'frontAndBack { type empty; }'
+(cd "$c" && blockMesh > log.blockMesh 2>&1)
+smoothScalar "$c" 40 60
+setFunctions "$c" '
+    forces1 { type forces; libs ("libforces.so"); patches (lowerWall); rho rhoInf; rhoInf 1.2; CofR (0.1 0 0); pRef 3; }
+    coeffs1
+    {
+        type forceCoeffs; libs ("libforces.so"); patches (wall); rho rhoInf; rhoInf 1.2; CofR (0.05 0.01 0);
+        liftDir (-0.6 0.8 0); dragDir (0.8 0.6 0); pitchAxis (0 0 1); magUInf 10; lRef 0.1; Aref 0.001;
+        writeControl timeStep; writeInterval 2;
+    }
+    s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 1e-4; }
+    info { type solverInfo; libs ("libutilityFunctionObjects.so"); fields (p U k epsilon); }
+    yPlus1 { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
+
+# --- lid-driven cavity, pimpleFoam (PISO, 2 correctors) --------------------
+c="$WORK/cavity"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+fd -entry transportModel -add Newtonian "$c/constant/transportProperties"
+fd -entry "divSchemes/div((nuEff*dev2(T(grad(U)))))" -add "Gauss linear" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(phi,s)" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry PISO -remove "$c/system/fvSolution"
+fd -entry PIMPLE -add "{ nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }" "$c/system/fvSolution"
+fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-05; relTol 0; }' "$c/system/fvSolution"
+fd -entry solvers/s -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; }' "$c/system/fvSolution"
+tight "$c" p pFinal U UFinal
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+scalarField "$c/0/s" 'movingWall { type fixedValue; value uniform 1; }' 'fixedWalls { type zeroGradient; }' \
+    'frontAndBack { type empty; }'
+(cd "$c" && blockMesh > log.blockMesh 2>&1)
+smoothScalar "$c" 30 20
+setFunctions "$c" '
+    forces1 { type forces; libs ("libforces.so"); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0); writeControl timeStep; writeInterval 3; }
+    coeffs1
+    {
+        type forceCoeffs; libs ("libforces.so"); patches (movingWall fixedWalls); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0);
+        liftDir (0 1 0); dragDir (1 0 0); magUInf 1; lRef 0.1; Aref 0.001;
+    }
+    s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 1e-3; }
+    info { type solverInfo; libs ("libutilityFunctionObjects.so"); fields (U p); }
+    wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); patches (movingWall); }'
+run cavity pimpleFoam velaPimple 0.1 wallShearStress
+
+[ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
+exit "$fail"

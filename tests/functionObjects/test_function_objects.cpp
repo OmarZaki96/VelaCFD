@@ -1,0 +1,270 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Function objects on a plane Poiseuille channel (SIMPLE): forces balance
+// the pressure drop, the wall shear stress is G H/2, y+ follows from it, a
+// passive scalar fed with 1 at the inlet fills the channel, and the
+// postProcessing/ tables have OpenFOAM's layout. Comparisons with OpenFOAM
+// itself are in openfoam_validation.sh.
+#include <cmath>
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
+#include "io/io_test_util.hpp"
+#include "vela/functionObjects/function_object.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/mesh/box_mesh.hpp"
+#include "vela/solvers/incompressible.hpp"
+
+using namespace vela;
+using vela::test::TempDir;
+using vela::test::writeText;
+
+namespace {
+
+std::string header(const std::string& cls, const std::string& loc, const std::string& obj) {
+    return "FoamFile\n{\n    version 2.0;\n    format ascii;\n    class " + cls + ";\n    location \"" + loc +
+           "\";\n    object " + obj + ";\n}\n";
+}
+
+// OpenFOAM pads names to the column width, writePrecision + 8 (16 here).
+std::string pad(const std::string& s, std::size_t n) { return s + std::string(n - s.size(), ' '); }
+
+std::vector<std::string> lines(const std::string& path) {
+    std::ifstream in(path);
+    std::vector<std::string> out;
+    for (std::string l; std::getline(in, l);) out.push_back(l);
+    return out;
+}
+
+// Numbers of the last data row of a .dat file (parentheses removed).
+std::vector<double> lastRow(const std::string& path) {
+    const auto ls = lines(path);
+    std::vector<double> v;
+    if (ls.empty()) return v;
+    std::string l = ls.back();
+    for (char& ch : l) {
+        if (ch == '(' || ch == ')' || ch == '\t') ch = ' ';
+    }
+    std::istringstream is(l);
+    for (std::string t; is >> t;) {
+        try {
+            v.push_back(std::stod(t));
+        } catch (...) {
+        }
+    }
+    return v;
+}
+
+void writeChannel(const std::string& c, const std::string& functions) {
+    PolyMesh m = makeBoxMesh(10, 20, 1, {1, 0.1, 0.01});
+    const char* names[6][2] = {{"inlet", "patch"}, {"outlet", "patch"},       {"walls", "wall"},
+                               {"walls", "wall"},  {"frontAndBack", "empty"}, {"frontAndBack", "empty"}};
+    for (std::size_t i = 0; i < m.patches.size(); ++i) {
+        m.patches[i].name = names[i][0];
+        m.patches[i].type = names[i][1];
+    }
+    std::vector<Patch> merged;
+    for (const Patch& p : m.patches) {
+        if (!merged.empty() && merged.back().name == p.name) {
+            merged.back().size += p.size;
+        } else {
+            merged.push_back(p);
+        }
+    }
+    m.patches = merged;
+    io::writePolyMesh(m, io::polyMeshDir(c));
+    writeText(c + "/system/controlDict", header("dictionary", "system", "controlDict") +
+                                             "application simpleFoam;\nstartFrom startTime;\nstartTime 0;\n"
+                                             "stopAt endTime;\nendTime 3000;\ndeltaT 1;\nwriteControl timeStep;\n"
+                                             "writeInterval 3000;\nwriteFormat ascii;\nwritePrecision 8;\n"
+                                             "functions\n{\n" +
+                                             functions + "}\n");
+    writeText(c + "/system/fvSchemes",
+              header("dictionary", "system", "fvSchemes") +
+                  "ddtSchemes { default steadyState; }\ngradSchemes { default Gauss linear; }\n"
+                  "divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U);\n"
+                  "    div(phi,s) bounded Gauss upwind; div((nuEff*dev2(T(grad(U))))) Gauss linear; }\n"
+                  "laplacianSchemes { default Gauss linear corrected; }\n"
+                  "interpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n");
+    const bool dp64 = vela::test::tol(1, 0) == 1;
+    const std::string lsTol = dp64 ? "1e-10; maxIter 1000" : "1e-5; maxIter 50";
+    writeText(c + "/system/fvSolution",
+              header("dictionary", "system", "fvSolution") +
+                  "solvers\n{\n    p { solver GAMG; smoother GaussSeidel; tolerance " + lsTol +
+                  "; relTol 0.05; }\n"
+                  "    \"U|s\" { solver smoothSolver; smoother symGaussSeidel; tolerance " +
+                  lsTol + "; relTol 0.1; }\n}\n" + "SIMPLE { nNonOrthogonalCorrectors 0; consistent yes;" +
+                  (dp64 ? " residualControl { p 1e-7; }" : "") + " }\nrelaxationFactors { equations { U 0.9; } }\n");
+    writeText(c + "/constant/transportProperties",
+              header("dictionary", "constant", "transportProperties") + "transportModel Newtonian;\nnu 0.01;\n");
+    writeText(c + "/0/U", header("volVectorField", "0", "U") +
+                              "dimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n"
+                              "    inlet { type zeroGradient; }\n    outlet { type zeroGradient; }\n"
+                              "    walls { type noSlip; }\n    frontAndBack { type empty; }\n}\n");
+    writeText(c + "/0/p", header("volScalarField", "0", "p") +
+                              "dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n"
+                              "    inlet { type fixedValue; value uniform 1; }\n"
+                              "    outlet { type fixedValue; value uniform 0; }\n"
+                              "    walls { type zeroGradient; }\n    frontAndBack { type empty; }\n}\n");
+    writeText(c + "/0/s", header("volScalarField", "0", "s") +
+                              "dimensions [0 0 0 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n"
+                              "    inlet { type fixedValue; value uniform 1; }\n"
+                              "    outlet { type zeroGradient; }\n"
+                              "    walls { type zeroGradient; }\n    frontAndBack { type empty; }\n}\n");
+}
+
+void testChannel() {
+    TempDir dir("foChannel");
+    const std::string c = dir.str();
+    writeChannel(c,
+                 "    walls1 { type forces; patches (walls); rho rhoInf; rhoInf 2; CofR (0 0 0); }\n"
+                 "    all1 { type forces; patches (\".*\"); rho rhoInf; rhoInf 2; CofR (0.5 0.05 0); }\n"
+                 "    coeffs { type forceCoeffs; patches (wall); rho rhoInf; rhoInf 2; CofR (0 0 0);\n"
+                 "        dragDir (1 0 0); liftDir (0 1 0); magUInf 1; lRef 1; Aref 0.01; }\n"
+                 "    s1 { type scalarTransport; field s; D 1e-3; }\n"
+                 "    info { type solverInfo; fields (U p s); }\n"
+                 "    res { type residuals; fields (p U); }\n"
+                 "    yp { type yPlus; writeControl writeTime; }\n"
+                 "    wss { type wallShearStress; writeControl writeTime; }\n"
+                 "    off { type forces; enabled false; patches (walls); rho rhoInf; rhoInf 1; }\n"
+                 "    unknown { type noSuchFunctionObject; }\n");
+    std::ostringstream log;
+    solvers::SimpleSolver s(c, log);
+    CHECK(s.run() == 0);
+    if (vela::test::failures() || std::getenv("VELA_TEST_LOG")) std::fprintf(stderr, "%s\n", log.str().c_str());
+    CHECK(s.functionObjects() && s.functionObjects()->size() == 8);
+    bool reported = false;
+    for (const auto& n : io::notices().list()) {
+        reported = reported || (n.kind == io::NoticeKind::ignored && n.key == "functions/unknown" &&
+                                n.message.find("noSuchFunctionObject") != std::string::npos);
+    }
+    CHECK(reported);
+    // Every keyword of the implemented function objects was read.
+    for (const auto& n : io::notices().list()) {
+        if (n.kind == io::NoticeKind::unread && n.key.rfind("functions/", 0) == 0) {
+            std::fprintf(stderr, "unread: %s\n", n.key.c_str());
+            CHECK(false);
+        }
+    }
+    const std::string t = s.runTime().timeName();
+    const std::string pp = c + "/postProcessing/";
+    const bool dp64 = vela::test::tol(1, 0) == 1;
+
+    // Walls: viscous force rho * (dp/L) H/2 * 2 walls * L * depth = 2e-3
+    // along x (to the wall-gradient discretisation error), no pressure
+    // force along x.
+    const auto wf = lastRow(pp + "walls1/0/force.dat");
+    CHECK(wf.size() == 10);
+    if (wf.size() == 10) {
+        CHECK_NEAR(wf[7], 2e-3, 1e-4);  // viscous x
+        CHECK_NEAR(wf[4], 0, 1e-12);    // pressure x
+        CHECK_NEAR(wf[1], wf[4] + wf[7], 1e-15);
+    }
+    // All patches: momentum balance, total force ~ 0.
+    const auto af = lastRow(pp + "all1/0/force.dat");
+    CHECK(af.size() == 10);
+    if (af.size() == 10) CHECK_NEAR(af[1], 0, vela::test::tol(1e-7, 1e-5));
+    // Cd = Fx / (0.5 rhoInf magUInf^2 Aref).
+    const auto cf = lastRow(pp + "coeffs/0/coefficient.dat");
+    CHECK(cf.size() == 13);
+    if (cf.size() == 13 && wf.size() == 10) CHECK_NEAR(cf[1], wf[1] / (0.5 * 2 * 1 * 0.01), 1e-6);
+
+    // Scalar fed with 1 at the inlet fills the channel.
+    const auto sv = io::readField(c + "/" + t + "/s");
+    double smin = 1e300;
+    for (double v : sv.internal) smin = std::min(smin, v);
+    CHECK_NEAR(smin, 1, vela::test::tol(1e-6, 1e-3));
+
+    // Wall shear stress G H/2 = 0.05, y+ = (dy/2) sqrt(0.05)/nu.
+    const auto wl = lines(pp + "wss/0/wallShearStress.dat");
+    CHECK(wl.size() == 3);
+    if (wl.size() == 3) {
+        CHECK(wl[0] == "# Wall shear stress");
+        CHECK(wl[1] ==
+              "# " + pad("Time", 14) + "\t" + pad("patch", 16) + "\t" + pad("min", 16) + "\t" + pad("max", 16));
+        const auto w = lastRow(pp + "wss/0/wallShearStress.dat");
+        CHECK(w.size() == 7);
+        if (w.size() == 7) {
+            CHECK_NEAR(std::abs(w[1]), 0.05, 2e-3);
+            CHECK_NEAR(std::abs(w[4]), 0.05, 2e-3);
+        }
+    }
+    const auto y = lastRow(pp + "yp/0/yPlus.dat");
+    CHECK(y.size() == 4);
+    if (y.size() == 4) CHECK_NEAR(y[3], 0.0025 * std::sqrt(0.05) / 0.01, 2e-3);
+    CHECK(io::fileExists(c + "/" + t + "/yPlus") && io::fileExists(c + "/" + t + "/wallShearStress"));
+
+    // Table layouts.
+    const auto fl = lines(pp + "walls1/0/force.dat");
+    CHECK(fl.size() > 4);
+    if (fl.size() > 4) {
+        CHECK(fl[0] == "# " + pad("Force", 14));
+        CHECK(fl[1] == "# " + pad("CofR", 14) + ": (0.00000000e+00 0.00000000e+00 0.00000000e+00)");
+        CHECK(fl[2] == "#");
+        CHECK(fl[3] == "# " + pad("Time", 14) +
+                           "\t(total_x total_y total_z)\t(pressure_x pressure_y pressure_z)"
+                           "\t(viscous_x viscous_y viscous_z)");
+        CHECK(fl[4].rfind(pad("1", 16) + "\t(", 0) == 0);
+    }
+    const auto il = lines(pp + "info/0/solverInfo.dat");
+    CHECK(il.size() > 2);
+    if (il.size() > 2) {
+        CHECK(il[1].find("\tU_solver") != std::string::npos && il[1].find("\tUx_initial") != std::string::npos &&
+              il[1].find("\tU_converged") != std::string::npos && il[1].find("\tp_solver") != std::string::npos &&
+              il[1].find("\ts_iters") != std::string::npos);
+        CHECK(il[2].find("\tsmoothSolver\t") != std::string::npos && il[2].find("\tGAMG\t") != std::string::npos);
+    }
+    const auto rl = lines(pp + "res/0/residuals.dat");
+    CHECK(rl.size() > 2 && rl[1].find("\tUx") != std::string::npos);
+    CHECK(!io::fileExists(pp + "off"));
+    if (dp64) CHECK(log.str().find("SIMPLE solution converged in") != std::string::npos);
+}
+
+void testBadInput() {
+    TempDir dir("foBad");
+    const std::string c = dir.str();
+    writeChannel(c, "    f { type forces; patches (noSuchPatch); rho rhoInf; rhoInf 1; }\n");
+    std::ostringstream log;
+    solvers::SimpleSolver s(c, log);
+    bool threw = false;
+    try {
+        s.run();
+    } catch (const std::exception& e) {
+        threw = std::string(e.what()).find("noSuchPatch") != std::string::npos;
+    }
+    CHECK(threw);
+
+    TempDir dir2("foBad2");
+    writeChannel(dir2.str(), "    f { type forces; patches (walls); rho rho; }\n");
+    solvers::SimpleSolver s2(dir2.str(), log);
+    threw = false;
+    try {
+        s2.run();
+    } catch (const std::exception& e) {
+        threw = std::string(e.what()).find("rhoInf") != std::string::npos;
+    }
+    CHECK(threw);
+
+    // Options that would change the numbers stop the run with a named error.
+    TempDir dir3("foBad3");
+    writeChannel(dir3.str(), "    f { type forces; patches (walls); rho rhoInf; rhoInf 1; porosity yes; }\n");
+    solvers::SimpleSolver s3(dir3.str(), log);
+    std::string code;
+    try {
+        s3.run();
+    } catch (const io::UnsupportedError& e) {
+        code = e.code();
+    }
+    CHECK(code == "forcesPorosity");
+}
+
+}  // namespace
+
+int main() {
+    testChannel();
+    testBadInput();
+    return vela::test::failures() == 0 ? 0 : 1;
+}

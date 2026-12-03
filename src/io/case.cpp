@@ -24,7 +24,7 @@ using L = UnreadLevel;
 const std::vector<UnreadRule> controlDictRules = {
     {"DebugSwitches", L::silent},   {"DebugSwitches/**", L::silent},      {"InfoSwitches", L::silent},
     {"InfoSwitches/**", L::silent}, {"OptimisationSwitches", L::silent},  {"OptimisationSwitches/**", L::silent},
-    {"graphFormat", L::silent},     {"cacheTemporaryObjects", L::silent}, {"functions/**", L::silent},
+    {"graphFormat", L::silent},     {"cacheTemporaryObjects", L::silent},
 };
 const std::vector<UnreadRule> fvSchemesRules = {
     {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},

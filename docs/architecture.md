@@ -24,6 +24,7 @@ Change it in the same PR as any change to these rules.
 ```
 apps/        executables vela, velaSimple, velaPimple                 (docs/solvers.md)
 solvers/     SIMPLE/PIMPLE algorithms, case field set-up and output    (docs/solvers.md)
+functionObjects/ controlDict functions: forces, yPlus, ... (docs/function-objects.md)
 models/      momentum transport: laminar, RAS k-epsilon and k-omega SST, wall functions
 fv/          fields, boundary conditions, fvMatrix, fvc/fvm, schemes (docs/numerics.md)
 linalg/      LDU matrix, Krylov solvers, preconditioners, GAMG       (docs/numerics.md)

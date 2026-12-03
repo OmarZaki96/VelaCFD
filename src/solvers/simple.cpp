@@ -19,7 +19,7 @@ const io::Dictionary& SimpleSolver::dict() const {
 }
 
 void SimpleSolver::iterate() {
-    residuals_.clear();
+    clearSolverRecords();
     const io::Dictionary& d = dict();
     auto UEqn = assembleMomentum(false, false);
     if (d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(*UEqn, false);
@@ -47,17 +47,8 @@ bool SimpleSolver::converged() const {
 
 int SimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
-    while (true) {
-        const bool done = converged();
-        // Every keyword has been read once residualControl was checked
-        // after the first iteration.
-        if (nIterations_ == 1) reportNotices(true);
-        if (done) {
-            log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
-            writeFields();
-            break;
-        }
-        if (!time_->running()) break;
+    startFunctionObjects();
+    while (time_->running()) {
         storePrevIter();
         time_->increment();
         ctx_->registry().setTime(time_->value());
@@ -67,7 +58,21 @@ int SimpleSolver::run() {
         ++nIterations_;
         if (time_->writeTime()) writeFields();
         logExecutionTime();
+        // As OpenFOAM's simpleControl: the convergence check (and its final
+        // write) comes before the function objects of this iteration run.
+        const bool done = converged();
+        if (done) {
+            log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
+            time_->forceWrite();
+            writeFields();
+        }
+        executeFunctionObjects();
+        // Every keyword (residualControl, function objects) has been read
+        // after the first iteration.
+        if (nIterations_ == 1) reportNotices(true);
+        if (done) break;
     }
+    endFunctionObjects();
     reportNotices(true);  // runs shorter than the usual scan point
     logTimingSummary();
     io::notices().printSummary(log_);

@@ -37,7 +37,9 @@ VelaCFD does not apply exactly as OpenFOAM would is reported at start-up as
 anything that would change the answer stops the run with a named
 `unsupported [...]` error; `-strict` turns the notices into errors too. The
 executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
-for supported settings and validation results.
+for supported settings and validation results, and
+[docs/function-objects.md](docs/function-objects.md) for the run-time
+post-processing (forces, force coefficients, y+, wall shear stress, ...).
 
 ## Building
 
