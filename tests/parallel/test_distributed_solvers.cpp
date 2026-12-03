@@ -21,6 +21,7 @@
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "linalg/linalg_test_util.hpp"
@@ -243,12 +244,13 @@ int main(int argc, char** argv) {
         differentBlocks(c, conv);
     }
     if (parallel::nRanks() == 2) {
-        for (auto [s, pre] : {std::pair<const char*, const char*>{"PCG", "DIC"},
-                              {"PBiCGStab", "DILU"},
-                              {"smoothSolver", "symGaussSeidel"},
-                              {"GAMG", "GaussSeidel"},
-                              {"PCG", "GAMG"}}) {
-            SolverControls c = controls(s, pre);
+        const std::vector<std::pair<std::string, std::string>> coupled = {{"PCG", "DIC"},
+                                                                          {"PBiCGStab", "DILU"},
+                                                                          {"smoothSolver", "symGaussSeidel"},
+                                                                          {"GAMG", "GaussSeidel"},
+                                                                          {"PCG", "GAMG"}};
+        for (const auto& sp2 : coupled) {
+            SolverControls c = controls(sp2.first, sp2.second);
             c.tolerance = test::tol(1e-12, 1e-5);
             c.nCellsInCoarsestLevel = 4;
             coupledGrid(c);
