@@ -74,6 +74,18 @@ PY
 
 command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
 printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\n' > "$OUT/summary.tsv"
+echo "== GPU health check"
+# Some packet.ai A100s are degraded (2026-12-03: every synchronised GPU operation took
+# 1-2.5 ms instead of ~10 us, 1M cells ran at 0.23 s/it instead of 0.069). Time VelaCFD
+# on the 1M laminar case first and stop before the long runs if the GPU is that slow.
+if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
+  runOne vela pitzDailyLaminar_r9 canary
+  med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
+  if awk -v m="$med" -v lim="${CANARY_MAX_S:-0.12}" 'BEGIN{exit !(m == "nan" || m > lim)}'; then
+    echo "DEGRADED GPU: VelaCFD 1M laminar took ${med} s/iteration (healthy A100: about 0.07). Stopping."
+    exit 3
+  fi
+fi
 echo "== Runs"
 while read -r name kind; do
   [ -n "$name" ] || continue
