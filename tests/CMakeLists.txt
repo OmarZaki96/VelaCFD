@@ -19,3 +19,11 @@ vela_add_test(test_determinism solvers/test_determinism.cpp)
 vela_add_test(test_k_epsilon models/test_k_epsilon.cpp)
 vela_add_test(test_k_omega_sst models/test_k_omega_sst.cpp)
 vela_add_test(test_function_objects functionObjects/test_function_objects.cpp)
+
+# Decomposed-run building blocks, on 2 MPI ranks when MPI is available.
+vela_add_test(test_processor_halo parallel/test_processor_halo.cpp)
+if(MPI_C_FOUND AND MPIEXEC_EXECUTABLE)
+  add_test(NAME test_processor_halo_np2
+           COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2 ${VELA_MPIEXEC_FLAGS} $<TARGET_FILE:test_processor_halo>)
+  set_tests_properties(test_processor_halo_np2 PROPERTIES TIMEOUT ${VELA_TEST_TIMEOUT})
+endif()

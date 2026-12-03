@@ -26,6 +26,11 @@ jobs:
       - name: Install OpenMP for clang
         if: matrix.compiler == 'clang'
         run: sudo apt-get update && sudo apt-get install -y libomp-dev
+      - name: Install MPI
+        # gcc builds run the multi-rank tests; clang builds check that
+        # VelaCFD still builds and runs without MPI.
+        if: matrix.compiler == 'gcc'
+        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin
       - name: Configure
         run: |
           if [ "${{ matrix.compiler }}" = clang ]; then export CC=clang CXX=clang++; fi
@@ -61,7 +66,8 @@ jobs:
           sudo dpkg -i cuda-keyring_1.1-1_all.deb
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            cuda-nvcc-${{ matrix.pkg }} cuda-cudart-dev-${{ matrix.pkg }} cuda-cccl-${{ matrix.pkg }}
+            cuda-nvcc-${{ matrix.pkg }} cuda-cudart-dev-${{ matrix.pkg }} cuda-cccl-${{ matrix.pkg }} \
+            libopenmpi-dev
           CUDA_DIR=/usr/local/cuda-$(echo "${{ matrix.pkg }}" | tr - .)
           echo "$CUDA_DIR/bin" >> "$GITHUB_PATH"
           echo "CUDAToolkit_ROOT=$CUDA_DIR" >> "$GITHUB_ENV"

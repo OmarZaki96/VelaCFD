@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Groundwork for decomposed (multi-GPU) runs (`docs/parallel.md`): optional
+  MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
+  fields and writes results back per processor, one GPU per process,
+  deterministic global reductions (rank-ordered), and the processor-patch
+  halo exchange. Running a decomposed case still stops with
+  `unsupported [parallel]` until processor patches are coupled into the
+  equations.
+
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
   supported applications, models, boundary conditions, schemes and linear

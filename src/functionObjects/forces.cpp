@@ -12,6 +12,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
 
@@ -152,9 +153,13 @@ void Forces::calculate() {
     if (!p) throw std::runtime_error("function object " + name_ + ": no pressure field " + pName_);
     const fv::volScalarField& nuEff = host_.turbulence().nuEff();
     const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
-    integrateForces(host_.context().view(), faces_, p->boundary().data(), nuEff.boundary().data(),
-                    gradU.boundary().data(), rhoInf_, pRef_, CofR_, work_.data(), sums_.data());
-    const std::vector<scalar> s = sums_.toHost();
+    std::vector<scalar> s(12, scalar(0));
+    if (faces_.size() > 0) {
+        integrateForces(host_.context().view(), faces_, p->boundary().data(), nuEff.boundary().data(),
+                        gradU.boundary().data(), rhoInf_, pRef_, CofR_, work_.data(), sums_.data());
+        s = sums_.toHost();
+    }
+    parallel::sum(s.data(), 12);  // whole patches in decomposed runs
     forceP_ = {s[0], s[1], s[2]};
     forceV_ = {s[3], s[4], s[5]};
     momentP_ = {s[6], s[7], s[8]};
