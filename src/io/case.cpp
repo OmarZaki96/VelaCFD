@@ -10,10 +10,57 @@
 #include <sstream>
 
 #include "vela/io/lexer.hpp"
+#include "vela/io/notices.hpp"
 
 namespace fs = std::filesystem;
 
 namespace vela::io {
+
+// How unread keywords of each case file are reported (vela/io/notices.hpp).
+// Entries that tutorials commonly carry for fields or algorithms a run does
+// not use are "quiet" (listed only with -notices all).
+namespace {
+using L = UnreadLevel;
+const std::vector<UnreadRule> controlDictRules = {
+    {"DebugSwitches", L::silent},   {"DebugSwitches/**", L::silent},      {"InfoSwitches", L::silent},
+    {"InfoSwitches/**", L::silent}, {"OptimisationSwitches", L::silent},  {"OptimisationSwitches/**", L::silent},
+    {"graphFormat", L::silent},     {"cacheTemporaryObjects", L::silent}, {"functions/**", L::silent},
+};
+const std::vector<UnreadRule> fvSchemesRules = {
+    {"*Schemes", L::quiet},      {"*Schemes/*", L::quiet},       {"wallDist", L::quiet},
+    {"fluxRequired", L::silent}, {"fluxRequired/**", L::silent},
+};
+const std::vector<UnreadRule> fvSolutionRules = {
+    {"solvers/*", L::quiet},
+    {"relaxationFactors", L::quiet},
+    {"relaxationFactors/**", L::quiet},
+    {"SIMPLE", L::quiet},
+    {"PIMPLE", L::quiet},
+    {"PISO", L::quiet},
+    {"SIMPLE/residualControl/*", L::quiet},
+    {"cache", L::silent},
+    {"cache/**", L::silent},
+};
+const std::vector<UnreadRule> transportRules = {
+    {"*Coeffs", L::quiet},
+    {"*Coeffs/**", L::quiet},
+    {"rho", L::quiet},
+    {"rhoInf", L::quiet},
+};
+const std::vector<UnreadRule> turbulenceRules = {
+    {"RAS", L::quiet},     {"LES", L::quiet},        {"LES/**", L::quiet},
+    {"laminar", L::quiet}, {"laminar/**", L::quiet}, {"*/*Coeffs", L::quiet},
+};
+const std::vector<UnreadRule> fieldRules = {
+    // Patterns from #includeEtc "caseDicts/setConstraintTypes" and entries
+    // for patches the mesh does not have.
+    {"boundaryField/*", L::quiet},
+    // OpenFOAM writes "value" for every condition, needed or not.
+    {"boundaryField/*/value", L::silent},
+    {"boundaryField/*/phi", L::silent},
+    {"boundaryField/*/rho", L::silent},
+};
+}  // namespace
 
 // ---- controlDict -----------------------------------------------------------------
 
@@ -58,6 +105,7 @@ ControlDict readControlDict(const std::string& caseDir) {
     d.readIfPresent("adjustTimeStep", c.adjustTimeStep);
     d.readIfPresent("maxCo", c.maxCo);
     d.readIfPresent("maxDeltaT", c.maxDeltaT);
+    notices().watch(c.dict, c.dict.sourceName(), controlDictRules);
     if (c.writeFormat != "ascii" && c.writeFormat != "binary")
         throw ParseError(caseDir + "/system/controlDict: unknown writeFormat '" + c.writeFormat + "'");
     return c;
@@ -164,6 +212,7 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
     po.caseDir = caseDir;
     tp.dict = readDictionary(tp.file, po);
     if (!tp.dict.readIfPresent("transportModel", tp.model)) tp.dict.readIfPresent("viscosityModel", tp.model);
+    notices().watch(tp.dict, tp.file, transportRules);
     if (tp.model == "constant") tp.model = "Newtonian";
     if (const Entry* e = tp.dict.findEntry("nu"); e && e->isStream()) {
         // "nu 1e-05;", "nu [0 2 -1 0 0 0 0] 1e-05;" or "nu nu [..] 1e-05;"
@@ -191,6 +240,7 @@ TurbulenceProperties readTurbulenceProperties(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
     t.dict = readDictionary(t.file, po);
+    notices().watch(t.dict, t.file, turbulenceRules);
     t.dict.readIfPresent("simulationType", t.simulationType);
     if (t.simulationType == "laminar") {
         if (const Dictionary* lam = t.dict.findDict("laminar")) {
@@ -213,6 +263,7 @@ TurbulenceProperties readTurbulenceProperties(const std::string& caseDir) {
 
 Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
     parse_.caseDir = dir_;
+    notices().setCaseDir(dir_);
     control_ = readControlDict(dir_);
     reloadSystem();
 }
@@ -225,6 +276,8 @@ void Case::reloadSystem() {
     const std::string solution = (sys / "fvSolution").string();
     fvSchemes_ = fileExists(schemes) ? readDictionary(schemes, parse_) : Dictionary();
     fvSolution_ = fileExists(solution) ? readDictionary(solution, parse_) : Dictionary();
+    notices().watch(fvSchemes_, schemes, fvSchemesRules);
+    notices().watch(fvSolution_, solution, fvSolutionRules);
 }
 
 const PolyMesh& Case::readMesh(bool validate) {
@@ -252,6 +305,7 @@ FieldData Case::readField(const std::string& name, const std::string& time) cons
     if (!meshRead_) throw ParseError("Case::readField: read the mesh first");
     const std::string path = fieldPath(dir_, region_, time, name);
     FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
+    notices().watch(f.boundaryField, path, fieldRules);
     long long expected = -1;
     if (f.className.rfind("vol", 0) == 0)
         expected = mesh_.nCells;

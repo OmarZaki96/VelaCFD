@@ -33,25 +33,60 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
   `cellLimited leastSquares <k>`.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `MUSCL`, `Minmod`, the `V`
+  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
-  limiter is computed on `magSqr(U)`, as OpenFOAM does.
+  limiter is computed on `magSqr(U)`, as OpenFOAM does. `linearUpwindV`
+  limits the explicit correction so the face value stays inside the range
+  set by the upwind cell in the direction of the cell difference.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
-  the first step). `CrankNicolson` is not implemented yet.
+  the first step). `CrankNicolson` is parsed (coefficient in [0, 1]) and
+  refused by name; it is not implemented yet.
 
 ## Boundary conditions
 
-`fixedValue`, `uniformFixedValue`, `zeroGradient`, `fixedGradient`, `mixed`,
+`fixedValue`, `zeroGradient`, `fixedGradient`, `mixed`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`. Wall-function types are accepted as their base types
-until the turbulence models land.
+`symmetry`, `slip`, `wedge`, and the wall functions of the turbulence models.
+
+Derived conditions (`derived_patch_fields.cpp`), each checked against
+OpenFOAM v1912 unless noted:
+
+- `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
+  polynomial, sine, square, ramps; `fv/function1.hpp`).
+- `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate` (with
+  `rhoInlet`), as a Function1 of time, optional `extrapolateProfile`.
+- `surfaceNormalFixedValue`: `refValue` along the face normal, optional
+  Function1 `ramp`.
+- `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
+  value from the flux for inflow (directionMixed).
+- `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
+  (kinematic form; the compressible `psi` form is refused).
+- `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
+  and `freestreamPressure` blend between fixed value and zero gradient by the
+  direction of the face velocity; their iteration history does not match
+  OpenFOAM yet, so they are reported as `approximated`.
+- `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLength
+  DissipationRateInlet`, `turbulentMixingLengthFrequencyInlet` (inletOutlet
+  with the inflow value from U, k and `Cmu`).
+
+Time-dependent conditions read the current time and the fields they need (U,
+p, phi, k) from the `FieldRegistry` of the `FvContext`. As in OpenFOAM, a
+condition updates its coefficients once per matrix assembly
+(`updateCoeffs`), and conditions of fixedValue kind write their new value at
+that point.
+
+On `symmetryPlane`, `symmetry` and `wedge` patches the boundary value of a
+gradient is the transformed cell gradient plus the normal snGrad
+correction, which keeps tilted symmetry planes and wedges consistent with
+OpenFOAM to round-off.
 
 All fixedValue/zeroGradient/fixedGradient/mixed/inletOutlet variants share one
 `MixedPatchField` implementation (refValue, refGrad, valueFraction), so one set
@@ -86,12 +121,38 @@ These change iteration counts slightly but not the converged solution:
    area, and is computed once from the first matrix and reused. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
-   level (at most 1024 cells, typically below 128) is solved with a dense
-   inverse on the device instead of PCG; the level-count target is
-   `max(nCellsInCoarsestLevel, 128)`. The scaling factors stay on the
-   device, so a V-cycle never waits for the host and is replayed as one
-   CUDA graph.
-3. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
+   level is solved with a dense inverse instead of PCG: Gauss-Jordan with
+   partial pivoting in one GPU thread block up to 256 cells, host LU above
+   (at most 1024 cells). All levels from the first one with at most 4096
+   cells down to the coarsest run as one single-block kernel per V-cycle
+   (and per coefficient update) instead of ~16 kernels per level, so the
+   level-count target is `max(nCellsInCoarsestLevel, 32)`
+   (`max(nCellsInCoarsestLevel, 128)` with `VELA_GAMG_FUSE_CELLS=0`, which
+   turns fusion off; any other value sets the cell limit). The scaling
+   factors stay on the device, so a V-cycle never waits for the host and is
+   replayed as one CUDA graph. `mixedPrecision yes;` in a GAMG solver
+   entry (or in its `preconditioner` sub-dictionary) is a VelaCFD
+   extension that runs the V-cycles on single-precision copies of the level
+   matrices, halving their memory traffic. The GAMG or Krylov iteration
+   around them, with its residuals and convergence test, stays in double
+   precision, so the answer still meets the tolerance; iteration counts
+   are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
+   default and ignored in single-precision builds.
+3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
+   smoother sweep all components in the same kernels and check their
+   residuals with one reduction. A converged component is no longer
+   updated, so every component gets exactly the result and iteration count
+   of a separate solve.
+4. **Device-resident solver loops.** GAMG (with a dense coarsest level),
+   PCG (any preconditioner that never waits for the host) and the
+   Gauss-Seidel `smoothSolver` keep every scalar of their iteration
+   (dot products, step lengths, residual, iteration count) on the device
+   and decide on the device whether to iterate again. With CUDA 12.4+ the
+   whole loop is one CUDA graph with a conditional while node; with older
+   CUDA, the CPU backend or `VELA_PROFILE=3` the host runs the same body and
+   reads a flag after each iteration. Arithmetic and reduction order are
+   those of the host loops, so logs are identical.
+5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 
 Boundary `deltaCoeffs` follow OpenFOAM's `fvPatch::delta()` (normal distance

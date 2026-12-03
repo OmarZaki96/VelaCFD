@@ -5,6 +5,7 @@
 // Discretisation schemes, parsed from OpenFOAM fvSchemes entry strings.
 
 #include <string>
+#include <vector>
 
 #include "vela/core/config.hpp"
 
@@ -31,16 +32,19 @@ enum class Interp {
     vanLeer,
     MUSCL,
     Minmod,
+    vanAlbada,
 };
 
 struct InterpScheme {
     Interp kind = Interp::linear;
-    scalar coeff = 1;            // limitedLinear k
-    bool vectorLimiter = false;  // ...V variants: limiter from the direction of steepest change
-    std::string gradName;        // linearUpwind/LUST gradient name, e.g. grad(U)
+    scalar coeff = 1;  // limitedLinear k
+    // ...V variants: TVD limiter from the direction of steepest change;
+    // linearUpwindV: correction limited to the linear-interpolation one.
+    bool vectorLimiter = false;
+    std::string gradName;  // linearUpwind/LUST gradient name, e.g. grad(U)
     bool isTVD() const {
         return kind == Interp::limitedLinear || kind == Interp::vanLeer || kind == Interp::MUSCL ||
-               kind == Interp::Minmod;
+               kind == Interp::Minmod || kind == Interp::vanAlbada;
     }
     bool needsGrad() const { return kind == Interp::linearUpwind || kind == Interp::LUST || isTVD(); }
 };
@@ -75,7 +79,13 @@ struct DdtScheme {
     enum class Kind { steadyState, Euler, backward, CrankNicolson };
     Kind kind = Kind::Euler;
     scalar psi = 0.9;  // CrankNicolson off-centering coefficient
+    // Implemented by fvm::ddt (CrankNicolson is parsed but not supported yet).
+    bool supported() const { return kind != Kind::CrankNicolson; }
 };
 DdtScheme parseDdtScheme(const std::string& entry);
+
+// Supported fvSchemes entries, one line per section ("divSchemes: Gauss
+// linear, ..."), for `vela -help`. Keep in step with the parsers above.
+std::vector<std::string> supportedSchemes();
 
 }  // namespace vela::fv

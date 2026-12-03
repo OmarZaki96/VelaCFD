@@ -1,7 +1,10 @@
 name: PR title
 
+# Uses pull_request (GitHub blocks pull_request_target on public repos by
+# default). Only reads the PR title, so the read-only token of fork PRs is enough.
+
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:

@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "vela/core/config.hpp"
 #include "vela/core/memory.hpp"
@@ -30,6 +31,9 @@ struct SolverControls {
     bool scaleCorrection = true;
     bool directSolveCoarsest = true;
     label maxLevels = 50;
+    // VelaCFD extension: run GAMG V-cycles in single precision (the outer
+    // iteration, residuals and convergence test stay in double).
+    bool mixedPrecision = false;
 };
 
 // Same quantities OpenFOAM prints in its solver log line.
@@ -59,6 +63,11 @@ public:
     virtual void precondition(Span<scalar> w, Span<const scalar> r) const = 0;
     // w = M^{-T} r (defaults to precondition for symmetric M)
     virtual void preconditionT(Span<scalar> w, Span<const scalar> r) const { precondition(w, r); }
+    // precondition() never waits for the host, so it can be recorded in a
+    // device-resident solver loop.
+    virtual bool deviceResident() const { return true; }
+    // Device pointers a recorded precondition() depends on (besides w, r).
+    virtual std::vector<const void*> graphKey() const { return {this}; }
 };
 
 class LinearSolver {
@@ -67,6 +76,15 @@ public:
     virtual ~LinearSolver() = default;
 
     virtual SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) = 0;
+
+    // Solves A_d x_d = b_d for each d, where A_d is A with diagonal diags[d]
+    // (the components of a vector equation, which share the off-diagonal
+    // coefficients). A's diagonal is overwritten. Results are those of
+    // separate solve() calls; the default does exactly that, solvers that
+    // can share work between the systems override it.
+    virtual std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                           const std::vector<Span<scalar>>& xs,
+                                                           const std::vector<Span<const scalar>>& bs);
 
     const SolverControls& controls() const { return controls_; }
 

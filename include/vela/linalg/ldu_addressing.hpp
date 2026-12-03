@@ -38,6 +38,7 @@ struct LduAddressingView {
 struct Coloring {
     label nColors = 0;
     std::vector<label> hostOffsets;  // [nColors+1] into cells
+    Array<label> offsets;            // device copy of hostOffsets
     Array<label> color;              // [nCells]
     Array<label> cells;              // [nCells], grouped by colour
 };

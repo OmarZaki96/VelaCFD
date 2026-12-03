@@ -9,25 +9,42 @@
 namespace vela::linalg {
 
 // Non-owning view of an LDU matrix, safe to capture in device lambdas.
-struct LduMatrixView {
+// T is the coefficient type: scalar for matrices, float for the
+// single-precision copies GAMG keeps for mixed-precision V-cycles.
+template <class T>
+struct LduMatrixViewT {
     LduAddressingView addr;
-    const scalar* diag = nullptr;   // [nCells]
-    const scalar* upper = nullptr;  // [nFaces] coefficient in row owner, column neighbour
-    const scalar* lower = nullptr;  // [nFaces] coefficient in row neighbour, column owner
-                                    // (== upper for symmetric matrices)
+    const T* diag = nullptr;   // [nCells]
+    const T* upper = nullptr;  // [nFaces] coefficient in row owner, column neighbour
+    const T* lower = nullptr;  // [nFaces] coefficient in row neighbour, column owner
+                               // (== upper for symmetric matrices)
+    // Optional row-ordered copy of the off-diagonal coefficients
+    // (rowValues[k] == offDiag(addr.rowEntries[k])), see
+    // LduMatrix::cacheRowValues. Reading it is contiguous per row instead
+    // of a gather from the face arrays; the results are identical.
+    const T* rowValues = nullptr;
 
     // Off-diagonal coefficient of signed entry e.
-    VELA_HD scalar offDiag(label e) const { return e >= 0 ? upper[e] : lower[~e]; }
+    VELA_HD T offDiag(label e) const { return e >= 0 ? upper[e] : lower[~e]; }
+
+    // Coefficient of off-diagonal row entry k (column addr.rowCols[k]).
+    VELA_HD T rowCoeff(label k) const { return rowValues ? rowValues[k] : offDiag(addr.rowEntries[k]); }
 
     // Row-times-vector without the diagonal: sum_k a_ck x_k.
-    VELA_HD scalar rowOffDiagProduct(label c, const scalar* x) const {
-        scalar s = 0;
-        for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
-            s += offDiag(addr.rowEntries[k]) * x[addr.rowCols[k]];
+    VELA_HD T rowOffDiagProduct(label c, const T* x) const {
+        T s = 0;
+        if (rowValues) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) s += rowValues[k] * x[addr.rowCols[k]];
+        } else {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += offDiag(addr.rowEntries[k]) * x[addr.rowCols[k]];
+            }
         }
         return s;
     }
 };
+
+using LduMatrixView = LduMatrixViewT<scalar>;
 
 // Square sparse matrix in OpenFOAM lduMatrix layout. Coefficients live in
 // backend memory (device memory in CUDA builds). A matrix is symmetric
@@ -51,8 +68,17 @@ public:
 
     // Mutable access. Requesting lower() makes the matrix asymmetric.
     Span<scalar> diag() { return diag_.span(); }
-    Span<scalar> upper() { return upper_.span(); }
+    Span<scalar> upper() {
+        rowValuesValid_ = false;
+        return upper_.span();
+    }
     Span<scalar> lower();
+
+    // Fills the row-ordered copy of the off-diagonal coefficients that
+    // view() then exposes as rowValues (one kernel; worth it before several
+    // sweeps or products with the same coefficients). Mutable access to
+    // upper() or lower() drops it again.
+    void cacheRowValues() const;
 
     Span<const scalar> diag() const;
     Span<const scalar> upper() const;
@@ -82,6 +108,8 @@ private:
     const LduAddressing* addr_ = nullptr;
     bool asymmetric_ = false;
     Array<scalar> diag_, upper_, lower_;
+    mutable Array<scalar> rowValues_;
+    mutable bool rowValuesValid_ = false;
 };
 
 }  // namespace vela::linalg

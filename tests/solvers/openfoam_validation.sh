@@ -2,13 +2,21 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validates velaSimple and velaPimple against a real OpenFOAM installation
-# (laminar, k-epsilon and k-omega SST on cavity, pitzDaily and
+# Validation gates: VelaCFD (the `vela` command) against a real OpenFOAM
+# installation (laminar, k-epsilon and k-omega SST on cavity, pitzDaily and
 # backwardFacingStep2D).
 # Each case is generated from an OpenFOAM tutorial, run with OpenFOAM and with
 # VelaCFD, and the written fields are compared. Linear-solver tolerances are
 # tightened (1e-12, relTol 0) so that the comparison checks the
 # discretisation and the algorithm rather than linear-solver iteration paths.
+# VelaCFD runs with -strict, so every setting of these cases must be honoured
+# (no ignored or unread keywords).
+#
+# Must-fail controls: each tight comparison is repeated with nu changed by
+# 0.1% in the VelaCFD copy, and that comparison must FAIL, which proves the
+# threshold can see a real change. A determinism gate runs one case twice
+# with binary output and requires identical bytes; its control changes nu by
+# one unit in the last place and requires different bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/openfoam_validation.sh <build-dir> [work-dir]
 
@@ -20,7 +28,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 command -v pimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (pimpleFoam not found)"; exit 1; }
-for b in velaSimple velaPimple; do [ -x "$BUILD/$b" ] || { echo "missing $BUILD/$b"; exit 1; }; done
+for b in vela velaSimple velaPimple; do [ -x "$BUILD/$b" ] || { echo "missing $BUILD/$b"; exit 1; }; done
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -184,27 +192,197 @@ fd -entry writeInterval -set 3 "$c9/system/controlDict"
 fd -entry purgeWrite -set 0 "$c9/system/controlDict"
 cases+=("backwardFacingStep2D simpleFoam velaSimple 3 U p phi k omega nut")
 
+# --- 0.2 boundary conditions and schemes --------------------------------------
+# Each case switches a validated case to the new conditions or schemes and is
+# compared at the same tight tolerance (with its must-fail control).
+bc() {  # case field patch "dictionary body"
+    fd -entry "boundaryField/$3" -set "{ $4 }" "$1/0/$2"
+}
+
+# pitzDaily k-epsilon (from the non-uniform start): flow-rate inlet with a
+# Function1 table (the steady "time" is the iteration), total-pressure outlet
+# with pressureInletOutletVelocity, and turbulence inlet conditions.
+c11="$WORK/pitzDailyInletOutletBCs"
+newCase "$c4" "$c11"
+bc "$c11" U inlet "type flowRateInletVelocity; volumetricFlowRate table ((0 2.0e-4) (6 2.54e-4)); value uniform (10 0 0);"
+bc "$c11" U outlet "type pressureInletOutletVelocity; value uniform (0 0 0);"
+bc "$c11" p outlet "type totalPressure; p0 uniform 0; value uniform 0;"
+bc "$c11" k inlet "type turbulentIntensityKineticEnergyInlet; intensity 0.05; value uniform 0.375;"
+bc "$c11" epsilon inlet "type turbulentMixingLengthDissipationRateInlet; mixingLength 0.005; value uniform 14.855;"
+cases+=("pitzDailyInletOutletBCs simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily k-omega SST: surface-normal inlet with a ramp and a fixedMean
+# outlet pressure; then the frequency inlet, the intensity inlet and a scalar
+# freestream outlet for k. Two cases of 6 iterations: together the ramped
+# inlet velocity and the intensity inlet amplify round-off in nut near the
+# walls beyond the 1e-6 gate (each alone stays below 1e-7).
+c12="$WORK/pitzDailyKOmegaSSTInletRamp"
+newCase "$c7" "$c12"
+bc "$c12" U inlet "type surfaceNormalFixedValue; refValue uniform -10; ramp table ((0 0.5) (5 1)); value uniform (10 0 0);"
+bc "$c12" p outlet "type fixedMean; meanValue constant 0; value uniform 0;"
+c12b="$WORK/pitzDailyKOmegaSSTTurbulenceInlets"
+newCase "$c7" "$c12b"
+bc "$c12b" k inlet "type turbulentIntensityKineticEnergyInlet; intensity 0.05; value uniform 0.375;"
+bc "$c12b" k outlet "type freestream; freestreamValue uniform 0.375; value uniform 0.375;"
+bc "$c12b" omega inlet "type turbulentMixingLengthFrequencyInlet; mixingLength 0.005; value uniform 440.15;"
+for cc in "$c12" "$c12b"; do
+    fd -entry endTime -set 6 "$cc/system/controlDict"
+    fd -entry writeInterval -set 6 "$cc/system/controlDict"
+    cases+=("$(basename "$cc") simpleFoam velaSimple 6 U p phi k omega nut")
+done
+
+# Cavity lid driven by uniformFixedValue with a vector table (PISO).
+c13="$WORK/cavityUniformFixedValue"
+newCase "$c" "$c13"
+bc "$c13" U movingWall "type uniformFixedValue; uniformValue table ((0 (0 0 0)) (0.25 (1 0 0))); value uniform (0 0 0);"
+cases+=("cavityUniformFixedValue pimpleFoam velaPimple 0.5 U p phi")
+
+# Laminar pitzDaily with the vanAlbada, linearUpwindV and limitedLinearV
+# convection schemes for U. From a developed state (5 OpenFOAM iterations
+# with the tutorial scheme) and over 5 iterations only: limited schemes
+# switch on round-off where the flow is nearly uniform, and the differences
+# then grow by a factor of about 3 per iteration in either code.
+c14s="$WORK/pitzDailyLaminarStart"
+newCase "$c3" "$c14s"
+fd -entry endTime -set 5 "$c14s/system/controlDict"
+fd -entry writeInterval -set 5 "$c14s/system/controlDict"
+(cd "$c14s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyLaminarStart: simpleFoam failed"; tail "$c14s/log.simpleFoam"; exit 1; }
+for scheme in vanAlbada "linearUpwindV grad(U)" "limitedLinearV 1"; do
+    n=pitzDailyScheme_${scheme%% *}
+    cs="$WORK/$n"
+    newCase "$c14s" "$cs"
+    rm -rf "$cs/0" && cp -r "$c14s/5" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry "divSchemes/div(phi,U)" -set "bounded Gauss $scheme" "$cs/system/fvSchemes"
+    cases+=("$n simpleFoam velaSimple 5 U p phi")
+done
+
+# Axisymmetric laminar pipe flow on a 5-degree wedge, fixedMean outlet.
+c15="$WORK/wedgePipe"
+newCase "$c3" "$c15"
+rm -rf "$c15/0" && mkdir -p "$c15/0"
+fd -entry nu -set 1e-4 "$c15/constant/transportProperties"
+fd -entry endTime -set 30 "$c15/system/controlDict"
+fd -entry writeInterval -set 30 "$c15/system/controlDict"
+fd -entry SIMPLE/residualControl -remove "$c15/system/fvSolution"
+cat > "$c15/system/blockMeshDict" <<'MESH'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+// Pipe of radius 0.01 and length 0.1 along x; wedge of +-2.5 degrees about x.
+scale 1;
+vertices
+(
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822 -0.0004361939) (0 0.0099904822 -0.0004361939)
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822  0.0004361939) (0 0.0099904822  0.0004361939)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (40 12 1) simpleGrading (1 0.5 1) );
+edges ();
+boundary
+(
+    inlet  { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    wall   { type wall;  faces ((3 7 6 2)); }
+    front  { type wedge; faces ((0 3 2 1)); }
+    back   { type wedge; faces ((4 5 6 7)); }
+    axis   { type empty; faces ((0 1 5 4)); }
+);
+MESH
+cat > "$c15/0/U" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0.1 0 0);
+boundaryField
+{
+    inlet  { type fixedValue; value uniform (0.1 0 0); }
+    outlet { type zeroGradient; }
+    wall   { type noSlip; }
+    front  { type wedge; }
+    back   { type wedge; }
+    axis   { type empty; }
+}
+FIELD
+cat > "$c15/0/p" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    inlet  { type zeroGradient; }
+    outlet { type fixedMean; meanValue constant 0; value uniform 0; }
+    wall   { type zeroGradient; }
+    front  { type wedge; }
+    back   { type wedge; }
+    axis   { type empty; }
+}
+FIELD
+cases+=("wedgePipe simpleFoam velaSimple 30 U p phi")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
 for entry in "${cases[@]}"; do
     read -r name ofSolver velaSolver t fields <<<"$entry"
+    # VELA_CASES=<regex>: run only the matching tight cases (development).
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && blockMesh > log.blockMesh 2>&1)
     v="$WORK/${name}_vela"
-    rm -rf "$v"
+    rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
     (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
-    "$BUILD/$velaSolver" -case "$v" > "$v/log.$velaSolver" 2>&1 || { echo "$name: $velaSolver failed"; tail "$v/log.$velaSolver"; fail=1; continue; }
-    echo "== $name ($velaSolver vs $ofSolver, t = $t)"
+    vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
+    echo "== $name (vela as $ofSolver, t = $t)"
     python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
-    a=$(grep -E "^deltaT|^Time =" "$v/log.$velaSolver" || true)
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
+    # Must-fail control.
+    python3 "$HERE/perturb_nu.py" "${v}_control" 1.001
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$HERE/compare_fields.py" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gate: the same run twice gives identical bytes (binary
+# output); one ULP in nu gives different bytes.
+d="$WORK/pitzDailyKEpsilon_determinism"
+for k in 1 2 ulp; do
+    rm -rf "$d$k" && cp -r "$WORK/pitzDailyKEpsilon_vela" "$d$k"
+    rm -rf "$d$k"/[1-9]* "$d$k"/log.*
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+python3 "$HERE/perturb_nu.py" "${d}ulp" ulp
+dfail=0
+for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+echo "== determinism (pitzDailyKEpsilon, 10 iterations, binary output)"
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+elif diff -r "${d}1/10" "${d}2/10" > /dev/null; then
+    echo "  repeated run: identical bytes"
+else
+    echo "  repeated run: DIFFERENT bytes"; fail=1
+fi
+if diff -r -q "${d}1/10" "${d}ulp/10" > /dev/null; then
+    echo "  1-ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+else
+    echo "  1-ULP control: different bytes (as required)"
+fi
 
 # The pitzDaily tutorial as distributed (its own tolerances and
 # residualControl), with k-epsilon and with k-omega SST: both codes must
@@ -221,7 +399,7 @@ tutorial() {  # name RASModel tolerance fields...
     (cd "$c6" && blockMesh > log.blockMesh 2>&1)
     rm -rf "$v6" && cp -r "$c6" "$v6"
     (cd "$c6" && simpleFoam > log.simpleFoam 2>&1) || { echo "$name: simpleFoam failed"; exit 1; }
-    "$BUILD/velaSimple" -case "$v6" > "$v6/log.velaSimple" 2>&1 || { echo "$name: velaSimple failed"; fail=1; }
+    vela "$v6" "$v6/log.velaSimple" || { echo "$name: vela failed"; tail "$v6/log.velaSimple"; fail=1; }
     local nOF nV
     nOF=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$c6/log.simpleFoam")
     nV=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$v6/log.velaSimple")
@@ -248,7 +426,7 @@ fd -entry writeInterval -set 2000 "$c10/system/controlDict"
 v10="$WORK/backwardFacingStep2DTutorial_vela"
 rm -rf "$v10" && cp -r "$c10" "$v10"
 (cd "$c10" && simpleFoam > log.simpleFoam 2>&1) || { echo "backwardFacingStep2DTutorial: simpleFoam failed"; exit 1; }
-"$BUILD/velaSimple" -case "$v10" > "$v10/log.velaSimple" 2>&1 || { echo "backwardFacingStep2DTutorial: velaSimple failed"; fail=1; }
+vela "$v10" "$v10/log.velaSimple" || { echo "backwardFacingStep2DTutorial: vela failed"; tail "$v10/log.velaSimple"; fail=1; }
 echo "== backwardFacingStep2DTutorial (2000 iterations, L2 norm)"
 python3 "$HERE/compare_fields.py" --l2 "$v10/2000" "$c10/2000" 5e-2 U p k omega nut || fail=1
 

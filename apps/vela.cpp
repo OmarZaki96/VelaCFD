@@ -1,0 +1,123 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// `vela`: runs an OpenFOAM case with the VelaCFD solver that matches the
+// `application` entry of system/controlDict (or -solver <application>).
+#include <iostream>
+#include <string>
+#include <vector>
+
+#include "solver_main.hpp"
+#include "vela/fv/patch_fields.hpp"
+#include "vela/fv/schemes.hpp"
+#include "vela/io/case.hpp"
+#include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/incompressible.hpp"
+
+namespace {
+
+using namespace vela;
+
+enum class Kind { simple, pimple };
+
+struct Application {
+    const char* name;
+    Kind kind;
+    const char* note;
+};
+
+const std::vector<Application> applications = {
+    {"simpleFoam", Kind::simple, "steady incompressible, SIMPLE/SIMPLEC"},
+    {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
+    {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
+    {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
+};
+
+// Applications on the roadmap, so the refusal can say when.
+const std::vector<std::pair<const char*, const char*>> planned = {
+    {"rhoSimpleFoam", "0.4"},
+    {"rhoPimpleFoam", "0.4"},
+    {"interFoam", "0.5"},
+    {"rhoCentralFoam", "0.6"},
+    {"buoyantSimpleFoam", "a later release"},
+    {"buoyantPimpleFoam", "a later release"},
+};
+
+void printList(const char* title, const std::vector<std::string>& items) {
+    std::cout << title << ":\n";
+    for (const auto& s : items) std::cout << "  " << s << "\n";
+    std::cout << "\n";
+}
+
+void printHelp() {
+    std::cout << "Usage: vela [options]\n\n"
+                 "Runs an OpenFOAM case on the GPU with the VelaCFD solver that matches `application` in\n"
+                 "system/controlDict. Settings VelaCFD does not apply exactly are reported as notices\n"
+                 "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
+                 "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
+              << apps::commonUsage()
+              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n";
+    std::vector<std::string> apps;
+    for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
+    printList("Applications", apps);
+    printList("Momentum transport models", models::availableMomentumTransportModels());
+    printList("Boundary conditions", fv::supportedPatchFieldTypes());
+    printList("Schemes", fv::supportedSchemes());
+    printList("Linear solvers",
+              {"PCG (PPCG, PPCR as PCG), PBiCGStab (PBiCG as PBiCGStab), smoothSolver, GAMG",
+               "preconditioners: none, diagonal, DIC, DILU (FDIC as DIC), GAMG",
+               "smoothers: GaussSeidel, symGaussSeidel, DIC, DILU, DICGaussSeidel (multicolour versions)"});
+}
+
+std::string applicationOf(const std::string& caseDir) {
+    const io::ControlDict c = io::readControlDict(caseDir);
+    if (c.application.empty())
+        throw std::runtime_error(caseDir + "/system/controlDict: no `application` entry; pass -solver <name>");
+    if (c.application == "foamRun" || c.application == "foamMultiRun") {
+        std::string solver;
+        c.dict.readIfPresent("solver", solver);
+        io::refuse("foundationDialect", "controlDict selects " + c.application +
+                                            (solver.empty() ? std::string() : " -solver " + solver) +
+                                            "; OpenFOAM Foundation modular solvers are not supported yet. "
+                                            "For an incompressibleFluid case pass -solver pimpleFoam if the case "
+                                            "also has ESI-style dictionaries");
+    }
+    return c.application;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    apps::Options o;
+    if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
+    if (o.version) {
+        std::cout << "VelaCFD " << VELA_VERSION_STRING << "\n";
+        return 0;
+    }
+    if (o.help) {
+        printHelp();
+        return 0;
+    }
+    std::string app = o.solver;
+    try {
+        if (app.empty()) app = applicationOf(o.caseDir);
+    } catch (const std::exception& e) {
+        std::cerr << "--> VelaCFD FATAL ERROR (vela):\n" << e.what() << "\n";
+        return dynamic_cast<const io::UnsupportedError*>(&e) ? 2 : 1;
+    }
+    for (const auto& a : applications) {
+        if (app != a.name) continue;
+        const std::string label = "vela (" + app + ")";
+        apps::printBanner(std::cout, label.c_str(), o.caseDir);
+        return a.kind == Kind::simple ? apps::runSolver<solvers::SimpleSolver>(o, label.c_str())
+                                      : apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+    }
+    std::string when;
+    for (const auto& p : planned)
+        if (app == p.first) when = std::string(" (planned for ") + p.second + ")";
+    std::string list;
+    for (const auto& a : applications) list += std::string(list.empty() ? "" : ", ") + a.name;
+    std::cerr << "--> VelaCFD FATAL ERROR (vela):\nunsupported [application]: " << app << " is not supported yet"
+              << when << ". Supported: " << list << " (see vela -help)\n";
+    return 2;
+}

@@ -17,6 +17,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -133,6 +134,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
+    io::checkCaseSupport(caseDir, control.dict);
     const io::TimeDir t0 = io::startTimeDir(caseDir, control);
     log_ << "Create time\n\n";
     long long startIndex = 0;
@@ -152,6 +154,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const PolyMesh& pm = case_.readMesh();
     mesh_ = std::make_unique<FvMesh>(pm);
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    ctx_->registry().setTime(t0.value);
 
     log_ << "Reading field p\n\n";
     pdata_ = case_.readField("p", t0.name);
@@ -166,6 +169,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     } else {
         phi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*U_));
     }
+    // Fields that boundary conditions may look up (totalPressure reads U and
+    // phi, turbulence inlet conditions read U, ...).
+    ctx_->registry().add(*p_);
+    ctx_->registry().add(*U_);
+    ctx_->registry().add(*phi_);
 
     // Pressure reference (OpenFOAM setRefCell).
     const io::Dictionary& fvSol = case_.fvSolution();
@@ -213,6 +221,28 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
          << turbulence_->type() << "\n\n";
     turbulence_->validate();
 
+    // The deviatoric stress divergence is always discretised with Gauss
+    // linear (div((nuEff*dev2(T(grad(U))))) in OpenFOAM's tutorials).
+    if (const io::Dictionary* ds = case_.fvSchemes().findDict("divSchemes")) {
+        for (const char* k : {"div((nuEff*dev2(T(grad(U)))))", "div((nuEff*dev(T(grad(U)))))"}) {
+            if (const io::Entry* e = ds->findEntry(k, false, false)) {
+                if (!e->isStream() || io::toString(e->stream()) != "Gauss linear")
+                    io::notices().approximated(ds->sourceName(), std::string("divSchemes/") + k,
+                                               "the stress divergence is always discretised with Gauss linear");
+            }
+        }
+    }
+    // Face interpolation of cell fields (rAU, HbyA, ...) is always linear.
+    if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
+        for (const io::Entry* e : is->entries()) {
+            e->markUsed();
+            if (!e->isStream() || io::toString(e->stream()) != "linear")
+                io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
+                                           "face interpolation is always linear");
+        }
+    }
+    reportNotices(false);
+
     // Setup ends once the case is on the device.
     mem::synchronize();
     resetProfileMark();
@@ -223,6 +253,15 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 }
 
 IncompressibleSolver::~IncompressibleSolver() = default;
+
+void IncompressibleSolver::reportNotices(bool scanUnread) {
+    if (scanUnread) {
+        if (unreadScanned_) return;
+        unreadScanned_ = true;
+        io::notices().scanUnread();
+    }
+    io::notices().report(log_);
+}
 
 int IncompressibleSolver::logPrecision() const { return std::max(1, case_.control().writePrecision); }
 

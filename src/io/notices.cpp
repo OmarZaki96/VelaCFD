@@ -1,0 +1,360 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/io/notices.hpp"
+
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <ostream>
+
+#include "vela/io/parser.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::io {
+
+void refuse(const std::string& code, const std::string& message) { throw UnsupportedError(code, message); }
+
+const char* noticeKindName(NoticeKind k) {
+    switch (k) {
+        case NoticeKind::ignored:
+            return "ignored";
+        case NoticeKind::approximated:
+            return "approximated";
+        case NoticeKind::defaulted:
+            return "defaulted";
+        case NoticeKind::unread:
+            return "unread";
+    }
+    return "?";
+}
+
+Notices& notices() {
+    static Notices n;
+    return n;
+}
+
+// ---- glob matching on scoped keyword paths ----------------------------------------
+
+namespace {
+
+std::vector<std::string> splitPath(const std::string& s) {
+    std::vector<std::string> out;
+    std::size_t b = 0;
+    for (;;) {
+        const std::size_t e = s.find('/', b);
+        out.push_back(s.substr(b, e == std::string::npos ? std::string::npos : e - b));
+        if (e == std::string::npos) break;
+        b = e + 1;
+    }
+    return out;
+}
+
+// '*' within one segment.
+bool segmentMatch(const char* p, const char* s) {
+    if (*p == '\0') return *s == '\0';
+    if (*p == '*') {
+        for (const char* t = s;; ++t) {
+            if (segmentMatch(p + 1, t)) return true;
+            if (*t == '\0') return false;
+        }
+    }
+    return *s != '\0' && *p == *s && segmentMatch(p + 1, s + 1);
+}
+
+bool globSegments(const std::vector<std::string>& p, std::size_t i, const std::vector<std::string>& s, std::size_t j) {
+    if (i == p.size()) return j == s.size();
+    if (p[i] == "**") {
+        for (std::size_t k = j; k <= s.size(); ++k)
+            if (globSegments(p, i + 1, s, k)) return true;
+        return false;
+    }
+    return j < s.size() && segmentMatch(p[i].c_str(), s[j].c_str()) && globSegments(p, i + 1, s, j + 1);
+}
+
+}  // namespace
+
+bool globMatch(const std::string& pattern, const std::string& path) {
+    // Keywords may contain '/' only in exotic cases (e.g. "div(phi,U)" does
+    // not); splitting on it is good enough for the rules used here.
+    return globSegments(splitPath(pattern), 0, splitPath(path), 0);
+}
+
+// ---- recording --------------------------------------------------------------------
+
+std::string Notices::relative(const std::string& file) const {
+    if (caseDir_.empty() || file.empty()) return file;
+    // Paths recorded by solver code ("system/fvSchemes") are already
+    // relative to the case.
+    if (fs::path(file).is_relative() && file.rfind(caseDir_, 0) != 0) return file;
+    std::error_code ec;
+    const fs::path rel = fs::relative(fs::absolute(fs::path(file), ec), fs::absolute(fs::path(caseDir_), ec), ec);
+    if (ec || rel.empty() || rel.native().rfind("..", 0) == 0) return file;
+    return rel.generic_string();
+}
+
+void Notices::add(Notice n) {
+    n.file = relative(n.file);
+    if (!seen_.emplace(static_cast<int>(n.kind), n.file, n.key).second) return;
+    notices_.push_back(std::move(n));
+}
+
+void Notices::ignored(const std::string& file, const std::string& key, const std::string& message) {
+    add({NoticeKind::ignored, file, key, message});
+}
+
+void Notices::approximated(const std::string& file, const std::string& key, const std::string& message) {
+    add({NoticeKind::approximated, file, key, message});
+}
+
+void Notices::defaulted(const std::string& file, const std::string& key, const std::string& value) {
+    add({NoticeKind::defaulted, file, key, "not set, using " + value});
+}
+
+namespace {
+std::string scopedKey(const Dictionary& d, const std::string& key) {
+    const std::string p = d.path();
+    return p.empty() ? key : p + "/" + key;
+}
+}  // namespace
+
+void Notices::ignored(const Dictionary& d, const std::string& key, const std::string& message) {
+    if (d.findEntry(key, false, false)) ignored(d.sourceName(), scopedKey(d, key), message);
+}
+
+void Notices::approximated(const Dictionary& d, const std::string& key, const std::string& message) {
+    if (d.findEntry(key, false, false)) approximated(d.sourceName(), scopedKey(d, key), message);
+}
+
+// ---- unread keywords ------------------------------------------------------------------
+
+void Notices::watch(const Dictionary& d, const std::string& file, std::vector<UnreadRule> rules) {
+    for (auto& w : watched_) {
+        if (w.file == file) {
+            w.dict = d;
+            w.rules = std::move(rules);
+            return;
+        }
+    }
+    watched_.push_back({file, d, std::move(rules)});
+}
+
+void Notices::scan(const Dictionary& d, const std::string& prefix, const Watched& w) {
+    for (const Entry* e : d.entries()) {
+        const std::string path = prefix.empty() ? e->keyword() : prefix + "/" + e->keyword();
+        if (e->used()) {
+            if (e->isDict()) scan(e->dict(), path, w);
+            continue;
+        }
+        UnreadLevel level = UnreadLevel::loud;
+        for (const auto& r : w.rules) {
+            if (globMatch(r.pattern, path)) {
+                level = r.level;
+                break;
+            }
+        }
+        if (level == UnreadLevel::silent) continue;
+        Notice n{NoticeKind::unread, w.file, path,
+                 e->isDict() ? "this sub-dictionary was not used (misspelt, or not supported?)"
+                             : "this keyword was not used (misspelt, or not supported?)",
+                 level == UnreadLevel::quiet};
+        add(std::move(n));
+    }
+}
+
+namespace {
+std::size_t editDistance(const std::string& a, const std::string& b) {
+    std::vector<std::size_t> row(b.size() + 1);
+    for (std::size_t j = 0; j <= b.size(); ++j) row[j] = j;
+    for (std::size_t i = 1; i <= a.size(); ++i) {
+        std::size_t diag = row[0];
+        row[0] = i;
+        for (std::size_t j = 1; j <= b.size(); ++j) {
+            const std::size_t up = row[j];
+            row[j] = std::min({row[j] + 1, row[j - 1] + 1, diag + (a[i - 1] == b[j - 1] ? 0 : 1)});
+            diag = up;
+        }
+    }
+    return row[b.size()];
+}
+std::string parentOf(const std::string& path) {
+    const std::size_t s = path.rfind('/');
+    return s == std::string::npos ? std::string() : path.substr(0, s);
+}
+}  // namespace
+
+void Notices::scanUnread() {
+    for (const auto& w : watched_) {
+        // The dictionary's own path is the prefix of its entries' paths
+        // ("boundaryField" for field files), so rules see full paths.
+        scan(w.dict, w.dict.path(), w);
+    }
+    // A misspelt keyword usually shows up twice: unread, and its correct
+    // spelling defaulted. Point from one to the other.
+    for (auto& u : notices_) {
+        if (u.kind != NoticeKind::unread || u.quiet || u.message.find("did you mean") != std::string::npos) continue;
+        for (const auto& d : notices_) {
+            if (d.kind != NoticeKind::defaulted || d.file != u.file || parentOf(d.key) != parentOf(u.key)) continue;
+            const std::string a = u.key.substr(u.key.rfind('/') + 1), b = d.key.substr(d.key.rfind('/') + 1);
+            if (editDistance(a, b) <= std::max<std::size_t>(1, std::min(a.size(), b.size()) / 4)) {
+                u.message = "this keyword was not used; did you mean " + b + "?";
+                break;
+            }
+        }
+    }
+}
+
+// ---- output -------------------------------------------------------------------------------
+
+std::size_t Notices::print(std::ostream& os, bool all) {
+    std::size_t n = 0, hiddenDefaults = 0, hiddenQuiet = 0;
+    for (; printed_ < notices_.size(); ++printed_) {
+        const Notice& x = notices_[printed_];
+        const bool hidden = !all && (x.kind == NoticeKind::defaulted || x.quiet);
+        if (hidden) {
+            (x.kind == NoticeKind::defaulted ? hiddenDefaults : hiddenQuiet)++;
+            continue;
+        }
+        os << "--> VelaCFD notice [" << noticeKindName(x.kind) << "] " << x.file << (x.file.empty() ? "" : ": ")
+           << x.key << ": " << x.message << "\n";
+        ++n;
+    }
+    if (hiddenDefaults + hiddenQuiet > 0) {
+        os << "--> VelaCFD notice: " << hiddenDefaults << " defaulted keyword(s) and " << hiddenQuiet << " unused entr"
+           << (hiddenQuiet == 1 ? "y" : "ies")
+           << " for fields or algorithms this run does not use; list them with -notices all\n";
+    }
+    if (n + hiddenDefaults + hiddenQuiet > 0) os << std::flush;
+    return n;
+}
+
+void Notices::report(std::ostream& log) {
+    log << std::flush;
+    print(std::cerr, showAll_);
+    if (strict_ && strictCount() > 0)
+        throw UnsupportedError("strict", std::to_string(strictCount()) +
+                                             " setting(s) are ignored or unread (see the notices above); "
+                                             "-strict turns these into errors");
+}
+
+void Notices::printSummary(std::ostream& os) const {
+    std::size_t c[4] = {0, 0, 0, 0};
+    for (const auto& x : notices_)
+        if (!x.quiet) ++c[static_cast<int>(x.kind)];
+    if (c[0] + c[1] + c[3] == 0) return;
+    os << "Notices: " << c[0] << " ignored, " << c[1] << " approximated, " << c[3]
+       << " unread (listed above, after setup and after the first iteration)\n";
+}
+
+std::size_t Notices::strictCount() const {
+    std::size_t n = 0;
+    for (const auto& x : notices_)
+        if (x.kind == NoticeKind::ignored || (x.kind == NoticeKind::unread && !x.quiet)) ++n;
+    return n;
+}
+
+void Notices::clear() {
+    notices_.clear();
+    seen_.clear();
+    watched_.clear();
+    printed_ = 0;
+}
+
+// ---- case-level checks --------------------------------------------------------------------
+
+namespace {
+
+bool active(const Dictionary& d) {
+    bool a = true;
+    d.readIfPresent("active", a);
+    return a;
+}
+
+// Active source/constraint entries in an fvOptions-style file.
+std::vector<std::string> activeEntries(const std::string& file, const ParseOptions& po) {
+    std::vector<std::string> names;
+    const Dictionary d = readDictionary(file, po);
+    for (const Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) {
+            if (active(e->dict())) names.push_back(e->keyword());
+        } else if (e->keyword() != "FoamFile") {
+            names.push_back(e->keyword());
+        }
+    }
+    return names;
+}
+
+std::string join(const std::vector<std::string>& v) {
+    std::string s;
+    for (const auto& x : v) s += (s.empty() ? "" : ", ") + x;
+    return s;
+}
+
+}  // namespace
+
+void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
+    ParseOptions po;
+    po.caseDir = caseDir;
+    const fs::path c(caseDir);
+
+    for (const char* f : {"constant/fvOptions", "system/fvOptions", "constant/fvModels", "system/fvModels",
+                          "constant/fvConstraints", "system/fvConstraints"}) {
+        const fs::path p = c / f;
+        if (!fs::exists(p)) continue;
+        const auto names = activeEntries(p.string(), po);
+        if (!names.empty()) {
+            refuse("fvOptions", std::string(f) + " defines " + join(names) +
+                                    "; sources, constraints and fvModels are not supported yet (planned for 0.3), "
+                                    "and running without them would give a different answer");
+        }
+    }
+
+    if (const fs::path p = c / "constant" / "MRFProperties"; fs::exists(p)) {
+        const auto names = activeEntries(p.string(), po);
+        if (!names.empty())
+            refuse("MRF",
+                   "constant/MRFProperties defines " + join(names) + "; MRF is not supported yet (planned for 0.3)");
+    }
+
+    if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p)) {
+        const Dictionary d = readDictionary(p.string(), po);
+        std::string type = "staticFvMesh";
+        d.readIfPresent("dynamicFvMesh", type);
+        // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
+        const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
+        if (type != "staticFvMesh" || orgMotion)
+            refuse("dynamicMesh", "constant/dynamicMeshDict selects a moving or changing mesh (" +
+                                      (orgMotion ? std::string("mover/topoChanger") : type) +
+                                      "); dynamic meshes are not supported yet");
+    }
+
+    const bool hasProcessors = fs::exists(c / "processor0");
+    if (hasProcessors) {
+        const bool hasMesh =
+            fs::exists(c / "constant" / "polyMesh" / "faces") || fs::exists(c / "constant" / "polyMesh" / "faces.gz");
+        if (!hasMesh)
+            refuse("decomposedCase",
+                   "the case exists only in decomposed form (processor* directories); run reconstructPar "
+                   "-constant first. Multi-GPU runs of decomposed cases are planned for 0.3");
+        notices().ignored((c / "processor0").string(), "processor*",
+                          "decomposed data is not read; the case runs on the reconstructed mesh on one GPU");
+    }
+
+    // Function objects do not change the solution; report each one.
+    if (const Entry* f = control.findEntry("functions", false, false)) {
+        if (f->isDict()) {
+            for (const Entry* e : f->dict().entries()) {
+                e->markUsed();
+                std::string type;
+                if (e->isDict()) e->dict().readIfPresent("type", type);
+                notices().ignored(control.sourceName(), "functions/" + e->keyword(),
+                                  "function object" + (type.empty() ? std::string() : " of type " + type) +
+                                      " is not run (function objects are planned for 0.2)");
+            }
+        }
+    }
+    notices().ignored(control, "libs", "OpenFOAM libraries cannot be loaded; VelaCFD has its own implementations");
+}
+
+}  // namespace vela::io

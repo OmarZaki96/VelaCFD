@@ -11,6 +11,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -248,6 +249,10 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
 
 KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
+    // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
+    mc.U.context().registry().add(k_);
+    mc.U.context().registry().add(epsilon_);
+
     Cmu_ = coeff(coeffs, "Cmu", Cmu_);
     C1_ = coeff(coeffs, "C1", C1_);
     C2_ = coeff(coeffs, "C2", C2_);
@@ -262,6 +267,11 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
         const std::string& et = epsData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
         if (et == "epsilonWallFunction") {
+            // OpenFOAM writes lowReCorrection into the field files; only the
+            // default (off) is implemented.
+            if (epsData_.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
+                io::refuse("epsilonWallFunction",
+                           "lowReCorrection on patch " + patches[i].name + " is not implemented (only off)");
             epsWall[i] = true;
             epsWallPatches_.push_back(static_cast<label>(i));
         } else if (et.find("WallFunction") != std::string::npos) {

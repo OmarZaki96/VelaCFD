@@ -7,6 +7,7 @@
 #include <sstream>
 
 #include "vela/io/lexer.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
 namespace vela::io {
@@ -64,7 +65,7 @@ TokenList& Entry::stream() {
 
 Dictionary::~Dictionary() = default;
 
-Dictionary::Dictionary(const Dictionary& other) : name_(other.name_), source_(other.source_), parent_(nullptr) {
+Dictionary::Dictionary(const Dictionary& other) : name_(other.name_), source_(other.sourceName()), parent_(nullptr) {
     entries_.reserve(other.entries_.size());
     for (const auto& e : other.entries_) {
         std::unique_ptr<Entry> copy;
@@ -75,6 +76,7 @@ Dictionary::Dictionary(const Dictionary& other) : name_(other.name_), source_(ot
         }
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
+        copy->used_ = e->used_;
         adopt(*copy);
         entries_.push_back(std::move(copy));
     }
@@ -172,16 +174,29 @@ std::string Dictionary::contextFor(std::string_view key) const {
     return ctx;
 }
 
+void Dictionary::noteDefault(std::string_view key, const std::string& value) const {
+    if (sourceName().empty()) return;
+    const std::string p = path();
+    notices().defaulted(sourceName(), p.empty() ? std::string(key) : p + "/" + std::string(key), value);
+}
+
 // ---- Dictionary: lookup ---------------------------------------------------------------
 
 const Entry* Dictionary::findEntry(std::string_view key, bool recursive, bool patterns) const {
     for (const Dictionary* d = this; d; d = recursive ? d->parent_ : nullptr) {
         auto it = d->index_.find(std::string(key));
-        if (it != d->index_.end()) return d->entries_[it->second].get();
+        if (it != d->index_.end()) {
+            const Entry* e = d->entries_[it->second].get();
+            e->markUsed();
+            return e;
+        }
         if (patterns) {
             for (auto r = d->patternIdx_.rbegin(); r != d->patternIdx_.rend(); ++r) {
                 const Entry* e = d->entries_[*r].get();
-                if (e->matches(key)) return e;
+                if (e->matches(key)) {
+                    e->markUsed();
+                    return e;
+                }
             }
         }
     }
@@ -352,6 +367,7 @@ void Dictionary::merge(const Dictionary& other, MergeMode mode) {
             copy = std::make_unique<Entry>(e->keyword_, false, e->tokens_);
         copy->pattern_ = e->pattern_;
         copy->line_ = e->line_;
+        copy->used_ = e->used_;
         add(std::move(copy), mode);
     }
 }

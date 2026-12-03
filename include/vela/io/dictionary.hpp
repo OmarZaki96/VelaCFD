@@ -14,6 +14,7 @@
 #include <iosfwd>
 #include <memory>
 #include <regex>
+#include <sstream>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -49,6 +50,13 @@ public:
     int line() const { return line_; }
     void setLine(int l) { line_ = l; }
 
+    // Whether any code looked the entry up (findEntry, get, subDict, a
+    // $variable, ...). Copies of a dictionary share these flags with the
+    // original, so reading a copy marks the entry in the file it came from.
+    // Used to report keywords that nothing read (see vela/io/notices.hpp).
+    bool used() const { return *used_; }
+    void markUsed() const { *used_ = true; }
+
 private:
     friend class Dictionary;
     std::string keyword_;
@@ -56,6 +64,7 @@ private:
     TokenList tokens_;
     std::unique_ptr<Dictionary> dict_;
     int line_ = 0;
+    std::shared_ptr<bool> used_ = std::make_shared<bool>(false);
 };
 
 class Dictionary {
@@ -122,10 +131,15 @@ public:
         return value;
     }
 
+    // Returns `deflt` if the keyword is absent, and records a "defaulted"
+    // notice for dictionaries read from a case file.
     template <class T>
     T getOrDefault(std::string_view key, const T& deflt) const {
         const Entry* e = findEntry(key);
-        if (!e) return deflt;
+        if (!e) {
+            noteDefault(key, deflt);
+            return deflt;
+        }
         return get<T>(key);
     }
 
@@ -163,6 +177,17 @@ public:
     // Write the entries (not enclosing braces) in OpenFOAM layout.
     void write(std::ostream& os, int indent = 0) const;
     std::string toString() const;
+
+    // Records a "defaulted" notice (vela/io/notices.hpp) for `key` if this
+    // dictionary came from a file.
+    void noteDefault(std::string_view key, const std::string& value) const;
+    template <class T>
+    void noteDefault(std::string_view key, const T& value) const {
+        if (sourceName().empty()) return;
+        std::ostringstream os;
+        os << std::boolalpha << value;
+        noteDefault(key, os.str());
+    }
 
 private:
     std::string contextFor(std::string_view key) const;

@@ -5,10 +5,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <functional>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 
 #include "detail.hpp"
+#include "device_loop.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/linalg/krylov.hpp"
 #include "vela/linalg/preconditioners.hpp"
@@ -24,9 +28,15 @@ namespace {
 // Largest coarsest level solved with a dense inverse.
 constexpr label maxDenseCoarsest = 1024;
 // Agglomeration stops once a level has at most this many cells (or the
-// user's nCellsInCoarsestLevel if larger). GPU levels below ~100 cells are
-// launch-latency bound, so a dense solve there is cheaper than more levels.
+// user's nCellsInCoarsestLevel if larger). Unfused GPU levels below ~100
+// cells are launch-latency bound, so a dense solve there is cheaper than
+// more levels. Fused levels cost only a few block barriers each, so with
+// fusion the hierarchy goes further down, which makes the dense inverse
+// (O(n^3), recomputed every solve) negligible.
 constexpr label gpuCoarsestTarget = 128;
+constexpr label fusedCoarsestTarget = 32;
+// Mixed precision only means something in double-precision builds.
+constexpr bool mixedAvailable = !std::is_same_v<scalar, float>;
 
 // One pairwise matching pass (OpenFOAM pairGAMGAgglomeration logic):
 // each unmatched cell pairs with its strongest unmatched neighbour; if all
@@ -96,16 +106,30 @@ void coarseFaces(const std::vector<label>& lower, const std::vector<label>& uppe
         label l, u, f;
         bool flip;
     };
-    std::vector<Key> keys;
-    keys.reserve(nf);
+    // Sorted by (l, u, f): a counting sort on l (stable, so f stays
+    // increasing), then each small bucket sorted by (u, f).
+    label nCoarse = 0;
+    for (label a : agg) nCoarse = std::max(nCoarse, a + 1);
+    std::vector<label> off(nCoarse + 1, 0);
     fineToCoarseFace.assign(nf, insideAggregate);
     for (label f = 0; f < nf; ++f) {
         const label cl = agg[lower[f]], cu = agg[upper[f]];
-        if (cl == cu) continue;
-        keys.push_back(cl < cu ? Key{cl, cu, f, false} : Key{cu, cl, f, true});
+        if (cl != cu) ++off[std::min(cl, cu) + 1];
     }
-    std::sort(keys.begin(), keys.end(),
-              [](const Key& a, const Key& b) { return a.l != b.l ? a.l < b.l : (a.u != b.u ? a.u < b.u : a.f < b.f); });
+    for (label c = 0; c < nCoarse; ++c) off[c + 1] += off[c];
+    std::vector<Key> keys(off[nCoarse]);
+    {
+        std::vector<label> fill(off.begin(), off.end() - 1);
+        for (label f = 0; f < nf; ++f) {
+            const label cl = agg[lower[f]], cu = agg[upper[f]];
+            if (cl == cu) continue;
+            keys[fill[std::min(cl, cu)]++] = cl < cu ? Key{cl, cu, f, false} : Key{cu, cl, f, true};
+        }
+    }
+    for (label c = 0; c < nCoarse; ++c) {
+        std::sort(keys.begin() + off[c], keys.begin() + off[c + 1],
+                  [](const Key& a, const Key& b) { return a.u != b.u ? a.u < b.u : a.f < b.f; });
+    }
     cLower.clear();
     cUpper.clear();
     for (std::size_t i = 0; i < keys.size(); ++i) {
@@ -173,58 +197,141 @@ scalar invertDense(label n, std::vector<double>& a, std::vector<double>& inv) {
 }
 
 // Kernels used by the V-cycle (free functions: nvcc does not allow
-// extended lambdas inside private member functions).
-void denseMatVec(label n, const scalar* inv, const scalar* b, scalar* x) {
+// extended lambdas inside private member functions). They are templates on
+// the cycle's value type V: scalar, or float for mixed-precision cycles
+// (GAMG with mixedPrecision, see GAMGHierarchy).
+
+// One level of a V-cycle as the kernels see it: the matrix in precision V,
+// its colouring, work vectors, and the transfer from the next finer level.
+template <class V>
+struct CycleLevel {
+    LduMatrixViewT<V> M;
+    label nColors = 0;
+    const label* colorOffsets = nullptr;      // device, [nColors+1]
+    const label* hostColorOffsets = nullptr;  // host copy (separate kernels only)
+    const label* colorCells = nullptr;
+    V *x = nullptr, *b = nullptr, *r = nullptr, *t = nullptr, *q = nullptr;
+    label nPre = 0, nPost = 0;
+    bool scale = false;  // scaled correction from the next coarser level
+    bool postForward = true;
+    // Restriction from the next finer level into this one (unused on the
+    // finest level): coarse cell -> fine cells, fine cell -> coarse cell.
+    const label* cellOffsets = nullptr;
+    const label* fineCells = nullptr;
+    const label* agg = nullptr;
+};
+
+template <class V>
+void fillV(label n, V* x, V v) {
+    parallel_for(n, VELA_LAMBDA(label i) { x[i] = v; });
+}
+
+template <class V>
+void gsSweep(const CycleLevel<V>& L, bool forward) {
+    const LduMatrixViewT<V> M = L.M;
+    const label* cells = L.colorCells;
+    V* px = L.x;
+    const V* pb = L.b;
+    for (label kk = 0; kk < L.nColors; ++kk) {
+        const label k = forward ? kk : L.nColors - 1 - kk;
+        const label start = L.hostColorOffsets[k];
+        parallel_for(
+            L.hostColorOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                const label c = cells[start + i];
+                px[c] = (pb[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];
+            });
+    }
+}
+
+template <class V>
+void residualV(const CycleLevel<V>& L) {
+    const LduMatrixViewT<V> M = L.M;
+    V* pr = L.r;
+    const V* px = L.x;
+    const V* pb = L.b;
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { pr[c] = pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px); });
+}
+
+template <class V>
+void denseMatVec(label n, const V* inv, const V* b, V* x) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
-            scalar s = 0;
-            const scalar* row = inv + static_cast<std::size_t>(i) * n;
+            V s = 0;
+            const V* row = inv + static_cast<std::size_t>(i) * n;
             for (label j = 0; j < n; ++j) s += row[j] * b[j];
             x[i] = s;
         });
 }
 
-void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const scalar* fine, scalar* coarse) {
+template <class V>
+void restrictSum(label nCoarse, const label* offsets, const label* fineCells, const V* fine, V* coarse) {
     parallel_for(
         nCoarse, VELA_LAMBDA(label c) {
-            scalar s = 0;
+            V s = 0;
             for (label k = offsets[c]; k < offsets[c + 1]; ++k) s += fine[fineCells[k]];
             coarse[c] = s;
         });
 }
 
-void prolong(label nFine, const label* agg, const scalar* coarse, scalar* fine) {
+template <class V>
+void prolong(label nFine, const label* agg, const V* coarse, V* fine) {
     parallel_for(nFine, VELA_LAMBDA(label i) { fine[i] = coarse[agg[i]]; });
 }
 
-// The two sums of the correction scaling factor.
+// x = t (add false) or x += t.
+template <class V>
+void applyCorrection(label n, V* x, const V* t, bool add) {
+    if (add) {
+        parallel_for(n, VELA_LAMBDA(label i) { x[i] += t[i]; });
+    } else {
+        parallel_for(n, VELA_LAMBDA(label i) { x[i] = t[i]; });
+    }
+}
+
+// dst = src (add false) or dst += src, converting the precision.
+template <class D, class S>
+void convertTo(label n, D* dst, const S* src, bool add) {
+    if (add) {
+        parallel_for(n, VELA_LAMBDA(label i) { dst[i] += static_cast<D>(src[i]); });
+    } else {
+        parallel_for(n, VELA_LAMBDA(label i) { dst[i] = static_cast<D>(src[i]); });
+    }
+}
+
+// The two sums of the correction scaling factor (in scalar precision also
+// for single-precision cycles).
 struct Dot2 {
     scalar a = 0, b = 0;
     VELA_HD Dot2 operator+(const Dot2& o) const { return Dot2{a + o.a, b + o.b}; }
 };
+
+// Correction scaling factor from its two sums (1 if not finite).
+VELA_HD inline scalar scaleFactor(const Dot2& s) {
+    scalar sf = s.a / (s.b >= 0 ? s.b + detail::vSmall : s.b - detail::vSmall);
+    if (!(sf - sf == 0)) sf = 1;  // not finite
+    return sf;
+}
 
 // OpenFOAM GAMGSolver::scale applied to the prolonged correction t, with r
 // the residual it corrects: sf = (t.r)/(t.At), then
 // dx = sf t + (r - sf A t)/D (scaling plus one Jacobi step), and x += dx
 // (or x = dx). sf is computed and used on the device, so this does not
 // synchronise with the host.
-void scaledCorrection(const LduMatrix& A, const scalar* r, const scalar* t, scalar* q, scalar* x, bool add,
-                      Dot2* sums) {
-    const LduMatrixView M = A.view();
+template <class V>
+void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, V* x, bool add, Dot2* sums) {
     parallel_sum_to<Dot2>(
         M.addr.nCells,
         VELA_LAMBDA(label c) {
-            const scalar At = M.diag[c] * t[c] + M.rowOffDiagProduct(c, t);
+            const V At = M.diag[c] * t[c] + M.rowOffDiagProduct(c, t);
             q[c] = At;
-            return Dot2{t[c] * r[c], t[c] * At};
+            return Dot2{scalar(t[c]) * scalar(r[c]), scalar(t[c]) * scalar(At)};
         },
         sums);
     parallel_for(
         M.addr.nCells, VELA_LAMBDA(label c) {
-            const Dot2 s = *sums;
-            scalar sf = s.a / (s.b >= 0 ? s.b + detail::vSmall : s.b - detail::vSmall);
-            if (!(sf - sf == 0)) sf = 1;  // not finite
-            const scalar dx = sf * t[c] + (r[c] - sf * q[c]) / M.diag[c];
+            const V sf = static_cast<V>(scaleFactor(*sums));
+            const V dx = sf * t[c] + (r[c] - sf * q[c]) / M.diag[c];
             x[c] = add ? x[c] + dx : dx;
         });
 }
@@ -238,6 +345,312 @@ scalar residualSumMag(const LduMatrix& A, scalar* r, const scalar* x, const scal
             r[c] = rc;
             return rc < 0 ? -rc : rc;
         });
+}
+
+// ---------------------------------------------------------------------------
+// Fused coarse levels. Below a few thousand cells a level's kernels are too
+// small to fill the GPU and each costs its launch latency (~16 launches per
+// level). All levels from the first small one down to the coarsest run as
+// one single_block() kernel with block barriers between the steps. The
+// descriptors are passed by value as kernel parameters, so a recorded
+// V-cycle needs no extra host->device copies.
+
+constexpr int maxFusedLevels = 12;
+
+template <class V>
+struct FusedCycle {
+    CycleLevel<V> lv[maxFusedLevels];
+    int n = 0;               // levels; lv[n-1] is the coarsest
+    const V* inv = nullptr;  // coarsest dense inverse, row-major
+};
+
+template <class V>
+VELA_HD inline void blockGaussSeidel(const BlockContext& ctx, const CycleLevel<V>& L, bool forward) {
+    for (label kk = 0; kk < L.nColors; ++kk) {
+        const label k = forward ? kk : L.nColors - 1 - kk;
+        const label start = L.colorOffsets[k];
+        const label* cells = L.colorCells + start;
+        const LduMatrixViewT<V>& M = L.M;
+        V* x = L.x;
+        const V* b = L.b;
+        ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
+            const label c = cells[i];
+            x[c] = (b[c] - M.rowOffDiagProduct(c, x)) / M.diag[c];
+        });
+    }
+}
+
+// Same steps as GAMGHierarchy::cycle() for every fused level.
+template <class V>
+VELA_HD inline void fusedCycle(const BlockContext& ctx, const FusedCycle<V>& F) {
+    const int L = F.n - 1;
+    for (int l = 0; l < L; ++l) {
+        const CycleLevel<V>& a = F.lv[l];
+        const label n = a.M.addr.nCells;
+        const V* rr = a.b;
+        if (a.nPre > 0) {
+            V* x = a.x;
+            ctx.forEach(n, [&](label i) { x[i] = 0; });
+            for (label s = 0; s < a.nPre; ++s) blockGaussSeidel(ctx, a, true);
+            const LduMatrixViewT<V>& M = a.M;
+            const V* b = a.b;
+            V* r = a.r;
+            ctx.forEach(n, [&](label i) { r[i] = b[i] - M.diag[i] * x[i] - M.rowOffDiagProduct(i, x); });
+            rr = r;
+        }
+        const CycleLevel<V>& c = F.lv[l + 1];
+        const label* off = c.cellOffsets;
+        const label* fc = c.fineCells;
+        V* cb = c.b;
+        ctx.forEach(c.M.addr.nCells, [&](label k) {
+            V s = 0;
+            for (label j = off[k]; j < off[k + 1]; ++j) s += rr[fc[j]];
+            cb[k] = s;
+        });
+    }
+    {
+        const CycleLevel<V>& c = F.lv[L];
+        const label n = c.M.addr.nCells;
+        const V* inv = F.inv;
+        const V* b = c.b;
+        V* x = c.x;
+        ctx.forEach(n, [&](label i) {
+            V s = 0;
+            const V* row = inv + static_cast<std::size_t>(i) * n;
+            for (label j = 0; j < n; ++j) s += row[j] * b[j];
+            x[i] = s;
+        });
+    }
+    for (int l = L - 1; l >= 0; --l) {
+        const CycleLevel<V>& a = F.lv[l];
+        const CycleLevel<V>& c = F.lv[l + 1];
+        const label n = a.M.addr.nCells;
+        const LduMatrixViewT<V>& M = a.M;
+        V* x = a.x;
+        V* t = a.t;
+        const V* cx = c.x;
+        const label* agg = c.agg;
+        ctx.forEach(n, [&](label i) { t[i] = cx[agg[i]]; });
+        const bool add = a.nPre > 0;
+        if (a.scale) {
+            const V* rr = add ? a.r : a.b;
+            V* q = a.q;
+            Dot2 part;
+            for (label i = ctx.thread(); i < n; i += ctx.nThreads()) {
+                const V At = M.diag[i] * t[i] + M.rowOffDiagProduct(i, t);
+                q[i] = At;
+                part = part + Dot2{scalar(t[i]) * scalar(rr[i]), scalar(t[i]) * scalar(At)};
+            }
+            const Dot2 s = ctx.reduce(part, [](const Dot2& p, const Dot2& o) { return p + o; });
+            const V sf = static_cast<V>(scaleFactor(s));
+            ctx.forEach(n, [&](label i) {
+                const V dx = sf * t[i] + (rr[i] - sf * q[i]) / M.diag[i];
+                x[i] = add ? x[i] + dx : dx;
+            });
+        } else if (add) {
+            ctx.forEach(n, [&](label i) { x[i] += t[i]; });
+        } else {
+            ctx.forEach(n, [&](label i) { x[i] = t[i]; });
+        }
+        for (label s = 0; s < a.nPost; ++s) blockGaussSeidel(ctx, a, a.postForward);
+    }
+}
+
+template <class V>
+void runFusedCycle(const FusedCycle<V>& F) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) { fusedCycle(ctx, F); });
+}
+
+// Single-precision copy of a level's matrix for mixed-precision cycles:
+// diagonal and row-ordered off-diagonal coefficients, one kernel.
+void toSingle(const LduMatrixView& M, float* diag, float* rowValues) {
+    const label n = M.addr.nCells;
+    const label nnz = 2 * M.addr.nFaces;
+    parallel_for(
+        n + nnz, VELA_LAMBDA(label i) {
+            if (i < n) {
+                diag[i] = static_cast<float>(M.diag[i]);
+            } else {
+                rowValues[i - n] = static_cast<float>(M.rowCoeff(i - n));
+            }
+        });
+}
+
+// Galerkin coarse-matrix update for levels whose finer level is small,
+// fused the same way.
+struct GalerkinLevel {
+    LduMatrixView fine;
+    scalar *diag = nullptr, *upper = nullptr, *lower = nullptr;  // lower null when symmetric
+    label nCells = 0, nFaces = 0;
+    const label *cellOffsets = nullptr, *fineCells = nullptr, *innerOffsets = nullptr, *innerFaces = nullptr,
+                *faceOffsets = nullptr, *fineFaces = nullptr;
+};
+
+struct GalerkinFused {
+    GalerkinLevel lv[maxFusedLevels];
+    int n = 0;
+};
+
+VELA_HD inline void galerkinDiag(label c, const GalerkinLevel& g) {
+    scalar s = 0;
+    for (label k = g.cellOffsets[c]; k < g.cellOffsets[c + 1]; ++k) s += g.fine.diag[g.fineCells[k]];
+    for (label k = g.innerOffsets[c]; k < g.innerOffsets[c + 1]; ++k) {
+        const label f = g.innerFaces[k];
+        s += g.fine.upper[f] + g.fine.lower[f];
+    }
+    g.diag[c] = s;
+}
+
+VELA_HD inline void galerkinFace(label cf, const GalerkinLevel& g) {
+    scalar su = 0, sl = 0;
+    for (label k = g.faceOffsets[cf]; k < g.faceOffsets[cf + 1]; ++k) {
+        const label e = g.fineFaces[k];
+        if (e >= 0) {
+            su += g.fine.upper[e];
+            sl += g.fine.lower[e];
+        } else {
+            su += g.fine.lower[~e];
+            sl += g.fine.upper[~e];
+        }
+    }
+    g.upper[cf] = su;
+    if (g.lower) g.lower[cf] = sl;
+}
+
+void galerkinUpdate(const GalerkinLevel& g) {
+    parallel_for(g.nCells, VELA_LAMBDA(label c) { galerkinDiag(c, g); });
+    parallel_for(g.nFaces, VELA_LAMBDA(label cf) { galerkinFace(cf, g); });
+}
+
+void galerkinUpdateFused(const GalerkinFused& G) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        for (int l = 0; l < G.n; ++l) {
+            const GalerkinLevel& g = G.lv[l];
+            ctx.forEach(g.nCells, [&](label c) { galerkinDiag(c, g); });
+            ctx.forEach(g.nFaces, [&](label cf) { galerkinFace(cf, g); });
+        }
+    });
+}
+
+// Coarsest-level inverse on the device: Gauss-Jordan elimination with
+// partial pivoting of [A | I] in one thread block (no copies to the host;
+// pivots are chosen as in the host LU of invertDense). A singular matrix
+// (pure Neumann pressure) is regularised with the same rank-one shift.
+constexpr label maxDeviceInverse = 256;
+
+struct DeviceInverse {
+    LduMatrixView A;
+    scalar* aug = nullptr;  // [n][2n] workspace
+    scalar* fac = nullptr;  // [n] workspace
+    scalar* inv = nullptr;  // [n][n] result
+};
+
+struct PivotCand {
+    scalar v;
+    label i;
+};
+
+VELA_HD inline void assembleAugmented(const BlockContext& ctx, const DeviceInverse& D, scalar shift) {
+    const label n = D.A.addr.nCells;
+    const label w = 2 * n;
+    scalar* aug = D.aug;
+    ctx.forEach(n * w, [&](label k) {
+        const label i = k / w, j = k % w;
+        aug[k] = j < n ? shift : (j - n == i ? scalar(1) : scalar(0));
+    });
+    const LduMatrixView& A = D.A;
+    ctx.forEach(n, [&](label c) { aug[c * w + c] += A.diag[c]; });
+    ctx.forEach(A.addr.nFaces, [&](label f) {
+        const label l = A.addr.lowerAddr[f], u = A.addr.upperAddr[f];
+        aug[l * w + u] += A.upper[f];
+        aug[u * w + l] += A.lower[f];
+    });
+}
+
+// Returns the smallest pivot magnitude (0 if a pivot was exactly zero).
+VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& D) {
+    const label n = D.A.addr.nCells;
+    const label w = 2 * n;
+    scalar* aug = D.aug;
+    scalar* fac = D.fac;
+    scalar minPivot = 1e300;
+    for (label k = 0; k < n; ++k) {
+        PivotCand best{-1, n};
+        for (label i = k + ctx.thread(); i < n; i += ctx.nThreads()) {
+            const scalar a = aug[i * w + k];
+            const scalar m = a < 0 ? -a : a;
+            if (m > best.v) best = PivotCand{m, i};
+        }
+        best = ctx.reduce(best, [](const PivotCand& a, const PivotCand& b) {
+            return (a.v > b.v || (a.v == b.v && a.i < b.i)) ? a : b;
+        });
+        const label p = best.i;
+        if (p != k) {
+            ctx.forEach(w - k, [&](label jj) {
+                const label j = k + jj;
+                const scalar tmp = aug[k * w + j];
+                aug[k * w + j] = aug[p * w + j];
+                aug[p * w + j] = tmp;
+            });
+        }
+        const scalar d = aug[k * w + k];
+        minPivot = best.v < minPivot ? best.v : minPivot;
+        if (d == 0) return 0;
+        ctx.forEach(n, [&](label i) { fac[i] = aug[i * w + k]; });
+        // Normalise the pivot row (its columns < k are already zero).
+        ctx.forEach(w - k, [&](label jj) { aug[k * w + k + jj] /= d; });
+        ctx.forEach((n - 1) * (w - k), [&](label idx) {
+            label i = idx / (w - k);
+            if (i >= k) ++i;  // skip the pivot row
+            const label j = k + idx % (w - k);
+            aug[i * w + j] -= fac[i] * aug[k * w + j];
+        });
+    }
+    return minPivot;
+}
+
+void invertOnDevice(const DeviceInverse& D) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        const label n = D.A.addr.nCells;
+        const LduMatrixView& A = D.A;
+        scalar part = 0;
+        for (label c = ctx.thread(); c < n; c += ctx.nThreads()) {
+            const scalar m = A.diag[c] < 0 ? -A.diag[c] : A.diag[c];
+            part = m > part ? m : part;
+        }
+        const scalar maxDiag = ctx.reduce(part, [](scalar a, scalar b) { return a < b ? b : a; });
+        assembleAugmented(ctx, D, 0);
+        const scalar minPivot = gaussJordan(ctx, D);
+        if (minPivot < 1e-10 * maxDiag) {
+            assembleAugmented(ctx, D, maxDiag / n);
+            gaussJordan(ctx, D);
+        }
+        scalar* inv = D.inv;
+        const scalar* aug = D.aug;
+        ctx.forEach(n * n, [&](label k) { inv[k] = aug[(k / n) * 2 * n + n + k % n]; });
+    });
+}
+
+// Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
+label fuseThreshold() {
+    static const label t = [] {
+        const char* e = std::getenv("VELA_GAMG_FUSE_CELLS");
+        return e ? static_cast<label>(std::atol(e)) : label(4096);
+    }();
+    return t;
+}
+
+// residualSumMag without waiting for the host: the sum goes to *out.
+void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b, scalar* out) {
+    const LduMatrixView M = A.view();
+    parallel_sum_to<scalar>(
+        M.addr.nCells,
+        VELA_LAMBDA(label c) {
+            const scalar rc = b[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x);
+            r[c] = rc;
+            return rc < 0 ? -rc : rc;
+        },
+        out);
 }
 
 }  // namespace
@@ -255,6 +668,11 @@ struct GAMGHierarchy::Level {
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
+
+    // Mixed-precision cycles: single-precision matrix (diagonal and
+    // row-ordered off-diagonals) and work vectors.
+    Array<float> diagF, rowF;
+    Array<float> xf, bf, rf, tf, qf;
 };
 
 GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
@@ -271,7 +689,8 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     fineAddr_ = &A.addressing();
     levels_.push_back(std::make_unique<Level>());
 
-    const label target = std::max(controls_.nCellsInCoarsestLevel, gpuCoarsestTarget);
+    const label target =
+        std::max(controls_.nCellsInCoarsestLevel, fuseThreshold() > 0 ? fusedCoarsestTarget : gpuCoarsestTarget);
 
     // Host copies of the current level's addressing and face weights.
     std::vector<label> lower = fineAddr_->hostLower(), upper = fineAddr_->hostUpper();
@@ -348,66 +767,67 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         lev.t = Array<scalar>(n);
         lev.q = Array<scalar>(n);
     }
-    scaleSums_ = Array<scalar>(2 * static_cast<label>(levels_.size()));
+    const label nL = static_cast<label>(levels_.size());
+    fuseStart_ = nL;
+    if (fuseThreshold() > 0 && nL > 1) {
+        label f = nL - 1;
+        while (f > 0 && nCells(f - 1) <= fuseThreshold() && nL - (f - 1) <= maxFusedLevels) --f;
+        // Fusing only the coarsest level would gain nothing.
+        if (f < nL - 1) fuseStart_ = f;
+    }
+    scaleSums_ = Array<scalar>(2 * nL);
     for (auto& g : graphs_) g = std::make_unique<CapturedGraph>();
 }
 
 void GAMGHierarchy::update(const LduMatrix& A) {
-    if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) agglomerate(A);
+    if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) {
+        auto t0 = std::chrono::steady_clock::now();
+        agglomerate(A);
+        fprintf(stderr, "AGG %g s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
     fine_ = &A;
 
-    for (std::size_t l = 1; l < levels_.size(); ++l) {
-        const LduMatrix& F = matrix(static_cast<label>(l) - 1);
-        Level& lev = *levels_[l];
-        const LduMatrixView fv = F.view();
-        const bool asym = F.asymmetric();
-        if (asym && lev.A.symmetric()) lev.A.lower();  // make coarse asymmetric too
-
-        // Coarse diagonal: fine diagonals + both coefficients of faces
-        // inside the aggregate.
-        {
-            scalar* d = lev.A.diag().data();
-            const label* co = lev.cellOffsets.data();
-            const label* fc = lev.fineCells.data();
-            const label* io = lev.innerOffsets.data();
-            const label* inf = lev.innerFaces.data();
-            parallel_for(
-                lev.addr->nCells(), VELA_LAMBDA(label c) {
-                    scalar s = 0;
-                    for (label k = co[c]; k < co[c + 1]; ++k) s += fv.diag[fc[k]];
-                    for (label k = io[c]; k < io[c + 1]; ++k) {
-                        const label f = inf[k];
-                        s += fv.upper[f] + fv.lower[f];
-                    }
-                    d[c] = s;
-                });
-        }
-        // Coarse off-diagonals: sums of fine face coefficients, swapping
-        // upper/lower where the coarse face orientation is reversed.
-        {
-            scalar* up = lev.A.upper().data();
-            scalar* lo = asym ? lev.A.lower().data() : nullptr;
-            const label* fo = lev.faceOffsets.data();
-            const label* ff = lev.fineFaces.data();
-            parallel_for(
-                lev.addr->nFaces(), VELA_LAMBDA(label cf) {
-                    scalar su = 0, sl = 0;
-                    for (label k = fo[cf]; k < fo[cf + 1]; ++k) {
-                        const label e = ff[k];
-                        if (e >= 0) {
-                            su += fv.upper[e];
-                            sl += fv.lower[e];
-                        } else {
-                            su += fv.lower[~e];
-                            sl += fv.upper[~e];
-                        }
-                    }
-                    up[cf] = su;
-                    if (lo) lo[cf] = sl;
-                });
+    const label nL = static_cast<label>(levels_.size());
+    // Coarse matrices become asymmetric with the fine one; do it first so
+    // that every view below is final.
+    if (A.asymmetric()) {
+        for (label l = 1; l < nL; ++l) {
+            if (levels_[l]->A.symmetric()) levels_[l]->A.lower();
         }
     }
+    GalerkinFused fused;
+    for (label l = 1; l < nL; ++l) {
+        Level& lev = *levels_[l];
+        GalerkinLevel g;
+        g.fine = matrix(l - 1).view();
+        g.diag = lev.A.diag().data();
+        g.upper = lev.A.upper().data();
+        g.lower = lev.A.asymmetric() ? lev.A.lower().data() : nullptr;
+        g.nCells = lev.addr->nCells();
+        g.nFaces = lev.addr->nFaces();
+        g.cellOffsets = lev.cellOffsets.data();
+        g.fineCells = lev.fineCells.data();
+        g.innerOffsets = lev.innerOffsets.data();
+        g.innerFaces = lev.innerFaces.data();
+        g.faceOffsets = lev.faceOffsets.data();
+        g.fineFaces = lev.fineFaces.data();
+        // Coarse diagonal: fine diagonals + both coefficients of faces inside
+        // the aggregate. Coarse off-diagonals: sums of fine face coefficients,
+        // swapping upper/lower where the coarse face orientation is reversed.
+        if (l - 1 >= fuseStart_) {
+            fused.lv[fused.n++] = g;
+        } else {
+            galerkinUpdate(g);
+        }
+    }
+    if (fused.n > 0) galerkinUpdateFused(fused);
+    // Row-ordered coefficients for the levels swept with separate kernels
+    // (fused levels are small enough to stay in cache).
+    A.cacheRowValues();
+    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheRowValues();
     updateCoarsest();
+    mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
+    if (mixed_) refreshSingle();
 }
 
 void GAMGHierarchy::updateCoarsest() {
@@ -429,6 +849,21 @@ void GAMGHierarchy::updateCoarsest() {
                 coarseSolver_ = std::make_unique<PCG>(c);
             }
         }
+        return;
+    }
+
+    if (n <= maxDeviceInverse) {
+        ensureSize(coarseInv_, n * n);
+        ensureSize(invAug_, 2 * n * n);
+        ensureSize(invFac_, n);
+        DeviceInverse D;
+        D.A = A.view();
+        D.aug = invAug_.data();
+        D.fac = invFac_.data();
+        D.inv = coarseInv_.data();
+        const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG coarsest-level inverse (device)" : std::string());
+        invertOnDevice(D);
+        coarseDenseN_ = n;
         return;
     }
 
@@ -472,64 +907,173 @@ void GAMGHierarchy::updateCoarsest() {
     coarseDenseN_ = n;
 }
 
-void GAMGHierarchy::cycle(label l, bool symmetric) {
-    const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG level " + std::to_string(l) : std::string());
-    Level& lev = *levels_[l];
-    const LduMatrix& A = matrix(l);
-    const label n = A.nCells();
+void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const {
     const label L = static_cast<label>(levels_.size()) - 1;
+    const label post = l == 0 ? controls_.nFinestSweeps : controls_.nPostSweeps;
+    nPre = symmetric ? std::max<label>(post, 1) : controls_.nPreSweeps;
+    nPost = symmetric ? nPre : post;
+    // OpenFOAM scales every correction except the one from the coarsest
+    // level (where the factor is 1 for an exact coarse solve).
+    scale = !symmetric && controls_.scaleCorrection && (l == 0 || l < L - 1);
+}
 
+namespace {
+
+// Everything one V-cycle in precision V needs.
+template <class V>
+struct CycleSetup {
+    std::vector<CycleLevel<V>> lv;
+    label fuseStart = 0;
+    const V* inv = nullptr;             // dense coarsest inverse, or null
+    Dot2* sums = nullptr;               // correction scaling sums, one per level
+    std::function<void()> coarseSolve;  // iterative coarsest-level solve (inv null)
+};
+
+template <class V>
+void runCycle(const CycleSetup<V>& S, label l) {
+    const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG level " + std::to_string(l) : std::string());
+    const label L = static_cast<label>(S.lv.size()) - 1;
+    const CycleLevel<V>& a = S.lv[l];
+    const label n = a.M.addr.nCells;
+
+    if (l == S.fuseStart && S.inv) {
+        FusedCycle<V> F;
+        for (label k = l; k <= L; ++k) F.lv[F.n++] = S.lv[k];
+        F.inv = S.inv;
+        const prof::ScopedTag ftag(prof::kernelTiming()
+                                       ? "GAMG levels " + std::to_string(l) + "-" + std::to_string(L) + " (fused)"
+                                       : std::string());
+        runFusedCycle(F);
+        return;
+    }
     if (l == L) {
-        if (coarseDenseN_ > 0) {
-            denseMatVec(n, coarseInv_.data(), lev.b.data(), lev.x.data());
+        if (S.inv) {
+            denseMatVec(n, S.inv, a.b, a.x);
         } else {
-            fill(lev.x.span(), 0);
-            coarseSolver_->solve(A, lev.x.span(), lev.b.cspan());
+            S.coarseSolve();
         }
         return;
     }
 
-    const label nPost = l == 0 ? controls_.nFinestSweeps : controls_.nPostSweeps;
-    const label nPre = symmetric ? std::max<label>(nPost, 1) : controls_.nPreSweeps;
-    const label nPostEff = symmetric ? nPre : nPost;
-
     // Residual to restrict: b - A x after pre-smoothing from x = 0, which
     // without pre-smoothing is b itself (x is then set by the correction).
-    const scalar* r = lev.b.data();
-    if (nPre > 0) {
-        fill(lev.x.span(), 0);
-        for (label s = 0; s < nPre; ++s) gaussSeidelSweep(A, lev.x.span(), lev.b.cspan(), true);
-        A.residual(lev.r.span(), lev.x.cspan(), lev.b.cspan());
-        r = lev.r.data();
+    const V* r = a.b;
+    if (a.nPre > 0) {
+        fillV(n, a.x, V(0));
+        for (label s = 0; s < a.nPre; ++s) gsSweep(a, true);
+        residualV(a);
+        r = a.r;
     }
-    Level& coarse = *levels_[l + 1];
-    restrictSum(coarse.addr->nCells(), coarse.cellOffsets.data(), coarse.fineCells.data(), r, coarse.b.data());
+    const CycleLevel<V>& c = S.lv[l + 1];
+    restrictSum(c.M.addr.nCells, c.cellOffsets, c.fineCells, r, c.b);
 
-    cycle(l + 1, symmetric);
+    runCycle(S, l + 1);
 
     // Prolongate: t = P x_coarse
-    prolong(n, coarse.agg.data(), coarse.x.data(), lev.t.data());
-    // OpenFOAM scales every correction except the one from the coarsest
-    // level (where the factor is 1 for an exact coarse solve).
-    if (!symmetric && controls_.scaleCorrection && (l == 0 || l < L - 1)) {
-        scaledCorrection(A, r, lev.t.data(), lev.q.data(), lev.x.data(), nPre > 0,
-                         reinterpret_cast<Dot2*>(scaleSums_.data()) + l);
-    } else if (nPre > 0) {
-        axpy(lev.x.span(), 1, lev.t.cspan());
+    prolong(n, c.agg, c.x, a.t);
+    if (a.scale) {
+        scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
     } else {
-        copy(lev.x.span(), lev.t.cspan());
+        applyCorrection(n, a.x, a.t, a.nPre > 0);
     }
+    for (label s = 0; s < a.nPost; ++s) gsSweep(a, a.postForward);
+}
 
-    for (label s = 0; s < nPostEff; ++s) {
-        gaussSeidelSweep(A, lev.x.span(), lev.b.cspan(), /*forward=*/!symmetric);
+}  // namespace
+
+template <class V>
+void GAMGHierarchy::cycleIn(bool symmetric) {
+    const label nL = static_cast<label>(levels_.size());
+    const label L = nL - 1;
+    CycleSetup<V> S;
+    S.lv.resize(nL);
+    for (label l = 0; l < nL; ++l) {
+        Level& lev = *levels_[l];
+        CycleLevel<V>& d = S.lv[l];
+        const LduMatrix& A = matrix(l);
+        const Coloring& col = A.addressing().coloring();
+        d.nColors = col.nColors;
+        d.colorOffsets = col.offsets.data();
+        d.hostColorOffsets = col.hostOffsets.data();
+        d.colorCells = col.cells.data();
+        if constexpr (std::is_same_v<V, scalar>) {
+            d.M = A.view();
+            d.x = lev.x.data();
+            d.b = lev.b.data();
+            d.r = lev.r.data();
+            d.t = lev.t.data();
+            d.q = lev.q.data();
+        } else {
+            d.M.addr = A.view().addr;
+            d.M.diag = lev.diagF.data();
+            d.M.rowValues = lev.rowF.data();
+            d.x = lev.xf.data();
+            d.b = lev.bf.data();
+            d.r = lev.rf.data();
+            d.t = lev.tf.data();
+            d.q = lev.qf.data();
+        }
+        if (l < L) levelSweeps(l, symmetric, d.nPre, d.nPost, d.scale);
+        d.postForward = !symmetric;
+        if (l > 0) {
+            d.cellOffsets = lev.cellOffsets.data();
+            d.fineCells = lev.fineCells.data();
+            d.agg = lev.agg.data();
+        }
     }
+    S.fuseStart = fuseStart_;
+    S.sums = reinterpret_cast<Dot2*>(scaleSums_.data());
+    if (coarseDenseN_ > 0) {
+        if constexpr (std::is_same_v<V, scalar>) {
+            S.inv = coarseInv_.data();
+        } else {
+            S.inv = coarseInvF_.data();
+        }
+    } else {
+        // Only scalar cycles have an iterative coarsest level (mixed
+        // precision needs the dense inverse).
+        S.coarseSolve = [this, L] {
+            Level& lev = *levels_[L];
+            fill(lev.x.span(), 0);
+            coarseSolver_->solve(matrix(L), lev.x.span(), lev.b.cspan());
+        };
+    }
+    runCycle(S, 0);
+}
+
+void GAMGHierarchy::refreshSingle() {
+    const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG single-precision copy" : std::string());
+    for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
+        Level& lev = *levels_[l];
+        const LduMatrixView M = matrix(l).view();
+        const label n = M.addr.nCells;
+        ensureSize(lev.diagF, n);
+        ensureSize(lev.rowF, 2 * M.addr.nFaces);
+        ensureSize(lev.xf, n);
+        ensureSize(lev.bf, n);
+        ensureSize(lev.rf, n);
+        ensureSize(lev.tf, n);
+        ensureSize(lev.qf, n);
+        toSingle(M, lev.diagF.data(), lev.rowF.data());
+    }
+    const label nn = coarseDenseN_ * coarseDenseN_;
+    ensureSize(coarseInvF_, nn);
+    convertTo(nn, coarseInvF_.data(), coarseInv_.data(), false);
 }
 
 void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric, bool accumulate) {
     Level& top = *levels_[0];
     auto record = [&] {
+        if (mixed_) {
+            // Single-precision cycle on the double-precision residual: the
+            // caller's iteration (residual, convergence) stays in scalar.
+            convertTo(b.size(), top.bf.data(), b.data(), false);
+            cycleIn<float>(symmetric);
+            convertTo(x.size(), x.data(), top.xf.data(), accumulate);
+            return;
+        }
         copy(top.b.span(), b);
-        cycle(0, symmetric);
+        cycleIn<scalar>(symmetric);
         if (accumulate) {
             axpy(x, 1, top.x.cspan());
         } else {
@@ -542,13 +1086,24 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
         record();
         return;
     }
-    // Everything the recorded launches depend on.
-    std::vector<const void*> key{x.data(), b.data(), coarseInv_.data(), accumulate ? &top : nullptr};
+    std::vector<const void*> key = cycleKey();
+    key.insert(key.end(), {x.data(), b.data(), accumulate ? &top : nullptr});
+    graphs_[symmetric ? 1 : 0]->run(key, record);
+}
+
+std::vector<const void*> GAMGHierarchy::cycleKey() const {
+    // Everything the recorded launches depend on, apart from x and b.
+    std::vector<const void*> key{this, coarseInv_.data(), reinterpret_cast<const void*>(std::size_t(fuseStart_)),
+                                 mixed_ ? coarseInvF_.data() : nullptr};
     for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
         const LduMatrixView v = matrix(l).view();
-        key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower});
+        key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower, v.rowValues});
+        if (mixed_) {
+            const Level& lev = *levels_[l];
+            key.insert(key.end(), {lev.diagF.data(), lev.rowF.data(), lev.xf.data()});
+        }
     }
-    graphs_[symmetric ? 1 : 0]->run(key, record);
+    return key;
 }
 
 // ------------------------------------------------------------ solver
@@ -571,6 +1126,30 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         amg_->update(A);
+        if (amg_->deviceResident()) {
+            // Whole solve on the device: V-cycle, residual and convergence
+            // test per iteration, no host round trip until it has converged.
+            detail::LoopStatus s0;
+            s0.normFactor = nf;
+            s0.initialResidual = s0.finalResidual = perf.initialResidual;
+            if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
+            detail::uploadStatus(dev_->status, s0);
+            detail::LoopStatus* st = dev_->status.data();
+            const detail::Convergence cv(controls_);
+            std::vector<const void*> key = amg_->cycleKey();
+            const LduMatrixView M = A.view();
+            key.insert(key.end(), {x.data(), b.data(), r_.data(), st, M.diag, M.upper, M.lower, M.rowValues});
+            dev_->loop.run(key, [&](const LoopControl& ctl) {
+                amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+                residualSumMagTo(A, r_.data(), x.data(), b.data(), &st->sum);
+                detail::finishIteration(st, cv, ctl);
+            });
+            const detail::LoopStatus s = detail::downloadStatus(dev_->status);
+            perf.finalResidual = s.finalResidual;
+            perf.nIterations = s.nIterations;
+            perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+            return perf;
+        }
         do {
             amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
             perf.finalResidual = residualSumMag(A, r_.data(), x.data(), b.data()) / nf;

@@ -55,6 +55,11 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
     }
 }
 
+std::vector<const void*> MulticolorDILUPreconditioner::graphKey() const {
+    const LduMatrixView M = A_->view();
+    return {this, rDinv_.data(), &A_->addressing(), M.diag, M.upper, M.lower, M.rowValues};
+}
+
 void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
     const Coloring& col = A_->addressing().coloring();
     const LduMatrixView M = A_->view();
@@ -73,7 +78,7 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
                 scalar s = pr[c];
                 for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
                     const label j = M.addr.rowCols[q];
-                    if (color[j] < k) s -= M.offDiag(M.addr.rowEntries[q]) * pw[j];
+                    if (color[j] < k) s -= M.rowCoeff(q) * pw[j];
                 }
                 pw[c] = rDinv[c] * s;
             });
@@ -87,7 +92,7 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
                 scalar s = 0;
                 for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
                     const label j = M.addr.rowCols[q];
-                    if (color[j] > k) s += M.offDiag(M.addr.rowEntries[q]) * pw[j];
+                    if (color[j] > k) s += M.rowCoeff(q) * pw[j];
                 }
                 pw[c] -= rDinv[c] * s;
             });

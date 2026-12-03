@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <ostream>
 
+#include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -87,14 +88,18 @@ int PimpleSolver::run() {
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         setDeltaT(false);
         time_->increment();
+        ctx_->registry().setTime(time_->value());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         step();
         ++nIterations_;
+        if (nIterations_ == 1) reportNotices(true);
         if (time_->writeTime()) writeFields();
         logExecutionTime();
     }
+    reportNotices(true);  // runs shorter than the usual scan point
     logTimingSummary();
+    io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
 }
