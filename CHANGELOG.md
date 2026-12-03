@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Linear solvers copy the off-diagonal coefficients into row order once per
+  solve, so Gauss-Seidel sweeps, DIC/DILU and matrix products read them
+  contiguously instead of gathering them from the face arrays. Results are
+  unchanged.
+
 - The GAMG, PCG and Gauss-Seidel `smoothSolver` iterations run entirely on
   the GPU: with CUDA 12.4 or newer each solve is one CUDA graph with a
   device-side loop (one launch and one status read per solve instead of a

@@ -709,6 +709,10 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         }
     }
     if (fused.n > 0) galerkinUpdateFused(fused);
+    // Row-ordered coefficients for the levels swept with separate kernels
+    // (fused levels are small enough to stay in cache).
+    A.cacheRowValues();
+    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheRowValues();
     updateCoarsest();
 }
 
@@ -912,7 +916,7 @@ std::vector<const void*> GAMGHierarchy::cycleKey() const {
     std::vector<const void*> key{this, coarseInv_.data(), reinterpret_cast<const void*>(std::size_t(fuseStart_))};
     for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
         const LduMatrixView v = matrix(l).view();
-        key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower});
+        key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower, v.rowValues});
     }
     return key;
 }
@@ -949,7 +953,7 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
             const detail::Convergence cv(controls_);
             std::vector<const void*> key = amg_->cycleKey();
             const LduMatrixView M = A.view();
-            key.insert(key.end(), {x.data(), b.data(), r_.data(), st, M.diag, M.upper, M.lower});
+            key.insert(key.end(), {x.data(), b.data(), r_.data(), st, M.diag, M.upper, M.lower, M.rowValues});
             dev_->loop.run(key, [&](const LoopControl& ctl) {
                 amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
                 residualSumMagTo(A, r_.data(), x.data(), b.data(), &st->sum);
