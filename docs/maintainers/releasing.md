@@ -23,6 +23,10 @@ fixes only.
    ```
 
    Release candidates use `vX.Y.Z-rc.N` and are published as pre-releases.
+
+   Where tags cannot be pushed (for example from a cloud session), run the
+   `Release` workflow from `main` instead (Actions > Release > Run workflow,
+   with the tag as input). It tags the head of `main` and continues below.
 5. The `Release` workflow checks that the tag matches the CMake version,
    extracts the changelog section, attaches a source tarball with
    `SHA256SUMS`, and publishes the GitHub Release with an auto-generated list
