@@ -47,6 +47,9 @@ tight() {  # case, solver dictionary keys...
     done
     fd -entry writePrecision -set 12 "$c/system/controlDict"
 }
+bc() {  # case field patch "dictionary body"
+    fd -entry "boundaryField/$3" -set "{ $4 }" "$1/0/$2"
+}
 newCase() {  # src dst
     rm -rf "$2"
     cp -r "$1" "$2"
@@ -209,12 +212,158 @@ fd -entry writeInterval -set 3 "$c9/system/controlDict"
 fd -entry purgeWrite -set 0 "$c9/system/controlDict"
 cases+=("backwardFacingStep2D simpleFoam velaSimple 3 U p phi k omega nut")
 
+# --- 0.3 turbulence models -----------------------------------------------------
+# pitzDaily with realizable k-epsilon, from the k-epsilon non-uniform start.
+c20="$WORK/pitzDailyRealizableKE"
+newCase "$c4" "$c20"
+fd -entry RAS/RASModel -set realizableKE "$c20/constant/turbulenceProperties"
+cases+=("pitzDailyRealizableKE simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily with Spalart-Allmaras. The tutorial's nuTilda is replaced by a
+# usual set-up (nuTilda = 4 nu at the inlet, 0 on the walls) with Spalding's
+# wall function for nut; 3 OpenFOAM iterations with upwind nuTilda give the
+# non-uniform start, then 6 iterations with limitedLinear are compared, with
+# nutUSpaldingWallFunction and with nutLowReWallFunction. (Spalding's u_tau
+# iteration stops at a 1% tolerance, so its result follows the round-off of
+# its starting guess; the differences grow about 3x per iteration in either
+# code and pass 1e-6 after about 10 iterations.)
+c21s="$WORK/pitzDailySpalartAllmarasStart"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c21s"
+fd -entry functions -remove "$c21s/system/controlDict" || true
+fd -entry RAS/RASModel -set SpalartAllmaras "$c21s/constant/turbulenceProperties"
+rm -f "$c21s"/0/{k,epsilon,omega,f,v2}
+cat > "$c21s/0/nuTilda" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volScalarField; object nuTilda; }
+dimensions [0 2 -1 0 0 0 0];
+internalField uniform 4e-05;
+boundaryField
+{
+    inlet        { type fixedValue; value uniform 4e-05; }
+    outlet       { type inletOutlet; inletValue uniform 4e-05; value uniform 4e-05; }
+    upperWall    { type fixedValue; value uniform 0; }
+    lowerWall    { type fixedValue; value uniform 0; }
+    frontAndBack { type empty; }
+}
+FIELD
+bc "$c21s" nut upperWall "type nutUSpaldingWallFunction; value uniform 0;"
+bc "$c21s" nut lowerWall "type nutUSpaldingWallFunction; value uniform 0;"
+sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|nuTilda)"/' "$c21s/system/fvSolution"
+tight "$c21s" p '"(U|nuTilda)"'
+fd -entry "divSchemes/div(phi,nuTilda)" -add "bounded Gauss upwind" "$c21s/system/fvSchemes"
+fd -entry endTime -set 3 "$c21s/system/controlDict"
+fd -entry writeInterval -set 3 "$c21s/system/controlDict"
+(cd "$c21s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailySpalartAllmarasStart: simpleFoam failed"; tail "$c21s/log.simpleFoam"; exit 1; }
+for wf in nutUSpaldingWallFunction nutLowReWallFunction; do
+    n=pitzDailySpalartAllmaras_${wf%WallFunction}
+    cs="$WORK/$n"
+    newCase "$c21s" "$cs"
+    rm -rf "$cs/0" && cp -r "$c21s/3" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry "divSchemes/div(phi,nuTilda)" -set "bounded Gauss limitedLinear 1" "$cs/system/fvSchemes"
+    bc "$cs" nut upperWall "type $wf; value uniform 0;"
+    bc "$cs" nut lowerWall "type $wf; value uniform 0;"
+    fd -entry endTime -set 6 "$cs/system/controlDict"
+    fd -entry writeInterval -set 6 "$cs/system/controlDict"
+    cases+=("$n simpleFoam velaSimple 6 U p phi nuTilda nut")
+done
+
+# LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE and kEqn
+# models and the cubeRootVol, maxDeltaxyz and Prandtl filter widths. The
+# tutorial's random turbulentInlet is replaced by a fixed inlet velocity, and
+# 20 OpenFOAM time steps with kEqn give the non-uniform start (k starts at
+# 0, and near 0 its bounding depends on round-off); the comparison runs 20
+# more steps.
+c22s="$WORK/pitzDailyLESStart"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$c22s"
+fd -entry functions -remove "$c22s/system/controlDict" || true
+bc "$c22s" U inlet "type fixedValue; value uniform (10 0 0);"
+fd -entry LES/LESModel -set kEqn "$c22s/constant/turbulenceProperties"
+tight "$c22s" p pFinal '"(U|k|B|nuTilda|s)"'
+fd -entry endTime -set 0.0002 "$c22s/system/controlDict"
+fd -entry writeInterval -set 20 "$c22s/system/controlDict"
+(cd "$c22s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
+    { echo "pitzDailyLESStart: pisoFoam failed"; tail "$c22s/log.pisoFoam"; exit 1; }
+for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl; do
+    model=${les%%:*} delta=${les##*:}
+    n=pitzDailyLES_${model}_${delta}
+    cs="$WORK/$n"
+    newCase "$c22s" "$cs"
+    rm -rf "$cs/0" && cp -r "$c22s/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry LES/LESModel -set "$model" "$cs/constant/turbulenceProperties"
+    fd -entry LES/delta -set "$delta" "$cs/constant/turbulenceProperties"
+    [ "$delta" = maxDeltaxyz ] && fd -entry LES/maxDeltaxyzCoeffs -add "{ deltaCoeff 2; }" "$cs/constant/turbulenceProperties"
+    [ "$delta" = Prandtl ] && fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+    fields="U p phi nut"
+    [ "$model" = kEqn ] && fields="$fields k"
+    cases+=("$n pisoFoam velaPimple 0.0002 $fields")
+done
+
+# Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
+# DES/DDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega
+# SST DES/DDES (k and omega wall functions). Each family gets its own 20-step
+# OpenFOAM start with the DES model; the comparison runs 20 more steps.
+desStart() {  # name model
+    local cs="$WORK/$1"
+    newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$cs"
+    fd -entry functions -remove "$cs/system/controlDict" || true
+    bc "$cs" U inlet "type fixedValue; value uniform (10 0 0);"
+    fd -entry LES/LESModel -set "$2" "$cs/constant/turbulenceProperties"
+    sed -i 's/"(U|k|B|nuTilda|s)"/"(U|k|B|nuTilda|s|omega)"/' "$cs/system/fvSolution"
+    tight "$cs" p pFinal '"(U|k|B|nuTilda|s|omega)"'
+    fd -entry "divSchemes/div(phi,nuTilda)" -add "Gauss limitedLinear 1" "$cs/system/fvSchemes"
+    fd -entry "divSchemes/div(phi,omega)" -add "Gauss limitedLinear 1" "$cs/system/fvSchemes"
+    fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+    fd -entry endTime -set 0.0002 "$cs/system/controlDict"
+    fd -entry writeInterval -set 20 "$cs/system/controlDict"
+}
+scalarField() {  # file name dimensions internal inlet wall-bc
+    cat > "$1" <<FIELD
+FoamFile { version 2.0; format ascii; class volScalarField; object $2; }
+dimensions $3;
+internalField uniform $4;
+boundaryField
+{
+    inlet        { type fixedValue; value uniform $5; }
+    outlet       { type inletOutlet; inletValue uniform $5; value uniform $5; }
+    upperWall    { $6 }
+    lowerWall    { $6 }
+    frontAndBack { type empty; }
+}
+FIELD
+}
+c23s="$WORK/pitzDailySADESStart"
+desStart pitzDailySADESStart SpalartAllmarasDES
+scalarField "$c23s/0/nuTilda" nuTilda "[0 2 -1 0 0 0 0]" 4e-05 4e-05 "type fixedValue; value uniform 0;"
+bc "$c23s" nut upperWall "type nutUSpaldingWallFunction; value uniform 0;"
+bc "$c23s" nut lowerWall "type nutUSpaldingWallFunction; value uniform 0;"
+c24s="$WORK/pitzDailySSTDESStart"
+desStart pitzDailySSTDESStart kOmegaSSTDES
+scalarField "$c24s/0/k" k "[0 2 -2 0 0 0 0]" 0.375 0.375 "type kqRWallFunction; value uniform 0.375;"
+scalarField "$c24s/0/omega" omega "[0 0 -1 0 0 0 0]" 440.15 440.15 "type omegaWallFunction; value uniform 440.15;"
+bc "$c24s" nut upperWall "type nutkWallFunction; value uniform 0;"
+bc "$c24s" nut lowerWall "type nutkWallFunction; value uniform 0;"
+for st in "$c23s" "$c24s"; do
+    (cd "$st" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
+        { echo "$(basename "$st"): pisoFoam failed"; tail "$st/log.pisoFoam"; exit 1; }
+done
+for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA kOmegaSSTDES:SST kOmegaSSTDDES:SST; do
+    model=${des%%:*} fam=${des##*:}
+    n=pitzDailyDES_$model
+    cs="$WORK/$n"
+    st="$WORK/pitzDaily${fam}DESStart"
+    newCase "$st" "$cs"
+    rm -rf "$cs/0" && cp -r "$st/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
+    fd -entry LES/LESModel -set "$model" "$cs/constant/turbulenceProperties"
+    if [ "$fam" = SA ]; then
+        cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
+    else
+        cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut k omega")
+    fi
+done
+
 # --- 0.2 boundary conditions and schemes --------------------------------------
 # Each case switches a validated case to the new conditions or schemes and is
 # compared at the same tight tolerance (with its must-fail control).
-bc() {  # case field patch "dictionary body"
-    fd -entry "boundaryField/$3" -set "{ $4 }" "$1/0/$2"
-}
 
 # pitzDaily k-epsilon (from the non-uniform start): flow-rate inlet with a
 # Function1 table (the steady "time" is the iteration), total-pressure outlet

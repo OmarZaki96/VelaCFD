@@ -7,6 +7,8 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/models/des.hpp"
+#include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
 
 namespace vela::models {
@@ -75,6 +77,28 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "realizableKE") {
+        return std::make_unique<RealizableKE>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
+        return std::make_unique<SpalartAllmaras>(mc, props.coeffs);
+    }
+    if (props.simulationType == "LES" && props.model == "Smagorinsky") {
+        return std::make_unique<Smagorinsky>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "WALE") {
+        return std::make_unique<WALE>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "kEqn") {
+        return std::make_unique<KEqn>(mc, props);
+    }
+    if (props.simulationType == "LES" &&
+        (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES")) {
+        return std::make_unique<SpalartAllmarasDES>(mc, props, props.model == "SpalartAllmarasDDES");
+    }
+    if (props.simulationType == "LES" && (props.model == "kOmegaSSTDES" || props.model == "kOmegaSSTDDES")) {
+        return std::make_unique<KOmegaSSTDES>(mc, props, props.model == "kOmegaSSTDDES");
+    }
     std::string list;
     for (const auto& m : availableMomentumTransportModels()) list += " " + m;
     throw std::runtime_error("momentum transport: simulationType " + props.simulationType + " model '" + props.model +
@@ -82,7 +106,10 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
 }
 
 std::vector<std::string> availableMomentumTransportModels() {
-    return {"laminar Stokes", "RAS kEpsilon", "RAS kOmegaSST"};
+    return {
+        "laminar Stokes",   "RAS kEpsilon",     "RAS kOmegaSST", "RAS realizableKE",       "RAS SpalartAllmaras",
+        "LES Smagorinsky",  "LES WALE",         "LES kEqn",      "LES SpalartAllmarasDES", "LES SpalartAllmarasDDES",
+        "LES kOmegaSSTDES", "LES kOmegaSSTDDES"};
 }
 
 }  // namespace vela::models
