@@ -161,7 +161,7 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
 
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
-    const label nIn = polyMesh_.nInternalFaces();
+    const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;

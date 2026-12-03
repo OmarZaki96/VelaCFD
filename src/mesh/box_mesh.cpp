@@ -56,7 +56,7 @@ PolyMesh makeBoxMesh(label nx, label ny, label nz, Vec3 size, Vec3 origin) {
             }
 
     auto beginPatch = [&](const char* name) {
-        m.patches.push_back({name, "patch", static_cast<label>(m.owner.size()), 0});
+        m.patches.push_back({name, "patch", static_cast<label>(m.owner.size()), 0, {}});
     };
     auto endPatch = [&]() { m.patches.back().size = static_cast<label>(m.owner.size()) - m.patches.back().start; };
 

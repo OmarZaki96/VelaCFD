@@ -46,6 +46,7 @@ set(VELA_HOST_SOURCES
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
+  src/mesh/coupling.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp

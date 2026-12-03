@@ -69,6 +69,7 @@ std::vector<label> pairMatch(label nCells, const std::vector<label>& lower, cons
         scalar wFree = -1, wAny = -1;
         for (label k = rowOff[c]; k < rowOff[c + 1]; ++k) {
             const label j = nbr[k];
+            if (j == c) continue;  // self-coupling (interface entry)
             const scalar w = weight[nface[k]];
             if (agg[j] < 0) {
                 if (w > wFree) {
@@ -463,9 +464,8 @@ void runFusedCycle(const FusedCycle<V>& F) {
 
 // Single-precision copy of a level's matrix for mixed-precision cycles:
 // diagonal and row-ordered off-diagonal coefficients, one kernel.
-void toSingle(const LduMatrixView& M, float* diag, float* rowValues) {
+void toSingle(const LduMatrixView& M, label nnz, float* diag, float* rowValues) {
     const label n = M.addr.nCells;
-    const label nnz = 2 * M.addr.nFaces;
     parallel_for(
         n + nnz, VELA_LAMBDA(label i) {
             if (i < n) {
@@ -484,6 +484,12 @@ struct GalerkinLevel {
     label nCells = 0, nFaces = 0;
     const label *cellOffsets = nullptr, *fineCells = nullptr, *innerOffsets = nullptr, *innerFaces = nullptr,
                 *faceOffsets = nullptr, *fineFaces = nullptr;
+    // Interface entries of the finer level (fine row-entry indices k, whose
+    // coefficient is fine.rowCoeff(k)): those inside a coarse cell go to its
+    // diagonal; the others to a coarse face, ~k when they belong to its
+    // lower coefficient. Null when the finer level has none.
+    const label *ifaceDiagOffsets = nullptr, *ifaceDiagEntries = nullptr, *ifaceFaceOffsets = nullptr,
+                *ifaceFaceEntries = nullptr;
 };
 
 struct GalerkinFused {
@@ -498,6 +504,10 @@ VELA_HD inline void galerkinDiag(label c, const GalerkinLevel& g) {
         const label f = g.innerFaces[k];
         s += g.fine.upper[f] + g.fine.lower[f];
     }
+    if (g.ifaceDiagOffsets) {
+        for (label k = g.ifaceDiagOffsets[c]; k < g.ifaceDiagOffsets[c + 1]; ++k)
+            s += g.fine.rowCoeff(g.ifaceDiagEntries[k]);
+    }
     g.diag[c] = s;
 }
 
@@ -511,6 +521,15 @@ VELA_HD inline void galerkinFace(label cf, const GalerkinLevel& g) {
         } else {
             su += g.fine.lower[~e];
             sl += g.fine.upper[~e];
+        }
+    }
+    if (g.ifaceFaceOffsets) {
+        for (label k = g.ifaceFaceOffsets[cf]; k < g.ifaceFaceOffsets[cf + 1]; ++k) {
+            const label q = g.ifaceFaceEntries[k];
+            if (q >= 0)
+                su += g.fine.rowCoeff(q);
+            else
+                sl += g.fine.rowCoeff(~q);
         }
     }
     g.upper[cf] = su;
@@ -565,6 +584,14 @@ VELA_HD inline void assembleAugmented(const BlockContext& ctx, const DeviceInver
         aug[l * w + u] += A.upper[f];
         aug[u * w + l] += A.lower[f];
     });
+    if (A.addr.nCoeffs > A.addr.nFaces) {
+        // Interface entries (only when the finest level is the coarsest).
+        ctx.forEach(n, [&](label c) {
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                if (A.addr.isInterfaceEntry(A.addr.rowEntries[k])) aug[c * w + A.addr.rowCols[k]] += A.rowCoeff(k);
+            }
+        });
+    }
 }
 
 // Returns the smallest pivot magnitude (0 if a pivot was exactly zero).
@@ -665,6 +692,8 @@ struct GAMGHierarchy::Level {
     Array<label> cellOffsets, fineCells;    // coarse cell -> fine cells
     Array<label> innerOffsets, innerFaces;  // coarse cell -> fine faces inside it
     Array<label> faceOffsets, fineFaces;    // coarse face -> signed fine faces
+    // Interface entries of the finer level (level 1 only), see GalerkinLevel.
+    Array<label> ifaceDiagOffsets, ifaceDiagEntries, ifaceFaceOffsets, ifaceFaceEntries;
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
@@ -700,13 +729,52 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         // Device -> host copy of coefficient magnitudes.
         mem::copyBackendToHost(u.data(), A.upper().data(), sizeof(scalar) * u.size());
         mem::copyBackendToHost(l.data(), A.lower().data(), sizeof(scalar) * l.size());
-        weight.resize(u.size());
-        for (std::size_t f = 0; f < u.size(); ++f) weight[f] = std::abs(u[f]) + std::abs(l[f]);
+        weight.resize(fineAddr_->nFaces());  // two-sided faces (interface coefficients follow)
+        for (std::size_t f = 0; f < weight.size(); ++f) weight[f] = std::abs(u[f]) + std::abs(l[f]);
     }
     label nFine = fineAddr_->nCells();
 
+    // Interface entries of the finest level (coupled patches) between local
+    // cells: fine row entries k (row ifRow, column ifCol). Agglomeration
+    // treats them as extra connections, so aggregates form across cyclic
+    // and AMI couplings; the coarse levels are plain LDU matrices.
+    std::vector<label> ifEntry, ifRow, ifCol;
+    std::vector<scalar> ifWeight;
+    if (fineAddr_->hasInterfaces()) {
+        const LduAddressing& ad = *fineAddr_;
+        const auto& off = ad.hostRowOffsets();
+        const auto& ent = ad.hostRowEntries();
+        const auto& col = ad.hostRowCols();
+        const auto& rw = ad.hostRowWeights();
+        std::vector<scalar> u(A.upper().size());
+        mem::copyBackendToHost(u.data(), A.upper().data(), sizeof(scalar) * u.size());
+        for (label c = 0; c < nFine; ++c) {
+            for (label k = off[c]; k < off[c + 1]; ++k) {
+                if (ent[k] < ad.nFaces()) continue;
+                if (col[k] >= nFine) {
+                    throw std::logic_error("GAMG: interface entries to halo cells are not supported yet");
+                }
+                ifEntry.push_back(k);
+                ifRow.push_back(c);
+                ifCol.push_back(col[k]);
+                ifWeight.push_back(std::abs(u[ent[k]] * (rw.empty() ? scalar(1) : rw[k])));
+            }
+        }
+    }
+
     bool forward = true;
     while (nFine > target && static_cast<label>(levels_.size()) < controls_.maxLevels) {
+        const bool withIfc = levels_.size() == 1 && !ifEntry.empty();
+        const label nf = static_cast<label>(lower.size());
+        if (withIfc) {
+            // Pairing graph and coarse faces over faces + interface entries
+            // (self-couplings, row == col, only feed the diagonal).
+            for (std::size_t i = 0; i < ifEntry.size(); ++i) {
+                lower.push_back(ifRow[i]);
+                upper.push_back(ifCol[i]);
+                weight.push_back(ifRow[i] == ifCol[i] ? scalar(0) : ifWeight[i]);
+            }
+        }
         // One pairing pass per level (~2x coarsening), as in OpenFOAM:
         // two passes per level save levels but cost 1.4-2x more cycles.
         label nCoarse = 0;
@@ -716,6 +784,14 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 
         std::vector<label> cLower, cUpper, f2c;
         coarseFaces(lower, upper, agg, cLower, cUpper, f2c);
+        std::vector<label> f2cIfc;
+        if (withIfc) {
+            f2cIfc.assign(f2c.begin() + nf, f2c.end());
+            f2c.resize(nf);
+            lower.resize(nf);
+            upper.resize(nf);
+            weight.resize(nf);
+        }
 
         auto lev = std::make_unique<Level>();
         lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
@@ -750,6 +826,27 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         std::vector<scalar> cw(cLower.size(), 0);
         for (std::size_t f = 0; f < f2c.size(); ++f) {
             if (f2c[f] != insideAggregate) cw[entryFace(f2c[f])] += weight[f];
+        }
+        if (withIfc) {
+            std::vector<label> dKey, dItem, fKey, fItem;
+            for (std::size_t i = 0; i < f2cIfc.size(); ++i) {
+                if (f2cIfc[i] == insideAggregate) {
+                    dKey.push_back(agg[ifRow[i]]);
+                    dItem.push_back(ifEntry[i]);
+                } else {
+                    const label cf = entryFace(f2cIfc[i]);
+                    fKey.push_back(cf);
+                    // Not flipped: row is the coarse face's owner -> upper.
+                    fItem.push_back(f2cIfc[i] >= 0 ? ifEntry[i] : ~ifEntry[i]);
+                    cw[cf] += ifWeight[i];
+                }
+            }
+            groupBy(nCoarse, dKey, dItem, off, items);
+            lev->ifaceDiagOffsets.assign(off);
+            lev->ifaceDiagEntries.assign(items);
+            groupBy(static_cast<label>(cLower.size()), fKey, fItem, off, items);
+            lev->ifaceFaceOffsets.assign(off);
+            lev->ifaceFaceEntries.assign(items);
         }
         lower = std::move(cLower);
         upper = std::move(cUpper);
@@ -787,8 +884,10 @@ void GAMGHierarchy::update(const LduMatrix& A) {
 
     const label nL = static_cast<label>(levels_.size());
     // Coarse matrices become asymmetric with the fine one; do it first so
-    // that every view below is final.
-    if (A.asymmetric()) {
+    // that every view below is final. With interface entries the two sides
+    // of a coarse face come from different entries, so they are stored
+    // separately too.
+    if (A.asymmetric() || A.addressing().hasInterfaces()) {
         for (label l = 1; l < nL; ++l) {
             if (levels_[l]->A.symmetric()) levels_[l]->A.lower();
         }
@@ -809,6 +908,12 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         g.innerFaces = lev.innerFaces.data();
         g.faceOffsets = lev.faceOffsets.data();
         g.fineFaces = lev.fineFaces.data();
+        if (!lev.ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
+            g.ifaceFaceOffsets = lev.ifaceFaceOffsets.data();
+            g.ifaceFaceEntries = lev.ifaceFaceEntries.data();
+        }
         // Coarse diagonal: fine diagonals + both coefficients of faces inside
         // the aggregate. Coarse off-diagonals: sums of fine face coefficients,
         // swapping upper/lower where the coarse face orientation is reversed.
@@ -869,12 +974,10 @@ void GAMGHierarchy::updateCoarsest() {
     }
 
     const LduAddressing& ad = A.addressing();
-    std::vector<scalar> diag(n), up(ad.nFaces()), lo(ad.nFaces());
+    std::vector<scalar> diag(n), up(ad.nCoeffs()), lo(ad.nFaces());
     if (n > 0) mem::copyBackendToHost(diag.data(), A.diag().data(), sizeof(scalar) * n);
-    if (ad.nFaces() > 0) {
-        mem::copyBackendToHost(up.data(), A.upper().data(), sizeof(scalar) * ad.nFaces());
-        mem::copyBackendToHost(lo.data(), A.lower().data(), sizeof(scalar) * ad.nFaces());
-    }
+    if (ad.nCoeffs() > 0) mem::copyBackendToHost(up.data(), A.upper().data(), sizeof(scalar) * ad.nCoeffs());
+    if (ad.nFaces() > 0) mem::copyBackendToHost(lo.data(), A.lower().data(), sizeof(scalar) * ad.nFaces());
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<double> dense(static_cast<std::size_t>(n) * n, 0), inv;
     double maxDiag = 0;
@@ -886,6 +989,16 @@ void GAMGHierarchy::updateCoarsest() {
         const label l = ad.hostLower()[f], u = ad.hostUpper()[f];
         dense[l * n + u] = up[f];
         dense[u * n + l] = lo[f];
+    }
+    if (ad.hasInterfaces()) {
+        const auto& rw = ad.hostRowWeights();
+        for (label c = 0; c < n; ++c) {
+            for (label k = ad.hostRowOffsets()[c]; k < ad.hostRowOffsets()[c + 1]; ++k) {
+                const label e = ad.hostRowEntries()[k];
+                if (e < ad.nFaces()) continue;
+                dense[c * n + ad.hostRowCols()[k]] += up[e] * (rw.empty() ? scalar(1) : rw[k]);
+            }
+        }
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(n, work, inv);
@@ -1049,13 +1162,13 @@ void GAMGHierarchy::refreshSingle() {
         const LduMatrixView M = matrix(l).view();
         const label n = M.addr.nCells;
         ensureSize(lev.diagF, n);
-        ensureSize(lev.rowF, 2 * M.addr.nFaces);
+        ensureSize(lev.rowF, matrix(l).addressing().nEntries());
         ensureSize(lev.xf, n);
         ensureSize(lev.bf, n);
         ensureSize(lev.rf, n);
         ensureSize(lev.tf, n);
         ensureSize(lev.qf, n);
-        toSingle(M, lev.diagF.data(), lev.rowF.data());
+        toSingle(M, matrix(l).addressing().nEntries(), lev.diagF.data(), lev.rowF.data());
     }
     const label nn = coarseDenseN_ * coarseDenseN_;
     ensureSize(coarseInvF_, nn);

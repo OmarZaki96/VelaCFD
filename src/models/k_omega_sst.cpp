@@ -90,7 +90,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
 
     readNutWallFunctions("kOmegaSST");
     const auto& patches = mc.U.context().patches();
-    const label nIn = polyMesh_.nInternalFaces();
+    const label nIn = mc.U.context().nInternalFaces();  // fv numbering, like patches
     std::vector<bool> omegaWall(patches.size(), false);
     std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
@@ -131,7 +131,20 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
         }
         correctWalls = wd->getOrDefault<bool>("correctWalls", true);
     }
-    const WallDistance wd = meshWaveWallDistance(polyMesh_, geom, correctWalls);
+    // The wave walks PolyMesh faces: face geometry back in PolyMesh
+    // numbering (FvMesh puts the coupled faces after the internal ones).
+    const FvMesh& fvm = mc.U.context().mesh();
+    MeshGeometry pg;
+    pg.cellCentres = geom.cellCentres;
+    pg.cellVolumes = geom.cellVolumes;
+    pg.faceCentres.resize(static_cast<std::size_t>(polyMesh_.nFaces()));
+    pg.faceAreas.resize(pg.faceCentres.size());
+    for (label f = 0; f < polyMesh_.nFaces(); ++f) {
+        const label ff = f < polyMesh_.nInternalFaces() ? f : f + fvm.nGhosts();
+        pg.faceCentres[f] = geom.faceCentres[ff];
+        pg.faceAreas[f] = geom.faceAreas[ff];
+    }
+    const WallDistance wd = meshWaveWallDistance(polyMesh_, pg, correctWalls, &fvm.couplings());
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
 

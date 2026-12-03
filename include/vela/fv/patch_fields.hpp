@@ -66,6 +66,9 @@ public:
     virtual bool fixesValue() const { return false; }
     // Constraint/coupled-like patches that do not enter the equations.
     virtual bool isEmpty() const { return false; }
+    // Coupled patches (cyclic, ...): the patch faces are coupled internal
+    // faces of the FvMesh, and these boundary faces are inactive copies.
+    virtual bool coupled() const { return false; }
     // False if the condition prescribes the face value, so a derived field
     // (e.g. HbyA in the pressure equation) must take this field's boundary
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).
@@ -218,6 +221,30 @@ public:
 
 private:
     std::string typeName_;
+};
+
+// Coupled patch (cyclic): the faces are internal faces of the FvMesh
+// between the patch cells and their ghost cells, so the operators handle
+// them; this condition gives no boundary coefficients and keeps the
+// (inactive) boundary faces at the interpolated face value
+// w psi_P + (1-w) psi_ghost, for output and for code reading patch values.
+template <class T>
+class CoupledPatchField : public PatchField<T> {
+public:
+    CoupledPatchField(const FvContext& ctx, label patchi, std::string typeName);
+    std::string type() const override { return typeName_; }
+    bool coupled() const override { return true; }
+    void evaluate(const T* internal, T* boundary) const override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    void gradientInternalCoeffs(T* out) const override;
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    // First coupled (internal) face of the patch.
+    label coupledStart() const { return cstart_; }
+
+private:
+    std::string typeName_;
+    label cstart_ = 0;
 };
 
 // Creates the condition named by spec.type (OpenFOAM type names).

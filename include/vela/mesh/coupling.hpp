@@ -1,0 +1,72 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vela/core/tensor.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela {
+
+// Coupled patches (cyclic, cyclicAMI and, with multi-GPU runs, processor)
+// as ghost cells.
+//
+// Every face of a coupled patch gets one ghost cell, numbered after the
+// owned cells (cell index nCells + g) in patch order, patch face order. The
+// FvMesh turns each such face into an extra internal face whose neighbour is
+// its ghost, so every fv operator treats coupled faces exactly like internal
+// faces. A ghost holds the neighbour side's value as seen from this side
+// (OpenFOAM's patchNeighbourField):
+//
+//     ghost = R_g ( sum_k w_k value[donor_k] )
+//
+// with R_g the patch's rotation (identity unless rotational) and the donors
+// the cells across the coupling: one donor with weight 1 for cyclic, the
+// AMI-interpolated cells for cyclicAMI, none for processor patches (their
+// ghosts are filled by a halo exchange instead).
+struct Couplings {
+    label nGhosts = 0;
+
+    // Per mesh patch: first ghost of the patch, or -1 if it is not coupled.
+    std::vector<label> patchGhostStart;
+
+    // Per ghost (all of size nGhosts):
+    std::vector<label> ghostFace;  // the polyMesh boundary face it belongs to
+    // OpenFOAM coupled-patch delta (fvPatch::delta(): from the owner cell
+    // centre to the neighbour cell centre as seen from this side); the ghost
+    // cell centre is C[owner] + delta.
+    std::vector<Vec3> delta;
+    std::vector<scalar> weight;         // owner interpolation weight (fvPatch::weights())
+    std::vector<label> ghostTransform;  // index into transforms, -1 for none
+    // Donor cells, CSR over ghosts (donorOffsets has nGhosts+1 entries).
+    std::vector<label> donorOffsets;
+    std::vector<label> donorCells;
+    std::vector<scalar> donorWeights;
+
+    std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+
+    bool empty() const { return nGhosts == 0; }
+    // True if any ghost has more than one donor or a weight other than 1.
+    bool weighted() const;
+};
+
+// Builds the ghost cells of the cyclic and cyclicAMI patches of a mesh
+// (geometry from computeGeometry). Throws for inconsistent patch pairs
+// (missing neighbourPatch, different face counts for cyclic, ...).
+// Coupled patch types VelaCFD cannot handle are refused (io::refuse) by the
+// solvers before this is reached.
+Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry);
+
+// True for patch types that buildCouplings turns into ghost cells.
+bool isCoupledPatchType(const std::string& patchType);
+
+// Rotation by `angle` radians about the unit axis `axis` (Rodrigues).
+Tensor rotationAbout(const Vec3& axis, scalar angle);
+// Smallest rotation turning unit vector a onto unit vector b (OpenFOAM
+// rotationTensor(a, b)).
+Tensor rotationOnto(const Vec3& a, const Vec3& b);
+
+}  // namespace vela

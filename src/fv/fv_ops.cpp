@@ -505,6 +505,7 @@ void gradConstraintPatchKernel(const FvView v, label start, label n, const T* sn
 template <class T>
 VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, const LaplacianScheme& s,
                               const GradScheme& gs) {
+    vf.updateGhosts();
     const FvContext& ctx = vf.context();
     const FvView v = ctx.view();
     auto corr = snGradCorrection(vf, s.snGrad, gs);
@@ -525,6 +526,7 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
 template <class T>
 FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const LaplacianScheme& s,
                               const GradScheme& gs) {
+    psi.updateGhosts();
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     FvMatrix<T> M(psi);
@@ -576,6 +578,7 @@ namespace fvc {
 
 template <class T>
 SurfaceField<T> interpolate(const VolField<T>& vf) {
+    vf.updateGhosts();
     SurfaceField<T> out(vf.context(), "interpolate(" + vf.name() + ")");
     interpLinear(vf.context().view(), vf.internal().data(), vf.boundary().data(), out.values().data());
     return out;
@@ -584,6 +587,7 @@ SurfaceField<T> interpolate(const VolField<T>& vf) {
 template <class T>
 SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf, const InterpScheme& s,
                             const GradScheme& gs) {
+    vf.updateGhosts();
     Array<scalar> w;
     std::unique_ptr<Array<T>> corr;
     convectionScheme(phi, vf, s, gs, w, corr);
@@ -608,6 +612,7 @@ SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf
 }
 
 surfaceScalarField flux(const volVectorField& U) {
+    U.updateGhosts();
     const FvContext& ctx = U.context();
     const FvView v = ctx.view();
     auto Uf = interpolate(U);
@@ -620,6 +625,7 @@ surfaceScalarField flux(const volVectorField& U) {
 
 template <class T>
 VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
+    vf.updateGhosts();
     const FvContext& ctx = vf.context();
     if (s.kind == GradScheme::Kind::leastSquares) ctx.leastSquares();
     const FvView v = ctx.view();
@@ -632,6 +638,9 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         gaussGradKernel(v, vi, vb, g.internal().data());
     }
     if (s.cellLimited) cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+    // Coupled patches: the gradient across the coupling (OpenFOAM evaluates
+    // the gradient's coupled patch fields, i.e. the neighbour's gradient).
+    ctx.fillGhosts(g.internal().data());
     gradBoundaryKernel(v, vi, vb, g.internal().data(), g.boundary().data());
     // Constraint patches start from the gradient's own transformed value.
     for (label i = 0; i < g.nPatches(); ++i) {
@@ -652,6 +661,7 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
 
 template <class T>
 SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& s, const GradScheme& gs) {
+    vf.updateGhosts();
     const FvContext& ctx = vf.context();
     auto corr = snGradCorrection(vf, s, gs);
     SurfaceField<T> out(ctx, "snGrad(" + vf.name() + ")");
@@ -683,6 +693,7 @@ volScalarField div(const surfaceVectorField& ssf) {
 }
 
 volVectorField div(const volTensorField& vf) {
+    vf.updateGhosts();
     const FvContext& ctx = vf.context();
     const FvView v = ctx.view();
     Array<Vec3> fl(ctx.nFaces());
@@ -708,6 +719,7 @@ volVectorField div(const volTensorField& vf) {
 
 template <class T>
 VolField<T> div(const surfaceScalarField& phi, const VolField<T>& vf, const DivScheme& s, const GradScheme& gs) {
+    vf.updateGhosts();
     const FvContext& ctx = vf.context();
     const FvView v = ctx.view();
     Array<scalar> w;
@@ -774,6 +786,7 @@ FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const Lapla
 
 template <class T>
 FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& s, const GradScheme& gs) {
+    psi.updateGhosts();
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     PatchUpdateArgs args;

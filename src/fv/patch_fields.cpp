@@ -366,9 +366,58 @@ void SymmetryPatchField<T>::gradientBoundaryCoeffs(const T* internal, const T*, 
         });
 }
 
+// ---------------------------------------------------------- coupled
+template <class T>
+CoupledPatchField<T>::CoupledPatchField(const FvContext& ctx, label patchi, std::string typeName)
+    : PatchField<T>(ctx, patchi), typeName_(std::move(typeName)) {
+    if (!ctx.coupledPatch(patchi)) {
+        throw std::runtime_error("patch " + ctx.patches()[patchi].name + ": " + typeName_ +
+                                 " condition on a patch of type " + ctx.patches()[patchi].type);
+    }
+    cstart_ = ctx.mesh().coupledFace(patchi, 0);
+}
+
+template <class T>
+void CoupledPatchField<T>::evaluate(const T* internal, T* boundary) const {
+    if (this->size_ == 0) return;
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label cs = cstart_, bs = this->bstart_;
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            const label f = cs + i;
+            const scalar w = m.weights[f];
+            boundary[bs + i] = w * (internal[m.owner[f]] - internal[m.neighbour[f]]) + internal[m.neighbour[f]];
+        });
+}
+
+namespace {
+template <class T>
+void zeroPatch(label bs, label n, T* out) {
+    const T z = FieldTraits<T>::uniform(0);
+    parallel_for(n, VELA_LAMBDA(label i) { out[bs + i] = z; });
+}
+}  // namespace
+
+template <class T>
+void CoupledPatchField<T>::valueInternalCoeffs(T* out) const {
+    zeroPatch(this->bstart_, this->size_, out);
+}
+template <class T>
+void CoupledPatchField<T>::valueBoundaryCoeffs(const T*, const T*, T* out) const {
+    zeroPatch(this->bstart_, this->size_, out);
+}
+template <class T>
+void CoupledPatchField<T>::gradientInternalCoeffs(T* out) const {
+    zeroPatch(this->bstart_, this->size_, out);
+}
+template <class T>
+void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) const {
+    zeroPatch(this->bstart_, this->size_, out);
+}
+
 // ---------------------------------------------------------- factory
 bool isConstraintPatchType(const std::string& t) {
-    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge";
+    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -388,6 +437,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "symmetry",
             "slip",
             "wedge",
+            "cyclic",
             "fixedFluxPressure",
             "totalPressure",
             "pressureInletOutletVelocity",
@@ -430,6 +480,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (p.type == "wedge") return std::make_unique<WedgePatchField<T>>(ctx, patchi);
+    if (ctx.coupledPatch(patchi)) return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
+    if (t == "cyclic") {
+        throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +
+                                 " (the mesh patch must be of type cyclic)");
+    }
 
     if (t == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
     if (t == "wedge") {
@@ -535,6 +590,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     template class MixedPatchField<T>;    \
     template class EmptyPatchField<T>;    \
     template class SymmetryPatchField<T>; \
+    template class CoupledPatchField<T>;  \
     template std::unique_ptr<PatchField<T>> makePatchField<T>(const FvContext&, label, const PatchFieldSpec<T>&);
 VELA_INSTANTIATE_PATCH(scalar)
 VELA_INSTANTIATE_PATCH(Vec3)

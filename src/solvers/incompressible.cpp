@@ -595,7 +595,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         double massIn = 0, fixedOut = 0, adjOut = 0;
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.isEmpty() || pf.size() == 0) continue;
+            if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
             const label s0 = pf.start();
             const scalar in = parallel_sum<scalar>(
                 pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] < 0 ? -ph[s0 + k] : scalar(0); });
@@ -611,7 +611,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             scalar* pw = phiHbyA.values().data();
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (pf.isEmpty() || pf.fixesValue()) continue;
+                if (pf.isEmpty() || pf.coupled() || pf.fixesValue()) continue;
                 const label s0 = pf.start();
                 parallel_for(
                     pf.size(), VELA_LAMBDA(label k) {
@@ -731,7 +731,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // Explicit pressure relaxation for the momentum corrector.
     {
         const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
-        if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == nc) {
+        if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
             const scalar a = static_cast<scalar>(alpha);
             const scalar* prev = pPrevIter_.data();
             scalar* pi = p.internal().data();

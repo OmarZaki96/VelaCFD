@@ -86,6 +86,18 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
     return zones;
 }
 
+// cyclic / cyclicAMI settings of a boundary-file entry.
+void readCoupling(const Dictionary& d, PatchCoupling& c) {
+    d.readIfPresent("neighbourPatch", c.neighbourPatch);
+    d.readIfPresent("transform", c.transform);
+    if (d.readIfPresent("separationVector", c.separation)) c.hasSeparation = true;
+    d.readIfPresent("rotationAxis", c.rotationAxis);
+    d.readIfPresent("rotationCentre", c.rotationCentre);
+    if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
+    d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
+    d.readIfPresent("requireMatch", c.AMIRequireMatch);
+}
+
 }  // namespace
 
 bool isConstraintPatchType(const std::string& t) {
@@ -135,6 +147,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             p.type = info.type;
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
+            if (info.type == "cyclic" || info.type == "cyclicAMI") readCoupling(d, p.coupling);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

@@ -11,8 +11,33 @@ namespace vela::linalg {
 
 LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr)
     : nCells_(nCells), nFaces_(static_cast<label>(lowerAddr.size())), hLower_(lowerAddr), hUpper_(upperAddr) {
-    if (lowerAddr.size() != upperAddr.size()) {
+    build();
+}
+
+LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr,
+                             InterfaceAddressing interfaces)
+    : nCells_(nCells),
+      nFaces_(static_cast<label>(lowerAddr.size())),
+      interfaces_(std::move(interfaces)),
+      hLower_(lowerAddr),
+      hUpper_(upperAddr) {
+    build();
+}
+
+void LduAddressing::build() {
+    if (hLower_.size() != hUpper_.size()) {
         throw std::invalid_argument("LduAddressing: lower/upper size mismatch");
+    }
+    const InterfaceAddressing& ifc = interfaces_;
+    const std::size_t nIfc = ifc.row.size();
+    if (ifc.col.size() != nIfc || ifc.coeff.size() != nIfc || (!ifc.weight.empty() && ifc.weight.size() != nIfc)) {
+        throw std::invalid_argument("LduAddressing: inconsistent interface entries");
+    }
+    for (std::size_t i = 0; i < nIfc; ++i) {
+        if (ifc.row[i] < 0 || ifc.row[i] >= nCells_ || ifc.col[i] < 0 || ifc.coeff[i] < 0 ||
+            ifc.coeff[i] >= ifc.nCoeffs) {
+            throw std::invalid_argument("LduAddressing: invalid interface entry");
+        }
     }
 
     // Row gather structure: each face contributes one entry to the owner
@@ -58,11 +83,80 @@ LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, 
         }
     }
 
+    if (nIfc > 0) mergeInterfaceEntries();
+
     lower_.assign(hLower_);
     upper_.assign(hUpper_);
     rowOffsets_.assign(hRowOffsets_);
     rowCols_.assign(hRowCols_);
     rowEntries_.assign(hRowEntries_);
+    if (!hRowWeights_.empty()) rowWeights_.assign(hRowWeights_);
+}
+
+void LduAddressing::mergeInterfaceEntries() {
+    // Adds the interface entries to their rows, keeping each row ordered by
+    // column (stable: an interface entry follows a face entry of the same
+    // column, entries of one column keep their input order).
+    const InterfaceAddressing& ifc = interfaces_;
+    const label nIfc = static_cast<label>(ifc.row.size());
+    std::vector<label> cnt(nCells_ + 1, 0);
+    for (label i = 0; i < nIfc; ++i) ++cnt[ifc.row[i] + 1];
+    for (label c = 0; c < nCells_; ++c) cnt[c + 1] += cnt[c];
+    std::vector<label> byRow(nIfc);
+    {
+        std::vector<label> fill(cnt.begin(), cnt.end() - 1);
+        for (label i = 0; i < nIfc; ++i) byRow[fill[ifc.row[i]]++] = i;
+    }
+    bool weighted = false;
+    for (scalar w : ifc.weight) weighted = weighted || w != scalar(1);
+
+    std::vector<label> offs(nCells_ + 1, 0), cols, ents;
+    std::vector<scalar> wts;
+    const label nnz = hRowOffsets_[nCells_] + nIfc;
+    cols.reserve(nnz);
+    ents.reserve(nnz);
+    if (weighted) wts.reserve(nnz);
+    for (label c = 0; c < nCells_; ++c) {
+        std::vector<label> extra(byRow.begin() + cnt[c], byRow.begin() + cnt[c + 1]);
+        std::stable_sort(extra.begin(), extra.end(), [&](label a, label b) { return ifc.col[a] < ifc.col[b]; });
+        label k = hRowOffsets_[c];
+        std::size_t q = 0;
+        while (k < hRowOffsets_[c + 1] || q < extra.size()) {
+            const bool takeFace = q == extra.size() || (k < hRowOffsets_[c + 1] && hRowCols_[k] <= ifc.col[extra[q]]);
+            if (takeFace) {
+                cols.push_back(hRowCols_[k]);
+                ents.push_back(hRowEntries_[k]);
+                if (weighted) wts.push_back(1);
+                ++k;
+            } else {
+                const label i = extra[q++];
+                cols.push_back(ifc.col[i]);
+                ents.push_back(nFaces_ + ifc.coeff[i]);
+                if (weighted) wts.push_back(ifc.weight[i]);
+            }
+        }
+        offs[c + 1] = static_cast<label>(cols.size());
+    }
+    hRowOffsets_ = std::move(offs);
+    hRowCols_ = std::move(cols);
+    hRowEntries_ = std::move(ents);
+    hRowWeights_ = std::move(wts);
+
+    for (label j : ifc.col) nHalo_ = std::max(nHalo_, j - nCells_ + 1);
+    if (nHalo_ > 0) {
+        halo_.assign(std::vector<scalar>(maxHaloComponents * nHalo_, scalar(0)));
+    }
+}
+
+void LduAddressing::updateHalo(const scalar* x, int component) const {
+    if (nHalo_ == 0) return;
+    if (!haloExchange_) {
+        throw std::logic_error("LduAddressing: matrix has halo columns but no halo exchange was set");
+    }
+    if (component < 0 || component >= maxHaloComponents) {
+        throw std::out_of_range("LduAddressing::updateHalo: component out of range");
+    }
+    haloExchange_->update(x, halo_.data() + component * nHalo_);
 }
 
 LduAddressing LduAddressing::fromMesh(const PolyMesh& mesh) {
@@ -74,11 +168,15 @@ LduAddressingView LduAddressing::view() const {
     LduAddressingView v;
     v.nCells = nCells_;
     v.nFaces = nFaces_;
+    v.nCoeffs = nCoeffs();
+    v.rowWeights = rowWeights_.empty() ? nullptr : rowWeights_.data();
     v.lowerAddr = lower_.data();
     v.upperAddr = upper_.data();
     v.rowOffsets = rowOffsets_.data();
     v.rowCols = rowCols_.data();
     v.rowEntries = rowEntries_.data();
+    v.halo = nHalo_ > 0 ? halo_.data() : nullptr;
+    v.nHalo = nHalo_;
     return v;
 }
 
@@ -91,6 +189,7 @@ const Coloring& LduAddressing::coloring() const {
         for (label c = 0; c < nCells_; ++c) {
             used.assign(nColors + 1, 0);
             for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                if (hRowCols_[k] >= nCells_) continue;  // halo column
                 const label cc = color[hRowCols_[k]];
                 if (cc >= 0) used[cc] = 1;
             }

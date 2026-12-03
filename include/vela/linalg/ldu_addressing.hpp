@@ -18,18 +18,69 @@ namespace vela::linalg {
 // upper array (row is the face owner) or lower array (row is the face
 // neighbour). The side is encoded in the sign: e >= 0 -> upper[e],
 // e < 0 -> lower[~e]. This lets a cell-gather SpMV run without atomics.
+//
+// Interface entries (coupled patches, see InterfaceAddressing) are
+// one-sided: they appear only in their own row, with e = nFaces + i
+// referring to upper[nFaces + i] (the coefficient arrays hold nFaces
+// two-sided coefficients followed by the interface coefficients), times an
+// optional per-entry weight (rowWeights).
 VELA_HD inline bool isUpperEntry(label e) { return e >= 0; }
 VELA_HD inline label entryFace(label e) { return e >= 0 ? e : ~e; }
 
 // Non-owning, kernel-friendly view of LduAddressing.
 struct LduAddressingView {
     label nCells = 0;
-    label nFaces = 0;                   // internal (matrix) faces
+    label nFaces = 0;                   // two-sided (internal) matrix faces
+    label nCoeffs = 0;                  // nFaces + interface coefficients
     const label* lowerAddr = nullptr;   // owner of each face   [nFaces]
     const label* upperAddr = nullptr;   // neighbour of each face [nFaces]
     const label* rowOffsets = nullptr;  // [nCells+1]
     const label* rowCols = nullptr;     // column cell of each off-diagonal entry
     const label* rowEntries = nullptr;  // signed face entry (see isUpperEntry)
+    // Weight of each row entry, or null when all are 1 (only interface
+    // entries can have other weights, e.g. AMI interpolation weights).
+    const scalar* rowWeights = nullptr;
+
+    // Values of the halo columns (>= nCells), halo[j - nCells], filled by
+    // LduAddressing::updateHalo before each row product; null when no
+    // column is a halo column. Component d of a multi-component solve uses
+    // halo + d * nHalo.
+    const scalar* halo = nullptr;
+    label nHalo = 0;
+
+    VELA_HD bool isInterfaceEntry(label e) const { return e >= nFaces; }
+    VELA_HD scalar rowWeight(label k) const { return rowWeights ? rowWeights[k] : scalar(1); }
+};
+
+// One-sided matrix couplings of coupled patches (cyclic, cyclicAMI,
+// processor). Coupled patch face i contributes coefficient
+// upper[nFaces + coeff] to row `row` at column `col`, times `weight`. A face
+// whose neighbour value is interpolated from several cells has one entry per
+// donor cell, all sharing its coefficient. Columns >= nCells refer to halo
+// slots (values from another rank), which the solvers must fill before
+// row products; single-GPU couplings only use columns < nCells.
+struct InterfaceAddressing {
+    label nCoeffs = 0;           // one coefficient per coupled face
+    std::vector<label> coeff;    // per entry, in [0, nCoeffs)
+    std::vector<label> row;      // per entry
+    std::vector<label> col;      // per entry
+    std::vector<scalar> weight;  // per entry; empty means all 1
+
+    bool empty() const { return nCoeffs == 0; }
+};
+
+// Fills the halo columns of a distributed matrix (multi-GPU processor
+// patches). Set on the LduAddressing by the distributed layer; every row
+// product (Amul, residual, H, Gauss-Seidel/Jacobi sweeps, the fused residual
+// kernels) calls LduAddressing::updateHalo(x) first, which hands it the
+// owned values x[0..nCells) and the halo buffer halo[0..nHalo) to fill, both
+// in backend memory. Halo slot j - nCells belongs to column j; with FvContext
+// addressing that is the ghost index of the coupled face (see
+// vela/mesh/coupling.hpp), so slots of cyclic ghosts stay unused.
+class HaloExchange {
+public:
+    virtual ~HaloExchange() = default;
+    virtual void update(const scalar* x, scalar* halo) const = 0;
 };
 
 // Greedy graph colouring of the matrix graph: no two cells of the same
@@ -53,13 +104,32 @@ public:
 
     // Build from host owner/neighbour lists of internal faces.
     LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr);
+    // Same, plus one-sided interface entries.
+    LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr,
+                  InterfaceAddressing interfaces);
 
     // Build from a mesh's internal faces (owner = lower, neighbour = upper).
     static LduAddressing fromMesh(const PolyMesh& mesh);
 
     label nCells() const { return nCells_; }
     label nFaces() const { return nFaces_; }
-    label nEntries() const { return 2 * nFaces_; }
+    // Size of the coefficient arrays: two-sided faces, then interface coefficients.
+    label nCoeffs() const { return nFaces_ + interfaces_.nCoeffs; }
+    // Off-diagonal row entries (two per face plus the interface entries).
+    label nEntries() const { return hRowOffsets_.empty() ? 0 : hRowOffsets_.back(); }
+    bool hasInterfaces() const { return !interfaces_.empty(); }
+
+    // Halo columns (>= nCells) of the interface entries: their number of
+    // slots (largest halo column - nCells + 1, 0 if none).
+    label nHalo() const { return nHalo_; }
+    // Sets the exchange that fills the halo before row products.
+    void setHaloExchange(std::shared_ptr<const HaloExchange> exchange) { haloExchange_ = std::move(exchange); }
+    // Fills halo slots of component `component` (< maxHaloComponents) from
+    // the owned values x. Does nothing without halo columns; throws if
+    // there are halo columns but no exchange was set.
+    static constexpr int maxHaloComponents = 3;
+    void updateHalo(const scalar* x, int component = 0) const;
+    const InterfaceAddressing& interfaces() const { return interfaces_; }
 
     LduAddressingView view() const;
 
@@ -69,15 +139,26 @@ public:
     const std::vector<label>& hostRowOffsets() const { return hRowOffsets_; }
     const std::vector<label>& hostRowCols() const { return hRowCols_; }
     const std::vector<label>& hostRowEntries() const { return hRowEntries_; }
+    // Empty when all row weights are 1.
+    const std::vector<scalar>& hostRowWeights() const { return hRowWeights_; }
 
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
 
 private:
+    void build();
+    void mergeInterfaceEntries();
+
     label nCells_ = 0;
     label nFaces_ = 0;
+    InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
+    std::vector<scalar> hRowWeights_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
+    Array<scalar> rowWeights_;
+    label nHalo_ = 0;
+    mutable Array<scalar> halo_;  // [maxHaloComponents * nHalo]
+    std::shared_ptr<const HaloExchange> haloExchange_;
     mutable std::unique_ptr<Coloring> coloring_;
 };
 
