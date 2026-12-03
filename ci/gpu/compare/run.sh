@@ -5,12 +5,12 @@
 # Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
 # PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
 # changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars). Results: /tmp/cmp-out/{logs,summary.tsv}.
-# If the bundle has build-fallback/ (VelaCFD at the last benchmarked commit) and the current
-# build crashes on the 1M canary, a gdb backtrace is saved and the fallback build is used.
+# If VelaCFD crashes on the 1M canary, a gdb backtrace is saved (logs/vela-crash-gdb.log)
+# and only brae is run.
 set -uo pipefail
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 OUT=/tmp/cmp-out; mkdir -p "$OUT/logs"
-VELA_BIN=/opt/vela/build; VELA_TAG=""; SKIP_VELA=""
+VELA_BIN=/opt/vela/build; VELA_TAG=""; SKIP_VELA=""  # VELA_TAG labels the vela variant
 
 echo "== GPU"; timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || exit 1
 $SUDO mkdir -p /opt/vela /opt/brae && $SUDO chown "$(id -u)" /opt/vela /opt/brae
@@ -143,15 +143,12 @@ echo "== GPU health check"
 if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
   runOne vela pitzDailyLaminar_r9 canary
   med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
-  if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (139|134|135)' && [ -x /opt/vela/build-fallback/velaSimple ]; then
-    echo "== VelaCFD crashed on the canary: gdb backtrace, then the fallback build ($(cat /opt/vela/build-fallback/REF 2>/dev/null))"
+  if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (139|134|135)'; then
+    echo "== VelaCFD crashed on the canary: gdb backtrace"
     rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r /opt/vela/cases/pitzDailyLaminar_r9 /tmp/cmp-run/
     timeout 600 gdb -q -batch -ex run -ex bt -ex 'info threads' -ex 'thread apply all bt 8' \
       --args "$VELA_BIN/velaSimple" -case /tmp/cmp-run/pitzDailyLaminar_r9 < /dev/null > "$OUT/logs/vela-crash-gdb.log" 2>&1
     grep -vE '^(Time =|smoothSolver|GAMG|DILUPBiCG|PCG|ExecutionTime|time step continuity|$)' "$OUT/logs/vela-crash-gdb.log" | tail -n 60
-    VELA_BIN=/opt/vela/build-fallback; VELA_TAG="fb$(head -c 7 /opt/vela/build-fallback/REF 2>/dev/null)"
-    runOne vela pitzDailyLaminar_r9 canary
-    med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
   fi
   if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (1|139|134|135)'; then
     # VelaCFD itself failed (not a slow GPU): still measure brae on this machine.
