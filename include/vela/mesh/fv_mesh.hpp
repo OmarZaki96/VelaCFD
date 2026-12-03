@@ -25,11 +25,11 @@ struct FvMeshView {
     const label* owner{nullptr};      // nFaces
     const label* neighbour{nullptr};  // nInternalFaces
 
-    const Vec3* Sf{nullptr};        // nFaces, face area vectors (owner -> neighbour / outward)
-    const scalar* magSf{nullptr};   // nFaces
-    const Vec3* Cf{nullptr};        // nFaces, face centres
-    const Vec3* C{nullptr};         // nCells, cell centres
-    const scalar* V{nullptr};       // nCells, cell volumes
+    const Vec3* Sf{nullptr};       // nFaces, face area vectors (owner -> neighbour / outward)
+    const scalar* magSf{nullptr};  // nFaces
+    const Vec3* Cf{nullptr};       // nFaces, face centres
+    const Vec3* C{nullptr};        // nCells, cell centres
+    const scalar* V{nullptr};      // nCells, cell volumes
 
     // Linear interpolation weight of the owner value: phi_f = w*phi_O + (1-w)*phi_N.
     // Boundary faces: 1.
@@ -38,7 +38,7 @@ struct FvMeshView {
     const scalar* nonOrthDeltaCoeffs{nullptr};  // nFaces, 1/max(n.d, 0.05|d|)
 
     const label* cellFaceOffsets{nullptr};  // nCells+1
-    const label* cellFaces{nullptr};        // faces of each cell (internal and boundary)
+    const label* cellFaces{nullptr};        // faces of each cell (internal and boundary, without empty patches)
 
     // +1 if cell c owns face f (normal points out of c), -1 otherwise.
     VELA_HD scalar faceSign(label c, label f) const { return owner[f] == c ? scalar(1) : scalar(-1); }
