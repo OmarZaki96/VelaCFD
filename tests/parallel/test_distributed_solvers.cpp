@@ -131,6 +131,7 @@ void differentBlocks(const SolverControls& c, scalar conv) {
 
 int main(int argc, char** argv) {
     parallel::init(argc, argv, true);
+    mem::selectDevice(parallel::localRank());  // one GPU per rank
     const bool sp = test::tol(1, 0) == 0;  // single precision: looser tolerances
     std::vector<std::pair<SolverControls, scalar>> cases = {
         {controls("PCG", "DIC"), 0},

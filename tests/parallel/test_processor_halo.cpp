@@ -116,6 +116,7 @@ void testHalo() {
 
 int main(int argc, char** argv) {
     parallel::init(argc, argv, true);
+    mem::selectDevice(parallel::localRank());  // one GPU per rank
     testReductions();
     if (parallel::active() && parallel::nRanks() == 2) testHalo();
     const int fails = static_cast<int>(parallel::sum(static_cast<long long>(vela::test::failures())));
