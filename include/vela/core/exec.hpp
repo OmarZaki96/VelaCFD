@@ -13,6 +13,7 @@
 // testing on machines without a GPU.
 
 #include <chrono>
+#include <type_traits>
 #include <typeinfo>
 #include <utility>
 #include <vector>
@@ -58,11 +59,12 @@ inline cudaStream_t& currentStream() {
 inline constexpr int maxReduceBlocks = 1024;
 
 // Device buffer for the partial results and pinned host buffer for their
-// copy, allocated once per process (enough for 16-byte values).
+// copy, allocated once per process (enough for 32-byte values).
+inline constexpr int maxReduceBytes = 32;
 inline void* reduceDeviceBuffer() {
     static void* p = [] {
         void* q = nullptr;
-        VELA_CUDA_CHECK(cudaMalloc(&q, maxReduceBlocks * 16));
+        VELA_CUDA_CHECK(cudaMalloc(&q, maxReduceBlocks * maxReduceBytes));
         return q;
     }();
     return p;
@@ -70,7 +72,7 @@ inline void* reduceDeviceBuffer() {
 inline void* reduceHostBuffer() {
     static void* p = [] {
         void* q = nullptr;
-        VELA_CUDA_CHECK(cudaMallocHost(&q, maxReduceBlocks * 16));
+        VELA_CUDA_CHECK(cudaMallocHost(&q, maxReduceBlocks * maxReduceBytes));
         return q;
     }();
     return p;
@@ -96,7 +98,7 @@ __global__ void reduceKernel(label n, F f, Op op, T init, T* partial) {
 // thrust::transform_reduce, which allocates temporary storage per call).
 template <class T, class F, class Op>
 T reduce(label n, F f, Op op, T init) {
-    static_assert(sizeof(T) <= 16, "reduction value type too large");
+    static_assert(sizeof(T) <= maxReduceBytes, "reduction value type too large");
     const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
     const int grid = static_cast<int>(blocks < maxReduceBlocks ? blocks : maxReduceBlocks);
     T* dev = static_cast<T*>(reduceDeviceBuffer());
@@ -164,7 +166,7 @@ __global__ void reduceToKernel(label n, F f, Op op, T init, T* partial, unsigned
 
 template <class T, class F, class Op>
 void reduceTo(label n, F f, Op op, T init, T* out) {
-    static_assert(sizeof(T) <= 16, "reduction value type too large");
+    static_assert(sizeof(T) <= maxReduceBytes, "reduction value type too large");
     const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
     const int grid = static_cast<int>(blocks < 1 ? 1 : (blocks < maxReduceBlocks ? blocks : maxReduceBlocks));
     reduceToKernel<T><<<grid, blockSize, 0, currentStream()>>>(n, f, op, init, static_cast<T*>(reduceDeviceBuffer()),
@@ -245,18 +247,41 @@ void parallel_for(label n, F f) {
 }
 
 // Sum of f(i) for i in [0, n). Deterministic for a fixed backend and n.
+// T is a scalar type or a plain struct (at most 32 bytes) with T{} as zero
+// and operator+; a struct is summed per member in the same order as a
+// scalar would be on the CUDA backend.
 template <class T, class F>
 T parallel_sum(label n, F f) {
-    if (n <= 0) return T(0);
+    if (n <= 0) return T{};
     ++execCounters().hostReductions;
     return detail::profiled<F>([&] {
 #if defined(VELA_ENABLE_CUDA)
-        return detail::reduce<T>(n, f, detail::SumOp{}, T(0));
+        return detail::reduce<T>(n, f, detail::SumOp{}, T{});
 #else
-        T sum = T(0);
+        if constexpr (std::is_arithmetic_v<T>) {
+            T sum = T(0);
 #pragma omp parallel for reduction(+ : sum) schedule(static)
-        for (label i = 0; i < n; ++i) sum += f(i);
-        return sum;
+            for (label i = 0; i < n; ++i) sum += f(i);
+            return sum;
+        } else {
+#if defined(_OPENMP)
+            std::vector<T> part(static_cast<std::size_t>(omp_get_max_threads()), T{});
+#pragma omp parallel
+            {
+                T acc{};
+#pragma omp for schedule(static)
+                for (label i = 0; i < n; ++i) acc = acc + f(i);
+                part[static_cast<std::size_t>(omp_get_thread_num())] = acc;
+            }
+            T r{};
+            for (const T& q : part) r = r + q;
+            return r;
+#else
+            T r{};
+            for (label i = 0; i < n; ++i) r = r + f(i);
+            return r;
+#endif
+        }
 #endif
     });
 }
@@ -308,6 +333,94 @@ void parallel_sum_to(label n, F f, T* out) {
     for (label i = 0; i < n; ++i) r = r + f(i);
     *out = r;
 #endif
+}
+
+// Thread context of single_block(): one thread block that runs a whole
+// sequence of small loops with block-wide barriers between them instead of
+// one kernel launch per loop. On the CPU backend it is a single "thread"
+// and the barriers are no-ops, so the same code runs on both backends.
+class BlockContext {
+public:
+    // Threads of a single_block() launch (power of two; at most 64 registers
+    // per thread are available at this size).
+    static constexpr int maxThreads = 512;
+
+    VELA_HD label thread() const {
+#if defined(__CUDA_ARCH__)
+        return static_cast<label>(threadIdx.x);
+#else
+        return 0;
+#endif
+    }
+    VELA_HD label nThreads() const {
+#if defined(__CUDA_ARCH__)
+        return static_cast<label>(blockDim.x);
+#else
+        return 1;
+#endif
+    }
+    // Barrier: every write before it is visible to every thread after it.
+    VELA_HD void sync() const {
+#if defined(__CUDA_ARCH__)
+        __syncthreads();
+#endif
+    }
+    // g(i) for i in [0, n) spread over the threads, followed by sync().
+    template <class G>
+    VELA_HD void forEach(label n, G&& g) const {
+        for (label i = thread(); i < n; i += nThreads()) g(i);
+        sync();
+    }
+    // Combines one value per thread with op in a fixed order (deterministic
+    // for a fixed block size); every thread gets the result. T must be at
+    // most 16 bytes.
+    template <class T, class Op>
+    VELA_HD T reduce(const T& v, Op op) const {
+#if defined(__CUDA_ARCH__)
+        static_assert(sizeof(T) <= 16, "block reduction value too large");
+        __shared__ alignas(16) unsigned char smem[maxThreads * 16];
+        T* sh = reinterpret_cast<T*>(smem);
+        const int t = threadIdx.x;
+        sh[t] = v;
+        __syncthreads();
+        for (int s = blockDim.x / 2; s > 0; s >>= 1) {
+            if (t < s) sh[t] = op(sh[t], sh[t + s]);
+            __syncthreads();
+        }
+        const T r = sh[0];
+        __syncthreads();  // sh may be reused by the next reduction
+        return r;
+#else
+        (void)op;
+        return v;
+#endif
+    }
+};
+
+#if defined(VELA_ENABLE_CUDA)
+namespace detail {
+template <class F>
+__global__ void __launch_bounds__(BlockContext::maxThreads) singleBlockKernel(F f) {
+    f(BlockContext{});
+}
+}  // namespace detail
+#endif
+
+// Runs f(const BlockContext&) once on a single thread block. Meant for
+// chains of loops over a few thousand items, where per-launch latency
+// (several microseconds) would dominate the work. Does not synchronise with
+// the host, so it can be recorded in a CapturedGraph.
+template <class F>
+void single_block(F f) {
+    detail::countKernel();
+    detail::profiled<F>([&] {
+#if defined(VELA_ENABLE_CUDA)
+        detail::singleBlockKernel<<<1, BlockContext::maxThreads, 0, detail::currentStream()>>>(f);
+        VELA_CUDA_CHECK(cudaGetLastError());
+#else
+        f(BlockContext{});
+#endif
+    });
 }
 
 // Records a fixed sequence of parallel_for / parallel_sum_to launches once

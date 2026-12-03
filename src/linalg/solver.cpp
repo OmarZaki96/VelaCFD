@@ -43,6 +43,17 @@ scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b
     return s + detail::normSmall;
 }
 
+std::vector<SolverPerformance> LinearSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                             const std::vector<Span<scalar>>& xs,
+                                                             const std::vector<Span<const scalar>>& bs) {
+    std::vector<SolverPerformance> perfs;
+    for (std::size_t d = 0; d < xs.size(); ++d) {
+        copy(A.diag(), diags[d]);
+        perfs.push_back(solve(A, xs[d], bs[d]));
+    }
+    return perfs;
+}
+
 std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A) {
     const std::string& p = c.preconditioner;
     if (p == "none") return std::make_unique<NoPreconditioner>();

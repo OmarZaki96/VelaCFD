@@ -41,6 +41,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- GAMG runs all levels below 4096 cells as one GPU kernel per V-cycle and
+  inverts the coarsest level on the GPU (no host round trip), and its
+  hierarchy now goes down to about 32 cells. `VELA_GAMG_FUSE_CELLS` sets the
+  cell limit (0 restores separate kernels per level).
+- `smoothSolver` with a Gauss-Seidel smoother solves the components of a
+  vector equation (such as momentum) in the same kernels, with unchanged
+  results.
 - Gradients on `symmetryPlane`, `symmetry` and `wedge` patches now use the
   transformed neighbour value, matching OpenFOAM on tilted symmetry planes
   (previous differences were about 3e-3).
