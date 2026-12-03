@@ -3,8 +3,9 @@
 #pragma once
 
 // Detached-eddy simulation models (OpenFOAM LESModels of the DES family):
-// Spalart-Allmaras DES/DDES and k-omega SST DES/DDES. They are selected with
-// simulationType LES and use the LES filter width (`delta`).
+// Spalart-Allmaras DES/DDES/IDDES and k-omega SST DES/DDES/IDDES. They are
+// selected with simulationType LES and use the LES filter width (`delta`;
+// IDDESDelta for the IDDES variants).
 
 #include <string>
 
@@ -13,39 +14,55 @@
 
 namespace vela::models {
 
-// SpalartAllmarasDES (Spalart et al. 1997, with the ft2 term and the
-// low-Reynolds-number correction psi) and SpalartAllmarasDDES (Spalart et
-// al. 2006: delayed DES with the shielding function fd).
+// DES (Spalart et al. 1997, Strelets 2001), delayed DES (Spalart et al. 2006,
+// Gritskevich et al. 2012) and improved delayed DES (Shur et al. 2008).
+enum class DesMode { DES, DDES, IDDES };
+
+// Coefficients of the IDDES blending functions.
+struct IddesCoeffs {
+    scalar Cdt1, Cdt2, Cl, Ct;
+};
+
+// SpalartAllmarasDES (with the ft2 term and the low-Reynolds-number
+// correction psi), SpalartAllmarasDDES (shielding function fd) and
+// SpalartAllmarasIDDES (blending of the RAS and LES length scales with fB,
+// fdt and the elevating function fe).
 class SpalartAllmarasDES : public SpalartAllmaras {
 public:
-    SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, bool delayed);
-    std::string type() const override { return delayed_ ? "SpalartAllmarasDDES" : "SpalartAllmarasDES"; }
+    SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
+    std::string type() const override;
     void correct(bool finalIter) override;
 
     struct DesCoeffs {
         scalar CDES, ck, Ct3, Ct4, fwStar, Cd1, Cd2;
-        bool lowReCorrection, delayed;
+        bool lowReCorrection;
+        DesMode mode;
+        IddesCoeffs iddes;
     };
 
 private:
-    bool delayed_;
+    DesMode mode_;
     DesCoeffs d_{};
     Array<scalar> delta_;  // LES filter width [nCells]
+    Array<scalar> hmax_;   // IDDES: the hmax of IDDESDelta [nCells]
 };
 
-// kOmegaSSTDES (Strelets 2001) and kOmegaSSTDDES (Gritskevich et al. 2012):
-// k dissipation sqrt(k)^3/dTilda with dTilda = min(CDES delta, lRAS)
-// (delayed by fd in DDES), and no production limiter in the omega equation.
+// kOmegaSSTDES, kOmegaSSTDDES and kOmegaSSTIDDES: k dissipation
+// sqrt(k)^3/dTilda with dTilda = min(CDES delta, lRAS) (delayed by fd in
+// DDES, blended as in Shur et al. 2008 in IDDES), and no production limiter
+// in the omega equation.
 class KOmegaSSTDES : public KOmegaSST {
 public:
-    KOmegaSSTDES(const ModelContext& mc, const io::TurbulenceProperties& props, bool delayed);
-    std::string type() const override { return delayed_ ? "kOmegaSSTDDES" : "kOmegaSSTDES"; }
+    KOmegaSSTDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
+    std::string type() const override;
     void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
 
 private:
-    bool delayed_;
+    DesMode mode_;
     scalar kappa_ = 0.41, CDESkom_ = 0.82, CDESkeps_ = 0.60, Cd1_ = 20, Cd2_ = 3;
+    IddesCoeffs iddes_{20, 3, 5, 1.87};
     Array<scalar> delta_;
+    Array<scalar> hmax_;  // IDDES: the hmax of IDDESDelta [nCells]
 };
 
 }  // namespace vela::models

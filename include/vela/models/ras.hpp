@@ -48,8 +48,10 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
 struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
+    std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
 };
-WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true);
+WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
+                                  bool withNormals = false);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -74,6 +76,8 @@ public:
     void updateNuEff();
     // nut/sigma + nu on cells and boundary faces (DkEff, DepsilonEff, ...).
     fv::volScalarField diffusivity(const std::string& name, scalar sigma) const;
+    // s (nut + nu) on cells and boundary faces (DReThetatEff, DgammaIntEff).
+    fv::volScalarField scaledDiffusivity(const std::string& name, scalar s) const;
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
@@ -118,7 +122,7 @@ protected:
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
 // settings (meshWave, correctWalls); refuses other methods.
-WallDistance caseWallDistance(const ModelContext& mc, const std::string& model);
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false);
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
@@ -214,6 +218,42 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// k-omega SST with the Langtry-Menter gamma-ReThetat transition model
+// (Langtry & Menter 2009), OpenFOAM kOmegaSSTLM: transport of the
+// intermittency gammaInt and the transition-onset momentum-thickness Reynolds
+// number ReThetat, which scale the k production and dissipation.
+class KOmegaSSTLM : public KOmegaSST {
+public:
+    KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTLM"; }
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "ReThetat") return &ReThetat_;
+        if (name == "gammaInt") return &gammaInt_;
+        return KOmegaSST::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    void F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const override;
+    void Pk(const Array<scalar>& G, Array<scalar>& out) const override;
+    void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
+    // The ReThetat and gammaInt equations, then gammaIntEff.
+    void correctReThetatGammaInt(bool finalIter);
+
+    struct LMCoeffs {
+        scalar ca1, ca2, ce1, ce2, cThetat, sigmaThetat, lambdaErr;
+        label maxLambdaIter;
+    };
+
+private:
+    LMCoeffs lm_{2, scalar(0.06), 1, 50, scalar(0.03), 2, scalar(1e-6), 10};
+    io::FieldData ReThetatData_, gammaIntData_;
+    fv::volScalarField ReThetat_, gammaInt_;
+    Array<scalar> gammaIntEff_;  // [nCells], 0 until the first correct()
 };
 
 // Realizable k-epsilon (Shih et al. 1995), OpenFOAM realizableKE: variable

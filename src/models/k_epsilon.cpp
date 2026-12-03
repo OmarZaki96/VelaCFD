@@ -54,6 +54,18 @@ fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar si
     return D;
 }
 
+fv::volScalarField EddyViscosity::scaledDiffusivity(const std::string& name, scalar s) const {
+    fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
+    const scalar nu = nu_;
+    const scalar* ni = nut_.internal().data();
+    const scalar* nb = nut_.boundary().data();
+    scalar* di = D.internal().data();
+    scalar* db = D.boundary().data();
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = s * (ni[c] + nu); });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = s * (nb[b] + nu); });
+    return D;
+}
+
 fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const {
     const std::string n = psi.name();
     const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
@@ -132,7 +144,18 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
         });
     parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = o[c]; });
     parallel_for(nb, VELA_LAMBDA(label b) { pb[b] = maxS(pb[b], psiMin); });
-    for (label i = 0; i < psi.nPatches(); ++i) fixPatchValues(psi, i);
+    // OpenFOAM assigns the clipped boundary values, which fixed-value patches
+    // ignore (their assignment operators are disabled): those keep their value.
+    for (label i = 0; i < psi.nPatches(); ++i) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&psi.patchField(i));
+        if (mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::fixedValue) {
+            const scalar* rv = mp->refValue().data();
+            scalar* b = pb + mp->boundaryStart();
+            parallel_for(mp->size(), VELA_LAMBDA(label j) { b[j] = rv[j]; });
+        } else {
+            fixPatchValues(psi, i);
+        }
+    }
 }
 
 void EddyViscosity::fixPatchValues(fv::volScalarField& f, label patchi) {
@@ -272,7 +295,7 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
         });
 }
 
-WallDistance caseWallDistance(const ModelContext& mc, const std::string& model) {
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals) {
     bool correctWalls = true;
     if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
         const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
@@ -280,8 +303,10 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model) 
             throw std::runtime_error(model + ": wallDist method " + method + " is not implemented (use meshWave)");
         }
         correctWalls = wd->getOrDefault<bool>("correctWalls", true);
+        // nRequired: the wall normals are computed whenever a model needs them.
+        wd->getOrDefault<bool>("nRequired", false);
     }
-    return meshWaveWallDistance(mc.polyMesh, mc.U.context().mesh().hostGeometry(), correctWalls);
+    return meshWaveWallDistance(mc.polyMesh, mc.U.context().mesh().hostGeometry(), correctWalls, withNormals);
 }
 
 void EddyViscosity::nutUBlendedWallFunction(label patchi) {

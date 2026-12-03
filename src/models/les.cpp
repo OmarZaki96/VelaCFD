@@ -63,8 +63,16 @@ std::vector<scalar> geometricDelta(const ModelContext& mc, const io::Dictionary&
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     if (type == "cubeRootVol") return cubeRootVolDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 1));
     if (type == "maxDeltaxyz") return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 2));
-    io::refuse("LESdelta",
-               model + ": delta " + type + " is not implemented (available: cubeRootVol, maxDeltaxyz, Prandtl)");
+    io::refuse("LESdelta", model + ": delta " + type +
+                               " is not implemented (available: cubeRootVol, maxDeltaxyz, Prandtl, IDDESDelta)");
+}
+
+// A copy of d whose `delta` entry is the delta named by `key` (IDDESDelta's
+// hmax), so that geometricDelta reads it and its coefficients.
+io::Dictionary renamedDelta(const io::Dictionary& d, const std::string& key) {
+    io::Dictionary r = d;
+    r.setText("delta", d.get<std::string>(key));
+    return r;
 }
 
 // Smagorinsky subgrid k for one cell.
@@ -128,8 +136,48 @@ std::vector<scalar> maxDeltaxyzDelta(const PolyMesh& mesh, const MeshGeometry& g
     return d;
 }
 
+IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model) {
+    const std::string type = "IDDESDelta";
+    const io::Dictionary& c = coeffsOf(lesDict, type);
+    const scalar Cw = coeff(c, "Cw", scalar(0.15));
+    const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
+    IDDESDeltaFields out;
+    // hmax: a delta named by `hmax`, by default maxDeltaxyz (deltaCoeff 2),
+    // with its coefficients read from IDDESDeltaCoeffs.
+    out.hmax = c.found("hmax")
+                   ? geometricDelta(mc, renamedDelta(c, "hmax"), model)
+                   : maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(c, "maxDeltaxyz"), "deltaCoeff", 2));
+    const WallDistance wd = caseWallDistance(mc, model, true);
+    const label nC = mc.polyMesh.nCells, nF = mc.polyMesh.nFaces(), nIn = mc.polyMesh.nInternalFaces();
+    std::vector<label> off(static_cast<std::size_t>(nC) + 1, 0), faces(static_cast<std::size_t>(nF + nIn));
+    for (label f = 0; f < nF; ++f) ++off[mc.polyMesh.owner[f] + 1];
+    for (label f = 0; f < nIn; ++f) ++off[mc.polyMesh.neighbour[f] + 1];
+    for (label i = 0; i < nC; ++i) off[i + 1] += off[i];
+    {
+        std::vector<label> fill(off.begin(), off.end() - 1);
+        for (label f = 0; f < nF; ++f) faces[fill[mc.polyMesh.owner[f]]++] = f;
+        for (label f = 0; f < nIn; ++f) faces[fill[mc.polyMesh.neighbour[f]]++] = f;
+    }
+    out.delta.resize(static_cast<std::size_t>(nC));
+    for (label i = 0; i < nC; ++i) {
+        // Largest wall-normal distance between two face centres of the cell.
+        const Vec3 n = wd.normals[i];
+        scalar faceToFace = 0;
+        for (label a = off[i]; a < off[i + 1]; ++a) {
+            const Vec3& fa = geom.faceCentres[faces[a]];
+            for (label b = off[i]; b < off[i + 1]; ++b) {
+                faceToFace = std::max(faceToFace, dot(n, geom.faceCentres[faces[b]] - fa));
+            }
+        }
+        const scalar h = out.hmax[i];
+        out.delta[i] = std::min(std::max(std::max(Cw * wd.cells[i], Cw * h), faceToFace), h);
+    }
+    return out;
+}
+
 std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model) {
     const std::string type = lesDict.get<std::string>("delta");
+    if (type == "IDDESDelta") return iddesDelta(mc, lesDict, model).delta;
     if (type == "Prandtl") {
         // min(geometric delta, kappa/Cdelta y).
         const io::Dictionary& c = coeffsOf(lesDict, type);
@@ -140,9 +188,9 @@ std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDi
         for (std::size_t i = 0; i < d.size(); ++i) d[i] = std::min(d[i], kappa / Cdelta * y.cells[i]);
         return d;
     }
-    if (type == "vanDriest" || type == "smooth" || type == "IDDESDelta" || type == "maxDeltaxyzCubeRoot") {
-        io::refuse("LESdelta",
-                   model + ": delta " + type + " is not implemented (available: cubeRootVol, maxDeltaxyz, Prandtl)");
+    if (type == "vanDriest" || type == "smooth" || type == "maxDeltaxyzCubeRoot") {
+        io::refuse("LESdelta", model + ": delta " + type +
+                                   " is not implemented (available: cubeRootVol, maxDeltaxyz, Prandtl, IDDESDelta)");
     }
     return geometricDelta(mc, lesDict, model);
 }

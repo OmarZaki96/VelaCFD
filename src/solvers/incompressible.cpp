@@ -20,6 +20,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -155,6 +156,7 @@ public:
     const fv::surfaceScalarField& phi() const override { return *s_.phi_; }
     const models::IncompressibleMomentumTransport& turbulence() const override { return *s_.turbulence_; }
     scalar nu() const override { return s_.nu_; }
+    bool nuIsField() const override { return s_.nuIsField_; }
     const fv::volScalarField* findScalarField(const std::string& name) const override {
         if (name == s_.p_->name()) return s_.p_.get();
         return s_.turbulence_->findField(name);
@@ -264,16 +266,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
 
     const io::TransportProperties tp = io::readTransportProperties(caseDir);
-    if (tp.model != "Newtonian") {
-        throw std::runtime_error("transport model " + tp.model + " is not implemented (only Newtonian)");
+    if (tp.model != "Newtonian" && !models::ViscosityModel::isGeneralisedNewtonian(tp.model)) {
+        io::refuse("transportModel", "transport model " + tp.model +
+                                         " is not implemented (Newtonian, CrossPowerLaw, BirdCarreau, "
+                                         "HerschelBulkley, powerLaw, Casson)");
     }
     nu_ = static_cast<scalar>(tp.nu);
-    log_ << "Selecting incompressible transport model Newtonian\n";
+    nuIsField_ = tp.model != "Newtonian";
+    log_ << "Selecting incompressible transport model " << tp.model << "\n";
     const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     services_ = std::make_unique<SolverServices>(*this);
-    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm};
+    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm, &tp};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";

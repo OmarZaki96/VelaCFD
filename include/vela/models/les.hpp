@@ -14,9 +14,18 @@ namespace vela::models {
 
 // LES filter width of the cells (OpenFOAM LESdelta, `delta` and
 // `<delta>Coeffs` of the LES dictionary): cubeRootVol, maxDeltaxyz and
-// Prandtl (with a geometric delta of the first two). Other deltas are
-// refused. Boundary values of OpenFOAM's delta field are 0.
+// Prandtl (with a geometric delta of the first two) and IDDESDelta. Other
+// deltas are refused. Boundary values of OpenFOAM's delta field are 0.
 std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
+
+// IDDESDelta (Shur et al. 2008): min(max(Cw y, Cw hmax, the largest
+// wall-normal face-to-face distance of the cell), hmax), with hmax a
+// geometric delta (maxDeltaxyz by default). hmax is also used by the IDDES
+// models.
+struct IDDESDeltaFields {
+    std::vector<scalar> delta, hmax;  // [nCells]
+};
+IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
 
 // The geometric deltas on their own (host, per cell).
 std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff);

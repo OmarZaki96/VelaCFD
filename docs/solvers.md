@@ -108,9 +108,10 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, realizableKE, kOmegaSST or SpalartAllmaras; or `simulationType LES`
-with `LESModel` Smagorinsky, WALE, kEqn, SpalartAllmarasDES,
-SpalartAllmarasDDES, kOmegaSSTDES or kOmegaSSTDDES. `<model>Coeffs`
+kEpsilon, realizableKE, kOmegaSST, kOmegaSSTLM or SpalartAllmaras; or
+`simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
+SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
+kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
 overrides the coefficients. The model's fields are read from the start time
 (`nut`, `k`, `epsilon`, `omega` or `nuTilda`) with their boundary conditions
 and written at output times.
@@ -138,6 +139,17 @@ b1 1, c1 10; `decayControl` with `kInf`/`omegaInf` is supported. As in
 OpenFOAM, F1, F2, nut and the diffusivities DkEff and DomegaEff are evaluated
 on boundary faces too (with the boundary gradients and wall distance), since
 those values enter the face diffusivities at inlets and outlets.
+
+**kOmegaSSTLM** (`src/models/k_omega_sst_lm.cpp`) follows OpenFOAM v1912
+`kOmegaSSTLM` (Langtry-Menter gamma-ReThetat transition): before the SST
+equations it solves the transport equations for the transition-onset
+momentum-thickness Reynolds number `ReThetat` (with the free-stream ReThetat0
+from Langtry and Menter's correlations, iterated per cell until the
+pressure-gradient parameter changes by less than `lambdaErr`) and the intermittency `gammaInt`, then gammaIntEff =
+max(gammaInt, gammaSep). The k production is multiplied by gammaIntEff, the
+k destruction by min(max(gammaIntEff, 0.1), 1), and F1 is max(F1, F3) with F3
+= exp(-(Ry/120)^8). Coefficients ca1 2, ca2 0.06, ce1 1, ce2 50, cThetat
+0.03, sigmaThetat 2, lambdaErr 1e-6, deltaU 1e-5.
 
 **realizableKE** (`src/models/realizable_ke.cpp`) follows OpenFOAM v1912
 `realizableKE`: nut = Cmu k^2/epsilon with Cmu = 1/(A0 + As U* k/epsilon)
@@ -172,8 +184,11 @@ host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
 thickness), with the thickness the mesh span in the empty direction),
 `maxDeltaxyz` (deltaCoeff, default 2, times the largest distance from the cell
 centre to the plane of one of its faces) and `Prandtl` (min of a geometric
-delta and kappa/Cdelta y). `vanDriest`, `smooth` and `IDDESDelta` are refused
-for now. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+delta and kappa/Cdelta y) and `IDDESDelta` (min(max(Cw y, Cw hmax,
+the largest distance between two of the cell's face centres along the
+nearest wall's normal), hmax), Cw 0.15, hmax a geometric delta given by
+`hmax`, maxDeltaxyz by default). `vanDriest` and `smooth` are refused for
+now. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -183,15 +198,35 @@ max(y - psi CDES delta, 0) with fd = 1 - tanh((Cd1 rd)^Cd2)) and
 `kOmegaSSTDES`/`DDES` (k dissipation sqrt(k)/dTilda with dTilda = min(CDES
 delta, sqrt(k)/(betaStar omega)), CDES blended between CDESkom 0.82 and
 CDESkeps 0.60 by F1, the DDES delay with Cd1 20 and Cd2 3, and no GbyNu
-limiter). They are selected with `simulationType LES` and use the LES delta.
+limiter). `SpalartAllmarasIDDES` and `kOmegaSSTIDDES` use the IDDES length
+scale of Shur et al. (2008), max(fdTilda (1 + fe) lRAS + (1 - fdTilda) lLES,
+SMALL) with fdTilda = max(1 - fdt, fB), alpha = max(0.25 - y/hmax, -5) and
+the elevating function fe (coefficients Cdt1 8, Cdt2 3, Cl 3.55, Ct 1.63
+for SA; Cdt1 20, Cdt2 3, Cl 5, Ct 1.87 for SST); they require `delta
+IDDESDelta`. They are selected with `simulationType LES` and use the LES
+delta.
 
 The wall distance y for kOmegaSST, SpalartAllmaras, Prandtl and DES is OpenFOAM's `wallDist` with the
 `meshWave` method (`fvSchemes` `wallDist { method meshWave; }`; meshWave is
 assumed when the entry is missing, other methods are rejected): a face-cell
 wave of the nearest wall-face centre with OpenFOAM's update order and 1%
 propagation tolerance, then (`correctWalls`, default on) exact distances for
-the cells that share a face or a point with a wall. It is computed once on
-the host.
+the cells that share a face or a point with a wall. The wave also carries
+the unit normal of the nearest wall face (OpenFOAM `wallDist` `n`, used by
+IDDESDelta). It is computed once on the host.
+
+## Generalised-Newtonian viscosity
+
+`transportModel` in `constant/transportProperties` may be a strain-rate
+dependent model of OpenFOAM v1912 (`src/models/viscosity.cpp`):
+`CrossPowerLaw`, `BirdCarreau` (`a` defaults to 2), `HerschelBulkley`,
+`powerLaw` or `Casson`, with coefficients in `<model>Coeffs`. nu is a field,
+evaluated on cells and boundary faces from the strain rate sqrt(2)
+|symm(grad U)| at start-up and after each pressure correction (where
+OpenFOAM calls `laminarTransport.correct()`), and is used as nuEff by the
+laminar model; yPlus, wallShearStress and scalarTransport use the field
+too. Combining a generalised-Newtonian fluid with a RAS or LES model is
+refused for now.
 
 Wall functions (`src/models/wall_functions.cpp`, kernels in
 `k_epsilon.cpp` and `k_omega_sst.cpp`):
@@ -261,6 +296,10 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | uniformFixedValue lid velocity from a table | fields agree to about 1e-11 |
 | pitzDaily, simpleFoam, laminar | vanAlbada, linearUpwindV, limitedLinearV for U, 5 iterations from OpenFOAM's iteration 5 | fields agree to about 1e-9 |
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
+| T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
+| cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 
 The steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations instead of the tutorial's uniform fields: on a uniform field the

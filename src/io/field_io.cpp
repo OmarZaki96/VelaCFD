@@ -173,6 +173,16 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         for (std::size_t i = 0; i < patches->size(); ++i) {
             const PatchInfo& pi = (*patches)[i];
             const Dictionary* pd = findPatchEntry(f.boundaryField, pi);
+            if (!pd && pi.type == "empty") {
+                // OpenFOAM gives an empty patch without an entry the empty
+                // condition (e.g. blockMesh's defaultFaces).
+                PatchFieldData p;
+                p.name = pi.name;
+                p.type = "empty";
+                p.dict.setText("type", "empty");
+                f.patches.push_back(std::move(p));
+                continue;
+            }
             if (!pd) throw ParseError(ctx + ": boundaryField has no entry for patch '" + pi.name + "'");
             PatchFieldData p;
             p.name = pi.name;

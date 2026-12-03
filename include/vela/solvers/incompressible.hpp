@@ -164,6 +164,7 @@ protected:
     std::unique_ptr<models::TransportServices> services_;
     std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
     scalar nu_ = 0;
+    bool nuIsField_ = false;  // generalised-Newtonian viscosity
 
     // Old-time data for transient runs (boundary values of U and the flux,
     // which VolField's old-time storage does not keep).

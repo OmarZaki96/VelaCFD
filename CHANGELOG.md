@@ -9,14 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Generalised-Newtonian (strain-rate dependent) laminar viscosity:
+  `transportModel` CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw and
+  Casson, also used by yPlus, wallShearStress and scalarTransport.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
   kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
   nutLowReWallFunction.
+- More turbulence models, also validated against OpenFOAM v1912: RAS
+  kOmegaSSTLM (gamma-ReThetat transition, T3A), LES SpalartAllmarasIDDES and
+  kOmegaSSTIDDES with the IDDESDelta filter width (the wall distance now
+  also carries the nearest wall's normal).
 
 ### Fixed
 
+- `bound()` no longer changes the values of fixedValue patches (OpenFOAM
+  ignores the assignment there), and a field file without an entry for an
+  empty patch gets an empty patch field, as in OpenFOAM.
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.

@@ -62,6 +62,8 @@ public:
     virtual const fv::surfaceScalarField& phi() const = 0;
     virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
     virtual scalar nu() const = 0;
+    // True when the laminar viscosity varies in space (generalised-Newtonian models).
+    virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
 

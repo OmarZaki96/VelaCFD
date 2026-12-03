@@ -46,7 +46,11 @@ struct ModelContext {
     const io::Case& caseRef;
     std::string startTime;  // time directory the fields are read from
     const PolyMesh& polyMesh;
+    // constant/transportProperties (for generalised-Newtonian viscosity).
+    const io::TransportProperties* transport = nullptr;
 };
+
+class ViscosityModel;
 
 class IncompressibleMomentumTransport {
 public:
@@ -85,15 +89,25 @@ protected:
     TransportServices& svc_;
 };
 
-// simulationType laminar (laminarModel Stokes): nuEff = nu.
+// simulationType laminar (laminarModel Stokes): nuEff = nu, with nu from
+// the generalised-Newtonian viscosity model when transportModel names one
+// (updated in correct(), where OpenFOAM's solvers call
+// laminarTransport.correct() just before turbulence->correct()).
 class LaminarStokes : public IncompressibleMomentumTransport {
 public:
     explicit LaminarStokes(const ModelContext& mc);
+    ~LaminarStokes() override;
     std::string type() const override { return "Stokes"; }
     const fv::volScalarField& nuEff() const override { return nuEff_; }
+    void correct(bool finalIter) override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "nu" && viscosity_) return &nuEff_;
+        return IncompressibleMomentumTransport::findField(name);
+    }
 
 private:
     fv::volScalarField nuEff_;
+    std::unique_ptr<ViscosityModel> viscosity_;
 };
 
 // Creates the model named in constant/momentumTransport (or

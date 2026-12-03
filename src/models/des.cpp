@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 //
 // Detached-eddy simulation, following OpenFOAM v1912 SpalartAllmarasDES,
-// SpalartAllmarasDDES, kOmegaSSTDES and kOmegaSSTDDES. The DES length scale
+// SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES, kOmegaSSTDDES and
+// kOmegaSSTIDDES. The DES length scale
 // replaces the wall distance (SA) or the k-omega length scale (SST) where the
 // LES filter width is smaller. All field work runs in device kernels.
 #include "vela/models/des.hpp"
@@ -34,12 +35,58 @@ VELA_HD inline scalar shieldFd(scalar nuEff, scalar magGradU, scalar kappa, scal
     return 1 - std::tanh(std::pow(Cd1 * rd, Cd2));
 }
 
+// IDDES length scale (Shur et al. 2008): the RAS length scale lRAS, raised
+// by the elevating function fe, blended with the LES length scale lLES by
+// max(1 - fdt, fB). psi is the SA low-Reynolds-number correction (1 for SST).
+VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y, scalar hmax, scalar nut, scalar nu,
+                                  scalar magGradU, scalar kappa, const IddesCoeffs& c) {
+    const scalar small = detail::kSmall;
+    const scalar alpha = maxS(scalar(0.25) - y / hmax, scalar(-5));
+    const scalar expTerm = std::exp(sqr(alpha));
+    const scalar fB = minS(2 * std::pow(expTerm, scalar(-9.0)), scalar(1));
+    const scalar fe1 = 2 * (alpha >= 0 ? std::pow(expTerm, scalar(-11.09)) : std::pow(expTerm, scalar(-9.0)));
+    const scalar l2 = maxS(magGradU, small) * sqr(kappa * y);
+    const scalar rdt = minS(nut / l2, scalar(10));
+    const scalar rdl = minS(nu / l2, scalar(10));
+    const scalar ft = std::tanh(pow3(sqr(c.Ct) * rdt));
+    const scalar fl = std::tanh(std::pow(sqr(c.Cl) * rdl, scalar(10)));
+    const scalar fe2 = 1 - maxS(ft, fl);
+    const scalar fe = maxS(fe1 - 1, scalar(0)) * psi * fe2;
+    const scalar fdt = 1 - std::tanh(std::pow(c.Cdt1 * rdt, c.Cdt2));
+    const scalar fdTilda = maxS(1 - fdt, fB);
+    return maxS(fdTilda * (1 + fe) * lRAS + (1 - fdTilda) * lLES, small);
+}
+
+IddesCoeffs readIddes(const io::Dictionary& c, IddesCoeffs d) {
+    return {coeff(c, "Cdt1", d.Cdt1), coeff(c, "Cdt2", d.Cdt2), coeff(c, "Cl", d.Cl), coeff(c, "Ct", d.Ct)};
+}
+
+// The filter width, and hmax for IDDES (which needs the IDDESDelta).
+void desDeltas(const ModelContext& mc, const io::Dictionary& les, DesMode mode, const std::string& model,
+               Array<scalar>& delta, Array<scalar>& hmax) {
+    if (mode != DesMode::IDDES) {
+        delta.assign(lesDelta(mc, les, model));
+        return;
+    }
+    if (les.get<std::string>("delta") != "IDDESDelta") {
+        io::refuse("LESdelta", model + ": the delta function must be IDDESDelta");
+    }
+    const IDDESDeltaFields d = iddesDelta(mc, les, model);
+    delta.assign(d.delta);
+    hmax.assign(d.hmax);
+}
+
+const char* modeSuffix(DesMode m) { return m == DesMode::DES ? "DES" : m == DesMode::DDES ? "DDES" : "IDDES"; }
+
 }  // namespace
 
 // ================================================= SpalartAllmarasDES
 
-SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, bool delayed)
-    : SpalartAllmaras(mc, props.coeffs), delayed_(delayed) {
+std::string SpalartAllmarasDES::type() const { return std::string("SpalartAllmaras") + modeSuffix(mode_); }
+
+SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode)
+    : SpalartAllmaras(mc, props.coeffs), mode_(mode) {
+    const bool delayed = mode == DesMode::DDES;
     const io::Dictionary& c = props.coeffs;
     d_.CDES = coeff(c, "CDES", scalar(0.65));
     d_.ck = coeff(c, "ck", scalar(0.07));
@@ -49,12 +96,13 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
     d_.fwStar = coeff(c, "fwStar", scalar(0.424));
     d_.Cd1 = delayed ? coeff(c, "Cd1", scalar(8)) : scalar(8);
     d_.Cd2 = delayed ? coeff(c, "Cd2", scalar(3)) : scalar(3);
-    d_.delayed = delayed;
+    d_.mode = mode;
+    if (mode == DesMode::IDDES) d_.iddes = readIddes(c, {8, 3, 3.55, 1.63});
     if (!nutkPatches_.empty())
         io::refuse("nutkWallFunction", type() +
                                            ": nutkWallFunction (with the DES k) is not implemented; use "
                                            "nutUSpaldingWallFunction or nutLowReWallFunction");
-    delta_.assign(lesDelta(mc, props.dict.subDict("LES"), type()));
+    desDeltas(mc, props.dict.subDict("LES"), mode, type(), delta_, hmax_);
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
@@ -73,6 +121,8 @@ void SpalartAllmarasDES::correct(bool finalIter) {
         const scalar* ne = nuEff_.internal().data();
         const scalar* y = y_.data();
         const scalar* dl = delta_.data();
+        const scalar* hm = hmax_.data();
+        const scalar* nt0 = nut_.internal().data();
         scalar* spp = sp.data();
         scalar* sup = su.data();
         const scalar small = detail::kSmall;
@@ -94,7 +144,10 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                 }
                 const scalar lLES = psi * d.CDES * dl[i];
                 scalar dTilda;
-                if (d.delayed) {
+                if (d.mode == DesMode::IDDES) {
+                    dTilda = iddesLength(y[i], lLES, psi, y[i], hm[i], nt0[i], nu, std::sqrt(magSqr(gu[i])), c.kappa,
+                                         d.iddes);
+                } else if (d.mode == DesMode::DDES) {
                     const scalar fd = shieldFd(ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], d.Cd1, d.Cd2);
                     dTilda = maxS(y[i] - fd * maxS(y[i] - lLES, scalar(0)), small);
                 } else {
@@ -133,8 +186,11 @@ void SpalartAllmarasDES::correct(bool finalIter) {
 
 // ======================================================= kOmegaSSTDES
 
-KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulenceProperties& props, bool delayed)
-    : KOmegaSST(mc, props.coeffs), delayed_(delayed) {
+std::string KOmegaSSTDES::type() const { return std::string("kOmegaSST") + modeSuffix(mode_); }
+
+KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode)
+    : KOmegaSST(mc, props.coeffs), mode_(mode) {
+    const bool delayed = mode == DesMode::DDES;
     const io::Dictionary& c = props.coeffs;
     kappa_ = coeff(c, "kappa", kappa_);
     CDESkom_ = coeff(c, "CDESkom", CDESkom_);
@@ -143,17 +199,22 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
         Cd1_ = coeff(c, "Cd1", Cd1_);
         Cd2_ = coeff(c, "Cd2", Cd2_);
     }
+    if (mode == DesMode::IDDES) iddes_ = readIddes(c, iddes_);
     limitGbyNu_ = false;
     const io::Dictionary& les = props.dict.subDict("LES");
     kMin_ = coeff(les, "kMin", kMin_);
     omegaMin_ = coeff(les, "omegaMin", omegaMin_);
-    delta_.assign(lesDelta(mc, les, type()));
+    desDeltas(mc, les, mode, type(), delta_, hmax_);
 }
 
 void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {
     const scalar bs = betaStar_, ck = CDESkom_, ce = CDESkeps_, kappa = kappa_, Cd1 = Cd1_, Cd2 = Cd2_;
-    const bool delayed = delayed_;
+    const DesMode mode = mode_;
+    const IddesCoeffs ic = iddes_;
+    const scalar nu = nu_;
     const scalar small = detail::kSmall;
+    const scalar* hm = hmax_.data();
+    const scalar* nt = nut_.internal().data();
     const scalar* ki = k_.internal().data();
     const scalar* wi = omega_.internal().data();
     const scalar* f1 = F1.internal().data();
@@ -168,7 +229,9 @@ void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorF
             const scalar lRAS = std::sqrt(ki[c]) / (bs * wi[c]);
             const scalar lLES = CDES * dl[c];
             scalar dTilda;
-            if (delayed) {
+            if (mode == DesMode::IDDES) {
+                dTilda = iddesLength(lRAS, lLES, 1, y[c], hm[c], nt[c], nu, std::sqrt(magSqr(gu[c])), kappa, ic);
+            } else if (mode == DesMode::DDES) {
                 const scalar fd = shieldFd(ne[c], std::sqrt(magSqr(gu[c])), kappa, y[c], Cd1, Cd2);
                 dTilda = maxS(lRAS - fd * maxS(lRAS - lLES, scalar(0)), small);
             } else {
