@@ -528,6 +528,17 @@ struct LoopControl {
     }
 };
 
+namespace detail {
+// Body of DeviceLoop's self-test: count iterations, stop after three.
+inline void deviceLoopSelfTestStep(int* count, const LoopControl& ctl) {
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            const int c = ++*count;
+            ctl.set(c < 3);
+        });
+}
+}  // namespace detail
+
 // An iterative solver loop that runs without the host: body(ctl) records
 // one iteration (parallel_for / parallel_sum_to / single_block launches
 // only, no host synchronisation) and decides on the device whether to go
@@ -593,11 +604,28 @@ private:
         return u;
     }
     static bool supported() {
-        static const bool driverOk = [] {
+        // Driver 12.4+ and a self-test: a loop that must stop after exactly
+        // three iterations (virtualised drivers may lack conditional nodes
+        // or run them wrongly; the host loop is used then).
+        static const bool ok = [] {
             int v = 0;
-            return cudaDriverGetVersion(&v) == cudaSuccess && v >= 12040;
+            if (cudaDriverGetVersion(&v) != cudaSuccess || v < 12040) return false;
+            DeviceLoop probe;
+            probe.flag_ = Array<int>(2);
+            int zero[2] = {1, 0};
+            mem::copyHostToBackend(probe.flag_.data(), zero, sizeof(zero));
+            int* count = probe.flag_.data() + 1;
+            auto body = [count](const LoopControl& ctl) { detail::deviceLoopSelfTestStep(count, ctl); };
+            if (!probe.build(body)) return false;
+            if (cudaGraphLaunch(probe.exec_, nullptr) != cudaSuccess || cudaDeviceSynchronize() != cudaSuccess) {
+                (void)cudaGetLastError();
+                return false;
+            }
+            int out[2] = {0, 0};
+            mem::copyBackendToHost(out, probe.flag_.data(), sizeof(out));
+            return out[1] == 3 && out[0] == 0;
         }();
-        return driverOk && !unsupported();
+        return ok && !unsupported();
     }
 
     // Records the body into the body graph of a while node. Returns false
