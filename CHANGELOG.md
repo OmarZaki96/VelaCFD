@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
+  SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
+  maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
+  kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
+  nutLowReWallFunction.
+
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
   supported applications, models, boundary conditions, schemes and linear
@@ -96,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it then creates the tag itself before publishing.
 
 ### Fixed
+
+- `inletOutlet`, `outletInlet` and `freestream` conditions start from the
+  file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
+  with backflow at an outlet begin from the written state.
 
 - CUDA runs on NVIDIA's standard driver: the first solve no longer fails
   with "operation not permitted when stream is capturing" (or a crash in

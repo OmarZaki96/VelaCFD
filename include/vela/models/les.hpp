@@ -1,0 +1,100 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// LES eddy-viscosity models (OpenFOAM incompressible LESModels) and the LES
+// filter width (LESdelta).
+
+#include <string>
+
+#include "vela/io/case.hpp"
+#include "vela/models/ras.hpp"
+
+namespace vela::models {
+
+// LES filter width of the cells (OpenFOAM LESdelta, `delta` and
+// `<delta>Coeffs` of the LES dictionary): cubeRootVol, maxDeltaxyz and
+// Prandtl (with a geometric delta of the first two). Other deltas are
+// refused. Boundary values of OpenFOAM's delta field are 0.
+std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
+
+// The geometric deltas on their own (host, per cell).
+std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff);
+std::vector<scalar> maxDeltaxyzDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff);
+
+// Base of the LES eddy-viscosity models: the filter width and Ce.
+class LESEddyViscosity : public EddyViscosity {
+public:
+    LESEddyViscosity(const ModelContext& mc, const io::TurbulenceProperties& props, const std::string& model);
+    void validate() override { correctNut(); }
+    // nut from the model, then the nut wall functions; updates nuEff.
+    virtual void correctNut() = 0;
+    const Array<scalar>& delta() const { return delta_; }
+
+    // Public for nvcc. Sets nut = 0 on active boundary faces (OpenFOAM's
+    // delta is 0 there), applies the wall functions with `k` and evaluates
+    // the remaining nut boundary conditions.
+    void finishNut(const fv::volScalarField& k);
+
+protected:
+    std::string model_;
+    scalar Ce_ = 1.048;
+    scalar kMin_ = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    Array<scalar> delta_;  // [nCells]
+};
+
+// Smagorinsky (OpenFOAM Smagorinsky): k from the local equilibrium of the
+// k equation, nut = Ck delta sqrt(k).
+class Smagorinsky : public LESEddyViscosity {
+public:
+    Smagorinsky(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "Smagorinsky"; }
+    void correct(bool) override { correctNut(); }
+    void correctNut() override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        return name == "k" ? &k_ : LESEddyViscosity::findField(name);
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    scalar Ck_ = 0.094;
+    fv::volScalarField k_;  // subgrid k (cells), for wall functions
+};
+
+// WALE (Nicoud & Ducros 1999), OpenFOAM WALE.
+class WALE : public LESEddyViscosity {
+public:
+    WALE(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "WALE"; }
+    void correct(bool) override { correctNut(); }
+    void correctNut() override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        return name == "k" ? &k_ : LESEddyViscosity::findField(name);
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    scalar Ck_ = 0.094, Cw_ = 0.325;
+    fv::volScalarField k_;
+};
+
+// One-equation subgrid k model (Yoshizawa), OpenFOAM kEqn.
+class KEqn : public LESEddyViscosity {
+public:
+    KEqn(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "kEqn"; }
+    void correct(bool finalIter) override;
+    void correctNut() override;
+    void storeOldTimes() override { k_.storeOldTime(); }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        return name == "k" ? &k_ : LESEddyViscosity::findField(name);
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    scalar Ck_ = 0.094;
+    io::FieldData kData_;
+    fv::volScalarField k_;
+};
+
+}  // namespace vela::models
