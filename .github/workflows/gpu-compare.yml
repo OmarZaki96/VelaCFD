@@ -28,6 +28,10 @@ on:
 permissions:
   contents: read
 
+defaults:
+  run:
+    shell: bash   # the CUDA containers' default is sh
+
 concurrency:
   group: gpu-compare-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-compare' && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
