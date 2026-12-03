@@ -485,6 +485,15 @@ void IncompressibleSolver::storeOldTimes() {
     nOldPhi_ = nOldPhi_ >= 1 ? 2 : 1;
 }
 
+// Resizes `a` to n zero entries (a named template: CUDA does not allow device
+// lambdas inside generic lambdas).
+template <class T>
+static void zeroedArray(Array<T>& a, label n) {
+    a = Array<T>(n);
+    T* d = a.data();
+    parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+}
+
 void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // The flux correction keeps its own Crank-Nicolson history of U and phi
     // (OpenFOAM writes it as ddtCorrDdt0(U) and ddtCorrDdt0(phi)), updated
@@ -496,17 +505,10 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     ++cnCorrSteps_;
     cnCorrIndex_ = U.timeIndex();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
-    auto zero = [](auto& a, label n) {
-        using A = std::decay_t<decltype(a)>;
-        a = A(n);
-        auto* d = a.data();
-        using V = std::decay_t<decltype(*d)>;
-        parallel_for(n, VELA_LAMBDA(label i) { d[i] = V{}; });
-    };
     if (cnCorrSteps_ == 1 || dt0 <= 0) {
-        zero(cnCorrU_, nc);
-        zero(cnCorrUB_, nb);
-        zero(cnCorrPhi_, nf);
+        zeroedArray(cnCorrU_, nc);
+        zeroedArray(cnCorrUB_, nb);
+        zeroedArray(cnCorrPhi_, nf);
         return;
     }
     const scalar a = cnCorrSteps_ == 2 ? scalar(1) : 1 + psi;
