@@ -8,7 +8,9 @@
 #   2. gpu (paid): rent one A100, run every case with both codes
 #      (ci/gpu/compare/run.sh), print the summary and raw logs, terminate.
 #
-# Runs only when a same-repo PR gets the "gpu-compare" label, or by manual dispatch.
+# Runs only when a same-repo PR gets the "gpu-compare-runpod" (RunPod) or "gpu-compare"
+# (packet.ai) label, or by manual dispatch. brae needs NVIDIA's own driver library, which
+# packet.ai pods don't have (they forward CUDA through their own libcuda), so use RunPod.
 # Same cost guards as gpu-tests.yml: stall guard, job timeout, terminate in an
 # always() step, the reaper workflow, and the packet.ai budget.
 name: GPU compare
@@ -22,6 +24,9 @@ on:
       transient:
         description: "Refinement factors for the pimpleFoam cases (empty = none)"
         default: "3 9"
+      provider:
+        description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
+        default: "runpod"
   pull_request:
     types: [labeled]
 
@@ -33,7 +38,7 @@ defaults:
     shell: bash   # the CUDA containers' default is sh
 
 concurrency:
-  group: gpu-compare-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-compare' && format('-{0}', github.run_id) || '' }}
+  group: gpu-compare-${{ github.ref }}${{ github.event.action == 'labeled' && !startsWith(github.event.label.name, 'gpu-compare') && format('-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 env:
@@ -41,6 +46,7 @@ env:
   BRAE_COMMIT: 8a5e8ded13d27d74e13342706ef9536687a20412
   FACTORS: ${{ inputs.factors || '1 3 9 20' }}
   TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '3 9' }}
+  PROVIDER: ${{ inputs.provider || (github.event.label.name == 'gpu-compare' && 'packet') || 'runpod' }}
   STALL_SECONDS: 1200
 
 jobs:
@@ -48,7 +54,7 @@ jobs:
     if: >
       github.event_name == 'workflow_dispatch' || (
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.label.name == 'gpu-compare')
+        (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
     runs-on: ubuntu-24.04
     container: nvidia/cuda:12.6.3-devel-ubuntu24.04
     timeout-minutes: 60
@@ -79,7 +85,7 @@ jobs:
     if: >
       github.event_name == 'workflow_dispatch' || (
         github.event.pull_request.head.repo.full_name == github.repository &&
-        github.event.label.name == 'gpu-compare')
+        (github.event.label.name == 'gpu-compare' || github.event.label.name == 'gpu-compare-runpod'))
     runs-on: ubuntu-24.04
     # CUDA 13: brae's device-resident PCG loop needs it (12.x falls back to a host loop).
     # The A100 pods' driver (580) supports CUDA 13.0.
@@ -121,6 +127,8 @@ jobs:
     timeout-minutes: 170
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RP: ci/gpu/runpod.py
       NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
       PK: ci/gpu/packet.py
     steps:
@@ -134,24 +142,39 @@ jobs:
       - name: Launch pod
         id: launch
         run: |
-          [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
-          echo "Wallet: \$$($PK wallet)"
-          # A dedicated A100 first, then a dedicated H100, then a pooled A100 (both builds embed compute_80 PTX,
-          # which the driver JIT-compiles for sm_90). Both codes always share one GPU.
-          want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}|A100 SXM|H100 PCIe Dedicated|H100 SXM|A100"
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
-          kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
-          echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
-          if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
-            echo "::warning::No GPU capacity for '$want' right now; nothing was rented."
-            exit 0
+          if [ "$PROVIDER" = runpod ]; then
+            [ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY secret is not set"; exit 1; }
+            # Secure Cloud, one GPU, a driver new enough for CUDA 13 (brae's build).
+            want="${{ vars.RUNPOD_GPU_BENCH || 'NVIDIA A100 80GB PCIe' }}|NVIDIA A100-SXM4-80GB|NVIDIA H100 PCIe|NVIDIA H100 80GB HBM3"
+            if ! out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want"); then
+              echo "::warning::No RunPod capacity for '$want' right now; nothing was rented."
+              exit 0
+            fi
+            read -r id cost pname <<< "$out"
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+            echo "Launched RunPod pod $id: $pname at \$$cost/hr"
+            read -r user ip port < <($RP wait "$id" 900)
+          else
+            [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
+            echo "Wallet: \$$($PK wallet)"
+            # A dedicated A100 first, then a dedicated H100, then a pooled A100 (both builds embed compute_80 PTX,
+            # which the driver JIT-compiles for sm_90). Both codes always share one GPU.
+            want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}|A100 SXM|H100 PCIe Dedicated|H100 SXM|A100"
+            kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
+            echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
+            if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
+              echo "::warning::No GPU capacity for '$want' right now; nothing was rented."
+              exit 0
+            fi
+            read -r id cents pname <<< "$out"
+            echo "id=$id" >> "$GITHUB_OUTPUT"
+            echo "Launched pod $id: $pname at $cents cents/hr"
+            $PK wait "$id" 600
+            read -r user ip port < <($PK conn "$id")
           fi
-          read -r id cents pname <<< "$out"
-          echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "Launched pod $id: $pname at $cents cents/hr"
-          $PK wait "$id" 600
-          read -r user ip port < <($PK conn "$id")
+          [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
           opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
           echo "SSH=ssh $opts -p $port -o ServerAliveInterval=30 -o ServerAliveCountMax=4 $user@$ip" >> "$GITHUB_ENV"
           echo "SCP=scp $opts -P $port" >> "$GITHUB_ENV"
@@ -195,17 +218,19 @@ jobs:
         run: |
           id="${{ steps.launch.outputs.id }}"
           rc=0
-          if [ -z "$id" ]; then
-            id=$($PK find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the packet.ai console."; exit 1; }
-          fi
-          if [ -n "$id" ]; then
-            $PK terminate "$id" || { sleep 30; $PK terminate "$id"; } || rc=1
+          C=$PK; K=$PACKET_API_KEY; [ "$PROVIDER" = runpod ] && { C=$RP; K=$RUNPOD_API_KEY; }
+          [ -n "$K" ] || { echo "No $PROVIDER API key, so no pod was rented."; exit 0; }
+          # Also catch a pod whose id never reached this job (or a duplicate).
+          found=$($C find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the $PROVIDER console."; rc=1; }
+          ids=$(printf '%s\n' $id $found | sort -u)
+          if [ -n "$ids" ]; then
+            for i in $ids; do $C terminate "$i" || { sleep 30; $C terminate "$i"; } || rc=1; done
           else
             echo "No pod named $NAME, nothing to terminate."
           fi
           kid="${{ steps.launch.outputs.sshkey }}"
           [ -z "$kid" ] || $PK sshkey-del "$kid" || true
           if [ $rc -ne 0 ]; then
-            echo "::error::FAILED TO TERMINATE pod $id. It is still billing; the reaper will retry, or terminate it in the packet.ai console."
+            echo "::error::FAILED TO TERMINATE pod(s) $ids. Still billing; the reaper will retry, or terminate it in the $PROVIDER console."
           fi
           exit $rc

@@ -82,7 +82,14 @@ every CI pod now).
 
 `.github/workflows/gpu-compare.yml` runs VelaCFD and [brae](https://github.com/simd-ai/brae)
 (a single-GPU CUDA port of OpenFOAM solvers) on identical cases on one rented A100.
-Trigger it with the `gpu-compare` PR label or a manual dispatch. brae is AGPL-3.0: the
+Trigger it with the `gpu-compare-runpod` PR label (RunPod) or `gpu-compare` (packet.ai),
+or a manual dispatch with `provider`. brae needs NVIDIA's own driver library: packet.ai
+pods forward CUDA through their own small libcuda, which lacks per-thread default
+streams and graph conditional nodes, so brae only runs on RunPod. RunPod
+(`runpod.py`, secret `RUNPOD_API_KEY`, optional variable `RUNPOD_GPU_BENCH`) rents one
+Secure Cloud GPU (A100 80GB PCIe first, then A100 SXM, H100) in a plain CUDA image
+that starts sshd with a per-run key, and terminates it in an always() step; the
+reaper also clears RunPod CI pods older than 3 hours. brae is AGPL-3.0: the
 workflow only clones, builds and runs it at a pinned commit; none of its code enters
 this repository.
 

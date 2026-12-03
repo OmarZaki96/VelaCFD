@@ -83,17 +83,20 @@ printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartu
 # returns (with the per-thread-stream flag for *_ptsz/*_ptds), as the runtime does.
 # The forwarding libcuda also rejects CUDA graph conditional nodes ("API call is not
 # supported"), which brae's device-resident PCG loop and device Gauss-Seidel use.
-# BRAE_PCG_DEVICE=0 selects its host-driven PCG loop (what a CUDA 12 build runs), and
-# the transient cases keep brae's default Gauss-Seidel smoother.
-BRAE_ENV="BRAE_AMG_CACHE=0 BRAE_PCG_DEVICE=0"
+# BRAE_PCG_DEVICE=0 then selects its host-driven PCG loop (what a CUDA 12 build runs).
+# (brae still fails there: it needs real per-thread default-stream semantics.)
+# On a host with NVIDIA's own libcuda (e.g. RunPod) nothing is missing, no shim is built
+# and brae runs with its defaults (device-resident PCG).
+BRAE_ENV="BRAE_AMG_CACHE=0"
 makeCudaShim() {
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils >/dev/null 2>&1
+  command -v nm >/dev/null || $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils >/dev/null 2>&1
   local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
   nm -D --defined-only "$lib" | awk '{print $3}' | sed 's/@.*//' | sort -u > /tmp/cu-have.txt
   nm -D --undefined-only /opt/brae/bin/brae /opt/brae/bin/brae_pimpleFoam | awk '{print $2}' |
     sed 's/@.*//' | grep -E '^cu[A-Z]' | sort -u | comm -23 - /tmp/cu-have.txt > /tmp/cu-missing.txt
   echo "libcuda: $lib ($(wc -l < /tmp/cu-have.txt) symbols); missing for brae: $(tr '\n' ' ' < /tmp/cu-missing.txt)"
   [ -s /tmp/cu-missing.txt ] || return 0
+  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1
   {
     echo '#include <dlfcn.h>'
     echo '#include <stdio.h>'
@@ -120,7 +123,7 @@ makeCudaShim() {
     echo '}'
   } > /tmp/cuda-shim.c
   gcc -shared -fPIC -O1 -o /opt/brae/lib/libcuda-shim.so /tmp/cuda-shim.c "$lib" -ldl || { echo "cuda-shim build failed"; return 1; }
-  BRAE_ENV="$BRAE_ENV LD_PRELOAD=/opt/brae/lib/libcuda-shim.so"
+  BRAE_ENV="$BRAE_ENV BRAE_PCG_DEVICE=0 LD_PRELOAD=/opt/brae/lib/libcuda-shim.so"
 }
 makeCudaShim
 echo "== brae smoke test"
