@@ -45,6 +45,10 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("nPreSweeps", c.nPreSweeps);
     d.readIfPresent("nPostSweeps", c.nPostSweeps);
     d.readIfPresent("nFinestSweeps", c.nFinestSweeps);
+    d.readIfPresent("preSweepsLevelMultiplier", c.preSweepsLevelMultiplier);
+    d.readIfPresent("maxPreSweeps", c.maxPreSweeps);
+    d.readIfPresent("postSweepsLevelMultiplier", c.postSweepsLevelMultiplier);
+    d.readIfPresent("maxPostSweeps", c.maxPostSweeps);
     d.readIfPresent("scaleCorrection", c.scaleCorrection);
     d.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
     d.readIfPresent("maxLevels", c.maxLevels);

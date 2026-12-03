@@ -917,8 +917,15 @@ void GAMGHierarchy::updateCoarsest() {
 
 void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const {
     const label L = static_cast<label>(levels_.size()) - 1;
-    const label post = l == 0 ? controls_.nFinestSweeps : controls_.nPostSweeps;
-    nPre = symmetric ? std::max<label>(post, 1) : controls_.nPreSweeps;
+    const SolverControls& c = controls_;
+    // Coarse levels get more sweeps the coarser they are (cheap there).
+    const label k = std::max<label>(l - 1, 0);
+    label post = c.nFinestSweeps, pre = c.nPreSweeps;
+    if (l > 0) {
+        post = std::min(c.nPostSweeps + c.postSweepsLevelMultiplier * k, std::max(c.maxPostSweeps, c.nPostSweeps));
+        if (pre > 0) pre = std::min(pre + c.preSweepsLevelMultiplier * k, std::max(c.maxPreSweeps, pre));
+    }
+    nPre = symmetric ? std::max<label>(post, 1) : pre;
     nPost = symmetric ? nPre : post;
     // OpenFOAM scales every correction except the one from the coarsest
     // level (where the factor is 1 for an exact coarse solve).

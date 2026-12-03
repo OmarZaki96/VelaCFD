@@ -122,7 +122,9 @@ These change iteration counts slightly but not the converged solution:
    the default, as in OpenFOAM) or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
-   matrix and reused. The V-cycle
+   matrix and reused. Coarse level k runs
+   `min(nPostSweeps + postSweepsLevelMultiplier*(k-1), maxPostSweeps)`
+   smoothing sweeps (OpenFOAM's defaults: 2, 1 and 4). The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

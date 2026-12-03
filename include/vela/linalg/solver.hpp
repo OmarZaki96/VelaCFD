@@ -28,6 +28,13 @@ struct SolverControls {
     label nPreSweeps = 0;
     label nPostSweeps = 2;
     label nFinestSweeps = 2;
+    // Coarse level k (1 = first coarse level) runs
+    // min(nPostSweeps + postSweepsLevelMultiplier * (k - 1), maxPostSweeps)
+    // sweeps, and likewise for pre-sweeps when nPreSweeps > 0.
+    label preSweepsLevelMultiplier = 1;
+    label maxPreSweeps = 4;
+    label postSweepsLevelMultiplier = 1;
+    label maxPostSweeps = 4;
     bool scaleCorrection = true;
     bool directSolveCoarsest = true;
     label maxLevels = 50;
