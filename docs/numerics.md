@@ -90,8 +90,9 @@ OpenFOAM to round-off.
 
 All fixedValue/zeroGradient/fixedGradient/mixed/inletOutlet variants share one
 `MixedPatchField` implementation (refValue, refGrad, valueFraction), so one set
-of kernels serves them. `empty` faces are dropped from every operator, and
-vector equations skip the empty direction (OpenFOAM `solutionD`).
+of kernels serves them. `empty` faces are dropped from every operator (they
+are not in the per-cell face lists at all, so cell loops never visit them),
+and vector equations skip the empty direction (OpenFOAM `solutionD`).
 
 ## Linear solvers (`fvSolution`)
 
