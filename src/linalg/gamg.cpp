@@ -106,16 +106,30 @@ void coarseFaces(const std::vector<label>& lower, const std::vector<label>& uppe
         label l, u, f;
         bool flip;
     };
-    std::vector<Key> keys;
-    keys.reserve(nf);
+    // Sorted by (l, u, f): a counting sort on l (stable, so f stays
+    // increasing), then each small bucket sorted by (u, f).
+    label nCoarse = 0;
+    for (label a : agg) nCoarse = std::max(nCoarse, a + 1);
+    std::vector<label> off(nCoarse + 1, 0);
     fineToCoarseFace.assign(nf, insideAggregate);
     for (label f = 0; f < nf; ++f) {
         const label cl = agg[lower[f]], cu = agg[upper[f]];
-        if (cl == cu) continue;
-        keys.push_back(cl < cu ? Key{cl, cu, f, false} : Key{cu, cl, f, true});
+        if (cl != cu) ++off[std::min(cl, cu) + 1];
     }
-    std::sort(keys.begin(), keys.end(),
-              [](const Key& a, const Key& b) { return a.l != b.l ? a.l < b.l : (a.u != b.u ? a.u < b.u : a.f < b.f); });
+    for (label c = 0; c < nCoarse; ++c) off[c + 1] += off[c];
+    std::vector<Key> keys(off[nCoarse]);
+    {
+        std::vector<label> fill(off.begin(), off.end() - 1);
+        for (label f = 0; f < nf; ++f) {
+            const label cl = agg[lower[f]], cu = agg[upper[f]];
+            if (cl == cu) continue;
+            keys[fill[std::min(cl, cu)]++] = cl < cu ? Key{cl, cu, f, false} : Key{cu, cl, f, true};
+        }
+    }
+    for (label c = 0; c < nCoarse; ++c) {
+        std::sort(keys.begin() + off[c], keys.begin() + off[c + 1],
+                  [](const Key& a, const Key& b) { return a.u != b.u ? a.u < b.u : a.f < b.f; });
+    }
     cLower.clear();
     cUpper.clear();
     for (std::size_t i = 0; i < keys.size(); ++i) {

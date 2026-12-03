@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   solve, so Gauss-Seidel sweeps, DIC/DILU and matrix products read them
   contiguously instead of gathering them from the face arrays. Results are
   unchanged.
+- Faster setup: matrix row addressing and GAMG coarse faces are built with
+  linear passes instead of sorts, which roughly halves GAMG agglomeration
+  (0.4-0.66 s to 0.24 s for 1M cells on 4 CPU threads). Results are
+  unchanged.
 
 - The GAMG, PCG and Gauss-Seidel `smoothSolver` iterations run entirely on
   the GPU: with CUDA 12.4 or newer each solve is one CUDA graph with a
