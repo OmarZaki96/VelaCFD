@@ -86,7 +86,14 @@ jobs:
     container: nvidia/cuda:13.0.2-devel-ubuntu24.04
     timeout-minutes: 240
     steps:
+      - name: Restore cached brae build
+        id: cache
+        uses: actions/cache@v4
+        with:
+          path: brae-bundle.tgz
+          key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v1
       - name: Build brae (unmodified, pinned commit)
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends \
             git ca-certificates cmake build-essential libopenmpi-dev openmpi-bin libscotch-dev zlib1g-dev
@@ -95,6 +102,7 @@ jobs:
           # About 210 compile jobs at up to 1 GB each: -j4 fits the 16 GB runner.
           cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam
       - name: Bundle binaries and CUDA libraries
+        if: steps.cache.outputs.cache-hit != 'true'
         run: |
           b=/opt/brae-src/build; p=/opt/brae-pkg; mkdir -p $p/bin $p/lib
           cp $b/brae $b/brae_pimpleFoam $p/bin/

@@ -29,18 +29,19 @@ runOne() {
   local cmd
   case $code in
     vela) [ "$kind" = transient ] && cmd="/opt/vela/build/velaPimple -case $w" || cmd="/opt/vela/build/velaSimple -case $w" ;;
-    brae) cmd="/opt/brae/bin/brae -case $w" ;;
+    brae) cmd="/opt/brae/bin/brae -case $w" ;;  # run with libcuda preloaded (see below)
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
   echo "-- $tag: $* $cmd"
   local base; base=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
-  nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits -lms 200 > "$OUT/logs/$tag.mem" 2>/dev/null &
+  # One nvidia-smi call per sample (its own -lms loop block-buffers into the file).
+  ( while :; do nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1; sleep 0.25; done ) > "$OUT/logs/$tag.mem" &
   local mpid=$!
   local t0=$EPOCHREALTIME
-  # script(1) gives the solver a terminal, so its output is line-buffered and the
-  # timestamps are taken when each line is printed.
-  env "$@" timeout "${CASE_TIMEOUT:-1200}" script -qefc "$cmd" /dev/null 2>&1 |
-    while IFS= read -r l; do printf '%s %s\n' "$EPOCHREALTIME" "${l%$'\r'}"; done > "$log"
+  # Both codes flush their log after every iteration, so each line is timestamped as
+  # it is printed. stdin is /dev/null so a solver can't read the case list below.
+  env "$@" timeout "${CASE_TIMEOUT:-1200}" $cmd < /dev/null 2>&1 |
+    while IFS= read -r l; do printf '%s %s\n' "$EPOCHREALTIME" "$l"; done > "$log"
   local rc=${PIPESTATUS[0]}
   local t1=$EPOCHREALTIME
   kill $mpid 2>/dev/null; wait $mpid 2>/dev/null
@@ -74,6 +75,13 @@ PY
 
 command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
 printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\n' > "$OUT/summary.tsv"
+# brae calls CUDA driver API functions (cuLaunchKernel_ptsz, ...) that its binary
+# leaves to be resolved at run time; preload the driver library so they resolve.
+BRAE_ENV="BRAE_AMG_CACHE=0 LD_PRELOAD=libcuda.so.1"
+echo "== brae smoke test"
+ldd /opt/brae/bin/brae | grep -iE 'cuda|nv|not found'
+ldconfig -p | grep -E 'libcuda\.so' | head -3
+env $BRAE_ENV /opt/brae/bin/brae -help < /dev/null 2>&1 | head -n 15
 echo "== GPU health check"
 # Some packet.ai A100s are degraded (2026-12-03: every synchronised GPU operation took
 # 1-2.5 ms instead of ~10 us, 1M cells ran at 0.23 s/it instead of 0.069). Time VelaCFD
@@ -91,13 +99,13 @@ while read -r name kind; do
   [ -n "$name" ] || continue
   if [ "$kind" = transient ]; then
     runOne vela "$name" ""
-    runOne brae "$name" "" BRAE_AMG_CACHE=0 BRAE_GS_HOST_SMOOTHER=0
+    runOne brae "$name" "" $BRAE_ENV BRAE_GS_HOST_SMOOTHER=0
   else
     runOne vela "$name" ""
-    runOne brae "$name" "" BRAE_AMG_CACHE=0
+    runOne brae "$name" "" $BRAE_ENV
     if [ "$name" = pitzDailyLaminar_r9 ]; then
-      runOne brae "$name" amgfp64 BRAE_AMG_CACHE=0 BRAE_AMG_FP32=0
-      runOne brae "$name" casePsolver BRAE_AMG_CACHE=0 BRAE_PRESSURE_CASE_SOLVER=1
+      runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
+      runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
     fi
   fi
 done < /opt/vela/cases/cases.txt
