@@ -121,7 +121,7 @@ void differentBlocks(const SolverControls& c, scalar conv) {
     parallel::max(mx, 3);
     for (int k = 0; k < 3; ++k) CHECK(mx[k] == v[k]);
     CHECK(d.perf.converged);
-    CHECK(ownResidual(*p, d.x) < 1e-7);
+    CHECK(ownResidual(*p, d.x) < test::tol(1e-7, 1e-3));
     if (parallel::master())
         std::printf("  different blocks %-12s %-15s iters %d final %.3e\n", c.solver.c_str(), c.preconditioner.c_str(),
                     d.perf.nIterations, double(d.perf.finalResidual));
