@@ -31,6 +31,9 @@ struct SolverControls {
     bool scaleCorrection = true;
     bool directSolveCoarsest = true;
     label maxLevels = 50;
+    // VelaCFD extension: run GAMG V-cycles in single precision (the outer
+    // iteration, residuals and convergence test stay in double).
+    bool mixedPrecision = false;
 };
 
 // Same quantities OpenFOAM prints in its solver log line.

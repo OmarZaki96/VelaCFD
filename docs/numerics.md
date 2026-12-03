@@ -130,7 +130,14 @@ These change iteration counts slightly but not the converged solution:
    (`max(nCellsInCoarsestLevel, 128)` with `VELA_GAMG_FUSE_CELLS=0`, which
    turns fusion off; any other value sets the cell limit). The scaling
    factors stay on the device, so a V-cycle never waits for the host and is
-   replayed as one CUDA graph.
+   replayed as one CUDA graph. `mixedPrecision yes;` in a GAMG solver
+   entry (or in its `preconditioner` sub-dictionary) is a VelaCFD
+   extension that runs the V-cycles on single-precision copies of the level
+   matrices, halving their memory traffic. The GAMG or Krylov iteration
+   around them, with its residuals and convergence test, stays in double
+   precision, so the answer still meets the tolerance; iteration counts
+   are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
+   default and ignored in single-precision builds.
 3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer

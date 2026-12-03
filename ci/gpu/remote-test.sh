@@ -64,6 +64,18 @@ if [ -s /opt/vela/cases/cases.txt ]; then
         grep -E '^Timing \(wall clock\)' "$lg" || true
         if [ $lvl -eq 1 ]; then sed -n '/^Profile/,/^End/p' "$lg"; else sed -n '/^Kernel timing/,$p' "$lg"; fi
       done
+      # GAMG with single-precision V-cycles (mixedPrecision yes), against the run above.
+      echo "-- $name with mixedPrecision yes, VELA_PROFILE=1"
+      rm -rf "$c.vprof"; cp -r "$c.prof" "$c.vprof"
+      sed -i 's/^\([[:space:]]*solver[[:space:]]\+GAMG;\)/\1 mixedPrecision yes;/' "$c.vprof/system/fvSolution"
+      lg="/tmp/prof/$name.mixed.log.$solver"
+      VELA_PROFILE=1 timeout "${CASE_TIMEOUT:-600}" "/opt/vela/build/$solver" -case "$c.vprof" > "$lg" 2>&1 \
+        || echo "mixedPrecision run failed"
+      grep -E '^Timing \(wall clock\)' "$lg" || true
+      grep -E '^ +pressure solve' "$lg" || true
+      for f in "/tmp/prof/$name.vprof1.log.$solver" "$lg"; do
+        grep -E 'Solving for p' "$f" | sed 's/.*Iterations //' | awk -v f="${f##*/}" '{s+=$1} END {print f ": " s " p iterations"}'
+      done
     fi
     if [ $crc -eq 124 ]; then status="TIMED OUT after ${CASE_TIMEOUT:-600}s"; rc=1
     elif [ $crc -ne 0 ]; then status="FAILED (exit $crc)"; rc=1
