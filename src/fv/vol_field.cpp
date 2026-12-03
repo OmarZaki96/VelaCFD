@@ -148,9 +148,14 @@ void VolField<T>::gradientBoundaryCoeffs(Array<T>& out) const {
 
 template <class T>
 void VolField<T>::storeOldTime() {
-    if (nOld_ >= 1) oldOld_ = std::move(old_);
+    if (nOld_ >= 1) {
+        oldOld_ = std::move(old_);
+        oldOldB_ = std::move(oldB_);
+    }
     old_ = internal_.clone();
+    oldB_ = boundary_.clone();
     nOld_ = nOld_ >= 1 ? 2 : 1;
+    ++timeIndex_;
 }
 
 template <class T>

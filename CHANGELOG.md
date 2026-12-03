@@ -52,7 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `polynomial`, `sine`, `square` and the ramps) for time-varying boundary
   values.
 - Schemes: `vanAlbada` (and its V and 01 forms) and a direction-limited
-  `linearUpwindV`. `CrankNicolson` is recognised and refused by name.
+  `linearUpwindV`.
+- `CrankNicolson <psi>` time stepping. The ddt term matches OpenFOAM to
+  round-off; the ddtCorr flux correction in the pressure equation is
+  approximated and reported as such (p within about 5e-4 of OpenFOAM on the
+  developing cavity flow).
 - `mixedPrecision yes;` for GAMG (solver or preconditioner): V-cycles run
   in single precision inside the double-precision iteration, which halves
   their memory traffic on large meshes. Off by default.

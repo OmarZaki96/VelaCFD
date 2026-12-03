@@ -44,8 +44,15 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
-  the first step). `CrankNicolson` is parsed (coefficient in [0, 1]) and
-  refused by name; it is not implemented yet.
+  the first step), `CrankNicolson <psi>` (psi in [0, 1]; 1 is pure
+  Crank-Nicolson, 0 is Euler). CrankNicolson follows OpenFOAM's form: the
+  first step is Euler, later steps use the coefficient 1 + psi and keep the
+  stored old-time derivative of each field (`ddt0`), so the momentum
+  equation matches OpenFOAM to round-off. The `ddtCorr` flux correction in
+  the pressure equation is approximated (a notice says so): with
+  `CrankNicolson 0.9` on the cavity, p differs from OpenFOAM by about 5e-4
+  of its maximum while the flow develops, and the difference fades as it
+  becomes steady.
 
 ## Boundary conditions
 

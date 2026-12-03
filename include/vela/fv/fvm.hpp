@@ -48,4 +48,12 @@ FvMatrix<T> SuSp(const Array<scalar>& susp, VolField<T>& psi);
 template <class T>
 FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& scheme = {}, scalar dt0 = -1);
 
+// Crank-Nicolson state of psi for the current time step: on the first call
+// of a step, ddt0 becomes the time derivative of the previous step and the
+// step coefficients are set (Euler on the first step after the start, then
+// coef = 1 + psiCoeff, offCentre = psiCoeff). Used by fvm::ddt and by the
+// pressure equation's ddtCorr.
+template <class T>
+const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& psi, scalar psiCoeff, scalar dt0);
+
 }  // namespace vela::fv::fvm

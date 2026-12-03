@@ -116,6 +116,9 @@ public:
     void reportNotices(bool scanUnread);
 
     void storeOldTimes();
+    // Crank-Nicolson history of the pressure equation's flux correction
+    // (once per step).
+    void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
     void storePrevIter();
     void courantNumber(scalar& mean, scalar& max) const;
     void writeFields();
@@ -151,6 +154,9 @@ protected:
     const PolyMesh* polyMesh_ = nullptr;  // owned by case_
     std::unique_ptr<FvMesh> mesh_;
     bool unreadScanned_ = false;
+    Array<Vec3> cnCorrU_, cnCorrUB_;
+    Array<scalar> cnCorrPhi_;
+    long long cnCorrIndex_ = -1, cnCorrSteps_ = 0;
     std::unique_ptr<fv::FvContext> ctx_;
     fv::FvSchemes schemes_;
     std::unique_ptr<RunTime> time_;

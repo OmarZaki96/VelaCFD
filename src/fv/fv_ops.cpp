@@ -879,21 +879,76 @@ FvMatrix<T> SuSp(const Array<scalar>& susp, VolField<T>& psi) {
     return M;
 }
 
+namespace {
+// ddt0 = coef*(o - oo)*rDt0 - offCentre*ddt0, on n values.
+template <class T>
+void advanceDdt0(Array<T>& ddt0, const Array<T>& o, const Array<T>& oo, scalar coef, scalar offCentre, scalar rDt0) {
+    const label n = o.size();
+    if (ddt0.size() != n) {
+        ddt0 = Array<T>(n);
+        T* d = ddt0.data();
+        parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+    }
+    if (oo.size() != n) return;
+    T* d = ddt0.data();
+    const T* a = o.data();
+    const T* b = oo.data();
+    parallel_for(n, VELA_LAMBDA(label i) { d[i] = coef * rDt0 * (a[i] - b[i]) - offCentre * d[i]; });
+}
+template <class T>
+void zeroArray(Array<T>& a, label n) {
+    a = Array<T>(n);
+    T* d = a.data();
+    parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
+}
+}  // namespace
+
+template <class T>
+const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, scalar psi, scalar dt0) {
+    auto& cn_ = f.crankNicolsonState();
+    const long long timeIndex_ = f.timeIndex();
+    const label nOld_ = f.nOldTimes();
+    if (cn_.index == timeIndex_) return cn_;
+    if (cn_.steps == 0 || nOld_ < 2 || dt0 <= 0) {
+        zeroArray(cn_.ddt0, f.internal().size());
+        zeroArray(cn_.ddt0Boundary, f.boundary().size());
+        cn_.coef = 1;
+        cn_.offCentre = 0;
+    } else {
+        const scalar rDt0 = scalar(1) / dt0;
+        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), cn_.coef, cn_.offCentre, rDt0);
+        advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), cn_.coef, cn_.offCentre, rDt0);
+        cn_.coef = 1 + psi;
+        cn_.offCentre = psi;
+    }
+    ++cn_.steps;
+    cn_.index = timeIndex_;
+    return cn_;
+}
+
 template <class T>
 FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     FvMatrix<T> M(psi);
     if (s.kind == DdtScheme::Kind::steadyState) return M;
-    if (s.kind == DdtScheme::Kind::CrankNicolson) {
-        io::refuse("ddt-CrankNicolson", "ddt(" + psi.name() +
-                                            "): the CrankNicolson ddt scheme is not supported yet; use Euler or "
-                                            "backward");
-    }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
     T* src = M.source().data();
     const T* o = psi.oldTime().data();
     const scalar rDt = scalar(1) / dt;
+    if (s.kind == DdtScheme::Kind::CrankNicolson) {
+        // D = coef*(psi - psi0)/dt - offCentre*ddt0.
+        const auto& cn = crankNicolsonState(psi, s.psi, dt0);
+        const scalar c = cn.coef * rDt, oc = cn.offCentre;
+        const T* d0 = cn.ddt0.data();
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label i) {
+                const scalar V = v.m.V[i];
+                d[i] = c * V;
+                src[i] = V * (c * o[i] + oc * d0[i]);
+            });
+        return M;
+    }
     if (s.kind == DdtScheme::Kind::backward && psi.nOldTimes() >= 2) {
         if (dt0 <= 0) dt0 = dt;
         const scalar c = 1 + dt / (dt + dt0);
@@ -944,7 +999,8 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     template FvMatrix<T> fvm::Sp<T>(const Array<scalar>&, VolField<T>&);                                             \
     template FvMatrix<T> fvm::Su<T>(const Array<T>&, VolField<T>&);                                                  \
     template FvMatrix<T> fvm::SuSp<T>(const Array<scalar>&, VolField<T>&);                                           \
-    template FvMatrix<T> fvm::ddt<T>(VolField<T>&, scalar, const DdtScheme&, scalar);
+    template FvMatrix<T> fvm::ddt<T>(VolField<T>&, scalar, const DdtScheme&, scalar);                                \
+    template const VolField<T>::CrankNicolson& fvm::crankNicolsonState<T>(VolField<T>&, scalar, scalar);
 
 VELA_FV_INSTANTIATE(scalar)
 VELA_FV_INSTANTIATE(Vec3)
