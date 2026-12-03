@@ -61,9 +61,9 @@ env:
   VELA_FALLBACK_REF: 9ef97a32fa0f17a03f3641e8816b7a95f8e4328e
   # Optional: benchmark VelaCFD from this commit instead of the PR (e.g. an unmerged fix),
   # which codes run, and which cases also get a VELA_PROFILE=1 pass.
-  VELA_REF: ${{ inputs.vela_ref || '' }}
-  RUN_CODES: ${{ inputs.codes || 'vela brae' }}
-  PROFILE_CASES: ${{ inputs.profile_cases || '' }}
+  VELA_REF: ${{ inputs.vela_ref || '76be8280e30ad8de9dfc996bb4a5cf3c8d085802' }}  # TEMP: PR #37 fix
+  RUN_CODES: ${{ inputs.codes || 'vela' }}  # TEMP
+  PROFILE_CASES: ${{ inputs.profile_cases || 'pitzDailyLaminar_r1 pitzDailyLaminar_r9' }}  # TEMP
 
 jobs:
   build-vela:
