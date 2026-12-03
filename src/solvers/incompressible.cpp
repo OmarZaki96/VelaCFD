@@ -21,6 +21,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -198,8 +199,24 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     log_ << "Create mesh for time = " << t0.name << "\n\n";
     const PolyMesh& pm = case_.readMesh();
     polyMesh_ = &pm;
-    mesh_ = std::make_unique<FvMesh>(pm);
+    // Decomposed runs: processor patches become coupled faces to ghost
+    // cells filled from the neighbouring processors.
+    const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());
+    label haloOffset = 0;
+    if (procPatches.empty()) {
+        mesh_ = std::make_unique<FvMesh>(pm);
+    } else {
+        const MeshGeometry g = computeGeometry(pm);
+        Couplings cp = buildCouplings(pm, g);
+        haloOffset = parallel::addProcessorCouplings(cp, pm, g, procPatches);
+        mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
+    }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
+    if (!procPatches.empty()) {
+        ctx_->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
+                                   procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
+                               haloOffset);
+    }
     ctx_->registry().setTime(t0.value);
 
     log_ << "Reading field p\n\n";

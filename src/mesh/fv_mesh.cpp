@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "vela/io/notices.hpp"
+
 namespace vela {
 
 FvMesh::FvMesh(const PolyMesh& mesh) : nCells_(mesh.nCells), geometry_(computeGeometry(mesh)) {
@@ -24,6 +26,14 @@ FvMesh::FvMesh(const PolyMesh& mesh, Couplings couplings)
 
 void FvMesh::build(const PolyMesh& mesh) {
     const Couplings& cp = couplings_;
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        // Processor patches are coupled by the decomposed-run setup
+        // (parallel::addProcessorCouplings).
+        if (mesh.patches[i].type == "processor" && cp.patchGhostStart[i] < 0) {
+            io::refuse("processor", "patch " + mesh.patches[i].name +
+                                        ": processor patches need a decomposed run (mpirun ... vela -parallel)");
+        }
+    }
     const label nG = cp.nGhosts;
     const label nPI = mesh.nInternalFaces();
     const label nPF = mesh.nFaces();

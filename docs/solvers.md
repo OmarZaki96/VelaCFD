@@ -56,8 +56,8 @@ named error and exit code 2: `unsupported [fvOptions]` (active entries in
 `fvOptions`, `fvModels` or `fvConstraints`), `[MRF]`, `[dynamicMesh]` (a
 moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
-`[parallel]`, coupled patch types other than `cyclic` (named by their type:
-`[cyclicAMI]`, `[processor]`, ...), `[cyclicRotational]` and
+`[parallel]`, coupled patch types other than `cyclic` and `processor` (named by their type:
+`[cyclicAMI]`, `[processorCyclic]`, ...; `[processor]` outside a `-parallel` run), `[cyclicRotational]` and
 `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.

@@ -18,6 +18,9 @@ namespace {
 template <class T>
 std::vector<T> expand(const std::vector<T>& v, label n, const T& def, const char* what, const std::string& patch,
                       bool required) {
+    // Patches without faces on this processor (decomposed cases) have
+    // empty lists ("value nonuniform 0()").
+    if (n == 0) return {};
     if (v.empty()) {
         if (required) {
             throw std::runtime_error("patch " + patch + ": missing entry '" + what + "'");
@@ -112,6 +115,10 @@ const Vec3* PatchField<T>::patchVectorValues(const std::string& name) const {
 template <class T>
 void setPatchArray(Array<T>& dst, const std::vector<T>& v, label n, const T& def, const char* what,
                    const std::string& patch, bool required) {
+    if (n == 0) {
+        dst = Array<T>(0);
+        return;
+    }
     if (v.size() > 1) {
         dst.assign(expand(v, n, def, what, patch, required));
     } else {
@@ -417,7 +424,7 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 
 // ---------------------------------------------------------- factory
 bool isConstraintPatchType(const std::string& t) {
-    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic";
+    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" || t == "processor";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -438,6 +445,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "slip",
             "wedge",
             "cyclic",
+            "processor",
             "fixedFluxPressure",
             "totalPressure",
             "pressureInletOutletVelocity",

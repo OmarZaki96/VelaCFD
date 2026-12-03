@@ -6,6 +6,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::fv {
 
@@ -184,8 +185,15 @@ void fillGhostsKernel(const GhostView g, T* x) {
 
 template <class T>
 void FvContext::fillGhosts(T* x) const {
+    if (halo_) halo_->update(x, haloOffset_);  // collective: before any early return
     if (mesh_.nGhosts() == 0) return;
     fillGhostsKernel(mesh_.ghostView(), x);
+}
+
+void FvContext::setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset) {
+    halo_ = std::move(halo);
+    haloOffset_ = ghostOffset;
+    if (halo_) ldu_->setHaloExchange(parallel::makeLduHalo(halo_, ghostOffset));
 }
 template void FvContext::fillGhosts<scalar>(scalar*) const;
 template void FvContext::fillGhosts<Vec3>(Vec3*) const;

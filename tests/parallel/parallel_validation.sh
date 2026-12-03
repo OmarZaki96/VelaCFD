@@ -12,6 +12,7 @@
 #      (so the processor directories VelaCFD writes are read by OpenFOAM).
 #   3. The reconstructed VelaCFD fields must match OpenFOAM's parallel run and
 #      VelaCFD's serial run (tight linear-solver tolerances, 1e-6 relative).
+#      (pitzDailyKEpsilon: OpenFOAM's serial run, see the case below.)
 #   4. Must-fail control: nu changed by 0.1% in the VelaCFD copy must FAIL
 #      the comparison with OpenFOAM.
 # A determinism gate runs one decomposed case twice with binary output and
@@ -121,6 +122,14 @@ cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c4/system/fvSch
 fd -entry endTime -set 10 "$c4/system/controlDict"
 fd -entry writeInterval -set 10 "$c4/system/controlDict"
 cases+=("pitzDailyKEpsilon simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
+# OpenFOAM v1912's own decomposed k-epsilon run is not decomposition
+# invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
+# in the wall-function cells next to processor boundaries (1e-6 after the
+# first iteration, amplified by the SIMPLE iterations). VelaCFD's decomposed
+# run reproduces the serial solution, so for this case the reference is
+# OpenFOAM's serial run; the difference of OpenFOAM's parallel run is
+# printed for information.
+serialRef=" pitzDailyKEpsilon "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -152,13 +161,24 @@ for entry in "${cases[@]}"; do
     (cd "$of" && $MPIRUN -np "$n" $ofSolver -parallel > log.$ofSolver 2>&1) ||
         { echo "  OpenFOAM $ofSolver -parallel failed"; tail "$of/log.$ofSolver"; exit 1; }
     reconstruct "$of" || { echo "  reconstructPar (OpenFOAM) failed"; exit 1; }
+    ref="$of"
+    if [[ $serialRef == *" $name "* ]]; then
+        ref="$WORK/${name}_openfoam_serial"
+        if [ ! -d "$ref/$t" ]; then
+            newCase "$base" "$ref"
+            (cd "$ref" && blockMesh > log.blockMesh 2>&1 && $ofSolver > log.$ofSolver 2>&1) ||
+                { echo "  OpenFOAM $ofSolver (serial) failed"; exit 1; }
+        fi
+        echo "  (information) OpenFOAM -parallel vs OpenFOAM serial:"
+        python3 "$SOLVERS/compare_fields.py" "$of/$t" "$ref/$t" 1e-6 $fields | sed 's/FAILED$/differs/' || true
+    fi
     if ! velaParallel "$v" "$n"; then
         echo "  vela -parallel failed"; tail -20 "$v/log.vela"; fail=1; continue
     fi
     grep -q "^nProcs : $n" "$v/log.vela" || { echo "  vela did not run on $n processes"; fail=1; }
     reconstruct "$v" || { echo "  reconstructPar of VelaCFD's processor directories failed"; tail "$v/log.reconstructPar"; fail=1; continue; }
-    echo "  vs OpenFOAM -parallel:"
-    python3 "$SOLVERS/compare_fields.py" "$v/$t" "$of/$t" 1e-6 $fields || fail=1
+    if [ "$ref" = "$of" ]; then echo "  vs OpenFOAM -parallel:"; else echo "  vs OpenFOAM serial:"; fi
+    python3 "$SOLVERS/compare_fields.py" "$v/$t" "$ref/$t" 1e-6 $fields || fail=1
     if [ ! -d "$s/$t" ]; then
         newCase "$base" "$s"
         (cd "$s" && blockMesh > log.blockMesh 2>&1)
@@ -172,7 +192,7 @@ for entry in "${cases[@]}"; do
     # Must-fail control.
     python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
     if velaParallel "$vc" "$n" && reconstruct "$vc"; then
-        if python3 "$SOLVERS/compare_fields.py" "$vc/$t" "$of/$t" 1e-6 $fields > "$vc/compare.txt"; then
+        if python3 "$SOLVERS/compare_fields.py" "$vc/$t" "$ref/$t" 1e-6 $fields > "$vc/compare.txt"; then
             echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
             cat "$vc/compare.txt"; fail=1
         else

@@ -97,7 +97,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - `codedFixedValue` boundary conditions.
 - The motorBike tutorial as the flagship validation case.
 - Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`
-  cases (`processor*` directories) and writing them back.
+  cases (`processor*` directories) and writing them back (done for
+  incompressible cases, validated against OpenFOAM `-parallel`; see
+  [parallel.md](parallel.md)).
 
 ## 0.4: compressible steady and transient flow
 

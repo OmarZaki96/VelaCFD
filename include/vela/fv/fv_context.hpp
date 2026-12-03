@@ -12,6 +12,10 @@
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 
+namespace vela::parallel {
+class ProcessorHalo;
+}
+
 namespace vela::fv {
 
 // Kernel view of the extra finite-volume data built on top of FvMeshView.
@@ -93,6 +97,10 @@ public:
     // T: scalar, Vec3 or Tensor.
     template <class T>
     void fillGhosts(T* x) const;
+    // Decomposed runs: the halo that fills the processor ghosts (slot 0 is
+    // ghost ghostOffset), used by fillGhosts and by the matrices' row
+    // products (LduAddressing halo).
+    void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
     label nFaces() const { return mesh_.nFaces(); }
     label nInternalFaces() const { return mesh_.nInternalFaces(); }
     label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }
@@ -113,6 +121,8 @@ public:
 private:
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
+    std::shared_ptr<const parallel::ProcessorHalo> halo_;
+    label haloOffset_ = 0;
     Array<scalar> boundaryActive_;
     Array<Vec3> corrVecs_;
     mutable Array<scalar> lsInvDd_;

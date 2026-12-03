@@ -9,6 +9,11 @@
 //    the serial solve bit for bit;
 //  - with different blocks, every rank must report the same residuals and
 //    iteration counts, and each block must be solved to the tolerance.
+// GAMG is the exception to bit-for-bit: decomposed runs solve the coarsest
+// level iteratively over all processes instead of inverting it.
+// A coupled problem (a grid split between the processes, joined by halo
+// columns through a ProcessorHalo) checks the solvers across processor
+// boundaries, including GAMG's coarsened halo.
 
 #include <cmath>
 #include <cstdio>
@@ -27,6 +32,7 @@
 #include "vela/linalg/solver.hpp"
 #include "vela/mesh/box_mesh.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 using namespace vela;
 using namespace vela::linalg;
@@ -103,10 +109,16 @@ void sameBlocks(const SolverControls& c, scalar conv) {
     CHECK(serial0.x == serial.x);  // repeated solves are bit-identical
     dist::sumHook() = hook;
     const Result d = solve(*p, c);
-    CHECK(d.perf.nIterations == serial.perf.nIterations);
     CHECK(d.perf.initialResidual == serial.perf.initialResidual);
-    CHECK(d.perf.finalResidual == serial.perf.finalResidual);
-    CHECK(d.x == serial.x);
+    if (c.solver == "GAMG" || c.preconditioner == "GAMG") {
+        CHECK(d.perf.converged);
+        CHECK(std::abs(d.perf.nIterations - serial.perf.nIterations) <= 2);
+        CHECK(ownResidual(*p, d.x) < test::tol(1e-7, 1e-3));
+    } else {
+        CHECK(d.perf.nIterations == serial.perf.nIterations);
+        CHECK(d.perf.finalResidual == serial.perf.finalResidual);
+        CHECK(d.x == serial.x);
+    }
     if (parallel::master())
         std::printf("  same blocks %-12s %-15s iters %d (serial %d) final %.3e\n", c.solver.c_str(),
                     c.preconditioner.c_str(), d.perf.nIterations, serial.perf.nIterations,
@@ -126,6 +138,85 @@ void differentBlocks(const SolverControls& c, scalar conv) {
     if (parallel::master())
         std::printf("  different blocks %-12s %-15s iters %d final %.3e\n", c.solver.c_str(), c.preconditioner.c_str(),
                     d.perf.nIterations, double(d.perf.finalResidual));
+}
+
+// Grid of (2 m) x ny cells with a 5-point Laplacian plus a diagonal shift,
+// split into column blocks of m per process (2 processes) and coupled by
+// one processor face per row. The exact solution is known.
+void coupledGrid(const SolverControls& c) {
+    const int me = parallel::myRank(), other = 1 - me;
+    const label m = 40, ny = 30, n = m * ny;
+    auto cell = [&](label i, label j) { return j * m + i; };
+    std::vector<label> lo, up;
+    for (label j = 0; j < ny; ++j) {
+        for (label i = 0; i < m; ++i) {
+            if (i + 1 < m) lo.push_back(cell(i, j)), up.push_back(cell(i + 1, j));
+            if (j + 1 < ny) lo.push_back(cell(i, j)), up.push_back(cell(i, j + 1));
+        }
+    }
+    const label nf = static_cast<label>(lo.size());
+    // Processor faces: the column next to the other process.
+    const label edge = me == 0 ? m - 1 : 0;
+    InterfaceAddressing ifc;
+    ifc.nCoeffs = ny;
+    std::vector<label> faceCells;
+    for (label j = 0; j < ny; ++j) {
+        ifc.coeff.push_back(j);
+        ifc.row.push_back(cell(edge, j));
+        ifc.col.push_back(n + j);
+        faceCells.push_back(cell(edge, j));
+    }
+    LduAddressing addr(n, lo, up, ifc);
+    parallel::ProcessorPatch pp;
+    pp.patchi = 0;
+    pp.neighbProcNo = other;
+    pp.start = 0;
+    pp.size = ny;
+    pp.ghostStart = 0;
+    auto halo =
+        std::make_shared<const parallel::ProcessorHalo>(std::vector<parallel::ProcessorPatch>{pp}, faceCells, n);
+    addr.setHaloExchange(parallel::makeLduHalo(halo, 0));
+    LduMatrix A(addr);
+    std::vector<scalar> diag(n, scalar(0.05)), upper(nf + ny, scalar(-1));
+    for (label f = 0; f < nf; ++f) {
+        diag[lo[f]] += 1;
+        diag[up[f]] += 1;
+    }
+    for (label j = 0; j < ny; ++j) diag[cell(edge, j)] += 1;
+    mem::copyHostToBackend(A.diag().data(), diag.data(), sizeof(scalar) * n);
+    mem::copyHostToBackend(A.upper().data(), upper.data(), sizeof(scalar) * upper.size());
+
+    // Exact solution: a smooth global field; b = A xe on the global grid.
+    auto xe = [&](label gi, label j) { return std::sin(0.3 * gi) + std::cos(0.5 * j) + 0.01 * gi * j; };
+    std::vector<scalar> b(n), xEx(n);
+    for (label j = 0; j < ny; ++j) {
+        for (label i = 0; i < m; ++i) {
+            const label gi = me * m + i;
+            const label Nx = 2 * m;
+            double s = 0.05 * xe(gi, j);
+            const label nb[4][2] = {{gi - 1, j}, {gi + 1, j}, {gi, j - 1}, {gi, j + 1}};
+            for (const auto& q : nb) {
+                if (q[0] < 0 || q[0] >= Nx || q[1] < 0 || q[1] >= ny) continue;
+                s += xe(gi, j) - xe(q[0], q[1]);
+            }
+            b[cell(i, j)] = static_cast<scalar>(s);
+            xEx[cell(i, j)] = static_cast<scalar>(xe(gi, j));
+        }
+    }
+    auto solver = makeSolver(c);
+    Array<scalar> x(std::vector<scalar>(n, 0)), bd(b);
+    const SolverPerformance perf = solver->solve(A, x.span(), bd.cspan());
+    const std::vector<scalar> xs = x.toHost();
+    double err = 0;
+    for (label k = 0; k < n; ++k) err = std::max(err, std::abs(double(xs[k] - xEx[k])));
+    err = parallel::max(static_cast<scalar>(err));
+    CHECK(perf.converged);
+    CHECK(err < test::tol(1e-6, 1e-2));
+    scalar it = scalar(perf.nIterations), itMax = parallel::max(it);
+    CHECK(it == itMax);
+    if (parallel::master())
+        std::printf("  coupled grid %-12s %-15s iters %d max error %.2e\n", c.solver.c_str(), c.preconditioner.c_str(),
+                    perf.nIterations, err);
 }
 
 }  // namespace
@@ -150,6 +241,18 @@ int main(int argc, char** argv) {
         if (sp) c.tolerance = 1e-5;
         sameBlocks(c, conv);
         differentBlocks(c, conv);
+    }
+    if (parallel::nRanks() == 2) {
+        for (auto [s, pre] : {std::pair<const char*, const char*>{"PCG", "DIC"},
+                              {"PBiCGStab", "DILU"},
+                              {"smoothSolver", "symGaussSeidel"},
+                              {"GAMG", "GaussSeidel"},
+                              {"PCG", "GAMG"}}) {
+            SolverControls c = controls(s, pre);
+            c.tolerance = test::tol(1e-12, 1e-6);
+            c.nCellsInCoarsestLevel = 4;
+            coupledGrid(c);
+        }
     }
     const long long fails = parallel::sum(static_cast<long long>(vela::test::failures()));
     if (parallel::master()) std::printf("%s\n", fails ? "FAILED" : "passed");

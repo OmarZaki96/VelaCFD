@@ -349,12 +349,6 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
             refuse("parallel", "the case is decomposed into " + std::to_string(nProc) + " processor directories but " +
                                    std::to_string(parallel::nRanks()) +
                                    " processes were started; run with mpirun -np " + std::to_string(nProc));
-        // The MPI layer, decomposed reading and writing are in place; the
-        // coupling of the equations across processor patches comes with the
-        // coupled-patch (cyclic) machinery.
-        refuse("parallel",
-               "decomposed runs are not finished yet: processor patches are not coupled into the "
-               "equations. Run the reconstructed case on one GPU without -parallel");
     } else if (hasProcessors) {
         const bool hasMesh =
             fs::exists(c / "constant" / "polyMesh" / "faces") || fs::exists(c / "constant" / "polyMesh" / "faces.gz");

@@ -9,6 +9,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/io/mesh_io.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::parallel {
@@ -113,6 +114,51 @@ std::vector<Vec3> neighbourCellCentres(const PolyMesh& mesh, const MeshGeometry&
     return out;
 }
 
+std::vector<label> processorFaceCells(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches) {
+    std::vector<label> fc;
+    for (const auto& p : patches) {
+        for (label k = 0; k < p.size; ++k) fc.push_back(mesh.owner[p.start + k]);
+    }
+    return fc;
+}
+
+label addProcessorCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeometry& g,
+                            const std::vector<ProcessorPatch>& patches) {
+    const label offset = cp.nGhosts;
+    if (cp.patchGhostStart.empty()) cp.patchGhostStart.assign(mesh.patches.size(), -1);
+    if (cp.donorOffsets.empty()) cp.donorOffsets.push_back(0);
+    label n = 0;
+    for (const auto& p : patches) n += p.size;
+    std::vector<Vec3> nf(static_cast<std::size_t>(n)), d(static_cast<std::size_t>(n));
+    for (const auto& p : patches) {
+        for (label k = 0; k < p.size; ++k) {
+            const label f = p.start + k;
+            const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
+            nf[s] = g.faceAreas[f] / mag(g.faceAreas[f]);
+            d[s] = g.faceCentres[f] - g.cellCentres[mesh.owner[f]];  // coupledFvPatch::delta
+        }
+    }
+    const std::vector<Vec3> nn = exchangeFaces(patches, nf);
+    const std::vector<Vec3> dn = exchangeFaces(patches, d);
+    for (const auto& p : patches) {
+        if (cp.patchGhostStart.at(p.patchi) >= 0) throw std::logic_error("processor patch coupled twice");
+        cp.patchGhostStart[p.patchi] = offset + p.ghostStart;
+        for (label k = 0; k < p.size; ++k) {
+            const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
+            // processorFvPatch::makeWeights and ::delta (the neighbour's
+            // normal points the other way, as for cyclic patches).
+            const scalar di = dot(nf[s], d[s]), dni = dot(nn[s], dn[s]);
+            cp.weight.push_back(dni / (di + dni));
+            cp.delta.push_back(d[s] - dn[s]);
+            cp.ghostFace.push_back(p.start + k);
+            cp.ghostTransform.push_back(-1);
+            cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+            ++cp.nGhosts;
+        }
+    }
+    return offset;
+}
+
 // ---- halo ------------------------------------------------------------------------------------
 
 ProcessorHalo::ProcessorHalo(std::vector<ProcessorPatch> patches, const std::vector<label>& faceCells, label nCells)
@@ -120,12 +166,19 @@ ProcessorHalo::ProcessorHalo(std::vector<ProcessorPatch> patches, const std::vec
     for (const auto& p : patches_) nGhosts_ += p.size;
     if (static_cast<label>(faceCells.size()) != nGhosts_)
         throw std::logic_error("ProcessorHalo: one face cell per processor face expected");
+    hostFaceCells_ = faceCells;
     faceCells_.assign(faceCells);
+}
+
+std::shared_ptr<const ProcessorHalo> ProcessorHalo::coarsened(const std::vector<label>& agg, label nCoarse) const {
+    std::vector<label> fc(hostFaceCells_.size());
+    for (std::size_t s = 0; s < fc.size(); ++s) fc[s] = agg.at(static_cast<std::size_t>(hostFaceCells_[s]));
+    return std::make_shared<const ProcessorHalo>(patches_, fc, nCoarse);
 }
 
 ProcessorHalo::~ProcessorHalo() = default;
 
-void ProcessorHalo::updateBytes(void* x, std::size_t bytesPerCell, label ghostOffset) const {
+void ProcessorHalo::updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const {
     if (nGhosts_ == 0 && patches_.empty()) return;
     if (bytesPerCell % 4 != 0) throw std::logic_error("ProcessorHalo: cell values must be whole 32-bit words");
     const int wpc = static_cast<int>(bytesPerCell / 4);
@@ -136,8 +189,6 @@ void ProcessorHalo::updateBytes(void* x, std::size_t bytesPerCell, label ghostOf
         packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
                    reinterpret_cast<std::uint32_t*>(sendDevice_.data()));
     }
-    unsigned char* ghosts =
-        static_cast<unsigned char*>(x) + (static_cast<std::size_t>(nCells_) + ghostOffset) * bytesPerCell;
 
     const bool direct = cudaAware() || std::string(mem::backendName()) == "cpu";
     const unsigned char* send = sendDevice_.data();
@@ -164,6 +215,27 @@ void ProcessorHalo::updateBytes(void* x, std::size_t bytesPerCell, label ghostOf
     }
     ex.waitAll();
     if (!direct && bytes > 0) mem::copyHostToBackend(ghosts, recvHost_.data(), bytes);
+}
+
+namespace {
+
+class ProcessorLduHalo final : public linalg::HaloExchange {
+public:
+    ProcessorLduHalo(std::shared_ptr<const ProcessorHalo> h, label off) : halo_(std::move(h)), offset_(off) {}
+    void update(const scalar* x, scalar* halo) const override { halo_->updateInto(x, halo + offset_); }
+    std::shared_ptr<const linalg::HaloExchange> coarsened(const std::vector<label>& agg, label nCoarse) const override {
+        return std::make_shared<const ProcessorLduHalo>(halo_->coarsened(agg, nCoarse), offset_);
+    }
+
+private:
+    std::shared_ptr<const ProcessorHalo> halo_;
+    label offset_;
+};
+
+}  // namespace
+
+std::shared_ptr<const linalg::HaloExchange> makeLduHalo(std::shared_ptr<const ProcessorHalo> halo, label ghostOffset) {
+    return std::make_shared<const ProcessorLduHalo>(std::move(halo), ghostOffset);
 }
 
 }  // namespace vela::parallel

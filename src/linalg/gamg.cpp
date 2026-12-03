@@ -220,7 +220,18 @@ struct CycleLevel {
     const label* cellOffsets = nullptr;
     const label* fineCells = nullptr;
     const label* agg = nullptr;
+    // Addressing whose halo (processor columns) is filled before each
+    // sweep and row product; null without halo columns (scalar cycles only).
+    const LduAddressing* halo = nullptr;
 };
+
+// Fills the halo columns of level L from x (decomposed runs).
+template <class V>
+void updateLevelHalo(const CycleLevel<V>& L, const V* x) {
+    if constexpr (std::is_same_v<V, scalar>) {
+        if (L.halo) L.halo->updateHalo(x);
+    }
+}
 
 template <class V>
 void fillV(label n, V* x, V v) {
@@ -233,6 +244,9 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     const label* cells = L.colorCells;
     V* px = L.x;
     const V* pb = L.b;
+    // Processor columns keep the values from the start of the sweep (as
+    // OpenFOAM's interface updates per sweep).
+    updateLevelHalo(L, px);
     for (label kk = 0; kk < L.nColors; ++kk) {
         const label k = forward ? kk : L.nColors - 1 - kk;
         const label start = L.hostColorOffsets[k];
@@ -250,6 +264,7 @@ void residualV(const CycleLevel<V>& L) {
     V* pr = L.r;
     const V* px = L.x;
     const V* pb = L.b;
+    updateLevelHalo(L, px);
     parallel_for(
         M.addr.nCells, VELA_LAMBDA(label c) { pr[c] = pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px); });
 }
@@ -339,6 +354,7 @@ void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, 
 
 // r = b - A x, returning sum |r| (one kernel instead of two).
 scalar residualSumMag(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b) {
+    A.addressing().updateHalo(x);
     const LduMatrixView M = A.view();
     return parallel_sum_global<scalar>(
         M.addr.nCells, VELA_LAMBDA(label c) {
@@ -490,6 +506,10 @@ struct GalerkinLevel {
     // lower coefficient. Null when the finer level has none.
     const label *ifaceDiagOffsets = nullptr, *ifaceDiagEntries = nullptr, *ifaceFaceOffsets = nullptr,
                 *ifaceFaceEntries = nullptr;
+    // Processor (halo) entries of the finer level, fine row-entry indices:
+    // halo entry i becomes coarse interface coefficient nFaces + i.
+    const label* haloEntries = nullptr;
+    label nHaloEntries = 0;
 };
 
 struct GalerkinFused {
@@ -539,6 +559,14 @@ VELA_HD inline void galerkinFace(label cf, const GalerkinLevel& g) {
 void galerkinUpdate(const GalerkinLevel& g) {
     parallel_for(g.nCells, VELA_LAMBDA(label c) { galerkinDiag(c, g); });
     parallel_for(g.nFaces, VELA_LAMBDA(label cf) { galerkinFace(cf, g); });
+    if (g.nHaloEntries > 0) {
+        parallel_for(
+            g.nHaloEntries, VELA_LAMBDA(label i) {
+                const scalar a = g.fine.rowCoeff(g.haloEntries[i]);
+                g.upper[g.nFaces + i] = a;
+                if (g.lower) g.lower[g.nFaces + i] = a;
+            });
+    }
 }
 
 void galerkinUpdateFused(const GalerkinFused& G) {
@@ -671,6 +699,7 @@ label fuseThreshold() {
 
 // residualSumMag without waiting for the host: the sum goes to *out.
 void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b, scalar* out) {
+    A.addressing().updateHalo(x);
     const LduMatrixView M = A.view();
     parallel_sum_to_global<scalar>(
         M.addr.nCells,
@@ -696,6 +725,8 @@ struct GAMGHierarchy::Level {
     Array<label> faceOffsets, fineFaces;    // coarse face -> signed fine faces
     // Interface entries of the finer level (level 1 only), see GalerkinLevel.
     Array<label> ifaceDiagOffsets, ifaceDiagEntries, ifaceFaceOffsets, ifaceFaceEntries;
+    // Processor (halo) entries of the finer level, see GalerkinLevel.
+    Array<label> haloEntries;
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
@@ -763,9 +794,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         for (label c = 0; c < nFine; ++c) {
             for (label k = off[c]; k < off[c + 1]; ++k) {
                 if (ent[k] < ad.nFaces()) continue;
-                if (col[k] >= nFine) {
-                    throw std::logic_error("GAMG: interface entries to halo cells are not supported yet");
-                }
+                if (col[k] >= nFine) continue;  // processor (halo) entry, see below
                 ifEntry.push_back(k);
                 ifRow.push_back(c);
                 ifCol.push_back(col[k]);
@@ -828,7 +857,35 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         }
 
         auto lev = std::make_unique<Level>();
-        lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
+        // Processor (halo) entries of the finer level: each stays one
+        // coarse interface entry from the coarse cell of its row to the same
+        // halo slot, filled by the coarsened halo exchange (no merging, so
+        // both sides keep the processor-face order).
+        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->addr;
+        if (fa.nHalo() > 0) {
+            InterfaceAddressing hifc;
+            std::vector<label> hk;
+            const auto& off = fa.hostRowOffsets();
+            const auto& col = fa.hostRowCols();
+            for (label c = 0; c < nFine; ++c) {
+                for (label k = off[c]; k < off[c + 1]; ++k) {
+                    if (col[k] < nFine) continue;
+                    hifc.coeff.push_back(static_cast<label>(hk.size()));
+                    hifc.row.push_back(agg[c]);
+                    hifc.col.push_back(nCoarse + col[k] - nFine);
+                    hk.push_back(k);
+                }
+            }
+            hifc.nCoeffs = static_cast<label>(hk.size());
+            if (!fa.haloExchange()) throw std::logic_error("GAMG: halo columns without a halo exchange");
+            auto ex = fa.haloExchange()->coarsened(agg, nCoarse);
+            if (!ex) throw std::logic_error("GAMG: this halo exchange cannot be coarsened");
+            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
+            lev->addr->setHaloExchange(std::move(ex));
+            lev->haloEntries.assign(hk);
+        } else {
+            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
+        }
         lev->A = LduMatrix(*lev->addr);
 
         std::vector<label> cells(nFine);
@@ -948,10 +1005,15 @@ void GAMGHierarchy::update(const LduMatrix& A) {
             g.ifaceFaceOffsets = lev.ifaceFaceOffsets.data();
             g.ifaceFaceEntries = lev.ifaceFaceEntries.data();
         }
+        if (lev.haloEntries.size() > 0) {
+            g.haloEntries = lev.haloEntries.data();
+            g.nHaloEntries = static_cast<label>(lev.haloEntries.size());
+        }
         // Coarse diagonal: fine diagonals + both coefficients of faces inside
         // the aggregate. Coarse off-diagonals: sums of fine face coefficients,
         // swapping upper/lower where the coarse face orientation is reversed.
         if (l - 1 >= fuseStart_) {
+            if (g.nHaloEntries > 0) throw std::logic_error("GAMG: fused levels with processor entries");
             fused.lv[fused.n++] = g;
         } else {
             galerkinUpdate(g);
@@ -966,6 +1028,7 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
     for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
+    // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
 }
@@ -974,7 +1037,10 @@ void GAMGHierarchy::updateCoarsest() {
     const label L = static_cast<label>(levels_.size()) - 1;
     const LduMatrix& A = matrix(L);
     const label n = A.nCells();
-    if (n > maxDenseCoarsest) {
+    // Decomposed runs: the coarsest level is solved over all processes
+    // (iteratively, with its processor coupling) instead of each process
+    // inverting its own block.
+    if (n > maxDenseCoarsest || dist::active()) {
         coarseDenseN_ = 0;
         if (!coarseSolver_) {
             SolverControls c = controls_;
@@ -983,7 +1049,9 @@ void GAMGHierarchy::updateCoarsest() {
             c.relTol = 1e-2;
             c.maxIter = 100;
             c.minIter = 0;
-            if (A.asymmetric()) {
+            // Coarse levels of matrices with interface entries store both
+            // triangles; the fine matrix tells whether they are symmetric.
+            if (fine_->asymmetric()) {
                 coarseSolver_ = std::make_unique<PBiCGStab>(c);
             } else {
                 coarseSolver_ = std::make_unique<PCG>(c);
@@ -1132,6 +1200,7 @@ void runCycle(const CycleSetup<V>& S, label l) {
     // Prolongate: t = P x_coarse
     prolong(n, c.agg, c.x, a.t);
     if (a.scale) {
+        updateLevelHalo(a, static_cast<const V*>(a.t));
         scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
     } else {
         applyCorrection(n, a.x, a.t, a.nPre > 0);
@@ -1175,6 +1244,7 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         }
         if (l < L) levelSweeps(l, symmetric, d.nPre, d.nPost, d.scale);
         d.postForward = !symmetric;
+        if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
             d.cellOffsets = lev.cellOffsets.data();
             d.fineCells = lev.fineCells.data();
