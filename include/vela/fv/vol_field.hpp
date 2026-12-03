@@ -7,9 +7,9 @@
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/core/tensor.hpp"
 #include "vela/fv/fv_context.hpp"
 #include "vela/fv/patch_fields.hpp"
-#include "vela/core/tensor.hpp"
 
 namespace vela::fv {
 
@@ -46,10 +46,15 @@ public:
     // Replace a patch's boundary condition.
     void setPatchField(label i, std::unique_ptr<PatchField<T>> pf);
 
-    // Recompute boundary face values from the internal field.
+    // Recompute boundary face values from the internal field, updating
+    // the patch coefficients first where that has not happened since the
+    // last evaluation (OpenFOAM's evaluate()).
     void correctBoundaryConditions();
-    // Flux-dependent coefficient updates (inletOutlet, ...).
-    void updateCoeffs(const PatchUpdateArgs& args);
+    // Coefficient updates (flux, other fields, time) of patches not yet
+    // updated since their last evaluation; fvm operators call this.
+    void updateCoeffs(const PatchUpdateArgs& args = {});
+    // Face values from the current coefficients only (no update).
+    void evaluateBoundaries();
 
     // True if any patch fixes the value (otherwise e.g. pressure needs a
     // reference level).

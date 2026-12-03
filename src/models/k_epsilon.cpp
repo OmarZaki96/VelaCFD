@@ -249,6 +249,10 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
 
 KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
+    // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
+    mc.U.context().registry().add(k_);
+    mc.U.context().registry().add(epsilon_);
+
     Cmu_ = coeff(coeffs, "Cmu", Cmu_);
     C1_ = coeff(coeffs, "C1", C1_);
     C2_ = coeff(coeffs, "C2", C2_);

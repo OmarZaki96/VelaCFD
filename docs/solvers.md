@@ -195,6 +195,12 @@ in solver iteration paths do not hide discretisation differences:
 | backwardFacingStep2D, simpleFoam, kOmegaSST | tutorial schemes (LUST for U, limitedLinear for k and omega, nutUBlendedWallFunction, symmetryPlane), 3 iterations from OpenFOAM's iteration 500, PCG for p | fields agree to about 1e-8 |
 | backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
+| pitzDaily, simpleFoam, kEpsilon | flowRateInletVelocity (table), pressureInletOutletVelocity, totalPressure, turbulentIntensityKineticEnergyInlet, turbulentMixingLengthDissipationRateInlet; 10 iterations | fields agree to about 1e-9 |
+| pitzDaily, simpleFoam, kOmegaSST | surfaceNormalFixedValue with a ramp, fixedMean p; 6 iterations | fields agree to about 1e-9 |
+| pitzDaily, simpleFoam, kOmegaSST | turbulentIntensityKineticEnergyInlet, freestream k, turbulentMixingLengthFrequencyInlet; 6 iterations | fields agree to about 1e-9 |
+| cavity, pimpleFoam | uniformFixedValue lid velocity from a table | fields agree to about 1e-11 |
+| pitzDaily, simpleFoam, laminar | vanAlbada, linearUpwindV, limitedLinearV for U, 5 iterations from OpenFOAM's iteration 5 | fields agree to about 1e-9 |
+| 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 
 The steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations instead of the tutorial's uniform fields: on a uniform field the

@@ -75,6 +75,8 @@ set(VELA_CUDA_SOURCES
   src/linalg/gamg.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
+  src/fv/derived_patch_fields.cpp
+  src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
   src/models/momentum_transport.cpp
