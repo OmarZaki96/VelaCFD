@@ -47,13 +47,30 @@ Dependabot alerts → weekly email digest.
 
 - Dependabot alerts and security updates enabled; Dependabot version updates
   for GitHub Actions via `.github/dependabot.yml`.
-- Private vulnerability reporting: enable when the repository becomes public
-  (not available for private repositories).
+- Private vulnerability reporting enabled (repository public since 2026-12-03).
+- Secret scanning and push protection enabled.
+
+## Workflows that use secrets
+
+Only `gpu-tests.yml` and `gpu-reaper.yml` use a secret (`PACKET_API_KEY`), and
+both spend money on packet.ai. Neither can be started by outside users:
+
+- `gpu-tests.yml` triggers on `pull_request` (fork PRs receive no secrets) and
+  its jobs additionally require the PR head to be in this repository and a
+  `gpu-*` label, which only users with write access can add.
+- `workflow_dispatch` and `schedule` require write access.
+- Fork PR workflows require maintainer approval for all outside contributors
+  (Settings → Actions → General).
+- `pull_request_target` is used only by `labeler.yml` and `pr-title.yml`,
+  which never check out or run PR code.
+
+Workflow logs are public: never print account details, wallet balances, pod
+addresses or keys.
 
 ## Before making the repository public
 
-- [ ] Enable private vulnerability reporting.
+- [x] Enable private vulnerability reporting.
 - [ ] Enable GitHub Discussions (Q&A, Ideas, Show and tell) and update `SUPPORT.md`.
 - [ ] Add a social preview image.
 - [ ] Confirm `LICENSE.md` and `COMMERCIAL.md` are final.
-- [ ] Make sure no secrets or private data exist in history.
+- [x] Make sure no secrets or private data exist in history (pattern scan of all 41 commits, 2026-12-03).
