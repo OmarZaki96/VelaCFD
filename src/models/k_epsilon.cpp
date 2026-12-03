@@ -227,7 +227,7 @@ void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     scalar* nb = nut_.boundary().data();
     for (label pi : nutLowRePatches_) {
         const Patch& p = nut_.context().patches()[pi];
-        const label bstart = p.start - polyMesh_.nInternalFaces();
+        const label bstart = p.start - nut_.context().nInternalFaces();
         parallel_for(p.size, VELA_LAMBDA(label i) { nb[bstart + i] = 0; });
     }
 }

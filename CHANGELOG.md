@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
+  (`docs/parallel.md`). Processor patches are coupled patches with ghost
+  cells filled by the halo exchange (OpenFOAM's processorFvPatch weights
+  and deltas); matrices carry processor halo columns; GAMG keeps processor
+  faces as interface entries on every coarse level (coarsened halo) and
+  solves its coarsest level over all processes. Each process uses its
+  share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
+- `cyclic` patches (translational, and the default transform when the
+  halves are parallel; rotational ones are refused for now), as ghost cells
+  shared by every fv operator, interface entries in the LDU solvers (Krylov,
+  smoothers, GAMG agglomeration across the coupling) and meshWave wall
+  distance across the coupling. Validated against OpenFOAM v1912 on a
+  periodic laminar channel and on a duct with cyclic sides (k-omega SST and
+  k-epsilon). Other coupled patch types are refused by name.
+- A halo hook (`linalg::HaloExchange`) for distributed matrices, called
+  before every row product.
 - fvOptions (`constant/fvOptions` or `system/fvOptions`) for the momentum
   and turbulence equations: `scalar/vectorSemiImplicitSource`,
   `scalar/vectorFixedValueConstraint`, `meanVelocityForce`, `limitVelocity`,
@@ -35,15 +51,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `cyclic` patches (translational, and the default transform when the
-  halves are parallel; rotational ones are refused for now), as ghost cells
-  shared by every fv operator, interface entries in the LDU solvers (Krylov,
-  smoothers, GAMG agglomeration across the coupling) and meshWave wall
-  distance across the coupling. Validated against OpenFOAM v1912 on a
-  periodic laminar channel and on a duct with cyclic sides (k-omega SST and
-  k-epsilon). Other coupled patch types are refused by name.
-- A halo hook (`linalg::HaloExchange`) for distributed matrices, called
-  before every row product.
 - Groundwork for decomposed (multi-GPU) runs (`docs/parallel.md`): optional
   MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
   fields and writes results back per processor, one GPU per process,
@@ -51,13 +58,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   halo exchange; PCG, PBiCGStab, smoothSolver and GAMG reduce over all processes
   (on identical blocks the distributed solve is bit-identical to the serial
   one).
-- Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
-  (`docs/parallel.md`). Processor patches are coupled patches with ghost
-  cells filled by the halo exchange (OpenFOAM's processorFvPatch weights
-  and deltas); matrices carry processor halo columns; GAMG keeps processor
-  faces as interface entries on every coarse level (coarsened halo) and
-  solves its coarsest level over all processes. Each process uses its
-  share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
 
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
