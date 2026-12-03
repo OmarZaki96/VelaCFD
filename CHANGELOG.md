@@ -9,8 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `cyclic` patches (translational, and the default transform when the
-  halves are parallel; rotational ones are refused for now), as ghost cells
+- Rotational `cyclic` couplings: vector equations are solved per component
+  with the rotated coupling split into an implicit diagonal part and an
+  explicit cross-component source, as OpenFOAM does. Validated on the
+  pipeCyclic tutorial (swirling inflow, rotational cyclic sides).
+- `cyclicAMI` patches (translational and rotational): face-overlap weights
+  computed once on the host and AMI patch weights/deltas as in OpenFOAM
+  v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
+  part of one side refined, so the faces do not match.
+
+- `cyclic` patches (translational, rotational, and the default transform
+  when the halves are parallel), as ghost cells
   shared by every fv operator, interface entries in the LDU solvers (Krylov,
   smoothers, GAMG agglomeration across the coupling) and meshWave wall
   distance across the coupling. Validated against OpenFOAM v1912 on a

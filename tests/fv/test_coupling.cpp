@@ -145,7 +145,7 @@ void testGradientAcrossCyclic() {
 }
 
 void testRefusals() {
-    for (const char* t : {"cyclicAMI", "processor", "cyclicSlip"}) {
+    for (const char* t : {"cyclicACMI", "processor", "cyclicSlip"}) {
         PolyMesh m = makeBoxMesh(2, 2, 2);
         m.patches[0].type = t;
         bool refused = false;
@@ -307,6 +307,83 @@ void testWallDistanceAcrossCyclic() {
 
 // 1D chain of n cells (cells offset.. of the whole chain): -1 off the
 // diagonal (interface coefficients included), diagonal 2 + 0.1 c.
+// Periodic box with cyclicAMI on xMin/xMax, where the points of the x = 0
+// plane are moved in y (and z) so the xMin faces no longer match the xMax
+// faces: each ghost interpolates from several donors.
+PolyMesh amiBox(label n) {
+    PolyMesh m = makeBoxMesh(n, n, n);
+    for (Vec3& x : m.points) {
+        if (std::abs(x.x) < 1e-12) {
+            x.y += scalar(0.3) / n * std::sin(test::pi * x.y) * std::sin(test::pi * x.z) * (1 + x.z);
+            x.z += scalar(0.2) / n * std::sin(test::pi * x.z) * std::sin(test::pi * x.y);
+        }
+    }
+    for (Patch& p : m.patches) {
+        if (p.name == "xMin" || p.name == "xMax") {
+            p.type = "cyclicAMI";
+            p.coupling.neighbourPatch = p.name == "xMin" ? "xMax" : "xMin";
+            p.coupling.transform = "translational";
+            p.coupling.separation = {p.name == "xMin" ? scalar(-1) : scalar(1), 0, 0};
+        }
+    }
+    return m;
+}
+
+// Overlap weights: conformal (each ghost's weights sum to 1), and the
+// donors of a face are the cells whose faces it overlaps.
+void testAmiWeights() {
+    const label n = 6;
+    test::Case c(amiBox(n));
+    const Couplings& cp = c.mesh->couplings();
+    CHECK(cp.nGhosts == 2 * n * n);
+    CHECK(cp.weighted());
+    label multi = 0;
+    for (label g = 0; g < cp.nGhosts; ++g) {
+        scalar sum = 0;
+        for (label k = cp.donorOffsets[g]; k < cp.donorOffsets[g + 1]; ++k) {
+            CHECK(cp.donorWeights[k] > 0);
+            sum += cp.donorWeights[k];
+        }
+        CHECK_NEAR(sum, 1, 1e-12);
+        if (cp.donorOffsets[g + 1] - cp.donorOffsets[g] > 1) ++multi;
+        CHECK(cp.weight[g] > 0.3 && cp.weight[g] < 0.7);
+    }
+    CHECK(multi > cp.nGhosts / 2);
+}
+
+// Periodic Poisson across the non-matching faces converges with the mesh.
+double solveAmiPoisson(label n) {
+    test::Case c(amiBox(n));
+    std::vector<PatchFieldSpec<scalar>> s;
+    for (const Patch& p : c.mesh->patches()) {
+        PatchFieldSpec<scalar> ps;
+        if (p.type == "cyclicAMI") {
+            ps.type = "cyclicAMI";
+        } else {
+            ps.type = "fixedValue";
+            for (label i = 0; i < p.size; ++i) ps.value.push_back(exact(c.geo().faceCentres[p.start + i]));
+        }
+        s.push_back(ps);
+    }
+    volScalarField phi(*c.ctx, "phi", std::vector<scalar>(c.mesh->nCells(), 0), s);
+    Array<scalar> f(test::cellValues<scalar>(c, source));
+    linalg::SolverControls ctl;
+    ctl.solver = "GAMG";
+    ctl.smoother = "GaussSeidel";
+    ctl.tolerance = 1e-11;
+    ctl.maxIter = 2000;
+    auto eqn = fvm::laplacian(scalar(1), phi) == f;
+    CHECK(eqn.solve(ctl).at(0).converged);
+    return test::l2Error(c, phi.internalToHost(), test::cellValues<scalar>(c, exact));
+}
+
+void testAmiPoisson() {
+    const double e1 = solveAmiPoisson(8), e2 = solveAmiPoisson(16);
+    std::printf("AMI periodic Poisson n=8 %.3e  n=16 %.3e  ratio %.2f\n", e1, e2, e1 / e2);
+    CHECK(e1 < 0.05);
+    CHECK(e1 / e2 > 1.8);
+}
+
 linalg::LduMatrix chain(const linalg::LduAddressing& addr, label n, label offset) {
     linalg::LduMatrix A(addr);
     std::vector<scalar> d(n), u(addr.nCoeffs(), -1);
@@ -416,11 +493,13 @@ void run() {
     testGradientAcrossCyclic();
     testRefusals();
     testRotationalGhosts();
+    testAmiWeights();
     testWallDistanceAcrossCyclic();
     testHalo();
     if (test::tol(1, 0) == 1) {  // double precision only
         testPeriodicPoisson();
         testRotationalPoisson();
+        testAmiPoisson();
     }
 }
 

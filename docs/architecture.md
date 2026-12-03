@@ -105,8 +105,8 @@ GPU builds. A compile-time `#error` enforces this.
 
 ### Coupled patches (`vela/mesh/coupling.hpp`)
 
-Coupled patches (`cyclic` now; `cyclicAMI` and multi-GPU `processor` patches
-use the same machinery) are ghost cells. Every face of a coupled patch gets
+Coupled patches (`cyclic`, `cyclicAMI` and multi-GPU `processor` patches
+share the same machinery) are ghost cells. Every face of a coupled patch gets
 one ghost, numbered after the owned cells (`nCells + g`, in patch order and
 patch face order), and `FvMesh` turns the face into an extra internal face
 whose neighbour is its ghost:
@@ -126,6 +126,20 @@ weight 1 for cyclic, several for AMI, none for processor patches (filled by
 the halo exchange). Volume fields store `nCells + nGhosts` values;
 `VolField::updateGhosts()` refreshes the ghosts and every fvc/fvm operator
 calls it first, so ghosts never lag the owned values.
+
+`cyclicAMI` weights are computed once on the host when the mesh is built:
+each face is overlapped, in its own plane, with the transformed faces of
+the neighbour patch (convex polygon clipping of fan triangles), overlaps
+below 1e-6 of the face area are dropped and the rest are normalised to sum
+to 1 (OpenFOAM's `faceAreaWeightAMI`, conformal). The patch weights and
+delta then use the AMI-interpolated neighbour deltas (OpenFOAM
+`cyclicAMIFvPatch`). `lowWeightCorrection` is honoured; a face with no
+overlap at all stops the run.
+
+Rotational couplings rotate vectors: a vector equation is solved one
+component at a time like OpenFOAM's segregated solve, with the implicit
+coefficient of component d scaled by `R_dd` and the cross-component terms
+moved to the source from the current donor values.
 
 In the matrix, coupled faces are one-sided *interface entries*
 (`linalg::InterfaceAddressing`): row `owner`, column `donor` (or the halo

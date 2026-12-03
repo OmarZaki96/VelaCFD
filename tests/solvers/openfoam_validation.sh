@@ -704,7 +704,11 @@ pipeCase() {  # dir patchType [refine]
     sed -i "s/type cyclicAMI;/type $2;/" "$c/system/blockMeshDict"
     (cd "$c" && blockMesh > log.blockMesh 2>&1)
     if [ "${3:-}" = refine ]; then
+        # Refine without fields (the coded inlet would need compiling), then
+        # start again from the uniform 0.orig fields.
+        rm -rf "$c/0"
         (cd "$c" && topoSet > log.topoSet 2>&1 && refineHexMesh c0 -overwrite > log.refineHexMesh 2>&1)
+        rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
     fi
     tight "$c" p
     fd -entry solvers/pFinal -remove "$c/system/fvSolution"
@@ -726,6 +730,16 @@ pipeCase() {  # dir patchType [refine]
 c19="$WORK/pipeCyclicRotational"
 pipeCase "$c19" cyclic
 cases+=("pipeCyclicRotational simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# The tutorial as it is meant to be: cyclicAMI sides, first on the original
+# (matching) faces, then with the cells next to part of side1 refined
+# (refineHexMesh), so the AMI weights interpolate across non-matching faces.
+c20="$WORK/pipeCyclicAMI"
+pipeCase "$c20" cyclicAMI
+cases+=("pipeCyclicAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
+c21="$WORK/pipeCyclicAMIRefined"
+pipeCase "$c21" cyclicAMI refine
+cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # --- run and compare -----------------------------------------------------------
 fail=0

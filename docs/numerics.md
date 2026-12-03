@@ -60,10 +60,10 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`, `wedge`, `cyclic` (translational; rotational ones are refused for now, see
+`symmetry`, `slip`, `wedge`, `cyclic` and `cyclicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
-wall functions of the turbulence models. Other coupled types (`cyclicAMI`,
-`cyclicACMI`, `cyclicSlip`, `processor`, ...) are refused by name.
+wall functions of the turbulence models. Other coupled types
+(`cyclicACMI`, `cyclicSlip`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
