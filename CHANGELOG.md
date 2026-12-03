@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 
 - `cyclic` patches (translational, and the default transform when the
@@ -246,5 +248,6 @@ OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
 - Builds without zlib skip the compressed-file I/O test cases instead of
   failing them, and CMake says that `*.gz` case files are unsupported (#9).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OmarZaki96/VelaCFD/releases/tag/v0.1.0
