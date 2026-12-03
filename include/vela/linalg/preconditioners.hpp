@@ -19,6 +19,8 @@ public:
     void update(const LduMatrix& A) override;
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
 
+    std::vector<const void*> graphKey() const override { return {this, rD_.data()}; }
+
 private:
     Array<scalar> rD_;
 };
@@ -33,6 +35,8 @@ class MulticolorDILUPreconditioner final : public Preconditioner {
 public:
     void update(const LduMatrix& A) override;
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
+
+    std::vector<const void*> graphKey() const override;
 
 private:
     const LduMatrix* A_ = nullptr;

@@ -136,7 +136,16 @@ These change iteration counts slightly but not the converged solution:
    residuals with one reduction. A converged component is no longer
    updated, so every component gets exactly the result and iteration count
    of a separate solve.
-4. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
+4. **Device-resident solver loops.** GAMG (with a dense coarsest level),
+   PCG (any preconditioner that never waits for the host) and the
+   Gauss-Seidel `smoothSolver` keep every scalar of their iteration
+   (dot products, step lengths, residual, iteration count) on the device
+   and decide on the device whether to iterate again. With CUDA 12.4+ the
+   whole loop is one CUDA graph with a conditional while node; with older
+   CUDA, the CPU backend or `VELA_PROFILE=3` the host runs the same body and
+   reads a flag after each iteration. Arithmetic and reduction order are
+   those of the host loops, so logs are identical.
+5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 
 Boundary `deltaCoeffs` follow OpenFOAM's `fvPatch::delta()` (normal distance

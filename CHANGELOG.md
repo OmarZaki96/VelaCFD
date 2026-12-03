@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The GAMG, PCG and Gauss-Seidel `smoothSolver` iterations run entirely on
+  the GPU: with CUDA 12.4 or newer each solve is one CUDA graph with a
+  device-side loop (one launch and one status read per solve instead of a
+  host round trip per iteration). Results are unchanged.
+
 - GAMG runs all levels below 4096 cells as one GPU kernel per V-cycle and
   inverts the coarsest level on the GPU (no host round trip), and its
   hierarchy now goes down to about 32 cells. `VELA_GAMG_FUSE_CELLS` sets the

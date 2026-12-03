@@ -10,6 +10,7 @@
 #include <string>
 
 #include "detail.hpp"
+#include "device_loop.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/linalg/krylov.hpp"
 #include "vela/linalg/preconditioners.hpp"
@@ -536,6 +537,19 @@ label fuseThreshold() {
     return t;
 }
 
+// residualSumMag without waiting for the host: the sum goes to *out.
+void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b, scalar* out) {
+    const LduMatrixView M = A.view();
+    parallel_sum_to<scalar>(
+        M.addr.nCells,
+        VELA_LAMBDA(label c) {
+            const scalar rc = b[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x);
+            r[c] = rc;
+            return rc < 0 ? -rc : rc;
+        },
+        out);
+}
+
 }  // namespace
 
 struct GAMGHierarchy::Level {
@@ -888,13 +902,19 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
         record();
         return;
     }
-    // Everything the recorded launches depend on.
-    std::vector<const void*> key{x.data(), b.data(), coarseInv_.data(), accumulate ? &top : nullptr};
+    std::vector<const void*> key = cycleKey();
+    key.insert(key.end(), {x.data(), b.data(), accumulate ? &top : nullptr});
+    graphs_[symmetric ? 1 : 0]->run(key, record);
+}
+
+std::vector<const void*> GAMGHierarchy::cycleKey() const {
+    // Everything the recorded launches depend on, apart from x and b.
+    std::vector<const void*> key{this, coarseInv_.data(), reinterpret_cast<const void*>(std::size_t(fuseStart_))};
     for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
         const LduMatrixView v = matrix(l).view();
         key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower});
     }
-    graphs_[symmetric ? 1 : 0]->run(key, record);
+    return key;
 }
 
 // ------------------------------------------------------------ solver
@@ -917,6 +937,30 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
         amg_->update(A);
+        if (amg_->deviceResident()) {
+            // Whole solve on the device: V-cycle, residual and convergence
+            // test per iteration, no host round trip until it has converged.
+            detail::LoopStatus s0;
+            s0.normFactor = nf;
+            s0.initialResidual = s0.finalResidual = perf.initialResidual;
+            if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
+            detail::uploadStatus(dev_->status, s0);
+            detail::LoopStatus* st = dev_->status.data();
+            const detail::Convergence cv(controls_);
+            std::vector<const void*> key = amg_->cycleKey();
+            const LduMatrixView M = A.view();
+            key.insert(key.end(), {x.data(), b.data(), r_.data(), st, M.diag, M.upper, M.lower});
+            dev_->loop.run(key, [&](const LoopControl& ctl) {
+                amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+                residualSumMagTo(A, r_.data(), x.data(), b.data(), &st->sum);
+                detail::finishIteration(st, cv, ctl);
+            });
+            const detail::LoopStatus s = detail::downloadStatus(dev_->status);
+            perf.finalResidual = s.finalResidual;
+            perf.nIterations = s.nIterations;
+            perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+            return perf;
+        }
         do {
             amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
             perf.finalResidual = residualSumMag(A, r_.data(), x.data(), b.data()) / nf;
