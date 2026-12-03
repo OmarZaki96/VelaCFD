@@ -635,7 +635,7 @@ void invertOnDevice(const DeviceInverse& D) {
 label fuseThreshold() {
     static const label t = [] {
         const char* e = std::getenv("VELA_GAMG_FUSE_CELLS");
-        return e ? static_cast<label>(std::atol(e)) : label(4096);
+        return e ? static_cast<label>(std::atol(e)) : label(1024);
     }();
     return t;
 }

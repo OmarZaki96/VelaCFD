@@ -22,9 +22,11 @@ namespace {
 
 constexpr scalar smallNum = 1e-15;  // OpenFOAM SMALL (double)
 
+// Operator result: every caller writes all internal values and then all
+// boundary values (correctBoundaryConditions, gradBoundaryKernel, ...).
 template <class T>
 VolField<T> derivedField(const FvContext& ctx, const std::string& name) {
-    return VolField<T>(ctx, name, FieldTraits<T>::uniform(0), "extrapolatedCalculated");
+    return VolField<T>(ctx, name, typename VolField<T>::Unset{}, "extrapolatedCalculated");
 }
 
 VELA_HD inline scalar pos0(scalar x) { return x >= 0 ? scalar(1) : scalar(0); }

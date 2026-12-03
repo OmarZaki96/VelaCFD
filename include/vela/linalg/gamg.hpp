@@ -33,7 +33,7 @@ namespace vela::linalg {
 //    for the host and is replayed as a CUDA graph: one launch instead of
 //    ~15 per level.
 //  * Coarse levels below a few thousand cells (VELA_GAMG_FUSE_CELLS, default
-//    4096) run as one single-block kernel per V-cycle and per coefficient
+//    1024) run as one single-block kernel per V-cycle and per coefficient
 //    update instead of ~16 launches per level.
 //  * Coarsest level: dense inverse (Gauss-Jordan on the device up to 256
 //    cells, host LU above), applied as a dense mat-vec (exact, linear).
