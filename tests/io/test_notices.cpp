@@ -106,7 +106,8 @@ static void testCaseSupport() {
     const Dictionary control = readDictionary(dir / "system/controlDict");
     notices().clear();
     checkCaseSupport(c, control);
-    CHECK(findNotice(NoticeKind::ignored, "functions/forces1") != nullptr);
+    // Function objects are handled by the solvers' function object list.
+    CHECK(findNotice(NoticeKind::ignored, "functions/forces1") == nullptr);
     CHECK(findNotice(NoticeKind::ignored, "libs") != nullptr);
 
     // Inactive fvOptions entries are fine; active ones stop the run.

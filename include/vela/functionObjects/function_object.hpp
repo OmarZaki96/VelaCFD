@@ -1,0 +1,190 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Function objects: run-time post-processing selected in the controlDict
+// `functions` dictionary, as in OpenFOAM. Each entry names a function
+// object type and its settings:
+//
+//   functions
+//   {
+//       forces1 { type forces; patches (wall); rho rhoInf; rhoInf 1.2; CofR (0 0 0); }
+//   }
+//
+// The list runs after every completed time step (after the solver's field
+// write), which is when OpenFOAM runs them. Results go to
+// postProcessing/<name>/<startTime>/<file>.dat in OpenFOAM's layout, and
+// fields (yPlus, wallShearStress, ...) to the time directories.
+// Evaluation stays on the device; only the reduced numbers (forces, minima,
+// maxima) come back to the host.
+
+#include <fstream>
+#include <iosfwd>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/case.hpp"
+#include "vela/linalg/solver.hpp"
+#include "vela/models/momentum_transport.hpp"
+
+namespace vela::functionObjects {
+
+// Everything a function object reads from the solver that runs it.
+class Host {
+public:
+    virtual ~Host() = default;
+    virtual const io::Case& caseRef() const = 0;
+    virtual const fv::FvContext& context() const = 0;
+    virtual const PolyMesh& polyMesh() const = 0;
+    virtual const fv::FvSchemes& schemes() const = 0;
+    virtual std::ostream& log() = 0;
+    // Log numbers with the controlDict writePrecision.
+    virtual std::string num(double x) const = 0;
+
+    // Time state.
+    virtual double time() const = 0;
+    virtual const std::string& timeName() const = 0;
+    virtual long long timeIndex() const = 0;
+    virtual const std::string& startTimeName() const = 0;
+    virtual double startTime() const = 0;
+    virtual bool writeTime() const = 0;
+    virtual double deltaT() const = 0;
+    virtual double deltaT0() const = 0;
+    virtual bool transient() const = 0;
+
+    // Fields of the solver and its transport model.
+    virtual const fv::volVectorField& U() const = 0;
+    virtual const fv::volScalarField& p() const = 0;
+    virtual const fv::surfaceScalarField& phi() const = 0;
+    virtual const models::IncompressibleMomentumTransport& turbulence() const = 0;
+    virtual scalar nu() const = 0;
+    // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
+    virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+
+    // Linear solver for a field (fvSolution/solvers) and solver-line logging
+    // (also recorded for solverInfo/residuals).
+    virtual linalg::LinearSolver& linearSolver(const std::string& name) = 0;
+    virtual void logSolve(const std::vector<linalg::SolverPerformance>& perf) = 0;
+    // Every linear solve of the current time step, by field name (vector
+    // fields: one entry per solve holding the solved components).
+    virtual const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
+        const = 0;
+};
+
+// OpenFOAM timeControl: when a function object executes or writes.
+class TimeControl {
+public:
+    TimeControl() = default;
+    // Reads <prefix>Control / <prefix>Interval (prefix "execute" or
+    // "write"; the old "output" names are accepted for "write").
+    TimeControl(const io::Dictionary& dict, const std::string& prefix);
+    // Decides for the current time; call once per time step.
+    bool check(const Host& host);
+    bool onEnd() const { return kind_ == Kind::onEnd; }
+
+private:
+    enum class Kind { timeStep, writeTime, runTime, clockTime, cpuTime, onEnd, none };
+    Kind kind_ = Kind::timeStep;
+    double interval_ = 1;
+    long long counter_ = 0;
+    long long lastIndex_ = 0;
+};
+
+// A postProcessing/<name>/<startTime>/<file>.dat table written like
+// OpenFOAM's writeFile: "# " headers, tab-separated columns, numbers in
+// scientific notation with the controlDict writePrecision.
+class DatFile {
+public:
+    DatFile(const Host& host, const std::string& foName, const std::string& fileName);
+    std::ostream& os() { return os_; }
+    int precision() const { return precision_; }
+    int width() const { return precision_ + 8; }
+
+    void header(const std::string& text);                            // "# Force"
+    void headerValue(const std::string& key, const std::string& v);  // "# CofR        : (...)"
+    void columns(const std::vector<std::string>& names);             // "# Time  <tab>name ..."
+    void time(const std::string& timeName);                          // row start
+    DatFile& operator<<(double v);                                   // "\t1.000000e+00"
+    DatFile& operator<<(const Vec3& v);                              // "\t(x y z)"
+    DatFile& word(const std::string& w);                             // "\tword"
+    void endRow();
+    std::string fmt(double v) const;
+    std::string fmt(const Vec3& v) const;
+
+private:
+    std::ofstream os_;
+    int precision_;
+};
+
+class FunctionObject {
+public:
+    FunctionObject(Host& host, std::string name, const io::Dictionary& dict);
+    virtual ~FunctionObject() = default;
+
+    const std::string& name() const { return name_; }
+    virtual std::string type() const = 0;
+    // Called every time the execute control fires.
+    virtual void execute() = 0;
+    // Called every time the write control fires.
+    virtual void write() {}
+    // Called once after the last time step.
+    virtual void end() {}
+    // Fields the solver writes with its own fields at write times
+    // (scalarTransport's field).
+    virtual std::vector<io::FieldData> writeData() const { return {}; }
+
+protected:
+    // Indices of the mesh patches selected by `patches` (names, regular
+    // expressions or patch groups). Throws if an entry matches nothing.
+    std::vector<label> selectPatches(const std::vector<std::string>& names) const;
+    // All wall patches.
+    std::vector<label> wallPatches() const;
+    // Writes a cell field into the current time directory.
+    void writeField(const io::FieldData& data) const;
+    // Opens postProcessing/<name>/<startTime>/<file>.dat on first use.
+    DatFile& file(const std::string& fileName);
+
+    Host& host_;
+    std::string name_;
+    io::Dictionary dict_;
+    bool log_ = true;
+
+private:
+    std::map<std::string, std::unique_ptr<DatFile>> files_;
+};
+
+// The controlDict `functions` entries, in their order.
+class FunctionObjectList {
+public:
+    // Reads controlDict `functions` (a dictionary, or absent). Unknown types
+    // and disabled entries are reported and skipped, as OpenFOAM does.
+    FunctionObjectList(Host& host, const io::Dictionary& controlDict);
+    ~FunctionObjectList();
+
+    bool empty() const { return items_.empty(); }
+    std::size_t size() const { return items_.size(); }
+    // After each completed time step.
+    void execute();
+    // After the last time step.
+    void end();
+    // Fields to write with the solver's fields.
+    std::vector<io::FieldData> writeData() const;
+
+private:
+    struct Item;
+    Host& host_;
+    std::vector<std::unique_ptr<Item>> items_;
+};
+
+// Names of the implemented function object types.
+std::vector<std::string> availableTypes();
+
+// Creates a function object of the given type; null if the type is unknown.
+std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
+                                       const io::Dictionary& dict);
+
+}  // namespace vela::functionObjects

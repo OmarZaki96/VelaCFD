@@ -35,13 +35,13 @@ apply exactly as OpenFOAM would is reported on standard error, after setup
 and after the first iteration:
 
 ```
---> VelaCFD notice [ignored] system/controlDict: functions/streamlines: function object of type streamLine is not run (function objects are planned for 0.2)
+--> VelaCFD notice [ignored] system/controlDict: functions/streamlines: function object type streamLine is not implemented and is not run (implemented: forceCoeffs, forces, ...)
 --> VelaCFD notice [unread] system/fvSolution: SIMPLE/nNonOrthogonalCorrector: this keyword was not used; did you mean nNonOrthogonalCorrectors?
 ```
 
 | Kind | Meaning |
 |---|---|
-| `ignored` | read, but has no effect in VelaCFD (function objects, `libs`, GAMG `mergeLevels`, ...) |
+| `ignored` | read, but has no effect in VelaCFD (function object types not implemented yet, `libs`, GAMG `mergeLevels`, ...) |
 | `approximated` | applied with a documented deviation (`pointLinear` gradients as `linear`, `limitedLinear01` without the [0,1] bound, PPCG as PCG, GAMG agglomeration, ...) |
 | `defaulted` | absent, so the default was used (listed with `-notices all`) |
 | `unread` | present in a case file but never looked at by any code: usually a misspelt keyword or an option VelaCFD does not know. A misspelling of a keyword that was then defaulted gets a "did you mean" hint |
@@ -281,5 +281,6 @@ To see where the time goes, set `VELA_PROFILE`:
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.
 - Not yet implemented: other turbulence models, LES, fvOptions, MRF,
-  moving meshes, function objects, decomposed (multi-GPU) cases. See the
+  moving meshes, decomposed (multi-GPU) cases. Function objects: see
+  [function-objects.md](function-objects.md). See the
   [roadmap](roadmap.md).

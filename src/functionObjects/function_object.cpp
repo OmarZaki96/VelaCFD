@@ -1,0 +1,336 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Function object framework: the controlDict `functions` list, execute and
+// write controls, and the postProcessing/ table files.
+#include "vela/functionObjects/function_object.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <ctime>
+#include <filesystem>
+#include <ostream>
+#include <regex>
+#include <stdexcept>
+
+#include "types.hpp"
+#include "vela/io/notices.hpp"
+
+namespace vela::functionObjects {
+
+namespace fs = std::filesystem;
+
+// ============================================================== TimeControl
+
+TimeControl::TimeControl(const io::Dictionary& dict, const std::string& prefix) {
+    std::string control = "timeStep";
+    if (!dict.readIfPresent(prefix + "Control", control) && prefix == "write") {
+        dict.readIfPresent("outputControl", control);
+    }
+    if (!dict.readIfPresent(prefix + "Interval", interval_) && prefix == "write") {
+        dict.readIfPresent("outputInterval", interval_);
+    }
+    if (control == "timeStep") {
+        kind_ = Kind::timeStep;
+    } else if (control == "writeTime" || control == "outputTime") {
+        kind_ = Kind::writeTime;
+    } else if (control == "runTime" || control == "adjustableRunTime") {
+        kind_ = Kind::runTime;
+    } else if (control == "clockTime") {
+        kind_ = Kind::clockTime;
+    } else if (control == "cpuTime") {
+        kind_ = Kind::cpuTime;
+    } else if (control == "onEnd") {
+        kind_ = Kind::onEnd;
+    } else if (control == "none") {
+        kind_ = Kind::none;
+    } else {
+        throw std::runtime_error(dict.path() + ": unknown " + prefix + "Control " + control +
+                                 " (timeStep, writeTime, runTime, adjustableRunTime, clockTime, cpuTime, onEnd, none)");
+    }
+}
+
+bool TimeControl::check(const Host& host) {
+    switch (kind_) {
+        case Kind::timeStep: {
+            const long long n = std::max<long long>(1, std::llround(interval_));
+            return n <= 1 || host.timeIndex() % n == 0;
+        }
+        case Kind::writeTime: {
+            if (!host.writeTime()) return false;
+            const long long n = std::max<long long>(1, std::llround(interval_));
+            return ++counter_ % n == 0;
+        }
+        case Kind::runTime: {
+            if (interval_ <= 0) return true;
+            const long long idx =
+                static_cast<long long>((host.time() - host.startTime() + 0.5 * host.deltaT()) / interval_);
+            if (idx > lastIndex_) {
+                lastIndex_ = idx;
+                return true;
+            }
+            return false;
+        }
+        case Kind::clockTime:
+        case Kind::cpuTime: {
+            static const auto t0 = std::chrono::steady_clock::now();
+            const double s = kind_ == Kind::clockTime
+                                 ? std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count()
+                                 : static_cast<double>(std::clock()) / CLOCKS_PER_SEC;
+            const long long idx = interval_ > 0 ? static_cast<long long>(s / interval_) : lastIndex_ + 1;
+            if (idx > lastIndex_) {
+                lastIndex_ = idx;
+                return true;
+            }
+            return false;
+        }
+        case Kind::onEnd:
+        case Kind::none:
+            return false;
+    }
+    return false;
+}
+
+// ============================================================== DatFile
+
+DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName)
+    : precision_(std::max(1, host.caseRef().control().writePrecision)) {
+    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName / host.startTimeName();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
+    // Like OpenFOAM, keep an existing file and write <file>_<time>.dat.
+    fs::path path = dir / (fileName + ".dat");
+    if (fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + ".dat");
+    os_.open(path);
+    if (!os_) throw std::runtime_error("cannot open " + path.string() + " for writing");
+}
+
+namespace {
+std::string padded(const std::string& s, std::size_t w) {
+    return s.size() >= w ? s : s + std::string(w - s.size(), ' ');
+}
+}  // namespace
+
+void DatFile::header(const std::string& text) {
+    os_ << "# " << padded(text, static_cast<std::size_t>(width() - 2)) << "\n";
+}
+
+void DatFile::headerValue(const std::string& key, const std::string& v) {
+    os_ << "# " << padded(key, static_cast<std::size_t>(width() - 2)) << ": " << v << "\n";
+}
+
+void DatFile::columns(const std::vector<std::string>& names) {
+    os_ << "# " << padded("Time", static_cast<std::size_t>(width() - 2));
+    for (const auto& n : names) os_ << "\t" << padded(n, static_cast<std::size_t>(width()));
+    os_ << "\n";
+}
+
+void DatFile::time(const std::string& timeName) { os_ << padded(timeName, static_cast<std::size_t>(width())); }
+
+std::string DatFile::fmt(double v) const {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*e", precision_, v);
+    return buf;
+}
+
+std::string DatFile::fmt(const Vec3& v) const { return "(" + fmt(v.x) + " " + fmt(v.y) + " " + fmt(v.z) + ")"; }
+
+DatFile& DatFile::operator<<(double v) {
+    os_ << "\t" << fmt(v);
+    return *this;
+}
+
+DatFile& DatFile::operator<<(const Vec3& v) {
+    os_ << "\t" << fmt(v);
+    return *this;
+}
+
+DatFile& DatFile::word(const std::string& w) {
+    os_ << "\t" << w;
+    return *this;
+}
+
+void DatFile::endRow() { os_ << std::endl; }
+
+// ============================================================== FunctionObject
+
+FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionary& dict)
+    : host_(host), name_(std::move(name)), dict_(dict) {
+    log_ = dict.getOrDefault<bool>("log", true);
+}
+
+std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names) const {
+    const auto& patches = host_.context().patches();
+    const auto& info = host_.caseRef().meshExtras().patches;
+    std::vector<bool> sel(patches.size(), false);
+    for (const auto& n : names) {
+        const bool isRegex = n.find_first_of(".*+?[](){}|^$\\") != std::string::npos;
+        std::regex re;
+        if (isRegex) re = std::regex(n);
+        bool any = false;
+        for (std::size_t i = 0; i < patches.size(); ++i) {
+            bool m = patches[i].name == n || (isRegex && std::regex_match(patches[i].name, re));
+            if (!m && i < info.size()) {
+                for (const auto& g : info[i].groups) m = m || g == n || (isRegex && std::regex_match(g, re));
+            }
+            if (m) {
+                sel[i] = true;
+                any = true;
+            }
+        }
+        if (!any) throw std::runtime_error("function object " + name_ + ": no patch matches \"" + n + "\"");
+    }
+    std::vector<label> out;
+    for (std::size_t i = 0; i < sel.size(); ++i) {
+        if (sel[i]) out.push_back(static_cast<label>(i));
+    }
+    return out;
+}
+
+std::vector<label> FunctionObject::wallPatches() const {
+    std::vector<label> out;
+    const auto& patches = host_.context().patches();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (patches[i].type == "wall") out.push_back(static_cast<label>(i));
+    }
+    return out;
+}
+
+void FunctionObject::writeField(const io::FieldData& data) const {
+    const io::Case& c = host_.caseRef();
+    const fs::path dir = fs::path(c.dir()) / host_.timeName();
+    std::error_code ec;
+    fs::create_directories(dir, ec);
+    io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
+}
+
+DatFile& FunctionObject::file(const std::string& fileName) {
+    auto it = files_.find(fileName);
+    if (it != files_.end()) return *it->second;
+    auto f = std::make_unique<DatFile>(host_, name_, fileName);
+    auto& ref = *f;
+    files_.emplace(fileName, std::move(f));
+    return ref;
+}
+
+// ============================================================== FunctionObjectList
+
+namespace {
+
+// Marks every keyword of `d` as read (entries VelaCFD deliberately skips,
+// reported once as a whole instead of keyword by keyword).
+void markAllUsed(const io::Dictionary& d) {
+    for (const io::Entry* e : d.entries()) {
+        e->markUsed();
+        if (e->isDict()) markAllUsed(e->dict());
+    }
+}
+
+}  // namespace
+
+struct FunctionObjectList::Item {
+    std::unique_ptr<FunctionObject> fo;
+    TimeControl executeControl, writeControl;
+    double timeStart = -1e300, timeEnd = 1e300;
+};
+
+FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& controlDict) : host_(host) {
+    const io::Dictionary* functions = controlDict.findDict("functions");
+    if (!functions) return;
+    const std::string file = controlDict.sourceName();
+    for (const io::Entry* e : functions->entries()) {
+        e->markUsed();
+        if (!e->isDict()) {
+            io::notices().ignored(file, "functions/" + e->keyword(), "not a function object dictionary");
+            continue;
+        }
+        const io::Dictionary& d = e->dict();
+        const std::string& name = e->keyword();
+        // Disabled entries are not run in OpenFOAM either.
+        if (!d.getOrDefault<bool>("enabled", true)) {
+            markAllUsed(d);
+            continue;
+        }
+        if (!d.found("type")) throw std::runtime_error("controlDict functions/" + name + ": missing type");
+        const std::string type = d.get<std::string>("type");
+        // OpenFOAM loads the implementations from `libs`; VelaCFD has its own.
+        d.findEntry("libs");
+        if (const io::Entry* r = d.findEntry("region")) {
+            const std::string region = d.get<std::string>("region");
+            if (region != "region0") {
+                io::refuse("functionObjectRegion",
+                           "functions/" + name + ": region " + region + " (multi-region cases are not supported)");
+            }
+            (void)r;
+        }
+        auto fo = create(type, host, name, d);
+        if (!fo) {
+            markAllUsed(d);
+            std::string avail;
+            for (const auto& t : availableTypes()) avail += (avail.empty() ? "" : ", ") + t;
+            io::notices().ignored(
+                file, "functions/" + name,
+                "function object type " + type + " is not implemented and is not run (implemented: " + avail + ")");
+            continue;
+        }
+        auto item = std::make_unique<Item>();
+        item->fo = std::move(fo);
+        item->executeControl = TimeControl(d, "execute");
+        item->writeControl = TimeControl(d, "write");
+        d.readIfPresent("timeStart", item->timeStart);
+        d.readIfPresent("timeEnd", item->timeEnd);
+        items_.push_back(std::move(item));
+    }
+}
+
+FunctionObjectList::~FunctionObjectList() = default;
+
+void FunctionObjectList::execute() {
+    const double t = host_.time();
+    for (auto& it : items_) {
+        if (t < it->timeStart || t > it->timeEnd) continue;
+        if (it->executeControl.check(host_)) it->fo->execute();
+        if (it->writeControl.check(host_)) it->fo->write();
+    }
+}
+
+void FunctionObjectList::end() {
+    for (auto& it : items_) {
+        if (it->executeControl.onEnd()) it->fo->execute();
+        if (it->writeControl.onEnd()) it->fo->write();
+        it->fo->end();
+    }
+}
+
+std::vector<io::FieldData> FunctionObjectList::writeData() const {
+    std::vector<io::FieldData> out;
+    for (const auto& it : items_) {
+        for (auto& d : it->fo->writeData()) out.push_back(std::move(d));
+    }
+    return out;
+}
+
+// ============================================================== factory
+
+std::vector<std::string> availableTypes() {
+    return {"forceCoeffs", "forces", "residuals", "scalarTransport", "solverInfo", "wallShearStress", "yPlus"};
+}
+
+std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
+                                       const io::Dictionary& dict) {
+    if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
+    if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
+    if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
+    if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
+    if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
+    if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);
+    if (type == "wallShearStress") {
+        return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallShearStress);
+    }
+    return nullptr;
+}
+
+}  // namespace vela::functionObjects

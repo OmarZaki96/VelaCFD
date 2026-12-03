@@ -22,6 +22,10 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::functionObjects {
+class FunctionObjectList;
+}
+
 namespace vela::solvers {
 
 // OpenFOAM's Time: current time, step and write control.
@@ -84,6 +88,13 @@ public:
     // First initial residual of each field in the last iteration
     // (vector fields: largest component), as OpenFOAM's residual control.
     const std::map<std::string, scalar>& initialResiduals() const { return residuals_; }
+    // Every linear solve of the current time step by field name (vector
+    // fields: one entry per solve, holding the solved components).
+    const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance() const {
+        return solverPerf_;
+    }
+    // controlDict function objects (null before run() starts them).
+    const functionObjects::FunctionObjectList* functionObjects() const { return functionObjects_.get(); }
 
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
@@ -104,7 +115,17 @@ public:
     void storePrevIter();
     void courantNumber(scalar& mean, scalar& max) const;
     void writeFields();
+    // Logs solver lines and records them for function objects; `record`
+    // also feeds the residualControl residuals.
     void logSolve(const std::vector<linalg::SolverPerformance>& perf, bool record = true);
+    // Function objects: created when the time loop starts, executed after
+    // every completed time step (after the field write), ended after the
+    // last one, as OpenFOAM's Time::run().
+    void startFunctionObjects();
+    void executeFunctionObjects();
+    void endFunctionObjects();
+    // Clears the per-time-step solver records (start of a time step).
+    void clearSolverRecords();
     void logExecutionTime();
     // Wall time of setup, iterations and field writing, logged before End.
     void logTimingSummary();
@@ -119,9 +140,11 @@ public:
 
 protected:
     class SolverServices;
+    class FunctionObjectHost;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;
+    const PolyMesh* polyMesh_ = nullptr;  // owned by case_
     std::unique_ptr<FvMesh> mesh_;
     bool unreadScanned_ = false;
     std::unique_ptr<fv::FvContext> ctx_;
@@ -149,6 +172,11 @@ protected:
 
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers_;
     std::map<std::string, scalar> residuals_;
+    std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> solverPerf_;
+    std::string startTimeName_;
+    double startTimeValue_ = 0;
+    std::unique_ptr<FunctionObjectHost> foHost_;
+    std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;
     std::chrono::steady_clock::time_point start_;
     double cpu0_ = 0;
 

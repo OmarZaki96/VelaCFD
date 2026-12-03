@@ -55,6 +55,8 @@ set(VELA_HOST_SOURCES
   src/io/field_io.cpp
   src/io/case.cpp
   src/io/notices.cpp
+  src/functionObjects/function_object.cpp
+  src/functionObjects/solver_info.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -84,6 +86,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
+  src/functionObjects/forces.cpp
+  src/functionObjects/scalar_transport.cpp
+  src/functionObjects/wall_fields.cpp
 )
 
 # Marks sources as CUDA when the CUDA backend is enabled.

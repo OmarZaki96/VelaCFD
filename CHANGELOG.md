@@ -24,6 +24,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (nu changed by 0.1% must fail the comparison), and a determinism gate
   (bit-identical repeated runs, with a 1-ULP control) runs as a ctest and
   in the OpenFOAM validation job.
+- Function objects from the controlDict `functions` dictionary: `forces`,
+  `forceCoeffs`, `scalarTransport`, `solverInfo`, `residuals`, `yPlus` and
+  `wallShearStress`, writing OpenFOAM's `postProcessing/` tables and fields
+  and validated against OpenFOAM v1912 (`docs/function-objects.md`).
 
 ### Changed
 

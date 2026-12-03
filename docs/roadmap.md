@@ -72,7 +72,9 @@ Boundary conditions and schemes:
 
 Function objects (`functions` in `controlDict`, written to `postProcessing/`
 in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
-`residuals`, `yPlus`, `wallShearStress`.
+`solverInfo`/`residuals`, `yPlus` and `wallShearStress` are done
+([function-objects.md](function-objects.md)); next `probes`, `fieldAverage`,
+`surfaceFieldValue`, `fieldMinMax`.
 
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 

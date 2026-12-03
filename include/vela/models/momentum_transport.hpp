@@ -66,6 +66,10 @@ public:
     virtual void storeOldTimes() {}
     // Fields written at output times (nut, k, epsilon, ...).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
+    // A model field by name (nut, k, epsilon, omega, nuEff), or null.
+    virtual const fv::volScalarField* findField(const std::string& name) const {
+        return name == "nuEff" ? &nuEff() : nullptr;
+    }
 
     // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).

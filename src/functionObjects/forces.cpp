@@ -1,0 +1,264 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// forces and forceCoeffs: pressure and viscous forces and moments on a set
+// of patches, integrated on the device in one reduction.
+#include <cmath>
+#include <cstdio>
+#include <ostream>
+#include <stdexcept>
+
+#include "types.hpp"
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/io/notices.hpp"
+
+namespace vela::functionObjects {
+
+namespace {
+
+// Pressure and viscous force and moment sums; a plain struct for
+// parallel_sum_to.
+struct ForceSums {
+    Vec3 fp, fv, mp, mv;
+};
+VELA_HD inline ForceSums operator+(const ForceSums& a, const ForceSums& b) {
+    return {a.fp + b.fp, a.fv + b.fv, a.mp + b.mp, a.mv + b.mv};
+}
+
+// binData with one bin is the plain total; read its keys.
+void markBinData(const io::Dictionary& bd) {
+    for (const io::Entry* e : bd.entries()) e->markUsed();
+}
+
+std::string vec(const Host& h, const Vec3& v) { return "(" + h.num(v.x) + " " + h.num(v.y) + " " + h.num(v.z) + ")"; }
+
+Vec3 normalised(Vec3 v, const std::string& what) {
+    const scalar m = mag(v);
+    if (m <= 0) throw std::runtime_error(what + " must not be zero");
+    return v / m;
+}
+
+// Sums over the selected boundary faces (free function: nvcc does not allow
+// device lambdas in member functions with restricted access).
+void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar* pb, const scalar* nuEffb,
+                     const Tensor* gradUb, scalar rho, scalar pRef, Vec3 CofR, ForceSums* out) {
+    const label* fl = faces.data();
+    const label nInt = v.m.nInternalFaces;
+    parallel_sum_to<ForceSums>(
+        faces.size(),
+        VELA_LAMBDA(label i) {
+            const label f = fl[i];
+            const label b = f - nInt;
+            const Vec3 Sf = v.m.Sf[f];
+            // Pressure force rho*(p - pRef/rho)*Sf, pRef in dynamic units.
+            const Vec3 fP = (rho * pb[b] - pRef) * Sf;
+            // Sf & devRhoReff, devRhoReff = -rho nuEff dev(twoSymm(grad(U))).
+            const Tensor G = gradUb[b];
+            Tensor T = G + transpose(G);
+            const scalar t3 = tr(T) / scalar(3);
+            T.xx -= t3;
+            T.yy -= t3;
+            T.zz -= t3;
+            const Vec3 fV = dot(Sf, T) * (-rho * nuEffb[b]);
+            const Vec3 r = v.m.Cf[f] - CofR;
+            return ForceSums{fP, fV, cross(r, fP), cross(r, fV)};
+        },
+        out);
+}
+
+}  // namespace
+
+// ============================================================== Forces
+
+Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
+    : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
+    patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    pName_ = dict.getOrDefault<std::string>("p", "p");
+    UName_ = dict.getOrDefault<std::string>("U", "U");
+    const std::string rho = dict.getOrDefault<std::string>("rho", "rho");
+    if (rho != "rhoInf") {
+        throw std::runtime_error("function object " + name_ + ": rho " + rho +
+                                 ": the incompressible solvers have no density field; set \"rho rhoInf;\" and rhoInf");
+    }
+    rhoInf_ = dict.get<scalar>("rhoInf");
+    pRef_ = dict.getOrDefault<scalar>("pRef", 0);
+    if (dict.found("CofR")) {
+        CofR_ = dict.get<Vec3>("CofR");
+    } else if (dict.found("origin")) {
+        CofR_ = dict.get<Vec3>("origin");
+    } else if (const io::Dictionary* cs = dict.findDict("coordinateSystem")) {
+        CofR_ = cs->get<Vec3>("origin");
+    } else if (coeffs_) {
+        throw std::runtime_error("function object " + name_ + ": CofR (centre of rotation) is required");
+    }
+    // Options that change what is integrated stop the run rather than give
+    // different numbers.
+    if (dict.getOrDefault<bool>("porosity", false)) {
+        io::refuse("forcesPorosity", "functions/" + name_ + ": porosity forces are not supported yet");
+    }
+    if (dict.getOrDefault<bool>("directForceDensity", false)) {
+        io::refuse("forcesDirectForceDensity", "functions/" + name_ + ": directForceDensity is not supported yet");
+    }
+    if (const io::Dictionary* bd = dict.findDict("binData")) {
+        if (bd->getOrDefault<label>("nBin", 1) > 1) {
+            io::refuse("forcesBins", "functions/" + name_ + ": force bins (binData) are not supported yet");
+        }
+        markBinData(*bd);
+    }
+    if (dict.getOrDefault<bool>("writeFields", false)) {
+        io::notices().ignored(dict, "writeFields", "force and moment fields are not written");
+    }
+
+    if (coeffs_) {
+        magUInf_ = dict.get<scalar>("magUInf");
+        lRef_ = dict.get<scalar>("lRef");
+        Aref_ = dict.get<scalar>("Aref");
+        if (magUInf_ <= 0 || lRef_ <= 0 || Aref_ <= 0) {
+            throw std::runtime_error("function object " + name_ + ": magUInf, lRef and Aref must be positive");
+        }
+        // Axes: roll = drag, yaw = lift, pitch = side = lift x drag.
+        dragDir_ = normalised(dict.get<Vec3>("dragDir"), name_ + "/dragDir");
+        liftDir_ = normalised(dict.get<Vec3>("liftDir"), name_ + "/liftDir");
+        // OpenFOAM v1912 reads pitchAxis but uses liftDir x dragDir.
+        dict.findEntry("pitchAxis");
+        sideDir_ = cross(liftDir_, dragDir_);
+    }
+
+    std::vector<label> faces;
+    const auto& pl = host.context().patches();
+    for (label i : patches_) {
+        for (label k = 0; k < pl[i].size; ++k) faces.push_back(pl[i].start + k);
+    }
+    faces_.assign(faces);
+    sums_.resize(12);
+
+    host.log() << type() << " " << name_ << ":\n"
+               << "    rho: rhoInf\n"
+               << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
+    if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
+    host.log() << "    Not including porosity effects\n\n";
+}
+
+void Forces::calculate() {
+    const fv::volVectorField& U = host_.U();
+    if (UName_ != U.name()) throw std::runtime_error("function object " + name_ + ": no velocity field " + UName_);
+    const fv::volScalarField* p = host_.findScalarField(pName_);
+    if (!p) throw std::runtime_error("function object " + name_ + ": no pressure field " + pName_);
+    const fv::volScalarField& nuEff = host_.turbulence().nuEff();
+    const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    integrateForces(host_.context().view(), faces_, p->boundary().data(), nuEff.boundary().data(),
+                    gradU.boundary().data(), rhoInf_, pRef_, CofR_, reinterpret_cast<ForceSums*>(sums_.data()));
+    const std::vector<scalar> s = sums_.toHost();
+    forceP_ = {s[0], s[1], s[2]};
+    forceV_ = {s[3], s[4], s[5]};
+    momentP_ = {s[6], s[7], s[8]};
+    momentV_ = {s[9], s[10], s[11]};
+}
+
+// OpenFOAM v1912 writes the force and coefficient tables (and the log
+// summary) every time the function object executes; the write control only
+// affects field output, which these function objects do not have.
+void Forces::execute() {
+    calculate();
+    if (coeffs_) {
+        writeCoefficients();
+    } else {
+        writeForces();
+    }
+}
+
+void Forces::writeForces() {
+    std::ostream& log = host_.log();
+    const Vec3 F = forceP_ + forceV_, M = momentP_ + momentV_;
+    if (log_) {
+        log << "forces " << name_ << " write:\n"
+            << "    Sum of forces\n"
+            << "        Total    : " << vec(host_, F) << "\n"
+            << "        Pressure : " << vec(host_, forceP_) << "\n"
+            << "        Viscous  : " << vec(host_, forceV_) << "\n"
+            << "    Sum of moments\n"
+            << "        Total    : " << vec(host_, M) << "\n"
+            << "        Pressure : " << vec(host_, momentP_) << "\n"
+            << "        Viscous  : " << vec(host_, momentV_) << "\n\n\n";
+    }
+    const char* names[2] = {"force", "moment"};
+    const Vec3* vals[2][3] = {{&F, &forceP_, &forceV_}, {&M, &momentP_, &momentV_}};
+    for (int k = 0; k < 2; ++k) {
+        DatFile& f = file(names[k]);
+        if (!headerWritten_[k]) {
+            f.header(k == 0 ? "Force" : "Moment");
+            f.headerValue("CofR", f.fmt(CofR_));
+            f.os() << "#\n";
+            f.os()
+                << "# " << std::string("Time") + std::string(static_cast<std::size_t>(f.width() - 6), ' ')
+                << "\t(total_x total_y total_z)\t(pressure_x pressure_y pressure_z)\t(viscous_x viscous_y viscous_z)\n";
+            headerWritten_[k] = true;
+        }
+        f.time(host_.timeName());
+        f << *vals[k][0] << *vals[k][1] << *vals[k][2];
+        f.endRow();
+    }
+}
+
+void Forces::writeCoefficients() {
+    const scalar pDyn = scalar(0.5) * rhoInf_ * magUInf_ * magUInf_;
+    const scalar fScale = scalar(1) / (pDyn * Aref_);
+    const scalar mScale = fScale / lRef_;
+    const Vec3 axes[3] = {dragDir_, sideDir_, liftDir_};
+    // [total, pressure, viscous] for Cd, Cs, Cl, CmRoll, CmPitch, CmYaw.
+    scalar c[6][3];
+    for (int i = 0; i < 3; ++i) {
+        c[i][1] = dot(forceP_, axes[i]) * fScale;
+        c[i][2] = dot(forceV_, axes[i]) * fScale;
+        c[3 + i][1] = dot(momentP_, axes[i]) * mScale;
+        c[3 + i][2] = dot(momentV_, axes[i]) * mScale;
+    }
+    for (auto& r : c) r[0] = r[1] + r[2];
+    const scalar Cd = c[0][0], Cs = c[1][0], Cl = c[2][0];
+    const scalar CmRoll = c[3][0], CmPitch = c[4][0], CmYaw = c[5][0];
+    const scalar frontRear[6] = {Cd / 2 + CmRoll, Cd / 2 - CmRoll,  Cs / 2 + CmYaw,
+                                 Cs / 2 - CmYaw,  Cl / 2 + CmPitch, Cl / 2 - CmPitch};
+    static const char* names[6] = {"Cd", "Cs", "Cl", "CmRoll", "CmPitch", "CmYaw"};
+    static const char* frNames[6] = {"Cd(f)", "Cd(r)", "Cs(f)", "Cs(r)", "Cl(f)", "Cl(r)"};
+
+    if (log_) {
+        std::ostream& log = host_.log();
+        log << "forceCoeffs " << name_ << " execute:\n    Coefficients\n";
+        for (int i = 0; i < 6; ++i) {
+            log << "        " << names[i] << "       : " << host_.num(c[i][0]) << "\t(pressure: " << host_.num(c[i][1])
+                << "\tviscous: " << host_.num(c[i][2]) << ")\n";
+        }
+        for (int i = 0; i < 6; ++i) {
+            std::string n = frNames[i];
+            n.resize(9, ' ');
+            log << "        " << n << ": " << host_.num(frontRear[i]) << "\n";
+        }
+    }
+
+    DatFile& f = file("coefficient");
+    if (!headerWritten_[0]) {
+        f.header("Force coefficients");
+        f.headerValue("dragDir", f.fmt(dragDir_));
+        f.headerValue("sideDir", f.fmt(sideDir_));
+        f.headerValue("liftDir", f.fmt(liftDir_));
+        f.headerValue("rollAxis", f.fmt(dragDir_));
+        f.headerValue("pitchAxis", f.fmt(sideDir_));
+        f.headerValue("yawAxis", f.fmt(liftDir_));
+        f.headerValue("magUInf", f.fmt(magUInf_));
+        f.headerValue("lRef", f.fmt(lRef_));
+        f.headerValue("Aref", f.fmt(Aref_));
+        f.headerValue("CofR", f.fmt(CofR_));
+        f.os() << "#\n";
+        std::vector<std::string> cols(names, names + 6);
+        cols.insert(cols.end(), frNames, frNames + 6);
+        f.columns(cols);
+        headerWritten_[0] = true;
+    }
+    f.time(host_.timeName());
+    for (const auto& r : c) f << r[0];
+    for (scalar x : frontRear) f << x;
+    f.endRow();
+}
+
+}  // namespace vela::functionObjects
