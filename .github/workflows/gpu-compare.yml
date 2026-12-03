@@ -1,0 +1,197 @@
+# Head-to-head benchmark: VelaCFD vs brae (github.com/simd-ai/brae) on one rented A100.
+#
+# brae is AGPL-3.0. It is only cloned, built and run here as an unmodified binary;
+# none of its code is copied into VelaCFD.
+#
+#   1. build-vela, build-brae (free GitHub runners): compile both codes and generate
+#      identical OpenFOAM cases with blockMesh (ci/gpu/compare/prepare.sh).
+#   2. gpu (paid): rent one A100, run every case with both codes
+#      (ci/gpu/compare/run.sh), print the summary and raw logs, terminate.
+#
+# Runs only when a same-repo PR gets the "gpu-compare" label, or by manual dispatch.
+# Same cost guards as gpu-tests.yml: stall guard, job timeout, terminate in an
+# always() step, the reaper workflow, and the packet.ai budget.
+name: GPU compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      factors:
+        description: "Mesh refinement factors (1 = 12k cells, 3 = 110k, 9 = 1M, 20 = 4.9M)"
+        default: "1 3 9 20"
+      transient:
+        description: "Refinement factors for the pimpleFoam cases (empty = none)"
+        default: "3 9"
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-compare-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-compare' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+env:
+  BRAE_REPO: https://github.com/simd-ai/brae.git
+  BRAE_COMMIT: 8a5e8ded13d27d74e13342706ef9536687a20412
+  FACTORS: ${{ inputs.factors || '1 3 9 20' }}
+  TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '3 9' }}
+  STALL_SECONDS: 1200
+
+jobs:
+  build-vela:
+    if: >
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.label.name == 'gpu-compare')
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build VelaCFD
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
+          cmake -S . -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
+            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+          cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple
+      - name: Generate cases
+        run: |
+          apt-get install -y -qq --no-install-recommends \
+            -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
+            openfoam openfoam-examples >/dev/null
+          args=("$FACTORS"); [ -n "$TRANSIENT" ] && args+=(--transient "$TRANSIENT")
+          bash ci/gpu/compare/prepare.sh /opt/vela/cases "${args[@]}"
+      - name: Package
+        run: |
+          mkdir -p /opt/vela/pkg/build && cp /opt/vela/build/velaSimple /opt/vela/build/velaPimple /opt/vela/pkg/build/
+          mv /opt/vela/cases /opt/vela/pkg/cases
+          tar -C /opt/vela/pkg -czf vela-build.tgz build cases && ls -la vela-build.tgz
+      - uses: actions/upload-artifact@v4
+        with: { name: vela-build, path: vela-build.tgz, retention-days: 1, compression-level: 0 }
+
+  build-brae:
+    if: >
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.label.name == 'gpu-compare')
+    runs-on: ubuntu-24.04
+    # CUDA 13: brae's device-resident PCG loop needs it (12.x falls back to a host loop).
+    # The A100 pods' driver (580) supports CUDA 13.0.
+    container: nvidia/cuda:13.0.2-devel-ubuntu24.04
+    timeout-minutes: 240
+    steps:
+      - name: Build brae (unmodified, pinned commit)
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends \
+            git ca-certificates cmake build-essential libopenmpi-dev openmpi-bin libscotch-dev zlib1g-dev
+          git clone -q "$BRAE_REPO" /opt/brae-src && git -C /opt/brae-src checkout -q "$BRAE_COMMIT"
+          cmake -S /opt/brae-src -B /opt/brae-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=80
+          # About 210 compile jobs at up to 1 GB each: -j4 fits the 16 GB runner.
+          cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam
+      - name: Bundle binaries and CUDA libraries
+        run: |
+          b=/opt/brae-src/build; p=/opt/brae-pkg; mkdir -p $p/bin $p/lib
+          cp $b/brae $b/brae_pimpleFoam $p/bin/
+          # The pods run a CUDA 12 image: ship the CUDA 13 libraries brae links (not the
+          # driver's libcuda). OpenMPI and SCOTCH are installed on the pod from apt.
+          for f in $p/bin/*; do ldd "$f"; done | awk '/=> \//{print $3}' | sort -u |
+            grep -E '/cuda|lib(cu|nv)[^/]*$' | grep -vE 'libcuda\.so|libnvidia-' | xargs -r -I{} cp -L {} $p/lib/
+          { echo "brae $BRAE_COMMIT built with $(nvcc --version | tail -1)"; ls -la $p/bin $p/lib; } | tee $p/BUILD_INFO
+          tar -C $p -czf brae-bundle.tgz bin lib BUILD_INFO && ls -la brae-bundle.tgz
+      - uses: actions/upload-artifact@v4
+        with: { name: brae-bundle, path: brae-bundle.tgz, retention-days: 1, compression-level: 0 }
+
+  gpu:
+    needs: [build-vela, build-brae]
+    runs-on: ubuntu-latest
+    timeout-minutes: 170
+    env:
+      PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
+      PK: ci/gpu/packet.py
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci/gpu }
+      - uses: actions/download-artifact@v4
+        with: { name: vela-build }
+      - uses: actions/download-artifact@v4
+        with: { name: brae-bundle }
+
+      - name: Launch pod
+        id: launch
+        run: |
+          [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
+          echo "Wallet: \$$($PK wallet)"
+          want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
+          mkdir -p ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
+          kid=$($PK sshkey-add "$NAME" ~/.ssh/ci_key.pub)
+          echo "sshkey=$kid" >> "$GITHUB_OUTPUT"
+          if ! out=$($PK launch-any "$NAME" "$kid" "$want"); then
+            echo "::warning::No GPU capacity for '$want' right now; nothing was rented."
+            exit 0
+          fi
+          read -r id cents pname <<< "$out"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "Launched pod $id: $pname at $cents cents/hr"
+          $PK wait "$id" 600
+          read -r user ip port < <($PK conn "$id")
+          opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
+          echo "SSH=ssh $opts -p $port -o ServerAliveInterval=30 -o ServerAliveCountMax=4 $user@$ip" >> "$GITHUB_ENV"
+          echo "SCP=scp $opts -P $port" >> "$GITHUB_ENV"
+          echo "DEST=$user@$ip" >> "$GITHUB_ENV"
+
+      - name: Wait for SSH
+        if: steps.launch.outputs.id != ''
+        timeout-minutes: 6
+        run: |
+          for i in $(seq 1 30); do $SSH true && exit 0; sleep 10; done
+          echo "::error::pod never became reachable over SSH"; exit 1
+
+      - name: Wait for GPU
+        if: steps.launch.outputs.id != ''
+        timeout-minutes: 4
+        run: $SSH "timeout 180 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv"
+
+      - name: Run comparison
+        if: steps.launch.outputs.id != ''
+        timeout-minutes: 140
+        run: |
+          $SCP vela-build.tgz brae-bundle.tgz ci/gpu/compare/run.sh "$DEST:/tmp/"
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "timeout 8100 bash /tmp/run.sh"
+
+      - name: Fetch results
+        if: always() && steps.launch.outputs.id != ''
+        timeout-minutes: 5
+        run: |
+          mkdir -p results
+          $SCP -r "$DEST:/tmp/cmp-out/." results/ || echo "::warning::no results to fetch"
+          echo "== Summary"; cat results/summary.tsv || true
+          # Raw logs in the job log too (artifacts can't be read from everywhere).
+          for f in results/logs/*.log; do echo "==== RAW $(basename "$f")"; cat "$f"; done
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.launch.outputs.id != ''
+        with: { name: compare-results, path: results, retention-days: 14, if-no-files-found: ignore }
+
+      - name: Terminate pod
+        if: always()
+        run: |
+          id="${{ steps.launch.outputs.id }}"
+          rc=0
+          if [ -z "$id" ]; then
+            id=$($PK find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the packet.ai console."; exit 1; }
+          fi
+          if [ -n "$id" ]; then
+            $PK terminate "$id" || { sleep 30; $PK terminate "$id"; } || rc=1
+          else
+            echo "No pod named $NAME, nothing to terminate."
+          fi
+          kid="${{ steps.launch.outputs.sshkey }}"
+          [ -z "$kid" ] || $PK sshkey-del "$kid" || true
+          if [ $rc -ne 0 ]; then
+            echo "::error::FAILED TO TERMINATE pod $id. It is still billing; the reaper will retry, or terminate it in the packet.ai console."
+          fi
+          exit $rc

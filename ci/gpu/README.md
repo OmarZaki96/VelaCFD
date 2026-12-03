@@ -77,3 +77,24 @@ summary reports the GPU speedup in total and per iteration.
 With `PACKET_API_KEY` set: `packet.py wallet`, `packet.py pick 4090`,
 `packet.py find <name>`, `packet.py terminate <id>`, `packet.py reap 0` (terminates
 every CI pod now).
+
+## Comparison with brae
+
+`.github/workflows/gpu-compare.yml` runs VelaCFD and [brae](https://github.com/simd-ai/brae)
+(a single-GPU CUDA port of OpenFOAM solvers) on identical cases on one rented A100.
+Trigger it with the `gpu-compare` PR label or a manual dispatch. brae is AGPL-3.0: the
+workflow only clones, builds and runs it at a pinned commit; none of its code enters
+this repository.
+
+- Cases (`compare/prepare.sh`, built on the free runner with OpenFOAM's blockMesh,
+  binary mesh): pitzDaily laminar and kEpsilon at refinement 1, 3, 9 and 20 (12k, 110k,
+  1M and 4.9M cells), 100 SIMPLE iterations; pimpleFoam pitzDaily at 3 and 9, 40 steps.
+  No writes, no function objects, no residualControl.
+- `compare/run.sh` (on the pod) times each run from timestamped log lines: median
+  seconds per iteration over iterations 11 to 60, wall time, start-up (until the first
+  iteration), peak GPU memory (nvidia-smi), and final residuals. brae runs with
+  `BRAE_AMG_CACHE=0` (cold start-up), plus `BRAE_AMG_FP32=0` and
+  `BRAE_PRESSURE_CASE_SOLVER=1` variants at 1M cells.
+- The summary table and raw logs are printed in the job log and uploaded as the
+  `compare-results` artifact (14 days).
+
