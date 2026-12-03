@@ -17,6 +17,7 @@ jobs:
     timeout-minutes: 10
     env:
       PACKET_API_KEY: ${{ secrets.PACKET_API_KEY }}
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
     steps:
       - uses: actions/checkout@v4
         with: { sparse-checkout: ci/gpu }
@@ -24,3 +25,8 @@ jobs:
         run: |
           [ -n "$PACKET_API_KEY" ] || { echo "PACKET_API_KEY not set; nothing to do."; exit 0; }
           ci/gpu/packet.py reap 5400
+      - name: Terminate stale RunPod CI pods
+        if: always()
+        run: |
+          [ -n "$RUNPOD_API_KEY" ] || { echo "RUNPOD_API_KEY not set; nothing to do."; exit 0; }
+          ci/gpu/runpod.py reap 10800   # 3h: the compare job's own timeout is 170 min

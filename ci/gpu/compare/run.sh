@@ -1,0 +1,203 @@
+#!/usr/bin/env bash
+# Runs ON the GPU pod: VelaCFD vs brae on identical cases (prepared by prepare.sh).
+# Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
+# binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
+# Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
+# PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
+# changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars). Results: /tmp/cmp-out/{logs,summary.tsv}.
+# If VelaCFD crashes on the 1M canary, a gdb backtrace is saved (logs/vela-crash-gdb.log)
+# and only brae is run.
+set -uo pipefail
+SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
+OUT=/tmp/cmp-out; mkdir -p "$OUT/logs"
+VELA_BIN=/opt/vela/build; VELA_TAG=""; SKIP_VELA=""  # VELA_TAG labels the vela variant
+
+echo "== GPU"; timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || exit 1
+$SUDO mkdir -p /opt/vela /opt/brae && $SUDO chown "$(id -u)" /opt/vela /opt/brae
+tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
+tar -xzf /tmp/brae-bundle.tgz -C /opt/brae || exit 1
+echo "== Installing brae's runtime libraries (OpenMPI, SCOTCH)"
+$SUDO apt-get update -qq 2>&1 | grep -vi 'legacy trusted.gpg' | tail -3
+$SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  libopenmpi-dev openmpi-bin libscotch-dev zlib1g bsdutils python3 binutils gdb 2>&1 | tail -2
+export LD_LIBRARY_PATH=/opt/brae/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 OMPI_MCA_btl_vader_single_copy_mechanism=none
+cat /opt/brae/BUILD_INFO 2>/dev/null
+ldd /opt/brae/bin/brae | grep -i 'not found' && echo "WARNING: brae has missing libraries"
+
+# One run: label code case variant env... -> timestamped log, peak memory, summary row.
+# Each output line of the solver is prefixed with the wall-clock time it was read.
+runOne() {
+  local code=$1 name=$2 variant=$3; shift 3
+  [ "$code" = vela ] && [ -n "$VELA_TAG" ] && variant="${variant:+$variant-}$VELA_TAG"
+  local src=/opt/vela/cases/$name w=/tmp/cmp-run/$name tag="$name.$code${variant:+.$variant}"
+  local log="$OUT/logs/$tag.log" kind; kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
+  local cmd
+  case $code in
+    vela) [ "$kind" = transient ] && cmd="$VELA_BIN/velaPimple -case $w" || cmd="$VELA_BIN/velaSimple -case $w" ;;
+    brae) cmd="/opt/brae/bin/brae -case $w" ;;  # run with libcuda preloaded (see below)
+  esac
+  rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
+  echo "-- $tag: $* $cmd"
+  local base; base=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
+  # One nvidia-smi call per sample (its own -lms loop block-buffers into the file).
+  ( while :; do nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits 2>/dev/null | head -1; sleep 0.25; done ) > "$OUT/logs/$tag.mem" &
+  local mpid=$!
+  local t0=$EPOCHREALTIME
+  # Both codes flush their log after every iteration, so each line is timestamped as
+  # it is printed. stdin is /dev/null so a solver can't read the case list below.
+  env "$@" timeout "${CASE_TIMEOUT:-1200}" $cmd < /dev/null 2>&1 |
+    while IFS= read -r l; do printf '%s %s\n' "$EPOCHREALTIME" "$l"; done > "$log"
+  local rc=${PIPESTATUS[0]}
+  local t1=$EPOCHREALTIME
+  kill $mpid 2>/dev/null; wait $mpid 2>/dev/null
+  local peak; peak=$(sort -n "$OUT/logs/$tag.mem" | tail -1)
+  python3 - "$log" "$t0" "$t1" "$rc" "$base" "${peak:-0}" "$name" "$code" "${variant:--}" "$kind" <<'PY' >> "$OUT/summary.tsv"
+import re, statistics, sys
+log, t0, t1, rc, base, peak, name, code, variant, kind = sys.argv[1:]
+t0, t1 = float(t0), float(t1)
+times, res, exe, ncells, err = [], {}, None, "", ""
+for line in open(log, errors="replace"):
+    ts, _, text = line.rstrip("\n").partition(" ")
+    if re.match(r"^Time = ", text): times.append(float(ts))
+    m = re.search(r"Solving for (\w+), Initial residual = ([0-9.eE+-]+)", text)
+    if m: res[m.group(1)] = m.group(2)
+    m = re.match(r"^ExecutionTime = ([0-9.eE+-]+)", text)
+    if m: exe = float(m.group(1))
+    if ("FATAL" in text or "rror:" in text or "ERROR" in text) and not err: err = text.strip()[:80]
+gaps = [b - a for a, b in zip(times, times[1:])]
+win = gaps[10:60]  # gaps after iterations 11..60 (1-based)
+med = statistics.median(win) if win else float("nan")
+startup = (times[0] - t0) if times else float("nan")
+status = "ok" if rc == "0" else ("timeout" if rc == "124" else f"exit {rc}")
+row = [name, code, variant, kind, str(len(times)), f"{med:.5f}", f"{t1 - t0:.2f}", f"{startup:.2f}",
+       f"{exe:.2f}" if exe is not None else "-", str(int(peak) - int(base)),
+       res.get("p", "-"), res.get("Ux", "-"), res.get("Uy", "-"), res.get("k", "-"), res.get("epsilon", "-"),
+       status + (f" ({err})" if err and rc != "0" else "")]
+print("\t".join(row))
+PY
+  tail -n 1 "$OUT/summary.tsv"
+}
+
+command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
+printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\n' > "$OUT/summary.tsv"
+# The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
+# library, and it lacks some symbols brae binds directly (e.g. cuLaunchKernel_ptsz,
+# the per-thread-default-stream variants). VelaCFD is unaffected: its static CUDA
+# runtime looks every driver function up through cuGetProcAddress. For brae, build a
+# small preload library whose missing symbols jump to the function cuGetProcAddress
+# returns (with the per-thread-stream flag for *_ptsz/*_ptds), as the runtime does.
+# The forwarding libcuda also rejects CUDA graph conditional nodes ("API call is not
+# supported"), which brae's device-resident PCG loop and device Gauss-Seidel use.
+# BRAE_PCG_DEVICE=0 then selects its host-driven PCG loop (what a CUDA 12 build runs).
+# (brae still fails there: it needs real per-thread default-stream semantics.)
+# On a host with NVIDIA's own libcuda (e.g. RunPod) nothing is missing, no shim is built
+# and brae runs with its defaults (device-resident PCG).
+BRAE_ENV="BRAE_AMG_CACHE=0"
+makeCudaShim() {
+  command -v nm >/dev/null || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils >/dev/null 2>&1
+  local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
+  nm -D --defined-only "$lib" | awk '{print $3}' | sed 's/@.*//' | sort -u > /tmp/cu-have.txt
+  nm -D --undefined-only /opt/brae/bin/brae /opt/brae/bin/brae_pimpleFoam | awk '{print $2}' |
+    sed 's/@.*//' | grep -E '^cu[A-Z]' | sort -u | comm -23 - /tmp/cu-have.txt > /tmp/cu-missing.txt
+  echo "libcuda: $lib ($(wc -l < /tmp/cu-have.txt) symbols); missing for brae: $(tr '\n' ' ' < /tmp/cu-missing.txt)"
+  [ -s /tmp/cu-missing.txt ] || return 0
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1
+  {
+    echo '#include <dlfcn.h>'
+    echo '#include <stdio.h>'
+    echo '#include <string.h>'
+    echo 'typedef int (*gpa2_t)(const char*, void**, int, unsigned long long, int*);'
+    echo 'typedef int (*gpa1_t)(const char*, void**, int, unsigned long long);'
+    while read -r sym; do
+      echo "__attribute__((used)) static void* p_$sym;"
+      echo "__attribute__((naked)) void $sym(void) { __asm__(\"jmp *p_$sym(%rip)\"); }"
+    done < /tmp/cu-missing.txt
+    echo 'static void resolve(const char* sym, void** out) {'
+    echo '  char base[256]; strncpy(base, sym, 255); base[255] = 0;'
+    echo '  unsigned long long flags = 0; size_t n = strlen(base);'
+    echo '  if (n > 5 && (!strcmp(base + n - 5, "_ptsz") || !strcmp(base + n - 5, "_ptds"))) { base[n - 5] = 0; flags = 2; }'
+    echo '  n = strlen(base); while (n > 0 && base[n - 1] >= 0x30 && base[n - 1] <= 0x39) n--;'
+    echo '  if (n > 2 && base[n - 1] == 0x76 && base[n - 2] == 0x5f) base[n - 2] = 0;  /* drop _vN */'
+    echo '  gpa2_t g2 = (gpa2_t)dlsym(RTLD_DEFAULT, "cuGetProcAddress_v2");'
+    echo '  gpa1_t g1 = (gpa1_t)dlsym(RTLD_DEFAULT, "cuGetProcAddress");'
+    echo '  int rc = g2 ? g2(base, out, 13000, flags, 0) : g1 ? g1(base, out, 13000, flags) : -1;'
+    echo '  if (rc || !*out) fprintf(stderr, "cuda-shim: could not resolve %s (%s): %d\\n", sym, base, rc);'
+    echo '}'
+    echo '__attribute__((constructor)) static void init(void) {'
+    while read -r sym; do echo "  resolve(\"$sym\", &p_$sym);"; done < /tmp/cu-missing.txt
+    echo '}'
+  } > /tmp/cuda-shim.c
+  gcc -shared -fPIC -O1 -o /opt/brae/lib/libcuda-shim.so /tmp/cuda-shim.c "$lib" -ldl || { echo "cuda-shim build failed"; return 1; }
+  BRAE_ENV="$BRAE_ENV BRAE_PCG_DEVICE=0 LD_PRELOAD=/opt/brae/lib/libcuda-shim.so"
+}
+makeCudaShim
+echo "== brae smoke test"
+ldd /opt/brae/bin/brae | grep -iE 'cuda|nv|not found'
+ldconfig -p | grep -E 'libcuda\.so' | head -3
+env $BRAE_ENV /opt/brae/bin/brae -help < /dev/null 2>&1 | head -n 15
+echo "== GPU health check"
+# Some packet.ai A100s are degraded (2026-12-03: every synchronised GPU operation took
+# 1-2.5 ms instead of ~10 us, 1M cells ran at 0.23 s/it instead of 0.069). Time VelaCFD
+# on the 1M laminar case first and stop before the long runs if the GPU is that slow.
+if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
+  runOne vela pitzDailyLaminar_r9 canary
+  med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
+  if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (139|134|135)'; then
+    echo "== VelaCFD crashed on the canary: gdb backtrace"
+    rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r /opt/vela/cases/pitzDailyLaminar_r9 /tmp/cmp-run/
+    timeout 600 gdb -q -batch -ex run -ex bt -ex 'info threads' -ex 'thread apply all bt 8' \
+      --args "$VELA_BIN/velaSimple" -case /tmp/cmp-run/pitzDailyLaminar_r9 < /dev/null > "$OUT/logs/vela-crash-gdb.log" 2>&1
+    grep -vE '^(Time =|smoothSolver|GAMG|DILUPBiCG|PCG|ExecutionTime|time step continuity|$)' "$OUT/logs/vela-crash-gdb.log" | tail -n 60
+  fi
+  if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (1|139|134|135)'; then
+    # VelaCFD itself failed (not a slow GPU): still measure brae on this machine.
+    echo "VelaCFD failed on the canary; running brae only."
+    SKIP_VELA=1
+  elif awk -v m="$med" -v lim="${CANARY_MAX_S:-0.12}" 'BEGIN{exit !(m == "nan" || m > lim)}'; then
+    echo "DEGRADED GPU: VelaCFD 1M laminar took ${med} s/iteration (healthy A100: about 0.07). Stopping."
+    exit 3
+  fi
+fi
+echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
+has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
+# CASE_VARIANTS: "case:variant ..." copies of a case with the GAMG p solver changed
+# (VelaCFD only), run as <case>-<variant>. Variants: mixed (mixedPrecision yes),
+# pre1 (nPreSweeps 1), pcg (PCG preconditioned by GAMG, same tolerance and relTol).
+for cv in ${CASE_VARIANTS:-}; do
+  name=${cv%%:*}; v=${cv#*:}; src=/opt/vela/cases/$name; [ -d "$src" ] || continue
+  dst=$src-$v; cp -r "$src" "$dst"; f=$dst/system/fvSolution
+  head='(\n\s*"?p"?\s*\n\s*\{\s*\n\s*)solver\s+GAMG;'
+  case $v in
+    mixed) perl -0pi -e "s/$head/\${1}solver          GAMG;\n        mixedPrecision  yes;/" "$f" ;;
+    pre1)  perl -0pi -e "s/$head/\${1}solver          GAMG;\n        nPreSweeps      1;/" "$f" ;;
+    pcg)   perl -0pi -e "s/$head/\${1}solver          PCG;\n        preconditioner  { preconditioner GAMG; smoother GaussSeidel; }/" "$f" ;;
+  esac
+  if cmp -s "$src/system/fvSolution" "$f"; then
+    echo "WARNING: could not apply variant $v to $name"; rm -rf "$dst"; continue
+  fi
+  echo "-- $name-$v p solver:"; perl -0ne 'print $1 if /(\n\s*"?p"?\s*\n\s*\{.*?\n\s*\})/s' "$f"; echo
+  echo "$name-$v $(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
+done
+while read -r name kind; do
+  [ -n "$name" ] || continue
+  [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
+  case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
+  case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
+  has brae || continue
+  runOne brae "$name" "" $BRAE_ENV
+  if [ "$kind" = steady ] && [ "$name" = pitzDailyLaminar_r9 ]; then
+    runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
+    runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
+  fi
+done < /opt/vela/cases/cases.txt
+# EXTRA_RUNS: extra VelaCFD runs, ";"-separated "case variant VAR=value ...".
+if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
+  IFS=";" read -ra extra <<< "$EXTRA_RUNS"
+  for e in "${extra[@]}"; do
+    read -r xc xv xenv <<< "$e"; [ -n "$xc" ] || continue
+    runOne vela "$xc" "$xv" $xenv
+  done
+fi
+echo "== Summary"
+column -t -s $'\t' "$OUT/summary.tsv" 2>/dev/null || cat "$OUT/summary.tsv"
