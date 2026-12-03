@@ -75,9 +75,50 @@ PY
 
 command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
 printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\n' > "$OUT/summary.tsv"
-# brae calls CUDA driver API functions (cuLaunchKernel_ptsz, ...) that its binary
-# leaves to be resolved at run time; preload the driver library so they resolve.
-BRAE_ENV="BRAE_AMG_CACHE=0 LD_PRELOAD=libcuda.so.1"
+# The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
+# library, and it lacks some symbols brae binds directly (e.g. cuLaunchKernel_ptsz,
+# the per-thread-default-stream variants). VelaCFD is unaffected: its static CUDA
+# runtime looks every driver function up through cuGetProcAddress. For brae, build a
+# small preload library whose missing symbols jump to the function cuGetProcAddress
+# returns (with the per-thread-stream flag for *_ptsz/*_ptds), as the runtime does.
+BRAE_ENV="BRAE_AMG_CACHE=0"
+makeCudaShim() {
+  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev binutils >/dev/null 2>&1
+  local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
+  nm -D --defined-only "$lib" | awk '{print $3}' | sed 's/@.*//' | sort -u > /tmp/cu-have.txt
+  nm -D --undefined-only /opt/brae/bin/brae /opt/brae/bin/brae_pimpleFoam | awk '{print $2}' |
+    sed 's/@.*//' | grep -E '^cu[A-Z]' | sort -u | comm -23 - /tmp/cu-have.txt > /tmp/cu-missing.txt
+  echo "libcuda: $lib ($(wc -l < /tmp/cu-have.txt) symbols); missing for brae: $(tr '\n' ' ' < /tmp/cu-missing.txt)"
+  [ -s /tmp/cu-missing.txt ] || return 0
+  {
+    echo '#include <dlfcn.h>'
+    echo '#include <stdio.h>'
+    echo '#include <string.h>'
+    echo 'typedef int (*gpa2_t)(const char*, void**, int, unsigned long long, int*);'
+    echo 'typedef int (*gpa1_t)(const char*, void**, int, unsigned long long);'
+    while read -r sym; do
+      echo "__attribute__((used)) static void* p_$sym;"
+      echo "__attribute__((naked)) void $sym(void) { __asm__(\"jmp *p_$sym(%rip)\"); }"
+    done < /tmp/cu-missing.txt
+    echo 'static void resolve(const char* sym, void** out) {'
+    echo '  char base[256]; strncpy(base, sym, 255); base[255] = 0;'
+    echo '  unsigned long long flags = 0; size_t n = strlen(base);'
+    echo '  if (n > 5 && (!strcmp(base + n - 5, "_ptsz") || !strcmp(base + n - 5, "_ptds"))) { base[n - 5] = 0; flags = 2; }'
+    echo '  n = strlen(base); while (n > 0 && base[n - 1] >= 0x30 && base[n - 1] <= 0x39) n--;'
+    echo '  if (n > 2 && base[n - 1] == 0x76 && base[n - 2] == 0x5f) base[n - 2] = 0;  /* drop _vN */'
+    echo '  gpa2_t g2 = (gpa2_t)dlsym(RTLD_DEFAULT, "cuGetProcAddress_v2");'
+    echo '  gpa1_t g1 = (gpa1_t)dlsym(RTLD_DEFAULT, "cuGetProcAddress");'
+    echo '  int rc = g2 ? g2(base, out, 13000, flags, 0) : g1 ? g1(base, out, 13000, flags) : -1;'
+    echo '  if (rc || !*out) fprintf(stderr, "cuda-shim: could not resolve %s (%s): %d\\n", sym, base, rc);'
+    echo '}'
+    echo '__attribute__((constructor)) static void init(void) {'
+    while read -r sym; do echo "  resolve(\"$sym\", &p_$sym);"; done < /tmp/cu-missing.txt
+    echo '}'
+  } > /tmp/cuda-shim.c
+  gcc -shared -fPIC -O1 -o /opt/brae/lib/libcuda-shim.so /tmp/cuda-shim.c "$lib" -ldl || { echo "cuda-shim build failed"; return 1; }
+  BRAE_ENV="BRAE_AMG_CACHE=0 LD_PRELOAD=/opt/brae/lib/libcuda-shim.so"
+}
+makeCudaShim
 echo "== brae smoke test"
 ldd /opt/brae/bin/brae | grep -iE 'cuda|nv|not found'
 ldconfig -p | grep -E 'libcuda\.so' | head -3
