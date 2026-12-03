@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/io/notices.hpp"
+
 namespace vela::fv {
 
 namespace {
@@ -42,7 +44,11 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     std::string n = t[i];
     // Bounded variants of limited schemes (limitedLinear01 etc.) are
     // treated as their unbounded parent.
-    if (n.size() > 2 && n.compare(n.size() - 2, 2, "01") == 0) n.erase(n.size() - 2);
+    if (n.size() > 2 && n.compare(n.size() - 2, 2, "01") == 0) {
+        io::notices().approximated("system/fvSchemes", entry,
+                                   n + " is applied as " + n.substr(0, n.size() - 2) + " (no [0,1] bounding)");
+        n.erase(n.size() - 2);
+    }
     if (n.size() > 1 && n.back() == 'V' && n != "LUST") {
         s.vectorLimiter = true;
         n.pop_back();
@@ -83,6 +89,10 @@ GradScheme parseGradScheme(const std::string& entry) {
     GradScheme g;
     std::size_t i = 0;
     if (i < t.size() && (t[i] == "cellLimited" || t[i] == "cellMDLimited")) {
+        if (t[i] == "cellMDLimited")
+            io::notices().approximated("system/fvSchemes", entry,
+                                       "cellMDLimited is applied as cellLimited (one limiter per cell, not per "
+                                       "direction)");
         g.cellLimited = true;
         ++i;
         if (i < t.size() && t[i] == "minmod") ++i;  // limiter function (default)
@@ -90,9 +100,11 @@ GradScheme parseGradScheme(const std::string& entry) {
     if (i < t.size() && t[i] == "Gauss") {
         g.kind = GradScheme::Kind::gaussLinear;
         ++i;
-        if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear"))
+        if (i < t.size() && (t[i] == "linear" || t[i] == "pointLinear")) {
+            if (t[i] == "pointLinear")
+                io::notices().approximated("system/fvSchemes", entry, "Gauss pointLinear is evaluated as Gauss linear");
             ++i;
-        else if (i < t.size() && !g.cellLimited)
+        } else if (i < t.size() && !g.cellLimited)
             bad("grad", entry);
     } else if (i < t.size() && t[i] == "leastSquares") {
         g.kind = GradScheme::Kind::leastSquares;
@@ -171,6 +183,19 @@ DdtScheme parseDdtScheme(const std::string& entry) {
         bad("ddt", entry);
     }
     return d;
+}
+
+std::vector<std::string> supportedSchemes() {
+    return {
+        "ddtSchemes: steadyState, Euler, backward",
+        "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
+        "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, LUST "
+        "<grad>, "
+        "limitedLinear <k>, vanLeer, MUSCL, Minmod (and their V and 01 forms)",
+        "laplacianSchemes: Gauss linear <snGrad>",
+        "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",
+        "interpolationSchemes: linear",
+    };
 }
 
 }  // namespace vela::fv

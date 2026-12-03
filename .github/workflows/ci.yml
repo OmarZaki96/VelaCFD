@@ -80,7 +80,8 @@ jobs:
     # (Ubuntu's openfoam package), then checks that VelaCFD reads them and
     # that OpenFOAM (checkMesh, solver restarts) and ParaView's reader
     # (vtkOpenFOAMReader) accept the files VelaCFD writes; then runs
-    # velaSimple/velaPimple and OpenFOAM on the same cases and compares fields.
+    # vela and OpenFOAM on the same cases and compares fields (with must-fail
+    # controls and a determinism gate).
     name: OpenFOAM case compatibility
     runs-on: ubuntu-24.04
     steps:

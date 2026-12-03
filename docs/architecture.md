@@ -22,7 +22,7 @@ Change it in the same PR as any change to these rules.
 ## Layers
 
 ```
-apps/        solver executables velaSimple, velaPimple                (docs/solvers.md)
+apps/        executables vela, velaSimple, velaPimple                 (docs/solvers.md)
 solvers/     SIMPLE/PIMPLE algorithms, case field set-up and output    (docs/solvers.md)
 models/      momentum transport: laminar, RAS k-epsilon and k-omega SST, wall functions
 fv/          fields, boundary conditions, fvMatrix, fvc/fvm, schemes (docs/numerics.md)

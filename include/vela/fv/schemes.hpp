@@ -5,6 +5,7 @@
 // Discretisation schemes, parsed from OpenFOAM fvSchemes entry strings.
 
 #include <string>
+#include <vector>
 
 #include "vela/core/config.hpp"
 
@@ -77,5 +78,9 @@ struct DdtScheme {
     scalar psi = 0.9;  // CrankNicolson off-centering coefficient
 };
 DdtScheme parseDdtScheme(const std::string& entry);
+
+// Supported fvSchemes entries, one line per section ("divSchemes: Gauss
+// linear, ..."), for `vela -help`. Keep in step with the parsers above.
+std::vector<std::string> supportedSchemes();
 
 }  // namespace vela::fv
