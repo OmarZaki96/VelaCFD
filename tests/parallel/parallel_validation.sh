@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates for decomposed (-parallel) runs, against a real OpenFOAM
+# installation (decomposePar, reconstructPar, the OpenFOAM solvers run with
+# mpirun -parallel) and against VelaCFD's own serial run.
+#
+# For each case and decomposition:
+#   1. OpenFOAM: decomposePar, mpirun -np N <solver> -parallel, reconstructPar.
+#   2. VelaCFD : decomposePar, mpirun -np N vela -parallel -strict, reconstructPar
+#      (so the processor directories VelaCFD writes are read by OpenFOAM).
+#   3. The reconstructed VelaCFD fields must match OpenFOAM's parallel run and
+#      VelaCFD's serial run (tight linear-solver tolerances, 1e-6 relative).
+#   4. Must-fail control: nu changed by 0.1% in the VelaCFD copy must FAIL
+#      the comparison with OpenFOAM.
+# A determinism gate runs one decomposed case twice with binary output and
+# requires identical bytes in every processor directory; its control changes
+# nu by one unit in the last place and requires different bytes.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/parallel/parallel_validation.sh <build-dir> [work-dir]
+# MPIRUN overrides the launcher (default: mpirun --oversubscribe, plus
+# --allow-run-as-root when running as root).
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+SOLVERS=$(cd "$HERE/../solvers" && pwd)
+BUILD=$(cd "${1:?usage: parallel_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v pimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (pimpleFoam not found)"; exit 1; }
+command -v decomposePar >/dev/null || { echo "decomposePar not found"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/incompressible/simpleFoam/pitzDaily" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v pimpleFoam), launcher: $MPIRUN, work dir: $WORK"
+
+fd() { foamDictionary "$@" >/dev/null; }
+tight() {  # case, solver dictionary keys...
+    local c=$1; shift
+    for k in "$@"; do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+}
+newCase() {  # src dst
+    rm -rf "$2"
+    cp -r "$1" "$2"
+    chmod -R u+w "$2"
+    rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/processor*
+}
+decompDict() {  # case n "simpleCoeffs n"
+    cat > "$1/system/decomposeParDict" <<DICT
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $2;
+method simple;
+simpleCoeffs { n ($3); delta 0.001; }
+DICT
+}
+
+# --- cases: name ofSolver endTime "decomposition" n fields -------------------
+cases=()
+
+# Lid-driven cavity as a pimpleFoam case (PISO), pRefCell on processor 0.
+c="$WORK/cavity"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+fd -entry transportModel -add Newtonian "$c/constant/transportProperties"
+fd -entry "divSchemes/div((nuEff*dev2(T(grad(U)))))" -add "Gauss linear" "$c/system/fvSchemes"
+fd -entry PISO -remove "$c/system/fvSolution"
+fd -entry PIMPLE -add "{ nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }" "$c/system/fvSolution"
+fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-05; relTol 0; }' "$c/system/fvSolution"
+tight "$c" p pFinal U UFinal
+cases+=("cavity pimpleFoam 0.5 2_2_1 4 U p phi")
+cases+=("cavity pimpleFoam 0.5 1_3_1 3 U p phi")
+
+# Laminar pitzDaily (steady SIMPLEC, GAMG pressure, linearUpwind), cut across
+# the step and the shear layer.
+c3="$WORK/pitzDailyLaminar"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c3"
+fd -entry functions -remove "$c3/system/controlDict" || true
+fd -entry simulationType -set laminar "$c3/constant/turbulenceProperties"
+fd -entry nu -set 1e-3 "$c3/constant/transportProperties"
+rm -f "$c3"/0/{k,epsilon,omega,nut,nuTilda,f,v2}
+tight "$c3" p '"(U|k|epsilon|omega|f|v2)"'
+fd -entry endTime -set 30 "$c3/system/controlDict"
+fd -entry writeInterval -set 30 "$c3/system/controlDict"
+cases+=("pitzDailyLaminar simpleFoam 30 2_1_1 2 U p phi")
+cases+=("pitzDailyLaminar simpleFoam 30 4_1_1 4 U p phi")
+
+# pitzDaily k-epsilon from a non-uniform start (see tests/solvers), wall
+# functions on processor boundaries.
+c4s="$WORK/pitzDailyKEpsilonStart"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c4s"
+fd -entry functions -remove "$c4s/system/controlDict" || true
+tight "$c4s" p '"(U|k|epsilon|omega|f|v2)"'
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c4s/system/fvSchemes"
+fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c4s/system/fvSchemes"
+fd -entry endTime -set 3 "$c4s/system/controlDict"
+fd -entry writeInterval -set 3 "$c4s/system/controlDict"
+(cd "$c4s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyKEpsilonStart: simpleFoam failed"; tail "$c4s/log.simpleFoam"; exit 1; }
+c4="$WORK/pitzDailyKEpsilon"
+newCase "$c4s" "$c4"
+rm -rf "$c4/0" && cp -r "$c4s/3" "$c4/0" && rm -rf "$c4/0/uniform"
+cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c4/system/fvSchemes"
+fd -entry endTime -set 10 "$c4/system/controlDict"
+fd -entry writeInterval -set 10 "$c4/system/controlDict"
+cases+=("pitzDailyKEpsilon simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
+
+# --- run and compare -------------------------------------------------------------
+fail=0
+velaSerial() { "$BUILD/vela" -strict -case "$1" > "$1/log.vela" 2>&1; }
+velaParallel() {  # case n
+    (cd "$1" && $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1)
+}
+decomposed() {  # src dst decomposition n
+    newCase "$1" "$2"
+    (cd "$2" && blockMesh > log.blockMesh 2>&1)
+    decompDict "$2" "$4" "${3//_/ }"
+    (cd "$2" && decomposePar -force > log.decomposePar 2>&1) || { echo "decomposePar failed in $2"; exit 1; }
+}
+reconstruct() { (cd "$1" && reconstructPar -latestTime > log.reconstructPar 2>&1); }
+
+for entry in "${cases[@]}"; do
+    read -r name ofSolver t dec n fields <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    base="$WORK/$name"
+    tag="${name}_np${n}_${dec}"
+    of="$WORK/${tag}_openfoam"
+    v="$WORK/${tag}_vela"
+    vc="$WORK/${tag}_vela_control"
+    s="$WORK/${name}_vela_serial"
+    echo "== $name: $n processors ($dec), $ofSolver, t = $t"
+    decomposed "$base" "$of" "$dec" "$n"
+    decomposed "$base" "$v" "$dec" "$n"
+    decomposed "$base" "$vc" "$dec" "$n"
+    (cd "$of" && $MPIRUN -np "$n" $ofSolver -parallel > log.$ofSolver 2>&1) ||
+        { echo "  OpenFOAM $ofSolver -parallel failed"; tail "$of/log.$ofSolver"; exit 1; }
+    reconstruct "$of" || { echo "  reconstructPar (OpenFOAM) failed"; exit 1; }
+    if ! velaParallel "$v" "$n"; then
+        echo "  vela -parallel failed"; tail -20 "$v/log.vela"; fail=1; continue
+    fi
+    grep -q "^nProcs : $n" "$v/log.vela" || { echo "  vela did not run on $n processes"; fail=1; }
+    reconstruct "$v" || { echo "  reconstructPar of VelaCFD's processor directories failed"; tail "$v/log.reconstructPar"; fail=1; continue; }
+    echo "  vs OpenFOAM -parallel:"
+    python3 "$SOLVERS/compare_fields.py" "$v/$t" "$of/$t" 1e-6 $fields || fail=1
+    if [ ! -d "$s/$t" ]; then
+        newCase "$base" "$s"
+        (cd "$s" && blockMesh > log.blockMesh 2>&1)
+        velaSerial "$s" || { echo "  serial vela failed"; tail "$s/log.vela"; fail=1; continue; }
+    fi
+    echo "  vs VelaCFD serial:"
+    python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    b=$(grep -E "^deltaT|^Time =" "$of/log.$ofSolver" || true)
+    if [ "$a" = "$b" ]; then echo "  time steps: identical"; else echo "  time steps: DIFFER"; fail=1; fi
+    # Must-fail control.
+    python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
+    if velaParallel "$vc" "$n" && reconstruct "$vc"; then
+        if python3 "$SOLVERS/compare_fields.py" "$vc/$t" "$of/$t" 1e-6 $fields > "$vc/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+            cat "$vc/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "  must-fail control run failed"; fail=1
+    fi
+done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gate: decomposed pitzDaily k-epsilon on 4 processes twice with
+# binary output: identical bytes in every processor directory; one ULP in nu
+# gives different bytes.
+d="$WORK/determinism"
+for k in 1 2 ulp; do
+    decomposed "$c4" "$d$k" 2_2_1 4
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+python3 "$SOLVERS/perturb_nu.py" "${d}ulp" ulp
+echo "== determinism (pitzDailyKEpsilon, 4 processes, binary output)"
+dfail=0
+for k in 1 2 ulp; do velaParallel "$d$k" 4 || { echo "  run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+else
+    same=1
+    for p in 0 1 2 3; do diff -r "${d}1/processor$p/10" "${d}2/processor$p/10" > /dev/null || same=0; done
+    if [ "$same" = 1 ]; then echo "  repeated run: identical bytes"; else echo "  repeated run: DIFFERENT bytes"; fail=1; fi
+    if diff -r -q "${d}1/processor0/10" "${d}ulp/processor0/10" > /dev/null; then
+        echo "  1-ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+    else
+        echo "  1-ULP control: different bytes (as required)"
+    fi
+fi
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all parallel validation checks passed"
