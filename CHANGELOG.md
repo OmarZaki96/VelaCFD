@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvOptions (`constant/fvOptions` or `system/fvOptions`) for the momentum
+  and turbulence equations: `scalar/vectorSemiImplicitSource`,
+  `scalar/vectorFixedValueConstraint`, `meanVelocityForce`, `limitVelocity`,
+  `velocityDampingConstraint`, `explicitPorositySource` (DarcyForchheimer,
+  fixedCoeff, powerLaw), `actuationDiskSource` and `rotorDisk`, with
+  `all`/`cellZone`/`cellSet`/`points` selections and time limits.
+- MRF zones (`constant/MRFProperties`) in simpleFoam and pimpleFoam cases.
+- `tests/fvOptions/openfoam_validation.sh`: every option and MRF against
+  OpenFOAM v1912, with a must-fail control per case
+  (`docs/fv-options.md`).
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
@@ -42,8 +52,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (often misspelt keywords, with a "did you mean" hint) are reported after
   setup and after the first iteration; `-notices all` lists everything and
   `-strict` stops on ignored or unread settings.
-- Named refusals (`unsupported [...]`, exit code 2) for active fvOptions,
-  fvModels or fvConstraints, MRF, dynamic meshes, decomposed-only cases,
+- Named refusals (`unsupported [...]`, exit code 2) for active
+  OpenFOAM.org fvModels or fvConstraints, dynamic meshes, decomposed-only cases,
   `-parallel` and unsupported applications.
 - Validation gates: every tight OpenFOAM comparison has a must-fail control
   (nu changed by 0.1% must fail the comparison), and a determinism gate

@@ -110,16 +110,16 @@ static void testCaseSupport() {
     CHECK(findNotice(NoticeKind::ignored, "functions/forces1") == nullptr);
     CHECK(findNotice(NoticeKind::ignored, "libs") != nullptr);
 
-    // Inactive fvOptions entries are fine; active ones stop the run.
-    writeText(dir / "constant/fvOptions", hdr + "src { type meanVelocityForce; active false; }\n");
-    CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
+    // fvOptions and MRFProperties are read by the solvers; OpenFOAM.org
+    // fvModels files stop the run when they have active entries.
     writeText(dir / "constant/fvOptions", hdr + "src { type meanVelocityForce; }\n");
-    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "fvOptions");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
     std::filesystem::remove(dir / "constant/fvOptions");
-
-    writeText(dir / "constant/MRFProperties", hdr + "MRF1 { cellZone rotor; active yes; }\n");
-    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "MRF");
-    std::filesystem::remove(dir / "constant/MRFProperties");
+    writeText(dir / "constant/fvModels", hdr + "src { type actuationDisk; active false; }\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
+    writeText(dir / "constant/fvModels", hdr + "src { type actuationDisk; }\n");
+    CHECK(refusalCode([&] { checkCaseSupport(c, control); }) == "fvModels");
+    std::filesystem::remove(dir / "constant/fvModels");
 
     writeText(dir / "constant/dynamicMeshDict", hdr + "dynamicFvMesh staticFvMesh;\n");
     CHECK(refusalCode([&] { checkCaseSupport(c, control); }).empty());
