@@ -159,6 +159,10 @@ public:
     }
     bool assignable() const override { return kind_ != Kind::fixedValue; }
     bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
+    // inletOutlet and outletInlet (and freestream) start from the file's
+    // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
+    // is not known until the first update.
+    bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;

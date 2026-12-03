@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
+  SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
+  maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
+  kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
+  nutLowReWallFunction.
+
+### Fixed
+
+- `inletOutlet`, `outletInlet` and `freestream` conditions start from the
+  file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
+  with backflow at an outlet begin from the written state.
+
 ## [0.2.0] - 2026-12-03
 
 ### Added

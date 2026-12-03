@@ -143,6 +143,8 @@ label addProcessorCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeome
     for (const auto& p : patches) {
         if (cp.patchGhostStart.at(p.patchi) >= 0) throw std::logic_error("processor patch coupled twice");
         cp.patchGhostStart[p.patchi] = offset + p.ghostStart;
+        if (cp.patchNeighbProc.empty()) cp.patchNeighbProc.assign(mesh.patches.size(), -1);
+        cp.patchNeighbProc[p.patchi] = p.neighbProcNo;
         for (label k = 0; k < p.size; ++k) {
             const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
             // processorFvPatch::makeWeights and ::delta (the neighbour's

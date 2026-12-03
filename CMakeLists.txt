@@ -86,6 +86,10 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_ops.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
+  src/models/realizable_ke.cpp
+  src/models/spalart_allmaras.cpp
+  src/models/les.cpp
+  src/models/des.cpp
   src/models/k_omega_sst.cpp
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
