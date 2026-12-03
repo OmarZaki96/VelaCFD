@@ -48,6 +48,8 @@ env:
   TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '3 9' }}
   PROVIDER: ${{ inputs.provider || (github.event.label.name == 'gpu-compare' && 'packet') || 'runpod' }}
   STALL_SECONDS: 1200
+  # Last VelaCFD main commit benchmarked on an A100 (packet.ai, 2026-12-03).
+  VELA_FALLBACK_REF: 9ef97a32fa0f17a03f3641e8816b7a95f8e4328e
 
 jobs:
   build-vela:
@@ -66,6 +68,15 @@ jobs:
           cmake -S . -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
             -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple
+      - name: Build the last benchmarked VelaCFD as a fallback
+        # Used only if the current build crashes on the GPU (see run.sh).
+        run: |
+          apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+          mkdir -p /opt/vela/fb && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$VELA_FALLBACK_REF" |
+            tar -xz -C /opt/vela/fb --strip-components=1
+          cmake -S /opt/vela/fb -B /opt/vela/fbbuild -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
+            -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+          cmake --build /opt/vela/fbbuild -j"$(nproc)" --target velaSimple velaPimple
       - name: Generate cases
         run: |
           apt-get install -y -qq --no-install-recommends \
@@ -75,9 +86,12 @@ jobs:
           bash ci/gpu/compare/prepare.sh /opt/vela/cases "${args[@]}"
       - name: Package
         run: |
-          mkdir -p /opt/vela/pkg/build && cp /opt/vela/build/velaSimple /opt/vela/build/velaPimple /opt/vela/pkg/build/
+          mkdir -p /opt/vela/pkg/build /opt/vela/pkg/build-fallback
+          cp /opt/vela/build/velaSimple /opt/vela/build/velaPimple /opt/vela/pkg/build/
+          cp /opt/vela/fbbuild/velaSimple /opt/vela/fbbuild/velaPimple /opt/vela/pkg/build-fallback/
+          echo "$VELA_FALLBACK_REF" > /opt/vela/pkg/build-fallback/REF
           mv /opt/vela/cases /opt/vela/pkg/cases
-          tar -C /opt/vela/pkg -czf vela-build.tgz build cases && ls -la vela-build.tgz
+          tar -C /opt/vela/pkg -czf vela-build.tgz build build-fallback cases && ls -la vela-build.tgz
       - uses: actions/upload-artifact@v4
         with: { name: vela-build, path: vela-build.tgz, retention-days: 1, compression-level: 0 }
 

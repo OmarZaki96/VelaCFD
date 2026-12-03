@@ -3,9 +3,12 @@
 # Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
 # Env: CASE_TIMEOUT (s per run, default 1200). Results: /tmp/cmp-out/{logs,summary.tsv}.
+# If the bundle has build-fallback/ (VelaCFD at the last benchmarked commit) and the current
+# build crashes on the 1M canary, a gdb backtrace is saved and the fallback build is used.
 set -uo pipefail
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 OUT=/tmp/cmp-out; mkdir -p "$OUT/logs"
+VELA_BIN=/opt/vela/build; VELA_TAG=""
 
 echo "== GPU"; timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || exit 1
 $SUDO mkdir -p /opt/vela /opt/brae && $SUDO chown "$(id -u)" /opt/vela /opt/brae
@@ -13,8 +16,8 @@ tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
 tar -xzf /tmp/brae-bundle.tgz -C /opt/brae || exit 1
 echo "== Installing brae's runtime libraries (OpenMPI, SCOTCH)"
 $SUDO apt-get update -qq 2>&1 | grep -vi 'legacy trusted.gpg' | tail -3
-$SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-  libopenmpi-dev openmpi-bin libscotch-dev zlib1g bsdutils 2>&1 | tail -2
+$SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+  libopenmpi-dev openmpi-bin libscotch-dev zlib1g bsdutils python3 binutils gdb 2>&1 | tail -2
 export LD_LIBRARY_PATH=/opt/brae/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1 OMPI_MCA_btl_vader_single_copy_mechanism=none
 cat /opt/brae/BUILD_INFO 2>/dev/null
@@ -24,11 +27,12 @@ ldd /opt/brae/bin/brae | grep -i 'not found' && echo "WARNING: brae has missing 
 # Each output line of the solver is prefixed with the wall-clock time it was read.
 runOne() {
   local code=$1 name=$2 variant=$3; shift 3
+  [ "$code" = vela ] && [ -n "$VELA_TAG" ] && variant="${variant:+$variant-}$VELA_TAG"
   local src=/opt/vela/cases/$name w=/tmp/cmp-run/$name tag="$name.$code${variant:+.$variant}"
   local log="$OUT/logs/$tag.log" kind; kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
   local cmd
   case $code in
-    vela) [ "$kind" = transient ] && cmd="/opt/vela/build/velaPimple -case $w" || cmd="/opt/vela/build/velaSimple -case $w" ;;
+    vela) [ "$kind" = transient ] && cmd="$VELA_BIN/velaPimple -case $w" || cmd="$VELA_BIN/velaSimple -case $w" ;;
     brae) cmd="/opt/brae/bin/brae -case $w" ;;  # run with libcuda preloaded (see below)
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
@@ -89,14 +93,14 @@ printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartu
 # and brae runs with its defaults (device-resident PCG).
 BRAE_ENV="BRAE_AMG_CACHE=0"
 makeCudaShim() {
-  command -v nm >/dev/null || $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils >/dev/null 2>&1
+  command -v nm >/dev/null || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils >/dev/null 2>&1
   local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
   nm -D --defined-only "$lib" | awk '{print $3}' | sed 's/@.*//' | sort -u > /tmp/cu-have.txt
   nm -D --undefined-only /opt/brae/bin/brae /opt/brae/bin/brae_pimpleFoam | awk '{print $2}' |
     sed 's/@.*//' | grep -E '^cu[A-Z]' | sort -u | comm -23 - /tmp/cu-have.txt > /tmp/cu-missing.txt
   echo "libcuda: $lib ($(wc -l < /tmp/cu-have.txt) symbols); missing for brae: $(tr '\n' ' ' < /tmp/cu-missing.txt)"
   [ -s /tmp/cu-missing.txt ] || return 0
-  $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends gcc libc6-dev >/dev/null 2>&1
   {
     echo '#include <dlfcn.h>'
     echo '#include <stdio.h>'
@@ -137,6 +141,16 @@ echo "== GPU health check"
 if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
   runOne vela pitzDailyLaminar_r9 canary
   med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
+  if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (139|134|135)' && [ -x /opt/vela/build-fallback/velaSimple ]; then
+    echo "== VelaCFD crashed on the canary: gdb backtrace, then the fallback build ($(cat /opt/vela/build-fallback/REF 2>/dev/null))"
+    rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r /opt/vela/cases/pitzDailyLaminar_r9 /tmp/cmp-run/
+    timeout 600 gdb -q -batch -ex run -ex bt -ex 'info threads' -ex 'thread apply all bt 8' \
+      --args "$VELA_BIN/velaSimple" -case /tmp/cmp-run/pitzDailyLaminar_r9 < /dev/null > "$OUT/logs/vela-crash-gdb.log" 2>&1
+    grep -vE '^(Time =|smoothSolver|GAMG|DILUPBiCG|PCG|ExecutionTime|time step continuity|$)' "$OUT/logs/vela-crash-gdb.log" | tail -n 60
+    VELA_BIN=/opt/vela/build-fallback; VELA_TAG="fb$(head -c 7 /opt/vela/build-fallback/REF 2>/dev/null)"
+    runOne vela pitzDailyLaminar_r9 canary
+    med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
+  fi
   if awk -v m="$med" -v lim="${CANARY_MAX_S:-0.12}" 'BEGIN{exit !(m == "nan" || m > lim)}'; then
     echo "DEGRADED GPU: VelaCFD 1M laminar took ${med} s/iteration (healthy A100: about 0.07). Stopping."
     exit 3
