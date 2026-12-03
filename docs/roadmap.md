@@ -21,7 +21,7 @@ the overview.
   backwardFacingStep2D. About 18x one OpenFOAM core on a 1M-cell laminar
   pitzDaily on an A100 ([solvers.md](solvers.md#performance)).
 
-## 0.2: trust, speed and the everyday boundary conditions
+## 0.2: trust, speed and the everyday boundary conditions (released)
 
 Trust and usability:
 
@@ -73,12 +73,17 @@ Boundary conditions and schemes:
 
 Function objects (`functions` in `controlDict`, written to `postProcessing/`
 in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
-`solverInfo`/`residuals`, `yPlus` and `wallShearStress` are done
-([function-objects.md](function-objects.md)); next `probes`, `fieldAverage`,
-`surfaceFieldValue`, `fieldMinMax`.
+`solverInfo`/`residuals`, `yPlus` and `wallShearStress`
+([function-objects.md](function-objects.md)).
+
+Moved to 0.3: CUDA graphs over the whole SIMPLE/PIMPLE loop, the GAMG
+hierarchy cache with a prepare-only option, fewer bytes per cell in the
+momentum smoother, and the function objects `probes`, `fieldAverage`,
+`surfaceFieldValue` and `fieldMinMax`.
 
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 
+- The 0.2 items listed above as moved.
 - `cyclic` and `cyclicAMI` patches.
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
