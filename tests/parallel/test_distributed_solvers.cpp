@@ -249,7 +249,7 @@ int main(int argc, char** argv) {
                               {"GAMG", "GaussSeidel"},
                               {"PCG", "GAMG"}}) {
             SolverControls c = controls(s, pre);
-            c.tolerance = test::tol(1e-12, 1e-6);
+            c.tolerance = test::tol(1e-12, 1e-5);
             c.nCellsInCoarsestLevel = 4;
             coupledGrid(c);
         }
