@@ -349,7 +349,8 @@ public:
     SemiImplicitSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
         : FvOption(std::move(name), std::move(type), dict, host) {
         sel_.read(coeffs(), host_);
-        const std::string vm = coeffs().get<std::string>("volumeMode");
+        const io::Dictionary& cd = coeffs();
+        const std::string vm = cd.get<std::string>("volumeMode");
         if (vm == "absolute") {
             VDash_ = sel_.V;
         } else if (vm != "specific") {

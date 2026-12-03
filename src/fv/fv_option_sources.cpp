@@ -27,8 +27,6 @@ constexpr double kPi = 3.14159265358979323846;
 inline double degToRad(double d) { return d * kPi / 180.0; }
 inline double radToDeg(double r) { return r * 180.0 / kPi; }
 
-VELA_HD inline Tensor diagTensor(const Vec3& d) { return {d.x, 0, 0, 0, d.y, 0, 0, 0, d.z}; }
-
 // sum_k d_k e_k e_k^T: a diagonal tensor given in the axes (e1, e2, e3).
 Tensor toGlobal(const Vec3& d, const Vec3& e1, const Vec3& e2, const Vec3& e3) {
     return d.x * outer(e1, e1) + d.y * outer(e2, e2) + d.z * outer(e3, e3);
@@ -477,7 +475,8 @@ public:
         logOutput();
     }
 
-private:
+    // Public because nvcc does not allow device lambdas inside private
+    // member functions.
     void logOutput() {
         const label n = sel_.size();
         const RotorCell* rc = cells_.data();
@@ -498,6 +497,7 @@ private:
                   << "    Effective lift = " << host_.num(lift) << "\n";
     }
 
+private:
     void readProfiles(const io::Dictionary& pd) {
         std::vector<ProfileTable> tabs;
         std::vector<scalar> aoa, cd, cl;
