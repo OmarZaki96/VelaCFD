@@ -8,7 +8,7 @@
 set -uo pipefail
 SUDO=""; [ "$(id -u)" -ne 0 ] && SUDO="sudo"
 OUT=/tmp/cmp-out; mkdir -p "$OUT/logs"
-VELA_BIN=/opt/vela/build; VELA_TAG=""
+VELA_BIN=/opt/vela/build; VELA_TAG=""; SKIP_VELA=""
 
 echo "== GPU"; timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || exit 1
 $SUDO mkdir -p /opt/vela /opt/brae && $SUDO chown "$(id -u)" /opt/vela /opt/brae
@@ -151,7 +151,11 @@ if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
     runOne vela pitzDailyLaminar_r9 canary
     med=$(tail -n 1 "$OUT/summary.tsv" | cut -f6)
   fi
-  if awk -v m="$med" -v lim="${CANARY_MAX_S:-0.12}" 'BEGIN{exit !(m == "nan" || m > lim)}'; then
+  if tail -n 1 "$OUT/summary.tsv" | grep -qE 'exit (1|139|134|135)'; then
+    # VelaCFD itself failed (not a slow GPU): still measure brae on this machine.
+    echo "VelaCFD failed on the canary; running brae only."
+    SKIP_VELA=1
+  elif awk -v m="$med" -v lim="${CANARY_MAX_S:-0.12}" 'BEGIN{exit !(m == "nan" || m > lim)}'; then
     echo "DEGRADED GPU: VelaCFD 1M laminar took ${med} s/iteration (healthy A100: about 0.07). Stopping."
     exit 3
   fi
@@ -160,10 +164,10 @@ echo "== Runs"
 while read -r name kind; do
   [ -n "$name" ] || continue
   if [ "$kind" = transient ]; then
-    runOne vela "$name" ""
+    [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
     runOne brae "$name" "" $BRAE_ENV
   else
-    runOne vela "$name" ""
+    [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
     runOne brae "$name" "" $BRAE_ENV
     if [ "$name" = pitzDailyLaminar_r9 ]; then
       runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
