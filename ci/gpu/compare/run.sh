@@ -3,7 +3,8 @@
 # Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
 # Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
-# PROFILE_CASES (cases also run with VELA_PROFILE=1). Results: /tmp/cmp-out/{logs,summary.tsv}.
+# PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
+# changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars). Results: /tmp/cmp-out/{logs,summary.tsv}.
 # If the bundle has build-fallback/ (VelaCFD at the last benchmarked commit) and the current
 # build crashes on the 1M canary, a gdb backtrace is saved and the fallback build is used.
 set -uo pipefail
@@ -163,11 +164,29 @@ if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
 fi
 echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
 has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
-has vela || SKIP_VELA=1
+# CASE_VARIANTS: "case:variant ..." copies of a case with the GAMG p solver changed
+# (VelaCFD only), run as <case>-<variant>. Variants: mixed (mixedPrecision yes),
+# pre1 (nPreSweeps 1), pcg (PCG preconditioned by GAMG, same tolerance and relTol).
+for cv in ${CASE_VARIANTS:-}; do
+  name=${cv%%:*}; v=${cv#*:}; src=/opt/vela/cases/$name; [ -d "$src" ] || continue
+  dst=$src-$v; cp -r "$src" "$dst"; f=$dst/system/fvSolution
+  head='(\n\s*"?p"?\s*\n\s*\{\s*\n\s*)solver\s+GAMG;'
+  case $v in
+    mixed) perl -0pi -e "s/$head/\${1}solver          GAMG;\n        mixedPrecision  yes;/" "$f" ;;
+    pre1)  perl -0pi -e "s/$head/\${1}solver          GAMG;\n        nPreSweeps      1;/" "$f" ;;
+    pcg)   perl -0pi -e "s/$head/\${1}solver          PCG;\n        preconditioner  { preconditioner GAMG; smoother GaussSeidel; }/" "$f" ;;
+  esac
+  if cmp -s "$src/system/fvSolution" "$f"; then
+    echo "WARNING: could not apply variant $v to $name"; rm -rf "$dst"; continue
+  fi
+  echo "-- $name-$v p solver:"; perl -0ne 'print $1 if /(\n\s*"?p"?\s*\n\s*\{.*?\n\s*\})/s' "$f"; echo
+  echo "$name-$v $(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
+done
 while read -r name kind; do
   [ -n "$name" ] || continue
   [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
   case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
+  case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
   has brae || continue
   runOne brae "$name" "" $BRAE_ENV
   if [ "$kind" = steady ] && [ "$name" = pitzDailyLaminar_r9 ]; then
@@ -175,5 +194,13 @@ while read -r name kind; do
     runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
   fi
 done < /opt/vela/cases/cases.txt
+# EXTRA_RUNS: extra VelaCFD runs, ";"-separated "case variant VAR=value ...".
+if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
+  IFS=";" read -ra extra <<< "$EXTRA_RUNS"
+  for e in "${extra[@]}"; do
+    read -r xc xv xenv <<< "$e"; [ -n "$xc" ] || continue
+    runOne vela "$xc" "$xv" $xenv
+  done
+fi
 echo "== Summary"
 column -t -s $'\t' "$OUT/summary.tsv" 2>/dev/null || cat "$OUT/summary.tsv"

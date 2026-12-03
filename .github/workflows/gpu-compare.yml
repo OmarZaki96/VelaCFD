@@ -33,6 +33,9 @@ on:
       profile_cases:
         description: "Cases also run with VELA_PROFILE=1 (e.g. pitzDailyLaminar_r9)"
         default: ""
+      case_variants:
+        description: "VelaCFD case variants, e.g. 'pitzDailyLaminar_r9:mixed' (mixed, pre1, pcg)"
+        default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
         default: "runpod"
@@ -53,17 +56,24 @@ concurrency:
 env:
   BRAE_REPO: https://github.com/simd-ai/brae.git
   BRAE_COMMIT: 8a5e8ded13d27d74e13342706ef9536687a20412
-  FACTORS: ${{ inputs.factors || '1 3 9 20' }}
-  TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '3 9' }}
+  FACTORS: ${{ inputs.factors || '1 9' }}  # TEMP
+  TRANSIENT: ${{ github.event_name == 'workflow_dispatch' && inputs.transient || '' }}  # TEMP
   PROVIDER: ${{ inputs.provider || (github.event.label.name == 'gpu-compare' && 'packet') || 'runpod' }}
   STALL_SECONDS: 1200
   # Last VelaCFD main commit benchmarked on an A100 (packet.ai, 2026-12-03).
   VELA_FALLBACK_REF: 9ef97a32fa0f17a03f3641e8816b7a95f8e4328e
   # Optional: benchmark VelaCFD from this commit instead of the PR (e.g. an unmerged fix),
   # which codes run, and which cases also get a VELA_PROFILE=1 pass.
-  VELA_REF: ${{ inputs.vela_ref || '76be8280e30ad8de9dfc996bb4a5cf3c8d085802' }}  # TEMP: PR #37 fix
-  RUN_CODES: ${{ inputs.codes || 'vela brae' }}  # TEMP
-  PROFILE_CASES: ${{ inputs.profile_cases || '' }}
+  VELA_REF: ${{ inputs.vela_ref || '020ba14dcee4eec208e8a550063ef47af719fd49' }}  # TEMP: main for the speed thread
+  RUN_CODES: ${{ inputs.codes || 'vela' }}  # TEMP
+  PROFILE_CASES: ${{ inputs.profile_cases || 'pitzDailyLaminar_r1 pitzDailyLaminar_r9 pitzDailyLaminar_r9-mixed pitzDailyLaminar_r9-pre1 pitzDailyLaminar_r9-pcg' }}  # TEMP
+  CASE_VARIANTS: ${{ inputs.case_variants || 'pitzDailyLaminar_r9:mixed pitzDailyLaminar_r9:pre1 pitzDailyLaminar_r9:pcg' }}  # TEMP
+  EXTRA_RUNS: >-
+    pitzDailyLaminar_r1 prof2 VELA_PROFILE=2;
+    pitzDailyLaminar_r1 fuse1024 VELA_GAMG_FUSE_CELLS=1024;
+    pitzDailyLaminar_r1 fuse1024-prof1 VELA_GAMG_FUSE_CELLS=1024 VELA_PROFILE=1;
+    pitzDailyLaminar_r1 fuse0 VELA_GAMG_FUSE_CELLS=0;
+    pitzDailyLaminar_r1 fuse0-prof1 VELA_GAMG_FUSE_CELLS=0 VELA_PROFILE=1
 
 jobs:
   build-vela:
@@ -233,7 +243,7 @@ jobs:
         timeout-minutes: 140
         run: |
           $SCP vela-build.tgz brae-bundle.tgz ci/gpu/compare/run.sh "$DEST:/tmp/"
-          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "RUN_CODES='$RUN_CODES' PROFILE_CASES='$PROFILE_CASES' timeout 8100 bash /tmp/run.sh"
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "RUN_CODES='$RUN_CODES' PROFILE_CASES='$PROFILE_CASES' CASE_VARIANTS='$CASE_VARIANTS' EXTRA_RUNS='$EXTRA_RUNS' timeout 8100 bash /tmp/run.sh"
 
       - name: Fetch results
         if: always() && steps.launch.outputs.id != ''
