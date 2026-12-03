@@ -5,6 +5,7 @@
 #include <stdexcept>
 
 #include "vela/core/fill.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
 
@@ -112,10 +113,10 @@ void VolField<T>::updateCoeffs(const PatchUpdateArgs& argsIn) {
 
 template <class T>
 bool VolField<T>::needReference() const {
-    for (const auto& p : patches_) {
-        if (p->fixesValue()) return false;
-    }
-    return true;
+    bool fixes = false;
+    for (const auto& p : patches_) fixes = fixes || p->fixesValue();
+    // Decomposed runs: the level is fixed if any processor has such a patch.
+    return !parallel::any(fixes);
 }
 
 namespace {

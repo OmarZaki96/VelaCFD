@@ -25,6 +25,10 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes);
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes);
 void synchronize();
 const char* backendName();
+// Makes GPU (localRank % number of GPUs) current for this process, before
+// any allocation; decomposed runs start one process per GPU. Returns the
+// device index, or -1 on the CPU backend.
+int selectDevice(int localRank);
 
 // Host<->device copies and allocations since start (for VELA_PROFILE).
 struct TransferCounters {

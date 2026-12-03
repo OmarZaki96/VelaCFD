@@ -11,6 +11,7 @@
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
 
@@ -262,6 +263,8 @@ TurbulenceProperties readTurbulenceProperties(const std::string& caseDir) {
 // ---- Case ------------------------------------------------------------------------------------
 
 Case::Case(std::string caseDir, std::string region) : dir_(std::move(caseDir)), region_(std::move(region)) {
+    dataDir_ =
+        parallel::active() ? (fs::path(dir_) / ("processor" + std::to_string(parallel::myRank()))).string() : dir_;
     parse_.caseDir = dir_;
     notices().setCaseDir(dir_);
     control_ = readControlDict(dir_);
@@ -281,7 +284,7 @@ void Case::reloadSystem() {
 }
 
 const PolyMesh& Case::readMesh(bool validate) {
-    mesh_ = readPolyMesh(polyMeshDir(dir_, region_), &extras_, validate);
+    mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
     patchSizes_.clear();
     for (const auto& p : mesh_.patches) patchSizes_.push_back(p.size);
     meshRead_ = true;
@@ -298,12 +301,12 @@ std::string fieldPath(const std::string& dir, const std::string& region, const s
 }  // namespace
 
 bool Case::hasField(const std::string& name, const std::string& time) const {
-    return fileExists(fieldPath(dir_, region_, time, name));
+    return fileExists(fieldPath(dataDir_, region_, time, name));
 }
 
 FieldData Case::readField(const std::string& name, const std::string& time) const {
     if (!meshRead_) throw ParseError("Case::readField: read the mesh first");
-    const std::string path = fieldPath(dir_, region_, time, name);
+    const std::string path = fieldPath(dataDir_, region_, time, name);
     FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
     notices().watch(f.boundaryField, path, fieldRules);
     long long expected = -1;
@@ -329,7 +332,7 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, long
 void Case::writeTime(double t, const std::vector<const FieldData*>& fields, const WriteOptions& opts,
                      long long timeIndex, double deltaT) const {
     const std::string tn = timeName(t, control_);
-    fs::path dir = fs::path(dir_) / tn;
+    fs::path dir = fs::path(dataDir_) / tn;
     if (!region_.empty()) dir /= region_;
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -352,12 +355,12 @@ void Case::writeTime(double t, const std::vector<const FieldData*>& fields, cons
     s += "deltaT          " + dt + ";\n";
     s += "deltaT0         " + dt + ";\n";
     s += fileFooter();
-    writeFileContents((fs::path(dir_) / tn / "uniform" / "time").string(), s, false);
+    writeFileContents((fs::path(dataDir_) / tn / "uniform" / "time").string(), s, false);
 }
 
 void Case::purgeOldTimes() const {
     if (control_.purgeWrite <= 0) return;
-    auto times = listTimes(dir_);
+    auto times = listTimes(dataDir_);
     std::vector<TimeDir> written;
     for (const auto& t : times)
         if (t.value > control_.startTime) written.push_back(t);
@@ -365,7 +368,7 @@ void Case::purgeOldTimes() const {
     if (written.size() <= keep) return;
     for (std::size_t i = 0; i + keep < written.size(); ++i) {
         std::error_code ec;
-        fs::remove_all(fs::path(dir_) / written[i].name, ec);
+        fs::remove_all(fs::path(dataDir_) / written[i].name, ec);
     }
 }
 

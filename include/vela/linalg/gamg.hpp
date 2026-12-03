@@ -19,8 +19,9 @@ namespace vela::linalg {
 
 // Aggregation AMG in the style of OpenFOAM's GAMG, restructured for GPUs:
 //
-//  * Agglomeration: pairwise matching on face-coefficient magnitude, one
-//    pass per level in alternating directions (~2x coarsening, as in
+//  * Agglomeration: pairwise matching on face area (faceAreaPair, when the
+//    addressing comes from a mesh) or face-coefficient magnitude
+//    (algebraicPair), one pass per level in alternating directions (~2x coarsening, as in
 //    OpenFOAM). Computed once on the host from the first matrix and kept
 //    fixed, like OpenFOAM's geometric agglomeration.
 //  * Coarse matrices: piecewise-constant Galerkin product, which for LDU

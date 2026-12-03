@@ -17,6 +17,7 @@
 
 #include "types.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
 
@@ -97,6 +98,8 @@ bool TimeControl::check(const Host& host) {
 
 DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName)
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
+    // Decomposed runs: processor 0 writes the (globally reduced) tables.
+    if (!parallel::master()) return;
     const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName / host.startTimeName();
     std::error_code ec;
     fs::create_directories(dir, ec);
@@ -201,7 +204,7 @@ std::vector<label> FunctionObject::wallPatches() const {
 
 void FunctionObject::writeField(const io::FieldData& data) const {
     const io::Case& c = host_.caseRef();
-    const fs::path dir = fs::path(c.dir()) / host_.timeName();
+    const fs::path dir = fs::path(c.dataDir()) / host_.timeName();
     std::error_code ec;
     fs::create_directories(dir, ec);
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());

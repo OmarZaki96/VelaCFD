@@ -11,6 +11,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::functionObjects {
@@ -67,6 +68,15 @@ struct MinMax {
     scalar sum;
 };
 
+// Over the whole patch: decomposed runs combine all processors' faces.
+void reduceStats(MinMax& r) {
+    scalar mx[6] = {-r.mn.x, -r.mn.y, -r.mn.z, r.mx.x, r.mx.y, r.mx.z};
+    parallel::max(mx, 6);
+    r.mn = {-mx[0], -mx[1], -mx[2]};
+    r.mx = {mx[3], mx[4], mx[5]};
+    r.sum = parallel::sum(r.sum);
+}
+
 MinMax patchStats(const std::vector<scalar>& s, label b0, label n) {
     MinMax r{{kBig, 0, 0}, {-kBig, 0, 0}, 0};
     for (label k = 0; k < n; ++k) {
@@ -75,6 +85,7 @@ MinMax patchStats(const std::vector<scalar>& s, label b0, label n) {
         r.mx.x = std::max(r.mx.x, x);
         r.sum += x;
     }
+    reduceStats(r);
     return r;
 }
 
@@ -85,6 +96,7 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
         r.mn = {std::min(r.mn.x, x.x), std::min(r.mn.y, x.y), std::min(r.mn.z, x.z)};
         r.mx = {std::max(r.mx.x, x.x), std::max(r.mx.y, x.y), std::max(r.mx.z, x.z)};
     }
+    reduceStats(r);
     return r;
 }
 
@@ -163,9 +175,10 @@ void WallFunctionObject::write() {
         }
         if (log_) log << "yPlus " << name_ << " write:\n    writing field yPlus\n";
         for (label i : patches_) {
-            if (pl[i].size == 0) continue;
+            const long long size = parallel::sum(static_cast<long long>(pl[i].size));
+            if (size == 0) continue;
             const MinMax s = patchStats(yb, pl[i].start - nInt, pl[i].size);
-            const scalar avg = s.sum / static_cast<scalar>(pl[i].size);
+            const scalar avg = s.sum / static_cast<scalar>(size);
             if (log_) {
                 log << "    patch " << pl[i].name << " y+ : min = " << host_.num(s.mn.x)
                     << ", max = " << host_.num(s.mx.x) << ", average = " << host_.num(avg) << "\n";
@@ -186,7 +199,7 @@ void WallFunctionObject::write() {
         }
         if (log_) log << "wallShearStress " << name_ << " write:\n    writing field wallShearStress\n";
         for (label i : patches_) {
-            if (pl[i].size == 0) continue;
+            if (parallel::sum(static_cast<long long>(pl[i].size)) == 0) continue;
             const MinMax s = patchStats(tb, pl[i].start - nInt, pl[i].size);
             if (log_) {
                 log << "    min/max(" << pl[i].name << ") = (" << host_.num(s.mn.x) << " " << host_.num(s.mn.y) << " "

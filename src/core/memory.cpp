@@ -255,6 +255,20 @@ void synchronize() {
 #endif
 }
 
+int selectDevice(int localRank) {
+#if defined(VELA_ENABLE_CUDA)
+    int n = 0;
+    VELA_CUDA_CHECK(cudaGetDeviceCount(&n));
+    if (n <= 0) return -1;
+    const int dev = localRank % n;
+    VELA_CUDA_CHECK(cudaSetDevice(dev));
+    return dev;
+#else
+    (void)localRank;
+    return -1;
+#endif
+}
+
 const char* backendName() {
 #if defined(VELA_ENABLE_CUDA)
     return "cuda";

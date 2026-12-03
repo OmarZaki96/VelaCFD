@@ -13,6 +13,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::models {
@@ -86,15 +87,19 @@ void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
     const scalar minI = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -pi[c]; }, -big);
     const scalar minB =
         -parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] != 0 ? -pb[b] : -big; }, -big);
-    const scalar minV = minI < minB ? minI : minB;
+    // Global over all processors in decomposed runs (all must take the same branch).
+    const scalar minV = parallel::min(minI < minB ? minI : minB);
     if (!(minV < psiMin)) return;
 
     const scalar maxI = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; }, -big);
     const scalar maxB =
         parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] != 0 ? pb[b] : -big; }, -big);
-    const scalar avg = parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; }) / static_cast<scalar>(nc);
-    svc_.log() << "bounding " << psi.name() << ", min: " << svc_.num(minV)
-               << " max: " << svc_.num(maxI > maxB ? maxI : maxB) << " average: " << svc_.num(avg) << "\n";
+    const scalar maxV = parallel::max(maxI > maxB ? maxI : maxB);
+    const scalar avg = parallel::sum(parallel_sum<scalar>(
+                           nc, VELA_LAMBDA(label c) { return pi[c]; })) /
+                       static_cast<scalar>(parallel::sum(static_cast<long long>(nc)));
+    svc_.log() << "bounding " << psi.name() << ", min: " << svc_.num(minV) << " max: " << svc_.num(maxV)
+               << " average: " << svc_.num(avg) << "\n";
 
     // psi = max(max(psi, average(max(psi, psiMin))*pos0(-psi)), psiMin), with
     // fvc::average the face-area weighted mean of the linear face values.

@@ -15,6 +15,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
   nutLowReWallFunction.
 
+### Fixed
+
+- `inletOutlet`, `outletInlet` and `freestream` conditions start from the
+  file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
+  with backflow at an outlet begin from the written state.
+
+## [0.2.0] - 2026-12-03
+
+### Added
+
+- Groundwork for decomposed (multi-GPU) runs (`docs/parallel.md`): optional
+  MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
+  fields and writes results back per processor, one GPU per process,
+  deterministic global reductions (rank-ordered), and the processor-patch
+  halo exchange; PCG, PBiCGStab and smoothSolver reduce over all processes
+  (on identical blocks the distributed solve is bit-identical to the serial
+  one). Running a decomposed case still stops with `unsupported [parallel]`
+  until processor patches are coupled into the equations.
+
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
   supported applications, models, boundary conditions, schemes and linear
@@ -70,6 +89,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Courant number) no longer visit faces of `empty` patches, which in 2D
   cases are about half of all cell faces. Results are unchanged.
 
+- GAMG agglomerates by face area (`agglomerator faceAreaPair`, OpenFOAM's
+  default) instead of matrix-coefficient magnitude, which needs 15-30% fewer
+  pressure V-cycles on pitzDaily (29% at 1M cells). `agglomerator
+  algebraicPair` keeps the coefficient weights.
+- GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
+  `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
+  coarser the level, as OpenFOAM). When they are not set, OpenFOAM's
+  defaults (1 and 4) apply only to the coarse levels that run fused in one
+  GPU kernel: on the other levels the extra sweeps cost more GPU time than
+  the V-cycles they save. With face-area agglomeration, the 1M-cell
+  pitzDaily case needs 468 pressure V-cycles over 30 iterations instead of
+  710 (OpenFOAM: 393; 342 with the multiplier set to 1 on all levels).
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200
@@ -103,9 +134,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `inletOutlet`, `outletInlet` and `freestream` conditions start from the
-  file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
-  with backflow at an outlet begin from the written state.
+- CPU backend: scalar sums (`parallel_sum`) used OpenMP's reduction clause,
+  which combines the threads' partial sums in whatever order they finish, so
+  repeated runs could differ in the last bits; partial sums are now combined
+  in thread order.
 
 - CUDA runs on NVIDIA's standard driver: the first solve no longer fails
   with "operation not permitted when stream is capturing" (or a crash in
@@ -221,5 +253,6 @@ OpenFOAM core (`docs/solvers.md`). The license is PolyForm Noncommercial
 - Builds without zlib skip the compressed-file I/O test cases instead of
   failing them, and CMake says that `*.gz` case files are unsupported (#9).
 
-[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/OmarZaki96/VelaCFD/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/OmarZaki96/VelaCFD/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/OmarZaki96/VelaCFD/releases/tag/v0.1.0

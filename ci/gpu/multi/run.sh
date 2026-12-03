@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Runs on a rented pod with 2+ GPUs (see .github/workflows/gpu-multi.yml):
+# the multi-rank tests with one GPU per rank, then any decomposed cases in
+# the package (cases/<name>/, run with mpirun -np <processor dirs> vela
+# -parallel and, for comparison, serially on one GPU).
+# Expects /tmp/vela-multi.tgz (bin/, tests/, cases/). Results in /tmp/multi-out.
+set -uo pipefail
+export DEBIAN_FRONTEND=noninteractive
+out=/tmp/multi-out; mkdir -p "$out"
+apt-get update -qq && apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi3t64 >/dev/null ||
+    apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi-dev >/dev/null
+mkdir -p /opt/vm && tar -C /opt/vm -xzf /tmp/vela-multi.tgz
+nvidia-smi --query-gpu=index,name,driver_version,memory.total --format=csv | tee "$out/gpus.csv"
+ngpu=$(nvidia-smi -L | wc -l)
+MPIRUN="mpirun --allow-run-as-root --oversubscribe --bind-to none"
+ompi_info --parsable --all 2>/dev/null | grep -i "mpi_built_with_cuda_support:value" | tee "$out/cuda-aware.txt"
+
+fail=0
+echo "== multi-rank tests on $ngpu GPUs" | tee -a "$out/summary.txt"
+for t in /opt/vm/tests/*; do
+    n=$(basename "$t")
+    if timeout 600 $MPIRUN -np 2 "$t" > "$out/$n.log" 2>&1; then
+        echo "  $n (2 ranks): passed" | tee -a "$out/summary.txt"
+    else
+        echo "  $n (2 ranks): FAILED" | tee -a "$out/summary.txt"; tail -20 "$out/$n.log"; fail=1
+    fi
+done
+
+for c in /opt/vm/cases/*/; do
+    [ -d "$c" ] || continue
+    name=$(basename "$c")
+    np=$(ls -d "$c"/processor* 2>/dev/null | wc -l)
+    [ "$np" -gt 0 ] || continue
+    echo "== $name: $np processes" | tee -a "$out/summary.txt"
+    s=/tmp/serial-$name; rm -rf "$s"; cp -r "$c" "$s"; rm -rf "$s"/processor*
+    (cd "$c" && timeout 1800 $MPIRUN -np "$np" /opt/vm/bin/vela -parallel > "$out/$name.parallel.log" 2>&1) ||
+        { echo "  parallel run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel.log"; fail=1; continue; }
+    (cd "$s" && timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
+        { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
+    grep -h "^Timing\|ExecutionTime" "$out/$name.parallel.log" | tail -2 | sed 's/^/  parallel: /' | tee -a "$out/summary.txt"
+    grep -h "^Timing\|ExecutionTime" "$out/$name.serial.log" | tail -2 | sed 's/^/  serial  : /' | tee -a "$out/summary.txt"
+    tar -C "$c" -czf "$out/$name-processors.tgz" $(cd "$c" && ls -d processor*) 2>/dev/null || true
+done
+echo "exit $fail" | tee -a "$out/summary.txt"
+exit $fail
