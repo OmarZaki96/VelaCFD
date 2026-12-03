@@ -1,11 +1,18 @@
 name: Release
 
-# Publishes a GitHub Release when a version tag (vX.Y.Z or vX.Y.Z-rc.N) is pushed.
+# Publishes a GitHub Release when a version tag (vX.Y.Z or vX.Y.Z-rc.N) is pushed,
+# or, on manual dispatch from main, creates the tag on main's head itself and
+# publishes it (for environments that cannot push tags).
 # Release notes = the matching CHANGELOG.md section + auto-generated PR list.
 
 on:
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to create on main and release, e.g. v0.1.0"
+        required: true
 
 permissions:
   contents: write
@@ -13,25 +20,44 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
 
+      - name: Create tag (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main"; exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::Tag $TAG already exists"; exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "VelaCFD $TAG"
+          git push origin "refs/tags/$TAG"
+
       - name: Check tag matches CMake project version
         run: |
-          TAG="${GITHUB_REF_NAME#v}"
-          BASE="${TAG%%-*}"
+          VER="${TAG#v}"
+          BASE="${VER%%-*}"
           CMAKE_VER=$(grep -oP 'project\s*\(\s*\w+[^)]*VERSION\s+\K[0-9]+\.[0-9]+\.[0-9]+' CMakeLists.txt | head -1)
           echo "tag=$TAG cmake=$CMAKE_VER"
           if [ -n "$CMAKE_VER" ] && [ "$CMAKE_VER" != "$BASE" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match project VERSION $CMAKE_VER in CMakeLists.txt"
+            echo "::error::Tag $TAG does not match project VERSION $CMAKE_VER in CMakeLists.txt"
             exit 1
           fi
 
       - name: Extract changelog section
         run: |
-          VER="${GITHUB_REF_NAME#v}"
+          VER="${TAG#v}"
           awk -v v="$VER" '
             $0 ~ "^## \\[" v "\\]" {grab=1; next}
             grab && /^## \[/ {exit}
@@ -45,8 +71,8 @@ jobs:
 
       - name: Create source archive
         run: |
-          git archive --format=tar.gz --prefix="velacfd-${GITHUB_REF_NAME#v}/" \
-            -o "velacfd-${GITHUB_REF_NAME#v}.tar.gz" "$GITHUB_REF_NAME"
+          git archive --format=tar.gz --prefix="velacfd-${TAG#v}/" \
+            -o "velacfd-${TAG#v}.tar.gz" "$TAG"
           sha256sum velacfd-*.tar.gz > SHA256SUMS
 
       - name: Publish release
@@ -54,9 +80,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           PRE=""
-          case "$GITHUB_REF_NAME" in *-*) PRE="--prerelease" ;; esac
-          gh release create "$GITHUB_REF_NAME" \
-            --title "VelaCFD $GITHUB_REF_NAME" \
+          case "$TAG" in *-*) PRE="--prerelease" ;; esac
+          gh release create "$TAG" \
+            --title "VelaCFD $TAG" \
             --notes-file notes.md \
             --generate-notes \
             --verify-tag $PRE \

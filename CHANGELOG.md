@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The `Release` workflow can be run manually from `main` with a tag name;
+  it then creates the tag itself before publishing.
+
 ## [0.1.0] - 2026-12-03
 
 First release: incompressible steady and transient flow on the GPU, running
