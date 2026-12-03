@@ -690,12 +690,12 @@ void invertOnDevice(const DeviceInverse& D) {
 }
 
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
-// Block-local Gauss-Seidel on the separate coarse levels
-// (VELA_GAMG_BLOCK_GS=0 restores one kernel per colour).
+// Block-local Gauss-Seidel on the separate coarse levels (default;
+// VELA_GAMG_BLOCK_GS=0 restores one kernel per colour).
 bool blockLocalSmoothing() {
     static const bool on = [] {
         const char* e = std::getenv("VELA_GAMG_BLOCK_GS");
-        return e ? std::atoi(e) != 0 : false;
+        return e ? std::atoi(e) != 0 : true;
     }();
     return on;
 }
