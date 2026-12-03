@@ -10,6 +10,13 @@
 # workflow for leftovers, and the packet.ai budget ($50/month, $10/day,
 # auto-shutdown). A stopped pod still bills, so pods are only ever terminated.
 #
+# Trust model (public repo): this workflow spends money, so it never runs for
+# outsiders. It uses pull_request (never pull_request_target), so fork PRs get
+# no secrets, and the build job also requires the PR head to be in this repo.
+# Only users with write access can add the gpu-* labels or use
+# workflow_dispatch. Logs are public: never echo account details (wallet,
+# pod IPs, keys).
+#
 # Needs repo secret PACKET_API_KEY. Optional repo variables:
 #   PACKET_GPU_DEV   (default "4090 Dedicated")
 #   PACKET_GPU_BENCH (default "A100 PCIe Dedicated")
@@ -135,7 +142,6 @@ jobs:
         id: launch
         run: |
           [ -n "$PACKET_API_KEY" ] || { echo "::error::PACKET_API_KEY secret is not set"; exit 1; }
-          echo "Wallet: \$$($PK wallet)"
           if [[ "${{ inputs.gpu }}" == bench* || "${{ contains(github.event.pull_request.labels.*.name, 'gpu-bench') }}" == true || "$PROFILE" == true ]]; then want="${{ vars.PACKET_GPU_BENCH || 'A100 PCIe Dedicated' }}"
           else want="${{ vars.PACKET_GPU_DEV || '4090 Dedicated' }}"; fi
           mkdir -p ~/.ssh
