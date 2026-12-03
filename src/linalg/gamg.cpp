@@ -320,7 +320,7 @@ VELA_HD inline scalar scaleFactor(const Dot2& s) {
 // synchronise with the host.
 template <class V>
 void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, V* x, bool add, Dot2* sums) {
-    parallel_sum_to<Dot2>(
+    parallel_sum_to_global<Dot2>(
         M.addr.nCells,
         VELA_LAMBDA(label c) {
             const V At = M.diag[c] * t[c] + M.rowOffDiagProduct(c, t);
@@ -339,7 +339,7 @@ void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, 
 // r = b - A x, returning sum |r| (one kernel instead of two).
 scalar residualSumMag(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b) {
     const LduMatrixView M = A.view();
-    return parallel_sum<scalar>(
+    return parallel_sum_global<scalar>(
         M.addr.nCells, VELA_LAMBDA(label c) {
             const scalar rc = b[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x);
             r[c] = rc;
@@ -632,18 +632,20 @@ void invertOnDevice(const DeviceInverse& D) {
 }
 
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
+// Decomposed runs do not fuse: the correction scaling of every level is
+// summed over all processes, which a single thread block cannot do.
 label fuseThreshold() {
     static const label t = [] {
         const char* e = std::getenv("VELA_GAMG_FUSE_CELLS");
         return e ? static_cast<label>(std::atol(e)) : label(1024);
     }();
-    return t;
+    return dist::active() ? label(0) : t;
 }
 
 // residualSumMag without waiting for the host: the sum goes to *out.
 void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scalar* b, scalar* out) {
     const LduMatrixView M = A.view();
-    parallel_sum_to<scalar>(
+    parallel_sum_to_global<scalar>(
         M.addr.nCells,
         VELA_LAMBDA(label c) {
             const scalar rc = b[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x);
@@ -713,13 +715,34 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     label nFine = fineAddr_->nCells();
 
     bool forward = true;
-    while (nFine > target && static_cast<label>(levels_.size()) < controls_.maxLevels) {
+    // Decomposed runs: every process needs the same number of levels (each
+    // level's correction scaling is a sum over all of them). A process that
+    // has reached its target, or stagnates, while others still coarsen
+    // repeats its level unchanged; the hierarchy stops when none coarsens.
+    auto anyProcess = [](bool v) {
+        scalar x = v ? scalar(1) : scalar(0);
+        globalSumInPlace(&x);
+        return x > 0;
+    };
+    while (static_cast<label>(levels_.size()) < controls_.maxLevels) {
+        const bool want = nFine > target;
+        if (!dist::active() && !want) break;
         // One pairing pass per level (~2x coarsening), as in OpenFOAM:
         // two passes per level save levels but cost 1.4-2x more cycles.
         label nCoarse = 0;
-        std::vector<label> agg = pairMatch(nFine, lower, upper, weight, nCoarse, forward);
+        std::vector<label> agg;
+        if (want) agg = pairMatch(nFine, lower, upper, weight, nCoarse, forward);
         forward = !forward;
-        if (nCoarse >= nFine * 0.9 || nCoarse < 1) break;  // stagnation
+        const bool coarsens = want && !(nCoarse >= nFine * 0.9 || nCoarse < 1);  // else stagnation
+        if (!dist::active() && !coarsens) break;
+        if (dist::active()) {
+            if (!anyProcess(coarsens)) break;
+            if (!coarsens) {
+                agg.resize(static_cast<std::size_t>(nFine));
+                for (label c = 0; c < nFine; ++c) agg[static_cast<std::size_t>(c)] = c;
+                nCoarse = nFine;
+            }
+        }
 
         std::vector<label> cLower, cUpper, f2c;
         coarseFaces(lower, upper, agg, cLower, cUpper, f2c);
@@ -1141,7 +1164,9 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     A.Amul(r_.span(), x);
     const scalar nf = normFactor(A, x, b, r_.cspan(), e_.span());
     A.residual(r_.span(), x, b);
-    perf.initialResidual = sumMag(r_.cspan()) / nf;
+    scalar r0 = sumMag(r_.cspan());
+    globalSumInPlace(&r0);
+    perf.initialResidual = r0 / nf;
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
