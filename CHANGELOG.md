@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
   fields and writes results back per processor, one GPU per process,
   deterministic global reductions (rank-ordered), and the processor-patch
-  halo exchange; PCG, PBiCGStab and smoothSolver reduce over all processes
+  halo exchange; PCG, PBiCGStab, smoothSolver and GAMG reduce over all processes
   (on identical blocks the distributed solve is bit-identical to the serial
   one). Running a decomposed case still stops with `unsupported [parallel]`
   until processor patches are coupled into the equations.

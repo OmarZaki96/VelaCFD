@@ -12,6 +12,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <random>
 #include <string>
@@ -130,15 +131,20 @@ void differentBlocks(const SolverControls& c, scalar conv) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    // GAMG fuses its small levels only in serial runs; switch fusing off so
+    // the serial reference takes the same path as the distributed solve.
+    setenv("VELA_GAMG_FUSE_CELLS", "0", 1);
     parallel::init(argc, argv, true);
     mem::selectDevice(parallel::localRank());  // one GPU per rank
-    const bool sp = test::tol(1, 0) == 0;  // single precision: looser tolerances
+    const bool sp = test::tol(1, 0) == 0;      // single precision: looser tolerances
     std::vector<std::pair<SolverControls, scalar>> cases = {
         {controls("PCG", "DIC"), 0},
         {controls("PCG", "none"), 0},
         {controls("PBiCGStab", "DILU"), scalar(0.3)},
         {controls("smoothSolver", "symGaussSeidel"), scalar(0.3)},
         {controls("smoothSolver", "GaussSeidel"), 0},
+        {controls("GAMG", "GaussSeidel"), 0},
+        {controls("PCG", "GAMG"), 0},
     };
     for (auto& [c, conv] : cases) {
         if (sp) c.tolerance = 1e-5;

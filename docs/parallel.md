@@ -61,6 +61,13 @@ directly; otherwise they are staged through host memory.
   `CapturedGraph` run their bodies directly instead of as CUDA graphs (a
   reduction over processes needs the host). Preconditioners and smoothers
   stay per processor, as in OpenFOAM.
+- GAMG: residual norms and each level's correction scaling are summed over
+  all processes, and every process builds the same number of levels (a
+  process that has reached its coarsest size, or stagnates, repeats its
+  level unchanged while others still coarsen). Small levels are not fused
+  into one kernel in decomposed runs. The coarsest level is solved per
+  process with its dense inverse (block Jacobi across processes), so GAMG
+  needs somewhat more cycles than on one GPU.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
