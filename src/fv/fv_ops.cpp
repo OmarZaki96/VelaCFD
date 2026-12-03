@@ -6,12 +6,14 @@
 //  * cell results are gathers over FvMeshView::cellFaces with owner sign;
 //  * faces of empty patches are multiplied by FvView::active() = 0.
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::fv {
@@ -186,6 +188,9 @@ VELA_HD inline scalar tvdLimiter(Interp kind, scalar r, scalar k) {
             return maxS(minS(minS(2 * r, scalar(0.5) * r + scalar(0.5)), 2), 0);
         case Interp::Minmod:
             return maxS(minS(minS(r, 1), 2), 0);
+        case Interp::vanAlbada:
+            // van Albada: (r^2 + r)/(r^2 + 1), not clipped at r < 0 (as OpenFOAM).
+            return r * (r + 1) / (r * r + 1);
         default:
             return 1;
     }
@@ -264,6 +269,32 @@ void linearUpwindCorr(const FvView v, const scalar* phi, const GradType<T>* g, s
         });
 }
 
+// linearUpwindV: the upwind-gradient correction, removed where it opposes
+// the linear-interpolation correction and scaled down where it exceeds it.
+void linearUpwindVCorr(const FvView v, const scalar* phi, const Vec3* vi, const Tensor* g, Vec3* corr) {
+    parallel_for(
+        v.m.nFaces, VELA_LAMBDA(label f) {
+            if (f >= v.m.nInternalFaces) {
+                corr[f] = Vec3{0, 0, 0};
+                return;
+            }
+            const label o = v.m.owner[f], n = v.m.neighbour[f];
+            const scalar w = v.m.weights[f];
+            const bool fromOwner = phi[f] > 0;
+            const Vec3 linCorr = fromOwner ? (vi[n] - vi[o]) * (1 - w) : (vi[o] - vi[n]) * w;
+            Vec3 c = fromOwner ? dot(v.m.Cf[f] - v.m.C[o], g[o]) : dot(v.m.Cf[f] - v.m.C[n], g[n]);
+            const scalar cc = magSqr(c);
+            const scalar cl = dot(c, linCorr);
+            if (cc > 0) {
+                if (cl < 0)
+                    c = Vec3{0, 0, 0};
+                else if (cc > cl)
+                    c = c * (cl / (cc + std::numeric_limits<scalar>::min()));
+            }
+            corr[f] = c;
+        });
+}
+
 void magSqrField(const volVectorField& U, volScalarField& out) {
     const Vec3* ui = U.internal().data();
     const Vec3* ub = U.boundary().data();
@@ -294,6 +325,14 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
             simpleWeights(v, pphi, lust ? scalar(0.75) : scalar(0), w.data());
             const auto g = fvc::grad(vf, gs);
             corr = std::make_unique<Array<T>>(ctx.nFaces());
+            if (s.vectorLimiter && !lust) {
+                if constexpr (std::is_same_v<T, Vec3>) {
+                    linearUpwindVCorr(v, pphi, vf.internal().data(), g.internal().data(), corr->data());
+                    return;
+                } else {
+                    throw std::runtime_error("linearUpwindV applies to vector fields only (field " + vf.name() + ")");
+                }
+            }
             linearUpwindCorr<T>(v, pphi, g.internal().data(), lust ? scalar(0.25) : scalar(1), corr->data());
             return;
         }
@@ -429,6 +468,38 @@ void snGradKernel(const FvView v, const T* vi, const T* vb, const T* corr, bool 
         });
 }
 
+// Boundary snGrad of patches whose snGrad is not (face - cell) * deltaCoeffs
+// (wedge): overwrites their faces of `out` (indexed by face).
+template <class T>
+bool overrideSnGrad(const VolField<T>& vf, T* out) {
+    bool any = false;
+    for (label i = 0; i < vf.nPatches(); ++i) {
+        const PatchField<T>& pf = vf.patchField(i);
+        if (pf.snGradFromValue() || pf.size() == 0) continue;
+        pf.snGrad(vf.internal().data(), out + vf.context().nInternalFaces());
+        any = true;
+    }
+    return any;
+}
+
+// Boundary gradient on a constraint patch (symmetry, wedge), as OpenFOAM:
+// the gradient's own constraint value (already in gb), corrected so that
+// its normal component is the field's snGrad. snb is that snGrad per
+// boundary face, or null for (face - cell) * deltaCoeffs.
+template <class T>
+void gradConstraintPatchKernel(const FvView v, label start, label n, const T* snb, const T* vi, const T* vb,
+                               GradType<T>* gb) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const label bf = f - v.m.nInternalFaces;
+            const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
+            const T sn = snb ? snb[bf] : (vb[bf] - vi[v.m.owner[f]]) * v.m.deltaCoeffs[f];
+            const GradType<T> base = gb[bf];
+            gb[bf] = base + outerProduct(nf, sn - dotGrad(nf, base));
+        });
+}
+
 template <class T>
 VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, const LaplacianScheme& s,
                               const GradScheme& gs) {
@@ -438,6 +509,7 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
     Array<T> sn(ctx.nFaces());
     snGradKernel(v, vf.internal().data(), vf.boundary().data(), corr ? corr->data() : nullptr,
                  s.snGrad.kind == SnGradScheme::Kind::orthogonal, sn.data());
+    overrideSnGrad(vf, sn.data());
     T* ps = sn.data();
     const scalar* pg = gms.data();
     parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ps[f] = pg[f] * ps[f]; });
@@ -559,6 +631,20 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     }
     if (s.cellLimited) cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
     gradBoundaryKernel(v, vi, vb, g.internal().data(), g.boundary().data());
+    // Constraint patches start from the gradient's own transformed value.
+    for (label i = 0; i < g.nPatches(); ++i) {
+        const PatchField<GradType<T>>& gp = g.patchField(i);
+        const std::string t = gp.type();
+        if (gp.size() == 0 || !(t == "symmetryPlane" || t == "symmetry" || t == "wedge")) continue;
+        gp.evaluate(g.internal().data(), g.boundary().data());
+        const PatchField<T>& pf = vf.patchField(i);
+        std::unique_ptr<Array<T>> snb;
+        if (!pf.snGradFromValue()) {
+            snb = std::make_unique<Array<T>>(ctx.nBoundaryFaces());
+            pf.snGrad(vi, snb->data());
+        }
+        gradConstraintPatchKernel(v, pf.start(), pf.size(), snb ? snb->data() : nullptr, vi, vb, g.boundary().data());
+    }
     return g;
 }
 
@@ -569,6 +655,7 @@ SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& s, const GradS
     SurfaceField<T> out(ctx, "snGrad(" + vf.name() + ")");
     snGradKernel(ctx.view(), vf.internal().data(), vf.boundary().data(), corr ? corr->data() : nullptr,
                  s.kind == SnGradScheme::Kind::orthogonal, out.values().data());
+    overrideSnGrad(vf, out.values().data());
     return out;
 }
 
@@ -795,7 +882,9 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     FvMatrix<T> M(psi);
     if (s.kind == DdtScheme::Kind::steadyState) return M;
     if (s.kind == DdtScheme::Kind::CrankNicolson) {
-        throw std::runtime_error("ddt scheme CrankNicolson is not implemented yet");
+        io::refuse("ddt-CrankNicolson", "ddt(" + psi.name() +
+                                            "): the CrankNicolson ddt scheme is not supported yet; use Euler or "
+                                            "backward");
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     const FvView v = psi.context().view();

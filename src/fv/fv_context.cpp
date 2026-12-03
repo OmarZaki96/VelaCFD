@@ -5,6 +5,7 @@
 #include <cmath>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/vol_field.hpp"
 
 namespace vela::fv {
 
@@ -123,6 +124,28 @@ void FvContext::leastSquares() const {
             out[6 * c + 4] = c12 * id;
             out[6 * c + 5] = c22 * id;
         });
+}
+
+// ------------------------------------------------------------ registry
+void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }
+void FieldRegistry::add(const VolField<Vec3>& f) { vectors_[f.name()] = &f; }
+void FieldRegistry::add(const SurfaceField<scalar>& f) { surfaces_[f.name()] = &f; }
+void FieldRegistry::remove(const std::string& name) {
+    scalars_.erase(name);
+    vectors_.erase(name);
+    surfaces_.erase(name);
+}
+const VolField<scalar>* FieldRegistry::scalarField(const std::string& name) const {
+    const auto it = scalars_.find(name);
+    return it == scalars_.end() ? nullptr : it->second;
+}
+const VolField<Vec3>* FieldRegistry::vectorField(const std::string& name) const {
+    const auto it = vectors_.find(name);
+    return it == vectors_.end() ? nullptr : it->second;
+}
+const SurfaceField<scalar>* FieldRegistry::surfaceScalar(const std::string& name) const {
+    const auto it = surfaces_.find(name);
+    return it == surfaces_.end() ? nullptr : it->second;
 }
 
 }  // namespace vela::fv

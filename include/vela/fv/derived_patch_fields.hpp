@@ -1,0 +1,200 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Boundary conditions built on the basic ones of patch_fields.hpp. Each
+// keeps the OpenFOAM type name and dictionary keywords, so case files carry
+// over unchanged. Most are MixedPatchField specialisations whose updateCoeffs()
+// recomputes refValue / valueFraction on the device; constructors only read
+// settings and do host-side setup (nvcc does not allow device lambdas in
+// constructors), the kernels live in free functions.
+
+#include <memory>
+#include <string>
+
+#include "vela/fv/function1.hpp"
+#include "vela/fv/patch_fields.hpp"
+
+namespace vela::fv {
+
+// totalPressure (incompressible, kinematic pressure):
+//   p = p0 - 0.5 |U|^2 where the flux enters (phi < 0), p = p0 elsewhere.
+// Keywords: p0 (uniform or per face), U (default U), phi (default phi).
+class TotalPressurePatchField : public MixedPatchField<scalar> {
+public:
+    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    const Array<scalar>& p0() const { return p0_; }
+
+private:
+    Array<scalar> p0_;
+    std::string UName_, phiName_;
+};
+
+// pressureInletOutletVelocity: zero gradient where the flux leaves; where it
+// enters, the normal component keeps zero gradient and the tangential
+// components are fixed to tangentialVelocity (default zero). OpenFOAM's
+// directionMixed with valueFraction = neg(phi) (I - n n).
+class PressureInletOutletVelocityPatchField : public PatchField<Vec3> {
+public:
+    PressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    std::string type() const override { return "pressureInletOutletVelocity"; }
+    bool initialValueFromFile() const override { return false; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    void evaluate(const Vec3* internal, Vec3* boundary) const override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    void gradientInternalCoeffs(Vec3* out) const override;
+    void gradientBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+
+    // Device data, per patch face: tangential reference velocity and the
+    // inflow indicator (1 where phi < 0).
+    Array<Vec3>& refValue() { return refValue_; }
+    Array<scalar>& inflow() { return inflow_; }
+
+private:
+    Array<Vec3> refValue_;
+    Array<scalar> inflow_;
+    std::string phiName_;
+};
+
+// flowRateInletVelocity: velocity normal to the patch giving the flow rate
+// volumetricFlowRate (or massFlowRate / rhoInlet), a Function1 of time.
+// Uniform profile, or with extrapolateProfile the profile of the adjacent
+// cells (tangential part kept, reverse flow removed, normal part scaled or
+// offset to the flow rate).
+class FlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool updateOnConstruction() const override { return extrapolate_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    // Public for nvcc: the state used by the update kernels.
+    std::unique_ptr<Function1<scalar>> flowRate_;
+    scalar rho_ = 1;  // 1 for volumetric flow rate, rhoInlet for mass flow rate
+    bool extrapolate_ = false;
+    scalar area_ = 0;
+};
+
+// surfaceNormalFixedValue: U = refValue * n (outward normal, so negative
+// refValue is inflow), optionally times a ramp Function1 of time.
+class SurfaceNormalFixedValuePatchField : public MixedPatchField<Vec3> {
+public:
+    SurfaceNormalFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    Array<scalar> normalValue_;
+    std::unique_ptr<Function1<scalar>> ramp_;
+};
+
+// uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
+template <class T>
+class UniformFixedValuePatchField : public MixedPatchField<T> {
+public:
+    UniformFixedValuePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::unique_ptr<Function1<T>> uniformValue_;
+    bool set_ = false;
+};
+
+// fixedMean: fixed value equal to the adjacent cell values, scaled (or, when
+// that is ill-conditioned, offset) so that the area-weighted patch mean is
+// meanValue(t).
+template <class T>
+class FixedMeanPatchField : public MixedPatchField<T> {
+public:
+    FixedMeanPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    std::unique_ptr<Function1<T>> meanValue_;
+    scalar area_ = 0;
+};
+
+// freestreamVelocity: mixed condition blending continuously from fixed value
+// (freestreamValue) where the flow enters to zero gradient where it leaves,
+// by the angle between the current face velocity and the face normal:
+// valueFraction = (1 - cos)/2.
+class FreestreamVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+    const Array<Vec3>& freestreamValue() const { return refValue(); }
+};
+
+// freestreamPressure: mixed condition blending from zero gradient where the
+// flow enters to fixed value (freestreamValue) where it leaves, by the
+// direction of the face velocity of U (which must be freestreamVelocity on
+// the same patch): valueFraction = (1 + cos)/2, or (1 - cos)/2 with
+// supersonic true.
+class FreestreamPressurePatchField : public MixedPatchField<scalar> {
+public:
+    FreestreamPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    std::string UName_;
+    bool supersonic_ = false;
+};
+
+// Turbulence inlet conditions (inletOutlet: the computed value where the
+// flux enters, zero gradient where it leaves):
+//   turbulentIntensityKineticEnergyInlet   k = 1.5 (I |U_b|)^2
+//   turbulentMixingLengthDissipationRateInlet  epsilon = Cmu^0.75 k^1.5 / L
+//   turbulentMixingLengthFrequencyInlet        omega = sqrt(k) / (Cmu^0.25 L)
+class TurbulentInletPatchField : public MixedPatchField<scalar> {
+public:
+    enum class Model { intensityK, mixingLengthEpsilon, mixingLengthOmega };
+    TurbulentInletPatchField(const FvContext& ctx, label patchi, Model model, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    Model model_;
+    scalar coeff_ = 0;  // intensity, or mixing length
+    scalar Cmu_ = 0.09;
+    std::string sourceName_;  // U or k
+};
+
+// wedge: axisymmetric constraint. Values are rotated between the wedge
+// plane and the centre plane (OpenFOAM wedgeFvPatchField); scalars behave
+// as zero gradient.
+template <class T>
+class WedgePatchField : public PatchField<T> {
+public:
+    WedgePatchField(const FvContext& ctx, label patchi);
+    std::string type() const override { return "wedge"; }
+    bool snGradFromValue() const override { return false; }
+    void snGrad(const T* internal, T* out) const override;
+    void evaluate(const T* internal, T* boundary) const override;
+    void valueInternalCoeffs(T* out) const override;
+    void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    void gradientInternalCoeffs(T* out) const override;
+    void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+
+    // Rotation from the centre plane to the wedge plane (faceT) and across
+    // the cell (cellT = faceT . faceT).
+    const Tensor& faceT() const { return faceT_; }
+    const Tensor& cellT() const { return cellT_; }
+
+private:
+    Tensor faceT_, cellT_;
+};
+
+// Reads a per-face entry ("uniform X" or "nonuniform List<T> N(...)") of a
+// boundaryField dictionary: one value or `n` values.
+template <class T>
+std::vector<T> readPatchValues(const io::Dictionary& dict, const std::string& key, label n);
+
+// Geometry of a wedge patch from its unit normal: the centre-plane normal
+// is the coordinate axis the wedge normal leans towards, and faceT rotates
+// it onto the wedge normal.
+void wedgeTransforms(const Vec3& wedgeNormal, Tensor& faceT, Tensor& cellT);
+// Rotation tensor taking unit vector a to unit vector b (R . a = b).
+Tensor rotationTensor(const Vec3& a, const Vec3& b);
+
+}  // namespace vela::fv

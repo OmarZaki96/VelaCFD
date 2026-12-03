@@ -88,6 +88,7 @@ int PimpleSolver::run() {
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         setDeltaT(false);
         time_->increment();
+        ctx_->registry().setTime(time_->value());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
         step();

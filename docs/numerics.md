@@ -33,25 +33,60 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
   `cellLimited leastSquares <k>`.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `MUSCL`, `Minmod`, the `V`
+  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the
-  limiter is computed on `magSqr(U)`, as OpenFOAM does.
+  limiter is computed on `magSqr(U)`, as OpenFOAM does. `linearUpwindV`
+  limits the explicit correction so the face value stays inside the range
+  set by the upwind cell in the direction of the cell difference.
 - **laplacianSchemes**: `Gauss linear corrected | uncorrected | orthogonal |
   limited [corrected] <c>`. The non-orthogonal correction is explicit and
   stored as `faceFluxCorrection`, so `fvMatrix::flux()` includes it.
 - **ddtSchemes**: `steadyState`, `Euler`, `backward` (falls back to Euler for
-  the first step). `CrankNicolson` is not implemented yet.
+  the first step). `CrankNicolson` is parsed (coefficient in [0, 1]) and
+  refused by name; it is not implemented yet.
 
 ## Boundary conditions
 
-`fixedValue`, `uniformFixedValue`, `zeroGradient`, `fixedGradient`, `mixed`,
+`fixedValue`, `zeroGradient`, `fixedGradient`, `mixed`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`. Wall-function types are accepted as their base types
-until the turbulence models land.
+`symmetry`, `slip`, `wedge`, and the wall functions of the turbulence models.
+
+Derived conditions (`derived_patch_fields.cpp`), each checked against
+OpenFOAM v1912 unless noted:
+
+- `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
+  polynomial, sine, square, ramps; `fv/function1.hpp`).
+- `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate` (with
+  `rhoInlet`), as a Function1 of time, optional `extrapolateProfile`.
+- `surfaceNormalFixedValue`: `refValue` along the face normal, optional
+  Function1 `ramp`.
+- `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
+  value from the flux for inflow (directionMixed).
+- `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
+  (kinematic form; the compressible `psi` form is refused).
+- `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
+  and `freestreamPressure` blend between fixed value and zero gradient by the
+  direction of the face velocity; their iteration history does not match
+  OpenFOAM yet, so they are reported as `approximated`.
+- `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLength
+  DissipationRateInlet`, `turbulentMixingLengthFrequencyInlet` (inletOutlet
+  with the inflow value from U, k and `Cmu`).
+
+Time-dependent conditions read the current time and the fields they need (U,
+p, phi, k) from the `FieldRegistry` of the `FvContext`. As in OpenFOAM, a
+condition updates its coefficients once per matrix assembly
+(`updateCoeffs`), and conditions of fixedValue kind write their new value at
+that point.
+
+On `symmetryPlane`, `symmetry` and `wedge` patches the boundary value of a
+gradient is the transformed cell gradient plus the normal snGrad
+correction, which keeps tilted symmetry planes and wedges consistent with
+OpenFOAM to round-off.
 
 All fixedValue/zeroGradient/fixedGradient/mixed/inletOutlet variants share one
 `MixedPatchField` implementation (refValue, refGrad, valueFraction), so one set
