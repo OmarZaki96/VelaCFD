@@ -147,6 +147,10 @@ void checkCase(const std::string& root, const Expected& ex, const char* exportDi
     const Variant variants[] = {{"vela_ascii", ascii}, {"vela_binary", binary}, {"vela_gz", gz}};
     vela::test::TempDir tmp("ofcases");
     for (const auto& v : variants) {
+        if (v.opts.compress && !compressionSupported()) {
+            std::printf("  %s_%s: built without zlib, skipped\n", ex.name, v.suffix);
+            continue;
+        }
         const std::string outRoot = exportDir ? std::string(exportDir) : tmp.str();
         const std::string out = (fs::path(outRoot) / (std::string(ex.name) + "_" + v.suffix)).string();
         fs::remove_all(out);

@@ -45,6 +45,14 @@ std::string fileFooter() {
     return "\n\n// ************************************************************************* //\n";
 }
 
+bool compressionSupported() {
+#if defined(VELA_HAVE_ZLIB)
+    return true;
+#else
+    return false;
+#endif
+}
+
 void writeFileContents(const std::string& path, const std::string& content, bool compress) {
     std::error_code ec;
     const fs::path parent = fs::path(path).parent_path();
