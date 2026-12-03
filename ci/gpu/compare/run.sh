@@ -2,7 +2,8 @@
 # Runs ON the GPU pod: VelaCFD vs brae on identical cases (prepared by prepare.sh).
 # Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
-# Env: CASE_TIMEOUT (s per run, default 1200). Results: /tmp/cmp-out/{logs,summary.tsv}.
+# Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
+# PROFILE_CASES (cases also run with VELA_PROFILE=1). Results: /tmp/cmp-out/{logs,summary.tsv}.
 # If the bundle has build-fallback/ (VelaCFD at the last benchmarked commit) and the current
 # build crashes on the 1M canary, a gdb backtrace is saved and the fallback build is used.
 set -uo pipefail
@@ -160,19 +161,18 @@ if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
     exit 3
   fi
 fi
-echo "== Runs"
+echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
+has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
+has vela || SKIP_VELA=1
 while read -r name kind; do
   [ -n "$name" ] || continue
-  if [ "$kind" = transient ]; then
-    [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
-    runOne brae "$name" "" $BRAE_ENV
-  else
-    [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
-    runOne brae "$name" "" $BRAE_ENV
-    if [ "$name" = pitzDailyLaminar_r9 ]; then
-      runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
-      runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
-    fi
+  [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
+  case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
+  has brae || continue
+  runOne brae "$name" "" $BRAE_ENV
+  if [ "$kind" = steady ] && [ "$name" = pitzDailyLaminar_r9 ]; then
+    runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
+    runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
   fi
 done < /opt/vela/cases/cases.txt
 echo "== Summary"

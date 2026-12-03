@@ -24,6 +24,15 @@ on:
       transient:
         description: "Refinement factors for the pimpleFoam cases (empty = none)"
         default: "3 9"
+      vela_ref:
+        description: "VelaCFD commit to benchmark (empty = this branch)"
+        default: ""
+      codes:
+        description: "Codes to run: 'vela brae', 'vela' or 'brae'"
+        default: "vela brae"
+      profile_cases:
+        description: "Cases also run with VELA_PROFILE=1 (e.g. pitzDailyLaminar_r9)"
+        default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
         default: "runpod"
@@ -50,6 +59,11 @@ env:
   STALL_SECONDS: 1200
   # Last VelaCFD main commit benchmarked on an A100 (packet.ai, 2026-12-03).
   VELA_FALLBACK_REF: 9ef97a32fa0f17a03f3641e8816b7a95f8e4328e
+  # Optional: benchmark VelaCFD from this commit instead of the PR (e.g. an unmerged fix),
+  # which codes run, and which cases also get a VELA_PROFILE=1 pass.
+  VELA_REF: ${{ inputs.vela_ref || '' }}
+  RUN_CODES: ${{ inputs.codes || 'vela brae' }}
+  PROFILE_CASES: ${{ inputs.profile_cases || '' }}
 
 jobs:
   build-vela:
@@ -65,7 +79,14 @@ jobs:
       - name: Build VelaCFD
         run: |
           apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev
-          cmake -S . -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
+          src=.
+          if [ -n "$VELA_REF" ]; then
+            apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+            mkdir -p /opt/vela/src && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$VELA_REF" |
+              tar -xz -C /opt/vela/src --strip-components=1
+            src=/opt/vela/src; echo "Building VelaCFD at $VELA_REF"
+          fi
+          cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
             -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple
       - name: Build the last benchmarked VelaCFD as a fallback
@@ -212,7 +233,7 @@ jobs:
         timeout-minutes: 140
         run: |
           $SCP vela-build.tgz brae-bundle.tgz ci/gpu/compare/run.sh "$DEST:/tmp/"
-          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "timeout 8100 bash /tmp/run.sh"
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "RUN_CODES='$RUN_CODES' PROFILE_CASES='$PROFILE_CASES' timeout 8100 bash /tmp/run.sh"
 
       - name: Fetch results
         if: always() && steps.launch.outputs.id != ''
