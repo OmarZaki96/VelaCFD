@@ -29,6 +29,8 @@ import urllib.request
 BASE = os.environ.get("RUNPOD_API", "https://api.runpod.io/v2")
 KEY = os.environ.get("RUNPOD_API_KEY", "")
 IMAGE = os.environ.get("RUNPOD_IMAGE", "nvidia/cuda:12.6.3-base-ubuntu24.04")
+# GPUs per pod (multi-GPU runs of decomposed cases use 2).
+GPU_COUNT = int(os.environ.get("RUNPOD_GPU_COUNT", "1"))
 DEAD = {"TERMINATED"}
 
 # Starts sshd in a plain CUDA image (the NVIDIA runtime mounts nvidia-smi and libcuda).
@@ -106,7 +108,7 @@ def cmd_launch_any(name, pubfile, gpus):
         if live_by_name(name):
             sys.exit(f"a pod named {name} already exists; not creating another")
         body = {"name": name, "image": IMAGE, "cloud": "SECURE",
-                "gpu": {"id": gpu, "count": 1, "minCudaVersion": "13.0"},
+                "gpu": {"id": gpu, "count": GPU_COUNT, "minCudaVersion": "13.0"},
                 "disk": 60, "ports": ["22/tcp"], "env": {"PUBLIC_KEY": pub},
                 "entrypoint": ["bash", "-c"], "cmd": [SSHD]}
         try:

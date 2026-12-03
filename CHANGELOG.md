@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Groundwork for decomposed (multi-GPU) runs (`docs/parallel.md`): optional
+  MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
+  fields and writes results back per processor, one GPU per process,
+  deterministic global reductions (rank-ordered), and the processor-patch
+  halo exchange; PCG, PBiCGStab and smoothSolver reduce over all processes
+  (on identical blocks the distributed solve is bit-identical to the serial
+  one). Running a decomposed case still stops with `unsupported [parallel]`
+  until processor patches are coupled into the equations.
+
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
   supported applications, models, boundary conditions, schemes and linear
@@ -108,6 +117,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it then creates the tag itself before publishing.
 
 ### Fixed
+
+- CPU backend: scalar sums (`parallel_sum`) used OpenMP's reduction clause,
+  which combines the threads' partial sums in whatever order they finish, so
+  repeated runs could differ in the last bits; partial sums are now combined
+  in thread order.
 
 - CUDA runs on NVIDIA's standard driver: the first solve no longer fails
   with "operation not permitted when stream is capturing" (or a crash in

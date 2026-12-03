@@ -1,0 +1,143 @@
+name: GPU multi-GPU check
+
+# Decomposed (multi-GPU) runs on a rented RunPod pod with 2 GPUs: builds
+# VelaCFD with CUDA and MPI on a free runner, rents the pod only for the
+# run, runs the multi-rank tests (one GPU per rank) and any decomposed cases
+# prepared by ci/gpu/multi/prepare.sh, and terminates the pod in always().
+# Runs only when a same-repo PR gets the "gpu-multi" label, or by manual
+# dispatch. Never a required check: it costs money (about $0.30 per run on
+# two RTX 4090s).
+
+on:
+  workflow_dispatch:
+  pull_request:
+    types: [labeled]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-multi-${{ github.ref }}${{ github.event.action == 'labeled' && github.event.label.name != 'gpu-multi' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: false
+
+env:
+  STALL_SECONDS: 900
+
+jobs:
+  build:
+    if: >
+      github.event_name == 'workflow_dispatch' || (
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.label.name == 'gpu-multi')
+    runs-on: ubuntu-24.04
+    container: nvidia/cuda:12.6.3-devel-ubuntu24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build VelaCFD (CUDA + MPI)
+        run: |
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev libopenmpi-dev
+          cmake -S . -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
+            -DCMAKE_CUDA_ARCHITECTURES="80;86;89" -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+          grep -q "VELA_ENABLE_MPI" /opt/vela/build/CMakeCache.txt
+          cmake --build /opt/vela/build -j2 --target vela_cli test_processor_halo test_distributed_solvers
+      - name: Prepare decomposed cases
+        run: |
+          apt-get install -y -qq --no-install-recommends \
+            -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
+            openfoam openfoam-examples >/dev/null
+          bash ci/gpu/multi/prepare.sh /opt/vela/cases
+      - name: Package
+        run: |
+          p=/opt/vela/pkg; mkdir -p $p/bin $p/tests
+          cp /opt/vela/build/vela $p/bin/
+          cp /opt/vela/build/tests/test_processor_halo /opt/vela/build/tests/test_distributed_solvers $p/tests/
+          mv /opt/vela/cases $p/cases
+          tar -C $p -czf vela-multi.tgz bin tests cases && ls -la vela-multi.tgz
+      - uses: actions/upload-artifact@v4
+        with: { name: vela-multi, path: vela-multi.tgz, retention-days: 1, compression-level: 0 }
+
+  gpu:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+      RUNPOD_GPU_COUNT: "2"
+      RP: ci/gpu/runpod.py
+      NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci/gpu }
+      - uses: actions/download-artifact@v4
+        with: { name: vela-multi }
+
+      - name: Launch pod (2 GPUs)
+        id: launch
+        run: |
+          [ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY secret is not set"; exit 1; }
+          mkdir -p ~/.ssh
+          ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
+          want="${{ vars.RUNPOD_GPU_MULTI || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40|NVIDIA A100 80GB PCIe"
+          if ! out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want"); then
+            echo "::warning::No 2-GPU RunPod capacity for '$want' right now; nothing was rented."
+            exit 0
+          fi
+          read -r id cost pname <<< "$out"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "Launched RunPod pod $id: 2 x $pname at \$$cost/hr"
+          read -r user ip port < <($RP wait "$id" 900)
+          [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
+          echo "::add-mask::$ip"; [ ${#port} -lt 4 ] || echo "::add-mask::$port"
+          opts="-i $HOME/.ssh/ci_key -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=15 -o LogLevel=ERROR"
+          echo "SSH=ssh $opts -p $port -o ServerAliveInterval=30 -o ServerAliveCountMax=4 $user@$ip" >> "$GITHUB_ENV"
+          echo "SCP=scp $opts -P $port" >> "$GITHUB_ENV"
+          echo "DEST=$user@$ip" >> "$GITHUB_ENV"
+
+      - name: Wait for SSH
+        if: steps.launch.outputs.id != ''
+        timeout-minutes: 6
+        run: |
+          for i in $(seq 1 30); do $SSH true && exit 0; sleep 10; done
+          echo "::error::pod never became reachable over SSH"; exit 1
+
+      - name: Wait for GPUs
+        if: steps.launch.outputs.id != ''
+        timeout-minutes: 4
+        run: $SSH "timeout 180 nvidia-smi --query-gpu=index,name,driver_version,memory.total --format=csv"
+
+      - name: Run
+        if: steps.launch.outputs.id != ''
+        timeout-minutes: 40
+        run: |
+          $SCP vela-multi.tgz ci/gpu/multi/run.sh "$DEST:/tmp/"
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "timeout 2100 bash /tmp/run.sh"
+
+      - name: Fetch results
+        if: always() && steps.launch.outputs.id != ''
+        timeout-minutes: 5
+        run: |
+          mkdir -p results
+          $SCP -r "$DEST:/tmp/multi-out/." results/ || echo "::warning::no results to fetch"
+          echo "== Summary"; cat results/summary.txt || true
+          for f in results/*.log; do echo "==== RAW $(basename "$f")"; cat "$f"; done
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.launch.outputs.id != ''
+        with: { name: multi-results, path: results, retention-days: 14, if-no-files-found: ignore }
+
+      - name: Terminate pod
+        if: always()
+        run: |
+          id="${{ steps.launch.outputs.id }}"
+          [ -n "$RUNPOD_API_KEY" ] || { echo "No RunPod API key, so no pod was rented."; exit 0; }
+          rc=0
+          found=$($RP find "$NAME") || { echo "::error::Could not list pods to check for $NAME; check the RunPod console."; rc=1; }
+          ids=$(printf '%s\n' $id $found | sort -u)
+          if [ -n "$ids" ]; then
+            for i in $ids; do $RP terminate "$i" || { sleep 30; $RP terminate "$i"; } || rc=1; done
+          else
+            echo "No pod named $NAME, nothing to terminate."
+          fi
+          [ $rc -eq 0 ] || echo "::error::FAILED TO TERMINATE pod(s) $ids. Still billing; the reaper will retry, or terminate it in the RunPod console."
+          exit $rc
