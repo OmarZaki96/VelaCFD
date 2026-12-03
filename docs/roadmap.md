@@ -21,48 +21,104 @@ the overview.
   backwardFacingStep2D. About 18x one OpenFOAM core on a 1M-cell laminar
   pitzDaily on an A100 ([solvers.md](solvers.md#performance)).
 
-## 0.2: speed and usability
+## 0.2: trust, speed and the everyday boundary conditions
 
-Performance (each estimate is the share of a 1M-cell SIMPLE iteration on an
-A100, measured with `VELA_PROFILE=2`):
+Trust and usability:
 
-- **Fuse the coarse GAMG levels.** Levels below about 4,000 cells do almost
-  no work but cost about 16 kernel launches each; solving them in one
-  single-block kernel saves about 7%.
-- **Skip `empty` patch faces.** 2D cases spend 5-7% evaluating boundary
-  conditions and gradients on the two million `empty` faces, which
-  contribute nothing.
-- **Coarsest-level inverse on the GPU.** It runs on the host today (about
-  1.5%).
-- Fewer launches in the momentum smoothSolver (Gauss-Seidel colours, about
-  11%), and CUDA graphs for the rest of the SIMPLE/PIMPLE loop. This is what
-  makes small meshes (around 10k cells, currently launch-bound and about as
-  fast as one CPU core) worth running on a GPU.
-- Cell renumbering (reverse Cuthill-McKee) at load time for memory locality.
+- **One `vela` command.** It reads `application` from `system/controlDict`
+  and runs the matching solver (`simpleFoam`, `pimpleFoam`, `pisoFoam`,
+  `icoFoam` cases); `vela -help` prints the supported solvers, models,
+  boundary conditions and schemes. `velaSimple` and `velaPimple` stay as
+  aliases.
+- **Loud notices for anything not honoured.** Every setting VelaCFD does not
+  apply exactly is reported at start-up as *ignored*, *approximated*,
+  *defaulted* or *unread* (a dictionary keyword no code looked at, usually a
+  typo or an unsupported option), and anything that would change the answer
+  stops the run with a named error instead.
+- **OpenFOAM comparison gates with must-fail controls.** Each validation
+  case runs OpenFOAM beside VelaCFD and compares fields with a measured
+  threshold, and a deliberately perturbed copy must fail the same
+  comparison, which proves the gate can see a real difference.
+- **Determinism gate.** A case run twice must write byte-identical results
+  (VelaCFD has no atomics, so steady and transient runs repeat exactly).
 
-Usability:
+Performance (estimates are shares of a 1M-cell SIMPLE iteration on an A100,
+measured with `VELA_PROFILE=2`); the goal is to beat one CPU core clearly
+from about 10k cells and keep large-mesh results unchanged:
 
-- Function objects: `residuals`, `forces`/`forceCoeffs`, `probes`,
-  `fieldAverage`, `yPlus`, `wallShearStress`.
-- More boundary conditions (`totalPressure`, `flowRateInletVelocity`,
-  `pressureInletOutletVelocity`, `turbulentIntensityKineticEnergyInlet`,
-  `turbulentMixingLengthDissipationRateInlet`/`FrequencyInlet`, cyclic).
-- Prebuilt binaries and a container image.
+- Fuse the GAMG levels below about 4,000 cells into one single-block kernel
+  (about 7%), skip `empty` patch faces (5-7% on 2D cases), and invert the
+  coarsest level on the GPU (about 1.5%).
+- Fewer launches in the momentum Gauss-Seidel smoother (about 11%).
+- Single-precision GAMG preconditioner inside the double-precision Krylov
+  solve: halves the memory traffic of the pressure solve and helps consumer
+  GPUs, whose FP64 rate is low.
+- The whole pressure solve on the device, with convergence checked by CUDA
+  conditional graph nodes instead of a host round trip each iteration, and
+  CUDA graphs over more of the SIMPLE/PIMPLE loop.
+- Cache the GAMG hierarchy next to `polyMesh` and reuse it when the mesh is
+  unchanged, with a prepare-only option.
 
-## 0.3: more turbulence models and multi-GPU
+Boundary conditions and schemes:
 
-- RAS: realizable k-epsilon, RNG k-epsilon, Spalart-Allmaras, k-omega.
-- LES: Smagorinsky, WALE, kEqn, with `pimpleFoam`.
-- Multi-GPU domain decomposition with CUDA-aware MPI, reading
-  `decomposePar` cases (`processor*` directories) and writing them back.
-- `fvOptions`/`fvConstraints` basics (sources, limits) and MRF.
+- `totalPressure`, `pressureInletOutletVelocity`, `flowRateInletVelocity`,
+  `surfaceNormalFixedValue`, `freestream`, `freestreamVelocity`,
+  `freestreamPressure`, `uniformFixedValue` with time tables (Function1),
+  `fixedMean`, `wedge`, `turbulentIntensityKineticEnergyInlet`,
+  `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet`.
+- `vanAlbada` and the `V` (vector-limited) forms of the limited schemes;
+  `CrankNicolson` time stepping.
+
+Function objects (`functions` in `controlDict`, written to `postProcessing/`
+in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
+`residuals`, `yPlus`, `wallShearStress`.
+
+## 0.3: periodic flows, turbulence, sources and multi-GPU
+
+- `cyclic` and `cyclicAMI` patches.
+- RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
+  Langtry-Menter (transition).
+- LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
+  and k-omega SST based), with `pimpleFoam`.
+- Generalised Newtonian viscosity models.
+- `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,
+  mean velocity force, velocity limit and damping, semi-implicit sources,
+  fixed-value constraints; MRF.
+- `codedFixedValue` boundary conditions.
+- The motorBike tutorial as the flagship validation case.
+- Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`
+  cases (`processor*` directories) and writing them back.
+
+## 0.4: compressible steady and transient flow
+
+- `rhoSimpleFoam` and `rhoPimpleFoam` cases: `hePsiThermo` and
+  `heRhoThermo`, perfect gas, constant and Sutherland transport, constant
+  heat capacity, liquid properties, the transonic formulation.
+- `limitTemperature` and `externalWallHeatFluxTemperature`.
+
+## 0.5: two-phase flow (VOF)
+
+- `interFoam` cases: MULES and semi-implicit MULES, alpha sub-cycling, local
+  time stepping, contact angle, surface tension.
+- Waves: wave inlet conditions and wave makers.
+- Mesh motion: solid-body and six-degree-of-freedom motion,
+  `displacementLaplacian`, adaptive mesh refinement, and ACMI patches.
+
+## 0.6: high-speed compressible flow
+
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes), JANAF
+  thermodynamics, local time stepping.
 
 ## Later
 
 - Heat transfer and buoyancy (`buoyantSimpleFoam`, `buoyantPimpleFoam`,
   Boussinesq variants).
-- Compressible flow (`rhoSimpleFoam`, `rhoPimpleFoam`).
-- Multiphase VOF (`interFoam`).
-- Moving and dynamic meshes.
-- Mixed precision (FP32 smoothers inside FP64 solves) for consumer GPUs,
-  whose FP64 rate is low.
+- Many small cases on one GPU at once, for parameter sweeps and
+  optimisation.
+- The OpenFOAM Foundation case dialect (`foamRun -solver
+  incompressibleFluid`, `momentumTransport`, `physicalProperties`,
+  `fvConstraints`) beside the ESI one.
+- Prebuilt Linux and Windows binaries and a container image.
+- Benchmarks against OpenFOAM on all cores of a CPU node, with median
+  step times over a fixed window.

@@ -26,11 +26,17 @@ OpenFOAM time folders, so ParaView and existing post-processing keep working.
 ## Running
 
 ```bash
-velaSimple -case path/to/case   # steady SIMPLE/SIMPLEC
-velaPimple -case path/to/case   # transient PISO/PIMPLE
+vela -case path/to/case   # runs the solver named by `application` in controlDict
+vela -help                # supported applications, models, boundary conditions, schemes
 ```
 
-The executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
+`vela` runs simpleFoam, pimpleFoam, pisoFoam and icoFoam cases (`velaSimple`
+and `velaPimple` remain as direct entry points). Anything in the case that
+VelaCFD does not apply exactly as OpenFOAM would is reported at start-up as
+*ignored*, *approximated* or *unread* (often a misspelt keyword), and
+anything that would change the answer stops the run with a named
+`unsupported [...]` error; `-strict` turns the notices into errors too. The
+executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
 for supported settings and validation results.
 
 ## Building

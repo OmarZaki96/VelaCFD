@@ -4,6 +4,7 @@
 // Steady SIMPLE / SIMPLEC loop (OpenFOAM simpleFoam).
 #include <ostream>
 
+#include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
 
 namespace vela::solvers {
@@ -47,7 +48,11 @@ bool SimpleSolver::converged() const {
 int SimpleSolver::run() {
     log_ << "\nStarting time loop\n\n" << std::flush;
     while (true) {
-        if (converged()) {
+        const bool done = converged();
+        // Every keyword has been read once residualControl was checked
+        // after the first iteration.
+        if (nIterations_ == 1) reportNotices(true);
+        if (done) {
             log_ << "\nSIMPLE solution converged in " << time_->timeName() << " iterations\n\n";
             writeFields();
             break;
@@ -62,7 +67,9 @@ int SimpleSolver::run() {
         if (time_->writeTime()) writeFields();
         logExecutionTime();
     }
+    reportNotices(true);  // runs shorter than the usual scan point
     logTimingSummary();
+    io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
 }

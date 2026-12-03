@@ -2,13 +2,21 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validates velaSimple and velaPimple against a real OpenFOAM installation
-# (laminar, k-epsilon and k-omega SST on cavity, pitzDaily and
+# Validation gates: VelaCFD (the `vela` command) against a real OpenFOAM
+# installation (laminar, k-epsilon and k-omega SST on cavity, pitzDaily and
 # backwardFacingStep2D).
 # Each case is generated from an OpenFOAM tutorial, run with OpenFOAM and with
 # VelaCFD, and the written fields are compared. Linear-solver tolerances are
 # tightened (1e-12, relTol 0) so that the comparison checks the
 # discretisation and the algorithm rather than linear-solver iteration paths.
+# VelaCFD runs with -strict, so every setting of these cases must be honoured
+# (no ignored or unread keywords).
+#
+# Must-fail controls: each tight comparison is repeated with nu changed by
+# 0.1% in the VelaCFD copy, and that comparison must FAIL, which proves the
+# threshold can see a real change. A determinism gate runs one case twice
+# with binary output and requires identical bytes; its control changes nu by
+# one unit in the last place and requires different bytes.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/solvers/openfoam_validation.sh <build-dir> [work-dir]
 
@@ -20,7 +28,7 @@ WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
 command -v pimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (pimpleFoam not found)"; exit 1; }
-for b in velaSimple velaPimple; do [ -x "$BUILD/$b" ] || { echo "missing $BUILD/$b"; exit 1; }; done
+for b in vela velaSimple velaPimple; do [ -x "$BUILD/$b" ] || { echo "missing $BUILD/$b"; exit 1; }; done
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -186,25 +194,64 @@ cases+=("backwardFacingStep2D simpleFoam velaSimple 3 U p phi k omega nut")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
 for entry in "${cases[@]}"; do
     read -r name ofSolver velaSolver t fields <<<"$entry"
     c="$WORK/$name"
     (cd "$c" && blockMesh > log.blockMesh 2>&1)
     v="$WORK/${name}_vela"
-    rm -rf "$v"
+    rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
     (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
-    "$BUILD/$velaSolver" -case "$v" > "$v/log.$velaSolver" 2>&1 || { echo "$name: $velaSolver failed"; tail "$v/log.$velaSolver"; fail=1; continue; }
-    echo "== $name ($velaSolver vs $ofSolver, t = $t)"
+    vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
+    echo "== $name (vela as $ofSolver, t = $t)"
     python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-6 $fields || fail=1
-    a=$(grep -E "^deltaT|^Time =" "$v/log.$velaSolver" || true)
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
+    # Must-fail control.
+    python3 "$HERE/perturb_nu.py" "${v}_control" 1.001
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$HERE/compare_fields.py" "${v}_control/$t" "$c/$t" 1e-6 $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 done
+
+# Determinism gate: the same run twice gives identical bytes (binary
+# output); one ULP in nu gives different bytes.
+d="$WORK/pitzDailyKEpsilon_determinism"
+for k in 1 2 ulp; do
+    rm -rf "$d$k" && cp -r "$WORK/pitzDailyKEpsilon_vela" "$d$k"
+    rm -rf "$d$k"/[1-9]* "$d$k"/log.*
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+python3 "$HERE/perturb_nu.py" "${d}ulp" ulp
+dfail=0
+for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+echo "== determinism (pitzDailyKEpsilon, 10 iterations, binary output)"
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+elif diff -r "${d}1/10" "${d}2/10" > /dev/null; then
+    echo "  repeated run: identical bytes"
+else
+    echo "  repeated run: DIFFERENT bytes"; fail=1
+fi
+if diff -r -q "${d}1/10" "${d}ulp/10" > /dev/null; then
+    echo "  1-ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+else
+    echo "  1-ULP control: different bytes (as required)"
+fi
 
 # The pitzDaily tutorial as distributed (its own tolerances and
 # residualControl), with k-epsilon and with k-omega SST: both codes must
@@ -221,7 +268,7 @@ tutorial() {  # name RASModel tolerance fields...
     (cd "$c6" && blockMesh > log.blockMesh 2>&1)
     rm -rf "$v6" && cp -r "$c6" "$v6"
     (cd "$c6" && simpleFoam > log.simpleFoam 2>&1) || { echo "$name: simpleFoam failed"; exit 1; }
-    "$BUILD/velaSimple" -case "$v6" > "$v6/log.velaSimple" 2>&1 || { echo "$name: velaSimple failed"; fail=1; }
+    vela "$v6" "$v6/log.velaSimple" || { echo "$name: vela failed"; tail "$v6/log.velaSimple"; fail=1; }
     local nOF nV
     nOF=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$c6/log.simpleFoam")
     nV=$(sed -n 's/^SIMPLE solution converged in \([0-9]*\) iterations.*/\1/p' "$v6/log.velaSimple")
@@ -248,7 +295,7 @@ fd -entry writeInterval -set 2000 "$c10/system/controlDict"
 v10="$WORK/backwardFacingStep2DTutorial_vela"
 rm -rf "$v10" && cp -r "$c10" "$v10"
 (cd "$c10" && simpleFoam > log.simpleFoam 2>&1) || { echo "backwardFacingStep2DTutorial: simpleFoam failed"; exit 1; }
-"$BUILD/velaSimple" -case "$v10" > "$v10/log.velaSimple" 2>&1 || { echo "backwardFacingStep2DTutorial: velaSimple failed"; fail=1; }
+vela "$v10" "$v10/log.velaSimple" || { echo "backwardFacingStep2DTutorial: vela failed"; tail "$v10/log.velaSimple"; fail=1; }
 echo "== backwardFacingStep2DTutorial (2000 iterations, L2 norm)"
 python3 "$HERE/compare_fields.py" --l2 "$v10/2000" "$c10/2000" 5e-2 U p k omega nut || fail=1
 
