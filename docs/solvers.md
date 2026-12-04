@@ -20,6 +20,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
+| `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
 ```bash
@@ -415,6 +416,31 @@ Validation: the mixer tutorial (SRFSimpleFoam, cyclic 60-degree sector, 5000
 rpm, kOmegaSST, SIMPLEC) matches v1912 to 1e-11 after 20 iterations; the
 rotor2D tutorial (SRFPimpleFoam, 60 rpm, k-epsilon, SRFFreestreamVelocity)
 to 2e-12 after 20 steps.
+
+## adjointShapeOptimizationFoam
+
+As OpenFOAM v1912's solver, each SIMPLE iteration
+
+1. relaxes the porosity towards the sensitivity: `alpha += r (min(max(alpha +
+   lambda (Ua & U), 0), alphaMax) - alpha)` with `r` the field relaxation
+   factor of `alpha`, and `alpha = 0` in the cells next to the patch
+   `inlet`;
+2. runs the primal SIMPLE corrector with the blockage `Sp(alpha, U)` (the
+   predictor is always solved, no SIMPLEC);
+3. runs the adjoint corrector on `Ua`, `pa` and `phia`: `div(-phi,Ua) -
+   (grad(Ua) & U) + divDevReff(Ua) + Sp(alpha, Ua) == -grad(pa)` (the
+   transposed convection is zero next to `inlet`), with `HbyAa` a copy of
+   `Ua` and its own `pa` relaxation;
+4. corrects the turbulence model (on `U`).
+
+`lambda` and `alphaMax` come from `transportProperties`; `alpha` is read
+from the start time if present, else `lambda max(Ua & U, 0)`. The outlet
+conditions `adjointOutletPressure` (`(phia/|Sf| - 1) phi/|Sf| + U & Ua`) and
+`adjointOutletVelocity` (`phia Sf/|Sf|^2 + (U - n |n & U|)/(|n & U| +
+SMALL)`) are supported. A `pa` that needs a reference level is refused.
+
+Validation: the pitzDaily tutorial (k-epsilon) matches v1912 to 2e-10 after
+10 iterations.
 
 ## nonNewtonianIcoFoam
 

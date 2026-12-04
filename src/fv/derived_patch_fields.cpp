@@ -874,6 +874,77 @@ void SrfVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
     if (size_ > 0) mem::copyBackendToBackend(refValue().data(), target_.data(), sizeof(Vec3) * size_);
 }
 
+// ------------------------------------------- adjointShapeOptimizationFoam
+namespace {
+template <class T>
+PatchFieldSpec<T> needFileValue(const FvContext& ctx, label patchi, PatchFieldSpec<T> s, const char* type) {
+    needDict(ctx, patchi, s.dict, type);
+    if (s.value.empty()) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs value");
+    return s;
+}
+
+const scalar* boundaryFlux(const FvContext& ctx, label patchi, const char* type, const std::string& name,
+                           label bstart) {
+    const SurfaceField<scalar>* f = ctx.registry().surfaceScalar(name);
+    if (!f) throw std::runtime_error("patch " + patchName(ctx, patchi) + " (" + type + "): needs field " + name);
+    return f->boundaryData() + bstart;
+}
+
+const Vec3* boundaryVector(const FvContext& ctx, label patchi, const char* type, const std::string& name) {
+    const VolField<Vec3>* f = ctx.registry().vectorField(name);
+    if (!f) throw std::runtime_error("patch " + patchName(ctx, patchi) + " (" + type + "): needs field " + name);
+    return f->boundary().data();
+}
+
+void adjointPressureKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* phia,
+                           const Vec3* U, const Vec3* Ua, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar ms = m.magSf[start + i];
+            out[i] = (phia[i] / ms - scalar(1)) * phi[i] / ms + dot(U[i], Ua[i]);
+        });
+}
+
+void adjointVelocityKernel(const FvMeshView m, label start, label n, const scalar* phia, const Vec3* U, Vec3* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 Sf = m.Sf[start + i];
+            const scalar ms = m.magSf[start + i];
+            const Vec3 nf = Sf / ms;
+            const scalar Un = absS(dot(nf, U[i]));
+            const Vec3 UtHat = (U[i] - nf * Un) / (Un + scalar(1e-15));
+            out[i] = phia[i] * Sf / (ms * ms) + UtHat;
+        });
+}
+}  // namespace
+
+AdjointOutletPressurePatchField::AdjointOutletPressurePatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, needFileValue(ctx, patchi, spec, "adjointOutletPressure"),
+                              "adjointOutletPressure") {}
+
+void AdjointOutletPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const char* t = "adjointOutletPressure";
+    const label b0 = boundaryStart();
+    adjointPressureKernel(ctx_.mesh().view(), start_, size_, boundaryFlux(ctx_, patchi_, t, "phi", b0),
+                          boundaryFlux(ctx_, patchi_, t, "phia", b0), boundaryVector(ctx_, patchi_, t, "U") + b0,
+                          boundaryVector(ctx_, patchi_, t, "Ua") + b0, refValue().data());
+}
+
+AdjointOutletVelocityPatchField::AdjointOutletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needFileValue(ctx, patchi, spec, "adjointOutletVelocity"),
+                            "adjointOutletVelocity") {}
+
+void AdjointOutletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const char* t = "adjointOutletVelocity";
+    const label b0 = boundaryStart();
+    adjointVelocityKernel(ctx_.mesh().view(), start_, size_, boundaryFlux(ctx_, patchi_, t, "phia", b0),
+                          boundaryVector(ctx_, patchi_, t, "U") + b0, refValue().data());
+}
+
 namespace {
 PatchFieldSpec<Vec3> srfFreestreamSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
     needDict(ctx, patchi, s.dict, "SRFFreestreamVelocity");

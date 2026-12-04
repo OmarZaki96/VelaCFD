@@ -618,6 +618,19 @@ fd -entry writeFormat -set ascii "$cpor/system/controlDict"
 fd -entry writePrecision -set 15 "$cpor/system/controlDict"
 cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
 
+# adjointShapeOptimizationFoam pitzDaily tutorial (k-epsilon, porosity
+# alpha from the sensitivity Ua & U, adjointOutletPressure/Velocity), 10
+# iterations with tight solvers.
+cadj="$WORK/pitzDailyAdjoint"
+newCase "$TUT/incompressible/adjointShapeOptimizationFoam/pitzDaily" "$cadj"
+fd -entry 'solvers/"(p|pa)"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cadj/system/fvSolution"
+fd -entry 'solvers/"(U|Ua|k|epsilon)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cadj/system/fvSolution"
+fd -entry endTime -set 10 "$cadj/system/controlDict"
+fd -entry writeInterval -set 10 "$cadj/system/controlDict"
+fd -entry writeFormat -set ascii "$cadj/system/controlDict"
+fd -entry writePrecision -set 15 "$cadj/system/controlDict"
+cases+=("pitzDailyAdjoint adjointShapeOptimizationFoam vela 10 U p phi Ua pa phia alpha k epsilon nut")
+
 # SRFSimpleFoam mixer tutorial (60-degree cyclic sector, 5000 rpm, kOmegaSST,
 # SRFVelocity inlet and outer wall, SIMPLEC), 20 iterations with tight
 # solvers. The inlet's file value (0) differs from its inletValue: the

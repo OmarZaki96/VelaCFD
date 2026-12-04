@@ -37,6 +37,7 @@ enum class Kind {
     porousSimple,
     srfSimple,
     srfPimple,
+    adjointShape,
     pimple,
     nonNewtonianIco,
     ico,
@@ -65,6 +66,8 @@ const std::vector<Application> applications = {
     {"porousSimpleFoam", Kind::porousSimple, "steady incompressible, SIMPLE, porosity zones (pressure-explicit)"},
     {"SRFSimpleFoam", Kind::srfSimple, "steady incompressible, SIMPLE, single rotating frame (Urel)"},
     {"SRFPimpleFoam", Kind::srfPimple, "transient incompressible, PIMPLE, single rotating frame (Urel)"},
+    {"adjointShapeOptimizationFoam", Kind::adjointShape,
+     "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
@@ -181,6 +184,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SrfSimpleSolver>(o, label.c_str());
             case Kind::srfPimple:
                 return apps::runSolver<solvers::SrfPimpleSolver>(o, label.c_str());
+            case Kind::adjointShape:
+                return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str());
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:

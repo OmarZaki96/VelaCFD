@@ -224,6 +224,24 @@ private:
     Array<Vec3> target_;
 };
 
+// adjointOutletPressure (adjointShapeOptimizationFoam): fixed value
+// (phia/|Sf| - 1) phi/|Sf| + U & Ua, from the fields phi, phia, U and Ua.
+class AdjointOutletPressurePatchField : public MixedPatchField<scalar> {
+public:
+    AdjointOutletPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
+// adjointOutletVelocity (adjointShapeOptimizationFoam): fixed value
+// phia Sf/|Sf|^2 + (U - n |n & U|)/(|n & U| + SMALL).
+class AdjointOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    AdjointOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
 // SRFFreestreamVelocity (SRF solvers): mixed, refValue = UInf (rotated by
 // omega t in transient runs) minus the frame velocity at the face centres
 // (unless `relative`, steady runs only), valueFraction 1 - pos0(refValue.Sf).

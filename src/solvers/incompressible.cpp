@@ -1034,7 +1034,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // SIMPLEC: rAtU = 1/(1/rAU - H1), with the flux and HbyA corrections.
     std::unique_ptr<fv::volScalarField> rAtUField;
     const fv::volScalarField* rAtU = &rAU;
-    std::string lapName = "laplacian((1|A(U))," + pName + ")";
+    std::string lapName = "laplacian((1|A(" + U.name() + "))," + pName + ")";
     if (o.consistent) {
         rAtUField = std::make_unique<fv::volScalarField>(ctx, "rAtU", scalar(0), "zeroGradient");
         {
@@ -1052,7 +1052,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             rAtUField->correctBoundaryConditions();
         }
         rAtU = rAtUField.get();
-        lapName = "laplacian((1|((1|(1|A(U)))-H(1)))," + pName + ")";
+        lapName = "laplacian((1|((1|(1|A(" + U.name() + ")))-H(1)))," + pName + ")";
 
         const auto snGradp = fv::fvc::snGrad(p, schemes_.snGrad("snGrad(" + pName + ")"), gradP);
         const scalar* sg = snGradp.values().data();

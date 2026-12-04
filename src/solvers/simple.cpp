@@ -24,6 +24,7 @@ const io::Dictionary& SimpleSolver::dict() const {
 void SimpleSolver::iterate() {
     clearSolverRecords();
     const io::Dictionary& d = dict();
+    beginIteration();
     auto UEqn = assembleMomentum(false, false);
     if (porous_ || d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(*UEqn, false);
     PressureCorrectorOptions o;
