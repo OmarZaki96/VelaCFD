@@ -16,7 +16,14 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
     if (static_cast<label>(internal.size()) != ctx.nCells()) {
         throw std::runtime_error("VolField " + name_ + ": internal field size mismatch");
     }
-    internal_.assign(internal);
+    if (ctx.nGhosts() > 0) {
+        std::vector<T> withGhosts(internal);
+        withGhosts.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()), FieldTraits<T>::uniform(0));
+        internal_.assign(withGhosts);
+        ctx.fillGhosts(internal_.data());
+    } else {
+        internal_.assign(internal);
+    }
     boundary_ = Array<T>(ctx.nBoundaryFaces());
     const label np = static_cast<label>(ctx.patches().size());
     for (label i = 0; i < np; ++i) {
@@ -53,7 +60,7 @@ template <class T>
 VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformValue,
                       const std::string& defaultPatchType)
     : ctx_(&ctx), name_(std::move(name)) {
-    fillArray(internal_, ctx.nCells(), uniformValue);
+    fillArray(internal_, ctx.nCellsWithGhosts(), uniformValue);
     boundary_ = Array<T>(ctx.nBoundaryFaces());
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
@@ -67,7 +74,7 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformVa
 
 template <class T>
 VolField<T>::VolField(const FvContext& ctx, std::string name, Unset, const std::string& defaultPatchType)
-    : ctx_(&ctx), name_(std::move(name)), internal_(ctx.nCells()), boundary_(ctx.nBoundaryFaces()) {
+    : ctx_(&ctx), name_(std::move(name)), internal_(ctx.nCellsWithGhosts()), boundary_(ctx.nBoundaryFaces()) {
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
         const std::string& pt = ctx.patches()[i].type;
@@ -84,11 +91,13 @@ void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
 
 template <class T>
 void VolField<T>::evaluateBoundaries() {
+    ctx_->fillGhosts(internal_.data());
     for (auto& p : patches_) p->evaluate(internal_.data(), boundary_.data());
 }
 
 template <class T>
 void VolField<T>::correctBoundaryConditions() {
+    ctx_->fillGhosts(internal_.data());
     PatchUpdateArgs args;
     args.internal = internal_.data();
     args.boundary = boundary_.data();
@@ -145,6 +154,18 @@ template <class T>
 void VolField<T>::gradientBoundaryCoeffs(Array<T>& out) const {
     ensure(out, ctx_->nBoundaryFaces());
     for (const auto& p : patches_) p->gradientBoundaryCoeffs(internal_.data(), boundary_.data(), out.data());
+}
+
+template <class T>
+std::vector<T> VolField<T>::internalToHost() const {
+    std::vector<T> v = internal_.toHost();
+    v.resize(static_cast<std::size_t>(ctx_->nCells()));
+    return v;
+}
+
+template <class T>
+void VolField<T>::updateGhosts() const {
+    ctx_->fillGhosts(const_cast<T*>(internal_.data()));
 }
 
 template <class T>

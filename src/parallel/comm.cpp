@@ -28,6 +28,7 @@ struct State {
     int rank = 0;
     int size = 1;
     int localRank = 0;
+    int localSize = 1;
     bool cudaAware = false;
 };
 
@@ -82,6 +83,7 @@ bool init(int& argc, char**& argv, bool requested) {
     MPI_Comm local;
     MPI_Comm_split_type(MPI_COMM_WORLD, MPI_COMM_TYPE_SHARED, s.rank, MPI_INFO_NULL, &local);
     MPI_Comm_rank(local, &s.localRank);
+    MPI_Comm_size(local, &s.localSize);
     MPI_Comm_free(&local);
     s.cudaAware = detectCudaAware();
     s.active = true;
@@ -117,6 +119,7 @@ bool active() { return state().active; }
 int myRank() { return state().rank; }
 int nRanks() { return state().size; }
 int localRank() { return state().localRank; }
+int localSize() { return state().localSize; }
 bool cudaAware() { return state().cudaAware; }
 
 // ---- reductions ----------------------------------------------------------

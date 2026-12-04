@@ -36,6 +36,8 @@ int nRanks();
 inline bool master() { return myRank() == 0; }
 // Rank among the processes on this node (picks the GPU).
 int localRank();
+// Number of processes on this node.
+int localSize();
 // True if built with MPI support.
 bool mpiAvailable();
 // True if the MPI library can read and write GPU memory directly.

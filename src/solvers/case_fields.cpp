@@ -44,7 +44,8 @@ std::vector<T> patchEntry(const io::Dictionary& d, const char* key, std::size_t 
 // Whether OpenFOAM writes a "value" entry for this patch type.
 bool writesValue(const std::string& type) {
     return !(type == "zeroGradient" || type == "noSlip" || type == "empty" || type == "symmetryPlane" ||
-             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" || type == "wedge");
+             type == "symmetry" || type == "slip" || type == "extrapolatedCalculated" || type == "wedge" ||
+             type == "cyclic");
 }
 
 bool isConstraint(const std::string& patchType) { return fv::isConstraintPatchType(patchType); }
@@ -170,7 +171,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
 
 fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::FieldData& data) {
     if (data.nComponents != 1) throw std::runtime_error("field " + data.name + ": expected a scalar face field");
-    const label nInt = ctx.nInternalFaces();
+    const label nInt = ctx.mesh().nPolyInternalFaces();  // coupled faces come from their patches
     std::vector<scalar> v(static_cast<std::size_t>(ctx.nFaces()), scalar(0));
     const auto in = data.internalValues(static_cast<std::size_t>(nInt));
     for (label f = 0; f < nInt; ++f) v[f] = static_cast<scalar>(in[f]);
@@ -178,7 +179,12 @@ fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::Fiel
     for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
         if (patches[i].type == "empty") continue;
         const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
-        for (std::size_t k = 0; k < pv.size(); ++k) v[patches[i].start + k] = static_cast<scalar>(pv[k]);
+        const label pi = static_cast<label>(i);
+        for (std::size_t k = 0; k < pv.size(); ++k) {
+            v[patches[i].start + k] = static_cast<scalar>(pv[k]);
+            // Coupled patches: the flux of the coupled (internal) face.
+            if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = static_cast<scalar>(pv[k]);
+        }
     }
     fv::surfaceScalarField phi(ctx, data.name);
     phi.values().assign(v);
@@ -194,14 +200,24 @@ io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::Dimension
     out.internalUniform = false;
     const auto v = phi.toHost();
     const label nInt = phi.context().nInternalFaces();
-    out.internal.assign(v.begin(), v.begin() + nInt);
-    for (const auto& p : phi.context().patches()) {
+    // Internal faces of the polyMesh only; coupled faces are written as
+    // their patches' values.
+    const fv::FvContext& ctx = phi.context();
+    out.internal.assign(v.begin(), v.begin() + ctx.mesh().nPolyInternalFaces());
+    (void)nInt;
+    const auto& patches = ctx.patches();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const Patch& p = patches[i];
         io::PatchFieldData pd;
         pd.name = p.name;
         pd.type = isConstraint(p.type) ? p.type : "calculated";
         pd.hasValue = p.type != "empty";
         pd.valueUniform = false;
-        if (pd.hasValue) pd.value.assign(v.begin() + p.start, v.begin() + p.start + p.size);
+        if (pd.hasValue) {
+            const label pi = static_cast<label>(i);
+            const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : p.start;
+            pd.value.assign(v.begin() + s0, v.begin() + s0 + p.size);
+        }
         out.patches.push_back(std::move(pd));
     }
     return out;

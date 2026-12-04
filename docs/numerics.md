@@ -60,7 +60,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`, `wedge`, and the wall functions of the turbulence models.
+`symmetry`, `slip`, `wedge`, `cyclic` (translational; rotational ones are refused for now, see
+[architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
+wall functions of the turbulence models, and `processor` in decomposed runs
+([parallel.md](parallel.md)). Other coupled types (`cyclicAMI`,
+`cyclicACMI`, `cyclicSlip`, `processorCyclic`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
@@ -133,11 +137,16 @@ These change iteration counts slightly but not the converged solution:
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
    `min(nPostSweeps + postSweepsLevelMultiplier*(k-1), maxPostSweeps)`
-   smoothing sweeps. OpenFOAM's defaults (2, 1 and 4) apply when the
-   multiplier is not set, but only on the fused levels; elsewhere the
-   multiplier defaults to 0, because each extra multicolour sweep on a
-   mid-sized level is several small kernels and costs more than the
-   V-cycles it saves (A100, 1M cells: 39.4 vs 37.1 ms per iteration). The V-cycle
+   smoothing sweeps (OpenFOAM's defaults: 2, 1 and 4). Coarse levels that
+   are not fused are smoothed block-locally: one kernel per sweep, in which
+   each thread block runs the colours of its own 512 cells with block
+   barriers and reads neighbours in other blocks from the previous sweep
+   (Jacobi coupling between blocks, as between processors in a parallel
+   OpenFOAM run; deterministic). A multicolour sweep would be one kernel
+   per colour (about 6 on coarse levels). On an A100 this needs 13% fewer
+   V-cycles at 1M cells and is 6% faster per SIMPLE iteration;
+   `VELA_GAMG_BLOCK_GS=0` restores multicolour sweeps, where the multiplier
+   then only applies on fused levels. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

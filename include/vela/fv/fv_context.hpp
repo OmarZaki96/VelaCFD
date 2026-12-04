@@ -12,6 +12,10 @@
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 
+namespace vela::parallel {
+class ProcessorHalo;
+}
+
 namespace vela::fv {
 
 // Kernel view of the extra finite-volume data built on top of FvMeshView.
@@ -96,10 +100,27 @@ public:
     const linalg::LduAddressing& ldu() const { return *ldu_; }
     const std::vector<Patch>& patches() const { return mesh_.patches(); }
     label nCells() const { return mesh_.nCells(); }
+    // Ghost cells of coupled patches (vela/mesh/coupling.hpp). Cell fields
+    // (VolField internal arrays) hold nCells + nGhosts values.
+    label nGhosts() const { return mesh_.nGhosts(); }
+    label nCellsWithGhosts() const { return mesh_.nCells() + mesh_.nGhosts(); }
+    // Sets the ghost values of a cell array of nCellsWithGhosts() entries
+    // from the owned values: ghost = R (sum_k w_k x[donor_k]). Ghosts
+    // without donors (processor patches) are left to the halo exchange.
+    // T: scalar, Vec3 or Tensor.
+    template <class T>
+    void fillGhosts(T* x) const;
+    // Decomposed runs: the halo that fills the processor ghosts (slot 0 is
+    // ghost ghostOffset), used by fillGhosts and by the matrices' row
+    // products (LduAddressing halo).
+    void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
     label nFaces() const { return mesh_.nFaces(); }
     label nInternalFaces() const { return mesh_.nInternalFaces(); }
     label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }
     label patchIndex(const std::string& name) const;  // -1 if absent
+    // True for coupled patches (cyclic, ...): their boundary faces are
+    // inactive copies of coupled internal faces.
+    bool coupledPatch(label patchi) const { return mesh_.coupledPatch(patchi); }
 
     FvView view() const;
     // Directions in which vector equations are solved: false for the
@@ -113,6 +134,8 @@ public:
 private:
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
+    std::shared_ptr<const parallel::ProcessorHalo> halo_;
+    label haloOffset_ = 0;
     Array<scalar> boundaryActive_;
     Array<Vec3> corrVecs_;
     mutable Array<scalar> lsInvDd_;

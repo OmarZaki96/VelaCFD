@@ -2,12 +2,14 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/linalg/ldu_matrix.hpp"
 
+#include <stdexcept>
+
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::linalg {
 
-LduMatrix::LduMatrix(const LduAddressing& addr) : addr_(&addr), diag_(addr.nCells()), upper_(addr.nFaces()) {
+LduMatrix::LduMatrix(const LduAddressing& addr) : addr_(&addr), diag_(addr.nCells()), upper_(addr.nCoeffs()) {
     setZero();
 }
 
@@ -58,8 +60,7 @@ void LduMatrix::cacheRowValues() const {
     scalar* rv = rowValues_.data();
     parallel_for(
         A.addr.nCells, VELA_LAMBDA(label c) {
-            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k)
-                rv[k] = A.offDiag(A.addr.rowEntries[k]);
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) rv[k] = A.rowCoeff(k);
         });
     rowValuesValid_ = true;
 }
@@ -67,7 +68,10 @@ void LduMatrix::cacheRowValues() const {
 void LduMatrix::negSumDiag() {
     // Gather form of diag[l] -= lower[f]; diag[u] -= upper[f]: row c is
     // the owner of upper entries (subtract the face's lower coefficient)
-    // and the neighbour of lower entries (subtract upper).
+    // and the neighbour of lower entries (subtract upper). Interface entries
+    // subtract their face's lower coefficient from their own row, as the
+    // owner side of an internal face (the ghost side has no row); entries of
+    // a face with several donors share it by their weights.
     const LduMatrixView A = view();
     scalar* d = diag_.data();
     parallel_for(
@@ -75,7 +79,7 @@ void LduMatrix::negSumDiag() {
             scalar s = 0;
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
                 const label e = A.addr.rowEntries[k];
-                s += e >= 0 ? A.lower[e] : A.upper[~e];
+                s += e >= 0 ? A.lower[e] * A.addr.rowWeight(k) : A.upper[~e];
             }
             d[c] -= s;
         });
@@ -85,10 +89,12 @@ void LduMatrix::Amul(Span<scalar> y, Span<const scalar> x) const {
     const LduMatrixView A = view();
     scalar* py = y.data();
     const scalar* px = x.data();
+    addr_->updateHalo(px);
     parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px); });
 }
 
 void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
+    if (addr_->hasInterfaces()) throw std::logic_error("LduMatrix::Tmul: not available with interface entries");
     // (A^T)_cj = A_jc: swap the roles of upper and lower.
     LduMatrixView A = view();
     const scalar* up = A.upper;
@@ -105,6 +111,7 @@ void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar
     scalar* pr = r.data();
     const scalar* px = x.data();
     const scalar* pb = b.data();
+    addr_->updateHalo(px);
     parallel_for(
         A.addr.nCells, VELA_LAMBDA(label c) { pr[c] = pb[c] - A.diag[c] * px[c] - A.rowOffDiagProduct(c, px); });
 }
@@ -115,9 +122,7 @@ void LduMatrix::sumA(Span<scalar> s) const {
     parallel_for(
         A.addr.nCells, VELA_LAMBDA(label c) {
             scalar t = A.diag[c];
-            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-                t += A.offDiag(A.addr.rowEntries[k]);
-            }
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) t += A.rowCoeff(k);
             ps[c] = t;
         });
 }
@@ -126,6 +131,7 @@ void LduMatrix::H(Span<scalar> h, Span<const scalar> x) const {
     const LduMatrixView A = view();
     scalar* ph = h.data();
     const scalar* px = x.data();
+    addr_->updateHalo(px);
     parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { ph[c] = -A.rowOffDiagProduct(c, px); });
 }
 

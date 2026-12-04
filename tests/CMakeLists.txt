@@ -21,6 +21,7 @@ vela_add_test(test_k_epsilon models/test_k_epsilon.cpp)
 vela_add_test(test_k_omega_sst models/test_k_omega_sst.cpp)
 vela_add_test(test_les_delta models/test_les_delta.cpp)
 vela_add_test(test_function_objects functionObjects/test_function_objects.cpp)
+vela_add_test(test_coupling fv/test_coupling.cpp)
 
 # Decomposed-run building blocks, on 2 MPI ranks when MPI is available.
 vela_add_test(test_processor_halo parallel/test_processor_halo.cpp)
