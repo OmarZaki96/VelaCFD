@@ -29,7 +29,8 @@ void FvMesh::build(const PolyMesh& mesh) {
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         // Processor patches are coupled by the decomposed-run setup
         // (parallel::addProcessorCouplings).
-        if (mesh.patches[i].type == "processor" && cp.patchGhostStart[i] < 0) {
+        if ((mesh.patches[i].type == "processor" || mesh.patches[i].type == "processorCyclic") &&
+            cp.patchGhostStart[i] < 0) {
             io::refuse("processor", "patch " + mesh.patches[i].name +
                                         ": processor patches need a decomposed run (mpirun ... vela -parallel)");
         }

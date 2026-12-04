@@ -163,7 +163,9 @@ std::vector<double> gatherRows(const std::vector<double>& local) {
     return {all.begin(), all.end()};
 }
 
-bool skippedPatch(const std::string& type) { return type == "empty" || type == "processor"; }
+bool skippedPatch(const std::string& type) {
+    return type == "empty" || type == "processor" || type == "processorCyclic";
+}
 
 }  // namespace
 

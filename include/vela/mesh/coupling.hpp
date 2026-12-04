@@ -51,6 +51,9 @@ struct Couplings {
     // Per mesh patch: the neighbouring process of a processor patch, -1
     // otherwise (empty when there are no processor patches).
     std::vector<int> patchNeighbProc;
+    // Per mesh patch: the message tag offset of a processor patch
+    // (parallel::ProcessorPatch::tag), 0 otherwise or empty.
+    std::vector<int> patchProcTag;
 
     bool empty() const { return nGhosts == 0; }
     // True if any ghost has more than one donor or a weight other than 1.

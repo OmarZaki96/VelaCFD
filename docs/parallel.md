@@ -97,9 +97,12 @@ directly; otherwise they are staged through host memory.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
-- `processorCyclic` patches (a cyclic split between processors) are not
-  supported; keep cyclic faces on one processor with
-  `preservePatches (<cyclic patches>);` in `decomposeParDict`.
+- `processorCyclic` patches (a cyclic split between processors) are
+  coupled like processor patches; wall distance crosses them with the
+  cyclic's translation. Rotational cyclics split between processors are
+  refused (`[processorCyclicRotational]`), and `cyclicAMI` patches must be
+  whole on one processor (`[cyclicAMI]`); for both, keep the faces together
+  with `preservePatches (<both halves>);` in `decomposeParDict`.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
@@ -112,7 +115,10 @@ compatibility") runs decomposePar cases with OpenFOAM v1912 and with
 `reconstructPar`, and compares at 1e-6 relative (tight solver tolerances):
 cavity (pimpleFoam) on 4 (2x2) and 3 (1x3) processors, laminar pitzDaily
 (simpleFoam, GAMG) on 2 and 4, and pitzDaily k-epsilon and k-omega SST
-(wall distance across processors) on 4. Results agree
+(wall distance across processors) on 4, and the cyclic cases of
+`tests/solvers/cyclic_cases.sh` cut across their cyclics (processorCyclic
+patches): the periodic channel (pimpleFoam) on 4, the duct with k-epsilon
+on 2 and with k-omega SST on 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
@@ -121,7 +127,11 @@ after a one-ULP change of nu).
 For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
 OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
 starting in the wall-function cells next to processor boundaries, while
-VelaCFD's decomposed run reproduces the serial solution.
+VelaCFD's decomposed run reproduces the serial solution. The same holds
+for the periodic channel and the SST duct once a cyclic is split between
+processors: OpenFOAM's decomposed channel differs from its serial run by up
+to 3e-3 in U from the first time step (cut in y, without processorCyclic
+patches, it matches to 1e-11), and its SST duct by 1e-4 in k.
 
 Limited convection schemes (`limitedLinear`, `vanLeer`, ...) on a uniform
 or nearly uniform field are sensitive to round-off, in VelaCFD as in
