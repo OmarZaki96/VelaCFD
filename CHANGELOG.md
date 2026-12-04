@@ -9,10 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Decomposed runs are faster: GAMG gathers the coarsest levels of all
-  processes into one dense solve (one gather per V-cycle instead of an
-  iterative solve over processes), matrix products overlap the halo
-  exchange with computation, and staged halo buffers are pinned.
+- Decomposed runs are faster: GAMG gathers its coarse levels onto every
+  process once they are small (processor agglomeration,
+  `VELA_GAMG_AGGLOMERATE_CELLS`), matrix products overlap the halo
+  exchange with computation, and halo values are staged through pinned
+  buffers that kernels read and write directly.
 - `sets` function object: field values along lines (`uniform`, `face`,
   `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
   format, validated against OpenFOAM v1912.

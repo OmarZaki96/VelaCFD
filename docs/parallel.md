@@ -86,14 +86,22 @@ directly; otherwise they are staged through host memory.
   level (row: the coarse cell of its fine cell; same halo slot), and the
   coarse level's halo exchange sends the coarse cell values
   (`ProcessorHalo::coarsened`). Smoothers update the halo once per sweep,
-  as OpenFOAM's interfaces do. The coarsest levels of all processes are
-  gathered into one dense matrix (up to 1024 cells in total), which every
-  process inverts identically and keeps the rows of its own cells; each
-  V-cycle then needs one gather of the coarsest right-hand side. Larger
-  coarsest levels are solved over all processes with PCG (PBiCGStab for
-  asymmetric matrices) to a relative tolerance of 0.01. Small levels
-  are not fused into one kernel and cycles are not recorded as CUDA graphs
-  in decomposed runs.
+  as OpenFOAM's interfaces do. Every halo exchange and reduction waits for
+  the host (about 30 microseconds on two RTX 4090s), so the coarse levels
+  are not kept distributed: once a level has at most 32768 cells over all
+  processes (`VELA_GAMG_AGGLOMERATE_CELLS`, 0 disables), its matrix is
+  gathered onto every process and the rest of the V-cycle runs there as a
+  serial hierarchy (processor agglomeration, as OpenFOAM's
+  `processorAgglomerator`), every process repeating the same work. A
+  V-cycle then needs one gather of that level's right-hand side, and the
+  gathered levels are fused and recorded as CUDA graphs as in a serial run.
+  Its correction is scaled like the other levels' (one V-cycle is not an
+  exact solve). The gathered levels keep agglomerating on face area. With
+  agglomeration disabled, the coarsest levels of all processes are
+  gathered into one dense matrix (up to 1024 cells in total), or else
+  solved over all processes with PCG (PBiCGStab for asymmetric matrices) to
+  a relative tolerance of 0.01. The distributed levels are not fused into
+  one kernel and are not recorded as CUDA graphs.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
