@@ -140,23 +140,33 @@ void normalScaledKernel(const FvMeshView m, label start, label n, const scalar* 
         });
 }
 
-void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, scalar rho,
-                         scalar area, Vec3* rv) {
-    // Normal component of the adjacent cell velocity, without reverse flow.
-    // Decomposed runs: every processor takes part in the sum, also those
-    // without faces of this patch.
+// Sum over the patch of rho*|Sf| (rho per face, or the constant rho0 when
+// rhof is null), over all processors.
+scalar rhoAreaSum(const FvMeshView m, label start, label n, const scalar* rhof, scalar rho0) {
+    const scalar local =
+        n == 0 ? scalar(0)
+               : parallel_sum<scalar>(n, VELA_LAMBDA(label i) { return (rhof ? rhof[i] : rho0) * m.magSf[start + i]; });
+    return parallel::sum(local);
+}
+
+void extrapolatedProfile(const FvMeshView m, label start, label n, const Vec3* Ui, scalar flowRate, const scalar* rhof,
+                         scalar rho0, scalar rhoArea, Vec3* rv) {
+    // Normal component of the adjacent cell velocity, without reverse flow,
+    // weighted by the face density for a mass flow rate. Decomposed runs:
+    // every processor takes part in the sum, also those without faces of
+    // this patch.
     const scalar local = n == 0 ? scalar(0)
                                 : parallel_sum<scalar>(
                                       n, VELA_LAMBDA(label i) {
                                           const label f = start + i;
                                           const scalar un = dot(m.Sf[f], Ui[m.owner[f]]) / m.magSf[f];
-                                          return m.magSf[f] * minS(un, scalar(0));
+                                          return (rhof ? rhof[i] : rho0) * m.magSf[f] * minS(un, scalar(0));
                                       });
-    const scalar estimated = -rho * parallel::sum(local);
+    const scalar estimated = -parallel::sum(local);
     if (n == 0) return;
     const bool scale = flowRate != 0 && estimated / flowRate > scalar(0.5);
     const scalar a = scale ? absS(flowRate) / absS(estimated) : scalar(1);
-    const scalar b = scale ? scalar(0) : -(flowRate - estimated) / (rho * area);
+    const scalar b = scale ? scalar(0) : -(flowRate - estimated) / rhoArea;
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -222,18 +232,31 @@ VELA_HD inline Vec3 pioValue(scalar w, const Vec3& nf, const Vec3& rv, const Vec
 
 // -------------------------------------------------------- totalPressure
 namespace {
-PatchFieldSpec<scalar> totalPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
-    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "totalPressure");
-    if (!d.found("p0")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": totalPressure needs p0");
-    // rho, psi and gamma are read by the condition itself.
-    if (s.value.empty()) s.value = readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
+PatchFieldSpec<scalar> totalPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, bool uniform) {
+    const std::string t = uniform ? "uniformTotalPressure" : "totalPressure";
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, t);
+    if (!d.found("p0")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + t + " needs p0");
+    // rho, psi and gamma are read by the condition itself. Without a value
+    // entry the condition starts at p0 (at the start time when uniform).
+    if (s.value.empty()) {
+        s.value = uniform ? std::vector<scalar>{Function1<scalar>::New("p0", d)->value(ctx.registry().time())}
+                          : readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
+    }
     return s;
 }
 }  // namespace
 
-TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, totalPressureSpec(ctx, patchi, spec), "totalPressure") {
-    toDevice(p0_, readPatchValues<scalar>(*spec.dict, "p0", size_), size_);
+TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                                                 bool uniform)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, totalPressureSpec(ctx, patchi, spec, uniform),
+                              uniform ? "uniformTotalPressure" : "totalPressure") {
+    if (uniform) {
+        // uniformTotalPressure: p0 is a Function1 of time.
+        p0Fn_ = Function1<scalar>::New("p0", *spec.dict);
+        fillArray(p0_, size_, p0Fn_->value(ctx.registry().time()));
+    } else {
+        toDevice(p0_, readPatchValues<scalar>(*spec.dict, "p0", size_), size_);
+    }
     UName_ = word(*spec.dict, "U", "U");
     phiName_ = word(*spec.dict, "phi", "phi");
     rhoName_ = word(*spec.dict, "rho", "rho");
@@ -245,6 +268,7 @@ void TotalPressurePatchField::useDensity() { density_ = true; }
 
 void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
+    if (p0Fn_) fillArray(p0_, size_, p0Fn_->value(ctx_.registry().time()));
     // A pressure in Pa (compressible solvers, which register the density):
     // the density or psi forms; a kinematic pressure: p0 - 0.5|U|^2.
     const bool dimPressure = density_ || ctx_.registry().scalarField(rhoName_) != nullptr ||
@@ -463,13 +487,15 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
         flowRate_ = Function1<scalar>::New("volumetricFlowRate", d);
     } else if (d.found("massFlowRate")) {
         flowRate_ = Function1<scalar>::New("massFlowRate", d);
-        // Incompressible solvers have no density field: rhoInlet is required.
-        if (!d.found("rhoInlet")) {
-            throw std::runtime_error("patch " + pn +
-                                     ": flowRateInletVelocity with massFlowRate needs rhoInlet in an "
-                                     "incompressible case");
-        }
-        rho_ = static_cast<scalar>(d.get<double>("rhoInlet"));
+        // The density: the registered field named by `rho` (default rho; the
+        // compressible solvers), else the constant rhoInlet; `rho none`
+        // means a flow rate without density.
+        rhoName_ = word(d, "rho", "rho");
+        mass_ = rhoName_ != "none";
+        rhoInlet_ = static_cast<scalar>(d.getOrDefault<double>("rhoInlet", -1));
+        // A density field registered after the velocity (the compressible
+        // solvers): the solver evaluates the condition again once it is.
+        deferred_ = mass_ && ctx.registry().scalarField(rhoName_) == nullptr && rhoInlet_ < 0;
     } else {
         throw std::runtime_error("patch " + pn + ": flowRateInletVelocity needs volumetricFlowRate or massFlowRate");
     }
@@ -479,24 +505,51 @@ FlowRateInletVelocityPatchField::FlowRateInletVelocityPatchField(const FvContext
     // OpenFOAM evaluates the condition at construction, whatever the file's
     // "value" says: the uniform profile here, the extrapolated one through
     // updateOnConstruction().
-    if (size_ > 0) {
-        const scalar Un = -flowRate_->value(ctx.registry().time()) / (rho_ * area_);
+    if (size_ > 0 && !deferred_) {
+        const scalar* rhof = densityField();
+        const scalar rhoArea =
+            hasDensityField() ? rhoAreaSum(ctx.mesh().view(), start_, size_, rhof, 1) : rho0() * area_;
+        const scalar Un = -flowRate_->value(ctx.registry().time()) / rhoArea;
         uniformNormalKernel(ctx.mesh().view(), start_, size_, Un, refValue().data());
     }
+}
+
+bool FlowRateInletVelocityPatchField::hasDensityField() const {
+    return mass_ && ctx_.registry().scalarField(rhoName_) != nullptr;
+}
+
+const scalar* FlowRateInletVelocityPatchField::densityField() const {
+    return hasDensityField() ? patchValues(rhoName_) : nullptr;
+}
+
+scalar FlowRateInletVelocityPatchField::rho0() const {
+    if (!mass_) return 1;
+    if (rhoInlet_ < 0) {
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": flowRateInletVelocity did not find the density field " + rhoName_ +
+                                 " and has no rhoInlet");
+    }
+    return rhoInlet_;
 }
 
 void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     // The extrapolated profile needs a sum over the whole patch, so every
     // processor computes it, also those without faces of the patch.
-    if (size_ == 0 && !(extrapolate_ && parallel::active())) return;
+    if (size_ == 0 && !parallel::active()) return;
     const scalar Q = flowRate_->value(ctx_.registry().time());
     const FvMeshView m = ctx_.mesh().view();
+    const bool field = hasDensityField();
+    const scalar* rhof = field ? densityField() : nullptr;
+    const scalar r0 = field ? scalar(1) : rho0();
+    // Every processor takes part in the sums of a decomposed run.
+    const scalar rhoArea = field ? rhoAreaSum(m, start_, size_, rhof, r0) : r0 * area_;
     if (extrapolate_) {
         if (!args.internal) return;
-        extrapolatedProfile(m, start_, size_, static_cast<const Vec3*>(args.internal), Q, rho_, area_,
+        extrapolatedProfile(m, start_, size_, static_cast<const Vec3*>(args.internal), Q, rhof, r0, rhoArea,
                             refValue().data());
     } else {
-        uniformNormalKernel(m, start_, size_, -Q / (rho_ * area_), refValue().data());
+        if (size_ == 0) return;
+        uniformNormalKernel(m, start_, size_, -Q / rhoArea, refValue().data());
     }
 }
 

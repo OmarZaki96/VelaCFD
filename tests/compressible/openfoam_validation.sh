@@ -184,6 +184,23 @@ for v in Rho:"" Psi:"psi thermo:psi; gamma 1.4;"; do
     cases+=("squareBendTotalPressure${v%%:*} rhoSimpleFoam 20 U p T rho phi")
 done
 
+# uniformTotalPressure: p0 a Function1 of time (a ramp from the outlet
+# level), with the psi form.
+c="$WORK/squareBendUniformTotalPressure"
+newCase "$WORK/squareBend" "$c"
+fd -entry boundaryField/inlet -set "{ type pressureInletOutletVelocity; value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/inlet -set "{ type uniformTotalPressure; p0 table ((0 110000) (10 110100)); psi thermo:psi; gamma 1.4; value uniform 110000; }" "$c/0/p"
+cases+=("squareBendUniformTotalPressure rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend with the tutorial's mass flow rate inlet (the density field,
+# not the rhoInlet guess), uniform and with the extrapolated profile.
+for v in "":"" Extrapolated:"extrapolateProfile yes;"; do
+    c="$WORK/squareBendMassFlowRate${v%%:*}"
+    newCase "$WORK/squareBend" "$c"
+    fd -entry boundaryField/inlet -set "{ type flowRateInletVelocity; massFlowRate constant 0.02; rhoInlet 0.5; ${v#*:} }" "$c/0/U"
+    cases+=("squareBendMassFlowRate${v%%:*} rhoSimpleFoam 20 U p T rho phi")
+done
+
 # squareBend with hePsiThermo, const transport, the enthalpy and the
 # non-transonic SIMPLE corrector with p and rho relaxation.
 c="$WORK/squareBendH"

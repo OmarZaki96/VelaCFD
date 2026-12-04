@@ -18,6 +18,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
@@ -138,6 +139,21 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         rhoFromThermo();
     }
     ctx_->registry().add(*rho_);
+    // flowRateInletVelocity with massFlowRate: OpenFOAM evaluates it at
+    // construction with the density field (not the rhoInlet guess), which
+    // exists only now here.
+    {
+        fv::PatchUpdateArgs args;
+        args.internal = U_->internal().data();
+        args.boundary = U_->boundary().data();
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            auto* fr = dynamic_cast<fv::FlowRateInletVelocityPatchField*>(&U_->patchField(i));
+            if (!fr || !fr->massFlow()) continue;
+            fr->update(args);
+            fr->clearUpdated();
+            fr->evaluate(U_->internal().data(), U_->boundary().data());  // this patch only
+        }
+    }
 
     // Mass flux phi = interpolate(rho*U) & Sf unless read from the case.
     if (!case_.hasField("phi", startTimeName_)) {
@@ -163,16 +179,6 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 io::refuse("ddtSchemes", std::string("compressible solvers support Euler and backward time "
                                                      "derivatives (") +
                                              term + ")");
-        }
-    }
-    for (label i = 0; i < U_->nPatches(); ++i) {
-        const fv::PatchField<Vec3>& pf = U_->patchField(i);
-        if (pf.type() == "flowRateInletVelocity" && pf.size() >= 0) {
-            const io::PatchFieldData* pd = Udata_.findPatch(ctx.patches()[i].name);
-            if (pd && pd->dict.found("massFlowRate"))
-                io::refuse("bc", "U patch " + ctx.patches()[i].name +
-                                     ": flowRateInletVelocity with massFlowRate in a compressible solver is not "
-                                     "implemented yet (it needs the density field)");
         }
     }
     // pressureControl (rhoSimpleFoam: reference level required when p has

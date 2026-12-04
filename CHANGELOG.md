@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
+  the incompressible and compressible solvers; validated against OpenFOAM
+  v1912 on squareBend with a p0 ramp.
+- `flowRateInletVelocity` with `massFlowRate` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases: the flow rate is divided by the patch sum of the
+  density field (`rho` entry, default rho), with a uniform or extrapolated
+  profile; validated against OpenFOAM v1912 on squareBend (~2e-8).
 - Compressible solvers: `totalPressure` on the pressure (density, psi and
   isentropic forms) and the `rhoConst` and `incompressiblePerfectGas`
   equations of state with `heRhoThermo`, validated against OpenFOAM v1912.

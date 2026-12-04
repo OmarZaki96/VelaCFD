@@ -18,7 +18,8 @@ velaRhoPimple -case path/to/cavity # direct entry point, same options
 
 `totalPressure` on the pressure takes OpenFOAM's compressible forms:
 `p0 - 0.5 rho |U|^2` by default, `p0/(1 + 0.5 psi |U|^2)` with `psi
-thermo:psi`, and the isentropic form with `gamma` above 1.
+thermo:psi`, and the isentropic form with `gamma` above 1;
+`uniformTotalPressure` likewise, with `p0` a Function1 of time.
 
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
 `LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
@@ -84,13 +85,12 @@ zones are supported with their density-weighted forms
 ## Not yet supported
 
 Refused by name until implemented: `alphatJayatillekeWallFunction`; time
-schemes other than Euler and backward; `flowRateInletVelocity` with
-`massFlowRate`; `uniformTotalPressure`; the `forces`, wall-field and
+schemes other than Euler and backward; the `forces`, wall-field and
 `scalarTransport` function objects with compressible flow.
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs 30 cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 33 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
 the turbulent cases also compare the model's fields, nut and alphat):
@@ -104,6 +104,8 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
 | squareBendTotalPressureRho, -Psi | rhoSimpleFoam | `totalPressure` inlet, p0 - 0.5 rho U^2 and the psi form with gamma 1.4 |
+| squareBendUniformTotalPressure | rhoSimpleFoam | `uniformTotalPressure` with a table p0(t), psi form |
+| squareBendMassFlowRate, -Extrapolated | rhoSimpleFoam | `flowRateInletVelocity` with `massFlowRate` and the density field (uniform and extrapolated profile) |
 | squareBendRhoConst, -IncompressiblePerfectGas | rhoSimpleFoam | equations of state without compressibility (water at 1 m/s) |
 | squareBendKEpsilon | rhoSimpleFoam | k-epsilon, wall functions, alphatWallFunction |
 | cavityKOmegaSST | rhoPimpleFoam | k-omega SST, omegaWallFunction, alphat (tutorial schemes, limitedLinear for k and omega) |
