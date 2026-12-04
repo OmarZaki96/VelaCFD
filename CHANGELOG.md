@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `constantAlphaContactAngle` walls in `interFoam` cases (with the `none`,
+  `gradient`, `zeroGradient` and `alpha` limits), validated against OpenFOAM
+  v1912 on the capillaryRise tutorial (~2e-12 after 275 steps, and ~1e-12
+  over the first 1000 steps).
 - Two-phase volume-of-fluid flow: `interFoam` cases run with `vela`
   (laminar). Alpha transport with interface compression, kept bounded by
   MULES (explicit, or semi-implicit with `MULESCorr`), with alpha

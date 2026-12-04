@@ -41,6 +41,12 @@ its source.
 - **Time step control**: `adjustTimeStep` with both `maxCo` and `maxAlphaCo`.
   The alpha Courant number is taken over cells near the interface
   (0.01 <= alpha <= 0.99).
+- **Contact angle**: `constantAlphaContactAngle` walls (`theta0` in
+  degrees, `limit none | gradient | zeroGradient | alpha`). Each interface
+  correction turns the boundary normal so that it meets the wall at `theta0`
+  (Brackbill et al.'s wall adhesion), and the phase-fraction gradient on the
+  wall follows from that normal. The correction runs after each alpha
+  sub-cycle and once more after the alpha solution, as in interFoam.
 - **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
@@ -52,7 +58,8 @@ its source.
 ## Refused (with an error, or with -strict)
 
 - Turbulence models: laminar only for now.
-- Contact-angle conditions, waves, mesh motion and adaptive refinement.
+- Dynamic contact-angle conditions (`dynamicAlphaContactAngle`,
+  `timeVaryingAlphaContactAngle`), waves, mesh motion and adaptive refinement.
 - `MRF` and `fvOptions`.
 - Non-Euler `ddt(alpha)` and `ddt(rho,U)`, including `localEuler` (LTS).
 - Non-Newtonian phase transport models.
@@ -62,8 +69,8 @@ its source.
 ## Validation
 
 `tests/multiphase/openfoam_validation.sh <build-dir>` runs OpenFOAM v1912
-`interFoam` and `vela -strict` on the laminar damBreak tutorial and on four
-variants:
+`interFoam` and `vela -strict` on the laminar damBreak tutorial, four
+variants of it, and the capillaryRise tutorial:
 
 | case | settings | t | max rel. difference |
 |---|---|---|---|
@@ -72,6 +79,7 @@ variants:
 | damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
+| capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 
 The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`. Linear
 solvers run at a tolerance of 1e-13 with relTol 0, and the threshold is 2e-7

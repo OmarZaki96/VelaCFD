@@ -13,7 +13,10 @@
 #   damBreakPimple       momentum predictor, 2 outer correctors, 2 alpha
 #                        sub-cycles, alphaApplyPrevCorr
 #   damBreakClosed       closed tank (p_rgh needs a reference level)
-# Each case is generated from the tutorial (blockMesh + setFields), the
+#   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
+#                        walls (45 degrees, gradient limit), explicit MULES
+#                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
+# Each case is generated from its tutorial (blockMesh + setFields), the
 # linear-solver tolerances are tightened (1e-13, relTol 0) so that the
 # comparison checks the discretisation and the algorithm rather than solver
 # iteration paths, and alpha.water, U, p_rgh, p and phi are compared (maximum
@@ -42,7 +45,8 @@ COMPARE="$HERE/../solvers/compare_fields.py"
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
-    if [ -n "$d" ] && [ -d "$d/multiphase/interFoam/laminar/damBreak/damBreak" ]; then TUT=$d; break; fi
+    if [ -n "$d" ] && [ -d "$d/multiphase/interFoam/laminar/damBreak/damBreak" ] &&
+        [ -d "$d/multiphase/interFoam/laminar/capillaryRise" ]; then TUT=$d; break; fi
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== OpenFOAM: $(command -v interFoam), tutorials: $TUT, work dir: $WORK"
@@ -62,31 +66,35 @@ of() { LD_PRELOAD="$PRELOAD" "$@"; }
 
 fd() { foamDictionary "$@" >/dev/null; }
 alphaKey='"alpha.water.*"'
-damBreak() {  # dst endTime deltaT adjustTimeStep writeInterval
-    local c=$1
+tutorialCase() {  # tutorial dst endTime deltaT adjustTimeStep writeInterval
+    local c=$2
     rm -rf "$c"
-    cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"
+    cp -r "$TUT/multiphase/interFoam/laminar/$1" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.* "$c/0/alpha.water"
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
         setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
     sed -i '/#sinclude/d' "$c/system/controlDict"
-    fd -entry endTime -set "$2" "$c/system/controlDict"
-    fd -entry deltaT -set "$3" "$c/system/controlDict"
-    fd -entry adjustTimeStep -set "$4" "$c/system/controlDict"
-    if [ "$4" = yes ]; then
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry deltaT -set "$4" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set "$5" "$c/system/controlDict"
+    if [ "$5" = yes ]; then
         fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
     else
         fd -entry writeControl -set runTime "$c/system/controlDict"
     fi
-    fd -entry writeInterval -set "$5" "$c/system/controlDict"
+    fd -entry writeInterval -set "$6" "$c/system/controlDict"
     fd -entry writePrecision -set 12 "$c/system/controlDict"
     for k in "$alphaKey" '"pcorr.*"' p_rgh p_rghFinal U; do
+        # Only entries the tutorial has (capillaryRise's explicit alpha
+        # solution has no linear solver).
+        foamDictionary -entry "solvers/$k" "$c/system/fvSolution" > /dev/null 2>&1 || continue
         fd -entry "solvers/$k/tolerance" -set 1e-13 "$c/system/fvSolution"
         fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
         fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
     done
 }
+damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
@@ -125,6 +133,11 @@ fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/alpha.wat
 fd -entry PIMPLE/pRefPoint -add '(0.51 0.51 0.0073)' "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -add 1e5 "$c/system/fvSolution"
 cases+=("damBreakClosed 0.03")
+
+# Contact angle: the tutorial as it is, for about 300 adjustable steps.
+c="$WORK/capillaryRise"
+tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
+cases+=("capillaryRise 0.003")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"

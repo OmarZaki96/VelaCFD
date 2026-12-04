@@ -40,6 +40,24 @@ private:
     bool density_ = false;
 };
 
+// constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
+// condition on the phase fraction whose gradient is set by the interface
+// calculation so that the interface meets the wall at theta0 (degrees). The
+// `limit` keyword bounds the result: none, gradient (the face value stays
+// in [0, 1]), zeroGradient, or alpha (the face value is clipped to [0, 1]).
+class AlphaContactAnglePatchField : public MixedPatchField<scalar> {
+public:
+    enum class Limit { none, gradient, zeroGradient, alpha };
+    AlphaContactAnglePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    scalar theta0() const { return theta0_; }  // degrees
+    Limit limit() const { return limit_; }
+
+private:
+    scalar theta0_ = 90;
+    Limit limit_ = Limit::none;
+};
+
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
 // enters, the normal component keeps zero gradient and the tangential
 // components are fixed to tangentialVelocity (default zero). OpenFOAM's

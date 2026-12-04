@@ -246,6 +246,11 @@ void InterSolver::initFields() {
     K_ = std::make_unique<fv::volScalarField>(calcField(ctx, "interfaceProperties:K"));
     nHatf_ = std::make_unique<fv::surfaceScalarField>(ctx, "nHatf", scalar(0));
     correctMixture();
+    // As interFoam, rho is formed after the interface properties, so on
+    // contact-angle walls it sees the corrected alpha1 (and alpha2 from
+    // before the correction).
+    updateRho();
+    rho0_ = rho_->internal().clone();
 
     // rhoPhi = interpolate(rho) phi.
     {
@@ -375,6 +380,36 @@ void InterSolver::correctInterface() {
                 const Vec3 n = g / (std::sqrt(dot(g, g)) + dN);
                 nh[f] = dot(n, v.m.Sf[f]);
             });
+        // correctContactAngle: on contact-angle walls the boundary normal is
+        // turned so that it makes the angle theta0 with the wall normal
+        // (Brackbill et al.'s wall adhesion), and the phase-fraction
+        // gradient there follows from it.
+        for (label pi = 0; pi < static_cast<label>(ctx.patches().size()); ++pi) {
+            auto* ca = dynamic_cast<fv::AlphaContactAnglePatchField*>(&alpha1_->patchField(pi));
+            if (!ca || ca->size() == 0) continue;
+            const label start = ca->start();
+            const scalar theta = ca->theta0() * scalar(M_PI / 180.0);
+            scalar* rg = ca->refGrad().data();
+            parallel_for(
+                ca->size(), VELA_LAMBDA(label i) {
+                    const label f = start + i;
+                    const Vec3 g = gf[f];
+                    const scalar magG = std::sqrt(dot(g, g));
+                    const Vec3 np = g / (magG + dN);
+                    const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
+                    const scalar a12 = dot(np, nf);
+                    const scalar b1 = std::cos(theta);
+                    const scalar b2 = std::cos(std::acos(a12) - theta);
+                    const scalar det = scalar(1) - a12 * a12;
+                    const scalar a = (b1 - a12 * b2) / det;
+                    const scalar b = (b2 - a12 * b1) / det;
+                    Vec3 n = nf * a + np * b;
+                    n = n / (std::sqrt(dot(n, n)) + dN);
+                    nh[f] = dot(n, v.m.Sf[f]);
+                    rg[i] = dot(nf, n) * magG;
+                });
+            ca->evaluate(alpha1_->internal().data(), alpha1_->boundary().data());
+        }
     }
     const auto divN = fv::fvc::div(*nHatf_);
     {
@@ -1086,6 +1121,10 @@ void InterSolver::step() {
         const bool final = outer == nOuter;
         storePrevIter();
         solveAlpha(final);
+        // interFoam corrects the mixture once more after the alpha
+        // sub-cycles: a no-op for the interface except on contact-angle
+        // walls, whose gradient converges over these corrections.
+        correctMixture();
         if (frozenFlow) continue;
         auto UEqn = assembleUEqn(final);
         if (momentumPredictor) solveUEqn(*UEqn, final);
