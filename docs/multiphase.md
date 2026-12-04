@@ -72,6 +72,12 @@ its source.
   density-weighted form as in the compressible solvers (porosity with the
   mixture's `rho` and `rho*nu`), constraints act on the momentum matrix,
   and corrections (such as `limitVelocity`) run after each velocity update.
+- **Decomposed runs** (`mpirun -np N vela -parallel`): MULES, the
+  interface curvature and contact-angle walls work across processor
+  boundaries; checked against OpenFOAM's decomposed `interFoam` in
+  `tests/parallel/parallel_validation.sh` (damBreak, RAS damBreak and
+  capillaryRise on 3 and 4 processes, ~2e-8 from OpenFOAM and ~1e-11 from
+  VelaCFD's serial run).
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.

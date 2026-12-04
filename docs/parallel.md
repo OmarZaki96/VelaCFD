@@ -143,7 +143,11 @@ on 2 and with k-omega SST on 4, the pipeCyclic tutorial with its
 rotational cyclicAMI sides (refined next to one side) with the two halves
 on different processors (2) and split along the pipe (3), and its k-omega
 SST variant on 4, and the same pipe with its sides as a rotational cyclic
-cut between processors (k-epsilon on 2 and 4, k-omega SST on 4). Results agree
+cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
+three interFoam cases: damBreak cut through the water column and the
+interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
+functions) on 4, and capillaryRise with its contact-angle walls and
+interface split over 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
 and SST wall functions, split cyclics, the AMI pipe split along its axis)
