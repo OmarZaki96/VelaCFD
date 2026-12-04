@@ -77,6 +77,34 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
     return parallel::sum(parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return f[c] * m.V[c]; }));
 }
 
+// phi = interpolate(rho*U) & Sf (compressibleCreatePhi.H).
+void massFluxFromRhoU(const fv::FvContext& ctx, const fv::volScalarField& rho, const fv::volVectorField& U,
+                      fv::surfaceScalarField& phi) {
+    fv::volVectorField rhoU(ctx, "rhoU", Vec3{}, "calculated");
+    {
+        const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+        const scalar* rc = rho.internal().data();
+        const scalar* rb = rho.boundary().data();
+        const Vec3* uc = U.internal().data();
+        const Vec3* ub = U.boundary().data();
+        Vec3* oc = rhoU.internal().data();
+        Vec3* ob = rhoU.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
+    }
+    const fv::surfaceVectorField rUf = fv::fvc::interpolate(rhoU);
+    const fv::FvView v = ctx.view();
+    const Vec3* uf = rUf.values().data();
+    scalar* ph = phi.values().data();
+    parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
+}
+
+// Largest and smallest boundary value of one patch (this rank).
+void patchMinMax(const scalar* vals, label b0, label n, scalar& mx, scalar& mn) {
+    mx = maxS(mx, parallel_max<scalar>(n, VELA_LAMBDA(label k) { return vals[b0 + k]; }, -kGreat));
+    mn = minS(mn, -parallel_max<scalar>(n, VELA_LAMBDA(label k) { return -vals[b0 + k]; }, -kGreat));
+}
+
 }  // namespace
 
 // ============================================================== set-up
@@ -111,24 +139,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
 
     // Mass flux phi = interpolate(rho*U) & Sf unless read from the case.
     if (!case_.hasField("phi", startTimeName_)) {
-        fv::volVectorField rhoU(ctx, "rhoU", Vec3{}, "calculated");
-        {
-            const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
-            const scalar* rc = rho_->internal().data();
-            const scalar* rb = rho_->boundary().data();
-            const Vec3* uc = U_->internal().data();
-            const Vec3* ub = U_->boundary().data();
-            Vec3* oc = rhoU.internal().data();
-            Vec3* ob = rhoU.boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
-            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
-        }
-        const fv::surfaceVectorField rUf = fv::fvc::interpolate(rhoU);
-        const fv::FvView v = ctx.view();
-        const Vec3* uf = rUf.values().data();
-        scalar* ph = phi_->values().data();
-        parallel_for(
-            ctx.nFaces(), VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
+        massFluxFromRhoU(ctx, *rho_, *U_, *phi_);
     }
 
     K_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "K"));
@@ -206,14 +217,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 rhoLimits = true;
                 if (pf.size() == 0) continue;
                 const label b0 = pf.boundaryStart();
-                pMax =
-                    maxS(pMax, parallel_max<scalar>(pf.size(), VELA_LAMBDA(label k) { return pb[b0 + k]; }, -kGreat));
-                pMin =
-                    minS(pMin, -parallel_max<scalar>(pf.size(), VELA_LAMBDA(label k) { return -pb[b0 + k]; }, -kGreat));
-                rhoRefMax = maxS(rhoRefMax,
-                                 parallel_max<scalar>(pf.size(), VELA_LAMBDA(label k) { return rb[b0 + k]; }, -kGreat));
-                rhoRefMin = minS(
-                    rhoRefMin, -parallel_max<scalar>(pf.size(), VELA_LAMBDA(label k) { return -rb[b0 + k]; }, -kGreat));
+                patchMinMax(pb, b0, pf.size(), pMax, pMin);
+                patchMinMax(rb, b0, pf.size(), rhoRefMax, rhoRefMin);
             }
             rhoLimits = parallel::min(static_cast<scalar>(rhoLimits ? 1 : 0)) > 0;
             if (rhoLimits) {

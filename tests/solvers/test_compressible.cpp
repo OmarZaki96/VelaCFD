@@ -51,7 +51,7 @@ void testThermoRelations() {
                 // Perfect gas.
                 CHECK(std::abs(t.rho(p, T) * t.R * T - p) < 1e-9 * p);
                 CHECK(std::abs(t.Cp(p, T) - t.Cv(p, T) - t.R) < 1e-9);
-                CHECK(std::abs(t.Hs(p, T) - t.Es(p, T) - p / t.rho(p, T)) < 1e-6);
+                CHECK(std::abs(t.Hs(p, T) - t.Es(p, T) - p / t.rho(p, T)) < vela::test::tol(1e-12, 1e-5) * t.Hs(p, T));
                 // The Newton inversion recovers the temperature.
                 const scalar he = t.HE(p, scalar(450));
                 const scalar Tn = t.THE(he, p, T);

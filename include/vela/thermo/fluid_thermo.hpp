@@ -191,10 +191,12 @@ public:
     // Fields written at output times: T.
     io::FieldData TwriteData() const;
 
-private:
+    // Building blocks; public because nvcc does not allow device lambdas
+    // in private member functions.
     void calculate(bool updateCellT);
     void initEnergy();
 
+private:
     ThermoSettings settings_;
     const fv::FvContext& ctx_;
     fv::volScalarField& p_;
