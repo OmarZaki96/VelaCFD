@@ -277,6 +277,35 @@ fd -entry 'divSchemes/div(phi,nuTilda)' -add "Gauss limitedLinear 1" "$c/system/
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|nuTilda)/g' "$c/system/fvSolution"
 cases+=("cavitySpalartAllmaras rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
 
+# LES and DES models on the cavity (cube-root-volume delta).
+lesCase() {  # source-case name model
+    c="$WORK/$2"
+    newCase "$WORK/$1" "$c"
+    fd -entry simulationType -set LES "$c/constant/turbulenceProperties"
+    fd -entry RAS -remove "$c/constant/turbulenceProperties"
+    fd -entry LES -set "{ LESModel $3; turbulence on; printCoeffs on; delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+        "$c/constant/turbulenceProperties"
+    if [[ $3 == *IDDES ]]; then  # IDDESDelta needs the wall-normal directions
+        fd -entry LES/delta -set IDDESDelta "$c/constant/turbulenceProperties"
+        fd -entry LES/IDDESDeltaCoeffs -add "{ Cw 0.15; }" "$c/constant/turbulenceProperties"
+        fd -entry wallDist/nRequired -add yes "$c/system/fvSchemes"
+    fi
+}
+for m in Smagorinsky WALE kEqn; do
+    lesCase cavityKOmegaSST "cavity$m" "$m"
+    rm -f "$c/0/omega"
+    [ "$m" = kEqn ] && f="k nut alphat" || f="nut alphat"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi $f")
+done
+for m in kOmegaSSTDES kOmegaSSTDDES kOmegaSSTIDDES; do
+    lesCase cavityKOmegaSST "cavity$m" "$m"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+done
+for m in SpalartAllmarasDES SpalartAllmarasDDES SpalartAllmarasIDDES; do
+    lesCase cavitySpalartAllmaras "cavity$m" "$m"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+done
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file

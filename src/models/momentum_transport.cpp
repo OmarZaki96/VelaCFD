@@ -135,12 +135,18 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
                                          "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
-        if (props.simulationType != "RAS" || !found)
+        static const char* const les[] = {
+            "Smagorinsky",          "WALE",         "kEqn",          "SpalartAllmarasDES", "SpalartAllmarasDDES",
+            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES"};
+        bool foundLes = false;
+        for (const char* m : les) foundLes = foundLes || props.model == m;
+        if (!(props.simulationType == "RAS" && found) && !(props.simulationType == "LES" && foundLes))
             io::refuse("compressibleTurbulence",
                        props.file + ": " + props.simulationType + " model " + props.model +
-                           " with compressible flow is not implemented yet (RAS kEpsilon, RNGkEpsilon, "
+                           " with compressible flow is not implemented yet (the RAS models kEpsilon, RNGkEpsilon, "
                            "realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
-                           "kOmegaSSTLM and SpalartAllmaras are)");
+                           "kOmegaSSTLM and SpalartAllmaras, and the LES models Smagorinsky, WALE, kEqn and the "
+                           "Spalart-Allmaras and k-omega SST DES variants are)");
     }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +

@@ -479,7 +479,7 @@ void KEqn::correctNut() {
 void KEqn::correct(bool finalIter) {
     correctDelta();
     const label nc = k_.context().nCells();
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     Array<scalar> G(nc), sp(nc), susp(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
@@ -501,6 +501,9 @@ void KEqn::correct(bool finalIter) {
     }
     const auto D = diffusivity("DkEff", 1);
     fv::fvScalarMatrix eqn = transportMatrix(k_, D);
+    rhoScale(susp);
+    rhoScale(sp);
+    rhoScale(G);
     eqn += fv::fvm::SuSp(susp, k_);
     eqn += fv::fvm::Sp(sp, k_);
     eqn.addSource(G, 1);
