@@ -80,20 +80,47 @@ form (`transonic yes`, `div(phid,p)`), the closed-domain mass correction,
 momentum with `ddt(rho,U)`, energy with the kinetic energy terms, pressure
 corrector with `psi*ddt(p)`, the compressible `ddtCorr`, the transonic
 form, `pressureControl` and `rhoMin`/`rhoMax`, `SIMPLErho`, `nOuterCorrectors`,
-`nCorrectors`, `consistent`, Euler and backward time schemes, fixed and
-adjustable time steps (compressible Courant number). fvOptions and MRF
+`nCorrectors`, `consistent`, the Euler, backward and `CrankNicolson <ocCoeff>`
+time schemes, fixed and adjustable time steps (compressible Courant number),
+and local time stepping (`ddtSchemes { default localEuler; }`, see below).
+fvOptions and MRF
 zones are supported with their density-weighted forms
 ([fv-options.md](fv-options.md)).
 
+### Time schemes
+
+Each term uses its own `ddtSchemes` entry (`ddt(rho,U)`, `ddt(rho)`,
+`ddt(p)`, `ddt(rho,h)` or `ddt(rho,e)`, `ddt(rho,K)`, `ddt(rho,k)` and the
+other model fields), falling back to `default`.
+
+`CrankNicolson <ocCoeff>` follows OpenFOAM v1912's `CrankNicolsonDdtScheme`,
+including its time-index behaviour: each term keeps a `ddt0` field from its
+first use, and from the next step on that field is advanced at every use of
+the term (so a term used several times per step, such as `ddt(rho)` in
+the continuity and pressure equations, advances it several times), as
+OpenFOAM does. `ddt0(p)` starts one step earlier because OpenFOAM's
+`createDpdt.H` evaluates `fvc::ddt(p)` before the time loop. The ddt0
+fields are not written, and a restart starts the scheme again with an
+Euler step (OpenFOAM reads its stored ddt0 fields); VelaCFD prints a
+notice when a Crank-Nicolson case is restarted. `ocCoeff` must be a number
+(not a Function1 dictionary).
+
+Local time stepping (`default localEuler`; every ddt entry must then be
+`localEuler`) is rhoPimpleFoam's `setRDeltaT.H`: the reciprocal time step
+of each cell from `maxCo` (and, transonic, the psi flux), limited by
+`maxDeltaT`, smoothed with `rDeltaTSmoothingCoeff` and damped with
+`rDeltaTDampingCoeff`. The field `rDeltaT` is written with the results and
+read on a restart. Not yet with decomposed runs or coupled (cyclic, AMI)
+patches.
+
 ## Not yet supported
 
-Refused by name until implemented: `alphatJayatillekeWallFunction`; time
-schemes other than Euler and backward; the `forces`, wall-field and
-`scalarTransport` function objects with compressible flow.
+Refused by name until implemented: local time stepping in decomposed runs
+or with coupled patches (`localEulerCoupled`).
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs 33 cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 38 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
 the turbulent cases also compare the model's fields, nut and alphat):
@@ -112,6 +139,10 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | squareBendRhoConst, -IncompressiblePerfectGas | rhoSimpleFoam | equations of state without compressibility (water at 1 m/s) |
 | squareBendKEpsilon | rhoSimpleFoam | k-epsilon, wall functions, alphatWallFunction |
 | cavityKOmegaSST | rhoPimpleFoam | k-omega SST, omegaWallFunction, alphat (tutorial schemes, limitedLinear for k and omega) |
+| cavityCrankNicolson | rhoPimpleFoam | `CrankNicolson 0.9` with k-omega SST (all terms, dpdt, ddtCorr, model equations) |
+| cavityECrankNicolson | rhoPimpleFoam | `CrankNicolson 0.7`, e, 3 outer correctors, SIMPLEC |
+| ductLTS | rhoPimpleFoam | angledDuctLTS: `localEuler`, k-epsilon, explicit porosity, 20 iterations; also compares rDeltaT |
+| ductLTSTransonic | rhoPimpleFoam | the same with the transonic formulation, rDeltaT damping and maxDeltaT |
 | cavityJayatilleke | rhoPimpleFoam | `compressible::alphatJayatillekeWallFunction` on heated and cooled walls (30 m/s lid, y+ 4..15), nutUSpaldingWallFunction lid |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |

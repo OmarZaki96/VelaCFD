@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stress; the scalar carried by the mass flux with `ddt(rho, s)` and
   D = alphaD mu + alphaDt rho nut), validated against OpenFOAM v1912 on the
   cavity, laminar and kOmegaSST (~1e-7).
+- `CrankNicolson` time derivatives in `rhoPimpleFoam` cases (every term,
+  including dpdt, the compressible ddtCorr and the model equations, with
+  OpenFOAM v1912's ddt0 update at every use of a term), and per-term
+  `ddtSchemes` entries in the compressible solvers; validated against
+  OpenFOAM v1912 on the cavity (~1e-9).
+- Local time stepping (`localEuler`, rhoPimpleFoam's `setRDeltaT.H` with
+  `maxCo`, `maxDeltaT`, `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff` and
+  the transonic psi flux); validated against OpenFOAM v1912 on the
+  angledDuctLTS tutorial (~1e-11).
 
 - `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
   the incompressible and compressible solvers; validated against OpenFOAM
@@ -322,6 +331,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `flowRateInletVelocity` with `massFlowRate` in compressible cases no
+  longer replaces the stored `value` at start-up (OpenFOAM keeps it until
+  the first update).
 - `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
   model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,

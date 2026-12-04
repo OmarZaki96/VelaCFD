@@ -11,6 +11,7 @@
 // mass flux. They share the case set-up, time control, logging and
 // function objects of the incompressible solvers.
 
+#include <map>
 #include <memory>
 #include <string>
 
@@ -57,6 +58,28 @@ struct TimeLevels {
 struct DdtCoeffs {
     scalar rDt = 0, c = 1, c0 = 1, c00 = 0;
     bool backward = false;
+    // Local time stepping (localEuler): the reciprocal time step per cell
+    // and per face (linear interpolate of the cell values); null otherwise.
+    const scalar* rDtCells = nullptr;
+    const scalar* rDtFaces = nullptr;
+    VELA_HD scalar cell(label c) const { return rDtCells ? rDtCells[c] : rDt; }
+    VELA_HD scalar face(label f) const { return rDtFaces ? rDtFaces[f] : rDt; }
+};
+
+// Crank-Nicolson state of one ddt term (OpenFOAM's DDt0Field "ddt0(...)"):
+// the off-centred time derivative on cells and boundary faces (or on faces
+// for a flux), and the time index of the step that created it.
+template <class T>
+struct CnDdt0 {
+    Array<T> c, b;
+    long long start = -1;
+};
+// Coefficients of one Crank-Nicolson term in the current step:
+//   ddt(x) = rDtCoef*(x - x0) - oc*ddt0, with ddt0 first advanced (when
+//   evaluate) to rDtCoef0*(x0 - x00) - oc*ddt0.
+struct CnStep {
+    scalar rDtCoef = 0, rDtCoef0 = 0, oc = 0;
+    bool evaluate = false;
 };
 
 class CompressibleSolver : public IncompressibleSolver {
@@ -115,7 +138,17 @@ public:
     // from the thermal law of the wall, with the heat flux lagged on the
     // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
     void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
-    // fvm::ddt(rho, psi) of a model equation (Euler or backward).
+    // Local time stepping (ddtSchemes default localEuler, rhoPimpleFoam's
+    // setRDeltaT.H): rDeltaT per cell from the local Courant number
+    // (maxCo, maxDeltaT; transonic: also the psi flux), smoothed and damped.
+    void setRDeltaT();
+    // Crank-Nicolson: the state of term key (created zero at its first use)
+    // and the coefficients of a use of ddt scheme `term` in this step.
+    bool crankNicolson(const std::string& term) const;
+    CnStep cnStep(const std::string& term, long long start) const;
+    CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
+    CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
+    // fvm::ddt(rho, psi) of a model equation (Euler, backward or localEuler).
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
@@ -128,6 +161,15 @@ protected:
     const io::Dictionary& algorithmDict() const;
 
     bool transient_ = false;
+    // Local time stepping: reciprocal time step on cells and faces, and the
+    // registered field that fvm::ddt's localEuler reads.
+    bool lts_ = false;
+    Array<scalar> rDeltaT_, rDeltaTf_;
+    std::unique_ptr<fv::volScalarField> rDeltaTField_;
+    long long startTimeIndex_ = 0;
+    // Crank-Nicolson ddt0 fields by name.
+    std::map<std::string, CnDdt0<scalar>> cnScalar_;
+    std::map<std::string, CnDdt0<Vec3>> cnVector_;
     std::unique_ptr<thermo::FluidThermo> thermo_;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
