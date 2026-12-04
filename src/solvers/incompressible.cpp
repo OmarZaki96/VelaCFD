@@ -170,6 +170,7 @@ public:
         if (const fv::volScalarField* f = s_.findExtraScalarField(name)) return f;
         return s_.turbulence_->findField(name);
     }
+    bool compressible() const override { return s_.compressible_; }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -187,8 +188,17 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     : IncompressibleSolver(caseDir, log, algorithm, Setup{}) {}
 
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                                           bool compressible)
+    : IncompressibleSolver(caseDir, log, algorithm, Setup{"p", false, compressible}) {}
+
+IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                            const Setup& setup)
-    : setup_(setup), log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
+    : setup_(setup),
+      compressible_(setup.compressible),
+      log_(log),
+      algorithm_(algorithm),
+      case_(caseDir),
+      schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
@@ -269,7 +279,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
     // Pressure reference (OpenFOAM setRefCell).
     const io::Dictionary& fvSol = case_.fvSolution();
-    if (p_->needReference()) {
+    // Transient compressible runs never need a reference level (the
+    // pressure equation has a time derivative).
+    if (p_->needReference() && !(compressible_ && algorithm_ != "SIMPLE")) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         if (ad->found("pRefCell")) {
@@ -310,9 +322,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
 
     io::TransportProperties tp;
-    if (setup_.twoPhase) {
-        // The two phases' properties are read by the derived solver; the
-        // single-phase transport model is a placeholder it does not use.
+    if (compressible_ || setup_.twoPhase) {
+        // The fluid properties come from thermophysicalProperties or from the
+        // phases (read by the derived solver); the single-phase transport
+        // model is a placeholder that the derived solver does not use.
         tp.model = "Newtonian";
     } else {
         tp = io::readTransportProperties(caseDir);
@@ -324,8 +337,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
     nu_ = static_cast<scalar>(tp.nu);
     nuIsField_ = tp.model != "Newtonian";
-    if (!setup_.twoPhase) log_ << "Selecting incompressible transport model " << tp.model << "\n";
+    if (!compressible_ && !setup_.twoPhase) log_ << "Selecting incompressible transport model " << tp.model << "\n";
     const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
+    if (compressible_ && turb.simulationType != "laminar" && turb.turbulence)
+        io::refuse("compressibleTurbulence", turb.file + ": " + turb.simulationType + " model " + turb.model +
+                                                 " in a compressible solver is not implemented yet (laminar only; "
+                                                 "compressible RAS models are next on the 0.4 roadmap)");
     if (setup_.twoPhase && turb.simulationType != "laminar" && turb.turbulence)
         io::refuse("twoPhaseTurbulence", turb.file + ": " + turb.simulationType + " model " + turb.model +
                                              " in a two-phase (interFoam) case is not implemented yet (laminar only)");

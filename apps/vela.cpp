@@ -13,6 +13,7 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/compressible.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 
@@ -20,7 +21,7 @@ namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, inter };
+enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter };
 
 struct Application {
     const char* name;
@@ -33,13 +34,13 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
+    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar)"},
+    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
 const std::vector<std::pair<const char*, const char*>> planned = {
-    {"rhoSimpleFoam", "0.4"},
-    {"rhoPimpleFoam", "0.4"},
     {"rhoCentralFoam", "0.6"},
     {"buoyantSimpleFoam", "a later release"},
     {"buoyantPimpleFoam", "a later release"},
@@ -118,6 +119,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
             case Kind::pimple:
                 return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+            case Kind::rhoSimple:
+                return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str());
+            case Kind::rhoPimple:
+                return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
         }

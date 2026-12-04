@@ -166,10 +166,18 @@ protected:
         // transportProperties describes two phases (interFoam): the derived
         // solver reads it and supplies the viscous stress; only laminar flow.
         bool twoPhase = false;
+        // Compressible solvers (vela/solvers/compressible.hpp): no
+        // transportProperties is read, the momentum transport is set up by the
+        // derived solver, and transient runs need no pressure reference
+        // (OpenFOAM pressureControl).
+        bool compressible = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
-    // Further scalar fields for function objects and boundary conditions.
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         bool compressible);
+    // Further scalar fields for function objects and boundary conditions
+    // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
@@ -177,6 +185,7 @@ protected:
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;
+    bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;

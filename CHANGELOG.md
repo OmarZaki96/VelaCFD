@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time-step control. Validated against OpenFOAM v1912 on damBreak and four
   variants, with must-fail and determinism gates (docs/multiphase.md).
   `totalPressure` now uses `rho` in cases where pressure is in Pa.
+- Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
+  `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
+  `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
+  transport, `hConst`/`eConst`, sensible enthalpy or internal energy, the
+  transonic formulation, SIMPLEC and OpenFOAM's pressure limits, validated
+  against OpenFOAM v1912 on six cases with must-fail and determinism gates
+  (`docs/compressible.md`).
+- Dictionary keywords with OpenFOAM's case-insensitive `(?i)` regular
+  expression prefix.
 - Decomposed runs are faster: GAMG gathers its coarse levels onto every
   process once they are small (processor agglomeration,
   `VELA_GAMG_AGGLOMERATE_CELLS`), matrix products overlap the halo
@@ -68,6 +77,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Function objects can sample the fields other function objects make
   (`vorticity`, `Q`, `CourantNo`, `pressure`, `fieldAverage` means, ...),
   as in OpenFOAM: for example `surfaces` or `probes` of `vorticity`.
+- Field-operation function objects `mag`, `magSqr`, `components`, `add`,
+  `subtract`, `grad`, `div`, `Lambda2`, `writeCellCentres`,
+  `writeCellVolumes` and `turbulenceFields`, and `volFieldValue`, validated
+  against OpenFOAM v1912.
+- `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
+  (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
+  validated against OpenFOAM v1912 serial and decomposed.
+- Decomposed runs: `surfaces` cuttingPlane cells and `surfaceFieldValue`
+  faceZone faces on processor boundaries now match OpenFOAM v1912's
+  decomposed run.
 - `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
   of the mesh, exact with `regularise false`, and on planes along mesh
   lines with the default), with point values for `interpolate true`; `plane`
@@ -137,6 +156,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `sine` and `square` Function1 read `frequency` as a Function1 of
+  time, as OpenFOAM v1912 does (`frequency constant 3000;` was rejected).
 - Binary field files from decomposePar with a patch that has no faces on a
   processor (`value nonuniform 0;`, the bare size of an empty list) are
   read instead of failing with "unexpected end of entry".

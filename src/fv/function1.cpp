@@ -131,24 +131,25 @@ private:
 template <class T>
 class WaveF : public Function1<T> {
 public:
-    WaveF(bool square, std::unique_ptr<Function1<scalar>> amplitude, double frequency, double t0, double markSpace,
-          std::unique_ptr<Function1<T>> scale, std::unique_ptr<Function1<T>> level)
+    WaveF(bool square, std::unique_ptr<Function1<scalar>> amplitude, std::unique_ptr<Function1<scalar>> frequency,
+          double t0, double markSpace, std::unique_ptr<Function1<T>> scale, std::unique_ptr<Function1<T>> level)
         : square_(square),
           amplitude_(std::move(amplitude)),
-          frequency_(frequency),
+          frequency_(std::move(frequency)),
           t0_(t0),
           markSpace_(markSpace),
           scale_(std::move(scale)),
           level_(std::move(level)) {}
     std::string type() const override { return square_ ? "square" : "sine"; }
     T value(double t) const override {
-        const double cycles = frequency_ * (t - t0_);
+        const double f = frequency_->value(t);
         double w;
         if (square_) {
+            const double cycles = f * (t - t0_);
             const double phase = cycles - std::floor(cycles);
             w = phase < markSpace_ / (1 + markSpace_) ? 1.0 : -1.0;
         } else {
-            w = std::sin(2 * pi * cycles);
+            w = std::sin(2 * pi * f * (t - t0_));
         }
         const scalar a = amplitude_->value(t) * static_cast<scalar>(w);
         return mulCmpt(scale_->value(t), FieldTraits<T>::uniform(a)) + level_->value(t);
@@ -156,8 +157,8 @@ public:
 
 private:
     bool square_;
-    std::unique_ptr<Function1<scalar>> amplitude_;
-    double frequency_, t0_, markSpace_;
+    std::unique_ptr<Function1<scalar>> amplitude_, frequency_;  // frequency: a Function1 of time (v1912)
+    double t0_, markSpace_;
     std::unique_ptr<Function1<T>> scale_, level_;
 };
 
@@ -295,10 +296,10 @@ std::unique_ptr<Function1<T>> build(const std::string& key, const std::string& t
         auto amplitude = Function1<scalar>::NewOrDefault("amplitude", coeffs, scalar(1));
         auto scale = Function1<T>::NewOrDefault("scale", coeffs, FieldTraits<T>::uniform(1));
         auto level = Function1<T>::NewOrDefault("level", coeffs, zero<T>());
-        return std::make_unique<WaveF<T>>(type == "square", std::move(amplitude), coeffs.get<double>("frequency"),
-                                          coeffs.getOrDefault<double>("t0", 0.0),
-                                          coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale),
-                                          std::move(level));
+        return std::make_unique<WaveF<T>>(
+            type == "square", std::move(amplitude), Function1<scalar>::New("frequency", coeffs),
+            coeffs.getOrDefault<double>("t0", 0.0), coeffs.getOrDefault<double>("markSpace", 1.0), std::move(scale),
+            std::move(level));
     }
     using S = typename RampF<T>::Shape;
     const std::pair<const char*, S> ramps[] = {{"linearRamp", S::linear},
