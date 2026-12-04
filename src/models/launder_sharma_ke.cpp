@@ -165,8 +165,8 @@ void LaunderSharmaKE::correct(bool finalIter) {
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * f2 * ei[c] / ki[c];
             });
-        eqn += fv::fvm::SuSp(susp, epsilon_);
-        eqn += fv::fvm::Sp(sp, epsilon_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         eqn.addSource(E, 1);
         relax(eqn, finalIter);
@@ -186,8 +186,8 @@ void LaunderSharmaKE::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = (ei[c] + dk[c]) / ki[c];
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(G, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

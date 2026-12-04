@@ -11,6 +11,95 @@
 
 namespace vela::fv {
 
+namespace detail {
+// The arrays of one FvMatrix, for the fused whole-matrix updates below.
+template <class T>
+struct FvMatrixArrays {
+    scalar* diag = nullptr;
+    scalar* upper = nullptr;
+    scalar* lower = nullptr;  // null when symmetric
+    T* source = nullptr;
+    T* ic = nullptr;
+    T* bc = nullptr;
+    T* corr = nullptr;  // null when absent
+    label nDiag = 0, nUpper = 0, nSource = 0, nBoundary = 0, nCorr = 0;
+    label size() const {
+        label n = nDiag;
+        if (nUpper > n) n = nUpper;
+        if (nSource > n) n = nSource;
+        if (nBoundary > n) n = nBoundary;
+        if (corr && nCorr > n) n = nCorr;
+        return n;
+    }
+};
+
+template <class T>
+struct ConstMatrixArrays {
+    const scalar* diag = nullptr;
+    const scalar* upper = nullptr;
+    const scalar* lower = nullptr;
+    const T* source = nullptr;
+    const T* ic = nullptr;
+    const T* bc = nullptr;
+    const T* corr = nullptr;
+};
+
+// y += a * x over every array of the matrix in one kernel; the same
+// per-entry expression as separate axpy launches (bit-identical).
+template <class T>
+void axpyMatrix(const FvMatrixArrays<T> y, scalar a, const ConstMatrixArrays<T> x) {
+    parallel_for(
+        y.size(), VELA_LAMBDA(label i) {
+            if (i < y.nDiag) y.diag[i] += a * x.diag[i];
+            if (i < y.nUpper) {
+                y.upper[i] += a * x.upper[i];
+                if (y.lower) y.lower[i] += a * x.lower[i];
+            }
+            if (i < y.nSource) y.source[i] += a * x.source[i];
+            if (i < y.nBoundary) {
+                y.ic[i] += a * x.ic[i];
+                y.bc[i] += a * x.bc[i];
+            }
+            if (y.corr && i < y.nCorr) y.corr[i] += a * x.corr[i];
+        });
+}
+
+// y = a * y (a = 0 zeroes) over every array of the matrix in one kernel.
+template <class T>
+void scaleMatrix(const FvMatrixArrays<T> y, scalar a, bool zero) {
+    const T z = FieldTraits<T>::uniform(0);
+    parallel_for(
+        y.size(), VELA_LAMBDA(label i) {
+            if (i < y.nDiag) y.diag[i] = zero ? scalar(0) : a * y.diag[i];
+            if (i < y.nUpper) {
+                y.upper[i] = zero ? scalar(0) : a * y.upper[i];
+                if (y.lower) y.lower[i] = zero ? scalar(0) : a * y.lower[i];
+            }
+            if (i < y.nSource) {
+                if (zero)
+                    y.source[i] = z;
+                else
+                    y.source[i] *= a;
+            }
+            if (i < y.nBoundary) {
+                if (zero) {
+                    y.ic[i] = z;
+                    y.bc[i] = z;
+                } else {
+                    y.ic[i] *= a;
+                    y.bc[i] *= a;
+                }
+            }
+            if (y.corr && i < y.nCorr) {
+                if (zero)
+                    y.corr[i] = z;
+                else
+                    y.corr[i] *= a;
+            }
+        });
+}
+}  // namespace detail
+
 namespace {
 
 // The first n entries (all by default). Boundary-face arrays pass
@@ -21,21 +110,6 @@ void fillT(Array<T>& a, const T& v, label n = -1) {
     T* p = a.data();
     parallel_for(n < 0 ? a.size() : n, VELA_LAMBDA(label i) { p[i] = v; });
 }
-
-template <class T>
-void axpyT(Array<T>& y, scalar a, const Array<T>& x, label n = -1) {
-    T* py = y.data();
-    const T* px = x.data();
-    parallel_for(n < 0 ? y.size() : n, VELA_LAMBDA(label i) { py[i] += a * px[i]; });
-}
-
-template <class T>
-void scaleT(Array<T>& y, scalar a, label n = -1) {
-    T* py = y.data();
-    parallel_for(n < 0 ? y.size() : n, VELA_LAMBDA(label i) { py[i] *= a; });
-}
-
-void axpyS(Span<scalar> y, scalar a, Span<const scalar> x) { linalg::axpy(y, a, x); }
 
 // Per-cell sum of a boundary-face quantity f(bf) over the cell's active
 // boundary faces (gather; no atomics).
@@ -238,18 +312,38 @@ void fluxKernel(const FvView v, const linalg::LduMatrixView A, const T* psi, con
 template <class T>
 FvMatrix<T>::FvMatrix(VolField<T>& psi)
     : psi_(&psi),
-      A_(psi.context().ldu()),
+      A_(psi.context().ldu(), linalg::LduMatrix::Unset{}),
       source_(psi.context().nCells()),
       internalCoeffs_(psi.context().nBoundaryFaces()),
       boundaryCoeffs_(psi.context().nBoundaryFaces()) {
     // As OpenFOAM's fvMatrix constructor: boundary coefficients are brought
     // up to date before any operator reads them.
     psi.updateCoeffs();
-    const T z = FieldTraits<T>::uniform(0);
-    const label nb = psi.context().view().nActiveBoundaryFaces;
-    fillT(source_, z);
-    fillT(internalCoeffs_, z, nb);
-    fillT(boundaryCoeffs_, z, nb);
+    // diag, upper, source and the active boundary coefficients zeroed in
+    // one kernel.
+    detail::scaleMatrix(arrays(), 0, true);
+}
+
+template <class T>
+detail::FvMatrixArrays<T> FvMatrix<T>::arrays() {
+    detail::FvMatrixArrays<T> m;
+    m.diag = A_.diag().data();
+    m.nDiag = A_.diag().size();
+    const Span<scalar> u = A_.upper();
+    m.upper = u.data();
+    m.nUpper = u.size();
+    if (A_.asymmetric()) m.lower = A_.lower().data();
+    m.source = source_.data();
+    m.nSource = source_.size();
+    m.ic = internalCoeffs_.data();
+    m.bc = boundaryCoeffs_.data();
+    const FvView v = context().view();
+    m.nBoundary = v.nActiveBoundaryFaces;
+    if (faceFluxCorrection_) {
+        m.corr = faceFluxCorrection_->data();
+        m.nCorr = v.nActiveFaces;
+    }
+    return m;
 }
 
 template <class T>
@@ -262,47 +356,42 @@ Array<T>& FvMatrix<T>::faceFluxCorrection() {
 }
 
 template <class T>
+void FvMatrix<T>::axpy(scalar a, const FvMatrix& o) {
+    if (o.A_.asymmetric() && !A_.asymmetric()) A_.lower();  // becomes asymmetric
+    if (o.faceFluxCorrection_) faceFluxCorrection();
+    detail::FvMatrixArrays<T> y = arrays();
+    detail::ConstMatrixArrays<T> x;
+    x.diag = o.A_.diag().data();
+    x.upper = o.A_.upper().data();
+    x.lower = o.A_.lower().data();  // aliases upper when o is symmetric
+    x.source = o.source_.data();
+    x.ic = o.internalCoeffs_.data();
+    x.bc = o.boundaryCoeffs_.data();
+    if (o.faceFluxCorrection_) {
+        x.corr = o.faceFluxCorrection_->data();
+    } else {
+        y.corr = nullptr;
+    }
+    detail::axpyMatrix(y, a, x);
+}
+
+template <class T>
 FvMatrix<T>& FvMatrix<T>::operator+=(const FvMatrix& o) {
     if (o.psi_ != psi_) throw std::runtime_error("FvMatrix: adding equations for different fields");
-    axpyS(A_.diag(), 1, o.A_.diag());
-    if (o.A_.asymmetric() || A_.asymmetric()) {
-        axpyS(A_.lower(), 1, o.A_.lower());
-    }
-    axpyS(A_.upper(), 1, o.A_.upper());
-    const FvView v = context().view();
-    axpyT(source_, 1, o.source_);
-    axpyT(internalCoeffs_, 1, o.internalCoeffs_, v.nActiveBoundaryFaces);
-    axpyT(boundaryCoeffs_, 1, o.boundaryCoeffs_, v.nActiveBoundaryFaces);
-    if (o.faceFluxCorrection_) axpyT(faceFluxCorrection(), 1, *o.faceFluxCorrection_, v.nActiveFaces);
+    axpy(1, o);
     return *this;
 }
 
 template <class T>
 FvMatrix<T>& FvMatrix<T>::operator-=(const FvMatrix& o) {
     if (o.psi_ != psi_) throw std::runtime_error("FvMatrix: subtracting equations for different fields");
-    axpyS(A_.diag(), -1, o.A_.diag());
-    if (o.A_.asymmetric() || A_.asymmetric()) {
-        axpyS(A_.lower(), -1, o.A_.lower());
-    }
-    axpyS(A_.upper(), -1, o.A_.upper());
-    const FvView v = context().view();
-    axpyT(source_, -1, o.source_);
-    axpyT(internalCoeffs_, -1, o.internalCoeffs_, v.nActiveBoundaryFaces);
-    axpyT(boundaryCoeffs_, -1, o.boundaryCoeffs_, v.nActiveBoundaryFaces);
-    if (o.faceFluxCorrection_) axpyT(faceFluxCorrection(), -1, *o.faceFluxCorrection_, v.nActiveFaces);
+    axpy(-1, o);
     return *this;
 }
 
 template <class T>
 void FvMatrix<T>::negate() {
-    linalg::scale(A_.diag(), -1, A_.diag());
-    linalg::scale(A_.upper(), -1, A_.upper());
-    if (A_.asymmetric()) linalg::scale(A_.lower(), -1, A_.lower());
-    const FvView v = context().view();
-    scaleT(source_, -1);
-    scaleT(internalCoeffs_, -1, v.nActiveBoundaryFaces);
-    scaleT(boundaryCoeffs_, -1, v.nActiveBoundaryFaces);
-    if (faceFluxCorrection_) scaleT(*faceFluxCorrection_, -1, v.nActiveFaces);
+    detail::scaleMatrix(arrays(), -1, false);
 }
 
 template <class T>

@@ -160,6 +160,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
   OpenFOAM v1912.
 
+### Changed
+
+- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
+  instead of one per colour (about 6). With face-area agglomeration and the
+  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
+  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
+  restores multicolour sweeps.
+- Faces of `empty` patches (about half of all faces in a 2D case) are no
+  longer evaluated: empty patch conditions set no values or coefficients,
+  and face loops stop before a trailing empty patch (the usual blockMesh
+  layout). Patch function objects (forces, ...) skip empty patches, as
+  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
+  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
+  unset value is read.
+- The momentum equation computes grad(U) once for its convection, stress
+  and non-orthogonal laplacian terms (three times before), and each
+  turbulence transport equation shares grad(k), grad(epsilon), ... between
+  convection and laplacian. Results are bit-identical.
+- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
+  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
+  so neighbouring threads read neighbouring memory. Same entries in the
+  same order: results are bit-identical.
+- Equation matrices fill, add and negate their boundary coefficients only
+  up to the trailing empty-patch faces (half of all faces in a 2D case),
+  and the explicit stress term no longer pre-fills its tensor field.
+  Results are bit-identical.
+- Fewer small kernels and host waits per iteration in turbulence models:
+  uniform patch parameters (fixedValue, calculated, zeroGradient,
+  fixedGradient, inletOutlet) stay implicit instead of being filled per
+  patch; `bound()` checks cells and boundary faces in one reduction;
+  implicit Sp/SuSp source terms are added in place
+  (`FvMatrix::addSp`/`addSuSp`) instead of through a whole matrix. Results
+  are bit-identical.
+- Equation matrices are created, added, subtracted and negated with one
+  kernel each instead of one per coefficient array (up to eight), and the
+  remaining turbulence models (LaunderSharmaKE, kEpsilonPhitF, v2f) add
+  their Sp/SuSp terms in place. Bit-identical.
+- smoothSolver computes the normalisation factors and initial residuals of
+  all components with two reductions (host waits) instead of three per
+  component. Same values.
+- Boundary evaluation and the value/gradient coefficients launch one kernel
+  for each run of up to 8 plain mixed-type patches (fixedValue,
+  zeroGradient, calculated, inletOutlet, ...) instead of one per patch.
+  Bit-identical.
+- GPU reductions combine their per-block partial sums in parallel (one
+  thread did it, ~200 us per million-cell sum): 11% faster per iteration
+  at 1M cells.
+
 ### Fixed
 
 - Wall distance across `cyclicAMI` patches paired faces by index, which
@@ -269,47 +317,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
   `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
   coarser the level, OpenFOAM's defaults 1 and 4).
-- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
-  instead of one per colour (about 6). With face-area agglomeration and the
-  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
-  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
-  restores multicolour sweeps.
-- Faces of `empty` patches (about half of all faces in a 2D case) are no
-  longer evaluated: empty patch conditions set no values or coefficients,
-  and face loops stop before a trailing empty patch (the usual blockMesh
-  layout). Patch function objects (forces, ...) skip empty patches, as
-  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
-  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
-  unset value is read.
-- The momentum equation computes grad(U) once for its convection, stress
-  and non-orthogonal laplacian terms (three times before), and each
-  turbulence transport equation shares grad(k), grad(epsilon), ... between
-  convection and laplacian. Results are bit-identical.
-- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
-  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
-  so neighbouring threads read neighbouring memory. Same entries in the
-  same order: results are bit-identical.
-- Equation matrices fill, add and negate their boundary coefficients only
-  up to the trailing empty-patch faces (half of all faces in a 2D case),
-  and the explicit stress term no longer pre-fills its tensor field.
-  Results are bit-identical.
-- Fewer small kernels and host waits per iteration in turbulence models:
-  uniform patch parameters (fixedValue, calculated, zeroGradient,
-  fixedGradient, inletOutlet) stay implicit instead of being filled per
-  patch; `bound()` checks cells and boundary faces in one reduction;
-  implicit Sp/SuSp source terms are added in place
-  (`FvMatrix::addSp`/`addSuSp`) instead of through a whole matrix. Results
-  are bit-identical.
-- smoothSolver computes the normalisation factors and initial residuals of
-  all components with two reductions (host waits) instead of three per
-  component. Same values.
-- Boundary evaluation and the value/gradient coefficients launch one kernel
-  for each run of up to 8 plain mixed-type patches (fixedValue,
-  zeroGradient, calculated, inletOutlet, ...) instead of one per patch.
-  Bit-identical.
-- GPU reductions combine their per-block partial sums in parallel (one
-  thread did it, ~200 us per million-cell sum): 11% faster per iteration
-  at 1M cells.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200

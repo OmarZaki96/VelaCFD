@@ -11,6 +11,11 @@
 
 namespace vela::fv {
 
+namespace detail {
+template <class T>
+struct FvMatrixArrays;
+}
+
 // Finite-volume equation for field psi (OpenFOAM fvMatrix<Type>).
 //
 // Represents  A psi - source, with A an LDU matrix of scalar coefficients
@@ -94,6 +99,10 @@ public:
 
 private:
     std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
+    // Every coefficient array, for the fused whole-matrix updates.
+    detail::FvMatrixArrays<T> arrays();
+    // this += a * o in one kernel.
+    void axpy(scalar a, const FvMatrix& o);
 
     VolField<T>* psi_;
     linalg::LduMatrix A_;
