@@ -45,21 +45,46 @@ bool parseLabel(std::string_view s, std::int64_t& out) {
     return res.ec == std::errc() && res.ptr == e;
 }
 
+// OpenFOAM reads ASCII numbers in long double precision and then rounds
+// them to double. Where long double is wider than double (x87 80-bit on
+// x86-64 Linux), that double rounding gives a result one unit in the last
+// place away from the correctly rounded one for about one number in 15000
+// (measured with OpenFOAM v1912 on random decimals). The same reading keeps
+// mesh points, and so the geometry, identical to OpenFOAM's to the last bit,
+// which decides the TVD limiters where a field is flat.
 bool parseScalar(std::string_view s, double& out) {
     if (s.empty()) return false;
     const char* b = s.data();
     const char* e = s.data() + s.size();
     if (*b == '+') ++b;
     if (b == e) return false;
-    auto res = std::from_chars(b, e, out, std::chars_format::general);
-    if (res.ec == std::errc::result_out_of_range) {
+    double d = 0;
+    auto res = std::from_chars(b, e, d, std::chars_format::general);
+    const bool range = res.ec == std::errc::result_out_of_range;
+    if (!(res.ec == std::errc() || range) || res.ptr != e) return false;
+    if constexpr (sizeof(long double) > sizeof(double)) {
+        char tmp[128];
+        const std::size_t n = static_cast<std::size_t>(e - b);
+        if (n < sizeof(tmp)) {
+            std::memcpy(tmp, b, n);
+            tmp[n] = 0;
+            char* end = nullptr;
+            const long double ld = std::strtold(tmp, &end);
+            if (end == tmp + n) {
+                out = static_cast<double>(ld);
+                return true;
+            }
+        }
+    }
+    if (range) {
         // Denormals / underflow: fall back to strtod semantics.
         std::string tmp(b, e);
         char* end = nullptr;
         out = std::strtod(tmp.c_str(), &end);
         return end == tmp.c_str() + tmp.size();
     }
-    return res.ec == std::errc() && res.ptr == e;
+    out = d;
+    return true;
 }
 
 }  // namespace
