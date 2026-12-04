@@ -137,6 +137,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/openfoam_validation.sh build "$RUNNER_TEMP/multiphase"
+      - name: Buoyant heat-transfer validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/heatTransfer/openfoam_validation.sh build "$RUNNER_TEMP/heatTransfer"
       - name: Decomposed-run validation against OpenFOAM -parallel
         run: |
           source /usr/share/openfoam/etc/bashrc || true

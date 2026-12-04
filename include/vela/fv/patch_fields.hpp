@@ -203,6 +203,11 @@ public:
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     void gradientInternalCoeffs(T* out) const override;
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    // A fixed-gradient patch's snGrad is its gradient (OpenFOAM
+    // fixedGradientFvPatchField::snGrad), even when its values were blended
+    // by a field relaxation rather than evaluated.
+    bool snGradFromValue() const override { return kind_ != Kind::fixedGradient; }
+    void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).
     bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }

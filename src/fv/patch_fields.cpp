@@ -378,6 +378,14 @@ void MixedPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
         });
 }
 
+template <class T>
+void MixedPatchField<T>::snGrad(const T*, T* out) const {
+    T* o = out + this->bstart_;
+    const T* rg = refGrad_.data();
+    const T rg0 = rg0_;
+    parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = rg ? rg[i] : rg0; });
+}
+
 // ------------------------------------------------------------ empty
 // Empty faces take no part in the discretisation: every kernel skips them
 // or multiplies them by FvView::boundaryActive = 0, so their values and
@@ -662,7 +670,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "epsilonWallFunction" ||
         t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
-        t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction") {
+        t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction" ||
+        t == "alphatJayatillekeWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);

@@ -215,11 +215,12 @@ double relaxationFactor(const Dictionary& fvSolution, const std::string& kind, c
     const Dictionary* rf = fvSolution.findDict("relaxationFactors");
     if (!rf) return deflt;
     if (const Dictionary* sec = rf->findDict(kind)) {
-        if (const Entry* e = sec->findEntry(name); e && e->isStream()) return sec->get<double>(e->keyword());
+        // get(name), not get(keyword): a regex keyword does not match itself.
+        if (const Entry* e = sec->findEntry(name); e && e->isStream()) return sec->get<double>(name);
         if (sec->found("default", false)) return sec->get<double>("default");
         return deflt;
     }
-    if (const Entry* e = rf->findEntry(name); e && e->isStream()) return rf->get<double>(e->keyword());
+    if (const Entry* e = rf->findEntry(name); e && e->isStream()) return rf->get<double>(name);
     return deflt;
 }
 
