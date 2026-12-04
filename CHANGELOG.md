@@ -34,9 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another processor. Validated against OpenFOAM v1912 on pitzDailyMapped
   (kEqn LES), serial and on 10 processors.
 - Decomposed runs with cyclics split between processors (`processorCyclic`
-  patches of translational cyclics), including wall distance across them.
-  Validated on the periodic channel and the cyclic ducts cut across their
-  cyclics. Rotational ones are refused.
+  patches, translational and rotational), including wall distance across
+  them. Validated on the periodic channel, the cyclic ducts and the
+  rotational pipeCyclic sector (k-epsilon on 2 and 4 processors, k-omega
+  SST on 4) cut across their cyclics.
 - Decomposed runs with `cyclicAMI` pairs split between processors: the
   overlap weights come from both halves gathered on every process, and the
   ghosts are filled by a weighted halo exchange (GAMG coarsening and the
