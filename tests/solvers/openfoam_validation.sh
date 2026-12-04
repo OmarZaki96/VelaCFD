@@ -916,6 +916,57 @@ for nn in pitzDailyKEpsilon:10:"k epsilon nut":simpleFoam pitzDailyKOmegaSST:10:
     cases+=("$n $solver $vs $t U p phi $extra")
 done
 
+# pipeCyclic (a 90-degree sector of a swirling pipe flow, realizableKE) with
+# its sides as a rotational cyclic pair: the coupling rotates vectors, so
+# the momentum components are coupled across it (OpenFOAM's segregated
+# treatment). The coded swirl inlet becomes its values at the face centres;
+# U, k and epsilon use (linear)upwind because the tutorial's limited schemes
+# on the uniform start make the limiter depend on the sign of round-off (as
+# noted for pitzDaily).
+pipeCase() {  # dir patchType [refine]
+    local c=$1
+    newCase "$TUT/incompressible/simpleFoam/pipeCyclic" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    sed -i "s/type cyclicAMI;/type $2;/" "$c/system/blockMeshDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    if [ "${3:-}" = refine ]; then
+        # Refine without fields (the coded inlet would need compiling), then
+        # start again from the uniform 0.orig fields.
+        rm -rf "$c/0"
+        (cd "$c" && topoSet > log.topoSet 2>&1 && refineHexMesh c0 -overwrite > log.refineHexMesh 2>&1)
+        rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    fi
+    tight "$c" p
+    fd -entry solvers/pFinal -remove "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)Final" -remove "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)/tolerance" -set 1e-12 "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)/relTol" -set 0 "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)/maxIter" -set 5000 "$c/system/fvSolution"
+    fd -entry PIMPLE -remove "$c/system/fvSolution"
+    fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+    fd -entry "divSchemes/div(phi,U)" -set "bounded Gauss linearUpwind grad(U)" "$c/system/fvSchemes"
+    fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+    fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+    fd -entry endTime -set 10 "$c/system/controlDict"
+    fd -entry writeInterval -set 10 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    python3 "$HERE/swirl_inlet.py" "$c"
+}
+c19="$WORK/pipeCyclicRotational"
+pipeCase "$c19" cyclic
+cases+=("pipeCyclicRotational simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# The tutorial as it is meant to be: cyclicAMI sides, first on the original
+# (matching) faces, then with the cells next to part of side1 refined
+# (refineHexMesh), so the AMI weights interpolate across non-matching faces.
+c20="$WORK/pipeCyclicAMI"
+pipeCase "$c20" cyclicAMI
+cases+=("pipeCyclicAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
+c21="$WORK/pipeCyclicAMIRefined"
+pipeCase "$c21" cyclicAMI refine
+cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -926,7 +977,10 @@ for entry in "${cases[@]}"; do
     # VELA_CASES=<regex>: run only the matching tight cases (development).
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
-    if [ -f "$c/system/blockMeshDict" ]; then (cd "$c" && blockMesh > log.blockMesh 2>&1); fi
+    # Generated cases may bring their own (refined) mesh.
+    if [ -f "$c/system/blockMeshDict" ] && [ ! -f "$c/constant/polyMesh/owner" ]; then
+        (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
