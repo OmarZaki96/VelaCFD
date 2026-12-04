@@ -64,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `subtract`, `grad`, `div`, `Lambda2`, `writeCellCentres`,
   `writeCellVolumes` and `turbulenceFields`, and `volFieldValue`, validated
   against OpenFOAM v1912.
+- `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
+  (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
+  validated against OpenFOAM v1912 serial and decomposed.
+- Decomposed runs: `surfaces` cuttingPlane cells and `surfaceFieldValue`
+  faceZone faces on processor boundaries now match OpenFOAM v1912's
+  decomposed run.
 - `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
   of the mesh, exact with `regularise false`, and on planes along mesh
   lines with the default), with point values for `interpolate true`; `plane`

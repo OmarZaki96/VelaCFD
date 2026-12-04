@@ -10,6 +10,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <ostream>
 #include <stdexcept>
 
@@ -554,8 +555,21 @@ void TurbulenceFields::write() {
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string regionType = dict.get<std::string>("regionType");
-    if (regionType != "all") {
-        throw std::runtime_error(dict.path() + ": regionType " + regionType + " (all only here)");
+    const label ncAll = host.context().mesh().nCells();
+    if (regionType == "all") {
+        region_ = "all region0";
+        cells_.resize(static_cast<std::size_t>(ncAll));
+        std::iota(cells_.begin(), cells_.end(), 0);
+    } else if (regionType == "cellZone") {
+        const std::string zn = dict.get<std::string>("name");
+        const io::Zone* zone = nullptr;
+        for (const auto& z : host.caseRef().meshExtras().cellZones)
+            if (z.name == zn) zone = &z;
+        if (!zone) throw std::runtime_error(dict.path() + ": cannot find cellZone " + zn);
+        region_ = "cellZone " + zn;
+        cells_ = zone->labels;
+    } else {
+        throw std::runtime_error(dict.path() + ": regionType " + regionType + " is not supported (all, cellZone)");
     }
     fields_ = dict.get<std::vector<std::string>>("fields");
     operation_ = dict.get<std::string>("operation");
@@ -569,19 +583,18 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/writeFields",
-                              "volFieldValue: the region is all cells, so its fields are the fields themselves");
+                              "volFieldValue: writeFields is not implemented");
     }
     const auto V = host.context().mesh().hostGeometry().cellVolumes;
-    nCells_ = parallel::sum(static_cast<long long>(host.context().mesh().nCells()));
+    nCells_ = parallel::sum(static_cast<long long>(cells_.size()));
     double v = 0;
-    for (label c = 0; c < host.context().mesh().nCells(); ++c) v += V[static_cast<std::size_t>(c)];
+    for (label c : cells_) v += V[static_cast<std::size_t>(c)];
     volume_ = parallel::sum(static_cast<scalar>(v));
 }
 
 void VolFieldValue::write() {
     if (operation_ == "none") return;
     DatFile& file = this->file("volFieldValue");
-    const label nc = host_.context().mesh().nCells();
     const auto& V = host_.context().mesh().hostGeometry().cellVolumes;
     std::vector<double> w;
     if (!weightField_.empty()) {
@@ -615,14 +628,14 @@ void VolFieldValue::write() {
             if (operation_ == "min" || operation_ == "max") {
                 const bool mn = operation_ == "min";
                 scalar r = mn ? std::numeric_limits<scalar>::max() : -std::numeric_limits<scalar>::max();
-                for (label i = 0; i < nc; ++i) {
+                for (label i : cells_) {
                     r = mn ? std::min(r, static_cast<scalar>(at(i))) : std::max(r, static_cast<scalar>(at(i)));
                 }
                 o.v[c] = mn ? parallel::min(r) : parallel::max(r);
                 continue;
             }
             double num = 0, den = 0;
-            for (label i = 0; i < nc; ++i) {
+            for (label i : cells_) {
                 const double xi = at(i), Vi = V[static_cast<std::size_t>(i)],
                              wi = w.empty() ? 1.0 : w[static_cast<std::size_t>(i)];
                 if (operation_ == "sum") {
@@ -654,7 +667,7 @@ void VolFieldValue::write() {
             double r = den != 0 ? num / den : num;
             if (operation_ == "CoV") {
                 double s2 = 0;
-                for (label i = 0; i < nc; ++i) s2 += V[static_cast<std::size_t>(i)] * (at(i) - r) * (at(i) - r);
+                for (label i : cells_) s2 += V[static_cast<std::size_t>(i)] * (at(i) - r) * (at(i) - r);
                 s2 = parallel::sum(static_cast<scalar>(s2));
                 r = std::sqrt(s2 / den) / r;
             }
@@ -663,7 +676,7 @@ void VolFieldValue::write() {
         outs.push_back(o);
     }
     if (!headerWritten_) {
-        file.headerValue("Region", "all region0");
+        file.headerValue("Region", region_);
         file.headerValue("Cells", std::to_string(nCells_));
         file.headerValue("Volume", file.fmt(volume_));
         if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
