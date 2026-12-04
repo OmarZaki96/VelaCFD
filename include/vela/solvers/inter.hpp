@@ -74,7 +74,9 @@ public:
     // CorrectPhi at start-up: makes phi divergence free with pcorr.
     void correctPhiInitial();
     void alphaCourantNumber(scalar& mean, scalar& max) const;
-    void setDeltaT(bool initial);
+    // co, alphaCo: the Courant numbers just computed for this time step
+    // (alphaCo unused when initial).
+    void setDeltaT(bool initial, scalar co, scalar alphaCo);
     // Local time stepping (ddtSchemes default localEuler): the per-cell
     // reciprocal time step from the local flow and interface Courant
     // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).
