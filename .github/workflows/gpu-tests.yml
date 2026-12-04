@@ -38,12 +38,12 @@ on:
       ctest_args:
         description: "Extra ctest args (e.g. -R cavity)"
         required: false
+        default: ""
       provider:
         description: "GPU provider: packet (packet.ai) or runpod (RunPod Secure Cloud, real NVIDIA driver)"
         type: choice
         options: [packet, runpod]
         default: packet
-        default: ""
   # PRs run only when labelled "gpu-test" (RTX 4090), "gpu-bench" (A100) or
   # "gpu-profile" (A100, fixed 100-iteration cases also run with VELA_PROFILE=1, 2 and 3). There is
   # deliberately no push-to-main trigger: every GPU run costs money, so runs are
