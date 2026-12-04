@@ -74,6 +74,7 @@ public:
 private:
     struct Level;
     void agglomerate(const LduMatrix& A);
+    void buildBlockOrder(Level& lev);
     void updateCoarsest();
     // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
     // single-precision copies, see refreshSingle).
