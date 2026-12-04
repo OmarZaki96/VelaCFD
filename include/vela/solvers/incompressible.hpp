@@ -162,6 +162,10 @@ public:
     // phig = rAUf faceForce |Sf|, laplacian(rAUf, p_rgh) == div(phiHbyA),
     // U = HbyA + rAU reconstruct((phig - flux)/rAUf), then p.
     void correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // Extra terms of the p_rgh equation (interPhaseChangeFoam's phase
+    // change), added to the matrix laplacian(rAUf, p_rgh) == div(phiHbyA)
+    // of each non-orthogonal corrector (the first with firstNonOrth).
+    virtual void addPRghSources(fv::fvScalarMatrix& /*pEqn*/, bool /*firstNonOrth*/) {}
     // Its first part, up to the pressure equation.
     PRghFluxes pRghFluxes(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // p = p_rgh + rho gh (with the reference level), p_rgh from p.

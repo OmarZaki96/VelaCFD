@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `interPhaseChangeFoam` cases: a liquid and its vapour with a VOF
+  interface and cavitation mass transfer (`Kunz`, `Merkle`,
+  `SchnerrSauer`) in the phase fraction and `p_rgh` equations, following
+  v1912 (including its frozen mixture viscosity). Validated against
+  OpenFOAM v1912 on eight boiling-tank variants in
+  `tests/multiphase/phase_change_openfoam_validation.sh` (alpha to 1e-11,
+  other fields to ~1e-8, Merkle 2e-6).
 - `compressibleInterFoam` cases (laminar): two compressible,
   non-isothermal, immiscible phases with a VOF interface, each with its own
   `heRhoThermo` (`constant/thermophysicalProperties.<phase>`), the alpha
