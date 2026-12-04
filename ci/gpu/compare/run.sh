@@ -214,8 +214,20 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
     read -r xc xv xenv <<< "$e"; [ -n "$xc" ] || continue
     # BIN=<ref> picks an alternative build (workflow input vela_alt_refs).
     bin=/opt/vela/build; envs=()
-    for kv in $xenv; do case $kv in BIN=*) bin=/opt/vela/build-${kv#BIN=} ;; *) envs+=("$kv") ;; esac; done
+    # PSET=key:value adds "key value;" to the p solver entry of a copy of the case.
+    psets=()
+    for kv in $xenv; do case $kv in BIN=*) bin=/opt/vela/build-${kv#BIN=} ;; PSET=*) psets+=("${kv#PSET=}") ;; *) envs+=("$kv") ;; esac; done
     [ -x "$bin/velaSimple" ] || { echo "WARNING: no build at $bin, skipping $e"; continue; }
+    if [ ${#psets[@]} -gt 0 ]; then
+      src=/opt/vela/cases/$xc; dst=$src-$xv; rm -rf "$dst"; cp -r "$src" "$dst"; f=$dst/system/fvSolution
+      for ps in "${psets[@]}"; do
+        perl -0pi -e "s/(\n\s*\"?p\"?\s*\n\s*\{\s*\n)/\${1}        ${ps%%:*} ${ps#*:};\n/" "$f"
+      done
+      if cmp -s "$src/system/fvSolution" "$f"; then echo "WARNING: PSET not applied to $xc, skipping $e"; rm -rf "$dst"; continue; fi
+      echo "-- $xc-$xv p solver:"; perl -0ne 'print $1 if /(\n\s*"?p"?\s*\n\s*\{.*?\n\s*\})/s' "$f"; echo
+      echo "$xc-$xv $(awk -v n="$xc" '$1==n{print $2, $3}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
+      xc=$xc-$xv
+    fi
     VELA_BIN=$bin runOne vela "$xc" "$xv" "${envs[@]}"
   done
 fi
