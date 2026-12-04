@@ -298,6 +298,64 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     }
 }
 
+// Block j of blockLocalSweep. On the GPU the block's cells live in shared
+// memory and each thread keeps its cell's row bounds, colour, source and
+// diagonal in registers. (Separate functions with the same arguments: the
+// kernel lambda must capture the same variables in both compilation passes.)
+template <class V>
+VELA_HD inline void blockLocalSweepBlock(const BlockContext& ctx, label j, const LduMatrixViewT<V>& M,
+                                         const label* color, const V* pb, const V* xIn, V* xOut, label nColors,
+                                         bool forward) {
+    constexpr label B = BlockContext::maxThreads;
+    const label n = M.addr.nCells;
+    const label lo = j * B, hi = lo + B < n ? lo + B : n;
+#if defined(__CUDA_ARCH__)
+    __shared__ V xs[B];
+    const label i = ctx.thread();
+    const label c = lo + i;
+    const bool mine = c < hi;
+    label myColor = -1, e0 = 0, e1 = 0;
+    V bc = 0, dc = 1;
+    if (mine) {
+        xs[i] = xIn[c];
+        myColor = color[c];
+        e0 = M.addr.rowOffsets[c];
+        e1 = M.addr.rowOffsets[c + 1];
+        bc = pb[c];
+        dc = M.diag[c];
+    }
+    ctx.sync();
+    for (label kk = 0; kk < nColors; ++kk) {
+        const label k = forward ? kk : nColors - 1 - kk;
+        if (myColor == k) {
+            V s = 0;
+            for (label e = e0; e < e1; ++e) {
+                const label col = M.addr.rowCols[e];
+                s += M.rowCoeff(e) * (col >= lo && col < hi ? xs[col - lo] : xIn[col]);
+            }
+            xs[i] = (bc - s) / dc;
+        }
+        ctx.sync();
+    }
+    if (mine) xOut[c] = xs[i];
+#else
+    ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
+    for (label kk = 0; kk < nColors; ++kk) {
+        const label k = forward ? kk : nColors - 1 - kk;
+        ctx.forEach(hi - lo, [&](label i) {
+            const label c = lo + i;
+            if (color[c] != k) return;
+            V s = 0;
+            for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
+                const label col = M.addr.rowCols[e];
+                s += M.rowCoeff(e) * (col >= lo && col < hi ? xOut[col] : xIn[col]);
+            }
+            xOut[c] = (pb[c] - s) / M.diag[c];
+        });
+    }
+#endif
+}
+
 // One Gauss-Seidel sweep as a single kernel: each thread block sweeps the
 // colours of its own range of BlockContext::maxThreads cells with block
 // barriers in between, reading neighbours in other blocks from xIn (Jacobi
@@ -312,54 +370,7 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
     const label* color = L.color;
     const V* pb = L.b;
     parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
-        const label lo = j * B, hi = lo + B < n ? lo + B : n;
-#if defined(__CUDA_ARCH__)
-        // The block's own cells in shared memory; each thread keeps its
-        // cell's row bounds, colour, source and diagonal in registers.
-        __shared__ V xs[B];
-        const label i = ctx.thread();
-        const label c = lo + i;
-        const bool mine = c < hi;
-        label myColor = -1, e0 = 0, e1 = 0;
-        V bc = 0, dc = 1;
-        if (mine) {
-            xs[i] = xIn[c];
-            myColor = color[c];
-            e0 = M.addr.rowOffsets[c];
-            e1 = M.addr.rowOffsets[c + 1];
-            bc = pb[c];
-            dc = M.diag[c];
-        }
-        ctx.sync();
-        for (label kk = 0; kk < nColors; ++kk) {
-            const label k = forward ? kk : nColors - 1 - kk;
-            if (myColor == k) {
-                V s = 0;
-                for (label e = e0; e < e1; ++e) {
-                    const label col = M.addr.rowCols[e];
-                    s += M.rowCoeff(e) * (col >= lo && col < hi ? xs[col - lo] : xIn[col]);
-                }
-                xs[i] = (bc - s) / dc;
-            }
-            ctx.sync();
-        }
-        if (mine) xOut[c] = xs[i];
-#else
-        ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
-        for (label kk = 0; kk < nColors; ++kk) {
-            const label k = forward ? kk : nColors - 1 - kk;
-            ctx.forEach(hi - lo, [&](label i) {
-                const label c = lo + i;
-                if (color[c] != k) return;
-                V s = 0;
-                for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
-                    const label col = M.addr.rowCols[e];
-                    s += M.rowCoeff(e) * (col >= lo && col < hi ? xOut[col] : xIn[col]);
-                }
-                xOut[c] = (pb[c] - s) / M.diag[c];
-            });
-        }
-#endif
+        blockLocalSweepBlock(ctx, j, M, color, pb, xIn, xOut, nColors, forward);
     });
 }
 
