@@ -113,7 +113,7 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, kOmega, kOmegaSST,
+kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
@@ -173,6 +173,27 @@ epsilon destruction is damped by f2 = 1 - 0.3 exp(-min(Ret^2, 50)) and gains
 the source E = 2 nu nut |grad grad U|^2 (the sum over the components of U,
 OpenFOAM `fvc::magSqrGradGrad`); the k destruction gains D = 2 nu |grad
 sqrt(k)|^2. kEpsilon coefficients.
+
+**v2f** (`src/models/v2f.cpp`) follows OpenFOAM v1912 `v2f` (Lien &
+Kalitzin 2001): k, epsilon, the wall-normal stress v2 and the elliptic
+relaxation function f (a steady Helmholtz equation, `laplacian(f)` scheme),
+time scale Ts = max(k/epsilon, 6 sqrt(nu/epsilon)), length scale CL max(k^1.5/
+epsilon, Ceta (nu^3/epsilon)^0.25), Ceps1 = 1.4 (1 + 0.05 min(sqrt(k/v2), 100))
+and nut = min(CmuKEps k^2/epsilon, Cmu v2 Ts). Wall conditions
+epsilonWallFunction, `v2WallFunction` (Cv2 0.193, Bv2 -0.94) and
+`fWallFunction`. Coefficients Cmu 0.22, CmuKEps 0.09, C1 1.4, C2 0.3, CL 0.23,
+Ceta 70, Ceps2 1.9, Ceps3 -0.33, sigmaK 1, sigmaEps 1.3.
+
+**kEpsilonPhitF** (`src/models/k_epsilon_phit_f.cpp`) follows OpenFOAM
+v1912 `kEpsilonPhitF` (Laurence, Uribe & Utyuzhnikov 2004): k, epsilon, the
+normalised wall-normal velocity scale phit = v2/k and the elliptic
+relaxation function f, with the time scale T = max(k/epsilon, CT
+sqrt(nu/epsilon)) kept between iterations and nut = Cmu phit k T. As in
+OpenFOAM, T starts at zero, so nut is zero (apart from the wall functions)
+until the first turbulence update. `fWallFunction` sets f = 0. `includeNu`
+(default true) adds nu to DphitEff. Coefficients Cmu 0.22, Ceps1a 1.4, Ceps1b
+1, Ceps1c 0.05, Ceps2 1.9, Cf1 1.4, Cf2 0.3, CL 0.25, Ceta 110, CT 6, sigmaK 1,
+sigmaEps 1.3, sigmaPhit 1.
 
 **RNGkEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
 `RNGkEpsilon`: the kEpsilon equations with the epsilon production
@@ -337,6 +358,8 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kOmega | tutorial schemes, 6 iterations from the k-omega SST non-uniform start (later the limitedLinear limiter at a flat omega extremum amplifies round-off) | fields agree to about 5e-8 |
 | pitzDaily, simpleFoam, LaunderSharmaKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start with low-Re wall conditions | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, kOmegaSSTSAS | tutorial schemes, cubeRootVol delta, 10 iterations from the k-omega SST non-uniform start | fields agree to about 3e-8 (the SAS source changes k by 11% against kOmegaSST) |
+| pitzDaily, simpleFoam, v2f | tutorial v2 and f fields and schemes, 10 iterations from a 3-iteration upwind start | fields agree to about 1e-7 |
+| pitzDaily, simpleFoam, kEpsilonPhitF | tutorial schemes, 10 iterations from the k-epsilon start plus 3 upwind-phit iterations | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |

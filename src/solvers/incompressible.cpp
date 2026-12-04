@@ -476,6 +476,9 @@ void IncompressibleSolver::profileMark(const char* phase) {
     ph->kernels += c.kernels - markExec_.kernels;
     ph->graphs += c.graphs - markExec_.graphs;
     ph->hostReductions += c.hostReductions - markExec_.hostReductions;
+    ph->mpiCollectives += c.mpiCollectives - markExec_.mpiCollectives;
+    ph->haloExchanges += c.haloExchanges - markExec_.haloExchanges;
+    ph->mpiSeconds += c.mpiSeconds - markExec_.mpiSeconds;
     ph->copiesIn += m.hostToDevice - markMem_.hostToDevice;
     ph->copiesOut += m.deviceToHost - markMem_.deviceToHost;
     ph->bytesIn += m.hostToDeviceBytes - markMem_.hostToDeviceBytes;
@@ -505,7 +508,12 @@ void IncompressibleSolver::logTimingSummary() {
                  << ", copies to device " << per(ph.copiesIn) << " ("
                  << fmt("%.3g", static_cast<double>(ph.bytesIn) / nIt / 1e6) << " MB), to host " << per(ph.copiesOut)
                  << " (" << fmt("%.3g", static_cast<double>(ph.bytesOut) / nIt / 1e6) << " MB), allocations "
-                 << per(ph.allocations) << "\n";
+                 << per(ph.allocations);
+            if (ph.mpiCollectives > 0 || ph.haloExchanges > 0) {
+                log_ << ", MPI collectives " << per(ph.mpiCollectives) << ", halo exchanges " << per(ph.haloExchanges)
+                     << ", in MPI " << fmt("%.4g", ph.mpiSeconds) << " s";
+            }
+            log_ << "\n";
         }
     }
     if (prof::kernelTiming()) {
