@@ -236,6 +236,15 @@ private:
     std::string UName_, resultName_;
 };
 
+// A point of a cuttingPlane surface: on the edge between nodes a and b
+// (cell centre: cell index; mesh point p: -(p+1); centre of boundary face
+// b, counted from the first boundary face: -(nPoints+b+1)), at fraction t
+// from a.
+struct CutEdgePoint {
+    label a, b;
+    double t;
+};
+
 // sets: cell values of fields at the points of line sets (uniform, face,
 // midPoint, midPointAndFace) and point clouds, written in OpenFOAM's raw
 // format, one file for the scalar fields and one for the vector fields of
@@ -280,8 +289,10 @@ private:
         Array<label> faces;    // boundary-face indices, or cells (onCells)
         bool onCells = false;  // plane: one face per cut cell
         std::vector<Vec3> centres;
-        bool interpolate = false;   // point values (POINT_DATA)
-        std::vector<label> points;  // mesh points, in order of first use by the faces
+        bool interpolate = false;              // point values (POINT_DATA)
+        std::vector<label> points;             // mesh points, in order of first use by the faces
+        std::vector<CutEdgePoint> edgePoints;  // cuttingPlane with interpolate
+        std::vector<Vec3> cutPoints;           // their positions
     };
     std::vector<std::string> fields_;
     std::vector<Surface> surfaces_;

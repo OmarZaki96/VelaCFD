@@ -202,12 +202,38 @@ cut cell, in cell order, written at its centre with the cell value, exactly
 as OpenFOAM v1912 with `triangulate false`. With `triangulate true` (the
 default) OpenFOAM splits each polygon into triangles in an order that
 follows its internal edge numbering; VelaCFD writes the whole polygons and
-reports this as approximated. `cuttingPlane` in v1912 cuts a tetrahedral
-split of the cells and gives about four times as many faces; VelaCFD writes
-the cell cut instead, reported as approximated. `interpolate true` on
-planes writes the cell values (approximated). `isoSurface` and the other
-surface types, other plane types, and formats other than `raw`, are
-reported as ignored.
+reports this as approximated. With `interpolate true` the file holds the
+points where the plane crosses mesh edges (cells in order, each cell's
+faces in order, each face's edges in vertex order, each point once) with
+values linear along the edge between the cellPoint point values; this
+matches OpenFOAM v1912 for either `triangulate` setting.
+
+`type cuttingPlane` matches OpenFOAM v1912 (black-box comparison, to
+round-off) with `regularise false`:
+
+- the mesh is split into tetrahedra: for every face, in face order, and
+  every face edge, the tetrahedron of the owner cell centre, the neighbour
+  cell centre (the face centre on boundary faces) and the edge's two
+  points;
+- each tetrahedron cut by the plane gives one triangle, or a quadrilateral
+  split into two triangles, written at the triangle centre with the owner
+  cell's value;
+- with `interpolate true`, the points (one per cut tetrahedron edge) are
+  written in order of distance from the origin, with values linear along
+  the edge: cell values at cell centres, cellPoint values at mesh points,
+  patch values at boundary face centres (the owner cell's value on `empty`
+  patches). Points at exactly the same distance (mirror images in 2D
+  cases) can come in a different order than OpenFOAM's, which depends on
+  its round-off.
+
+With `regularise true` (the default) OpenFOAM also snaps cut points
+together and merges triangles. VelaCFD does not, and reports this as
+approximated. The two agree when nothing is snapped, as for planes along
+straight mesh lines (the x = const plane of pitzDaily). `bounds`, `zone`
+and `mergeTol` are reported as ignored. In parallel runs, processor faces
+are cut like boundary faces (approximated). `isoSurface`, the other surface
+types and plane types, and formats other than `raw`, are reported as
+ignored.
 
 ## streamLine
 

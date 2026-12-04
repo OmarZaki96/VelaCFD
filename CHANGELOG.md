@@ -38,6 +38,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validated against OpenFOAM v1912 on pitzDaily.
 - `streamLine` function object (raw and vtk), with OpenFOAM v1912's
   tracking steps, validated on the pitzDaily tutorial's streamlines.
+- `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
+  of the mesh, exact with `regularise false`, and on planes along mesh
+  lines with the default), with point values for `interpolate true`; `plane`
+  surfaces with `interpolate true` write the cut points with their values.
 - `streamLine` in decomposed runs: particles cross processor patches and
   the tracks are written by the master in OpenFOAM v1912's order; cellPoint
   point values on processor patches now add every processor's cells, so
