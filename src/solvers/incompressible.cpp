@@ -704,9 +704,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     return M;
 }
 
-fv::fvVectorMatrix IncompressibleSolver::momentumStress(fv::volVectorField& U) {
-    return turbulence_->divDevReff(U);
-}
+fv::fvVectorMatrix IncompressibleSolver::momentumStress(fv::volVectorField& U) { return turbulence_->divDevReff(U); }
 
 void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter) {
     auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));

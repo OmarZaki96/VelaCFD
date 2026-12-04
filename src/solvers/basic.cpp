@@ -176,8 +176,7 @@ PotentialSolver::PotentialSolver(const std::string& caseDir, std::ostream& log)
       }()) {
     const fv::FvContext& ctx = *ctx_;
     const Options& opt = options();
-    if (!mrf_->empty())
-        io::refuse("MRFProperties", "potentialFoam with MRF zones is not implemented");
+    if (!mrf_->empty()) io::refuse("MRFProperties", "potentialFoam with MRF zones is not implemented");
     // U = 0 in the cells; patches that fix their value keep it (OpenFOAM's
     // fixedValue conditions ignore assignment), the others become 0.
     fv::volVectorField& U = *U_;
@@ -288,8 +287,8 @@ int PotentialSolver::run() {
     // Non-orthogonal velocity potential corrector loop.
     for (label corr = 0; corr <= nNonOrth; ++corr) {
         // fvm::laplacian(1, Phi) == fvc::div(phi)
-        fv::fvScalarMatrix M = fv::fvm::laplacian(scalar(1), Phi, schemes_.laplacian("laplacian(1,Phi)"),
-                                                  schemes_.grad("grad(Phi)"));
+        fv::fvScalarMatrix M =
+            fv::fvm::laplacian(scalar(1), Phi, schemes_.laplacian("laplacian(1,Phi)"), schemes_.grad("grad(Phi)"));
         const auto divPhi = fv::fvc::div(phi);
         M.addSource(divPhi.internal(), 1);
         if (PhiRefCell >= 0) M.setReference(PhiRefCell, PhiRefValue);
@@ -307,7 +306,8 @@ int PotentialSolver::run() {
         const auto divPhi = fv::fvc::div(phi);
         const scalar* d = divPhi.internal().data();
         const FvMeshView m = ctx.mesh().view();
-        scalar sums[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return std::abs(d[c]) * m.V[c]; }),
+        scalar sums[2] = {parallel_sum<scalar>(
+                              nc, VELA_LAMBDA(label c) { return std::abs(d[c]) * m.V[c]; }),
                           parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return m.V[c]; })};
         parallel::sum(sums, 2);
         log_ << "Continuity error = " << num(sums[0] / sums[1]) << "\n";
@@ -325,7 +325,8 @@ int PotentialSolver::run() {
         const scalar* b = phi.values().data();
         const FvMeshView m = ctx.mesh().view();
         const label nInt = m.nInternalFaces;
-        scalar sums[2] = {parallel_sum<scalar>(nInt, VELA_LAMBDA(label f) { return (a[f] - b[f]) * (a[f] - b[f]); }),
+        scalar sums[2] = {parallel_sum<scalar>(
+                              nInt, VELA_LAMBDA(label f) { return (a[f] - b[f]) * (a[f] - b[f]); }),
                           parallel_sum<scalar>(nInt, VELA_LAMBDA(label f) { return m.magSf[f]; })};
         parallel::sum(sums, 2);
         log_ << "Interpolated velocity error = " << num(std::sqrt(sums[0]) / sums[1]) << "\n";
@@ -365,9 +366,8 @@ int PotentialSolver::run() {
         const auto divDivUU = fv::fvc::div(fv::fvc::interpolate(FdivU));
         for (label corr = 0; corr <= nNonOrth; ++corr) {
             // fvm::laplacian(p) + divDivUU
-            fv::fvScalarMatrix M =
-                fv::fvm::laplacian(scalar(1), p, schemes_.laplacian("laplacian(" + p.name() + ")"),
-                                   schemes_.grad("grad(" + p.name() + ")"));
+            fv::fvScalarMatrix M = fv::fvm::laplacian(scalar(1), p, schemes_.laplacian("laplacian(" + p.name() + ")"),
+                                                      schemes_.grad("grad(" + p.name() + ")"));
             M.addSource(divDivUU.internal(), -1);
             if (pRefCell >= 0) M.setReference(pRefCell, pRefValue);
             logSolve(M.solve(linearSolver(p.name())));
@@ -411,8 +411,8 @@ NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::os
 
 IcoSolver::IcoSolver(const std::string& caseDir, std::ostream& log) : NonNewtonianIcoSolver(caseDir, log) {
     if (turbulence_->nuField())
-        io::refuse("transportProperties", "icoFoam reads a constant nu: use nonNewtonianIcoFoam for transportModel " +
-                                              transportProps_->model);
+        io::refuse("transportProperties",
+                   "icoFoam reads a constant nu: use nonNewtonianIcoFoam for transportModel " + transportProps_->model);
 }
 
 fv::fvVectorMatrix NonNewtonianIcoSolver::momentumStress(fv::volVectorField& U) {
@@ -434,21 +434,22 @@ fv::fvVectorMatrix NonNewtonianIcoSolver::momentumStress(fv::volVectorField& U) 
         const Vec3* n = gradNu.internal().data();
         Vec3* o = s.data();
         const bool alias = emulateV1912Aliasing();
-        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) {
-            const Tensor& t = g[c];
-            const Vec3& v = n[c];
-            if (alias && c % 2 == 1) {
-                // The Debian v1912 build's vectorised loop, whose result
-                // reuses grad(nu)'s storage: y and z use the new x (and y).
-                const scalar x = t.xx * v.x + t.xy * v.y + t.xz * v.z;
-                const scalar y = t.yx * x + t.yy * v.y + t.yz * v.z;
-                const scalar z = t.zx * x + t.zy * y + t.zz * v.z;
-                o[c] = Vec3{x, y, z};
-            } else {
-                o[c] = Vec3{t.xx * v.x + t.xy * v.y + t.xz * v.z, t.yx * v.x + t.yy * v.y + t.yz * v.z,
-                            t.zx * v.x + t.zy * v.y + t.zz * v.z};
-            }
-        });
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label c) {
+                const Tensor& t = g[c];
+                const Vec3& v = n[c];
+                if (alias && c % 2 == 1) {
+                    // The Debian v1912 build's vectorised loop, whose result
+                    // reuses grad(nu)'s storage: y and z use the new x (and y).
+                    const scalar x = t.xx * v.x + t.xy * v.y + t.xz * v.z;
+                    const scalar y = t.yx * x + t.yy * v.y + t.yz * v.z;
+                    const scalar z = t.zx * x + t.zy * y + t.zz * v.z;
+                    o[c] = Vec3{x, y, z};
+                } else {
+                    o[c] = Vec3{t.xx * v.x + t.xy * v.y + t.xz * v.z, t.yx * v.x + t.yy * v.y + t.yz * v.z,
+                                t.zx * v.x + t.zy * v.y + t.zz * v.z};
+                }
+            });
     }
     M.addSource(s, 1);
     return M;
@@ -485,8 +486,9 @@ PorousSimpleSolver::PorousSimpleSolver(const std::string& caseDir, std::ostream&
     for (const auto& z : zones_) active = active || z->isActive();
     if (active) {
         if (simple && simple->getOrDefault<label>("nUCorrectors", 0) > 0)
-            io::refuse("fvSolution", "SIMPLE/nUCorrectors: porousSimpleFoam's pressure-implicit porosity is not "
-                                     "implemented yet (the pressure-explicit treatment is)");
+            io::refuse("fvSolution",
+                       "SIMPLE/nUCorrectors: porousSimpleFoam's pressure-implicit porosity is not "
+                       "implemented yet (the pressure-explicit treatment is)");
         log_ << "Using pressure explicit porosity\n";
     }
 }

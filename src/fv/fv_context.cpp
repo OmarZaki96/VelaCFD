@@ -185,8 +185,8 @@ void FvContext::leastSquares() const {
             scalar d0[6], dd[6];
             lsDd(v, 0, d0);
             lsDd(v, c, dd);
-            const scalar scale = d0[0] * d0[0] + d0[3] * d0[3] + d0[5] * d0[5] +
-                                 2 * (d0[1] * d0[1] + d0[2] * d0[2] + d0[4] * d0[4]);
+            const scalar scale =
+                d0[0] * d0[0] + d0[3] * d0[3] + d0[5] * d0[5] + 2 * (d0[1] * d0[1] + d0[2] * d0[2] + d0[4] * d0[4]);
             const scalar rx = d0[0] * d0[0] / scale < scalar(1e-15) ? 1 : 0;
             const scalar ry = d0[3] * d0[3] / scale < scalar(1e-15) ? 1 : 0;
             const scalar rz = d0[5] * d0[5] / scale < scalar(1e-15) ? 1 : 0;
