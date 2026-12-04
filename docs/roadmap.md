@@ -166,8 +166,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
   and fluid regions, their coupling (with contact-resistance layers) and
   their fvOptions (heat sources, Joule heating, `constantHeatTransfer`
-  between overlapping regions) done; next decomposed runs, radiation, the
-  other `interRegion` options.
+  between overlapping regions) and decomposed runs done; next radiation,
+  the other `interRegion` options.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver

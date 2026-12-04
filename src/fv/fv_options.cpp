@@ -36,8 +36,10 @@ std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : s
 namespace options_detail {
 
 label findCell(const OptionsHost& host, const Vec3& pt) {
-    const MeshGeometry& g = host.ctx.mesh().hostGeometry();
+    // The polyMesh's own geometry: the FvMesh numbers the faces of coupled
+    // (processor, cyclic) patches differently.
     const PolyMesh& pm = host.polyMesh;
+    const MeshGeometry g = computeGeometry(pm);
     const label nc = pm.nCells;
     std::vector<label> order(nc);
     std::iota(order.begin(), order.end(), 0);

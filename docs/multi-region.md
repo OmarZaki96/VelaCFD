@@ -146,11 +146,32 @@ refused by name, as is `Tnbr` other than `T`. The `heatExchanger` tutorial
 itself also needs the polynomial thermophysical models and MRF in a
 region, which are not supported yet.
 
+## Decomposed runs
+
+Multi-region cases run decomposed as OpenFOAM's do:
+
+```
+decomposePar -allRegions
+mpirun -np <n> vela -parallel
+reconstructPar -allRegions
+```
+
+Every region is split over all processors (each region needs a
+`decomposeParDict`, in `system/` or `system/<region>/`). Solid regions get
+processor patches like the fluid solvers (see [parallel.md](parallel.md)).
+The coupled temperature condition samples the neighbour region's patch over
+all processors: at start-up every processor gathers the face centres of the
+sample patch from all processors (in rank order) and picks the nearest, and
+each time the condition is updated the sample faces' cell temperatures and
+`kappa*deltaCoeffs` are gathered the same way. A coupled patch may therefore
+be split differently from the patch it samples. Diffusion numbers and the
+logged min/max T are reduced over all processors. `constantHeatTransfer`
+is refused in decomposed runs for now.
+
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
-above); decomposed
-(`-parallel`) runs; radiation (`qr` in the coupled condition, a
+above), and `constantHeatTransfer` in decomposed runs; radiation (`qr` in the coupled condition, a
 `radiationModel` in a fluid); `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler. Fluid
@@ -183,6 +204,13 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | interRegionTransient (the same, semiImplicit, part of one region outside the other, 40 steps) | chtMultiRegionFoam | 4e-13 |
 | interRegionFluid (a hot solid block, the master, inside the hotRoom air) | chtMultiRegionFoam | air U 4e-9, T 3e-11; block 1e-14 |
 | multiRegionHeater (the tutorial to t = 0.02: two fluids, three solids, contact layers, adjustable time step) | chtMultiRegionFoam | 2e-9 (air U), else below 4e-11; identical time steps |
+
+Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
+`reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run
+when MPI is available: transientSolids on 2 processors, steadySolids on 3,
+heatSourceSolids on 2 (2e-12 to 5e-12), fluidRoom on 4 (2x1x2, kEpsilon;
+U 1e-8, T 1e-11) and multiRegionHeater on 2 (topAir U 9e-10, else below
+1e-11), each with its must-fail control.
 
 Fluid regions compare T, U, p_rgh, p and the turbulence fields. Each
 comparison has a must-fail control (one region's conductivity x 1.001, the
