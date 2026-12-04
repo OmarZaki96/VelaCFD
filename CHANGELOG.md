@@ -209,17 +209,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- smoothSolver, and GAMG on its finest level, work on colour-ordered
-  copies of their vectors from 65,536 cells on (`VELA_GS_PERMUTE_CELLS`
-  and `VELA_GAMG_PERMUTE_CELLS`, 0 disables), so each colour of a Gauss-Seidel sweep reads and writes
-  consecutive memory; sums still run in cell order. Its residual
-  pass keeps the row sums in registers, and a matrix builds its row-ordered
-  and colour-ordered coefficient copies in one pass. GAMG's block-local
-  sweeps visit only the cells of the current colour in each pass (cells
-  grouped by colour per block), instead of testing every cell of the block
-  once per colour, and the fused coarse levels sweep colour-ordered
-  coefficients (one dependent load less per row in their single thread
-  block). Results are bit-identical.
+- smoothSolver works on colour-ordered copies of its vectors from 65,536
+  cells on (`VELA_GS_PERMUTE_CELLS`, 0 disables), so each colour of a
+  Gauss-Seidel sweep reads and writes consecutive memory; its residual sums
+  still run in cell order. Its residual pass keeps the row sums in
+  registers, and a matrix builds its row-ordered and colour-ordered
+  coefficient copies in one pass. GAMG's block-local sweeps visit only the
+  cells of the current colour in each pass (cells grouped by colour per
+  block), and the fused coarse levels sweep colour-ordered coefficients.
+  Results are bit-identical.
 - GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
   instead of one per colour (about 6). With face-area agglomeration and the
   level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over

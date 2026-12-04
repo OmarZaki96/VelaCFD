@@ -236,13 +236,6 @@ struct CycleLevel {
     // into its range (nColors + 1 per block).
     const label* blockCells = nullptr;
     const label* blockColorOffsets = nullptr;
-    // Finest level of a large mesh: x, b, r, t and q in colour order
-    // (entry p is cell colorCells[p]), with the diagonal in that order
-    // (diagP), the ELL columns as positions and each cell's position.
-    bool permuted = false;
-    const V* diagP = nullptr;
-    const label* ellPosCols = nullptr;
-    const label* position = nullptr;
     // Colour-ordered coefficients (LduMatrix::sweepValues; null if not
     // cached or in single precision) and their layout (Coloring::ell*).
     const V* ellValues = nullptr;
@@ -289,20 +282,6 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     for (label kk = 0; kk < L.nColors; ++kk) {
         const label k = forward ? kk : L.nColors - 1 - kk;
         const label start = L.hostColorOffsets[k];
-        if (ev && L.permuted) {
-            // Colour-ordered vectors: consecutive threads, consecutive memory.
-            const label* ep = L.ellPosCols;
-            const V* dg = L.diagP;
-            parallel_for(
-                L.hostColorOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                    const label p = start + i;
-                    V s = 0;
-                    label q = es[p];
-                    for (label e = 0; e < el[p]; ++e, q += Coloring::ellSlice) s += ev[q] * px[ep[q]];
-                    px[p] = (pb[p] - s) / dg[p];
-                });
-            continue;
-        }
         if (ev) {
             // Same entries in the same order as rowOffDiagProduct.
             parallel_for(
@@ -387,21 +366,6 @@ void residualV(const CycleLevel<V>& L) {
     V* pr = L.r;
     const V* px = L.x;
     const V* pb = L.b;
-    if (L.permuted) {
-        const V* ev = L.ellValues;
-        const label* es = L.ellStart;
-        const label* el = L.ellLen;
-        const label* ep = L.ellPosCols;
-        const V* dg = L.diagP;
-        parallel_for(
-            M.addr.nCells, VELA_LAMBDA(label p) {
-                V s = 0;
-                label q = es[p];
-                for (label e = 0; e < el[p]; ++e, q += Coloring::ellSlice) s += ev[q] * px[ep[q]];
-                pr[p] = pb[p] - dg[p] * px[p] - s;
-            });
-        return;
-    }
     updateLevelHalo(L, px);
     parallel_for(
         M.addr.nCells, VELA_LAMBDA(label c) { pr[c] = pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px); });
@@ -487,39 +451,6 @@ void scaledCorrection(const LduMatrixViewT<V>& M, const V* r, const V* t, V* q, 
             const V sf = static_cast<V>(scaleFactor(*sums));
             const V dx = sf * t[c] + (r[c] - sf * q[c]) / M.diag[c];
             x[c] = add ? x[c] + dx : dx;
-        });
-}
-
-// scaledCorrection on colour-ordered vectors: A t by position, then the two
-// sums in cell order (the order of scaledCorrection), so sf is the same.
-template <class V>
-void scaledCorrectionPermuted(const CycleLevel<V>& L, const V* r, const V* t, V* q, V* x, bool add, Dot2* sums) {
-    const label n = L.M.addr.nCells;
-    const V* ev = L.ellValues;
-    const label* es = L.ellStart;
-    const label* el = L.ellLen;
-    const label* ep = L.ellPosCols;
-    const V* dg = L.diagP;
-    const label* pos = L.position;
-    parallel_for(
-        n, VELA_LAMBDA(label p) {
-            V s = 0;
-            label k = es[p];
-            for (label e = 0; e < el[p]; ++e, k += Coloring::ellSlice) s += ev[k] * t[ep[k]];
-            q[p] = dg[p] * t[p] + s;
-        });
-    parallel_sum_to_global<Dot2>(
-        n,
-        VELA_LAMBDA(label c) {
-            const label p = pos[c];
-            return Dot2{scalar(t[p]) * scalar(r[p]), scalar(t[p]) * scalar(q[p])};
-        },
-        sums);
-    parallel_for(
-        n, VELA_LAMBDA(label p) {
-            const V sf = static_cast<V>(scaleFactor(*sums));
-            const V dx = sf * t[p] + (r[p] - sf * q[p]) / dg[p];
-            x[p] = add ? x[p] + dx : dx;
         });
 }
 
@@ -931,12 +862,6 @@ struct GAMGHierarchy::Level {
     // Block-local sweeps (CycleLevel::blockCells, blockColorOffsets).
     Array<label> blockCells, blockColorOffsets;
 
-    // Colour-ordered finest level (GAMGHierarchy::permuted_): its diagonal
-    // in colour order (level 0), and the transfer to level 1 by position
-    // (level 1: fineCells and agg with fine positions for fine cells).
-    Array<scalar> diagP;
-    Array<label> fineCellsPos, aggPos;
-
     // Mixed-precision cycles: single-precision matrix (diagonal and
     // row-ordered off-diagonals) and work vectors.
     Array<float> diagF, rowF;
@@ -1300,39 +1225,6 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
-    updatePermuted(A);
-}
-
-namespace {
-// to[p] = from[cells[p]].
-void gatherByPosition(label n, const label* cells, const scalar* from, scalar* to) {
-    parallel_for(n, VELA_LAMBDA(label p) { to[p] = from[cells[p]]; });
-}
-}  // namespace
-
-// Decides whether the finest level runs in colour order (scalar cycles of
-// a large serial mesh, levels below it not fused into it) and refreshes
-// its colour-ordered diagonal; the level-1 transfer by position is built
-// once per agglomeration.
-void GAMGHierarchy::updatePermuted(const LduMatrix& A) {
-    const label nL = static_cast<label>(levels_.size());
-    const label n = A.nCells();
-    permuted_ = !mixed_ && nL > 1 && fuseStart_ > 0 && !dist::active() && A.addressing().nHalo() == 0 &&
-                A.sweepValues() && detail::colourOrderedGAMG(n);
-    if (!permuted_) return;
-    const Coloring& col = A.addressing().coloring();
-    Level& l0 = *levels_[0];
-    Level& l1 = *levels_[1];
-    ensureSize(l0.diagP, n);
-    gatherByPosition(n, col.cells.data(), A.diag().data(), l0.diagP.data());
-    if (l1.aggPos.size() == n) return;
-    const std::vector<label> hc = col.cells.toHost(), pos = col.position.toHost(), agg = l1.agg.toHost();
-    std::vector<label> fine = l1.fineCells.toHost();
-    std::vector<label> aggPos(n);
-    for (label p = 0; p < n; ++p) aggPos[p] = agg[hc[p]];
-    for (label& f : fine) f = pos[f];
-    l1.aggPos.assign(aggPos);
-    l1.fineCellsPos.assign(fine);
 }
 
 void GAMGHierarchy::updateCoarsest() {
@@ -1824,12 +1716,8 @@ void runCycle(const CycleSetup<V>& S, label l) {
     // Prolongate: t = P x_coarse
     prolong(n, c.agg, c.x, a.t);
     if (a.scale) {
-        if (a.permuted) {
-            scaledCorrectionPermuted(a, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
-        } else {
-            updateLevelHalo(a, static_cast<const V*>(a.t));
-            scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
-        }
+        updateLevelHalo(a, static_cast<const V*>(a.t));
+        scaledCorrection(a.M, r, a.t, a.q, a.x, a.nPre > 0, S.sums + l);
     } else {
         applyCorrection(n, a.x, a.t, a.nPre > 0);
     }
@@ -1876,14 +1764,6 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
             d.q = lev.qf.data();
         }
         if (l < L) levelSweeps(l, symmetric, d.nPre, d.nPost, d.scale);
-        if constexpr (std::is_same_v<V, scalar>) {
-            if (permuted_ && l == 0) {
-                d.permuted = true;
-                d.diagP = lev.diagP.data();
-                d.ellPosCols = col.ellPosCols.data();
-                d.position = col.position.data();
-            }
-        }
         d.color = col.color.data();
         if (l > 0) {
             d.blockCells = levels_[l]->blockCells.data();
@@ -1897,9 +1777,8 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
             d.cellOffsets = lev.cellOffsets.data();
-            const bool byPos = l == 1 && permuted_ && std::is_same_v<V, scalar>;
-            d.fineCells = byPos ? lev.fineCellsPos.data() : lev.fineCells.data();
-            d.agg = byPos ? lev.aggPos.data() : lev.agg.data();
+            d.fineCells = lev.fineCells.data();
+            d.agg = lev.agg.data();
         }
     }
     S.fuseStart = fuseStart_;
@@ -1958,23 +1837,6 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
             convertTo(x.size(), x.data(), top.xf.data(), accumulate);
             return;
         }
-        if (permuted_) {
-            // Colour-ordered finest level: b in, x out by position.
-            const label* cells = fine_->addressing().coloring().cells.data();
-            const scalar* pb = b.data();
-            scalar* tb = top.b.data();
-            parallel_for(b.size(), VELA_LAMBDA(label p) { tb[p] = pb[cells[p]]; });
-            cycleIn<scalar>(symmetric);
-            const scalar* tx = top.x.data();
-            scalar* px = x.data();
-            const scalar one = 1;
-            if (accumulate) {
-                parallel_for(x.size(), VELA_LAMBDA(label p) { px[cells[p]] += one * tx[p]; });  // axpy(x, 1, .)
-            } else {
-                parallel_for(x.size(), VELA_LAMBDA(label p) { px[cells[p]] = tx[p]; });
-            }
-            return;
-        }
         copy(top.b.span(), b);
         cycleIn<scalar>(symmetric);
         if (accumulate) {
@@ -1997,7 +1859,7 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
 std::vector<const void*> GAMGHierarchy::cycleKey() const {
     // Everything the recorded launches depend on, apart from x and b.
     std::vector<const void*> key{this, coarseInv_.data(), reinterpret_cast<const void*>(std::size_t(fuseStart_)),
-                                 mixed_ ? coarseInvF_.data() : nullptr, permuted_ ? levels_[0]->diagP.data() : nullptr};
+                                 mixed_ ? coarseInvF_.data() : nullptr};
     for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
         const LduMatrixView v = matrix(l).view();
         key.insert(key.end(),

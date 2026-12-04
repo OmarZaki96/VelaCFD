@@ -25,20 +25,15 @@ inline Span<const T> cspan(Span<T> s) {
     return Span<const T>(s.data(), s.size());
 }
 
-// Gauss-Seidel smoothing on colour-ordered copies of the vectors (entry p
-// is cell Coloring::cells[p]) from this many cells on: smoothSolver
-// (VELA_GS_PERMUTE_CELLS) and GAMG's finest level (VELA_GAMG_PERMUTE_CELLS);
-// 0 disables. Below, the extra copies cost more than coalescing saves.
+// smoothSolver works on colour-ordered copies of its vectors (entry p is
+// cell Coloring::cells[p]) from this many cells on (VELA_GS_PERMUTE_CELLS,
+// 0 disables); below, the extra copies cost more than coalescing saves.
 inline label envCells(const char* name, label dflt) {
     const char* e = std::getenv(name);
     return e ? static_cast<label>(std::atol(e)) : dflt;
 }
 inline bool colourOrderedSmoother(label nCells) {
     static const label t = envCells("VELA_GS_PERMUTE_CELLS", 65536);
-    return t > 0 && nCells >= t;
-}
-inline bool colourOrderedGAMG(label nCells) {
-    static const label t = envCells("VELA_GAMG_PERMUTE_CELLS", 65536);
     return t > 0 && nCells >= t;
 }
 
