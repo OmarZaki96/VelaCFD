@@ -97,10 +97,11 @@ for spec in ${MORE_CASES:-}; do
       fd -entry maxCo -set 5 "$c/system/controlDict" 2>/dev/null || fd -entry maxCo -add 5 "$c/system/controlDict"
       common "$c" "$et"
       refine "$c" "$f"; mesh "$c"; echo "pitzDailyPimpleCo_r$f transient 40" >> "$OUT/cases.txt.tmp" ;;
-    squareBend)
-      c="$OUT/squareBend_r$f"
+    squareBend|squareBendFV)  # FV: fixed inlet velocity (20 0 0) instead of the tutorial's massFlowRate
+      c="$OUT/${k}_r$f"
       cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"; common "$c" 100
-      hexRefine "$c" "$f" 3; mesh "$c"; echo "squareBend_r$f rhosimple" >> "$OUT/cases.txt.tmp" ;;
+      [ "$k" = squareBend ] || fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
+      hexRefine "$c" "$f" 3; mesh "$c"; echo "${k}_r$f rhosimple" >> "$OUT/cases.txt.tmp" ;;
     damBreak)
       c="$OUT/damBreak_r$f"
       cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"; chmod -R u+w "$c"
