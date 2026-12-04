@@ -48,6 +48,7 @@ set(VELA_HOST_SOURCES
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
+  src/mesh/mapped.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -58,8 +59,12 @@ set(VELA_HOST_SOURCES
   src/io/case.cpp
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
+  src/functionObjects/func_specs.cpp
   src/functionObjects/solver_info.cpp
+  src/functionObjects/point_interpolation.cpp
+  src/functionObjects/stream_line.cpp
   src/parallel/comm.cpp
+  src/parallel/split_ami.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -101,6 +106,10 @@ set(VELA_CUDA_SOURCES
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp
+  src/models/launder_sharma_ke.cpp
+  src/models/k_omega_sst_sas.cpp
+  src/models/v2f.cpp
+  src/models/k_epsilon_phit_f.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/des.cpp
@@ -111,11 +120,16 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
+  src/solvers/compressible.cpp
+  src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/field_operations.cpp
+  src/functionObjects/sets.cpp
   src/parallel/processor_patches.cpp
+  src/parallel/ami_halo.cpp
 )
 
 # Marks sources as CUDA when the CUDA backend is enabled.
@@ -191,7 +205,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple)
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
     install(TARGETS ${_app} RUNTIME DESTINATION bin)

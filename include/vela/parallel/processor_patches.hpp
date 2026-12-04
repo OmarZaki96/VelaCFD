@@ -19,6 +19,7 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
@@ -35,11 +36,18 @@ struct ProcessorPatch {
     label start = 0;        // first face (global face index)
     label size = 0;
     label ghostStart = 0;  // first ghost slot (offset after nCells)
+    // Message tag offset: 0 for processor patches; for processorCyclic
+    // patches (the faces of a cyclic whose other half is on the neighbouring
+    // processor) 1 + the index of the owner half of the cyclic, so that both
+    // sides of the pair use the same tag (as OpenFOAM's processorCyclic tag).
+    int tag = 0;
 };
 
 // The processor patches of a mesh, in patch order, with ghost slots numbered
-// consecutively from 0. Throws for processorCyclic patches (not supported)
-// and for processor patches whose myProcNo is not this rank.
+// consecutively from 0. processorCyclic patches of translational cyclics are
+// processor patches like the others (the ghost geometry is exchanged, so the
+// separation needs no special treatment); rotational ones are refused. Throws
+// for processor patches whose myProcNo is not this rank.
 std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::MeshExtras& extras);
 
 // Centres of the neighbouring cells across each processor face, as seen
@@ -102,6 +110,15 @@ public:
         updateBytes(x, sizeof(T), reinterpret_cast<unsigned char*>(ghosts));
     }
 
+    // Split form of updateInto: start() posts the exchange and returns, so
+    // that work not reading the ghosts can run meanwhile; finish() waits
+    // and makes the ghost values available. One exchange in flight at a time.
+    template <class T>
+    void startInto(const T* x, T* ghosts) const {
+        startBytes(x, sizeof(T), reinterpret_cast<unsigned char*>(ghosts));
+    }
+    void finish() const;
+
     // The halo of an agglomerated (coarse) level: the same slots, each
     // filled from the coarse cell agg[faceCell] (agg: fine cell -> coarse
     // cell, nCoarse coarse cells).
@@ -109,13 +126,33 @@ public:
 
 private:
     void updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const;
+    void startBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const;
 
     std::vector<ProcessorPatch> patches_;
     std::vector<label> hostFaceCells_;
     Array<label> faceCells_;
     label nCells_ = 0, nGhosts_ = 0;
     mutable Array<unsigned char> sendDevice_;
-    mutable std::vector<unsigned char> sendHost_, recvHost_;
+    // Staging buffers (pinned, read and written by kernels directly) when
+    // MPI cannot read device memory.
+    struct Pinned {
+        unsigned char* p = nullptr;
+        std::size_t n = 0;
+        ~Pinned() { mem::deallocatePinned(p); }
+        unsigned char* reserve(std::size_t bytes) {
+            if (bytes > n) {
+                mem::deallocatePinned(p);
+                p = static_cast<unsigned char*>(mem::allocatePinned(bytes));
+                n = bytes;
+            }
+            return p;
+        }
+    };
+    mutable Pinned sendHost_, recvHost_;
+    mutable std::unique_ptr<Exchange> pending_;
+    mutable unsigned char* pendingGhosts_ = nullptr;  // staged receive destination
+    mutable std::size_t pendingBytes_ = 0;
+    mutable bool pendingZeroCopy_ = false;  // receive buffer read by a kernel
 };
 
 // Halo exchange of matrices whose halo columns are processor ghosts

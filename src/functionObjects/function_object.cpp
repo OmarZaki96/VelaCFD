@@ -6,6 +6,7 @@
 #include "vela/functionObjects/function_object.hpp"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -96,11 +97,17 @@ bool TimeControl::check(const Host& host) {
 
 // ============================================================== DatFile
 
-DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension)
+DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
+                 const std::string& timeDir)
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
     if (!parallel::master()) return;
-    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName / host.startTimeName();
+    // Probes (files without extension) start at the time they are made,
+    // other tables at the controlDict start time (the same in a normal run).
+    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName /
+                         (!timeDir.empty()    ? timeDir
+                          : extension.empty() ? host.startTimeName()
+                                              : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
@@ -217,27 +224,38 @@ void FunctionObject::writeField(const io::FieldData& data) const {
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
 }
 
-DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension) {
+DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension, const std::string& timeDir) {
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
-    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension);
+    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir);
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
 }
 
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
-    return host_.findScalarField(name);
+    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
+    const auto it = host_.functionObjectScalars.find(name);
+    return it == host_.functionObjectScalars.end() ? nullptr : it->second;
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
-    return name == host_.U().name() ? &host_.U() : nullptr;
+    if (name == host_.U().name()) return &host_.U();
+    const auto it = host_.functionObjectVectors.find(name);
+    return it == host_.functionObjectVectors.end() ? nullptr : it->second;
 }
 
-// ============================================================== FunctionObjectList
+void FunctionObject::publish(const fv::volScalarField& f, const io::DimensionSet* dims) const {
+    host_.functionObjectScalars[f.name()] = &f;
+    if (dims) host_.functionObjectDimensions[f.name()] = *dims;
+}
+
+void FunctionObject::publish(const fv::volVectorField& f, const io::DimensionSet* dims) const {
+    host_.functionObjectVectors[f.name()] = &f;
+    if (dims) host_.functionObjectDimensions[f.name()] = *dims;
+}
 
 namespace {
-
 // Marks every keyword of `d` as read (entries VelaCFD deliberately skips,
 // reported once as a whole instead of keyword by keyword).
 void markAllUsed(const io::Dictionary& d) {
@@ -246,8 +264,37 @@ void markAllUsed(const io::Dictionary& d) {
         if (e->isDict()) markAllUsed(e->dict());
     }
 }
-
 }  // namespace
+
+io::FieldData FunctionObject::readStartField(const std::string& name) const {
+    io::FieldData fd = host_.caseRef().readField(name, host_.startTimeName());
+    markAllUsed(fd.boundaryField);
+    markAllUsed(fd.extra);
+    for (const io::PatchFieldData& pd : fd.patches) markAllUsed(pd.dict);
+    return fd;
+}
+
+io::DimensionSet FunctionObject::dimensionsOf(const std::string& name) const {
+    const auto it = host_.functionObjectDimensions.find(name);
+    if (it != host_.functionObjectDimensions.end()) return it->second;
+    const io::Case& c = host_.caseRef();
+    if (c.hasField(name, host_.startTimeName())) {
+        const io::DimensionSet d = readStartField(name).dimensions;
+        host_.functionObjectDimensions[name] = d;
+        return d;
+    }
+    static const std::map<std::string, std::array<double, 3>> known = {
+        {"U", {0, 1, -1}},        {"p", {0, 2, -2}},   {"k", {0, 2, -2}},         {"epsilon", {0, 2, -3}},
+        {"omega", {0, 0, -1}},    {"nut", {0, 2, -1}}, {"nuEff", {0, 2, -1}},     {"nuTilda", {0, 2, -1}},
+        {"nu", {0, 2, -1}},       {"phi", {0, 3, -1}}, {"vorticity", {0, 0, -1}}, {"Q", {0, 0, -2}},
+        {"enstrophy", {0, 0, -2}}};
+    io::DimensionSet d;
+    const auto k = known.find(name);
+    if (k != known.end()) d.exponents = {k->second[0], k->second[1], k->second[2], 0, 0, 0, 0};
+    return d;
+}
+
+// ============================================================== FunctionObjectList
 
 struct FunctionObjectList::Item {
     std::unique_ptr<FunctionObject> fo;
@@ -304,7 +351,11 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     }
 }
 
-FunctionObjectList::~FunctionObjectList() = default;
+FunctionObjectList::~FunctionObjectList() {
+    host_.functionObjectScalars.clear();
+    host_.functionObjectVectors.clear();
+    host_.functionObjectDimensions.clear();
+}
 
 void FunctionObjectList::execute() {
     const double t = host_.time();
@@ -334,20 +385,40 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {
-    return {"Q",
-            "fieldAverage",
-            "fieldMinMax",
-            "forceCoeffs",
-            "forces",
-            "probes",
-            "readFields",
-            "residuals",
-            "scalarTransport",
-            "solverInfo",
-            "surfaceFieldValue",
-            "vorticity",
-            "wallShearStress",
-            "yPlus"};
+    std::vector<std::string> t = {"CourantNo",
+                                  "Lambda2",
+                                  "Q",
+                                  "add",
+                                  "components",
+                                  "div",
+                                  "enstrophy",
+                                  "fieldAverage",
+                                  "fieldMinMax",
+                                  "forceCoeffs",
+                                  "forces",
+                                  "grad",
+                                  "mag",
+                                  "magSqr",
+                                  "pressure",
+                                  "probes",
+                                  "readFields",
+                                  "residuals",
+                                  "scalarTransport",
+                                  "sets",
+                                  "solverInfo",
+                                  "streamLine",
+                                  "subtract",
+                                  "surfaceFieldValue",
+                                  "surfaces",
+                                  "turbulenceFields",
+                                  "volFieldValue",
+                                  "vorticity",
+                                  "wallShearStress",
+                                  "writeCellCentres",
+                                  "writeCellVolumes",
+                                  "writeObjects",
+                                  "yPlus"};
+    return t;
 }
 
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
@@ -361,6 +432,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "wallShearStress") {
         return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallShearStress);
     }
+    if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
+    if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
+    if (type == "sets") return std::make_unique<Sets>(host, name, dict);
     if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
     if (type == "probes") return std::make_unique<Probes>(host, name, dict);
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
@@ -368,6 +442,23 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
     if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
+    using FO = FieldOperation::Kind;
+    if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
+    if (type == "magSqr") return std::make_unique<FieldOperation>(host, name, dict, FO::magSqr);
+    if (type == "components") return std::make_unique<FieldOperation>(host, name, dict, FO::components);
+    if (type == "add") return std::make_unique<FieldOperation>(host, name, dict, FO::add);
+    if (type == "subtract") return std::make_unique<FieldOperation>(host, name, dict, FO::subtract);
+    if (type == "grad") return std::make_unique<FieldOperation>(host, name, dict, FO::grad);
+    if (type == "div") return std::make_unique<FieldOperation>(host, name, dict, FO::div);
+    if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
+    if (type == "writeCellCentres") return std::make_unique<FieldOperation>(host, name, dict, FO::cellCentres);
+    if (type == "writeCellVolumes") return std::make_unique<FieldOperation>(host, name, dict, FO::cellVolumes);
+    if (type == "turbulenceFields") return std::make_unique<TurbulenceFields>(host, name, dict);
+    if (type == "volFieldValue") return std::make_unique<VolFieldValue>(host, name, dict);
+    if (type == "CourantNo") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::CourantNo);
+    if (type == "enstrophy") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::enstrophy);
+    if (type == "pressure") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::pressure);
+    if (type == "writeObjects") return std::make_unique<WriteObjects>(host, name, dict);
     return nullptr;
 }
 

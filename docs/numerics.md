@@ -60,11 +60,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`, `wedge`, `cyclic` (translational; rotational ones are refused for now, see
+`symmetry`, `slip`, `wedge`, `cyclic` and `cyclicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
 wall functions of the turbulence models, and `processor` in decomposed runs
-([parallel.md](parallel.md)). Other coupled types (`cyclicAMI`,
-`cyclicACMI`, `cyclicSlip`, `processorCyclic`, ...) are refused by name.
+([parallel.md](parallel.md)). Other coupled types
+(`cyclicACMI`, `cyclicSlip`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
@@ -80,6 +80,19 @@ OpenFOAM v1912 unless noted:
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; the compressible `psi` form is refused).
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
+  field in the cells containing the face centres moved by the patch offset
+  (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
+  nonuniform or normal), optionally scaled or shifted to `average`
+  (`setAverage`). The sampled cells are found once at start-up. Checked on
+  the pitzDailyMapped LES tutorial. Other sample modes, regions, fields and
+  interpolation schemes are refused (`[mappedSampleMode]`,
+  `[mappedSampleRegion]`, `[mappedFieldName]`,
+  `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
+  cell of another processor: the sample points are shared once at
+  start-up, and the sampled values are sent each time the condition is
+  updated (checked on pitzDailyMapped cut between the inlet and the sampled
+  cells).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`

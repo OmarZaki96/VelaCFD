@@ -15,8 +15,102 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.
+- Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
+  `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
+  `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
+  transport, `hConst`/`eConst`, sensible enthalpy or internal energy, the
+  transonic formulation, SIMPLEC and OpenFOAM's pressure limits, validated
+  against OpenFOAM v1912 on six cases with must-fail and determinism gates
+  (`docs/compressible.md`).
+- Compressible RAS: `kEpsilon` and `kOmegaSST` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases (density-weighted equations, `nu = mu/rho`), with
+  `alphat` and `compressible::alphatWallFunction` in the energy equation,
+  validated against OpenFOAM v1912 on squareBend (k-epsilon) and the
+  compressible cavity (k-omega SST).
+- Dictionary keywords with OpenFOAM's case-insensitive `(?i)` regular
+  expression prefix.
+- Decomposed runs are faster: GAMG gathers its coarse levels onto every
+  process once they are small (processor agglomeration,
+  `VELA_GAMG_AGGLOMERATE_CELLS`), matrix products overlap the halo
+  exchange with computation, and halo values are staged through pinned
+  buffers that kernels read and write directly.
+- `mappedPatch`/`mappedWall` patches with the `mapped` condition (recycling
+  inlets: nearestCell sampling at the face centres plus the offset,
+  `setAverage`), also in decomposed runs where the sampled cells are on
+  another processor. Validated against OpenFOAM v1912 on pitzDailyMapped
+  (kEqn LES), serial and on 10 processors.
+- Decomposed runs with cyclics split between processors (`processorCyclic`
+  patches of translational cyclics), including wall distance across them.
+  Validated on the periodic channel and the cyclic ducts cut across their
+  cyclics. Rotational ones are refused.
+- Decomposed runs with `cyclicAMI` pairs split between processors: the
+  overlap weights come from both halves gathered on every process, and the
+  ghosts are filled by a weighted halo exchange (GAMG coarsening and the
+  gathered coarsest solve included). The refined pipeCyclic AMI on 2 and
+  3 processors and its k-omega SST variant on 4 match the serial runs to
+  1e-11.
+- Rotational `cyclic` couplings: vector equations are solved per component
+  with the rotated coupling split into an implicit diagonal part and an
+  explicit cross-component source, as OpenFOAM does. Validated on the
+  pipeCyclic tutorial (swirling inflow, rotational cyclic sides).
+- `cyclicAMI` patches (translational and rotational): face-overlap weights
+  computed once on the host and AMI patch weights/deltas as in OpenFOAM
+  v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
+  part of one side refined, so the faces do not match.
+- `sets` function object: field values along lines (`uniform`, `face`,
+  `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
+  format, validated against OpenFOAM v1912.
+- `surfaces` function object: patch face values in OpenFOAM's raw format
+  (`patch` surfaces only for now), validated against OpenFOAM v1912.
+- `plane` surfaces (cell cuts, exact for `triangulate false`); `cuttingPlane`
+  is written as the cell cut and reported as approximated.
+- `cellPoint` interpolation for `sets`, `probes` and `surfaces`
+  (`interpolate true` patch surfaces with point values), matching OpenFOAM
+  v1912's cell-to-point and in-cell interpolation.
 - RAS models `RNGkEpsilon` and `kOmega` (Wilcox 1998), validated against
   OpenFOAM v1912 on pitzDaily (fields agree to about 1e-8 and 5e-8).
+- RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
+  (scale-adaptive SST, with the LES delta from its coefficient dictionary),
+  validated against OpenFOAM v1912 on pitzDaily.
+- `streamLine` function object (raw and vtk), with OpenFOAM v1912's
+  tracking steps, validated on the pitzDaily tutorial's streamlines.
+- Function objects `CourantNo`, `enstrophy`, `pressure` (static, total and
+  their coefficients) and `writeObjects`, validated against OpenFOAM v1912.
+- `vela -postProcess` runs the function objects on existing time
+  directories (`-time`, `-latestTime`, `-noZero`) without solving, with
+  OpenFOAM's file layout.
+- VTK output for `sets` (`setFormat vtk`, legacy POLYDATA) and `surfaces`
+  (`surfaceFormat vtk`, XML `.vtp`, binary or ascii) in OpenFOAM v1912's
+  layout, for ParaView.
+- Function objects can sample the fields other function objects make
+  (`vorticity`, `Q`, `CourantNo`, `pressure`, `fieldAverage` means, ...),
+  as in OpenFOAM: for example `surfaces` or `probes` of `vorticity`.
+- Field-operation function objects `mag`, `magSqr`, `components`, `add`,
+  `subtract`, `grad`, `div`, `Lambda2`, `writeCellCentres`,
+  `writeCellVolumes` and `turbulenceFields`, and `volFieldValue`, validated
+  against OpenFOAM v1912.
+- `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
+  (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
+  validated against OpenFOAM v1912 serial and decomposed.
+- `-postProcess -func <call>` / `-funcs <list>`: function objects named on
+  the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
+  `patchAverage(name=inlet, fields=(p U))`, ...), validated against
+  OpenFOAM v1912's `-postProcess -func` on 24 calls.
+- Decomposed runs: `surfaces` cuttingPlane cells and `surfaceFieldValue`
+  faceZone faces on processor boundaries now match OpenFOAM v1912's
+  decomposed run.
+- `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
+  of the mesh, exact with `regularise false`, and on planes along mesh
+  lines with the default), with point values for `interpolate true`; `plane`
+  surfaces with `interpolate true` write the cut points with their values.
+- `streamLine` in decomposed runs: particles cross processor patches and
+  the tracks are written by the master in OpenFOAM v1912's order; cellPoint
+  point values on processor patches now add every processor's cells, so
+  parallel `sets`, `probes` and stream lines match the serial values.
+  Validated against OpenFOAM v1912 on pitzDaily with 3 and 4 processors.
+- RAS models `v2f` and `kEpsilonPhitF` with the `v2WallFunction` and
+  `fWallFunction` wall conditions, validated against OpenFOAM v1912 on
+  pitzDaily (fields agree to about 1e-7).
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).
@@ -27,8 +121,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   faces as interface entries on every coarse level (coarsened halo) and
   solves its coarsest level over all processes. Each process uses its
   share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
-- `cyclic` patches (translational, and the default transform when the
-  halves are parallel; rotational ones are refused for now), as ghost cells
+- `cyclic` patches (translational, rotational, and the default transform
+  when the halves are parallel), as ghost cells
   shared by every fv operator, interface entries in the LDU solvers (Krylov,
   smoothers, GAMG agglomeration across the coupling) and meshWave wall
   distance across the coupling. Validated against OpenFOAM v1912 on a
@@ -77,6 +171,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
+- Wall distance across `cyclicAMI` patches paired faces by index, which
+  reads the wrong faces (or past the patch) when the two halves differ;
+  each face now takes the nearest wall point of the faces it overlaps,
+  moved as a periodic image (a deliberate difference from OpenFOAM v1912,
+  see docs/solvers.md).
+- The `sine` and `square` Function1 read `frequency` as a Function1 of
+  time, as OpenFOAM v1912 does (`frequency constant 3000;` was rejected).
+- Binary field files from decomposePar with a patch that has no faces on a
+  processor (`value nonuniform 0;`, the bare size of an empty list) are
+  read instead of failing with "unexpected end of entry".
 - `mixed` velocity conditions are no longer assignable in the pressure
   equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
   velocity now matches OpenFOAM to round-off instead of about 1%. This also
@@ -92,6 +196,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
+- Limited convection schemes (`limitedLinear`, `vanLeer`, `limitedLinearV`,
+  ...) now match OpenFOAM to round-off from uniform initial fields; they
+  differed by about 1e-5 in the first step. Where a field is flat the
+  limiter takes its branch from the sign of a round-off-sized gradient, and
+  that round-off came from the mesh geometry: face centres, face areas and
+  cell volumes are now computed with OpenFOAM's operations in its order, and
+  ASCII numbers are read as OpenFOAM reads them (in long double, then
+  rounded to double, which differs from the correctly rounded value for
+  about one number in 15000). The geometry now agrees with OpenFOAM's
+  `writeCellCentres`/`writeCellVolumes` output bit for bit. The solver
+  validation adds the RAS cavity and pitzDaily from their uniform starts.
 
 ## [0.2.0] - 2026-12-03
 

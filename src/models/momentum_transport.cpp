@@ -42,6 +42,9 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
         viscosity_->correct(U_, schemes_, *nuField_);
+    } else if (svc_.rho()) {
+        nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", scalar(0), "calculated");
+        correctViscosity();
     }
 }
 
@@ -49,6 +52,22 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() = default;
 
 void IncompressibleMomentumTransport::correctViscosity() {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
+    if (const fv::volScalarField* rho = svc_.rho()) {
+        const fv::volScalarField& mu = *svc_.mu();
+        const scalar* rc = rho->internal().data();
+        const scalar* rb = rho->boundary().data();
+        const scalar* mc = mu.internal().data();
+        const scalar* mb = mu.boundary().data();
+        scalar* nc = nuField_->internal().data();
+        scalar* nb = nuField_->boundary().data();
+        parallel_for(nuField_->internal().size(), VELA_LAMBDA(label c) { nc[c] = mc[c] / rc[c]; });
+        parallel_for(
+            nuField_->boundary().size(), VELA_LAMBDA(label b) {
+                // Empty-patch faces have no density (0).
+                nb[b] = rb[b] > 0 ? mb[b] / rb[b] : scalar(0);
+            });
+        nuField_->updateGhosts();
+    }
 }
 
 const scalar* IncompressibleMomentumTransport::nuCells() const {
@@ -101,6 +120,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "laminar" || !props.turbulence) {
         return std::make_unique<LaminarStokes>(mc);
     }
+    if (mc.services.rho() &&
+        (props.simulationType != "RAS" || (props.model != "kEpsilon" && props.model != "kOmegaSST"))) {
+        io::refuse("compressibleTurbulence", props.file + ": " + props.simulationType + " model " + props.model +
+                                                 " with compressible flow is not implemented yet (RAS kEpsilon "
+                                                 "and kOmegaSST are)");
+    }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +
                                          " with kOmegaSSTLM is not implemented (generalised-Newtonian viscosity "
@@ -118,8 +143,20 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "kOmegaSSTSAS") {
+        return std::make_unique<KOmegaSSTSAS>(mc, props.coeffs);
+    }
     if (props.simulationType == "RAS" && props.model == "kOmegaSSTLM") {
         return std::make_unique<KOmegaSSTLM>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kEpsilonPhitF") {
+        return std::make_unique<KEpsilonPhitF>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "v2f") {
+        return std::make_unique<V2f>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "LaunderSharmaKE") {
+        return std::make_unique<LaunderSharmaKE>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
@@ -157,7 +194,11 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS kOmega",
             "RAS kOmegaSST",
             "RAS kOmegaSSTLM",
+            "RAS kOmegaSSTSAS",
             "RAS realizableKE",
+            "RAS LaunderSharmaKE",
+            "RAS v2f",
+            "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",
             "LES Smagorinsky",
             "LES WALE",

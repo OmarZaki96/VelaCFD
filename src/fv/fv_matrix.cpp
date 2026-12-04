@@ -4,6 +4,7 @@
 
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 #include "vela/core/exec.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -84,6 +85,54 @@ void componentSystem(const FvView v, const scalar* diag0, const T* source, const
         });
 }
 
+// Couplings with a rotation (rotational cyclic/AMI), component d of a
+// segregated solve, as OpenFOAM's solveSegregated: the coupling keeps only
+// R_dd times the neighbour's own component implicitly; the cross terms
+// sum_{m != d} R_dm x_m of the current solution go to the source.
+template <class T>
+void rotatedCouplingSource(const linalg::LduMatrixView A, const GhostView gv, const T* psi, int d, scalar* b) {
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
+                const label e = A.addr.rowEntries[k];
+                const label j = A.addr.rowCols[k];
+                if (!A.addr.isInterfaceEntry(e)) continue;
+                const label t = gv.transform[e - A.addr.nFaces];
+                if (t < 0) continue;
+                const Tensor& R = gv.transforms[t];
+                scalar cross = 0;
+                if (j < A.addr.nCells) {
+                    for (int m = 0; m < FieldTraits<T>::nComponents; ++m) {
+                        if (m != d) cross += R[3 * d + m] * FieldTraits<T>::cmpt(psi[j], m);
+                    }
+                } else {
+                    // Halo column (split cyclicAMI): the ghost holds R (sum
+                    // w x), so the interpolated x is R^T times it.
+                    for (int m = 0; m < FieldTraits<T>::nComponents; ++m) {
+                        if (m == d) continue;
+                        scalar xm = 0;
+                        for (int q = 0; q < FieldTraits<T>::nComponents; ++q)
+                            xm += R[3 * q + m] * FieldTraits<T>::cmpt(psi[j], q);
+                        cross += R[3 * d + m] * xm;
+                    }
+                }
+                s += A.rowCoeff(k) * cross;
+            }
+            b[c] -= s;
+        });
+}
+
+// Interface coefficients of rotated couplings scaled by R_dd (from the
+// unscaled copy u0).
+inline void scaleRotatedCoefficients(label nFaces, const GhostView gv, const scalar* u0, scalar* u, int d) {
+    parallel_for(
+        gv.nGhosts, VELA_LAMBDA(label g) {
+            const label t = gv.transform[g];
+            u[nFaces + g] = t < 0 ? u0[nFaces + g] : u0[nFaces + g] * gv.transforms[t][4 * d];
+        });
+}
+
 template <class T>
 void addVolSource(const FvView v, T* source, const T* su, scalar coeff) {
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { source[c] += (coeff * v.m.V[c]) * su[c]; });
@@ -97,8 +146,17 @@ void relaxKernel(const FvView v, const linalg::LduMatrixView A, scalar* D, T* S,
             const scalar D0 = D[c];
             scalar sumOff = 0;
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-                const scalar a = A.offDiag(A.addr.rowEntries[k]);
+                const label e = A.addr.rowEntries[k];
+                if (A.addr.isInterfaceEntry(e)) continue;  // coupled faces below, once each
+                const scalar a = A.offDiag(e);
                 sumOff += a < 0 ? -a : a;
+            }
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces - v.m.nGhosts && fc < v.m.nInternalFaces) {
+                    const scalar a = A.upper[fc];  // coupled face: coefficient index = face index
+                    sumOff += a < 0 ? -a : a;
+                }
             }
             // Non-coupled boundaries: the maximum-magnitude diagonal
             // contribution is added for the dominance check, and the
@@ -129,7 +187,18 @@ void HKernel(const FvView v, const linalg::LduMatrixView A, const T* psi, const 
         v.m.nCells, VELA_LAMBDA(label c) {
             T h = source[c];
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-                h -= A.offDiag(A.addr.rowEntries[k]) * psi[A.addr.rowCols[k]];
+                const label e = A.addr.rowEntries[k];
+                if (A.addr.isInterfaceEntry(e)) continue;
+                h -= A.offDiag(e) * psi[A.addr.rowCols[k]];
+            }
+            // Coupled faces with the neighbour value as seen from this side
+            // (the ghost: weighted and transformed), as OpenFOAM's
+            // addBoundarySource with patchNeighbourField.
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces - v.m.nGhosts && fc < v.m.nInternalFaces) {
+                    h -= A.upper[fc] * psi[v.m.neighbour[fc]];
+                }
             }
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label fc = v.m.cellFaces[k];
@@ -370,7 +439,34 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
             bsp.push_back(bs[k].cspan());
             dsp.push_back(ds[k].cspan());
         }
-        std::vector<linalg::SolverPerformance> res = solver.solveComponents(A_, dsp, xsp, bsp);
+        std::vector<linalg::SolverPerformance> res;
+        const FvMesh& mesh = ctx.mesh();
+        if (mesh.couplings().transforms.empty()) {
+            res = solver.solveComponents(A_, dsp, xsp, bsp);
+        } else {
+            // Rotated couplings: the components see different coupling
+            // coefficients, so they are solved one at a time.
+            if constexpr (nc != 3) {
+                throw std::logic_error("FvMatrix: rotational couplings are only implemented for vector equations");
+            } else {
+                psi_->updateGhosts();
+                const GhostView gv = mesh.ghostView();
+                const label nF = A_.nFaces();
+                Array<scalar> u0(A_.upper().size());
+                linalg::copy(u0.span(), std::as_const(A_).upper());
+                // Sources first, from the unscaled coefficients.
+                for (std::size_t k = 0; k < dirs.size(); ++k) {
+                    rotatedCouplingSource(std::as_const(A_).view(), gv, psi_->internal().data(), dirs[k], bs[k].data());
+                }
+                for (std::size_t k = 0; k < dirs.size(); ++k) {
+                    const int d = dirs[k];
+                    scaleRotatedCoefficients(nF, gv, u0.data(), A_.upper().data(), d);
+                    auto r = solver.solveComponents(A_, {dsp[k]}, {xsp[k]}, {bsp[k]});
+                    res.push_back(r.at(0));
+                }
+                linalg::copy(A_.upper(), u0.cspan());
+            }
+        }
         for (std::size_t k = 0; k < dirs.size(); ++k) {
             res[k].fieldName = psi_->name() + names[dirs[k]];
             insertComponent(psi_->internal().data(), xs[k].data(), n, dirs[k]);
@@ -396,6 +492,7 @@ Array<scalar> FvMatrix<T>::A() const {
 
 template <class T>
 Array<T> FvMatrix<T>::H() const {
+    psi_->updateGhosts();
     Array<T> out(context().nCells());
     HKernel(context().view(), A_.view(), psi_->internal().data(), source_.data(), internalCoeffs_.data(),
             boundaryCoeffs_.data(), out.data());
@@ -426,7 +523,13 @@ Array<scalar> FvMatrix<T>::H1() const {
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
-                s -= A.offDiag(A.addr.rowEntries[k]);
+                const label e = A.addr.rowEntries[k];
+                if (!A.addr.isInterfaceEntry(e)) s -= A.offDiag(e);
+            }
+            // Coupled faces once each, untransformed (OpenFOAM H1).
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc >= v.m.nInternalFaces - v.m.nGhosts && fc < v.m.nInternalFaces) s -= A.upper[fc];
             }
             po[c] = s / v.m.V[c];
         });

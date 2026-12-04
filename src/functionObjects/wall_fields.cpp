@@ -10,6 +10,7 @@
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -106,6 +107,8 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    if (host.compressible())
+        io::refuse("functionObjects", "wallShearStress and yPlus in a compressible solver are not implemented yet");
     const fv::FvContext& ctx = host.context();
     if (kind_ == Kind::wallShearStress && dict.found("patches")) {
         patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));

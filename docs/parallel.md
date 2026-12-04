@@ -71,6 +71,13 @@ directly; otherwise they are staged through host memory.
   LDU addressing's halo exchange. Processor patch fields are
   `CoupledPatchField`s (type `processor`, written with their face values as
   OpenFOAM does).
+- Matrix products (`Amul`, `residual`, `H`) overlap the halo exchange with
+  computation: the exchange is posted, the rows without processor columns
+  are computed, then the rows next to processor faces once the halo has
+  arrived (same arithmetic per row, so results are unchanged). Without a
+  CUDA-aware MPI, halo values are staged through pinned host buffers that
+  the pack and unpack kernels access directly (one device synchronisation
+  per exchange, no `cudaMemcpy`; `VELA_HALO_ZERO_COPY=0` copies instead).
 - GAMG: residual norms and each level's correction scaling are summed over
   all processes, and every process builds the same number of levels (a
   process that has reached its coarsest size, or stagnates, repeats its
@@ -79,17 +86,41 @@ directly; otherwise they are staged through host memory.
   level (row: the coarse cell of its fine cell; same halo slot), and the
   coarse level's halo exchange sends the coarse cell values
   (`ProcessorHalo::coarsened`). Smoothers update the halo once per sweep,
-  as OpenFOAM's interfaces do. The coarsest level is solved over all
-  processes with PCG (PBiCGStab for asymmetric matrices) to a relative
-  tolerance of 0.01 instead of a per-process dense inverse. Small levels
-  are not fused into one kernel and cycles are not recorded as CUDA graphs
-  in decomposed runs.
+  as OpenFOAM's interfaces do. Every halo exchange and reduction waits for
+  the host (about 30 microseconds on two RTX 4090s), so the coarse levels
+  are not kept distributed: once a level has at most 32768 cells over all
+  processes (`VELA_GAMG_AGGLOMERATE_CELLS`, 0 disables), its matrix is
+  gathered onto every process and the rest of the V-cycle runs there as a
+  serial hierarchy (processor agglomeration, as OpenFOAM's
+  `processorAgglomerator`), every process repeating the same work. A
+  V-cycle then needs one gather of that level's right-hand side, and the
+  gathered levels are fused and recorded as CUDA graphs as in a serial run.
+  Its correction is scaled like the other levels' (one V-cycle is not an
+  exact solve). The gathered levels keep agglomerating on face area. With
+  agglomeration disabled, the coarsest levels of all processes are
+  gathered into one dense matrix (up to 1024 cells in total), or else
+  solved over all processes with PCG (PBiCGStab for asymmetric matrices) to
+  a relative tolerance of 0.01. The distributed levels are not fused into
+  one kernel and are not recorded as CUDA graphs.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
-- `processorCyclic` patches (a cyclic split between processors) are not
-  supported; keep cyclic faces on one processor with
-  `preservePatches (<cyclic patches>);` in `decomposeParDict`.
+- `processorCyclic` patches (a cyclic split between processors) are
+  coupled like processor patches; wall distance crosses them with the
+  cyclic's translation. Rotational cyclics split between processors are
+  refused (`[processorCyclicRotational]`); keep their faces together with
+  `preservePatches (<both halves>);` in `decomposeParDict`.
+- `cyclicAMI` pairs may be split between processors in any way
+  (translational or rotational). The faces of both halves are gathered on
+  every process at start-up and the overlap weights are computed on the
+  whole pair, as in a serial run, so the results do not depend on the
+  decomposition. The ghost of a face is then a weighted sum of cells that
+  may live on any process: a separate halo (`AmiHalo`) sends each process
+  the donor values it needs, and the matrices see the ghost as a halo
+  column. GAMG coarsens it by mapping the donors through the
+  agglomeration, and the gathered coarsest solve expands it into one entry
+  per donor (`HaloExchange::slotDonors`). Wall distance crosses split
+  pairs by gathering the neighbour half's wall points.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
@@ -102,8 +133,19 @@ compatibility") runs decomposePar cases with OpenFOAM v1912 and with
 `reconstructPar`, and compares at 1e-6 relative (tight solver tolerances):
 cavity (pimpleFoam) on 4 (2x2) and 3 (1x3) processors, laminar pitzDaily
 (simpleFoam, GAMG) on 2 and 4, and pitzDaily k-epsilon and k-omega SST
-(wall distance across processors) on 4. Results agree
+(wall distance across processors) on 4, and the cyclic cases of
+`tests/solvers/cyclic_cases.sh` cut across their cyclics (processorCyclic
+patches): the periodic channel (pimpleFoam) on 4, the duct with k-epsilon
+on 2 and with k-omega SST on 4, the pipeCyclic tutorial with its
+rotational cyclicAMI sides (refined next to one side) with the two halves
+on different processors (2) and split along the pipe (3), and its k-omega
+SST variant on 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
+Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
+and SST wall functions, split cyclics, the AMI pipe split along its axis)
+the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
+VelaCFD's serial run, since its wall distance next to an AMI deliberately
+differs from OpenFOAM's (docs/solvers.md).
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
@@ -111,7 +153,27 @@ after a one-ULP change of nu).
 For the k-epsilon and SST cases the reference is OpenFOAM's serial run:
 OpenFOAM's own decomposed runs differ from its serial run by up to 1e-3 to 1e-2 (k, nut),
 starting in the wall-function cells next to processor boundaries, while
-VelaCFD's decomposed run reproduces the serial solution.
+VelaCFD's decomposed run reproduces the serial solution. The same holds
+for the periodic channel and the SST duct once a cyclic is split between
+processors: OpenFOAM's decomposed channel differs from its serial run by up
+to 3e-3 in U from the first time step (cut in y, without processorCyclic
+patches, it matches to 1e-11), and its SST duct by 1e-4 in k.
+
+Limited convection schemes (`limitedLinear`, `vanLeer`, ...) on a uniform
+or nearly uniform field are sensitive to round-off, in VelaCFD as in
+OpenFOAM: where the face difference is exactly zero the limiter takes the
+sign of a round-off-sized cell gradient, which depends on the order the
+faces are summed in, and that order differs between a decomposed and a
+serial run. From a uniform start (the pitzDaily tutorial's k and epsilon)
+the two runs then differ by about 1e-2 after the first iteration (VelaCFD's
+serial run matches OpenFOAM's serial run there, since the mesh geometry is
+identical to the last bit). From a non-uniform start the round-off of the
+decomposed sums still grows by about 3x per iteration through the limiter,
+to 1e-3 to 1e-2 after 50 iterations (pitzDaily k-epsilon, 2 processes), so
+the decomposed comparisons with limitedLinear run 10 iterations from a
+non-uniform start. Upwind and linear schemes do not have this sensitivity;
+the 2-GPU check (`ci/gpu/multi/prepare.sh`, 200 iterations) uses upwind k
+and epsilon for that reason.
 
 Each process uses its share of the node's cores for OpenMP (cores divided
 by the processes on the node) unless `OMP_NUM_THREADS` is set: oversubscribed

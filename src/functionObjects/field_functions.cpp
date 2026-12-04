@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <ostream>
 #include <sstream>
@@ -163,7 +164,9 @@ std::vector<double> gatherRows(const std::vector<double>& local) {
     return {all.begin(), all.end()};
 }
 
-bool skippedPatch(const std::string& type) { return type == "empty" || type == "processor"; }
+bool skippedPatch(const std::string& type) {
+    return type == "empty" || type == "processor" || type == "processorCyclic";
+}
 
 }  // namespace
 
@@ -350,6 +353,52 @@ void FieldMinMax::write() {
     if (log_) log << "\n";
 }
 
+// ============================================================== point location
+
+std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) {
+    // The cell holding each point: every face plane of the cell has the point
+    // on its inner side or on the plane (cells are taken as convex). A point
+    // on a face shared by two cells goes to the lower cell index, as in
+    // OpenFOAM v1912.
+    const PolyMesh& mesh = host.polyMesh();
+    // PolyMesh numbering (the FvMesh puts coupled faces among its internal
+    // faces).
+    const MeshGeometry geo = computeGeometry(mesh);
+    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
+    std::vector<char> outside(static_cast<std::size_t>(nCells));
+    std::vector<label> cells(points.size(), -1);
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        const Vec3 x = points[k];
+        std::fill(outside.begin(), outside.end(), 0);
+        for (label f = 0; f < nFaces; ++f) {
+            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+            const scalar tol = scalar(1e-12) * mag(Sf);
+            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
+            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
+            if (f < nInt && -d > tol) {
+                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
+            }
+        }
+        for (label c = 0; c < nCells; ++c) {
+            if (!outside[static_cast<std::size_t>(c)]) {
+                cells[k] = c;
+                break;
+            }
+        }
+    }
+    // A point on a processor boundary is kept by the lowest processor.
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        const scalar mine = cells[k] >= 0 ? static_cast<scalar>(parallel::myRank()) : kBig;
+        const scalar o = parallel::min(mine);
+        if (o == kBig) {
+            cells[k] = -2;
+        } else if (o != mine) {
+            cells[k] = -1;
+        }
+    }
+    return cells;
+}
+
 // ============================================================== probes
 
 Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
@@ -360,7 +409,14 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     if (const io::Entry* e = dict.findEntry("interpolationScheme")) {
         (void)e;
         const std::string s = dict.get<std::string>("interpolationScheme");
-        if (s != "cell") {
+        if (s == "cellPoint") {
+            cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            if (cellPoint_->coupledPoints()) {
+                io::notices().approximated(file, scope + "/interpolationScheme",
+                                           "probes: cellPoint point values next to cyclic patches use the cells of "
+                                           "this side only");
+            }
+        } else if (s != "cell") {
             io::notices().approximated(file, scope + "/interpolationScheme",
                                        "probes use the value of the cell holding the point (interpolationScheme cell), "
                                        "not " +
@@ -372,45 +428,23 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
-    // The cell holding each point: every face plane of the cell has the point
-    // on its inner side or on the plane (cells are taken as convex). A point
-    // on a face shared by two cells goes to the lower cell index, as in
-    // OpenFOAM v1912.
-    const PolyMesh& mesh = host.polyMesh();
-    const MeshGeometry& geo = host.context().mesh().hostGeometry();
-    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
-    std::vector<char> outside(static_cast<std::size_t>(nCells));
-    cells_.assign(points_.size(), -1);
-    for (std::size_t k = 0; k < points_.size(); ++k) {
-        const Vec3 x = points_[k];
-        std::fill(outside.begin(), outside.end(), 0);
-        for (label f = 0; f < nFaces; ++f) {
-            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
-            const scalar tol = scalar(1e-12) * mag(Sf);
-            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
-            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
-            if (f < nInt && -d > tol)
-                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
-        }
-        for (label c = 0; c < nCells; ++c) {
-            if (!outside[static_cast<std::size_t>(c)]) {
-                cells_[k] = c;
-                break;
-            }
-        }
+    // Files of fields made by other function objects start at the time they
+    // are first written (as OpenFOAM v1912, which opens a probe file when
+    // it first finds the field).
+    for (const auto& f : fields_) {
+        if (!scalarField(f) && !vectorField(f)) laterFields_.insert(f);
     }
-    // A point on a processor boundary is kept by the lowest processor.
+    cells_ = findCells(host, points_);
     found_.assign(points_.size(), false);
-    std::vector<scalar> owner(points_.size());
-    for (std::size_t k = 0; k < points_.size(); ++k) {
-        owner[k] = cells_[k] >= 0 ? static_cast<scalar>(parallel::myRank()) : kBig;
-    }
-    for (std::size_t k = 0; k < points_.size(); ++k) {
-        const scalar o = parallel::min(owner[k]);
-        found_[k] = o < kBig;
-        if (o != owner[k]) cells_[k] = -1;
-    }
+    for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
+    for (label& c : cells_) c = std::max<label>(c, -1);
     deviceCells_.assign(cells_);
+    if (cellPoint_) {
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            weights_.push_back(cells_[k] >= 0 ? cellPoint_->weights(points_[k], cells_[k])
+                                              : CellPointInterpolation::Weights{});
+        }
+    }
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -425,6 +459,15 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
+    if (cellPoint_) {
+        const std::vector<T> cells = f.internalToHost();
+        const std::vector<T> points = cellPoint_->pointValues(cells, f.boundaryToHost());
+        std::vector<T> out(points_.size(), T{});
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (cells_[k] >= 0) out[k] = CellPointInterpolation::interpolate(weights_[k], cells, points);
+        }
+        return out;
+    }
     return gatherToHost<T>(deviceCells_, f.internal().data());
 }
 
@@ -456,7 +499,7 @@ void Probes::write() {
             }
         }
         if (parallel::nRanks() > 1) parallel::sum(vals.data(), static_cast<int>(vals.size()));
-        DatFile& file = this->file(f, "");
+        DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
         if (!headerWritten_[f]) {
@@ -518,10 +561,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     const std::string regionType = dict.get<std::string>("regionType");
     operation_ = dict.get<std::string>("operation");
     fields_ = dict.get<std::vector<std::string>>("fields");
-    if (regionType != "patch") {
-        io::notices().ignored(
-            file, scope,
-            "surfaceFieldValue regionType " + regionType + " is not implemented (patch is) and is not run");
+    if (regionType != "patch" && regionType != "faceZone" && regionType != "sampledSurface") {
+        io::notices().ignored(file, scope,
+                              "surfaceFieldValue regionType " + regionType +
+                                  " is not implemented (patch, faceZone and sampledSurface are) and is not run");
         disabled_ = true;
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
@@ -537,9 +580,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const std::string patchName = dict.get<std::string>("name");
-    const auto sel = selectPatches({patchName});
-    patch_ = sel.front();
+    const std::string regionName = dict.get<std::string>("name");
+    if (regionType == "patch") {
+        patch_ = selectPatches({regionName}).front();
+        region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
+    } else {
+        region_ = regionType + " " + regionName;
+    }
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
@@ -548,9 +595,121 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
 
     const fv::FvContext& ctx = host.context();
-    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     std::vector<label> faces;
+    if (regionType == "sampledSurface") {
+        // A cuttingPlane cut as the surfaces function object cuts it, with
+        // the cell value on each triangle (interpolate false).
+        sampled_ = true;
+        const io::Dictionary& sd = dict.subDict("sampledSurfaceDict");
+        const std::string st = sd.get<std::string>("type");
+        const std::string planeType = st == "cuttingPlane" ? sd.get<std::string>("planeType") : "";
+        if (st != "cuttingPlane" || planeType != "pointAndNormal") {
+            io::notices().ignored(file, scope + "/sampledSurfaceDict",
+                                  "surfaceFieldValue: sampled surface " + st +
+                                      (planeType.empty() ? "" : " " + planeType) +
+                                      " is not implemented (cuttingPlane pointAndNormal is) and is not run");
+            disabled_ = true;
+            for (const io::Entry* e : dict.entries()) e->markUsed();
+            for (const io::Entry* e : sd.entries()) e->markUsed();
+            return;
+        }
+        if (sd.getOrDefault<bool>("interpolate", false)) {
+            io::notices().approximated(file, scope + "/sampledSurfaceDict/interpolate",
+                                       "surfaceFieldValue: sampled surfaces use the cell value of each face "
+                                       "(interpolate true is not implemented)");
+        }
+        if (sd.getOrDefault<bool>("regularise", true)) {
+            io::notices().approximated(file, scope + "/sampledSurfaceDict/regularise",
+                                       "surfaceFieldValue: cuttingPlane is cut without OpenFOAM's regularisation (as "
+                                       "regularise false); the two agree where regularisation snaps nothing, e.g. "
+                                       "planes along straight mesh lines");
+        }
+        for (const char* k : {"mergeTol", "bounds", "zone", "zones", "triangulate"}) {
+            io::notices().ignored(sd, k, "surfaceFieldValue: cuttingPlane uses the whole mesh, untrimmed");
+        }
+        const io::Dictionary& pn = sd.subDict("pointAndNormalDict");
+        Vec3 n = pn.get<Vec3>("normal");
+        n = n / mag(n);
+        const PolyMesh& pm = host.polyMesh();
+        const TetCut cut = tetCut(pm, cutGeometry(host), pn.get<Vec3>("point"), n);
+        for (std::size_t t = 0; t < cut.triangles.size(); ++t) {
+            const auto& tri = cut.triangles[t];
+            const Vec3 a = cut.points[static_cast<std::size_t>(tri[0])],
+                       b = cut.points[static_cast<std::size_t>(tri[1])],
+                       c = cut.points[static_cast<std::size_t>(tri[2])];
+            Vec3 Sf = cross(b - a, c - a) * scalar(0.5);
+            if (dot(Sf, n) < 0) Sf = -Sf;
+            magSf_.push_back(static_cast<double>(mag(Sf)));
+            Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+            area_ += magSf_.back();
+            cutCells_.push_back(cut.cells[t]);
+        }
+        nFaces_ = parallel::sum(static_cast<long long>(cutCells_.size()));
+        area_ = parallel::sum(static_cast<scalar>(area_));
+        if (log_) host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
+        return;
+    }
+    if (patch_ < 0) {
+        // faceZone: PolyMesh face labels, as FvMesh faces (boundary faces of
+        // a processor shift by its coupled faces), flipped where flipMap.
+        const io::Zone* zone = nullptr;
+        for (const auto& z : host.caseRef().meshExtras().faceZones) {
+            if (z.name == regionName) zone = &z;
+        }
+        if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
+        const PolyMesh& pm = host.polyMesh();
+        for (std::size_t k = 0; k < zone->labels.size(); ++k) {
+            const label f = zone->labels[k];
+            label fv = f;
+            if (f >= pm.nInternalFaces()) {
+                for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                    const Patch& pp = pm.patches[pi];
+                    if (f < pp.start || f >= pp.start + pp.size) continue;
+                    if (pp.type == "empty") fv = -1;
+                    const label patchi = static_cast<label>(pi);
+                    if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
+                        // Counted once, as OpenFOAM v1912's decomposed run
+                        // does: by the lower-ranked processor, whose flipMap
+                        // keeps the zone's orientation (matched black-box).
+                        const auto& np = ctx.mesh().couplings().patchNeighbProc;
+                        if (pi < np.size() && np[pi] > parallel::myRank()) {
+                            fv = ctx.mesh().coupledFace(patchi, f - pp.start);
+                        } else {
+                            fv = -1;
+                        }
+                    } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
+                        io::notices().approximated(file, scope + "/name",
+                                                   "surfaceFieldValue: faceZone faces on cyclic patches are "
+                                                   "left out");
+                        fv = -1;
+                    } else if (fv >= 0) {
+                        fv = ctx.patches()[pi].start + (f - pp.start);
+                    }
+                }
+            }
+            if (fv < 0) continue;
+            zoneFaces_.push_back(fv);
+            zoneSign_.push_back(k < zone->flipMap.size() && zone->flipMap[k] ? -1.0 : 1.0);
+            const auto Sf = geo.faceAreas[static_cast<std::size_t>(fv)];
+            magSf_.push_back(mag(Sf));
+            Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+            area_ += magSf_.back();
+        }
+        nFaces_ = parallel::sum(static_cast<long long>(zoneFaces_.size()));
+        area_ = parallel::sum(static_cast<scalar>(area_));
+        for (const auto& f : fields_) {
+            if (f != host.phi().name()) {
+                throw std::runtime_error(dict.path() + ": faceZone values of " + f +
+                                         " (volume fields have no values on internal faces; OpenFOAM v1912 "
+                                         "stops too): use the flux " +
+                                         host.phi().name());
+            }
+        }
+        if (log_) host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
+        return;
+    }
+    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     if (p.type != "empty") {
         for (label f = 0; f < p.size; ++f) {
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(p.start + f)];
@@ -573,6 +732,32 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
 std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
     std::vector<double> out;
     const label nInt = host_.context().nInternalFaces();
+    if (sampled_) {
+        nComponents = 0;
+        if (const fv::volScalarField* sf = scalarField(field)) {
+            nComponents = 1;
+            const std::vector<scalar> x = sf->internalToHost();
+            for (label c : cutCells_) out.push_back(static_cast<double>(x[static_cast<std::size_t>(c)]));
+        } else if (const fv::volVectorField* vf = vectorField(field)) {
+            nComponents = 3;
+            const std::vector<Vec3> x = vf->internalToHost();
+            for (label c : cutCells_) {
+                const Vec3& v = x[static_cast<std::size_t>(c)];
+                out.insert(out.end(), {v.x, v.y, v.z});
+            }
+        }
+        return out;
+    }
+    if (patch_ < 0) {
+        // faceZone: the flux, signed by flipMap.
+        nComponents = field == host_.phi().name() ? 1 : 0;
+        if (nComponents == 0) return out;
+        const std::vector<scalar> phi = host_.phi().values().toHost();
+        for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
+            out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
+        }
+        return out;
+    }
     if (field == host_.phi().name()) {
         nComponents = 1;
         // phi holds every face; boundary faces follow the internal ones.
@@ -596,8 +781,6 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
 
 void SurfaceFieldValue::write() {
     if (disabled_ || operation_ == "none") return;
-    const fv::FvContext& ctx = host_.context();
-    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
@@ -697,8 +880,10 @@ void SurfaceFieldValue::write() {
         outs.push_back(o);
     }
     if (!headerWritten_) {
-        const int P = file.precision();
-        file.os() << "# Region type : " << padLeft("patch", P - 3) << " " << p.name << "\n";
+        // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
+        // default 12), whatever the region type.
+        file.os() << "# Region type : " << std::string(static_cast<std::size_t>(std::max(0, file.precision() - 8)), ' ')
+                  << region_ << "\n";
         file.headerValue("Faces", std::to_string(nFaces_));
         file.headerValue("Area", file.fmt(area_));
         file.headerValue("Scale factor", file.fmt(scaleFactor_));
@@ -720,7 +905,7 @@ void SurfaceFieldValue::write() {
             file << Vec3(o.v[0], o.v[1], o.v[2]);
         }
         if (log_) {
-            log << "    " << operation_ << "(" << p.name << ") of " << o.field << " = ";
+            log << "    " << operation_ << "(" << region_.substr(region_.find(' ') + 1) << ") of " << o.field << " = ";
             if (o.nc == 1) {
                 log << host_.num(o.v[0]) << "\n";
             } else {
@@ -767,30 +952,9 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         }
         // prime2Mean needs the mean.
         if (it.prime2Mean) it.mean = true;
-        const fv::volScalarField* s = scalarField(it.field);
-        const fv::volVectorField* v = s ? nullptr : vectorField(it.field);
-        if (!s && !v) {
-            io::notices().ignored(file, scope + "/fields/" + it.field,
-                                  "fieldAverage: field " + it.field + " not found");
-            continue;
-        }
-        it.vector = v != nullptr;
-        const fv::FvContext& ctx = host.context();
-        if (it.vector) {
-            it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
-            if (it.prime2Mean) {
-                it.vPrime2Diag =
-                    std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
-                it.vPrime2Off =
-                    std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
-            }
-        } else {
-            it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
-            if (it.prime2Mean) {
-                it.sPrime2 =
-                    std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
-            }
-        }
+        // Fields of function objects after this one appear at their first
+        // execute: those are looked up again then.
+        resolve(it);
         items_.push_back(std::move(it));
     }
     if (host.startTime() > 0) {
@@ -807,9 +971,51 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     }
 }
 
+bool FieldAverage::resolve(Item& it) {
+    const fv::volScalarField* s = scalarField(it.field);
+    const fv::volVectorField* v = s ? nullptr : vectorField(it.field);
+    if (!s && !v) return false;
+    it.vector = v != nullptr;
+    it.resolved = true;
+    const fv::FvContext& ctx = host_.context();
+    if (it.vector) {
+        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
+        if (it.prime2Mean) {
+            it.vPrime2Diag =
+                std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
+            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
+        }
+    } else {
+        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
+        if (it.prime2Mean) {
+            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
+        }
+    }
+    return true;
+}
+
 void FieldAverage::execute() {
+    for (auto& it : items_) {
+        if (it.resolved || it.missing) continue;
+        if (!resolve(it)) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + it.field,
+                                  "fieldAverage: field " + it.field + " not found");
+            it.missing = true;
+        }
+    }
     const double dt = host_.deltaT();
     for (auto& it : items_) {
+        if (!it.resolved) continue;
+        // From the first execute the means are fields of the run for the
+        // function objects after this one (OpenFOAM makes them then).
+        if (it.count == 0) {
+            const io::DimensionSet d = dimensionsOf(it.field);
+            io::DimensionSet d2 = d;
+            for (double& e : d2.exponents) e *= 2;
+            if (it.vMean) publish(*it.vMean, &d);
+            if (it.sMean) publish(*it.sMean, &d);
+            if (it.sPrime2) publish(*it.sPrime2, &d2);
+        }
         ++it.count;
         it.totalTime += dt;
         // Weights of the old average and the new value.
@@ -836,14 +1042,18 @@ void FieldAverage::execute() {
 void FieldAverage::write() {
     if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     for (auto& it : items_) {
-        const auto dims = solvers::dimensions(0, 0, 0);
+        if (!it.resolved) continue;
+        // Dimensions of the field, and squared for the variances.
+        const io::DimensionSet dims = dimensionsOf(it.field);
+        io::DimensionSet dims2 = dims;
+        for (double& e : dims2.exponents) e *= 2;
         if (it.vector) {
-            writeField(solvers::toFieldData(*it.vMean, solvers::dimensions(0, 1, -1)));
+            writeField(solvers::toFieldData(*it.vMean, dims));
             if (it.vPrime2Diag) {
                 // symmTensor XX XY XZ YY YZ ZZ from the diagonal and
                 // off-diagonal vectors.
-                io::FieldData d = solvers::toFieldData(*it.vPrime2Diag, solvers::dimensions(0, 2, -2));
-                const io::FieldData o = solvers::toFieldData(*it.vPrime2Off, solvers::dimensions(0, 2, -2));
+                io::FieldData d = solvers::toFieldData(*it.vPrime2Diag, dims2);
+                const io::FieldData o = solvers::toFieldData(*it.vPrime2Off, dims2);
                 auto merge = [](const std::vector<double>& dg, const std::vector<double>& od) {
                     std::vector<double> r;
                     r.reserve(2 * dg.size());
@@ -862,12 +1072,8 @@ void FieldAverage::write() {
                 writeField(d);
             }
         } else {
-            // Dimensions of the averaged field are not tracked here: use the
-            // ones of p-like (kinematic) and generic scalars alike.
-            const bool isP = it.field == host_.p().name();
-            const auto sd = isP ? solvers::dimensions(0, 2, -2) : dims;
-            writeField(solvers::toFieldData(*it.sMean, sd));
-            if (it.sPrime2) writeField(solvers::toFieldData(*it.sPrime2, sd));
+            writeField(solvers::toFieldData(*it.sMean, dims));
+            if (it.sPrime2) writeField(solvers::toFieldData(*it.sPrime2, dims2));
         }
     }
 }
@@ -884,21 +1090,34 @@ VelocityGradientField::VelocityGradientField(Host& host, std::string name, const
     }
 }
 
-void VelocityGradientField::write() {
+void VelocityGradientField::execute() {
     const fv::volVectorField& U = host_.U();
     const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    if (Q_) {
+        if (!q_) {
+            q_ = std::make_unique<fv::volScalarField>(host_.context(), resultName_, scalar(0), "calculated");
+            publish(*q_);
+        }
+        curlOrQ(G.internal().size(), G.internal().data(), nullptr, q_->internal().data());
+        curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q_->boundary().data());
+    } else {
+        if (!curl_) {
+            curl_ = std::make_unique<fv::volVectorField>(host_.context(), resultName_, Vec3{}, "calculated");
+            publish(*curl_);
+        }
+        curlOrQ(G.internal().size(), G.internal().data(), curl_->internal().data(), nullptr);
+        curlOrQ(G.boundary().size(), G.boundary().data(), curl_->boundary().data(), nullptr);
+    }
+}
+
+void VelocityGradientField::write() {
+    if (!q_ && !curl_) execute();
     if (log_)
         host_.log() << (Q_ ? "Q " : "vorticity ") << name_ << " write:\n    writing field " << resultName_ << "\n\n";
     if (Q_) {
-        fv::volScalarField q(host_.context(), resultName_, scalar(0), "calculated");
-        curlOrQ(G.internal().size(), G.internal().data(), nullptr, q.internal().data());
-        curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q.boundary().data());
-        writeField(solvers::toFieldData(q, solvers::dimensions(0, 0, -2)));
+        writeField(solvers::toFieldData(*q_, solvers::dimensions(0, 0, -2)));
     } else {
-        fv::volVectorField c(host_.context(), resultName_, Vec3{}, "calculated");
-        curlOrQ(G.internal().size(), G.internal().data(), c.internal().data(), nullptr);
-        curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
-        writeField(solvers::toFieldData(c, solvers::dimensions(0, 0, -1)));
+        writeField(solvers::toFieldData(*curl_, solvers::dimensions(0, 0, -1)));
     }
 }
 
@@ -931,6 +1150,164 @@ ReadFields::~ReadFields() {
     fv::FieldRegistry& reg = host_.context().registry();
     for (const auto& f : scalars_) reg.remove(f->name());
     for (const auto& f : vectors_) reg.remove(f->name());
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+namespace {
+
+void courant(const FvMeshView m, const scalar* phi, scalar deltaT, scalar* Co) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label i = m.cellFaceOffsets[c]; i < m.cellFaceOffsets[c + 1]; ++i) {
+                const scalar f = phi[m.cellFaces[i]];
+                s += f < 0 ? -f : f;
+            }
+            Co[c] = scalar(0.5) * s / m.V[c] * deltaT;
+        });
+}
+
+void halfMagSqr(label n, const Vec3* v, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = scalar(0.5) * magSqr(v[i]); });
+}
+
+// out = a * (p + b * 0.5|U|^2) + c
+void pressureKernel(label n, const scalar* p, const Vec3* U, scalar a, scalar b, scalar c, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a * (p[i] + b * scalar(0.5) * magSqr(U[i])) + c; });
+}
+
+}  // namespace
+
+DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
+    : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    UName_ = dict.getOrDefault<std::string>("U", host.U().name());
+    if (kind == Kind::CourantNo) {
+        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        resultName_ = dict.getOrDefault<std::string>("result", "Co");
+        io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
+        if (phiName_ != "phi") throw std::runtime_error(dict.path() + ": phi " + phiName_ + " is not a flux here");
+    } else if (kind == Kind::enstrophy) {
+        resultName_ = dict.getOrDefault<std::string>("result", "enstrophy");
+        if (dict.found("field")) UName_ = dict.get<std::string>("field");
+    } else {
+        pName_ = dict.getOrDefault<std::string>("p", "p");
+        const std::string mode = dict.getOrDefault<std::string>("mode", "static");
+        static const char* modes[] = {"static", "total", "staticCoeff", "totalCoeff"};
+        if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
+            throw std::runtime_error(dict.path() + ": mode " + mode +
+                                     " (static, total, staticCoeff or totalCoeff; "
+                                     "isentropic modes need a compressible solver)");
+        }
+        total_ = mode.rfind("total", 0) == 0;
+        coeff_ = mode.find("Coeff") != std::string::npos;
+        const std::string rho = dict.getOrDefault<std::string>("rho", "rhoInf");
+        if (rho != "rhoInf") {
+            throw std::runtime_error(dict.path() + ": rho " + rho + " (incompressible solvers need rho rhoInf)");
+        }
+        rhoInf_ = dict.get<double>("rhoInf");
+        pRef_ = dict.getOrDefault<double>("pRef", 0.0);
+        if (coeff_) {
+            pInf_ = dict.get<double>("pInf");
+            UInf_ = dict.get<Vec3>("UInf");
+        }
+        const std::string def = std::string(total_ ? "total(" : "static(") + pName_ + ")" + (coeff_ ? "_coeff" : "");
+        resultName_ = dict.getOrDefault<std::string>("result", def);
+        io::notices().ignored(dict, "hydroStaticMode", "pressure: no hydrostatic contribution (incompressible)");
+        io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
+        io::notices().ignored(dict, "calcCoeff", "pressure: use mode staticCoeff/totalCoeff");
+    }
+    if (UName_ != host.U().name()) throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
+}
+
+void DerivedField::execute() {
+    const fv::volVectorField& U = host_.U();
+    if (!result_) {
+        result_ = std::make_unique<fv::volScalarField>(host_.context(), resultName_, scalar(0),
+                                                       kind_ == Kind::CourantNo ? "zeroGradient" : "calculated");
+        publish(*result_);
+    }
+    fv::volScalarField& out = *result_;
+    if (kind_ == Kind::CourantNo) {
+        courant(host_.context().mesh().view(), host_.phi().values().data(), static_cast<scalar>(host_.deltaT()),
+                out.internal().data());
+        out.correctBoundaryConditions();
+        return;
+    }
+    if (kind_ == Kind::enstrophy) {
+        const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+        fv::volVectorField c(host_.context(), "curl", Vec3{}, "calculated");
+        curlOrQ(G.internal().size(), G.internal().data(), c.internal().data(), nullptr);
+        curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
+        halfMagSqr(c.internal().size(), c.internal().data(), out.internal().data());
+        halfMagSqr(c.boundary().size(), c.boundary().data(), out.boundary().data());
+        return;
+    }
+    const fv::volScalarField* p = host_.findScalarField(pName_);
+    if (!p) throw std::runtime_error("function object " + name_ + ": pressure field " + pName_ + " not found");
+    double a = rhoInf_, c = pRef_;
+    if (coeff_) {
+        const double pDyn = 0.5 * rhoInf_ * static_cast<double>(magSqr(UInf_));
+        a /= pDyn;
+        c = (pRef_ - pInf_) / pDyn;
+    }
+    const scalar b = total_ ? scalar(1) : scalar(0);
+    pressureKernel(out.internal().size(), p->internal().data(), U.internal().data(), static_cast<scalar>(a), b,
+                   static_cast<scalar>(c), out.internal().data());
+    pressureKernel(out.boundary().size(), p->boundary().data(), U.boundary().data(), static_cast<scalar>(a), b,
+                   static_cast<scalar>(c), out.boundary().data());
+}
+
+void DerivedField::write() {
+    if (!result_) execute();
+    if (log_) host_.log() << type() << " " << name_ << " write:\n    writing field " << resultName_ << "\n\n";
+    if (kind_ == Kind::CourantNo) {
+        writeField(solvers::toFieldData(*result_, solvers::dimensions(0, 0, 0), "zeroGradient"));
+    } else if (kind_ == Kind::enstrophy) {
+        writeField(solvers::toFieldData(*result_, solvers::dimensions(0, 0, -2)));
+    } else {
+        writeField(
+            solvers::toFieldData(*result_, coeff_ ? solvers::dimensions(0, 0, 0) : solvers::dimensions(1, -1, -2)));
+    }
+}
+
+WriteObjects::WriteObjects(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    objects_ = dict.get<std::vector<std::string>>("objects");
+    const std::string opt = dict.getOrDefault<std::string>("writeOption", "anyWrite");
+    if (opt != "anyWrite" && opt != "autoWrite") {
+        io::notices().approximated(dict.sourceName(), "functions/" + name_ + "/writeOption",
+                                   "writeObjects: writeOption " + opt + " is written as anyWrite");
+    }
+}
+
+void WriteObjects::write() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(host_.caseRef().dataDir()) / host_.timeName();
+    if (log_) host_.log() << "writeObjects " << name_ << " write:\n";
+    for (const std::string& o : objects_) {
+        if (log_) host_.log() << "    writing object " << o << "\n";
+        if (fs::exists(dir / o)) continue;  // written by the solver or another function object
+        if (const fv::volScalarField* f = host_.findScalarField(o)) {
+            // Dimensions of the fields a run can hold but not write.
+            io::DimensionSet dims = solvers::dimensions(0, 0, 0);
+            if (o == "nut" || o == "nuEff" || o == "nuTilda" || o == "nu")
+                dims = solvers::dimensions(0, 2, -1);
+            else if (o == "p" || o == "k")
+                dims = solvers::dimensions(0, 2, -2);
+            else if (o == "epsilon")
+                dims = solvers::dimensions(0, 2, -3);
+            else if (o == "omega")
+                dims = solvers::dimensions(0, 0, -1);
+            writeField(solvers::toFieldData(*f, dims));
+        } else {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/objects/" + o,
+                                  "writeObjects: " + o + " is not a field of this run");
+        }
+    }
+    if (log_) host_.log() << "\n";
 }
 
 }  // namespace vela::functionObjects
