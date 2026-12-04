@@ -6,9 +6,9 @@
 // hePsiThermo / heRhoThermo with pureMixture), read from
 // constant/thermophysicalProperties:
 //
-//   type             hePsiThermo | heRhoThermo
+//   type             hePsiThermo | heRhoThermo | heSolidThermo
 //   mixture          pureMixture
-//   transport        const | sutherland
+//   transport        const | sutherland | constIso (solids)
 //   thermo           hConst | eConst
 //   equationOfState  perfectGas
 //   specie           specie
@@ -49,33 +49,71 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1 };
     enum Capacity : int { hConst = 0, eConst = 1 };
-    enum Transport : int { constTransport = 0, sutherland = 1 };
+    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2 };
+    enum EquationOfState : int {
+        perfectGas = 0,
+        rhoConst = 1,
+        incompressiblePerfectGas = 2,
+        perfectFluid = 3,
+        rPolynomial = 4
+    };
 
     int energy = sensibleEnthalpy;
     int capacity = hConst;
     int transport = constTransport;
-    scalar R = 0;    // specific gas constant RR/W [J/(kg K)]
-    scalar c = 0;    // Cp (hConst) or Cv (eConst) [J/(kg K)]
-    scalar Hf = 0;   // heat of formation [J/kg]
-    scalar mu0 = 0;  // const: dynamic viscosity [kg/(m s)]
-    scalar rPr = 1;  // const: 1/Pr
-    scalar As = 0;   // sutherland coefficient
-    scalar Ts = 0;   // sutherland temperature [K]
+    int eos = perfectGas;
+    scalar R = 0;       // specific gas constant RR/W [J/(kg K)]
+    scalar c = 0;       // Cp (hConst) or Cv (eConst) [J/(kg K)]
+    scalar Hf = 0;      // heat of formation [J/kg]
+    scalar mu0 = 0;     // const: dynamic viscosity [kg/(m s)]
+    scalar rPr = 1;     // const: 1/Pr
+    scalar As = 0;      // sutherland coefficient
+    scalar Ts = 0;      // sutherland temperature [K]
+    scalar rho0 = 0;    // rhoConst density, perfectFluid reference density [kg/m^3]
+    scalar pRef = 0;    // incompressiblePerfectGas reference pressure [Pa]
+    scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
 
-    // perfectGas
-    VELA_HD scalar rho(scalar p, scalar T) const { return p / (R * T); }
-    VELA_HD scalar psi(scalar /*p*/, scalar T) const { return scalar(1) / (R * T); }
-    VELA_HD scalar CpMCv() const { return R; }
+    // rPolynomial coefficients C0..C4.
+    scalar C[5] = {0, 0, 0, 0, 0};
+
+    // perfectGas rho = p/(R T); rhoConst rho = rho0; incompressiblePerfectGas
+    // rho = pRef/(R T); perfectFluid rho = rho0 + p/(R T) (R its own
+    // constant); rPolynomial 1/rho = C0 + C1 T + C2 T^2 - C3 p - C4 p T.
+    // rhoConst, incompressiblePerfectGas and rPolynomial have Cp - Cv = 0,
+    // the first two psi = 0; none adds to H and E (OpenFOAM's equations of
+    // state).
+    VELA_HD scalar rho(scalar p, scalar T) const {
+        if (eos == rPolynomial) return scalar(1) / (C[0] + (C[1] + C[2] * T - C[4] * p) * T - C[3] * p);
+        return eos == perfectGas     ? p / (R * T)
+               : eos == rhoConst     ? rho0
+               : eos == perfectFluid ? rho0 + p / (R * T)
+                                     : pRef / (R * T);
+    }
+    VELA_HD scalar psi(scalar p, scalar T) const {
+        if (eos == rPolynomial) {
+            const scalar r = rho(p, T);
+            return (r * r) * (C[3] + C[4] * T);
+        }
+        return eos == perfectGas || eos == perfectFluid ? scalar(1) / (R * T) : scalar(0);
+    }
+    VELA_HD scalar CpMCv(scalar p, scalar T) const {
+        if (eos == perfectFluid) {
+            const scalar r = rho(p, T);
+            const scalar x = p / (r * R * T);
+            return R * (x * x);
+        }
+        return eos == perfectGas ? R : scalar(0);
+    }
 
     // hConst (Cp given) / eConst (Cv given), with OpenFOAM's H <-> E
     // conversions through the equation of state.
-    VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == hConst ? Cp(p, T) - CpMCv() : c; }
-    VELA_HD scalar Cp(scalar /*p*/, scalar /*T*/) const { return capacity == hConst ? c : c + CpMCv(); }
+    VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == hConst ? Cp(p, T) - CpMCv(p, T) : c; }
+    VELA_HD scalar Cp(scalar p, scalar T) const { return capacity == hConst ? c : c + CpMCv(p, T); }
     VELA_HD scalar Es(scalar p, scalar T) const { return capacity == hConst ? c * T - p / rho(p, T) : c * T; }
     VELA_HD scalar Hs(scalar p, scalar T) const { return capacity == hConst ? c * T : c * T + p / rho(p, T); }
     VELA_HD scalar gamma(scalar p, scalar T) const {
         const scalar cp = Cp(p, T);
-        return cp / (cp - CpMCv());
+        return cp / (cp - CpMCv(p, T));
     }
 
     // Energy variable (sensibleEnthalpy: h = Hs, sensibleInternalEnergy: e = Es).
@@ -86,9 +124,11 @@ struct ThermoProperties {
 
     // Transport.
     VELA_HD scalar mu(scalar /*p*/, scalar T) const {
+        if (transport == constIso) return scalar(0);
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
     }
     VELA_HD scalar kappa(scalar p, scalar T) const {
+        if (transport == constIso) return kappa0;
         if (transport == constTransport) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
@@ -125,9 +165,10 @@ struct ThermoSettings {
     io::Dictionary dict;
 };
 
-// Reads and checks constant/thermophysicalProperties; refuses (named
-// refusal) model combinations that are not implemented.
-ThermoSettings readThermophysicalProperties(const io::Case& c);
+// Reads and checks constant/thermophysicalProperties (or, with a phase
+// name, constant/thermophysicalProperties.<phase>); refuses (named refusal)
+// model combinations that are not implemented.
+ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase = "");
 
 // Name of the energy variable: "h" or "e".
 inline std::string energyName(const ThermoProperties& p) {
@@ -143,11 +184,17 @@ public:
     // conditions derived from T's (fixedEnergy, gradientEnergy,
     // mixedEnergy), as OpenFOAM's heBoundaryTypes.
     FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, fv::volScalarField& p);
+    // The thermo of one phase of a multiphase mixture: the given settings
+    // and initial temperature field (OpenFOAM's T.<phase>, a copy of T).
+    FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::FieldData Tdata, fv::volScalarField& p);
     ~FluidThermo();
 
     const ThermoSettings& settings() const { return settings_; }
     const ThermoProperties& properties() const { return settings_.props; }
     bool psiThermo() const { return settings_.type == "hePsiThermo"; }
+    // heSolidThermo (constIso, hConst, rhoConst, sensibleEnthalpy): a solid
+    // region of a multi-region case.
+    bool solidThermo() const { return settings_.type == "heSolidThermo"; }
     bool dpdt() const { return settings_.dpdt; }
 
     fv::volScalarField& p() { return p_; }
@@ -164,6 +211,14 @@ public:
     // Updates T (from he), psi, mu, alpha (and rho for heRhoThermo) on cells
     // and boundary faces (OpenFOAM thermo.correct()).
     void correct();
+    // he = HE(p, T) on cells and boundary faces from another temperature
+    // field (twoPhaseMixtureThermo::correctThermo: he = he(p, T_mixture),
+    // then correct()).
+    void setEnergyFrom(const fv::volScalarField& T);
+    // Cv(p, T) on cells and boundary faces.
+    void Cv(Array<scalar>& cells, Array<scalar>& boundary) const;
+    // heRhoThermo's density (null for hePsiThermo).
+    const fv::volScalarField* rhoField() const { return rho_.get(); }
 
     // Thermodynamic density: psi*p (hePsiThermo) or the stored rho
     // (heRhoThermo), cells and boundary faces, written into `rho`.

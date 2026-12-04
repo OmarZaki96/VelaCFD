@@ -181,7 +181,7 @@ void V2f::correct(bool finalIter) {
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     // G, Ts, L2, alpha and Ceps1 from the fields before the wall functions.
     Array<scalar> G(nc), Ts(nc), L2(nc), alpha(nc), Ceps1(nc);
     {
@@ -237,8 +237,11 @@ void V2f::correct(bool finalIter) {
                 susv[c] = ((scalar(2) / scalar(3)) * ce[c] + Ceps3) * dU[c];
                 spp[c] = Ceps2 / ts[c];
             });
-        eqn += fv::fvm::SuSp(susp, epsilon_);
-        eqn += fv::fvm::Sp(sp, epsilon_);
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
@@ -255,10 +258,14 @@ void V2f::correct(bool finalIter) {
             nc, VELA_LAMBDA(label c) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = ei[c] / ki[c];
+                sup[c] = g[c];  // G stays kinematic for the f and v2 equations
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
-        eqn.addSource(G, 1);
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
+        eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(k_, kMin_);
@@ -276,7 +283,7 @@ void V2f::correct(bool finalIter) {
                 spp[c] = scalar(1) / l2[c];
                 sup[c] = -(scalar(1) / l2[c] / ki[c] * (al[c] - C2 * g[c]));
             });
-        eqn += fv::fvm::Sp(sp, f_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -296,7 +303,9 @@ void V2f::correct(bool finalIter) {
                 sup[c] = minS(ki[c] * fi[c], C2 * g[c] - al[c]);
                 spp[c] = kN * ei[c] / ki[c];
             });
-        eqn += fv::fvm::Sp(sp, v2_);
+        rhoScale(su);
+        rhoScale(sp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

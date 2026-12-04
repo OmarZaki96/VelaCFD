@@ -13,14 +13,36 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/boussinesq.hpp"
+#include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/inter.hpp"
+#include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/rho_central.hpp"
 
 namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, rhoSimple, rhoPimple };
+enum class Kind {
+    compressibleInter,
+    interPhaseChange,
+    simple,
+    pimple,
+    rhoSimple,
+    rhoPimple,
+    inter,
+    rhoCentral,
+    boussinesqSimple,
+    boussinesqPimple,
+    buoyantSimple,
+    buoyantPimple,
+    chtSimple,
+    cht
+};
 
 struct Application {
     const char* name;
@@ -33,16 +55,26 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
-    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, kEpsilon, kOmegaSST)"},
-    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, kEpsilon, kOmegaSST)"},
+    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
+    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
+    {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"interPhaseChangeFoam", Kind::interPhaseChange,
+     "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
+    {"compressibleInterFoam", Kind::compressibleInter,
+     "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar)"},
+    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
+    {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
+     "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
+    {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
+     "transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES)"},
+    {"buoyantSimpleFoam", Kind::buoyantSimple, "steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
 const std::vector<std::pair<const char*, const char*>> planned = {
-    {"interFoam", "0.5"},
-    {"rhoCentralFoam", "0.6"},
-    {"buoyantSimpleFoam", "a later release"},
-    {"buoyantPimpleFoam", "a later release"},
 };
 
 void printList(const char* title, const std::vector<std::string>& items) {
@@ -122,6 +154,26 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str());
             case Kind::rhoPimple:
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
+            case Kind::inter:
+                return apps::runSolver<solvers::InterSolver>(o, label.c_str());
+            case Kind::interPhaseChange:
+                return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
+            case Kind::compressibleInter:
+                return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
+            case Kind::boussinesqSimple:
+                return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str());
+            case Kind::boussinesqPimple:
+                return apps::runSolver<solvers::BoussinesqPimpleSolver>(o, label.c_str());
+            case Kind::buoyantSimple:
+                return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
+            case Kind::buoyantPimple:
+                return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
+            case Kind::rhoCentral:
+                return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
+            case Kind::chtSimple:
+                return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
+            case Kind::cht:
+                return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
         }
     }
     std::string when;

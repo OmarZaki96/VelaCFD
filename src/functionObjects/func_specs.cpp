@@ -102,6 +102,8 @@ std::string funcSpecDictionary(const std::string& spec) {
         const bool total = n != "staticPressure";
         body = std::string("type pressure; mode ") + (total ? "total" : "static") + "; result " +
                (total ? "total(p)" : "static(p)") + "; rho rhoInf; rhoInf 1.2;";
+    } else if (n == "totalPressureCompressible") {
+        body = "type pressure; mode total; result total(p); rho rho;";
     } else if (n == "flowRatePatch" || n == "flowRateFaceZone") {
         body = std::string("type surfaceFieldValue; regionType ") + (n == "flowRatePatch" ? "patch" : "faceZone") +
                "; operation sum; fields (phi); writeFields false;";

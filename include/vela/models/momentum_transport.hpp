@@ -50,6 +50,9 @@ public:
     virtual const fv::volScalarField* rho() const { return nullptr; }
     virtual const fv::volScalarField* mu() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // Two-phase (interFoam) solvers: the mixture's laminar kinematic
+    // viscosity field, which the (incompressible) model uses as its nu.
+    virtual const fv::volScalarField* laminarNu() const { return nullptr; }
 };
 
 struct ModelContext {
@@ -96,7 +99,7 @@ public:
     // laminarTransport.correct(), which the solvers call just before
     // turbulence->correct()). Nothing for a Newtonian fluid.
     // Compressible: nu = mu/rho from the current density and viscosity
-    // (OpenFOAM compressible nu()).
+    // (OpenFOAM compressible nu()). Two-phase: nu is the mixture's.
     void correctViscosity();
     bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().

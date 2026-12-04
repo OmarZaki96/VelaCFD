@@ -14,18 +14,19 @@
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::functionObjects {
 
 namespace {
 
-enum YPlusMode : int { kGeneric = 0, kNutk = 1, kNutU = 2 };
+enum YPlusMode : int { kGeneric = 0, kNutk = 1 };
 
 // yPlus on the faces [b0, b0+n) of one patch (boundary-face indices).
 // nub (generalised-Newtonian wall viscosity) overrides the constant nu when given.
 void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, scalar Cmu25, const scalar* y,
-                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* nutb, const scalar* ki,
-                const scalar* nub, scalar* out) {
+                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub,
+                scalar* out) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -39,10 +40,21 @@ void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, sca
                 yp = Cmu25 * y[b] * std::sqrt(kc) / nu;
             } else {
                 const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
-                const scalar nuW = mode == kNutU ? nutb[b] + nu : nuEffb[b];
-                yp = y[b] * std::sqrt(nuW * magGradU) / nu;
+                yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
             }
             out[b] = yp;
+        });
+}
+
+// Wall heat flux alphaEff (he_b - he_c) deltaCoeff on one patch.
+void wallHeatFluxPatch(const fv::FvView v, label b0, label n, const scalar* heI, const scalar* heB,
+                       const scalar* alphaEffB, scalar* out) {
+    const label nInt = v.m.nInternalFaces;
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label b = b0 + k;
+            const label f = nInt + b;
+            out[b] = alphaEffB[b] * (heB[b] - heI[v.m.owner[f]]) * v.m.deltaCoeffs[f];
         });
 }
 
@@ -107,10 +119,14 @@ MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
 
 WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
-    if (host.compressible())
-        io::refuse("functionObjects", "wallShearStress and yPlus in a compressible solver are not implemented yet");
+    if (host.compressible() && !host.thermo()) {
+        io::refuse("functionObjects", type() + " in this compressible solver: no thermophysical model");
+    }
+    if (kind_ == Kind::wallHeatFlux && !host.thermo()) {
+        io::refuse("functionObjects", "wallHeatFlux needs a compressible solver (an energy equation)");
+    }
     const fv::FvContext& ctx = host.context();
-    if (kind_ == Kind::wallShearStress && dict.found("patches")) {
+    if (kind_ != Kind::yPlus && dict.found("patches")) {
         patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     } else {
         patches_ = wallPatches();
@@ -119,6 +135,11 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
         y_.assign(models::nearWallDistance(host.polyMesh(), ctx.mesh().hostGeometry().cellCentres));
         yPlus_ = std::make_unique<fv::volScalarField>(ctx, "yPlus", scalar(0), "calculated");
         host.log() << "yPlus " << name_ << ":\n    processing all wall patches\n\n";
+    } else if (kind_ == Kind::wallHeatFlux) {
+        q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
+        host.log() << "wallHeatFlux " << name_ << ":\n    processing "
+                   << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
+        io::notices().ignored(dict, "qr", "wallHeatFlux: no radiation model, so no radiative heat flux");
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
         host.log() << "wallShearStress " << name_ << ":\n    processing "
@@ -128,28 +149,63 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
 
 void WallFunctionObject::execute() {}
 
+void WallFunctionObject::wallViscosities(std::vector<scalar>& nuW, std::vector<scalar>& muEff) const {
+    const thermo::FluidThermo& th = *host_.thermo();
+    const std::vector<scalar> mu = th.mu().boundaryToHost();
+    const fv::volScalarField* rhoF = host_.findScalarField("rho");
+    if (!rhoF) throw std::runtime_error("function object " + name_ + ": no density field rho");
+    const std::vector<scalar> rho = rhoF->boundaryToHost();
+    std::vector<scalar> nut;
+    if (const fv::volScalarField* f = host_.findScalarField("nut")) nut = f->boundaryToHost();
+    nuW.resize(mu.size());
+    muEff.resize(mu.size());
+    for (std::size_t b = 0; b < mu.size(); ++b) {
+        nuW[b] = rho[b] > 0 ? mu[b] / rho[b] : scalar(0);
+        muEff[b] = mu[b] + (nut.empty() ? scalar(0) : rho[b] * nut[b]);
+    }
+}
+
 void WallFunctionObject::computeYPlus() {
     const fv::FvContext& ctx = host_.context();
     const auto& pl = ctx.patches();
     const fv::volVectorField& U = host_.U();
-    const fv::volScalarField& nuEff = host_.turbulence().nuEff();
     const fv::volScalarField* nut = host_.findScalarField("nut");
     const fv::volScalarField* k = host_.findScalarField("k");
     const fv::volScalarField* nuF = host_.nuIsField() ? host_.findScalarField("nu") : nullptr;
     const scalar nu = host_.nu();
+    const scalar* nuEffB = nullptr;
+    const scalar* nuB = nuF ? nuF->boundary().data() : nullptr;
+    Array<scalar> nuWArr, nuEffArr;
+    if (host_.thermo()) {
+        // Compressible: nu = mu/rho at the wall, nuEff = nu + nut.
+        std::vector<scalar> nuW, muEff, nuEff;
+        wallViscosities(nuW, muEff);
+        std::vector<scalar> nutB;
+        if (nut) nutB = nut->boundaryToHost();
+        nuEff = nuW;
+        for (std::size_t b = 0; b < nuEff.size(); ++b) nuEff[b] += nutB.empty() ? scalar(0) : nutB[b];
+        nuWArr.assign(nuW);
+        nuEffArr.assign(nuEff);
+        nuB = nuWArr.data();
+        nuEffB = nuEffArr.data();
+    } else {
+        nuEffB = host_.turbulence().nuEff().boundary().data();
+    }
     const scalar Cmu25 = std::pow(scalar(0.09), scalar(0.25));
     const label nInt = ctx.nInternalFaces();
+    const auto* ev = dynamic_cast<const models::EddyViscosity*>(&host_.turbulence());
     for (label i : patches_) {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
             if (t == "nutkWallFunction" && k) mode = kNutk;
-            if (t == "nutUBlendedWallFunction") mode = kNutU;
+            // u_tau iterated from the wall nut (nutWallFunction::yPlus()).
+            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction") && ev &&
+                ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
+                continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
-                   U.boundary().data(), nuEff.boundary().data(), nut ? nut->boundary().data() : nullptr,
-                   k ? k->internal().data() : nullptr, nuF ? nuF->boundary().data() : nullptr,
-                   yPlus_->boundary().data());
+                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
     }
 }
 
@@ -158,11 +214,35 @@ void WallFunctionObject::computeWallShearStress() {
     const auto& pl = ctx.patches();
     const fv::volVectorField& U = host_.U();
     const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
-    const fv::volScalarField& nuEff = host_.turbulence().nuEff();
+    // Incompressible: kinematic, nuEff; compressible: in Pa, mu + rho nut.
+    const scalar* visc = nullptr;
+    Array<scalar> muEffArr;
+    if (host_.thermo()) {
+        std::vector<scalar> nuW, muEff;
+        wallViscosities(nuW, muEff);
+        muEffArr.assign(muEff);
+        visc = muEffArr.data();
+    } else {
+        visc = host_.turbulence().nuEff().boundary().data();
+    }
     const label nInt = ctx.nInternalFaces();
     for (label i : patches_) {
-        wallShearPatch(ctx.view(), pl[i].start - nInt, pl[i].size, gradU.boundary().data(), nuEff.boundary().data(),
+        wallShearPatch(ctx.view(), pl[i].start - nInt, pl[i].size, gradU.boundary().data(), visc,
                        tau_->boundary().data());
+    }
+}
+
+void WallFunctionObject::computeWallHeatFlux() {
+    const fv::FvContext& ctx = host_.context();
+    const auto& pl = ctx.patches();
+    const thermo::FluidThermo& th = *host_.thermo();
+    // alphaEff of the energy variable: CpByCpv (alpha + alphat).
+    const fv::volScalarField* alphat = host_.findScalarField("alphat");
+    const fv::volScalarField alphaEff = alphat ? th.alphaEff(*alphat) : th.alphahe();
+    const label nInt = ctx.nInternalFaces();
+    for (label i : patches_) {
+        wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, th.he().internal().data(),
+                          th.he().boundary().data(), alphaEff.boundary().data(), q_->boundary().data());
     }
 }
 
@@ -194,9 +274,40 @@ void WallFunctionObject::write() {
             f.word(pl[i].name) << s.mn.x << s.mx.x << avg;
             f.endRow();
         }
+    } else if (kind_ == Kind::wallHeatFlux) {
+        computeWallHeatFlux();
+        writeField(solvers::toFieldData(*q_, solvers::dimensions(1, 0, -3)));
+        const std::vector<scalar> qb = q_->boundaryToHost();
+        const auto geo = host_.context().mesh().hostGeometry();
+        DatFile& f = file("wallHeatFlux");
+        if (!headerWritten_) {
+            f.header("Wall heat-flux");
+            f.columns({"patch", "min", "max", "integral"});
+            headerWritten_ = true;
+        }
+        if (log_) log << "wallHeatFlux " << name_ << " write:\n    writing field wallHeatFlux\n";
+        for (label i : patches_) {
+            if (parallel::sum(static_cast<long long>(pl[i].size)) == 0) continue;
+            const label b0 = pl[i].start - nInt;
+            MinMax s = patchStats(qb, b0, pl[i].size);
+            scalar integral = 0;
+            for (label k = 0; k < pl[i].size; ++k) {
+                integral += qb[static_cast<std::size_t>(b0 + k)] *
+                            mag(geo.faceAreas[static_cast<std::size_t>(pl[i].start + k)]);
+            }
+            integral = parallel::sum(integral);
+            if (log_) {
+                log << "    min/max/integ(" << pl[i].name << ") = " << host_.num(s.mn.x) << ", " << host_.num(s.mx.x)
+                    << ", " << host_.num(integral) << "\n";
+            }
+            f.time(host_.timeName());
+            f.word(pl[i].name) << s.mn.x << s.mx.x << integral;
+            f.endRow();
+        }
     } else {
         computeWallShearStress();
-        writeField(solvers::toFieldData(*tau_, solvers::dimensions(0, 2, -2)));
+        writeField(solvers::toFieldData(
+            *tau_, host_.thermo() ? solvers::dimensions(1, -1, -2) : solvers::dimensions(0, 2, -2)));
         const std::vector<Vec3> tb = tau_->boundaryToHost();
         DatFile& f = file("wallShearStress");
         if (!headerWritten_) {

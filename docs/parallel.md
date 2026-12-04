@@ -131,10 +131,13 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
 - `processorCyclic` patches (a cyclic split between processors) are
-  coupled like processor patches; wall distance crosses them with the
-  cyclic's translation. Rotational cyclics split between processors are
-  refused (`[processorCyclicRotational]`); keep their faces together with
-  `preservePatches (<both halves>);` in `decomposeParDict`.
+  coupled like processor patches, translational or rotational. For a
+  rotation the tensor comes from the face normals of the two sides (as for
+  an in-process cyclic); the neighbour's geometry, the ghost values of
+  vectors and tensors and the wall points of the wall distance are rotated
+  onto this side, and vector equations solve one component at a time as in
+  a serial run (every process takes that path once any process has a
+  rotated coupling).
 - `cyclicAMI` pairs may be split between processors in any way
   (translational or rotational). The faces of both halves are gathered on
   every process at start-up and the overlap weights are computed on the
@@ -164,13 +167,20 @@ patches): the periodic channel (pimpleFoam) on 4, the duct with k-epsilon
 on 2 and with k-omega SST on 4, the pipeCyclic tutorial with its
 rotational cyclicAMI sides (refined next to one side) with the two halves
 on different processors (2) and split along the pipe (3), and its k-omega
-SST variant on 4. Results agree
+SST variant on 4, and the same pipe with its sides as a rotational cyclic
+cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
+three interFoam cases: damBreak cut through the water column and the
+interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
+functions) on 4, and capillaryRise with its contact-angle walls and
+interface split over 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
 and SST wall functions, split cyclics, the AMI pipe split along its axis)
 the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
 VelaCFD's serial run, since its wall distance next to an AMI deliberately
-differs from OpenFOAM's (docs/solvers.md).
+differs from OpenFOAM's (docs/solvers.md), and so is the SST rotational
+pipe, which amplifies round-off so strongly that the two serial runs end
+1e-6 apart after agreeing to round-off in the first iteration.
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).

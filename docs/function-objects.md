@@ -38,6 +38,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `residuals` | `residuals.dat` | initial residual per field component (OpenFOAM.org layout) |
 | `yPlus` | `yPlus` field, `yPlus.dat` | min, max and mean y+ per wall patch |
 | `wallShearStress` | `wallShearStress` field, `wallShearStress.dat` | min and max per patch |
+| `wallHeatFlux` | `wallHeatFlux` field, `wallHeatFlux.dat` | min, max and integral per wall patch (compressible solvers) |
+| `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
 | `probes` | one file per field | cell value at each point |
 | `surfaceFieldValue` | `surfaceFieldValue.dat` | sums, averages, integrals, min/max and CoV over a patch |
@@ -50,6 +52,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
+| `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -102,6 +105,13 @@ behaviour). Not supported: `porosity`, `directForceDensity`, force bins
 (`binData` with `nBin` > 1); they stop the run with an error. `writeFields
 yes` is reported as ignored.
 
+In the compressible solvers (rhoSimpleFoam, rhoPimpleFoam) the pressure is
+in Pa and the viscous stress is the compressible model's devRhoReff, as in
+OpenFOAM v1912: the pressure force is (p - pRef) Sf and the viscous force
+Sf & (-rho (nut + mu/rho) dev(twoSymm(grad(U)))). `rho` may name the
+density field or `rhoInf`; `forceCoeffs` always takes `rhoInf` for the
+dynamic pressure 0.5 rhoInf magUInf^2, so it needs `rhoInf` either way.
+
 ## scalarTransport
 
 Solves ddt(s) + div(phi, s) - laplacian(D, s) = 0 after each time step
@@ -114,6 +124,11 @@ from the previous time step, as in OpenFOAM. Schemes are
 `ddt(<schemesField>)`; the solver is `fvSolution/solvers/<schemesField>`,
 and `relaxationFactors/equations/<schemesField>` relaxes the equation.
 `resetOnStartUp` is honoured. `fvOptions` sources are not supported yet.
+
+In the compressible solvers phi is the mass flux and the equation is
+ddt(rho, s) + div(phi, s) - laplacian(D, s) = 0 with D = `alphaD` mu +
+`alphaDt` rho nut (OpenFOAM's mu + mut); the time scheme is
+`ddt(rho,<field>)`.
 
 ## solverInfo and residuals
 
@@ -129,8 +144,9 @@ so read the columns by name.
 
 `yPlus` works on all wall patches. Where `nut` has a wall function it uses
 that function's y+: Cmu^0.25 y sqrt(k)/nu for `nutkWallFunction`, y
-u_tau/nu with u_tau = sqrt((nut_w + nu) |snGrad(U)|) for
-`nutUBlendedWallFunction`; elsewhere (laminar runs, other nut conditions)
+u_tau/nu with u_tau iterated from sqrt((nut_w + nu) |snGrad(U)|) by the
+wall function's own law for `nutUBlendedWallFunction` and
+`nutUSpaldingWallFunction`; elsewhere (laminar runs, other nut conditions)
 y sqrt(nuEff |snGrad(U)|)/nu. y is the near-wall distance used by the wall
 functions. `yPlus.dat` holds the minimum, maximum and arithmetic mean per
 patch.
@@ -138,6 +154,21 @@ patch.
 `wallShearStress` is -(Sf/|Sf|) & devReff = nuEff (n & dev(twoSymm(grad(U))))
 on the wall patches, or on `patches` when given; `wallShearStress.dat`
 holds the component-wise minimum and maximum per patch.
+
+In compressible solvers (rhoSimpleFoam, rhoPimpleFoam) nu is the wall's
+mu/rho and nuEff = mu/rho + nut, and `wallShearStress` is in Pa: (mu + rho
+nut) (n & dev(twoSymm(grad(U)))), as OpenFOAM v1912.
+
+## wallHeatFlux and MachNo (compressible solvers)
+
+`wallHeatFlux` writes the field `wallHeatFlux` (W/m², positive into the
+fluid) = alphaEff snGrad(he) on the wall patches (or `patches`), alphaEff
+the energy variable's diffusivity (alpha = kappa/Cp for the enthalpy,
+Cp/Cv alpha for the internal energy; with a RAS model, Cp/Cv (alpha +
+alphat), alphat as stored at that time), and `wallHeatFlux.dat` with the
+minimum, maximum and integral (W) per patch. There is no radiation model,
+so `qr` is ignored with a notice. `MachNo` writes `Ma` = |U| / sqrt(gamma
+/ psi) on cells and patches. Both need a compressible solver.
 
 ## fieldMinMax
 
@@ -181,13 +212,22 @@ v1912 builds the tetrahedra of a processor face from the neighbouring
 cell's centre, so the triangles next to processor boundaries overlap and
 count on both processors; VelaCFD does the same, so decomposed results
 match OpenFOAM's decomposed run (not the serial one).
+`regionType functionObjectSurface` with `name <surfaces object>.<surface>`
+uses a `plane` or `cuttingPlane` surface that a `surfaces` function object
+before it keeps (`store true`), with the cell value on each face; the face
+count is OpenFOAM's (triangles with `triangulate true`).
 Operations: `none`, `sum`, `sumMag`, `average`, `areaAverage`,
 `areaIntegrate`, `min`, `max`, `CoV`, `weightedSum`, `weightedAverage`,
 `weightedAreaAverage`, `weightedAreaIntegrate`, `areaNormalAverage`,
-`areaNormalIntegrate`. Vectors are treated per component, except the
-area-normal operations, which use U & Sf. Other region types, other
-sampled surfaces and operations are reported as ignored and not run;
-`writeFields` (surface files) is ignored.
+`areaNormalIntegrate`, `uniformity`, `weightedUniformity`. Vectors are
+treated per component, except the area-normal and uniformity operations,
+which use U & Sf. The weight field is a scalar w (w, and w |Sf| for the area
+operations) or, as in OpenFOAM v1912, a vector field such as rhoU (|w|, and
+w & Sf for the area operations). Uniformity is
+1 - sum |w a - m |Sf|| / (2 |m A|), a the area-weighted value, m = sum w a /
+A, clipped to [0, 1]. Other region types, other sampled surfaces and
+operations are reported as ignored and not run; `writeFields` (surface
+files) is ignored.
 
 ## fieldAverage
 
@@ -222,16 +262,20 @@ the sample points (through single precision, as OpenFOAM v1912) and one
 
 ## surfaces
 
-`fields`, `surfaceFormat` (`raw` or `vtk`) and `surfaces ( <name> { type patch;
-patches (...); } )`, written to
+`fields`, `surfaceFormat` (`raw`, `vtk` or `none`) and `surfaces ( <name> { type patch;
+patches (...); } )` (or the dictionary form `surfaces { <name> { ... } }` of
+the v1912 tutorials), written to
 `postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
 use them, with their cellPoint point values.
 
-`type plane` (`planeType pointAndNormal`) cuts the cells: one polygon per
-cut cell, in cell order, written at its centre with the cell value, exactly
+`type plane` (`planeType pointAndNormal`) cuts the cells as OpenFOAM v1912
+selects them (a cell is cut when two of its faces cross the plane; mesh
+points within 1e-15 of it count as on it; a plane along cell faces takes
+the lower-numbered of the two cells), optionally only the cells whose
+centre is in `bounds (min) (max)`: one polygon per cut cell, in cell order, written at its centre with the cell value, exactly
 as OpenFOAM v1912 with `triangulate false`. With `triangulate true` (the
 default) OpenFOAM splits each polygon into triangles in an order that
 follows its internal edge numbering; VelaCFD writes the whole polygons and
@@ -266,11 +310,15 @@ round-off) with `regularise false`:
 With `regularise true` (the default) OpenFOAM also snaps cut points
 together and merges triangles. VelaCFD does not, and reports this as
 approximated. The two agree when nothing is snapped, as for planes along
-straight mesh lines (the x = const plane of pitzDaily). `bounds`, `zone`
-and `mergeTol` are reported as ignored. In parallel runs, processor faces
+straight mesh lines (the x = const plane of pitzDaily). For cuttingPlane,
+`bounds`, `zone` and `mergeTol` are reported as ignored. In parallel runs, processor faces
 are cut like boundary faces (approximated). `isoSurface`, the other surface
 types and plane types, and formats other than `raw` and `vtk`, are reported
-as ignored.
+as ignored. `surfaceFormat none` samples without writing: with `store
+true` a plane or cuttingPlane is kept for `surfaceFieldValue`
+(`regionType functionObjectSurface`). `sampleOnExecute` and
+`removeFieldsOnExecute` change nothing here (the mesh does not move, and
+fields of function objects are recomputed when those run).
 
 With `surfaceFormat vtk` each surface is written to
 `postProcessing/<name>/<time>/<surface>.vtp`, an XML PolyData file as
@@ -362,8 +410,16 @@ Fields written at write times, matching OpenFOAM v1912 to round-off:
   writes rhoInf p + pRef, `mode total` rhoInf (p + 0.5 |U|^2) + pRef,
   `staticCoeff` and `totalCoeff` divide (that - pInf) by 0.5 rhoInf |UInf|^2.
   Default names are `static(p)`, `total(p)`, `static(p)_coeff` and
-  `total(p)_coeff`, or `result`. Isentropic modes need a compressible
-  solver and are refused.
+  `total(p)_coeff`, or `result`.
+
+In the compressible solvers (mass flux phi): `CourantNo` divides |phi| by
+rho; `pressure` writes p itself for `mode static` and p + 0.5 rho |U|^2 for
+`mode total` with `rho rho` (the density field; `rho rhoInf` uses rhoInf),
+and `mode isentropic` writes p (1 + (gamma-1)/2 Ma^2)^(gamma/(gamma-1)) +
+pRef, Ma = |U| / sqrt(gamma p / rho) with the thermodynamic density
+(default name `isentropic(p)`);
+`PecletNo` uses mu/rho + nut interpolated to the faces, times rho
+interpolated.
 
 ## Field operations
 
@@ -379,9 +435,13 @@ dimensions and patch types:
 | `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
 | `div` | `div(phi)` | of the flux; patch values from the owner cells |
 | `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
+| `flowType` | `flowType` | (\|D\| - \|W\|)/(\|D\| + \|W\|) of D = symm(grad U), W = skew(grad U): 1 shear/strain, 0 simple shear, -1 rotation |
+| `lambVector` | `lambVector` | (curl U) ^ U |
+| `PecletNo` | `Pe` (surfaceScalarField) | \|phi\| / (\|Sf\| nuEff_f deltaCoeff), nuEff = nu + nut linearly interpolated, deltaCoeff = 1/\|d\| |
 | `writeCellCentres` | `C`, `Cx`, `Cy`, `Cz` | face centres on patches |
 | `writeCellVolumes` | `V` | 0 on patches |
 | `turbulenceFields` | `turbulenceProperties:<f>` | see below |
+| `derivedFields` | `rhoU`, `pTotal` (`derived (...)`) | rho U and p + 0.5 rho \|U\|^2 with the field rho; without one rhoRef U and rhoRef (p + 0.5 \|U\|^2) (`rhoRef`, default 1) |
 
 `turbulenceFields` writes any of `k`, `epsilon`, `omega`, `nuTilda`, `nut`,
 `nuEff`, `R`, `devReff`, `L` and `I` of the RAS model. The model's own fields
@@ -443,6 +503,7 @@ these shorthands, matched to OpenFOAM v1912's results:
 | `cellMin(<fields>)`, `cellMax(<fields>)` | volFieldValue `min` / `max` (default fields `U p`) |
 | `minMaxMagnitude(<fields>)`, `minMaxComponents(<fields>)` | fieldMinMax (default fields `U p`) |
 | `staticPressure`, `totalPressureIncompressible` | pressure `static(p)` / `total(p)`, `rhoInf 1.2` unless given |
+| `totalPressureCompressible` | pressure `total(p)` with `rho rho` |
 | `R` | turbulenceFields `R` |
 
 `#includeFunc` in controlDict (OpenFOAM Foundation dialect; OpenFOAM v1912
@@ -460,6 +521,9 @@ and compares every output:
 | pitzDaily | force.dat, moment.dat, coefficient.dat | 1.4e-10 |
 | pitzDaily | yPlus.dat and the yPlus field | 1.1e-10 |
 | pitzDaily | wallShearStress field | 2.1e-11 |
+| compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
+| compressible cavity (laminar h and e, kOmegaSST) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
+| compressible cavity, laminar and kOmegaSST (heated walls, nutUSpaldingWallFunction, alphatJayatillekeWallFunction) | forces, forceCoeffs (rho field, pRef), scalarTransport (mass flux, alphaD/alphaDt), yPlus, alphat on the walls | 1.0e-07 |
 | pitzDaily | scalarTransport field (limitedLinear) | 9.7e-10 |
 | pitzDaily | solverInfo initial residuals | 3.3e-10 |
 | cavity | force.dat, moment.dat, coefficient.dat | 1.6e-10 |
@@ -479,6 +543,7 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
+| squareBend (rhoSimpleFoam, k-epsilon, coarsened) | the tutorial's own function objects: derivedFields, surfaces (dictionary form, surfaceFormat none, stored planes with bounds, one along cell faces), surfaceFieldValue on them (areaNormalIntegrate, uniformity, weighted operations with T and rhoU), isentropic pressure | 1.3e-11 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this
 comparison:

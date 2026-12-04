@@ -45,6 +45,11 @@ struct TransferCounters {
     long long hostToDeviceBytes = 0, deviceToHostBytes = 0;
 };
 TransferCounters& transferCounters();
+// Sorts the lists of cached free blocks by address. Called at the start
+// of each time step or iteration: with the same blocks free at that point,
+// the step's allocations then get the same addresses every time, so its
+// launch sequences repeat exactly and replay as graphs (autoGraphEnabled()).
+void orderFreeBlocks();
 }  // namespace mem
 
 // Counts of work submitted from the host (for VELA_PROFILE): kernel
@@ -61,6 +66,20 @@ inline ExecCounters& execCounters() {
     static ExecCounters c;
     return c;
 }
+
+// Automatic graphs (vela/core/exec.hpp, src/core/deferred.cpp): kernel
+// launches are queued and flushed, in order, before anything that needs
+// the device up to date; repeated launch sequences replay as CUDA graphs.
+// VELA_AUTO_GRAPH=0 turns this off, =1 forces it on (on the CPU backend it
+// is off unless forced: there it only tests the queueing). By default it
+// is on for meshes of up to VELA_AUTO_GRAPH_CELLS cells (300000), where
+// per-launch host cost matters; larger meshes keep the GPU busy anyway.
+namespace detail {
+bool autoGraphEnabled();
+void flushDeferredLaunches();
+}  // namespace detail
+// Largest cell count of the meshes in use (FvContext reports it).
+void autoGraphHint(long long nCells);
 
 // Per-kernel timing for VELA_PROFILE=2: each launch (and each allocation and
 // copy) waits for the device and its wall time is accumulated under `name`

@@ -3,6 +3,7 @@
 #include "vela/parallel/processor_patches.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <set>
@@ -39,6 +40,41 @@ std::vector<T> exchangeFaces(const std::vector<ProcessorPatch>& patches, const s
                 sizeof(T) * static_cast<std::size_t>(p.size));
     }
     ex.waitAll();
+    return out;
+}
+
+Tensor identity() { return Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1); }
+
+scalar maxAbsDiff(const Tensor& a, const Tensor& b) {
+    scalar m = 0;
+    for (int i = 0; i < 9; ++i) m = std::max(m, std::abs(a[i] - b[i]));
+    return m;
+}
+
+// Rotation taking each processorCyclic's neighbour side onto this side
+// (identity for plain processor patches and translations), one per patch,
+// from the face normals of the two sides (coupledPolyPatch::
+// calcTransformTensors, as for an in-process cyclic). `nf` and `nn` are the
+// own and the neighbour's unit normals per slot.
+std::vector<std::pair<bool, Tensor>> patchRotations(const PolyMesh& mesh, const std::vector<ProcessorPatch>& patches,
+                                                    const std::vector<Vec3>& nf, const std::vector<Vec3>& nn) {
+    std::vector<std::pair<bool, Tensor>> out(patches.size(), {false, identity()});
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const ProcessorPatch& p = patches[i];
+        if (p.tag == 0 || p.size == 0) continue;
+        const std::size_t s0 = static_cast<std::size_t>(p.ghostStart);
+        const Tensor R0 = rotationOnto(-nn[s0], nf[s0]);
+        for (label k = 1; k < p.size; ++k) {
+            const std::size_t s = s0 + static_cast<std::size_t>(k);
+            if (maxAbsDiff(rotationOnto(-nn[s], nf[s]), R0) > 1e-6) {
+                io::refuse("cyclicNonuniformTransform",
+                           "patch " + mesh.patches[p.patchi].name +
+                               ": the faces of this cyclic need different rotations; give transform "
+                               "rotational with rotationAxis/rotationCentre, or translational");
+            }
+        }
+        if (maxAbsDiff(R0, identity()) >= 1e-10) out[i] = {true, R0};
+    }
     return out;
 }
 
@@ -81,13 +117,6 @@ std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::Mes
             }
             const label n = findPatch(mesh.patches[r].coupling.neighbourPatch);
             if (n < 0) throw std::runtime_error("patch " + refer + ": neighbourPatch not found");
-            if (mesh.patches[r].coupling.transform == "rotational") {
-                io::refuse("processorCyclicRotational",
-                           "patch " + p.name +
-                               ": a rotational cyclic split between processors is not supported yet; "
-                               "keep its faces on one processor (decomposeParDict: preservePatches (" +
-                               refer + " " + mesh.patches[n].name + ");)");
-            }
             pp.tag = 1 + static_cast<int>(std::min(r, n));
         }
         pp.neighbProcNo = static_cast<int>(d.get<label>("neighbProcNo"));
@@ -131,11 +160,17 @@ std::vector<Vec3> neighbourCellCentres(const PolyMesh& mesh, const MeshGeometry&
         }
     }
     const std::vector<Vec3> nbr = exchangeFaces(patches, delta);
+    std::vector<Vec3> nf(static_cast<std::size_t>(n));
+    for (const auto& p : patches)
+        for (label k = 0; k < p.size; ++k)
+            nf[static_cast<std::size_t>(p.ghostStart + k)] = g.faceAreas[p.start + k] / mag(g.faceAreas[p.start + k]);
+    const auto rot = patchRotations(mesh, patches, nf, exchangeFaces(patches, nf));
     std::vector<Vec3> out(static_cast<std::size_t>(n));
-    for (const auto& p : patches) {
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const ProcessorPatch& p = patches[i];
         for (label k = 0; k < p.size; ++k) {
             const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
-            out[s] = g.faceCentres[p.start + k] + nbr[s];
+            out[s] = g.faceCentres[p.start + k] + (rot[i].first ? dot(rot[i].second, nbr[s]) : nbr[s]);
         }
     }
     return out;
@@ -167,21 +202,16 @@ label addProcessorCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeome
     }
     const std::vector<Vec3> nn = exchangeFaces(patches, nf);
     const std::vector<Vec3> dn = exchangeFaces(patches, d);
-    for (const auto& p : patches) {
-        // A cyclic with transform unknown/noOrdering is rotational when its
-        // halves are not parallel; only translations are supported across
-        // processors so far.
-        for (label k = 0; p.tag > 0 && k < p.size; ++k) {
-            const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
-            if (mag(nf[s] + nn[s]) > 1e-6) {
-                io::refuse("processorCyclicRotational", "patch " + mesh.patches[p.patchi].name +
-                                                            ": a rotational cyclic split between processors is not "
-                                                            "supported yet; keep its faces on one processor "
-                                                            "(decomposeParDict: preservePatches (...);)");
-            }
-        }
+    // processorCyclic: the neighbour's geometry rotated onto this side.
+    const auto rot = patchRotations(mesh, patches, nf, nn);
+    std::vector<label> tIndex(patches.size(), -1);
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (!rot[i].first) continue;
+        tIndex[i] = static_cast<label>(cp.transforms.size());
+        cp.transforms.push_back(rot[i].second);
     }
-    for (const auto& p : patches) {
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const ProcessorPatch& p = patches[i];
         if (cp.patchGhostStart.at(p.patchi) >= 0) throw std::logic_error("processor patch coupled twice");
         cp.patchGhostStart[p.patchi] = offset + p.ghostStart;
         if (cp.patchNeighbProc.empty()) cp.patchNeighbProc.assign(mesh.patches.size(), -1);
@@ -194,13 +224,17 @@ label addProcessorCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeome
             // normal points the other way, as for cyclic patches).
             const scalar di = dot(nf[s], d[s]), dni = dot(nn[s], dn[s]);
             cp.weight.push_back(dni / (di + dni));
-            cp.delta.push_back(d[s] - dn[s]);
+            cp.delta.push_back(rot[i].first ? d[s] - dot(rot[i].second, dn[s]) : d[s] - dn[s]);
             cp.ghostFace.push_back(p.start + k);
-            cp.ghostTransform.push_back(-1);
+            cp.ghostTransform.push_back(tIndex[i]);
             cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
             ++cp.nGhosts;
         }
     }
+    // Rotated couplings make vector equations solve one component at a
+    // time; every process has to take that path (collective solves), so a
+    // process without rotated ghosts still gets a (unused) transform.
+    if (parallel::any(!cp.transforms.empty()) && cp.transforms.empty()) cp.transforms.push_back(identity());
     return offset;
 }
 

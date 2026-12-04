@@ -13,7 +13,7 @@
 #   3. The reconstructed VelaCFD fields must match OpenFOAM's parallel run and
 #      VelaCFD's serial run (tight linear-solver tolerances, 1e-6 relative).
 #      (pitzDailyKEpsilon: OpenFOAM's serial run, see the case below.)
-#   4. Must-fail control: nu changed by 0.1% in the VelaCFD copy must FAIL
+#   4. Must-fail control: nu (compressible: mu) changed by 0.1% in the VelaCFD copy must FAIL
 #      the comparison with OpenFOAM.
 # A determinism gate runs one decomposed case twice with binary output and
 # requires identical bytes in every processor directory; its control changes
@@ -45,6 +45,28 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== OpenFOAM: $(command -v pimpleFoam), launcher: $MPIRUN, work dir: $WORK"
+
+# Ubuntu's v1912 interFoam aborts in dictionary::digest() (SHA1 stream); a
+# one-function shim library replaces it (as in tests/multiphase).
+OFENV=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    OFENV="$WORK/shim/libdigest.so"
+fi
+ofRun() {  # solver args...: OpenFOAM solvers, interFoam with the shim
+    if [ "$1" = interFoam ] && [ -n "$OFENV" ]; then LD_PRELOAD="$OFENV" "$@"; else "$@"; fi
+}
+ofMpi() {  # n solver
+    if [ "$2" = interFoam ] && [ -n "$OFENV" ]; then
+        $MPIRUN -np "$1" -x LD_PRELOAD="$OFENV" "$2" -parallel
+    else
+        $MPIRUN -np "$1" "$2" -parallel
+    fi
+}
 
 fd() { foamDictionary "$@" >/dev/null; }
 tight() {  # case, solver dictionary keys...
@@ -183,6 +205,72 @@ c7="$WORK/pipeCyclicAMISST"
 pipeCase "$c7" cyclicAMI "" sst
 cases+=("pipeCyclicAMISST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 
+# The pipeCyclic sector with its sides as a rotational cyclic, cut so that
+# the two sides are on different processors (processorCyclic patches that
+# rotate vectors and wall points); the k-omega SST variant carries the wall
+# distance across them.
+c8="$WORK/pipeCyclicRotational"
+pipeCase "$c8" cyclic
+cases+=("pipeCyclicRotational simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
+cases+=("pipeCyclicRotational simpleFoam 10 1_2_1 2 U p phi k epsilon nut")
+c9="$WORK/pipeCyclicRotationalSST"
+pipeCase "$c9" cyclic "" sst
+cases+=("pipeCyclicRotationalSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
+
+# Density-based solver: the rhoCentralFoam forwardStep tutorial with a
+# viscosity (directed interpolation and the implicit viscous corrections
+# across processor boundaries), to t = 0.05 (see
+# tests/compressible/rho_central_validation.sh).
+c6="$WORK/forwardStepViscous"
+newCase "$TUT/compressible/rhoCentralFoam/forwardStep" "$c6"
+fd -entry mixture/transport/mu -set 5e-3 "$c6/constant/thermophysicalProperties"
+for k in U e; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$c6/system/fvSolution"
+done
+fd -entry writePrecision -set 12 "$c6/system/controlDict"
+fd -entry endTime -set 0.05 "$c6/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c6/system/controlDict"
+cases+=("forwardStepViscous rhoCentralFoam 0.05 2_2_1 4 U p T rho")
+# Two-phase (interFoam) cases: the laminar damBreak cut through the water
+# column and the interface, its RAS variant (kEpsilon, wall functions), and
+# capillaryRise, whose contact-angle walls and interface are split between
+# processors. Generated as in tests/multiphase/openfoam_validation.sh.
+MULTI="$TUT/multiphase/interFoam"
+interCase() {  # tutorial dst endTime deltaT adjustTimeStep
+    local c=$2
+    newCase "$MULTI/$1" "$c"
+    rm -f "$c/0/alpha.water"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    sed -i '/#sinclude/d' "$c/system/controlDict"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry deltaT -set "$4" "$c/system/controlDict"
+    fd -entry adjustTimeStep -set "$5" "$c/system/controlDict"
+    if [ "$5" = yes ]; then
+        fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
+    else
+        fd -entry writeControl -set runTime "$c/system/controlDict"
+    fi
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    for k in '"alpha.water.*"' '"pcorr.*"' p_rgh p_rghFinal U '"(U|k|epsilon).*"'; do
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2> /dev/null | grep -qxF -- "$k" || continue
+        fd -entry "solvers/$k/tolerance" -set 1e-13 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+}
+if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
+    interCase laminar/damBreak/damBreak "$WORK/damBreak" 0.05 0.001 no
+    cases+=("damBreak interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi")
+    cases+=("damBreak interFoam 0.05 1_3_1 3 alpha.water U p_rgh p phi")
+    interCase RAS/damBreak/damBreak "$WORK/damBreakRAS" 0.05 0.002 no
+    cases+=("damBreakRAS interFoam 0.05 2_2_1 4 alpha.water U p_rgh p phi k epsilon nut")
+    interCase laminar/capillaryRise "$WORK/capillaryRise" 0.001 1e-5 yes
+    cases+=("capillaryRise interFoam 0.001 1_4_1 4 alpha.water U p_rgh p phi")
+fi
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
@@ -198,13 +286,20 @@ cases+=("pipeCyclicAMISST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 # k-omega SST duct (1e-4 in k). Its k-epsilon duct does match, so that case
 # is compared with OpenFOAM's decomposed run. Its refined AMI pipe split
 # along the pipe (1_1_3) differs from its serial run by up to 3e-4
-# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined "
+# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11. With
+# the rotational cyclic pipe split between processors its k-omega SST run
+# differs by 1e-4 (k) and its k-epsilon run on 4 processors by 2e-9.
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
 # is compared with VelaCFD's serial run (OpenFOAM's printed for information).
-velaRef=" pipeCyclicAMISST "
+# So is the k-omega SST rotational pipe: its first iteration agrees with
+# OpenFOAM's serial run to round-off (4e-11 in nut, in the cells next to the
+# axis), but this case amplifies round-off strongly (OpenFOAM's own
+# decomposed run differs from its serial one by 1e-4), so after 10
+# iterations the two serial runs are 1e-6 apart.
+velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -237,7 +332,7 @@ for entry in "${cases[@]}"; do
     decomposed "$base" "$of" "$dec" "$n"
     decomposed "$base" "$v" "$dec" "$n"
     decomposed "$base" "$vc" "$dec" "$n"
-    (cd "$of" && $MPIRUN -np "$n" $ofSolver -parallel > log.$ofSolver 2>&1) ||
+    (cd "$of" && ofMpi "$n" $ofSolver > log.$ofSolver 2>&1) ||
         { echo "  OpenFOAM $ofSolver -parallel failed"; tail "$of/log.$ofSolver"; exit 1; }
     reconstruct "$of" || { echo "  reconstructPar (OpenFOAM) failed"; exit 1; }
     ref="$of"
@@ -245,7 +340,7 @@ for entry in "${cases[@]}"; do
         ref="$WORK/${name}_openfoam_serial"
         if [ ! -d "$ref/$t" ]; then
             newCase "$base" "$ref"
-            (meshIfNeeded "$ref" && cd "$ref" && $ofSolver > log.$ofSolver 2>&1) ||
+            (meshIfNeeded "$ref" && cd "$ref" && ofRun $ofSolver > log.$ofSolver 2>&1) ||
                 { echo "  OpenFOAM $ofSolver (serial) failed"; exit 1; }
         fi
         echo "  (information) OpenFOAM -parallel vs OpenFOAM serial:"
@@ -286,10 +381,16 @@ for entry in "${cases[@]}"; do
         fail=1
     fi
     # Must-fail control.
-    python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
+    if [ "$ofSolver" = interFoam ]; then
+        python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
+    elif [ -f "$vc/constant/thermophysicalProperties" ]; then
+        python3 "$HERE/../compressible/perturb_mu.py" "$vc" 1.001
+    else
+        python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
+    fi
     if velaParallel "$vc" "$n" && reconstruct "$vc"; then
         if python3 "$SOLVERS/compare_fields.py" "$vc/$t" "$ref/$t" 1e-6 $fields > "$vc/compare.txt"; then
-            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the viscosity"
             cat "$vc/compare.txt"; fail=1
         else
             echo "  must-fail control: detected (as required)"

@@ -118,6 +118,12 @@ void readCoordinateSystem(const io::Dictionary& cs, Vec3& origin, Vec3& e1, Vec3
     if (!rd) rd = &cs;
     std::string rType = "axes";
     rd->readIfPresent("type", rType);
+    if (rType == "none") {  // identity rotation (v1806+)
+        e1 = {1, 0, 0};
+        e2 = {0, 1, 0};
+        e3 = {0, 0, 1};
+        return;
+    }
     if (rType != "axes" && rType != "axesRotation")
         io::refuse("coordinateSystem", rd->path() + ": rotation type " + rType + " is not supported (use axes)");
     const bool h1 = rd->found("e1"), h2 = rd->found("e2"), h3 = rd->found("e3");
@@ -165,7 +171,7 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     } else if (mode == "cellSet") {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
-        const fs::path p = fs::path(io::polyMeshDir(host.caseDir)) / "sets" / sn;
+        const fs::path p = fs::path(io::polyMeshDir(host.caseDir, host.region)) / "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -324,6 +330,13 @@ void meanVelocitySums(const FvView v, const CellSelection& sel, const Vec3* U, c
             const label c = cells[i];
             return rAU[c] * v.m.V[c];
         });
+}
+
+// Area-weighted sums over patch faces [start, start + n) of flowDir.U_b.
+void patchMeanVelocitySums(const FvView v, label start, label n, const Vec3* Ub, Vec3 dir, scalar& sumU, scalar& sumA) {
+    const label b0 = start - v.m.nInternalFaces;
+    sumU = parallel_sum_global<scalar>(n, VELA_LAMBDA(label k) { return dot(dir, Ub[b0 + k]) * v.m.magSf[start + k]; });
+    sumA = parallel_sum_global<scalar>(n, VELA_LAMBDA(label k) { return v.m.magSf[start + k]; });
 }
 
 void meanVelocityCorrectKernel(const CellSelection& sel, Vec3* U, const scalar* rAU, Vec3 dir, scalar dGradP) {
@@ -492,9 +505,18 @@ public:
             throw std::runtime_error(coeffs().path() + "/fields: meanVelocityForce applies to one field");
         setFieldNames(std::move(names));
         Ubar_ = coeffs().get<Vec3>("Ubar");
+        if (type_ == "patchMeanVelocityForce") {
+            // The mean velocity is taken over a patch (area-weighted).
+            const std::string pn = coeffs().get<std::string>("patch");
+            const auto& ps = host.ctx.patches();
+            for (std::size_t i = 0; i < ps.size(); ++i)
+                if (ps[i].name == pn) patchi_ = static_cast<label>(i);
+            if (patchi_ < 0) throw std::runtime_error(coeffs().path() + "/patch: cannot find patch " + pn);
+        }
         coeffs().readIfPresent("relaxation", relaxation_);
         flowDir_ = Ubar_ / mag(Ubar_);
-        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
+        const fs::path props =
+            fs::path(host.caseDir) / host.startTime / host.region / "uniform" / (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;
@@ -517,10 +539,17 @@ public:
         if (!haveRAU_) return;
         scalar sumU = 0, sumR = 0;
         meanVelocitySums(host_.ctx.view(), sel_, U.internal().data(), rAU_.data(), flowDir_, sumU, sumR);
-        const scalar magUbarAve = sumU / sel_.V;
+        scalar magUbarAve = sumU / sel_.V;
+        if (patchi_ >= 0) {
+            const auto& pt = host_.ctx.patches()[patchi_];
+            scalar sumA = 0;
+            patchMeanVelocitySums(host_.ctx.view(), pt.start, pt.size, U.boundary().data(), flowDir_, sumU, sumA);
+            magUbarAve = sumU / sumA;
+        }
         const scalar rAUave = sumR / sel_.V;
         dGradP_ = relaxation_ * (mag(Ubar_) - magUbarAve) / rAUave;
         meanVelocityCorrectKernel(sel_, U.internal().data(), rAU_.data(), flowDir_, dGradP_);
+        U.correctBoundaryConditions();  // as OpenFOAM: boundary values follow the corrected cells
         const scalar gradP = gradP0_ + dGradP_;
         host_.log << "Pressure gradient source: uncorrected Ubar = " << fmtNum(host_, magUbarAve)
                   << ", pressure gradient = " << fmtNum(host_, gradP) << "\n";
@@ -541,6 +570,7 @@ private:
     CellSelection sel_;
     Vec3 Ubar_, flowDir_;
     scalar relaxation_ = 1, gradP0_ = 0, dGradP_ = 0;
+    label patchi_ = -1;  // patchMeanVelocityForce
     Array<scalar> rAU_;
     bool haveRAU_ = false;
 };
@@ -550,28 +580,48 @@ private:
 // ============================================================== list
 
 std::vector<std::string> supportedFvOptionTypes() {
-    return {"scalarSemiImplicitSource",   "vectorSemiImplicitSource",
-            "scalarFixedValueConstraint", "vectorFixedValueConstraint",
-            "meanVelocityForce",          "limitVelocity",
-            "velocityDampingConstraint",  "explicitPorositySource",
-            "actuationDiskSource",        "rotorDisk",
-            "scalarCodedSource",          "vectorCodedSource"};
+    return {"scalarSemiImplicitSource",
+            "vectorSemiImplicitSource",
+            "scalarFixedValueConstraint",
+            "vectorFixedValueConstraint",
+            "meanVelocityForce",
+            "patchMeanVelocityForce",
+            "limitVelocity",
+            "velocityDampingConstraint",
+            "explicitPorositySource",
+            "actuationDiskSource",
+            "radialActuationDiskSource",
+            "rotorDisk",
+            "buoyancyForce",
+            "acousticDampingSource",
+            "tabulatedAccelerationSource",
+            "limitTemperature",
+            "fixedTemperatureConstraint",
+            "buoyancyEnergy",
+            "viscousDissipation",
+            "scalarCodedSource",
+            "vectorCodedSource",
+            "jouleHeatingSource"};
 }
 
 FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
-    const fs::path c(host.caseDir);
-    std::string file;
-    for (const char* f : {"constant/fvOptions", "system/fvOptions"}) {
-        if (fs::exists(c / f)) {
-            file = f;
+    // constant/fvOptions, else system/fvOptions (in a region's directories
+    // for multi-region cases; OpenFOAM's log names the file without them).
+    std::string file, path;
+    for (const char* top : {"constant", "system"}) {
+        if (fs::exists(host.dir(top) + "/fvOptions")) {
+            file = std::string(top) + "/fvOptions";
+            path = host.dir(top) + "/fvOptions";
             break;
         }
     }
     if (file.empty()) return;
     io::ParseOptions po;
     po.caseDir = host.caseDir;
-    dict_ = io::readDictionary((c / file).string(), po);
-    io::notices().watch(dict_, file);
+    dict_ = io::readDictionary(path, po);
+    const std::string where =
+        host.region.empty() ? file : file.substr(0, file.find('/')) + "/" + host.region + "/fvOptions";
+    io::notices().watch(dict_, where);
     host_.log << "Creating finite volume options from \"" << file << "\"\n\n";
     for (const io::Entry* e : dict_.entries()) {
         if (!e->isDict()) continue;
@@ -582,7 +632,13 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         host_.log << "    Source: " << e->keyword() << "\n";
         std::unique_ptr<FvOption> o;
         const std::string& n = e->keyword();
-        if (type == "scalarSemiImplicitSource") {
+        if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
+        if (o) {
+        } else if (type == "jouleHeatingSource") {
+            io::refuse("fvOptions", where + ": " + n +
+                                        ": jouleHeatingSource is supported in the solid regions of "
+                                        "chtMultiRegion cases");
+        } else if (type == "scalarSemiImplicitSource") {
             o = std::make_unique<SemiImplicitSource<scalar>>(n, type, d, host_);
         } else if (type == "vectorSemiImplicitSource") {
             o = std::make_unique<SemiImplicitSource<Vec3>>(n, type, d, host_);
@@ -594,18 +650,29 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
             o = std::make_unique<LimitVelocity>(n, type, d, host_);
         } else if (type == "velocityDampingConstraint") {
             o = std::make_unique<VelocityDampingConstraint>(n, type, d, host_);
-        } else if (type == "meanVelocityForce") {
+        } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
         } else {
-            o = makeSourceOption(n, type, d, host_);
+            o = makeEnergyOption(n, type, d, host_);
+            if (!o) o = makeSourceOption(n, type, d, host_);
         }
         if (!o) {
             std::string list;
             for (const auto& t : supportedFvOptionTypes()) list += (list.empty() ? "" : ", ") + t;
-            io::refuse("fvOptions", file + ": " + n + " has type " + type +
+            io::refuse("fvOptions", where + ": " + n + " has type " + type +
                                         ", which VelaCFD does not implement (supported: " + list + ")");
         }
         options_.push_back(std::move(o));
+    }
+    bool accel = false, gravity = false;
+    for (const auto& o : options_) {
+        accel = accel || o->type() == "tabulatedAccelerationSource";
+        gravity = gravity || o->type() == "buoyancyForce";
+    }
+    if (accel && gravity) {
+        io::refuse("fvOptions", where +
+                                    ": tabulatedAccelerationSource with buoyancyForce is not supported (OpenFOAM "
+                                    "then moves gravity, which needs the buoyant solvers' hRef)");
     }
     host_.log << "\n";
 }
@@ -626,10 +693,20 @@ void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& f
 }  // namespace
 
 void FvOptions::addSup(fvVectorMatrix& eqn) {
-    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {
+        if (rho_)
+            o.addSup(*rho_, eqn, fi);
+        else
+            o.addSup(eqn, fi);
+    });
 }
 void FvOptions::addSup(fvScalarMatrix& eqn) {
-    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {
+        if (rho_)
+            o.addSup(*rho_, eqn, fi);
+        else
+            o.addSup(eqn, fi);
+    });
 }
 void FvOptions::constrain(fvVectorMatrix& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.constrain(eqn, fi); });
@@ -646,6 +723,14 @@ void FvOptions::correct(volScalarField& psi) {
 
 void FvOptions::write(const std::string& timeDir) const {
     for (const auto& o : options_) o->write(timeDir);
+}
+
+std::vector<io::FieldData> FvOptions::writeData() const {
+    std::vector<io::FieldData> out;
+    for (const auto& o : options_) {
+        for (auto& d : o->writeData()) out.push_back(std::move(d));
+    }
+    return out;
 }
 
 std::vector<const volVectorField*> FvOptions::outputFields() const {

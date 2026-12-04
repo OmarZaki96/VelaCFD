@@ -9,6 +9,12 @@ only scalar residuals and diagnostics are copied to the host.
 |---|---|---|---|
 | `velaSimple` | `simpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`) | `SIMPLE` |
 | `velaPimple` | `pimpleFoam`, `pisoFoam` | transient PIMPLE; PISO with `nOuterCorrectors 1` | `PIMPLE` (or `PISO`) |
+| `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
+| `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
+| `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
+| `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
+| `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
+| `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -19,8 +25,17 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 
 `vela` reads `application` from `system/controlDict` and runs the matching
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s, and `rhoSimpleFoam` and `rhoPimpleFoam`
-with the compressible solvers ([compressible.md](compressible.md)). Other applications stop with
+and `icoFoam` with `velaPimple`'s, `rhoSimpleFoam`, `rhoPimpleFoam` and
+`rhoCentralFoam` with the compressible solvers
+([compressible.md](compressible.md)), `compressibleInterFoam` with the
+compressible two-phase solver
+([multiphase.md](multiphase.md#compressibleinterfoam-cases)),
+`interPhaseChangeFoam` with the cavitation solver
+([multiphase.md](multiphase.md#interphasechangefoam-cases)), the buoyant
+and Boussinesq applications with the buoyant solvers
+([heat-transfer.md](heat-transfer.md)), and `chtMultiRegionSimpleFoam` and
+`chtMultiRegionFoam` with the multi-region solvers
+([multi-region.md](multi-region.md)). Other applications stop with
 `unsupported [application]` and the release they are planned for. `vela
 -help` lists the supported applications, turbulence models, boundary
 conditions, schemes and linear solvers.
@@ -61,7 +76,7 @@ moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI` and `processor` (named by their type:
 `[cyclicACMI]`, `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run),
-`[processorCyclicRotational]` and `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
+`[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.
 
@@ -379,7 +394,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kEpsilon | flowRateInletVelocity (table), pressureInletOutletVelocity, totalPressure, turbulentIntensityKineticEnergyInlet, turbulentMixingLengthDissipationRateInlet; 10 iterations | fields agree to about 1e-9 |
 | pitzDaily, simpleFoam, kOmegaSST | surfaceNormalFixedValue with a ramp, fixedMean p; 6 iterations | fields agree to about 1e-9 |
 | pitzDaily, simpleFoam, kOmegaSST | turbulentIntensityKineticEnergyInlet, freestream k, turbulentMixingLengthFrequencyInlet; 6 iterations | fields agree to about 1e-9 |
-| cavity, pimpleFoam | `CrankNicolson 0.9`, 10 steps (t = 0.05, flow still developing) | U and phi agree to about 6e-5, p to about 5e-4 (ddtCorr is approximated) |
+| cavity, pimpleFoam | `CrankNicolson 0.9`, 10 steps (t = 0.05, flow still developing) | U, p and phi agree to about 1e-12 |
 | cavity, pimpleFoam | uniformFixedValue lid velocity from a table | fields agree to about 1e-11 |
 | pitzDaily, simpleFoam, laminar | vanAlbada, linearUpwindV, limitedLinearV for U, 5 iterations from OpenFOAM's iteration 5 | fields agree to about 1e-9 |
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
@@ -436,8 +451,7 @@ the table above), with `vela -strict`.
 Each tight comparison in `openfoam_validation.sh` has a **must-fail
 control**: the VelaCFD copy of the case is run again with nu changed by
 0.1%, and the same comparison must fail. This proves that the threshold
-would catch a real change rather than passing anything. The CrankNicolson
-cavity is compared at a looser 2e-3, and its control changes nu by 1%.
+would catch a real change rather than passing anything.
 
 **Determinism.** VelaCFD uses no atomic operations, so a run repeated on the
 same device gives bit-identical results, steady or transient.

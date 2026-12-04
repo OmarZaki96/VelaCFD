@@ -31,6 +31,10 @@
 #include "vela/linalg/solver.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::thermo {
+class FluidThermo;
+}  // namespace vela::thermo
+
 namespace vela::functionObjects {
 
 // Everything a function object reads from the solver that runs it.
@@ -72,6 +76,15 @@ public:
     // True in compressible solvers: phi is the mass flux and nu() is not
     // the fluid's viscosity, so objects that need them refuse to run.
     virtual bool compressible() const { return false; }
+    // The fluid's thermophysical state in compressible solvers (T, psi, mu,
+    // alpha), or null.
+    virtual const thermo::FluidThermo* thermo() const { return nullptr; }
+    // Compressible solvers: the density and dynamic viscosity fields, and
+    // fvm::ddt(rho, psi) added to a scalar equation (the solver's ddt
+    // scheme and old density levels).
+    virtual const fv::volScalarField* rho() const { return nullptr; }
+    virtual const fv::volScalarField* mu() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function
@@ -80,6 +93,15 @@ public:
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // Surfaces kept by the surfaces function object (store true), as
+    // "<function object>.<surface>", for surfaceFieldValue's regionType
+    // functionObjectSurface: one polygon per cut cell (this processor's).
+    struct StoredSurface {
+        std::vector<label> cells;  // cut cell of each face
+        std::vector<Vec3> Sf;      // area vector of each face
+        long long nFaces = 0;      // faces OpenFOAM reports (triangles when triangulated), all processors
+    };
+    std::map<std::string, StoredSurface> functionObjectSurfaces;
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).

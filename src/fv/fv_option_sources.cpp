@@ -7,19 +7,31 @@
 // the host once; each application is one kernel over the selected cells.
 // Written from the OpenFOAM v1912 user documentation and checked against its
 // solvers (tests/fvOptions).
+#include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <map>
+#include <numeric>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/tensor.hpp"
 #include "vela/fv/fv_options.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
+
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -44,9 +56,13 @@ Vec3 adjustNegativeResistance(Vec3 r, const std::string& what) {
 // ============================================================== porosity
 
 struct PorosityKernelData {
-    int model;          // 0 DarcyForchheimer / fixedCoeff (tensor Cd), 1 powerLaw
-    Tensor D, F;        // Cd = muD + |U| F
-    scalar mu;          // multiplies D
+    int model;    // 0 DarcyForchheimer / fixedCoeff (tensor Cd), 1 powerLaw
+    Tensor D, F;  // Cd = muD + |U| F
+    scalar mu;    // multiplies D
+    // Compressible: per-cell dynamic viscosity (replaces mu) and density
+    // (multiplies F, and the powerLaw term); null in incompressible runs.
+    const scalar* muField = nullptr;
+    const scalar* rho = nullptr;
     scalar C0, C1m1b2;  // powerLaw
 };
 
@@ -60,11 +76,13 @@ void porosityKernel(fvVectorMatrix& eqn, const CellSelection& sel, const Porosit
         sel.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
             const Vec3 u = U[c];
+            const scalar r = k.rho ? k.rho[c] : scalar(1);
             if (k.model == 1) {
-                diag[c] += v.m.V[c] * k.C0 * pow(magSqr(u), k.C1m1b2);
+                diag[c] += v.m.V[c] * r * k.C0 * pow(magSqr(u), k.C1m1b2);
                 return;
             }
-            const Tensor Cd = k.mu * k.D + mag(u) * k.F;
+            const scalar mu = k.muField ? k.muField[c] : k.mu;
+            const Tensor Cd = mu * k.D + (r * mag(u)) * k.F;
             const scalar iso = tr(Cd);
             diag[c] += v.m.V[c] * iso;
             src[c] -= v.m.V[c] * dot(Cd - iso * Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1}, u);
@@ -95,11 +113,9 @@ public:
         if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
             options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
         k_.mu = host.nu;
-        if (model == "DarcyForchheimer" && !(host.nu > 0)) {
-            // A generalised-Newtonian fluid has no constant nu (OpenFOAM uses the nu field).
-            io::refuse("explicitPorositySource",
-                       "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
-        }
+        // A generalised-Newtonian fluid has no constant nu (OpenFOAM uses the
+        // nu field); compressible runs use the dynamic viscosity field.
+        needsNu_ = model == "DarcyForchheimer" && !(host.nu > 0);
         if (model == "DarcyForchheimer") {
             const Vec3 d = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "d"), mc->path() + "/d");
             const Vec3 f = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "f"), mc->path() + "/f");
@@ -118,7 +134,8 @@ public:
                 adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "beta"), mc->path() + "/beta");
             // Incompressible (kinematic) momentum: the reference density is
             // not applied, as OpenFOAM.
-            if (const io::Entry* e = mc->findEntry("rhoRef")) e->markUsed();
+            if (mc->found("rhoRef")) rhoRef_ = options_detail::readDimensionedScalar(*mc, "rhoRef");
+            fixedCoeff_ = true;
             k_.model = 0;
             k_.mu = 1;
             k_.D = toGlobal(a, e1, e2, e3);
@@ -132,17 +149,40 @@ public:
                                         " is not supported (DarcyForchheimer, fixedCoeff, powerLaw)");
         }
     }
-    void addSup(fvVectorMatrix& eqn, label) override { porosityKernel(eqn, sel_, k_); }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        if (needsNu_) {
+            io::refuse("explicitPorositySource",
+                       "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
+        }
+        porosityKernel(eqn, sel_, k_);
+    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        PorosityKernelData k = k_;
+        if (k.model == 0 && !fixedCoeff_) {
+            k.muField = host_.mu ? host_.mu->internal().data() : nullptr;
+            if (!k.muField) throw std::runtime_error(name_ + ": no dynamic viscosity for the compressible porosity");
+            k.rho = rho.internal().data();
+        } else if (k.model == 1) {
+            k.rho = rho.internal().data();
+        } else {
+            // fixedCoeff: the constant reference density.
+            k.D = rhoRef_ * k.D;
+            k.F = rhoRef_ * k.F;
+        }
+        porosityKernel(eqn, sel_, k);
+    }
 
 private:
     CellSelection sel_;
     PorosityKernelData k_{};
+    bool needsNu_ = false, fixedCoeff_ = false;
+    scalar rhoRef_ = 1;
 };
 
 // ============================================================== actuation disk
 
-void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edir, scalar T, scalar Vtot,
-                         label upCell) {
+void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edir, scalar T, scalar Vtot, label upCell,
+                         const scalar* rho = nullptr) {
     const FvView v = eqn.context().view();
     const label* cells = sel.dev.data();
     Vec3* src = eqn.source().data();
@@ -153,7 +193,8 @@ void actuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 Edi
             // Thrust 2 A (n.U_up)^2 a (1 - a) along the disk normal n,
             // shared among the disk cells by volume.
             const scalar un = dot(Edir, U[upCell]);
-            src[c] -= ((v.m.V[c] / Vtot) * T * un * un) * Edir;
+            const scalar r = rho ? rho[upCell] : scalar(1);
+            src[c] -= ((v.m.V[c] / Vtot) * r * T * un * un) * Edir;
         });
 }
 
@@ -180,12 +221,358 @@ public:
         T_ = 2 * area * a * (1 - a);  // times (n.U_up)^2 in the kernel (rho = 1)
     }
     void addSup(fvVectorMatrix& eqn, label) override { actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_); }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        // The density of the upstream cell (as OpenFOAM v1912).
+        actuationDiskKernel(eqn, sel_, E_, T_, sel_.V, upCell_, rho.internal().data());
+    }
 
 private:
     CellSelection sel_;
     Vec3 E_;
     scalar T_ = 0;
     label upCell_ = -1;
+};
+
+// Radial thrust distribution: cell i of the disk receives the share w[i]
+// of the thrust (volume share times the radial polynomial, normalised).
+void radialActuationDiskKernel(fvVectorMatrix& eqn, const CellSelection& sel, const Array<scalar>& w, Vec3 Edir,
+                               scalar T, label upCell, const scalar* rho = nullptr) {
+    const label* cells = sel.dev.data();
+    const scalar* wi = w.data();
+    Vec3* src = eqn.source().data();
+    const Vec3* U = eqn.psi().internal().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            // Unlike actuationDiskSource, the force follows the upstream
+            // velocity scaled per component by the disk normal:
+            // |U_up| (n_x U_x, n_y U_y, n_z U_z).
+            const Vec3 u = U[upCell];
+            const Vec3 f{Edir.x * u.x, Edir.y * u.y, Edir.z * u.z};
+            const scalar r = rho ? rho[upCell] : scalar(1);
+            src[cells[i]] -= (wi[i] * r * T * mag(u)) * f;
+        });
+}
+
+class RadialActuationDiskSource final : public FvOption {
+public:
+    RadialActuationDiskSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& cd = coeffs();
+        sel_.read(cd, host_);
+        setFieldNames(cd.get<std::vector<std::string>>("fields"));
+        const Vec3 dir = cd.get<Vec3>("diskDir");
+        const scalar Cp = cd.get<scalar>("Cp"), Ct = cd.get<scalar>("Ct");
+        const scalar area = cd.get<scalar>("diskArea");
+        const Vec3 up = cd.get<Vec3>("upstreamPoint");
+        const auto rc = cd.get<std::vector<scalar>>("coeffs");
+        if (rc.size() != 3) throw std::runtime_error(cd.path() + "/coeffs: three radial coefficients are needed");
+        if (Cp <= 0 || Ct <= 0) throw std::runtime_error(cd.path() + ": Cp and Ct must be greater than zero");
+        if (mag(dir) < 1e-300) throw std::runtime_error(cd.path() + "/diskDir: must be non-zero");
+        if (area <= 0) throw std::runtime_error(cd.path() + "/diskArea: must be positive");
+        if (parallel::active())
+            io::refuse("parallel", name_ + ": radialActuationDiskSource is not supported in decomposed runs yet");
+        host.log << "    - creating radial actuation disk zone: " << name_ << "\n";
+        upCell_ = options_detail::findCell(host, up);
+        if (upCell_ < 0) io::refuse("fvOptions", cd.path() + "/upstreamPoint: the point is outside the mesh");
+        E_ = dir / mag(dir);
+        const scalar a = 1 - Cp / Ct;
+        T_ = 2 * area * a * (1 - a);
+        // Radius from the mean of the disk cell centres; the polynomial
+        // c0 + c1 r^2 + c2 r^4 is normalised by its mean over a disk of the
+        // largest radius, c0 + c1 R^2/2 + c2 R^4/3.
+        const auto& C = host.ctx.mesh().hostGeometry().cellCentres;
+        const auto& V = host.ctx.mesh().hostGeometry().cellVolumes;
+        Vec3 centre{0, 0, 0};
+        for (label c : sel_.cells) centre = centre + C[c];
+        if (sel_.size() > 0) centre = centre / scalar(sel_.size());
+        scalar Rmax = 0;
+        for (label c : sel_.cells) Rmax = std::max(Rmax, mag(C[c] - centre));
+        const scalar R2 = Rmax * Rmax;
+        const scalar norm = rc[0] + rc[1] * R2 / 2 + rc[2] * R2 * R2 / 3;
+        std::vector<scalar> w(sel_.cells.size());
+        for (std::size_t i = 0; i < w.size(); ++i) {
+            const label c = sel_.cells[i];
+            const scalar r2 = dot(C[c] - centre, C[c] - centre);
+            w[i] = (V[c] / sel_.V) * (rc[0] + rc[1] * r2 + rc[2] * r2 * r2) / norm;
+        }
+        w_.assign(w);
+    }
+    void addSup(fvVectorMatrix& eqn, label) override { radialActuationDiskKernel(eqn, sel_, w_, E_, T_, upCell_); }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        // The density of the upstream cell (as OpenFOAM v1912).
+        radialActuationDiskKernel(eqn, sel_, w_, E_, T_, upCell_, rho.internal().data());
+    }
+
+private:
+    CellSelection sel_;
+    Array<scalar> w_;
+    Vec3 E_;
+    scalar T_ = 0;
+    label upCell_ = -1;
+};
+
+// ============================================================== buoyancy
+
+void addUniformKernel(fvVectorMatrix& eqn, Vec3 f, const scalar* rho = nullptr) {
+    const FvView v = eqn.context().view();
+    Vec3* src = eqn.source().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) { src[c] += (v.m.V[c] * (rho ? rho[c] : scalar(1))) * f; });
+}
+
+// buoyancyForce: the gravity of constant/g as a body force on every cell
+// (incompressible form, per unit mass).
+class BuoyancyForce final : public FvOption {
+public:
+    BuoyancyForce(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        auto names = coeffs().get<std::vector<std::string>>("fields");
+        if (names.size() != 1)
+            throw std::runtime_error(coeffs().path() + "/fields: buoyancyForce applies to one field");
+        setFieldNames(std::move(names));
+        const fs::path gp = fs::path(host.caseDir) / "constant" / "g";
+        if (!fs::exists(gp)) throw std::runtime_error(name_ + ": buoyancyForce needs constant/g");
+        io::ParseOptions po;
+        po.caseDir = host.caseDir;
+        const io::Dictionary gd = io::readDictionary(gp.string(), po);
+        g_ = options_detail::readDimensionedVector(gd, "value");
+    }
+    void addSup(fvVectorMatrix& eqn, label) override { addUniformKernel(eqn, g_); }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        addUniformKernel(eqn, g_, rho.internal().data());
+    }
+
+private:
+    Vec3 g_{0, 0, 0};
+};
+
+// ============================================================== acoustic damping
+
+// RHS -= coef (U - URef): implicit in U, URef explicit.
+void dampTowardsKernel(fvVectorMatrix& eqn, const CellSelection& sel, const Array<scalar>& coef, const Vec3* Uref,
+                       const scalar* rho = nullptr) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    const scalar* k = coef.data();
+    Vec3* src = eqn.source().data();
+    scalar* diag = eqn.ldu().diag().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar a = v.m.V[c] * k[i] * (rho ? rho[c] : scalar(1));
+            diag[c] += a;
+            src[c] += a * Uref[c];
+        });
+}
+
+// acousticDampingSource: relaxes U towards the field URef (registered by a
+// readFields function object) with the rate w*frequency (w defaults to 20),
+// blended in the selected cells from 0 within radius1 of origin to 1 beyond
+// radius2 (cosine ramp).
+class AcousticDampingSource final : public FvOption {
+public:
+    AcousticDampingSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& cd = coeffs();
+        sel_.read(cd, host_);
+        setFieldNames(cd.get<std::vector<std::string>>("fields"));
+        const scalar frequency = options_detail::readDimensionedScalar(cd, "frequency");
+        URefName_ = cd.get<std::string>("URef");
+        const Vec3 origin = cd.get<Vec3>("origin");
+        const scalar r1 = cd.get<scalar>("radius1"), r2 = cd.get<scalar>("radius2");
+        const scalar w = cd.getOrDefault<scalar>("w", 20);
+        // As OpenFOAM v1912: every cell of the mesh is damped; the blending
+        // ramp (0 within radius1 of origin, 1 beyond radius2) applies only to
+        // the selected cells, and the others take the full rate.
+        const auto& C = host.ctx.mesh().hostGeometry().cellCentres;
+        const label nc = host.ctx.nCells();
+        std::vector<scalar> k(nc, w * frequency);
+        for (label c : sel_.cells) {
+            const scalar r = mag(C[c] - origin);
+            scalar b = 1;
+            if (r < r1) {
+                b = 0;
+            } else if (r < r2) {
+                b = scalar(0.5) * (1 - std::cos(scalar(kPi) * (r - r1) / (r2 - r1)));
+            }
+            k[c] = w * frequency * b;
+        }
+        all_.cells.resize(nc);
+        std::iota(all_.cells.begin(), all_.cells.end(), 0);
+        all_.dev.assign(all_.cells);
+        coef_.assign(k);
+    }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        const volVectorField* Uref = host_.ctx.registry().vectorField(URefName_);
+        if (!Uref) {
+            throw std::runtime_error(name_ + ": acousticDampingSource needs the field " + URefName_ +
+                                     " (load it with a readFields function object)");
+        }
+        dampTowardsKernel(eqn, all_, coef_, Uref->internal().data());
+    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        const volVectorField* Uref = host_.ctx.registry().vectorField(URefName_);
+        if (!Uref) {
+            throw std::runtime_error(name_ + ": acousticDampingSource needs the field " + URefName_ +
+                                     " (load it with a readFields function object)");
+        }
+        dampTowardsKernel(eqn, all_, coef_, Uref->internal().data(), rho.internal().data());
+    }
+
+private:
+    CellSelection sel_, all_;
+    std::string URefName_;
+    Array<scalar> coef_;
+};
+
+// ============================================================== tabulated acceleration
+
+// tabulatedAccelerationSource: the momentum source of a frame in solid-body
+// motion, read from timeDataFileName and interpolated linearly in time
+// (spline, see MotionTable::at).
+// Solid-body motion of the frame from a table of time against
+// (acceleration, angular velocity, angular acceleration).
+struct MotionTable {
+    std::vector<double> t;
+    std::vector<std::array<Vec3, 3>> v;
+    // Catmull-Rom spline in each interval's local parameter, the missing
+    // neighbour at either end extrapolated linearly (as OpenFOAM v1912
+    // interpolates this table); clamped outside the table.
+    std::array<Vec3, 3> at(double time) const {
+        const std::size_t n = t.size();
+        if (n == 1 || time <= t.front()) return v.front();
+        if (time >= t.back()) return v.back();
+        const std::size_t i = static_cast<std::size_t>(std::upper_bound(t.begin(), t.end(), time) - t.begin()) - 1;
+        const scalar s = static_cast<scalar>((time - t[i]) / (t[i + 1] - t[i]));
+        std::array<Vec3, 3> r;
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 y1 = v[i][k], y2 = v[i + 1][k];
+            const Vec3 y0 = i > 0 ? v[i - 1][k] : scalar(2) * y1 - y2;
+            const Vec3 y3 = i + 2 < n ? v[i + 2][k] : scalar(2) * y2 - y1;
+            r[k] = scalar(0.5) *
+                   (scalar(2) * y1 + (y2 - y0) * s + (scalar(2) * y0 - scalar(5) * y1 + scalar(4) * y2 - y3) * (s * s) +
+                    (scalar(3) * y1 - y0 - scalar(3) * y2 + y3) * (s * s * s));
+        }
+        return r;
+    }
+};
+
+std::string expandCasePath(std::string p, const std::string& caseDir) {
+    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+        const std::size_t i = p.find(var);
+        if (i != std::string::npos) p.replace(i, std::strlen(var), caseDir);
+    }
+    for (const char* var : {"<constant>", "<system>"}) {
+        const std::size_t i = p.find(var);
+        if (i != std::string::npos)
+            p.replace(i, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
+    }
+    if (!p.empty() && p[0] != '/') p = caseDir + "/" + p;
+    return p;
+}
+
+// ((t ((ax ay az) (wx wy wz) (dwx dwy dwz))) ...): ten numbers per row,
+// optionally after a FoamFile header.
+MotionTable readMotionTable(const std::string& path, const std::string& where) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error(where + ": cannot open " + path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string text = ss.str();
+    if (const std::size_t h = text.find("FoamFile"); h != std::string::npos) {
+        const std::size_t close = text.find('}', h);
+        if (close != std::string::npos) text.erase(0, close + 1);
+    }
+    std::vector<double> nums;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (text.compare(i, 2, "//") == 0) {
+            i = text.find('\n', i);
+            if (i == std::string::npos) break;
+            continue;
+        }
+        if (text.compare(i, 2, "/*") == 0) {
+            i = text.find("*/", i);
+            if (i == std::string::npos) break;
+            i += 2;
+            continue;
+        }
+        const char c = text[i];
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.') {
+            char* end = nullptr;
+            const double x = std::strtod(text.c_str() + i, &end);
+            if (end == text.c_str() + i) throw std::runtime_error(where + ": bad number in " + path);
+            nums.push_back(x);
+            i = static_cast<std::size_t>(end - text.c_str());
+            continue;
+        }
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '(' && c != ')')
+            throw std::runtime_error(where + ": unexpected '" + std::string(1, c) + "' in " + path);
+        ++i;
+    }
+    if (nums.empty() || nums.size() % 10 != 0)
+        throw std::runtime_error(where + ": " + path + " must hold rows (t ((ax ay az) (wx wy wz) (dwx dwy dwz)))");
+    MotionTable m;
+    for (std::size_t r = 0; r < nums.size(); r += 10) {
+        m.t.push_back(nums[r]);
+        std::array<Vec3, 3> row;
+        for (int k = 0; k < 3; ++k)
+            row[k] = Vec3{static_cast<scalar>(nums[r + 1 + 3 * k]), static_cast<scalar>(nums[r + 2 + 3 * k]),
+                          static_cast<scalar>(nums[r + 3 + 3 * k])};
+        m.v.push_back(row);
+        if (m.t.size() > 1 && m.t.back() <= m.t[m.t.size() - 2])
+            throw std::runtime_error(where + ": times in " + path + " must increase");
+    }
+    return m;
+}
+
+// Frame acceleration as a body force: -(a + dW x r + W x (W x r) + 2 W x U)
+// with r the cell centre (about the global origin, as OpenFOAM v1912).
+void frameAccelerationKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 a, Vec3 W, Vec3 dW,
+                             const scalar* rho = nullptr) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    Vec3* src = eqn.source().data();
+    const Vec3* U = eqn.psi().internal().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const Vec3 r = v.m.C[c];
+            src[c] -= (v.m.V[c] * (rho ? rho[c] : scalar(1))) *
+                      (a + cross(dW, r) + cross(W, cross(W, r)) + scalar(2) * cross(W, U[c]));
+        });
+}
+
+class TabulatedAccelerationSource final : public FvOption {
+public:
+    TabulatedAccelerationSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& cd = coeffs();
+        sel_.read(cd, host_);
+        auto names = cd.get<std::vector<std::string>>("fields");
+        setFieldNames(std::move(names));
+        const std::string file =
+            expandCasePath(cd.get<std::string>("timeDataFileName"), fs::absolute(host.caseDir).string());
+        table_ = readMotionTable(file, cd.path());
+    }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        const auto m = table_.at(host_.time());
+        host_.log << "Time = " << host_.num(host_.time()) << " accelerations: ((" << host_.num(m[0].x) << " "
+                  << host_.num(m[0].y) << " " << host_.num(m[0].z) << ") (" << host_.num(m[1].x) << " "
+                  << host_.num(m[1].y) << " " << host_.num(m[1].z) << ") (" << host_.num(m[2].x) << " "
+                  << host_.num(m[2].y) << " " << host_.num(m[2].z) << "))\n";
+        frameAccelerationKernel(eqn, sel_, m[0], m[1], m[2], rho_);
+    }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label fieldi) override {
+        rho_ = rho.internal().data();
+        addSup(eqn, fieldi);
+        rho_ = nullptr;
+    }
+
+private:
+    CellSelection sel_;
+    MotionTable table_;
+    const scalar* rho_ = nullptr;  // during a density-weighted addSup
 };
 
 // ============================================================== rotor disk
@@ -254,7 +641,7 @@ VELA_HD inline void profileCdl(const RotorKernelData& k, label p, scalar alpha, 
 // Adds the blade forces to the momentum equation and stores per-cell
 // diagnostics (angle of attack, drag, lift) for the log.
 void rotorKernel(fvVectorMatrix& eqn, const RotorKernelData k, const Vec3* Uin, bool uniformInlet, scalar* aoaOut,
-                 scalar* dragOut, scalar* liftOut, Vec3* forceOut) {
+                 scalar* dragOut, scalar* liftOut, Vec3* forceOut, const scalar* rho = nullptr) {
     Vec3* src = eqn.source().data();
     const FvView v = eqn.context().view();
     const scalar pi = scalar(kPi);
@@ -282,7 +669,8 @@ void rotorKernel(fvVectorMatrix& eqn, const RotorKernelData k, const Vec3* Uin, 
             const scalar Cd = rc.invDr * (Cd2 - Cd1) + Cd1;
             const scalar Cl = rc.invDr * (Cl2 - Cl1) + Cl1;
             const scalar tipFactor = rc.radius / k.rMax - k.tipEffect < 0 ? scalar(1) : scalar(0);
-            const scalar pDyn = scalar(0.5) * magSqr(uc);
+            // Compressible: the dynamic pressure takes the cell density.
+            const scalar pDyn = scalar(0.5) * (rho ? rho[rc.cell] : scalar(1)) * magSqr(uc);
             const scalar f = pDyn * rc.chord * k.nBlades * rc.area / rc.radius / (2 * pi);
             const Vec3 lf{0, -f * Cd, tipFactor * f * Cl};
             // Back from the cone frame (inverse rotation) and to global.
@@ -479,6 +867,14 @@ public:
         rotorKernel(eqn, k, Uin, uniformInlet_, aoa_.data(), drag_.data(), lift_.data(), force_.internal().data());
         logOutput();
     }
+    void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
+        RotorKernelData k{cells_.data(), sel_.size(), profiles_.data(), aoaTab_.data(), cdTab_.data(), clTab_.data(),
+                          omega_,        rMax_,       tipEffect_,       nBlades_};
+        const Vec3* Uin = uniformInlet_ ? UinFixed_.data() : eqn.psi().internal().data();
+        rotorKernel(eqn, k, Uin, uniformInlet_, aoa_.data(), drag_.data(), lift_.data(), force_.internal().data(),
+                    rho.internal().data());
+        logOutput();
+    }
 
     // Public because nvcc does not allow device lambdas inside private
     // member functions.
@@ -619,6 +1015,11 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
     if (type == "explicitPorositySource") return std::make_unique<ExplicitPorositySource>(name, type, dict, host);
     if (type == "actuationDiskSource") return std::make_unique<ActuationDiskSource>(name, type, dict, host);
     if (type == "rotorDisk") return std::make_unique<RotorDisk>(name, type, dict, host);
+    if (type == "radialActuationDiskSource") return std::make_unique<RadialActuationDiskSource>(name, type, dict, host);
+    if (type == "acousticDampingSource") return std::make_unique<AcousticDampingSource>(name, type, dict, host);
+    if (type == "tabulatedAccelerationSource")
+        return std::make_unique<TabulatedAccelerationSource>(name, type, dict, host);
+    if (type == "buoyancyForce") return std::make_unique<BuoyancyForce>(name, type, dict, host);
     return makeCodedSourceOption(name, type, dict, host);
 }
 

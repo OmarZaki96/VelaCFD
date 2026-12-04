@@ -27,14 +27,12 @@ const io::Dictionary& PimpleSolver::dict() const {
     return d ? *d : empty;
 }
 
-void PimpleSolver::setDeltaT(bool initial) {
+void PimpleSolver::setDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
-    scalar mean = 0, co = 0;
-    courantNumber(mean, co);
     const double dt = time_->deltaT();
     if (initial) {
         if (co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
@@ -84,18 +82,19 @@ int PimpleSolver::run() {
     scalar mean = 0, co = 0;
     courantNumber(mean, co);
     log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    setDeltaT(true);
+    setDeltaT(true, co);
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(false);
+        setDeltaT(false, co);
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();
         ++nIterations_;
         if (time_->writeTime()) writeFields();

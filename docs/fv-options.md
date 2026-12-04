@@ -1,7 +1,7 @@
 # fvOptions and MRF
 
 VelaCFD's incompressible solvers (`simpleFoam`, `pimpleFoam`, `pisoFoam`
-cases) read finite-volume options from `constant/fvOptions` (or
+cases) and compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam` cases) read finite-volume options from `constant/fvOptions` (or
 `system/fvOptions` when the constant file is absent) and rotating zones from
 `constant/MRFProperties`, in the OpenFOAM v1912 (openfoam.com) form. Every
 option and MRF are validated against OpenFOAM v1912 by
@@ -17,7 +17,25 @@ equations of the RAS models:
    under-relaxed,
 2. constraints are applied to the relaxed equation,
 3. corrections are applied to the solved field (for `U`: after the momentum
-   predictor and after each pressure correction).
+   predictor and after each pressure correction). After a `meanVelocityForce`
+   correction the velocity boundary values are re-evaluated, as OpenFOAM
+   does.
+
+In the compressible solvers the options also act on the energy equation
+(`h` or `e`: sources before relaxation, constraints after, corrections after
+the solve and before the thermophysical update) and take their
+density-weighted forms, as `fvOptions(rho, psi)` in OpenFOAM v1912:
+
+- `actuationDiskSource`, `radialActuationDiskSource`: times the density of
+  the upstream cell;
+- `buoyancyForce`, `acousticDampingSource`, `tabulatedAccelerationSource`,
+  `rotorDisk` (dynamic pressure): times the cell density;
+- `explicitPorositySource`: DarcyForchheimer `mu*D + rho*|U|*F` with the
+  laminar viscosity field, powerLaw `rho*C0*|U|^(C1-1)`, fixedCoeff
+  `rhoRef*(alpha + beta*|U|)`;
+- semi-implicit sources, constraints, `limitVelocity`,
+  `velocityDampingConstraint`, the mean-velocity forces and the coded
+  sources are unchanged (OpenFOAM adds them without the density).
 
 Options are not applied to the pressure equation (OpenFOAM does not either)
 or to `scalarTransport` function objects (refused there).
@@ -39,16 +57,25 @@ or to `scalarTransport` function objects (refused there).
 | `scalarSemiImplicitSource`, `vectorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
 | `scalarFixedValueConstraint`, `vectorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells |
 | `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...` |
+| `patchMeanVelocityForce` | `fields (U)` | as `meanVelocityForce`, with the velocity averaged over the faces of `patch` (area-weighted) |
 | `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |
 | `velocityDampingConstraint` | `UNames` or `U` | adds `V^(2/3) (|U| - UMax)` to the diagonal where `|U| > UMax`; logs the number of damped cells |
 | `explicitPorositySource` | `UNames` / `U` | porosity with `selectionMode cellZone` and `type DarcyForchheimer` (`d`, `f`), `fixedCoeff` (`alpha`, `beta`) or `powerLaw` (`C0`, `C1`) in `<model>Coeffs`, with an optional `coordinateSystem` (cartesian, `axes` rotation from two of `e1`, `e2`, `e3`); negative resistances become `-value * max component` |
 | `actuationDiskSource` | `fields` | thrust `2 A (n.U_up)^2 a (1 - a)`, `a = 1 - Cp/Ct`, along the disk normal `diskDir`, `U_up` the velocity in the cell containing `upstreamPoint`, shared among the disk cells by volume |
+| `radialActuationDiskSource` | `fields` | thrust `2 A a (1 - a)` with the radial distribution `coeffs (c0 c1 c2)`: cell share `(V_c/V) (c0 + c1 r^2 + c2 r^4) / (c0 + c1 R^2/2 + c2 R^4/3)`, `r` the distance from the mean of the disk cell centres and `R` its largest value; as in OpenFOAM v1912 the force is `-|U_up| (n_x U_x, n_y U_y, n_z U_z)` times that, `U_up` the upstream velocity |
+| `buoyancyForce` | `fields (U)` | adds the gravity of `constant/g` to every cell |
+| `acousticDampingSource` | `fields (U)` | adds `-w f (U - URef)` (`frequency f`, `w` default 20); in the selected cells the rate is blended by a cosine ramp from 0 within `radius1` of `origin` to 1 beyond `radius2`, and every other cell takes the full rate (as OpenFOAM v1912). `URef` names a field loaded by a `readFields` function object |
+| `tabulatedAccelerationSource` | `fields (U)` | body force of a frame in solid-body motion, `-(a + dW x r + W x (W x r) + 2 W x U)` with `r` the cell centre (about the global origin), from `timeDataFileName` (rows `(t ((a) (W) (dW)))`, interpolated in time by a Catmull-Rom spline with linearly extrapolated end neighbours, as OpenFOAM v1912, and clamped outside the table); logs `Time = t accelerations: ...`. Refused together with `buoyancyForce` (OpenFOAM then moves gravity, which needs the buoyant solvers) |
 | `rotorDisk` | `fields` | blade-element rotor: `nBlades`, `rpm`, `tipEffect`, `inletFlowType` (`local`, `fixed` with `inletVelocity`, `surfaceNormal` with `inletNormalVelocity`), `geometryMode` (`specified`: `origin`, `axis`, `refDirection`; `auto`: from the zone, oriented by `pointAbove`), `flapCoeffs`, `trimModel fixedTrim`, blade sections `blade { data ((profile (radius twist chord)) ...) }`, profiles `lookup` (`data ((AOA Cd Cl) ...)`, degrees) and `series` (`CdCoeffs`, `ClCoeffs`); writes the force per unit volume as `<name>:rotorForce` and logs the angle-of-attack range and effective drag and lift |
+| `limitTemperature` | the energy (`h` or `e`) | compressible solvers: after the energy solve, clips the energy in the selected cells to the values of temperatures `min` and `max` (with `selectionMode all` also on the boundary faces of non-coupled patches) |
+| `fixedTemperatureConstraint` | the energy | compressible solvers: fixes the energy to that of a temperature, `mode uniform` (`temperature`, a Function1 of time) or `mode lookup` (the field named by `T`, default `T`) |
+| `buoyancyEnergy` | `fields` (the energy) | compressible solvers: adds the work of gravity `rho U.g` (`g` from `constant/g`, velocity `U`) |
+| `viscousDissipation` | `fields` (default: the energy) | compressible solvers: viscous heating `-(devRhoReff && grad(U))` = `(mu + rho nut) dev(twoSymm(grad(U))) && grad(U)`, `grad(U)` with the `grad(U)` scheme (velocity `U`) |
 | `scalarCodedSource`, `vectorCodedSource` | `fields` | C++ in `codeAddSup`, `codeSetValue` (or `codeConstrain`) and `codeCorrect`, compiled at run time ([coded.md](coded.md)) |
 
 Not supported yet (named refusals, exit code 2): other option types,
 `rotorDisk` with `trimModel targetCoeffTrim` or data read from files,
-coordinate systems other than cartesian with `axes` rotation, MRF or
+coordinate systems other than cartesian with `axes` (or `none`) rotation, MRF or
 rotor disks next to coupled patches, actuation and rotor disks in decomposed runs. OpenFOAM.org `fvModels`/`fvConstraints`
 files are refused with `unsupported [fvModels]`.
 
@@ -78,7 +105,13 @@ With `Omega = omega(t) * axis/|axis|`:
   `nonRotatingPatches`; boundary faces of zone cells on other patches are
   rotating walls (flux 0, velocity `Omega x (Cf - origin)`);
 - the fixedFluxPressure gradient uses the relative boundary flux;
-- in `pimpleFoam`, the `ddtCorr` flux correction is zero on the zone faces.
+- in `pimpleFoam` and `rhoPimpleFoam`, the `ddtCorr` flux correction is
+  zero on the zone faces.
+
+In `rhoSimpleFoam` and `rhoPimpleFoam` the terms are density-weighted:
+`rho Omega x U` in the momentum equation, and the frame flux of the mass
+flux is multiplied by the interpolated face density
+(`MRF.makeRelative(fvc::interpolate(rho), phiHbyA)`).
 
 `phi` written by the solver is the relative flux, as OpenFOAM.
 

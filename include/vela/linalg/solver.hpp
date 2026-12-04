@@ -45,6 +45,9 @@ struct SolverControls {
     // faceAreaPair: pair across the largest faces (mesh face areas);
     // algebraicPair: pair across the largest matrix coefficients.
     std::string agglomerator = "faceAreaPair";
+    // VelaCFD extension: faceAreaPair face weights, "directional"
+    // (OpenFOAM's |Sf/sqrt|Sf| * (1, 1.01, 1.02)|) or "magnitude" (|Sf|).
+    std::string faceAreaWeights = "directional";
     // VelaCFD extension: run GAMG V-cycles in single precision (the outer
     // iteration, residuals and convergence test stay in double).
     bool mixedPrecision = false;
@@ -111,6 +114,12 @@ protected:
 // `Ax` must hold A*x on entry; `tmp` is workspace of size nCells.
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                   Span<scalar> tmp);
+
+// normFactor plus the initial residual r and sum |r|, with one host wait
+// less than computing them separately (same values). r = b - Ax, or with
+// rowForm the LduMatrix::residual form b - diag x - offdiag x.
+scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
+                          Span<scalar> tmp, Span<scalar> r, bool rowForm, scalar& sumMagR);
 
 std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A);
 // Factory honouring the solver/preconditioner names of fvSolution.

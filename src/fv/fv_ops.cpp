@@ -424,7 +424,8 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
 
 // Cell gather: out[c] (+)= coeff * sum_f sign * faceVal[f] (active faces).
 template <class T>
-void surfaceSumKernel(const FvView v, const T* faceVal, scalar coeff, bool divideByV, bool accumulate, T* out) {
+void surfaceSumKernel(const FvView v, const T* faceVal, scalar coeff, bool divideByVol, bool accumulateOut, T* out) {
+    const Word<bool> divideByV{divideByVol}, accumulate{accumulateOut};
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             T s = FieldTraits<T>::uniform(0);
@@ -659,6 +660,18 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
             pf.snGrad(vi, snb->data());
         }
         gradConstraintPatchKernel(v, pf.start(), pf.size(), snb ? snb->data() : nullptr, vi, vb, g.boundary().data());
+    }
+    // Other patches whose snGrad is not (face - cell)*deltaCoeffs
+    // (inletOutlet): the normal component is that snGrad.
+    std::unique_ptr<Array<T>> snb;
+    for (label i = 0; i < g.nPatches(); ++i) {
+        const PatchField<T>& pf = vf.patchField(i);
+        if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
+        const std::string t = g.patchField(i).type();
+        if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;
+        if (!snb) snb = std::make_unique<Array<T>>(ctx.nBoundaryFaces());
+        pf.snGrad(vi, snb->data());
+        gradConstraintPatchKernel(v, pf.start(), pf.size(), snb->data(), vi, vb, g.boundary().data());
     }
     return g;
 }
@@ -986,12 +999,32 @@ template <class T>
 FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     FvMatrix<T> M(psi);
     if (s.kind == DdtScheme::Kind::steadyState) return M;
+    const VolField<scalar>* rDeltaT = nullptr;
+    if (s.kind == DdtScheme::Kind::localEuler) {
+        // The per-cell reciprocal time step a solver with local time
+        // stepping registers (OpenFOAM's localEulerDdt "rDeltaT").
+        rDeltaT = psi.context().registry().scalarField("rDeltaT");
+        if (!rDeltaT)
+            io::refuse("localEuler", "ddt(" + psi.name() +
+                                         "): localEuler (local time stepping) is only implemented for interFoam "
+                                         "and rhoPimpleFoam cases so far");
+    }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
     T* src = M.source().data();
     const T* o = psi.oldTime().data();
     const scalar rDt = scalar(1) / dt;
+    if (rDeltaT) {
+        const scalar* rd = rDeltaT->internal().data();
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label i) {
+                const scalar Vr = rd[i] * v.m.V[i];
+                d[i] = Vr;
+                src[i] = Vr * o[i];
+            });
+        return M;
+    }
     if (s.kind == DdtScheme::Kind::CrankNicolson) {
         // D = coef*(psi - psi0)/dt - offCentre*ddt0.
         const auto& cn = crankNicolsonState(psi, s.psi, dt0);

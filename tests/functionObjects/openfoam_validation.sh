@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validates the function objects (forces, forceCoeffs, scalarTransport,
+# Validates the function objects (forces, forceCoeffs, scalarTransport (also
+# compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
 # vtk), streamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
@@ -405,7 +406,7 @@ rm -rf "${pf}_vela" && cp -r "$pf" "${pf}_vela"
 funcs=('mag(U)' 'magSqr(U)' 'components(U)' 'grad(p)' 'add(p,k)' 'subtract(p, k)' vorticity Q enstrophy CourantNo
     yPlus wallShearStress R staticPressure 'totalPressureIncompressible(rhoInf=1)' 'flowRatePatch(name=outlet)'
     'flowRateFaceZone(name=fz2)' 'patchAverage(name=inlet, fields=(p U))' 'patchIntegrate(name=outlet, p)' cellMax
-    'cellMin(p,U)' minMaxMagnitude 'minMaxComponents(U)' writeCellVolumes)
+    'cellMin(p,U)' minMaxMagnitude 'minMaxComponents(U)' writeCellVolumes flowType lambVector PecletNo)
 echo "== pitzDaily -postProcess -func (${#funcs[@]} calls)"
 for f in "${funcs[@]}"; do
     (cd "$pf" && of simpleFoam -postProcess -latestTime -func "$f" > log.postProcess 2>&1) ||
@@ -416,7 +417,7 @@ done
 python3 "$HERE/compare_postprocessing.py" "${pf}_vela" "$pf" 1e-9 || fail=1
 python3 "$HERE/../solvers/compare_fields.py" "${pf}_vela/10" "$pf/10" 1e-9 Co Q Ux Uy Uz V 'add(p,k)' enstrophy \
     'grad(p)' 'mag(U)' 'magSqr(U)' 'static(p)' 'subtract(p,k)' 'total(p)' turbulenceProperties:R vorticity \
-    wallShearStress yPlus || fail=1
+    wallShearStress yPlus flowType lambVector Pe || fail=1
 
 # --- decomposed pitzDaily: streamLine and cellPoint sampling across processors
 # Laminar (OpenFOAM v1912's decomposed k-epsilon is not decomposition
@@ -542,6 +543,182 @@ run cavity pimpleFoam velaPimple 0.1 wallShearStress
 echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
     Co vorticityMean vorticityPrime2Mean CoMean || fail=1
+
+# --- compressible cavity (rhoPimpleFoam): MachNo, wallHeatFlux, yPlus,
+# wallShearStress. The side walls are held at 350 K, so heat flows in. Both
+# codes run the function objects on the same stored fields (-postProcess on
+# OpenFOAM's times; the solvers themselves are compared in
+# tests/compressible): laminar with the enthalpy and with the internal
+# energy (alphaEff = Cp/Cv alpha), and kOmegaSST (alphat added).
+if command -v rhoPimpleFoam >/dev/null; then
+    for energy in h e ras; do
+        c="$WORK/rhoCavity_$energy"
+        newCase "$TUT/compressible/rhoPimpleFoam/RAS/cavity" "$c"
+        if [ "$energy" = ras ]; then
+            # kOmegaSST with wall functions: a 30 m/s lid puts the wall y+
+            # above the laminar limit, so alphat is non-zero on the walls.
+            fd -entry boundaryField/movingWall/value -set 'uniform (30 0 0)' "$c/0/U"
+            fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+        else
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+                > "$c/constant/turbulenceProperties"
+            rm -f "$c"/0/{k,epsilon,omega,nut,alphat}
+        fi
+        fd -entry functions -remove "$c/system/controlDict" || true
+        fd -entry boundaryField/fixedWalls -set '{ type fixedValue; value uniform 350; }' "$c/0/T"
+        if [ "$energy" = e ]; then
+            fd -entry thermoType/thermo -set eConst "$c/constant/thermophysicalProperties"
+            fd -entry thermoType/energy -set sensibleInternalEnergy "$c/constant/thermophysicalProperties"
+            fd -entry mixture/thermodynamics/Cp -remove "$c/constant/thermophysicalProperties"
+            fd -entry mixture/thermodynamics/Cv -set 720 "$c/constant/thermophysicalProperties"
+            fd -entry 'divSchemes/div(phi,e)' -add "$(foamDictionary -entry 'divSchemes/div(phi,h)' -value "$c/system/fvSchemes")" \
+                "$c/system/fvSchemes"
+            fd -entry 'divSchemes/div(phiv,p)' -add "Gauss linear" "$c/system/fvSchemes"
+        fi
+        sed -i 's/(U|h|/(U|h|e|/g' "$c/system/fvSolution"
+        fd -entry writeFormat -set ascii "$c/system/controlDict"
+        tight "$c" p pFinal '"rho.*"' '"(U|h|e|R|k|epsilon|omega)"' '"(U|h|e|R|k|epsilon|omega)Final"'
+        fd -entry endTime -set 0.02 "$c/system/controlDict"
+        fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+        setFunctions "$c" '
+    Ma { type MachNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    whf { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    yp { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    wss { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+        (cd "$c" && blockMesh > log.blockMesh 2>&1 && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+            { echo "rhoCavity_$energy: rhoPimpleFoam failed"; tail "$c/log.rhoPimpleFoam"; exit 1; }
+        v="${c}_vela"
+        rm -rf "$v" && cp -r "$c" "$v" && rm -rf "$v/postProcessing" && rm -f "$v"/0.0*/{Ma,wallHeatFlux,yPlus,wallShearStress}
+        echo "== compressible cavity ($energy): MachNo, wallHeatFlux, yPlus, wallShearStress (-postProcess)"
+        if "$BUILD/vela" -strict -postProcess -time '0.01:' -case "$v" > "$v/log.vela" 2>&1; then
+            python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time 0.02 \
+                --patch-fields wallHeatFlux yPlus wallShearStress Ma || fail=1
+            for t in 0.01 0.02; do python3 "$HERE/../solvers/compare_fields.py" "$v/$t" "$c/$t" 1e-9 Ma || fail=1; done
+        else
+            echo "  vela -postProcess failed"; tail "$v/log.vela"; fail=1
+        fi
+        # Mass-flux forms of CourantNo, PecletNo and pressure, as -funcs calls.
+        echo "== compressible cavity ($energy): CourantNo, PecletNo, static/total pressure (-postProcess -funcs)"
+        funcs='(CourantNo PecletNo staticPressure totalPressureCompressible)'
+        (cd "$c" && of rhoPimpleFoam -postProcess -time 0.02 -funcs "$funcs" > log.funcs 2>&1) ||
+            { echo "  rhoPimpleFoam -postProcess failed"; tail "$c/log.funcs"; fail=1; }
+        if "$BUILD/vela" -strict -postProcess -time 0.02 -funcs "$funcs" -case "$v" > "$v/log.funcs" 2>&1; then
+            python3 "$HERE/../solvers/compare_fields.py" "$v/0.02" "$c/0.02" 1e-9 Co Pe 'static(p)' 'total(p)' || fail=1
+        else
+            echo "  vela -postProcess -funcs failed"; tail "$v/log.funcs"; fail=1
+        fi
+    done
+    # forces, forceCoeffs and scalarTransport in a compressible run (p in
+    # Pa, viscous stress (mu + rho nut) dev(twoSymm(grad U)), the scalar
+    # carried by the mass flux with ddt(rho, s) and D = mu + mut), laminar
+    # and with kOmegaSST; the RAS walls use nutUSpaldingWallFunction and
+    # compressible::alphatJayatillekeWallFunction, with a cooled lid so
+    # that heat flows through walls on both sides of the thermal sublayer
+    # (yPlus there is nutUSpaldingWallFunction's iterated u_tau).
+    for kind in laminar ras; do
+        name="rhoCavityForces_$kind"
+        c="$WORK/$name"
+        newCase "$WORK/rhoCavity_$( [ $kind = ras ] && echo ras || echo h )" "$c"
+        rm -rf "$c"/0.0* "$c/postProcessing"
+        fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+        fd -entry boundaryField/movingWall -set '{ type fixedValue; value uniform 250; }' "$c/0/T"
+        if [ "$kind" = ras ]; then
+            for w in movingWall fixedWalls; do
+                fd -entry "boundaryField/$w" -set '{ type compressible::alphatJayatillekeWallFunction; Prt 0.85; value uniform 0; }' "$c/0/alphat"
+                fd -entry "boundaryField/$w" -set '{ type nutUSpaldingWallFunction; value uniform 0; }' "$c/0/nut"
+            done
+        fi
+        scalarField "$c/0/s" "movingWall { type fixedValue; value uniform 1; }" "fixedWalls { type zeroGradient; }" \
+            "frontAndBack { type empty; }"
+        fd -entry 'divSchemes/div(phi,s)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+        fd -entry 'solvers/s' -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' \
+            "$c/system/fvSolution"
+        setFunctions "$c" '
+    forces1 { type forces; libs ("libforces.so"); patches (movingWall fixedWalls); CofR (0.05 0.05 0); }
+    coeffs1
+    {
+        type forceCoeffs; libs ("libforces.so"); patches (fixedWalls); rho rho; rhoInf 1.2; pRef 1e5;
+        CofR (0.05 0.05 0); liftDir (0 1 0); dragDir (1 0 0); magUInf 30; lRef 0.1; Aref 0.001;
+    }
+    s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; alphaD 2; alphaDt 3; }
+    yp { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+        v="${c}_vela"
+        rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+        (cd "$c" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+            { echo "$name: rhoPimpleFoam failed"; tail "$c/log.rhoPimpleFoam"; exit 1; }
+        echo "== $name (vela -strict as rhoPimpleFoam): forces, forceCoeffs, scalarTransport"
+        if "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1; then
+            python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time 0.02 --patch-fields yPlus || fail=1
+            python3 "$HERE/../solvers/compare_fields.py" "$v/0.02" "$c/0.02" 1e-6 s T || fail=1
+            if [ "$kind" = ras ]; then
+                python3 "$HERE/compare_patch_values.py" "$v/0.02" "$c/0.02" 1e-6 alphat movingWall fixedWalls || fail=1
+            fi
+        else
+            echo "  vela failed"; tail "$v/log.vela"; fail=1
+        fi
+        # Must-fail control: mu x 1.001.
+        python3 "$HERE/../compressible/perturb_mu.py" "${v}_control" 1.001
+        if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+            python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 > "${v}_control/compare.txt" &&
+            python3 "$HERE/../solvers/compare_fields.py" "${v}_control/0.02" "$c/0.02" 1e-6 s >> "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in mu"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    done
+    # The v1912 squareBend tutorial's own function objects (rhoSimpleFoam,
+    # coarsened, tight solvers): derivedFields (rhoU, pTotal), a surfaces
+    # function object with a surfaces dictionary, surfaceFormat none and
+    # stored planes trimmed by bounds, surfaceFieldValue on those planes
+    # (regionType functionObjectSurface: areaNormalIntegrate, uniformity,
+    # weighted operations with the scalar T and the vector rhoU as weights)
+    # and isentropic pressure. The tutorial's distanceSurface plane (plane3,
+    # UI3) is left out: distanceSurface is not implemented.
+    c="$WORK/squareBendSampling"
+    newCase "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"
+    sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+    fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
+    fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+    sed -i 's/^endTime .*/endTime 6;/; s/^writeInterval .*/writeInterval 3;/; s/^writePrecision .*/writePrecision 12;/' \
+        "$c/system/controlDict"
+    sed -i 's/writeControl    none;/writeControl    writeTime;/' "$c/system/derivedFields"
+    python3 - "$c/system/sampling" <<'PY'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+s = re.sub(r"\n        // Angled plane.*?\n        }\n", "\n", s, flags=re.S)
+s = re.sub(r"\nUI3\n\{.*?\n\}\n", "\n", s, flags=re.S)
+assert "plane3" not in s, "squareBendSampling: plane3 left in system/sampling"
+open(f, "w").write(s)
+PY
+    # (After the edits above: foamDictionary writes the included files
+    # into controlDict.)
+    tight "$c" p '"(U|e|k|epsilon)"'
+    v="${c}_vela"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "squareBendSampling: blockMesh failed"; exit 1; }
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    (cd "$c" && of rhoSimpleFoam > log.rhoSimpleFoam 2>&1) ||
+        { echo "squareBendSampling: rhoSimpleFoam failed"; tail "$c/log.rhoSimpleFoam"; exit 1; }
+    echo "== squareBendSampling (vela -strict as rhoSimpleFoam): the tutorial's sampling function objects"
+    if "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time 6 || fail=1
+        python3 "$HERE/../solvers/compare_fields.py" "$v/6" "$c/6" 1e-6 rhoU pTotal isentropicP || fail=1
+    else
+        echo "  vela failed"; tail "$v/log.vela"; fail=1
+    fi
+    # Must-fail control: mu x 1.001.
+    python3 "$HERE/../compressible/perturb_mu.py" "${v}_control" 1.001
+    if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in mu"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "== compressible cavity skipped (no rhoPimpleFoam)"
+fi
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

@@ -17,6 +17,172 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agglomerated coarse levels on the device, so nothing waits for the host
   and solver loops run as CUDA graphs as in serial runs. The log says
   which path is used (`Exchanges:`).
+- `interPhaseChangeFoam` cases: a liquid and its vapour with a VOF
+  interface and cavitation mass transfer (`Kunz`, `Merkle`,
+  `SchnerrSauer`) in the phase fraction and `p_rgh` equations, following
+  v1912 (including its frozen mixture viscosity). Validated against
+  OpenFOAM v1912 on eight boiling-tank variants in
+  `tests/multiphase/phase_change_openfoam_validation.sh` (alpha to 1e-11,
+  other fields to ~1e-8, Merkle 2e-6).
+- `compressibleInterFoam` cases (laminar): two compressible,
+  non-isothermal, immiscible phases with a VOF interface, each with its own
+  `heRhoThermo` (`constant/thermophysicalProperties.<phase>`), the alpha
+  compressibility sources, a temperature equation and the compressible
+  `p_rgh` equation. New liquid equations of state `perfectFluid` and
+  `rPolynomial`. Validated against OpenFOAM v1912 on depthCharge2D (five
+  variants) and depthCharge3D in
+  `tests/multiphase/compressible_openfoam_validation.sh` (~2e-10 after one
+  step, 1e-6 or better after 20).
+- `buoyantSimpleFoam` and `buoyantPimpleFoam` cases (compressible buoyant
+  flow on `p_rgh = p - rho g.h`, with the thermophysical models,
+  turbulence and fvOptions of the rho solvers). Validated against OpenFOAM
+  v1912 on buoyantCavity (~4e-7) and hotRoom (~2e-8, and ~4e-7 with outer
+  correctors and RAS) in `tests/heatTransfer/openfoam_validation.sh`. The
+  pressure, density and energy steps are public `BuoyantSolver` and
+  `CompressibleSolver` members so a multi-region solver can reuse them.
+- `buoyantBoussinesqSimpleFoam` and `buoyantBoussinesqPimpleFoam` cases
+  (buoyant incompressible flow with temperature, kinematic density
+  `rhok = 1 - beta (T - TRef)`, `p_rgh`), with RAS/LES turbulence and the
+  incompressible `alphatJayatillekeWallFunction`. Validated against
+  OpenFOAM v1912 on the hotRoom (both solvers) and BenardCells tutorials
+  (1e-12 to 7e-10) in `tests/heatTransfer/openfoam_validation.sh`. The
+  p_rgh building blocks are now shared with `interFoam` (`p_rgh.cpp`).
+- The v1912 squareBend tutorial's function objects run as written:
+  `surfaces` accepts the dictionary form `surfaces { <name> { ... } }` and
+  `surfaceFormat none`, keeps `plane` and `cuttingPlane` surfaces with
+  `store true` and trims planes with `bounds`; `surfaceFieldValue` takes
+  `regionType functionObjectSurface`, the `uniformity` and
+  `weightedUniformity` operations and vector weight fields (|w|, w & Sf);
+  new `derivedFields` (rhoU, pTotal) and `pressure` `mode isentropic`.
+  Validated against OpenFOAM v1912 to 1.3e-11. Entries named `_<name>`
+  (templates for `${_<name>}`) are not reported as unread.
+- Crank-Nicolson off-centring of the alpha equation in `interFoam` cases
+  (`ddt(alpha) CrankNicolson <psi>`, with an Euler momentum equation),
+  validated against OpenFOAM v1912 on damBreak (~8e-8, and ~4e-12 with
+  explicit MULES).
+- Crank-Nicolson momentum in `interFoam` cases (`ddt(rho,U)` and the
+  `ddt(U)` flux correction), with the end-of-step alpha flux when alpha is
+  Crank-Nicolson too. Two new damBreak gates against OpenFOAM v1912:
+  default `CrankNicolson 0.9` (~1.2e-7) and Crank-Nicolson momentum with
+  Euler alpha (~4e-8).
+- The GPU test workflow can rent from RunPod (`provider: runpod`).
+- Density-based solver `velaRhoCentral`: `vela` runs `rhoCentralFoam`
+  cases (Kurganov and Tadmor central schemes, inviscid or laminar with the
+  viscous and conductive corrections, adjustable time step, decomposed
+  runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
+  (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
+  with must-fail controls and a determinism gate.
+- Fluid regions in `chtMultiRegionSimpleFoam` and `chtMultiRegionFoam`
+  cases, on the buoyant solvers (heRhoThermo, turbulence, fvOptions), with
+  `kappaMethod fluidThermo` and `thicknessLayers`/`kappaLayers` in the
+  coupled temperature condition and the Courant-number time step of
+  `setMultiRegionDeltaT`. The multiRegionHeater tutorial matches OpenFOAM
+  v1912 to 2e-9 with identical time steps; hotRoom and buoyantCavity as
+  fluid regions to 2e-8..4e-7 (`tests/cht/cht_validation.sh`).
+- Finite-volume options in the solid regions of `chtMultiRegionSimpleFoam`
+  and `chtMultiRegionFoam` cases (`constant/<region>/fvOptions` or
+  `system/<region>/fvOptions`): heat sources, `limitTemperature`,
+  `fixedTemperatureConstraint`, and `jouleHeatingSource` (electric heating,
+  isotropic conductivity from a field file or a Function1 of T). Validated
+  against OpenFOAM v1912, including the `jouleHeatingSolid` tutorial, to
+  1e-11 with must-fail controls. The energy equation of solid regions is now
+  also relaxed in transient runs (`hFinal` factor on the final outer
+  corrector), as OpenFOAM does.
+- Multi-region conjugate heat transfer, first part: `vela` runs
+  `chtMultiRegionSimpleFoam` and `chtMultiRegionFoam` cases whose regions
+  are solids (`heSolidThermo` with `constIso`, `hConst`, `rhoConst`),
+  coupled through `mappedWall` patches with
+  `compressible::turbulentTemperatureCoupledBaffleMixed`, with the
+  adjustable time step on the solid diffusion number (`maxDi`). New
+  executables `velaChtMultiRegionSimple` and `velaChtMultiRegion`. Validated
+  against OpenFOAM v1912 (steady, transient and adaptive cases to 2e-12,
+  identical time steps) with must-fail controls and a determinism gate.
+  Fluid regions are refused until the buoyant solvers land.
+- `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
+  function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
+  the walls).
+- `forces`, `forceCoeffs` and `scalarTransport` function objects in the
+  compressible solvers (pressure in Pa with the compressible viscous
+  stress; the scalar carried by the mass flux with `ddt(rho, s)` and
+  D = alphaD mu + alphaDt rho nut), validated against OpenFOAM v1912 on the
+  cavity, laminar and kOmegaSST (~1e-7).
+- `CrankNicolson` time derivatives in `rhoPimpleFoam` cases (every term,
+  including dpdt, the compressible ddtCorr and the model equations, with
+  OpenFOAM v1912's ddt0 update at every use of a term), and per-term
+  `ddtSchemes` entries in the compressible solvers; validated against
+  OpenFOAM v1912 on the cavity (~1e-9).
+- Local time stepping (`localEuler`, rhoPimpleFoam's `setRDeltaT.H` with
+  `maxCo`, `maxDeltaT`, `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff` and
+  the transonic psi flux); validated against OpenFOAM v1912 on the
+  angledDuctLTS tutorial (~1e-11).
+
+- `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
+  the incompressible and compressible solvers; validated against OpenFOAM
+  v1912 on squareBend with a p0 ramp.
+- `flowRateInletVelocity` with `massFlowRate` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases: the flow rate is divided by the patch sum of the
+  density field (`rho` entry, default rho), with a uniform or extrapolated
+  profile; validated against OpenFOAM v1912 on squareBend (~2e-8).
+- Compressible solvers: `totalPressure` on the pressure (density, psi and
+  isentropic forms) and the `rhoConst` and `incompressiblePerfectGas`
+  equations of state with `heRhoThermo`, validated against OpenFOAM v1912.
+- All RAS and LES models with compressible flow (rhoSimpleFoam,
+  rhoPimpleFoam): RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f,
+  kEpsilonPhitF, kOmega, kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras,
+  Smagorinsky, WALE, kEqn and the Spalart-Allmaras and k-omega SST DES
+  variants, each validated against OpenFOAM v1912 with a must-fail control.
+- fvOptions in `interFoam` cases, applied to the momentum equation in the
+  density-weighted form `fvOptions(rho, U)`. Porosity and momentum sources
+  match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused
+  in `interFoam` cases: OpenFOAM's own `interFoam` diverges on its MRF
+  tutorial, so there is nothing to validate against yet.
+- `timeVaryingAlphaContactAngle` and `dynamicAlphaContactAngle` walls in
+  `interFoam` cases, validated against OpenFOAM v1912 on capillaryRise
+  (~2e-12 and ~4e-12).
+- Local time stepping with a turbulence model in `interFoam` cases: the
+  model's equations take the per-cell time step (`localEuler` in
+  `fvm::ddt`). Validated on the RAS damBreak tutorial (~4e-9).
+- Decomposed `interFoam` runs are now validated: damBreak (laminar and RAS)
+  and capillaryRise on 3 and 4 processes match OpenFOAM's decomposed
+  `interFoam` (~2e-8) and VelaCFD's serial run (~1e-11), in
+  `tests/parallel/parallel_validation.sh`.
+- Local time stepping (`localEuler`) in `interFoam` cases. The per-cell time
+  step comes from the flow and interface Courant numbers, then is smoothed,
+  spread, swept and damped as in OpenFOAM. Validated against OpenFOAM v1912
+  on damBreak (~5e-8 after 30 steps).
+- Turbulence in `interFoam` cases: the incompressible RAS and LES models
+  run on the mixture viscosity. Validated against OpenFOAM v1912 on the RAS
+  damBreak tutorial with kEpsilon and with kOmegaSST (~1e-8 to 2e-8).
+- `constantAlphaContactAngle` walls in `interFoam` cases (with the `none`,
+  `gradient`, `zeroGradient` and `alpha` limits), validated against OpenFOAM
+  v1912 on the capillaryRise tutorial (~2e-12 after 275 steps, and ~1e-12
+  over the first 1000 steps).
+- Two-phase volume-of-fluid flow: `interFoam` cases run with `vela`
+  (laminar). Alpha transport with interface compression, kept bounded by
+  MULES (explicit, or semi-implicit with `MULESCorr`), with alpha
+  sub-cycling. Also mixture properties, surface tension (continuum surface
+  force) and `p_rgh` with gravity under PISO/PIMPLE, plus `maxAlphaCo`
+  time-step control. Validated against OpenFOAM v1912 on damBreak and four
+  variants, with must-fail and determinism gates (docs/multiphase.md).
+  `totalPressure` now uses `rho` in cases where pressure is in Pa.
+- Energy fvOptions for `rhoSimpleFoam`/`rhoPimpleFoam`: `limitTemperature`,
+  `fixedTemperatureConstraint`, `buoyancyEnergy` and `viscousDissipation`, validated against
+  OpenFOAM v1912 with must-fail controls.
+- fvOptions and MRF in `rhoSimpleFoam` and `rhoPimpleFoam` cases: options
+  act on the momentum, energy and turbulence equations with OpenFOAM's
+  density-weighted forms, MRF zones add `rho Omega x U` and make the mass
+  flux relative with the face density; the option fields (`rotorForce`) and
+  states (`meanVelocityForce`) are written. Validated against OpenFOAM
+  v1912 on six cases, including the `rhoPimpleFoam/RAS/mixerVessel2D`
+  tutorial, each with a must-fail control. Coordinate systems accept
+  `rotation { type none; }`.
+- fvOptions `patchMeanVelocityForce`, `radialActuationDiskSource`,
+  `buoyancyForce`, `acousticDampingSource` and
+  `tabulatedAccelerationSource`, and the `readFields`
+  function object (volume scalar and vector fields, e.g. the `URef` of
+  acoustic damping), each validated against OpenFOAM v1912 with a must-fail
+  control.
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -42,9 +208,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another processor. Validated against OpenFOAM v1912 on pitzDailyMapped
   (kEqn LES), serial and on 10 processors.
 - Decomposed runs with cyclics split between processors (`processorCyclic`
-  patches of translational cyclics), including wall distance across them.
-  Validated on the periodic channel and the cyclic ducts cut across their
-  cyclics. Rotational ones are refused.
+  patches, translational and rotational), including wall distance across
+  them. Validated on the periodic channel, the cyclic ducts and the
+  rotational pipeCyclic sector (k-epsilon on 2 and 4 processors, k-omega
+  SST on 4) cut across their cyclics.
 - Decomposed runs with `cyclicAMI` pairs split between processors: the
   overlap weights come from both halves gathered on every process, and the
   ghosts are filled by a weighted halo exchange (GAMG coarsening and the
@@ -94,6 +261,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
   (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
   validated against OpenFOAM v1912 serial and decomposed.
+- Function objects in the compressible solvers: `MachNo`, `wallHeatFlux`,
+  and `yPlus` and `wallShearStress` (in Pa), validated against OpenFOAM
+  v1912 on a rhoPimpleFoam cavity with heated walls, laminar and kOmegaSST
+  (wallHeatFlux adds alphat). `-postProcess`
+  of compressible cases now reads T and rho at every time. `CourantNo`,
+  `PecletNo` and `pressure` use the mass flux and rho there (they were
+  computed as if incompressible), and `-func totalPressureCompressible` is
+  accepted.
+- `flowType`, `lambVector` and `PecletNo` function objects, validated against
+  OpenFOAM v1912.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -168,8 +345,152 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
   OpenFOAM v1912.
 
+### Changed
+
+- The single-kernel PCG for small systems copies all its per-cell data
+  (residual, diagonals, colour order and row layout) into shared memory
+  where the GPU allows it (opt-in shared memory, e.g. up to ~2900 cells on
+  an A100), so each step of its loop waits on global memory only for the
+  coefficients. Same results bit for bit; `VELA_PCG_FUSE_SHARED=0` keeps
+  the previous kernel. interFoam, rhoCentralFoam and the multi-region
+  solver reuse the same device blocks every time step, as the other
+  solvers do, so more of their launch sequences replay as CUDA graphs.
+- GAMG on vector equations (e.g. `U` in `rhoSimpleFoam` squareBend) sums
+  the coarse off-diagonal coefficients once for all components and then
+  only updates the coarse diagonals, computes all initial residuals in two
+  reductions, and queues the components' solves without waiting for the
+  device in between. The coarsest-level inverse (up to 40 cells) runs in
+  shared memory. Same results bit for bit.
+- PCG on small systems (up to 2560 cells, e.g. tutorial-size `interFoam`
+  and `pimpleFoam` cases) runs its whole solve as one GPU kernel, with the
+  direction and preconditioned residual in shared memory. Same results
+  bit for bit; interFoam damBreak goes from 8.2 to 6.0 ms per time step on
+  an A100 (level with brae). `VELA_PCG_FUSE_CELLS=0` turns it off.
+
+- Fewer host waits per time step in transient solvers: the Courant
+  number, continuity errors and the interFoam phase-fraction log each take
+  one reduction instead of two to six, the Courant number is no longer
+  computed twice per step for `adjustTimeStep`, and every linear solver
+  computes its normalisation factor and initial residual in one reduction.
+  About 24 fewer host waits per interFoam step. Results are bit-identical.
+- smoothSolver works on colour-ordered copies of its vectors from 65,536
+  cells on (`VELA_GS_PERMUTE_CELLS`, 0 disables), so each colour of a
+  Gauss-Seidel sweep reads and writes consecutive memory; its residual sums
+  still run in cell order. Its residual pass keeps the row sums in
+  registers, and a matrix builds its row-ordered and colour-ordered
+  coefficient copies in one pass. Results are bit-identical.
+- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
+  instead of one per colour (about 6). With face-area agglomeration and the
+  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
+  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
+  restores multicolour sweeps.
+- Faces of `empty` patches (about half of all faces in a 2D case) are no
+  longer evaluated: empty patch conditions set no values or coefficients,
+  and face loops stop before a trailing empty patch (the usual blockMesh
+  layout). Patch function objects (forces, ...) skip empty patches, as
+  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
+  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
+  unset value is read.
+- The momentum equation computes grad(U) once for its convection, stress
+  and non-orthogonal laplacian terms (three times before), and each
+  turbulence transport equation shares grad(k), grad(epsilon), ... between
+  convection and laplacian. Results are bit-identical.
+- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
+  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
+  so neighbouring threads read neighbouring memory. Same entries in the
+  same order: results are bit-identical.
+- Equation matrices fill, add and negate their boundary coefficients only
+  up to the trailing empty-patch faces (half of all faces in a 2D case),
+  and the explicit stress term no longer pre-fills its tensor field.
+  Results are bit-identical.
+- Fewer small kernels and host waits per iteration in turbulence models:
+  uniform patch parameters (fixedValue, calculated, zeroGradient,
+  fixedGradient, inletOutlet) stay implicit instead of being filled per
+  patch; `bound()` checks cells and boundary faces in one reduction;
+  implicit Sp/SuSp source terms are added in place
+  (`FvMatrix::addSp`/`addSuSp`) instead of through a whole matrix. Results
+  are bit-identical.
+- Equation matrices are created, added, subtracted and negated with one
+  kernel each instead of one per coefficient array (up to eight), and the
+  remaining turbulence models (LaunderSharmaKE, kEpsilonPhitF, v2f) add
+  their Sp/SuSp terms in place. Bit-identical.
+- Setting the pressure reference cell is one kernel instead of two values
+  copied to the host and back (two host waits per pressure solve in
+  closed domains). Bit-identical.
+- Gauss-Seidel sweeps read each component's still-iterating flag once per
+  row instead of once per coefficient, and are specialised for one, two
+  and three components. Bit-identical.
+- Automatic CUDA graphs on meshes of up to 300000 cells: kernel launches
+  are queued and flushed in order before anything that needs the device,
+  and a launch sequence that repeats exactly (same kernels, sizes, pointers
+  and values) is recorded as a CUDA graph once and replayed after that. On
+  pitzDaily every launch outside the solver loops repeats from the second
+  iteration on. Bit-identical by construction. `VELA_AUTO_GRAPH=0` turns it
+  off (see `docs/architecture.md`).
+- smoothSolver computes the normalisation factors and initial residuals of
+  all components with two reductions (host waits) instead of three per
+  component. Same values.
+- Boundary evaluation and the value/gradient coefficients launch one kernel
+  for each run of up to 8 plain mixed-type patches (fixedValue,
+  zeroGradient, calculated, inletOutlet, ...) instead of one per patch.
+  Bit-identical.
+- GPU reductions combine their per-block partial sums in parallel (one
+  thread did it, ~200 us per million-cell sum): 11% faster per iteration
+  at 1M cells.
+
 ### Fixed
 
+- `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
+  patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
+  them. Open-outlet cases with gravity and a compressible gas were off by
+  up to 4% after the first momentum predictor.
+- `inletOutlet` and `outletInlet`, between their first update with a flux
+  and their first evaluation, take their normal gradient from their
+  coefficients, as OpenFOAM, rather than from the file's `value` (an outlet
+  whose stored value differs from the cell next to it skewed the first
+  step's velocity gradient).
+- A relaxation factor given by a regular-expression key (such as
+  `"(k|epsilon|R)" 0.7;`) stopped the run with "keyword not found" unless
+  a `".*"` key also matched; it is now applied.
+- `fixedGradient` patches (`fixedFluxPressure` included) report their
+  gradient as their snGrad, as OpenFOAM does, also after a field
+  relaxation blended their values.
+- The p_rgh corrector relaxes the boundary values of `p_rgh` with its cells
+  and corrects U with the flux of the relaxed pressure, as OpenFOAM does
+  (it matters when `p_rgh` has a relaxation factor).
+- GAMG `faceAreaPair` agglomeration weighs faces as OpenFOAM does
+  (|Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|, which breaks ties between faces of
+  equal area by direction). With plain face areas the aggregates on
+  uniform block meshes differed from OpenFOAM's: the v1912 squareBend
+  tutorial with its own fvSolution (GAMG, relTol 0.1) drove epsilon
+  negative at iteration 3 and stopped at iteration 4. It now converges
+  (153 iterations, no bounding). The plain areas stay available as
+  `faceAreaWeights magnitude` (fewer V-cycles on some meshes).
+- `plane` surfaces cut the cells OpenFOAM v1912 cuts when the plane runs
+  along cell faces or through mesh points (one polygon per face, from the
+  lower-numbered cell), not the cells on one side only.
+- The pressure flux correction (`ddtCorr`) under `CrankNicolson` time
+  stepping now matches OpenFOAM: its off-centred history of U and phi is
+  advanced on every pressure corrector, as OpenFOAM does. The cavity gate is
+  back to the 1e-6 tolerance (fields agree to ~1e-12) and the approximation
+  notice is gone.
+- `flowRateInletVelocity` with `massFlowRate` in compressible cases no
+  longer replaces the stored `value` at start-up (OpenFOAM keeps it until
+  the first update).
+- The energy boundary conditions derived from a mixed or fixedGradient
+  temperature (`mixedEnergy`, `gradientEnergy`) no longer add
+  `deltaCoeffs*(he(Tw) - he(T_cell))` to the gradient: OpenFOAM v1912
+  evaluates that term with the wall temperature on both sides, so it is
+  zero for a pure mixture. Affects `rhoSimpleFoam`/`rhoPimpleFoam` with a
+  fixedGradient temperature or a mixed one with a partial value fraction.
+- `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
+  model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,
+  0.22 for v2f and kEpsilonPhitF), instead of the condition's own entry.
+- kOmegaSSTLM uses the cell viscosity, not a constant one.
+- `meanVelocityForce` re-evaluates the velocity boundary values after its
+  correction, as OpenFOAM does; this matters when the selection touches a
+  boundary.
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,
@@ -185,6 +506,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   velocity now matches OpenFOAM to round-off instead of about 1%. This also
   makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
   validation), so it is no longer reported as approximated.
+- Field relaxation of the pressure blends its boundary values with the
+  previous iteration (as OpenFOAM does) instead of re-evaluating them, so
+  `freestreamPressure` (whose blend moves with the velocity) now matches
+  OpenFOAM and is no longer reported as approximated.
 - `bound()` no longer changes the values of fixedValue patches (OpenFOAM
   ignores the assignment there), and a field file without an entry for an
   empty patch gets an empty patch field, as in OpenFOAM.
@@ -277,29 +602,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
   `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
   coarser the level, OpenFOAM's defaults 1 and 4).
-- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
-  instead of one per colour (about 6). With face-area agglomeration and the
-  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
-  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
-  restores multicolour sweeps.
-- Faces of `empty` patches (about half of all faces in a 2D case) are no
-  longer evaluated: empty patch conditions set no values or coefficients,
-  and face loops stop before a trailing empty patch (the usual blockMesh
-  layout). Patch function objects (forces, ...) skip empty patches, as
-  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
-  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
-  unset value is read.
-- The momentum equation computes grad(U) once for its convection, stress
-  and non-orthogonal laplacian terms (three times before), and each
-  turbulence transport equation shares grad(k), grad(epsilon), ... between
-  convection and laplacian. Results are bit-identical.
-- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
-  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
-  so neighbouring threads read neighbouring memory. Same entries in the
-  same order: results are bit-identical.
-- GPU reductions combine their per-block partial sums in parallel (one
-  thread did it, ~200 us per million-cell sum): 11% faster per iteration
-  at 1M cells.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200
