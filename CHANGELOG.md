@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- sonicFoam cases (`velaSonic`, or `vela` with `application sonicFoam`):
+  transient trans-sonic and supersonic gas flow with the transonic
+  pressure equation, laminar and turbulent. Validated against OpenFOAM
+  v1912 on the shockTube, forwardStep and prism tutorials (new gate
+  `tests/compressible/sonic_validation.sh`).
+- `supersonicFreestream` velocity condition (Prandtl-Meyer turning of a
+  supersonic far field).
 - rhoCentralFoam local time stepping (`localEuler`, rDeltaT from the
   central-scheme wave speeds with `maxCo`, `maxDeltaT` and
   `rDeltaTSmoothingCoeff`) and JANAF thermodynamics (`thermo janaf`,
@@ -469,6 +476,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at 1M cells.
 
 ### Fixed
+
+- The pressure flux of the transonic pressure equation (rhoSimpleFoam,
+  rhoPimpleFoam and sonicFoam cases) no longer includes the explicit
+  correction of a corrected convection scheme (`linearUpwind`, `LUST`) on
+  `div(phid,p)`: OpenFOAM adds that correction as a source only.
+- Boundary conditions that name a flux (`phi` keyword: `inletOutlet`,
+  `waveTransmissive`, ...) read that flux inside a convection term that
+  convects with another one (sonicFoam's `div(phid,p)`), as OpenFOAM does.
 
 - rhoCentralFoam: after the density update the wedge and symmetry patches
   of rho take the new cell values (OpenFOAM's solve corrects them), so

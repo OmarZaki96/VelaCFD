@@ -847,6 +847,7 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
     const FvView v = ctx.view();
     PatchUpdateArgs args;
     args.phiBoundary = phi.boundaryData();
+    args.phiName = phi.name().c_str();
     // Coefficients only: the stored boundary values stay as they are until
     // psi is next evaluated, as in OpenFOAM (fvPatchField::updateCoeffs).
     psi.updateCoeffs(args);
@@ -887,8 +888,11 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
             });
     }
 
+    // OpenFOAM adds the explicit scheme correction as a source
+    // (fvm += fvc::surfaceIntegrate(phi*correction)), not as the matrix's
+    // faceFluxCorrection, so fvMatrix::flux() leaves it out.
     if (corr) {
-        Array<T>& ffc = M.faceFluxCorrection();
+        Array<T> ffc(ctx.nFaces());
         T* pf = ffc.data();
         const T* pc = corr->data();
         const scalar* pphi = phi.values().data();

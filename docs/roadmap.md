@@ -152,7 +152,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   time stepping and the rarefied-gas walls (`maxwellSlipU`,
   `smoluchowskiJumpT`) done; the biconic25-55Run35 tutorial runs but still
   differs by about 6e-8 per step next to the axis of its warped wedge.
-  Next `sonicFoam` and `rhoPorousSimpleFoam`.
+- `sonicFoam` cases with the `supersonicFreestream` condition: done,
+  validated on the shockTube, forwardStep and prism tutorials. Next
+  `rhoPorousSimpleFoam`.
 
 ## Later
 

@@ -1,4 +1,4 @@
-# Compressible solvers: rhoSimpleFoam, rhoPimpleFoam and rhoCentralFoam
+# Compressible solvers: rhoSimpleFoam, rhoPimpleFoam, sonicFoam and rhoCentralFoam
 
 `vela` runs `rhoSimpleFoam` and `rhoPimpleFoam` cases with the pressure-based
 compressible solvers `velaRhoSimple` and `velaRhoPimple`. They follow
@@ -10,6 +10,7 @@ linear solvers are converged tightly. `phi` is the mass flux.
 |---|---|---|---|
 | `velaRhoSimple` | `rhoSimpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`), transonic | `SIMPLE` |
 | `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
+| `velaSonic` | `sonicFoam` | transient PIMPLE, transonic pressure equation, internal energy | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
 
 ```bash
@@ -177,6 +178,64 @@ the turbulent cases also compare the model's fields, nut and alphat):
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output
 (identical bytes) and once with As changed by one ULP (different bytes).
+
+## sonicFoam: trans-sonic and supersonic gas flow
+
+`velaSonic` (or `vela` with `application sonicFoam`) follows OpenFOAM
+v1912's sonicFoam: psiThermo (`hePsiThermo`) in internal energy, the
+continuity equation solved once at the start of each time step, then the
+PIMPLE loop of momentum, energy and nCorrectors pressure correctors in the
+transonic form
+
+    ddt(psi, p) + div(phid, p) - laplacian(rho rAU, p) = 0,
+    phid = interpolate(psi) (flux(HbyA) + rhorAUf ddtCorr(rho, U, phi)/interpolate(rho)),
+
+followed by the continuity equation, the continuity errors and the velocity
+correction. As in OpenFOAM, sonicFoam has no pressure limits,
+`fixedFluxPressure` constraint or relaxation of p, keeps the time step fixed
+(`adjustTimeStep` is reported as ignored), starts from rho = thermo.rho()
+(a `rho` file is not read) and does not write rho. psi's old-time level is
+created by its first use in the first pressure equation, after the first
+energy equation, as in OpenFOAM.
+
+Refused by name until implemented: time schemes other than Euler, MRF
+zones, fvOptions on the pressure equation. Laminar, RAS and LES models
+work as in rhoPimpleFoam.
+
+`supersonicFreestream` (velocity): a mixed condition for supersonic far
+fields that turns the cell velocity by the Prandtl-Meyer angle for the
+local pressure (expansion where p >= pInf, compression where p < pInf) from
+the freestream `UInf`, `pInf`, `TInf` and `gamma`; outflow faces where the
+result is subsonic become zero-gradient. As OpenFOAM, it stops with an
+error for a subsonic freestream or a subsonic inflow.
+
+### Validation
+
+`tests/compressible/sonic_validation.sh` runs the sonicFoam tutorials with
+OpenFOAM v1912 and `vela -strict`, every linear solver replaced by a tight
+PBiCGStab solve, and compares U, p, T and phi (and k, epsilon, nut and
+alphat for prism) to 1e-6 of the largest value (in practice 1e-12):
+
+| Case | Covers |
+|---|---|
+| shockTube (to t = 0.007, 700 steps) | setFields initial state, the tutorial's limitedLinear schemes |
+| forwardStep (to t = 0.05) | Mach 3 over a step, nOuterCorrectors 2; e, K and div(phiv,p) with linearUpwind |
+| prism (to t = 1e-4, 200 steps) | k-epsilon with wall functions, compressible::alphatWallFunction, `supersonicFreestream` far field, `waveTransmissive` outlet, limitedLinearV |
+
+Two tutorial settings are changed where a round-off difference from the
+linear solvers would switch a discrete decision: forwardStep starts from a
+uniform field, where the limitedLinear limiter of e, K and div(phiv,p)
+depends on the sign of round-off-sized differences (with the tutorial's
+schemes the fields differ by about 1e-7 after the first step), and prism's
+far-field walls are parallel to the flow, so their flux is round-off with
+a random sign, which flips the inletOutlet conditions of k and epsilon
+(zeroGradient in the gate). forwardStep is chaotic after about t = 0.07.
+Each comparison has a must-fail control (Cp x 1.001 must fail).
+
+The nacaAirfoil tutorial (k-epsilon on a converted STAR-CD mesh) runs and
+agrees to about 1e-8 in U, p and T after 50 steps, but epsilon in the
+wake cells behind the trailing edge differs by about 3e-7 from the first
+step (the same under rhoPimpleFoam), so it is not in the gate yet.
 
 ## rhoCentralFoam: density-based central schemes
 

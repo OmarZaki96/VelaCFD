@@ -26,8 +26,8 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 
 `vela` reads `application` from `system/controlDict` and runs the matching
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s, `rhoSimpleFoam`, `rhoPimpleFoam` and
-`rhoCentralFoam` with the compressible solvers
+and `icoFoam` with `velaPimple`'s, `rhoSimpleFoam`, `rhoPimpleFoam`,
+`sonicFoam` and `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `compressibleInterFoam` with the
 compressible two-phase solver
 ([multiphase.md](multiphase.md#compressibleinterfoam-cases)),

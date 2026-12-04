@@ -5,6 +5,7 @@
 // Pressure-based compressible solvers reading OpenFOAM cases:
 //   RhoSimpleSolver  steady SIMPLE / SIMPLEC     (rhoSimpleFoam equivalent)
 //   RhoPimpleSolver  transient PISO / PIMPLE     (rhoPimpleFoam equivalent)
+//   SonicSolver      transient PIMPLE, transonic (sonicFoam equivalent)
 // with the energy equation in sensible enthalpy or internal energy, the
 // thermophysical models of vela/thermo/fluid_thermo.hpp, the transonic
 // formulation and OpenFOAM's pressure limits (pressureControl). phi is the
@@ -219,6 +220,7 @@ protected:
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi
+    bool writeRho_ = true;  // sonicFoam does not write rho
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
     TimeLevels<scalar> rho0_, K0_, he0_, p0_;
@@ -265,6 +267,28 @@ public:
 private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+};
+
+// sonicFoam: transient PIMPLE for trans-sonic and supersonic gas flow, in
+// internal energy with psiThermo. The continuity equation is solved once at
+// the start of each time step, and the pressure equation is always in the
+// transonic form ddt(psi, p) + div(phid, p) - laplacian(rho rAU, p) with
+// phid = interpolate(psi)*(flux(HbyA) + rhorAUf ddtCorr / interpolate(rho)),
+// without pressure limits, relaxation or flux constraints. The time step
+// is fixed (sonicFoam never adjusts it) and rho is not written.
+class SonicSolver : public CompressibleSolver {
+public:
+    SonicSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void step();
+    // pEqn.H of sonicFoam (public for nvcc device lambdas).
+    void correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+
+private:
+    // Old level of psi, created by its first use in the pressure equation
+    // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
+    // first energy equation).
+    TimeLevels<scalar> psi0_;
 };
 
 }  // namespace vela::solvers

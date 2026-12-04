@@ -10,6 +10,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
 #include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
@@ -1498,6 +1499,106 @@ void SmoluchowskiJumpTPatchField::updateCoeffs(const PatchUpdateArgs&) {
     smoluchowskiKernel(ctx_.mesh().view(), start_, size_, accommodationCoeff_, gamma_, Pr_, patchValues(psiName_),
                        patchValues(muName_), patchValues(rhoName_), Twall_.data(), refValue().data(),
                        refGrad().data(), valueFraction().data());
+}
+
+namespace {
+PatchFieldSpec<Vec3> supersonicSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "supersonicFreestream");
+    // As OpenFOAM's constructor: refValue = the value (or the cell values),
+    // refGrad 0, valueFraction 1.
+    s.refValue = s.value.empty() ? std::vector<Vec3>{Vec3{}} : s.value;
+    s.refGradient = {Vec3{}};
+    s.valueFraction = {scalar(1)};
+    for (const char* key : {"refValue", "refGradient", "valueFraction"})
+        if (const io::Entry* e = d.findEntry(key)) e->markUsed();
+    return s;
+}
+
+// Returns the number of faces with an unphysical subsonic inflow.
+scalar supersonicFreestreamKernel(const FvMeshView m, label start, label n, Vec3 UInf, scalar pInf, scalar gamma,
+                                  scalar MachInf, const Vec3* Uc, const scalar* pp, const scalar* psi, Vec3* Up,
+                                  scalar* vf) {
+    const Vec3 UInfHat = UInf / mag(UInf);
+    const scalar nuMachInf =
+        std::sqrt((gamma + 1) / (gamma - 1)) * std::atan(std::sqrt((gamma - 1) / (gamma + 1) * (MachInf * MachInf - 1))) -
+        std::atan(MachInf * MachInf - 1);
+    return parallel_sum<scalar>(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 U = Uc[m.owner[f]];
+            const Vec3 nnInfHat = cross(UInfHat, nf);
+            const Vec3 nHatInf = cross(nnInfHat, UInfHat);
+            const Vec3 Un = nHatInf * dot(nHatInf, U);
+            const Vec3 Ut = U - Un;
+            vf[i] = 1;
+            scalar bad = 0;
+            if (pp[i] >= pInf) {  // outflow
+                const scalar fpp = std::sqrt(MachInf * MachInf - 1) / (gamma * (MachInf * MachInf)) * mag(Ut) *
+                                   std::log(pp[i] / pInf);
+                Up[i] = Ut + fpp * nHatInf;
+                const scalar Mach = mag(Up[i]) / std::sqrt(gamma / psi[i]);
+                if (Mach <= 1) {  // subsonic
+                    Up[i] = U;
+                    vf[i] = 0;
+                }
+            } else {  // inflow
+                const scalar Mach = std::sqrt((2 / (gamma - 1)) * (1 + ((gamma - 1) / 2) * (MachInf * MachInf)) *
+                                                  std::pow(pp[i] / pInf, (1 - gamma) / gamma) -
+                                              2 / (gamma - 1));
+                if (Mach > 1) {
+                    const scalar nuMachf = std::sqrt((gamma + 1) / (gamma - 1)) *
+                                               std::atan(std::sqrt((gamma - 1) / (gamma + 1) * (Mach * Mach - 1))) -
+                                           std::atan(Mach * Mach - 1);
+                    const scalar fpp = (nuMachInf - nuMachf) * mag(Ut);
+                    Up[i] = Ut + fpp * nHatInf;
+                } else {
+                    bad = 1;
+                }
+            }
+            return bad;
+        });
+}
+}  // namespace
+
+SupersonicFreestreamPatchField::SupersonicFreestreamPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, supersonicSpec(ctx, patchi, spec), "supersonicFreestream") {
+    const io::Dictionary& d = *spec.dict;
+    valueGiven_ = !spec.value.empty();
+    TName_ = word(d, "T", "T");
+    pName_ = word(d, "p", "p");
+    psiName_ = word(d, "psi", "thermo:psi");
+    UInf_ = options_detail::readDimensionedVector(d, "UInf");
+    pInf_ = static_cast<scalar>(d.get<double>("pInf"));
+    TInf_ = static_cast<scalar>(d.get<double>("TInf"));
+    gamma_ = static_cast<scalar>(d.get<double>("gamma"));
+    if (pInf_ < scalar(1e-15))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) +
+                                 ": supersonicFreestream has an unphysical pInf (pInf <= 0)");
+}
+
+void SupersonicFreestreamPatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    const scalar* T = patchValues(TName_);
+    const scalar* p = patchValues(pName_);
+    const scalar* psi = patchValues(psiName_);
+    // R = 1/(psi T) on the patch's first face.
+    scalar psi0 = 0, T0 = 0;
+    mem::copyBackendToHost(&psi0, psi, sizeof(scalar));
+    mem::copyBackendToHost(&T0, T, sizeof(scalar));
+    const scalar R = scalar(1) / (psi0 * T0);
+    const scalar MachInf = mag(UInf_) / std::sqrt(gamma_ * R * TInf_);
+    if (MachInf < 1)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": supersonicFreestream needs a supersonic freestream (MachInf < 1)");
+    const Vec3* Uc = static_cast<const Vec3*>(args.internal);
+    if (!Uc) throw std::runtime_error("supersonicFreestream: the cell values are needed");
+    const scalar bad = supersonicFreestreamKernel(ctx_.mesh().view(), start_, size_, UInf_, pInf_, gamma_, MachInf,
+                                                  Uc, p, psi, refValue().data(), valueFraction().data());
+    if (bad > 0)
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": supersonicFreestream: unphysical subsonic inflow has been generated");
 }
 
 // ---------------------------------------------------------- instantiation

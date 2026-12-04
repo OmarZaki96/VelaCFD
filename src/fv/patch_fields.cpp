@@ -80,8 +80,9 @@ PatchField<T>::PatchField(const FvContext& ctx, label patchi) : ctx_(ctx), patch
 
 template <class T>
 const scalar* PatchField<T>::patchFlux(const PatchUpdateArgs& args, const std::string& phiName) const {
-    if (args.phiBoundary) return args.phiBoundary + bstart_;
+    if (args.phiBoundary && (!args.phiName || phiName == args.phiName)) return args.phiBoundary + bstart_;
     const SurfaceField<scalar>* phi = ctx_.registry().surfaceScalar(phiName);
+    if (!phi && args.phiBoundary) return args.phiBoundary + bstart_;
     if (!phi) {
         throw std::runtime_error("patch " + ctx_.patches()[patchi_].name + " (" + type() + "): flux field '" + phiName +
                                  "' is not available");
@@ -585,6 +586,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "partialSlip (vectors)",
             "maxwellSlipU",
             "smoluchowskiJumpT",
+            "supersonicFreestream",
             "pressureInletOutletVelocity",
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
@@ -784,9 +786,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
         if (t == "maxwellSlipU") return std::make_unique<MaxwellSlipUPatchField>(ctx, patchi, spec);
+        if (t == "supersonicFreestream")
+            return std::make_unique<SupersonicFreestreamPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU")
+            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

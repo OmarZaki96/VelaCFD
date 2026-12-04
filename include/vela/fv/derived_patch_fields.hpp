@@ -109,6 +109,24 @@ private:
     long long startIndex_ = 0;
 };
 
+// supersonicFreestream (velocity, sonicFoam/rhoCentralFoam far fields): a
+// mixed condition that turns the velocity by the Prandtl-Meyer angle for
+// the local pressure: outflow faces (p >= pInf) expand, inflow faces
+// compress, from the freestream state UInf, pInf, TInf and gamma (keywords
+// T, p, psi name the fields). Subsonic outflow faces become zero-gradient.
+class SupersonicFreestreamPatchField : public MixedPatchField<Vec3> {
+public:
+    SupersonicFreestreamPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    std::string TName_, pName_, psiName_;
+    Vec3 UInf_{};
+    scalar pInf_ = 0, TInf_ = 0, gamma_ = 0;
+};
+
 // smoluchowskiJumpT (rarefied gas walls, rhoCentralFoam): mixed with
 //   C2 = mu/rho sqrt(psi pi/2) 2 gamma/(Pr (gamma + 1)) (2 - sigma)/sigma,
 //   valueFraction = 1/(1 + deltaCoeffs C2), refValue = Twall, refGrad 0.
