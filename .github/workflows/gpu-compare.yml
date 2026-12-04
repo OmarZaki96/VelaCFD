@@ -103,6 +103,7 @@ jobs:
           cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
             -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
+          cmake --build /opt/vela/build -j"$(nproc)" --target vela_cli || echo "no vela_cli target (older ref)"
           for ref in $VELA_ALT_REFS; do
             apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
             mkdir -p "/opt/vela/src-$ref" && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$ref" |
@@ -125,6 +126,7 @@ jobs:
         run: |
           mkdir -p /opt/vela/pkg/build
           cp /opt/vela/build/{velaSimple,velaPimple,velaRhoSimple,velaInter} /opt/vela/pkg/build/
+          [ ! -x /opt/vela/build/vela ] || cp /opt/vela/build/vela /opt/vela/pkg/build/
           dirs="build"
           for ref in $VELA_ALT_REFS; do
             mkdir -p "/opt/vela/pkg/build-$ref"

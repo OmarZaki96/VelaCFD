@@ -36,7 +36,7 @@ runOne() {
   kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
   maxsteps=$(awk -v n="$name" '$1==n{print $3}' /opt/vela/cases/cases.txt)  # stop after N steps (optional)
   local cmd app
-  case $kind in transient) app=velaPimple ;; rhosimple) app=velaRhoSimple ;; inter) app=velaInter ;; *) app=velaSimple ;; esac
+  case $kind in transient) app=velaPimple ;; rhosimple) app=velaRhoSimple ;; inter) app=velaInter ;; cli) app=vela ;; *) app=velaSimple ;; esac
   case $code in
     vela) cmd="$VELA_BIN/$app -case $w" ;;
     brae) cmd="stdbuf -oL -eL /opt/brae/bin/brae -case $w" ;;  # line-buffered: brae block-buffers a pipe  # run with libcuda preloaded (see below)
@@ -199,6 +199,7 @@ while read -r name kind _; do
   case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
   case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
   has brae || continue
+  [ "$kind" = cli ] && continue   # `vela` CLI cases: no brae equivalent wired up
   # brae's pimpleFoam sweeps U/k/epsilon Gauss-Seidel on one CPU thread unless told not to.
   if [ "$kind" = transient ]; then runOne brae "$name" "" $BRAE_ENV BRAE_GS_HOST_SMOOTHER=0
   else runOne brae "$name" "" $BRAE_ENV; fi
