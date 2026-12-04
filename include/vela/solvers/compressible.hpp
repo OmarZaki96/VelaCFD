@@ -114,6 +114,8 @@ public:
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
+    void reloadExtraFields(const std::string& t) override;
     const io::Dictionary& algorithmDict() const;
 
     bool transient_ = false;

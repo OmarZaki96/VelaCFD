@@ -1127,7 +1127,8 @@ namespace vela::functionObjects {
 
 namespace {
 
-void courant(const FvMeshView m, const scalar* phi, scalar deltaT, scalar* Co) {
+// rho: per cell for a mass flux (compressible solvers), else null.
+void courant(const FvMeshView m, const scalar* phi, const scalar* rho, scalar deltaT, scalar* Co) {
     parallel_for(
         m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
@@ -1135,7 +1136,7 @@ void courant(const FvMeshView m, const scalar* phi, scalar deltaT, scalar* Co) {
                 const scalar f = phi[m.cellFaces[i]];
                 s += f < 0 ? -f : f;
             }
-            Co[c] = scalar(0.5) * s / m.V[c] * deltaT;
+            Co[c] = scalar(0.5) * s / (m.V[c] * (rho ? rho[c] : scalar(1))) * deltaT;
         });
 }
 
@@ -1143,9 +1144,14 @@ void halfMagSqr(label n, const Vec3* v, scalar* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = scalar(0.5) * magSqr(v[i]); });
 }
 
-// out = a * (p + b * 0.5|U|^2) + c
-void pressureKernel(label n, const scalar* p, const Vec3* U, scalar a, scalar b, scalar c, scalar* out) {
-    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a * (p[i] + b * scalar(0.5) * magSqr(U[i])) + c; });
+// out = a * (p + b * 0.5 rho |U|^2) + c, rho per element (null: 1).
+void pressureKernel(label n, const scalar* p, const Vec3* U, const scalar* rho, scalar a, scalar b, scalar c,
+                    scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar r = rho ? rho[i] : scalar(1);
+            out[i] = a * (p[i] + b * scalar(0.5) * r * magSqr(U[i])) + c;
+        });
 }
 
 }  // namespace
@@ -1156,7 +1162,12 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     if (kind == Kind::CourantNo) {
         phiName_ = dict.getOrDefault<std::string>("phi", "phi");
         resultName_ = dict.getOrDefault<std::string>("result", "Co");
-        io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
+        if (!host.compressible()) {
+            io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
+        } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+            throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") +
+                                     " (the density field is rho)");
+        }
         if (phiName_ != "phi") throw std::runtime_error(dict.path() + ": phi " + phiName_ + " is not a flux here");
     } else if (kind == Kind::enstrophy) {
         resultName_ = dict.getOrDefault<std::string>("result", "enstrophy");
@@ -1172,11 +1183,22 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
         }
         total_ = mode.rfind("total", 0) == 0;
         coeff_ = mode.find("Coeff") != std::string::npos;
-        const std::string rho = dict.getOrDefault<std::string>("rho", "rhoInf");
-        if (rho != "rhoInf") {
-            throw std::runtime_error(dict.path() + ": rho " + rho + " (incompressible solvers need rho rhoInf)");
+        const std::string rho = dict.getOrDefault<std::string>("rho", host.compressible() ? "rho" : "rhoInf");
+        if (host.compressible()) {
+            // p is in Pa: the static pressure is p itself and the dynamic
+            // pressure takes the density field (OpenFOAM v1912, matched
+            // black-box).
+            if (rho != "rho" && rho != "rhoInf") {
+                throw std::runtime_error(dict.path() + ": rho " + rho + " (rho or rhoInf)");
+            }
+            rhoField_ = rho == "rho";
+            rhoInf_ = rhoField_ ? dict.getOrDefault<double>("rhoInf", 1.0) : dict.get<double>("rhoInf");
+        } else {
+            if (rho != "rhoInf") {
+                throw std::runtime_error(dict.path() + ": rho " + rho + " (incompressible solvers need rho rhoInf)");
+            }
+            rhoInf_ = dict.get<double>("rhoInf");
         }
-        rhoInf_ = dict.get<double>("rhoInf");
         pRef_ = dict.getOrDefault<double>("pRef", 0.0);
         if (coeff_) {
             pInf_ = dict.get<double>("pInf");
@@ -1200,8 +1222,10 @@ void DerivedField::execute() {
     }
     fv::volScalarField& out = *result_;
     if (kind_ == Kind::CourantNo) {
-        courant(host_.context().mesh().view(), host_.phi().values().data(), static_cast<scalar>(host_.deltaT()),
-                out.internal().data());
+        const fv::volScalarField* rho = host_.compressible() ? host_.findScalarField("rho") : nullptr;
+        if (host_.compressible() && !rho) throw std::runtime_error("function object " + name_ + ": no field rho");
+        courant(host_.context().mesh().view(), host_.phi().values().data(), rho ? rho->internal().data() : nullptr,
+                static_cast<scalar>(host_.deltaT()), out.internal().data());
         out.correctBoundaryConditions();
         return;
     }
@@ -1216,16 +1240,24 @@ void DerivedField::execute() {
     }
     const fv::volScalarField* p = host_.findScalarField(pName_);
     if (!p) throw std::runtime_error("function object " + name_ + ": pressure field " + pName_ + " not found");
-    double a = rhoInf_, c = pRef_;
+    // Incompressible: rhoInf (p + 0.5|U|^2 [total]) + pRef. Compressible:
+    // p + 0.5 rho |U|^2 [total] + pRef, rho the field or rhoInf.
+    const bool comp = host_.compressible();
+    const fv::volScalarField* rhoF = comp && rhoField_ ? host_.findScalarField("rho") : nullptr;
+    if (comp && rhoField_ && !rhoF) throw std::runtime_error("function object " + name_ + ": no field rho");
+    double a = comp ? 1.0 : rhoInf_, c = pRef_;
+    double b = total_ ? 1.0 : 0.0;
+    if (comp && !rhoField_) b *= rhoInf_;
     if (coeff_) {
         const double pDyn = 0.5 * rhoInf_ * static_cast<double>(magSqr(UInf_));
         a /= pDyn;
         c = (pRef_ - pInf_) / pDyn;
     }
-    const scalar b = total_ ? scalar(1) : scalar(0);
-    pressureKernel(out.internal().size(), p->internal().data(), U.internal().data(), static_cast<scalar>(a), b,
+    pressureKernel(out.internal().size(), p->internal().data(), U.internal().data(),
+                   rhoF ? rhoF->internal().data() : nullptr, static_cast<scalar>(a), static_cast<scalar>(b),
                    static_cast<scalar>(c), out.internal().data());
-    pressureKernel(out.boundary().size(), p->boundary().data(), U.boundary().data(), static_cast<scalar>(a), b,
+    pressureKernel(out.boundary().size(), p->boundary().data(), U.boundary().data(),
+                   rhoF ? rhoF->boundary().data() : nullptr, static_cast<scalar>(a), static_cast<scalar>(b),
                    static_cast<scalar>(c), out.boundary().data());
 }
 

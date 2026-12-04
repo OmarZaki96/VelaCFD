@@ -175,6 +175,7 @@ public:
         return s_.turbulence_->findField(name);
     }
     bool compressible() const override { return s_.compressible_; }
+    const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -503,6 +504,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 const fv::volScalarField* f = turbulence_->findField(name);
                 if (f && case_.hasField(name, t)) load(const_cast<fv::volScalarField&>(*f), name);
             }
+            reloadExtraFields(t);
         }
         log_ << "\nTime = " << t << "\n\n" << std::flush;
         time_->forceWrite();
