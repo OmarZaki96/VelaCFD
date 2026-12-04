@@ -81,26 +81,31 @@ scalar faceDistance(const PolyMesh& mesh, label f, const Vec3& ctr, const Vec3& 
 constexpr scalar kSmall = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
 constexpr scalar kGreat = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
 
-// OpenFOAM wallPoint: nearest wall-face centre found so far and the squared
-// distance to it.
+// OpenFOAM wallPointData: nearest wall-face centre found so far, the
+// squared distance to it, and the data of that wall face (its unit normal,
+// as wallDist n, and a scalar, as wallPointYPlus's y*).
 struct WallPoint {
     Vec3 origin{0, 0, 0};
     scalar distSqr = -kGreat;
+    Vec3 normal{0, 0, 0};
+    scalar data = 0;
     bool valid() const { return distSqr > -kSmall; }
-    // wallPoint::update with FaceCellWave's propagation tolerance.
-    bool update(const Vec3& pt, const WallPoint& w2) {
+    // wallPoint::update with FaceCellWave's propagation tolerance; with a
+    // y+ cut-off (wallPointYPlus), points further than cutOff times the
+    // wall's y* are not taken over.
+    bool update(const Vec3& pt, const WallPoint& w2, scalar yPlusCutOff) {
         const scalar tol = scalar(0.01);
         const scalar dist2 = magSqr(pt - w2.origin);
-        if (!valid()) {
-            distSqr = dist2;
-            origin = w2.origin;
-            return true;
+        if (valid()) {
+            const scalar diff = distSqr - dist2;
+            if (diff < 0) return false;
+            if (diff < kSmall || (distSqr > kSmall && diff / distSqr < tol)) return false;
         }
-        const scalar diff = distSqr - dist2;
-        if (diff < 0) return false;
-        if (diff < kSmall || (distSqr > kSmall && diff / distSqr < tol)) return false;
+        if (yPlusCutOff > 0 && !(std::sqrt(dist2) / w2.data < yPlusCutOff)) return false;
         distSqr = dist2;
         origin = w2.origin;
+        normal = w2.normal;
+        data = w2.data;
         return true;
     }
     bool sameOrigin(const WallPoint& o) const {
@@ -149,7 +154,8 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
 }
 
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
-                                  const Couplings* couplings) {
+                                  const Couplings* couplings, bool withNormals, const std::vector<scalar>* wallData,
+                                  scalar yPlusCutOff) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -178,6 +184,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
         for (label f = p.start; f < p.start + p.size; ++f) {
             faceInfo[f].origin = Cf[f];
             faceInfo[f].distSqr = 0;
+            faceInfo[f].normal = geom.faceAreas[f] / mag(geom.faceAreas[f]);
+            if (wallData) faceInfo[f].data = (*wallData)[f - nIn];
             faceChanged[f] = 1;
             changedFaces.push_back(f);
         }
@@ -221,7 +229,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             }
             for (const auto& [f, w] : sent) {
                 if (faceInfo[f].sameOrigin(w)) continue;
-                if (faceInfo[f].update(Cf[f], w) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -249,18 +257,21 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     auto handleProcessors = [&]() {
         if (procs.empty()) return;
         std::vector<label> changed;
-        std::vector<Vec3> origin, dist;
+        std::vector<Vec3> origin, dist, normal;  // dist carries (distSqr, data, 0)
         for (const auto& p : procs) {
             for (label i = 0; i < p.size; ++i) {
                 const label f = p.start + i;
                 changed.push_back(faceChanged[f] ? 1 : 0);
                 origin.push_back(faceInfo[f].origin);
-                dist.push_back(Vec3{faceInfo[f].distSqr, 0, 0});
+                dist.push_back(Vec3{faceInfo[f].distSqr, faceInfo[f].data, 0});
+                normal.push_back(faceInfo[f].normal);
             }
         }
         const std::vector<label> rChanged = parallel::exchangeFaceLabels(procs, changed);
         const std::vector<Vec3> rOrigin = parallel::exchangeFaceVectors(procs, origin);
         const std::vector<Vec3> rDist = parallel::exchangeFaceVectors(procs, dist);
+        const std::vector<Vec3> rNormal =
+            withNormals ? parallel::exchangeFaceVectors(procs, normal) : std::vector<Vec3>(rDist.size());
         for (const auto& p : procs) {
             for (label i = 0; i < p.size; ++i) {
                 const std::size_t s = static_cast<std::size_t>(p.ghostStart + i);
@@ -268,9 +279,11 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 WallPoint w;
                 w.origin = rOrigin[s];
                 w.distSqr = rDist[s].x;
+                w.data = rDist[s].y;
+                w.normal = rNormal[s];
                 const label f = p.start + i;
                 if (faceInfo[f].sameOrigin(w)) continue;
-                if (faceInfo[f].update(Cf[f], w) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -289,7 +302,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
             for (label c : cs) {
                 if (c < 0 || cellInfo[c].sameOrigin(info)) continue;
-                if (cellInfo[c].update(C[c], info) && !cellChanged[c]) {
+                if (cellInfo[c].update(C[c], info, yPlusCutOff) && !cellChanged[c]) {
                     cellChanged[c] = 1;
                     changedCells.push_back(c);
                 }
@@ -303,7 +316,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
                 const label f = cFaces[k];
                 if (faceInfo[f].sameOrigin(info)) continue;
-                if (faceInfo[f].update(Cf[f], info) && !faceChanged[f]) {
+                if (faceInfo[f].update(Cf[f], info, yPlusCutOff) && !faceChanged[f]) {
                     faceChanged[f] = 1;
                     changedFaces.push_back(f);
                 }
@@ -324,6 +337,14 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     for (label c = 0; c < nC; ++c) d.cells[c] = cellInfo[c].valid() ? std::sqrt(cellInfo[c].distSqr) : kGreat;
     for (label f = nIn; f < nF; ++f)
         d.boundary[f - nIn] = faceInfo[f].valid() ? std::sqrt(faceInfo[f].distSqr) + kSmall : kGreat;
+    if (withNormals) {
+        d.normals.resize(static_cast<std::size_t>(nC));
+        for (label c = 0; c < nC; ++c) d.normals[c] = cellInfo[c].normal;
+    }
+    if (wallData) {
+        d.data.resize(static_cast<std::size_t>(nC));
+        for (label c = 0; c < nC; ++c) d.data[c] = cellInfo[c].data;
+    }
 
     // correctWalls: exact distances for the cells with a face on a wall
     // (cellDistFuncs::correctBoundaryFaceCells; the last wall face of a
@@ -355,8 +376,19 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 for (label j : pointFaces[mesh.face(f)[k]]) nbrs.push_back(j);
             const label c = mesh.owner[f];
             scalar dist = kGreat;
-            for (label j : nbrs) dist = std::min(dist, faceDistance(mesh, p.start + j, ctr[j], C[c]));
+            label nearest = -1;
+            for (label j : nbrs) {
+                const scalar dj = faceDistance(mesh, p.start + j, ctr[j], C[c]);
+                if (dj < dist) {
+                    dist = dj;
+                    nearest = p.start + j;
+                }
+            }
             d.cells[c] = dist;
+            // The normal comes from the cell's first wall face (OpenFOAM
+            // keeps the first nearest face it records for a cell).
+            if (withNormals && !found[c]) d.normals[c] = faceInfo[nearest].normal;
+            if (wallData && !found[c]) d.data[c] = faceInfo[nearest].data;
             found[c] = 1;
         }
     }
@@ -396,8 +428,17 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 for (label c : pointCells[pt]) {
                     if (found[c]) continue;
                     scalar dist = kGreat;
-                    for (label j : pointFaces[pt]) dist = std::min(dist, faceDistance(mesh, p.start + j, ctr[j], C[c]));
+                    label nearest = -1;
+                    for (label j : pointFaces[pt]) {
+                        const scalar dj = faceDistance(mesh, p.start + j, ctr[j], C[c]);
+                        if (dj < dist) {
+                            dist = dj;
+                            nearest = p.start + j;
+                        }
+                    }
                     d.cells[c] = dist;
+                    if (withNormals) d.normals[c] = faceInfo[nearest].normal;
+                    if (wallData) d.data[c] = faceInfo[nearest].data;
                     found[c] = 1;
                 }
             }

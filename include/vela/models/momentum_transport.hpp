@@ -35,6 +35,8 @@ public:
     virtual bool transient() const = 0;
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
+    // Time-step index (OpenFOAM Time::timeIndex()).
+    virtual long long timeIndex() const { return 0; }
     // fvOptions of the model equations (OpenFOAM fvOptions(k), constrain,
     // correct): sources before relaxation, constraints after it, and the
     // correction of the solved field.
@@ -52,12 +54,16 @@ struct ModelContext {
     const io::Case& caseRef;
     std::string startTime;  // time directory the fields are read from
     const PolyMesh& polyMesh;
+    // constant/transportProperties (for generalised-Newtonian viscosity).
+    const io::TransportProperties* transport = nullptr;
 };
+
+class ViscosityModel;
 
 class IncompressibleMomentumTransport {
 public:
     explicit IncompressibleMomentumTransport(const ModelContext& mc);
-    virtual ~IncompressibleMomentumTransport() = default;
+    virtual ~IncompressibleMomentumTransport();
 
     virtual std::string type() const = 0;
     // Effective viscosity nu + nut, with boundary values.
@@ -74,8 +80,21 @@ public:
     virtual std::vector<io::FieldData> writeData() const { return {}; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
+        if (name == "nu" && nuField_) return nuField_.get();
         return name == "nuEff" ? &nuEff() : nullptr;
     }
+
+    // Generalised-Newtonian viscosity (transportModel CrossPowerLaw, ...):
+    // updates the nu field from the current velocity (OpenFOAM
+    // laminarTransport.correct(), which the solvers call just before
+    // turbulence->correct()). Nothing for a Newtonian fluid.
+    void correctViscosity();
+    // The laminar viscosity field, or null for a constant nu().
+    const fv::volScalarField* nuField() const { return nuField_.get(); }
+    // Device pointers to its cell and boundary-face values (null for a
+    // constant nu), for the model kernels: nu = p ? p[i] : nu().
+    const scalar* nuCells() const;
+    const scalar* nuFaces() const;
 
     // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
@@ -89,14 +108,17 @@ protected:
     scalar nu_;
     const fv::FvSchemes& schemes_;
     TransportServices& svc_;
+    std::unique_ptr<ViscosityModel> viscosity_;
+    std::unique_ptr<fv::volScalarField> nuField_;
 };
 
-// simulationType laminar (laminarModel Stokes): nuEff = nu.
+// simulationType laminar (laminarModel Stokes): nuEff = nu (the nu field
+// of a generalised-Newtonian fluid).
 class LaminarStokes : public IncompressibleMomentumTransport {
 public:
     explicit LaminarStokes(const ModelContext& mc);
     std::string type() const override { return "Stokes"; }
-    const fv::volScalarField& nuEff() const override { return nuEff_; }
+    const fv::volScalarField& nuEff() const override { return nuField_ ? *nuField_ : nuEff_; }
 
 private:
     fv::volScalarField nuEff_;

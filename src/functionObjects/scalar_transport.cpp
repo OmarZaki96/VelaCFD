@@ -17,16 +17,21 @@ namespace {
 
 // D = alphaD nu + alphaDt nut on cells and boundary faces (free function for
 // nvcc device lambdas).
+// D = alphaD nu + alphaDt nut; nuField (generalised-Newtonian) overrides the constant nu.
 void effectiveDiffusivity(fv::volScalarField& D, scalar alphaD, scalar nu, scalar alphaDt,
-                          const fv::volScalarField* nut) {
+                          const fv::volScalarField* nut, const fv::volScalarField* nuField = nullptr) {
     scalar* di = D.internal().data();
     scalar* db = D.boundary().data();
+    const scalar* vi = nuField ? nuField->internal().data() : nullptr;
+    const scalar* vb = nuField ? nuField->boundary().data() : nullptr;
     const scalar* ni = nut ? nut->internal().data() : nullptr;
     const scalar* nb = nut ? nut->boundary().data() : nullptr;
     parallel_for(
-        D.internal().size(), VELA_LAMBDA(label c) { di[c] = alphaD * nu + (ni ? alphaDt * ni[c] : scalar(0)); });
+        D.internal().size(),
+        VELA_LAMBDA(label c) { di[c] = alphaD * (vi ? vi[c] : nu) + (ni ? alphaDt * ni[c] : scalar(0)); });
     parallel_for(
-        D.boundary().size(), VELA_LAMBDA(label b) { db[b] = alphaD * nu + (nb ? alphaDt * nb[b] : scalar(0)); });
+        D.boundary().size(),
+        VELA_LAMBDA(label b) { db[b] = alphaD * (vb ? vb[b] : nu) + (nb ? alphaDt * nb[b] : scalar(0)); });
 }
 
 void setZero(fv::volScalarField& s) {
@@ -71,7 +76,8 @@ void ScalarTransport::execute() {
     if (constantD_) {
         effectiveDiffusivity(D, 1, D_, 0, nullptr);
     } else {
-        effectiveDiffusivity(D, alphaD_, host_.nu(), alphaDt_, host_.findScalarField("nut"));
+        effectiveDiffusivity(D, alphaD_, host_.nu(), alphaDt_, host_.findScalarField("nut"),
+                             host_.nuIsField() ? host_.findScalarField("nu") : nullptr);
     }
     const fv::surfaceScalarField& phi = host_.phi();
     fv::volScalarField& s = *s_;

@@ -72,7 +72,10 @@ void PimpleSolver::step() {
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
-        if (!turbFinalOnly || final) turbulence_->correct(finalU);
+        if (!turbFinalOnly || final) {
+            turbulence_->correctViscosity();
+            turbulence_->correct(finalU);
+        }
         profileMark("turbulence");
     }
 }

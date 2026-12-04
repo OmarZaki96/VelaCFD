@@ -95,6 +95,11 @@ public:
         if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
             options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
         k_.mu = host.nu;
+        if (model == "DarcyForchheimer" && !(host.nu > 0)) {
+            // A generalised-Newtonian fluid has no constant nu (OpenFOAM uses the nu field).
+            io::refuse("explicitPorositySource",
+                       "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
+        }
         if (model == "DarcyForchheimer") {
             const Vec3 d = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "d"), mc->path() + "/d");
             const Vec3 f = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "f"), mc->path() + "/f");
@@ -614,7 +619,7 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
     if (type == "explicitPorositySource") return std::make_unique<ExplicitPorositySource>(name, type, dict, host);
     if (type == "actuationDiskSource") return std::make_unique<ActuationDiskSource>(name, type, dict, host);
     if (type == "rotorDisk") return std::make_unique<RotorDisk>(name, type, dict, host);
-    return nullptr;
+    return makeCodedSourceOption(name, type, dict, host);
 }
 
 }  // namespace vela::fv

@@ -91,7 +91,8 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
-  src/fv/coded_fixed_value.cpp
+  src/fv/coded_patch_fields.cpp
+  src/fv/coded_source.cpp
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
@@ -104,6 +105,8 @@ set(VELA_CUDA_SOURCES
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/des.cpp
+  src/models/k_omega_sst_lm.cpp
+  src/models/viscosity.cpp
   src/models/k_omega_sst.cpp
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp

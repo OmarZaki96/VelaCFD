@@ -28,6 +28,7 @@ void SimpleSolver::iterate() {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
     profileMark("pressure correction");
+    turbulence_->correctViscosity();
     turbulence_->correct(false);
     profileMark("turbulence");
 }

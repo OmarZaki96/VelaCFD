@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cellPoint` interpolation for `sets`, `probes` and `surfaces`
   (`interpolate true` patch surfaces with point values), matching OpenFOAM
   v1912's cell-to-point and in-cell interpolation.
+- RAS models `RNGkEpsilon` and `kOmega` (Wilcox 1998), validated against
+  OpenFOAM v1912 on pitzDaily (fields agree to about 1e-8 and 5e-8).
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).
@@ -52,14 +54,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cached in `<case>/dynamicCode`, and validated against OpenFOAM v1912 by
   `tests/coded/openfoam_validation.sh` (`docs/coded.md`).
   `VELA_ALLOW_SYSTEM_OPERATIONS=0` refuses them.
+- `codedMixed` boundary conditions and the `scalarCodedSource` and
+  `vectorCodedSource` fvOptions (`codeAddSup`, `codeSetValue`/
+  `codeConstrain`, `codeCorrect`), compiled the same way.
+- Generalised-Newtonian (strain-rate dependent) laminar viscosity:
+  `transportModel` CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw and
+  Casson, with the laminar, RAS (except kOmegaSSTLM) and LES models; also
+  used by yPlus, wallShearStress and scalarTransport.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
   kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
   nutLowReWallFunction.
+- More turbulence models, also validated against OpenFOAM v1912: RAS
+  kOmegaSSTLM (gamma-ReThetat transition, T3A), LES SpalartAllmarasIDDES and
+  kOmegaSSTIDDES with the IDDESDelta filter width (the wall distance now
+  also carries the nearest wall's normal).
+- LES filter widths vanDriest (recomputed from the flow every
+  `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
+  OpenFOAM v1912.
 
 ### Fixed
 
+- `mixed` velocity conditions are no longer assignable in the pressure
+  equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
+  velocity now matches OpenFOAM to round-off instead of about 1%. This also
+  makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
+  validation), so it is no longer reported as approximated.
+- `bound()` no longer changes the values of fixedValue patches (OpenFOAM
+  ignores the assignment there), and a field file without an entry for an
+  empty patch gets an empty patch field, as in OpenFOAM.
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
