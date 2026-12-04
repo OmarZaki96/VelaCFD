@@ -596,6 +596,54 @@ private:
     fv::volScalarField q_, zeta_;
 };
 
+// k-kl-omega transitional model (Walters & Cokljat 2008), OpenFOAM v1912
+// incompressible kkLOmega: turbulent (kt) and laminar (kl) kinetic energy
+// and omega, with bypass and natural transition sources. nut starts from
+// the nut file (OpenFOAM does not evaluate it on start).
+class KkLOmega : public EddyViscosity {
+public:
+    KkLOmega(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kkLOmega"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "kt") return &kt_;
+        if (name == "kl") return &kl_;
+        if (name == "omega") return &omega_;
+        return EddyViscosity::findField(name);
+    }
+
+    struct Coeffs {
+        scalar A0 = 4.04, As = 2.12, Av = 6.75, Abp = 0.6, Anat = 200, Ats = 200, CbpCrit = 1.2, Cnc = 0.1,
+               CnatCrit = 1250, Cint = 0.75, CtsCrit = 1000, CrNat = 0.02, C11 = 3.4e-6, C12 = 1.0e-10, CR = 0.12,
+               CalphaTheta = 0.035, Css = 1.5, CtauL = 4360, Cw1 = 0.44, Cw2 = 0.92, Cw3 = 0.3, CwR = 1.5,
+               Clambda = 2.495, CmuStd = 0.09, Prtheta = 0.85, Sigmak = 1, Sigmaw = 1.17;
+        scalar kMin = 1e-15, omegaMin = 1e-15;
+    };
+
+    // Public for nvcc (device lambdas).
+    // Model terms from the current kt, kl, omega and grad(U): on cells and
+    // boundary faces nutNew = nuts + nutl and alphaTEff; on cells the
+    // production and transition terms (Pkt, Pkl, Rbp, Rnat), the omega
+    // sources (su, sp, susp) and the omega wall term.
+    void modelTerms(const fv::volTensorField& gradU, fv::volScalarField& alphaT, fv::volScalarField& nutNew,
+                    Array<scalar>& Pkt, Array<scalar>& Pkl, Array<scalar>& R, Array<scalar>& omegaSu,
+                    Array<scalar>& omegaSp, Array<scalar>& omegaSuSp, Array<scalar>& omegaWall) const;
+    // alphaT/sigma + nu on cells and boundary faces.
+    fv::volScalarField alphaDiffusivity(const std::string& name, const fv::volScalarField& alphaT,
+                                        scalar sigma) const;
+    // nu |grad(sqrt(k))|^2 on cells.
+    void dissipationD(const fv::volScalarField& k, Array<scalar>& D) const;
+
+private:
+    Coeffs c_;
+    io::FieldData ktData_, klData_, omegaData_;
+    fv::volScalarField kt_, kl_, omega_;
+    Array<scalar> yCells_, yBoundary_;
+};
+
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM
 // SpalartAllmaras: transport of nuTilda, nut = nuTilda fv1.
 class SpalartAllmaras : public EddyViscosity {

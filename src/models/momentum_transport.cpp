@@ -202,6 +202,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "qZeta") {
         return std::make_unique<QZeta>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "kkLOmega") {
+        return std::make_unique<KkLOmega>(mc, props.coeffs);
+    }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
     }
@@ -261,6 +264,7 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS ShihQuadraticKE",
             "RAS LienCubicKE",
             "RAS qZeta",
+            "RAS kkLOmega",
             "RAS v2f",
             "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",

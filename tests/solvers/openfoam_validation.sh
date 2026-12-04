@@ -211,6 +211,30 @@ fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
 
+# pitzDaily with the k-kl-omega transition model from the k-omega SST
+# start: kt and kl both start from k (zero on the walls), omega is
+# zeroGradient on the walls, nutLowReWallFunction. OpenFOAM starts from the
+# nut of the file.
+c7k="$WORK/pitzDailyKkLOmega"
+newCase "$c7" "$c7k"
+fd -entry RAS/RASModel -set kkLOmega "$c7k/constant/turbulenceProperties"
+for q in kt kl; do
+    cp "$c7k/0/k" "$c7k/0/$q"
+    fd -entry FoamFile/object -set $q "$c7k/0/$q"
+    fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$c7k/system/fvSchemes"
+done
+rm "$c7k/0/k"
+for w in upperWall lowerWall; do
+    bc "$c7k" kt $w "type fixedValue; value uniform 0;"
+    bc "$c7k" kl $w "type fixedValue; value uniform 0;"
+    bc "$c7k" omega $w "type zeroGradient;"
+    bc "$c7k" nut $w "type nutLowReWallFunction; value uniform 0;"
+done
+sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|kt|kl)"/' "$c7k/system/fvSolution"
+fd -entry endTime -set 5 "$c7k/system/controlDict"
+fd -entry writeInterval -set 5 "$c7k/system/controlDict"
+cases+=("pitzDailyKkLOmega simpleFoam velaSimple 5 U p phi kt kl omega nut")
+
 # The same two pitzDaily cases from the tutorial's uniform initial fields.
 # Where k, epsilon or omega is uniform, the limitedLinear limiter takes its
 # branch from the sign of a round-off-sized gradient, so these match only
