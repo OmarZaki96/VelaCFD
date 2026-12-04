@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compressible flow with the Reynolds-stress models `LRR` and `SSG` and the
+  LES models `dynamicKEqn` and `dynamicLagrangian` (rho-weighted equations
+  and OpenFOAM's `divDevRhoReff` momentum stress), validated against
+  OpenFOAM v1912 on the rhoPimpleFoam cavity. Vela now has every model of
+  OpenFOAM v1912's compressible turbulence library that runs there
+  (v1912's compressible `DeardorffDiffStress` stops with a dimension error,
+  so Vela refuses it).
 - RAS model `buoyantKEpsilon` (OpenFOAM v1912's compressible library:
   k-epsilon with buoyancy sources from g & grad(rho)) for the compressible
   and buoyant solvers, validated against OpenFOAM v1912 on the

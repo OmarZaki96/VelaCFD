@@ -708,7 +708,9 @@ protected:
 class ReynoldsStress : public EddyViscosity {
 public:
     ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
+    // Compressible: OpenFOAM's DivDevRhoReff (every term weighted by rho).
     fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    bool modelStress() const override { return true; }
     const fv::VolField<SymmTensor>& R() const { return R_; }
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField* findField(const std::string& name) const override {
@@ -732,8 +734,9 @@ public:
     fv::FvMatrix<SymmTensor> transportMatrixR(const fv::VolField<SymmTensor>& D);
     // (C (k/epsilon)) R + nu I on cells and boundary faces (OpenFOAM's DREff,
     // DepsilonEff and the DeardorffDiffStress diffusivity).
-    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C,
-                                               const fv::volScalarField& epsilon) const;
+    // rhoWeighted: alpha*rho times that when compressible, named (rho*<name>).
+    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C, const fv::volScalarField& epsilon,
+                                               bool rhoWeighted = false) const;
 
 protected:
     io::FieldData RData_;

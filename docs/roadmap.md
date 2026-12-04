@@ -122,9 +122,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   `heRhoThermo`, perfect gas, constant and Sutherland transport, constant
   heat capacity, liquid properties, the transonic formulation. Laminar
   flow done and validated against OpenFOAM v1912
-  ([compressible.md](compressible.md)), with kEpsilon and kOmegaSST; other
-  compressible RAS models, MRF, fvOptions, liquid properties and the
-  compressible pressure and mass-flow conditions remain.
+  ([compressible.md](compressible.md)), with every model of OpenFOAM
+  v1912's compressible turbulence library that runs there (RAS, LES, DES,
+  LRR, SSG and buoyantKEpsilon; v1912's DeardorffDiffStress fails with a
+  dimension error); MRF, fvOptions, liquid
+  properties and the compressible pressure and mass-flow conditions
+  remain.
 - `limitTemperature` and `externalWallHeatFluxTemperature`.
 
 ## 0.5: two-phase flow (VOF)

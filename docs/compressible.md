@@ -24,13 +24,22 @@ thermo:psi`, and the isentropic form with `gamma` above 1;
 
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
 `LaunderSharmaKE`, `buoyantKEpsilon`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
-`kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras`) or LES (`Smagorinsky`,
-`WALE`, `kEqn` and the Spalart-Allmaras and k-omega SST DES, DDES and IDDES
-variants), in OpenFOAM's
+`kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras` and the Reynolds-stress
+`LRR` and `SSG`) or LES (`Smagorinsky`, `WALE`, `kEqn`, `dynamicKEqn`,
+`dynamicLagrangian` and the Spalart-Allmaras and k-omega SST DES, DDES and
+IDDES variants): every model of OpenFOAM v1912's compressible turbulence
+library except DeardorffDiffStress, which v1912 lists but which stops there
+with incompatible dimensions in its R equation (Vela refuses it). The
+models run in OpenFOAM's
 compressible forms: density-weighted transport equations, `nu = mu/rho`,
 `div(phi/interpolate(rho))` in the compressibility terms) with their wall
 functions (`nutkWallFunction`, `epsilonWallFunction`, `omegaWallFunction`,
-`kqRWallFunction`, ...). The turbulent thermal diffusivity `alphat = rho
+`kqRWallFunction`, ...). The Reynolds-stress models bring their own
+momentum stress, OpenFOAM's `divDevRhoReff`: `laplacian(rho nut, U) +
+div((rho*R)) - div((rho nu) dev2(T(grad(U)))) - laplacian(rho nuEff, U)`
+(divSchemes `div((rho*R))` and
+`div(((rho*(thermo:mu|rho))*dev2(T(grad(U)))))`, both `Gauss linear`).
+rhoCentralFoam refuses Reynolds-stress models. The turbulent thermal diffusivity `alphat = rho
 nut/Prt` (`Prt` from the model coefficients, default 1) is read from
 `0/alphat` with `compressible::alphatWallFunction` (its own `Prt`, default
 0.85), `compressible::alphatJayatillekeWallFunction` (thermal law of the
@@ -148,7 +157,9 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
 | cavityKOmega, -KOmegaSSTSAS, -KOmegaSSTLM, -SpalartAllmaras | rhoPimpleFoam | the other RAS models |
+| cavityLRR, cavitySSG | rhoPimpleFoam | Reynolds-stress models from R = 2/3 k I (LRR with wall reflection) |
 | cavitySmagorinsky, -WALE, -kEqn | rhoPimpleFoam | LES, cubeRootVol delta |
+| cavitydynamicKEqn, cavitydynamicLagrangian | rhoPimpleFoam | dynamic LES models, simple test filter |
 | cavity{SpalartAllmaras,kOmegaSST}{DES,DDES,IDDES} | rhoPimpleFoam | DES variants (IDDESDelta for IDDES) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the

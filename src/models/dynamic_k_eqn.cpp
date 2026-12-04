@@ -234,7 +234,8 @@ void DynamicKEqn::correctNut() {
 void DynamicKEqn::correct(bool finalIter) {
     correctDelta();
     const label nc = k_.context().nCells();
-    const auto divU = fv::fvc::div(phi_);
+    // div(phi) or, compressible, div(phi/interpolate(rho)).
+    const auto divU = this->divU();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Resolved r = resolve(gradU, true, true);
     const Array<scalar> ce = Ce(r);
@@ -247,14 +248,22 @@ void DynamicKEqn::correct(bool finalIter) {
         const scalar* dU = divU.internal().data();
         const scalar* d = delta_.data();
         const scalar* cep = ce.data();
+        // Compressible: alpha*rho*G, (2/3)*alpha*rho*divU and Ce*alpha*rho*sqrt(k)/delta.
+        const scalar* rho = svc_.rho() ? svc_.rho()->internal().data() : nullptr;
         scalar* g = G.data();
         scalar* spp = sp.data();
         scalar* sus = susp.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 g[c] = (scalar(2) * ni[c]) * ddot(gu[c], D[c]);
-                sus[c] = (scalar(2) / scalar(3)) * dU[c];
-                spp[c] = cep[c] * std::sqrt(ki[c]) / d[c];
+                if (rho) {
+                    g[c] = rho[c] * g[c];
+                    sus[c] = ((scalar(2) / scalar(3)) * rho[c]) * dU[c];
+                    spp[c] = (cep[c] * rho[c]) * std::sqrt(ki[c]) / d[c];
+                } else {
+                    sus[c] = (scalar(2) / scalar(3)) * dU[c];
+                    spp[c] = cep[c] * std::sqrt(ki[c]) / d[c];
+                }
             });
     }
     const auto Dk = diffusivity("DkEff", 1);

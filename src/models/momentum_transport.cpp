@@ -139,21 +139,28 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (mc.services.rho()) {
         static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
                                          "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",
-                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM",     "buoyantKEpsilon"};
+                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM",     "buoyantKEpsilon", "LRR",
+                                         "SSG"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {
             "Smagorinsky",          "WALE",         "kEqn",          "SpalartAllmarasDES", "SpalartAllmarasDDES",
-            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES"};
+            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES", "dynamicKEqn",
+            "dynamicLagrangian"};
         bool foundLes = false;
         for (const char* m : les) foundLes = foundLes || props.model == m;
+        // OpenFOAM v1912 lists DeardorffDiffStress in its compressible library, but
+        // its R equation (laplacian without rho) fails the dimension check and aborts.
+        if (props.simulationType == "LES" && props.model == "DeardorffDiffStress")
+            io::refuse("compressibleTurbulence",
+                       props.file + ": LES model DeardorffDiffStress with compressible flow is not available "
+                                    "(OpenFOAM v1912's compressible DeardorffDiffStress stops with incompatible "
+                                    "dimensions in its R equation)");
         if (!(props.simulationType == "RAS" && found) && !(props.simulationType == "LES" && foundLes))
             io::refuse("compressibleTurbulence",
                        props.file + ": " + props.simulationType + " model " + props.model +
-                           " with compressible flow is not implemented yet (the RAS models kEpsilon, RNGkEpsilon, "
-                           "realizableKE, LaunderSharmaKE, buoyantKEpsilon, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
-                           "kOmegaSSTLM and SpalartAllmaras, and the LES models Smagorinsky, WALE, kEqn and the "
-                           "Spalart-Allmaras and k-omega SST DES variants are)");
+                           " is in OpenFOAM v1912's incompressible library only and is not available with "
+                           "compressible flow (every model of its compressible library that runs is)");
     }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +

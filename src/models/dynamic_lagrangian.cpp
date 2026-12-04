@@ -75,8 +75,11 @@ void DynamicLagrangian::solveAveraged(fv::volScalarField& psi, const Array<scala
     const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
     fv::fvScalarMatrix eqn = fv::fvm::div(phi_, psi, ds, gs);
     if (svc_.transient()) {
-        eqn += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
-                            static_cast<scalar>(svc_.deltaT0()));
+        if (svc_.rho())
+            svc_.addRhoDdt(eqn, psi);  // fvm::ddt(rho, psi)
+        else
+            eqn += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                                static_cast<scalar>(svc_.deltaT0()));
     }
     Array<scalar> s(nc);
     {
@@ -144,6 +147,8 @@ void DynamicLagrangian::correct(bool finalIter) {
         const scalar* fm = fmm_.internal().data();
         const scalar* d = delta_.data();
         const scalar theta = theta_;
+        // Compressible: invT = alpha*rho*(1/(theta delta))*pow(flm fmm, 1/8).
+        const scalar* rho = svc_.rho() ? svc_.rho()->internal().data() : nullptr;
         scalar* it = invT.data();
         scalar* lm = LM.data();
         scalar* mm = MM.data();
@@ -152,7 +157,8 @@ void DynamicLagrangian::correct(bool finalIter) {
                 const SymmTensor L = dev(f[c] - sqr(uf[c]));
                 const SymmTensor Sf = dev(symm(gf[c]));
                 const SymmTensor M = (scalar(2) * (d[c] * d[c])) * (fs[c] - (scalar(4) * magS(Sf)) * Sf);
-                it[c] = (scalar(1) / (theta * d[c])) * std::pow(fl[c] * fm[c], scalar(1) / scalar(8));
+                const scalar r = scalar(1) / (theta * d[c]);
+                it[c] = (rho ? rho[c] * r : r) * std::pow(fl[c] * fm[c], scalar(1) / scalar(8));
                 lm[c] = ddot(L, M);
                 mm[c] = ddot(M, M);
             });
