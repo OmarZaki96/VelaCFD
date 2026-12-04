@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- LES model `dynamicKEqn` (dynamic one-equation model with locally computed
+  Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
+  fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
+  tutorial (fields agree to about 3e-10). Adds a `SymmTensor` type with
+  OpenFOAM's summation order.
+
 - `sets` function object: field values along lines (`uniform`, `face`,
   `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
   format, validated against OpenFOAM v1912.

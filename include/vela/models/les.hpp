@@ -9,6 +9,7 @@
 #include <string>
 
 #include "vela/io/case.hpp"
+#include "vela/models/les_filter.hpp"
 #include "vela/models/ras.hpp"
 
 namespace vela::models {
@@ -141,6 +142,41 @@ private:
     scalar Ck_ = 0.094;
     io::FieldData kData_;
     fv::volScalarField k_;
+};
+
+// Dynamic one-equation subgrid k model (Kim & Menon), OpenFOAM dynamicKEqn:
+// the kEqn model with Ck and Ce computed locally from the resolved field by
+// a test filter (`filter`, simple only) and the simple filter.
+class DynamicKEqn : public LESEddyViscosity {
+public:
+    DynamicKEqn(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "dynamicKEqn"; }
+    void correct(bool finalIter) override;
+    // nut with the dynamic Ck from symm(grad U) (no dev) and KK without its
+    // lower bound, as OpenFOAM's correctNut().
+    void correctNut() override;
+    void storeOldTimes() override { k_.storeOldTime(); }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        return name == "k" ? &k_ : LESEddyViscosity::findField(name);
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+    // Public for nvcc. The test-filtered resolved fields shared by Ck and Ce.
+    struct Resolved {
+        CellBoundary<SymmTensor> D;  // the strain tensor and its boundary values
+        Array<Vec3> fU;              // filter(U)
+        Array<SymmTensor> fD;        // filter(D)
+        Array<scalar> KK;            // 0.5 (filter(|U|^2) - |filter(U)|^2)
+    };
+    Resolved resolve(const fv::volTensorField& gradU, bool devD, bool boundKK) const;
+    Array<scalar> Ck(const Resolved& r) const;
+    Array<scalar> Ce(const Resolved& r) const;
+    void correctNut(const Resolved& r);
+
+private:
+    io::FieldData kData_;
+    fv::volScalarField k_;
+    SimpleFilter simpleFilter_;
 };
 
 }  // namespace vela::models

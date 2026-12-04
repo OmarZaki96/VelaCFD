@@ -388,8 +388,9 @@ for wf in nutUSpaldingWallFunction nutLowReWallFunction; do
     cases+=("$n simpleFoam velaSimple 6 U p phi nuTilda nut")
 done
 
-# LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE and kEqn
-# models and the cubeRootVol, maxDeltaxyz, Prandtl, vanDriest, smooth and
+# LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE, kEqn and
+# dynamicKEqn (the tutorial's own model, simple filter) models and the
+# cubeRootVol, maxDeltaxyz, Prandtl, vanDriest, smooth and
 # maxDeltaxyzCubeRoot filter widths. The
 # tutorial's random turbulentInlet is replaced by a fixed inlet velocity, and
 # 20 OpenFOAM time steps with kEqn give the non-uniform start (k starts at
@@ -405,8 +406,9 @@ fd -entry endTime -set 0.0002 "$c22s/system/controlDict"
 fd -entry writeInterval -set 20 "$c22s/system/controlDict"
 (cd "$c22s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
     { echo "pitzDailyLESStart: pisoFoam failed"; tail "$c22s/log.pisoFoam"; exit 1; }
-for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl \
-    Smagorinsky:vanDriest kEqn:vanDriest WALE:smooth Smagorinsky:maxDeltaxyzCubeRoot; do
+for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol dynamicKEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl \
+    Smagorinsky:vanDriest kEqn:vanDriest WALE:smooth Smagorinsky:maxDeltaxyzCubeRoot dynamicKEqn:Prandtl \
+    dynamicKEqn:vanDriest; do
     model=${les%%:*} delta=${les##*:}
     n=pitzDailyLES_${model}_${delta}
     cs="$WORK/$n"
@@ -421,7 +423,7 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky
     [ "$delta" = maxDeltaxyzCubeRoot ] &&
         fd -entry LES/maxDeltaxyzCubeRootCoeffs -add "{ }" "$cs/constant/turbulenceProperties"
     fields="U p phi nut"
-    [ "$model" = kEqn ] && fields="$fields k"
+    case $model in kEqn | dynamicKEqn) fields="$fields k" ;; esac
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
 done
 

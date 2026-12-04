@@ -89,7 +89,7 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   v1912 on periodic channel and duct cases) and `cyclicAMI` patches.
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
-- LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
+- LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, DDES and IDDES (Spalart-Allmaras
   and k-omega SST based), with `pimpleFoam`.
 - Generalised Newtonian viscosity models.
 - `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,

@@ -90,6 +90,72 @@ VELA_HD inline scalar magSqr(const Tensor& t) {
     return s;
 }
 
+// Symmetric rank-2 tensor (OpenFOAM symmTensor), stored xx xy xz yy yz zz.
+// The products and norms below keep OpenFOAM's summation order, so
+// symmTensor expressions round like OpenFOAM's.
+struct SymmTensor {
+    scalar xx{0}, xy{0}, xz{0}, yy{0}, yz{0}, zz{0};
+
+    VELA_HD constexpr SymmTensor() = default;
+    VELA_HD constexpr SymmTensor(scalar a, scalar b, scalar c, scalar d, scalar e, scalar f)
+        : xx(a), xy(b), xz(c), yy(d), yz(e), zz(f) {}
+
+    VELA_HD scalar& operator[](int k) { return (&xx)[k]; }
+    VELA_HD scalar operator[](int k) const { return (&xx)[k]; }
+
+    VELA_HD SymmTensor& operator+=(const SymmTensor& o) {
+        for (int k = 0; k < 6; ++k) (&xx)[k] += o[k];
+        return *this;
+    }
+    VELA_HD SymmTensor& operator-=(const SymmTensor& o) {
+        for (int k = 0; k < 6; ++k) (&xx)[k] -= o[k];
+        return *this;
+    }
+    VELA_HD SymmTensor& operator*=(scalar s) {
+        for (int k = 0; k < 6; ++k) (&xx)[k] *= s;
+        return *this;
+    }
+    VELA_HD SymmTensor& operator/=(scalar s) {
+        for (int k = 0; k < 6; ++k) (&xx)[k] /= s;
+        return *this;
+    }
+};
+
+VELA_HD inline SymmTensor operator+(SymmTensor a, const SymmTensor& b) { return a += b; }
+VELA_HD inline SymmTensor operator-(SymmTensor a, const SymmTensor& b) { return a -= b; }
+VELA_HD inline SymmTensor operator*(SymmTensor a, scalar s) { return a *= s; }
+VELA_HD inline SymmTensor operator*(scalar s, SymmTensor a) {
+    for (int k = 0; k < 6; ++k) a[k] = s * a[k];
+    return a;
+}
+VELA_HD inline SymmTensor operator/(SymmTensor a, scalar s) { return a /= s; }
+
+// v (x) v
+VELA_HD inline SymmTensor sqr(const Vec3& v) {
+    return {v.x * v.x, v.x * v.y, v.x * v.z, v.y * v.y, v.y * v.z, v.z * v.z};
+}
+// (T + T^T)/2
+VELA_HD inline SymmTensor symm(const Tensor& t) {
+    return {t.xx, scalar(0.5) * (t.xy + t.yx), scalar(0.5) * (t.xz + t.zx), t.yy, scalar(0.5) * (t.yz + t.zy), t.zz};
+}
+VELA_HD inline scalar tr(const SymmTensor& t) { return t.xx + t.yy + t.zz; }
+// t - tr(t) I/3
+VELA_HD inline SymmTensor dev(const SymmTensor& t) {
+    const scalar s = (scalar(1) / scalar(3)) * tr(t);
+    return {t.xx - s, t.xy, t.xz, t.yy - s, t.yz, t.zz - s};
+}
+VELA_HD inline scalar magSqr(const SymmTensor& t) {
+    return t.xx * t.xx + 2 * (t.xy * t.xy) + 2 * (t.xz * t.xz) + t.yy * t.yy + 2 * (t.yz * t.yz) + t.zz * t.zz;
+}
+// a && b
+VELA_HD inline scalar ddot(const SymmTensor& a, const SymmTensor& b) {
+    return a.xx * b.xx + 2 * a.xy * b.xy + 2 * a.xz * b.xz + a.yy * b.yy + 2 * a.yz * b.yz + a.zz * b.zz;
+}
+VELA_HD inline scalar ddot(const Tensor& a, const SymmTensor& b) {
+    return a.xx * b.xx + a.xy * b.xy + a.xz * b.xz + a.yx * b.xy + a.yy * b.yy + a.yz * b.yz + a.zx * b.xz +
+           a.zy * b.yz + a.zz * b.zz;
+}
+
 // ------------------------------------------------------- type traits
 template <class T>
 struct FieldTraits;

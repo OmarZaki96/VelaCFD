@@ -114,7 +114,7 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
 kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
-`simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
+`simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
 overrides the coefficients. The model's fields are read from the start time
@@ -236,6 +236,16 @@ in OpenFOAM; use `nutUSpaldingWallFunction` or `nutLowReWallFunction`.
   gradient, Ck 0.094, Cw 0.325.
 - `kEqn`: the subgrid k equation with production G, dissipation Ce
   k^1.5/delta and diffusivity nut + nu; nut = Ck sqrt(k) delta.
+- `dynamicKEqn`: kEqn with Ck and Ce computed in every cell and time step
+  from the resolved field (Kim and Menon): KK = (filter(|U|^2) -
+  |filter(U)|^2)/2, Ck from LL = dev(filter(UU) - filter(U)filter(U)) and
+  MM = -2 delta sqrt(KK) filter(D), Ce from the filtered dissipation, both
+  clipped at 0. `filter simple` (the face-area weighted mean of the face
+  values over the cell's faces) is the only test filter so far; `laplace`
+  and `anisotropic` are refused, as are meshes with coupled patches. The
+  filters run as cell gathers on the device; their boundary values follow
+  OpenFOAM's (see the source for the rule), which matters next to walls and
+  inlets.
 
 The filter width `delta` is a property of the mesh, computed once on the
 host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
@@ -372,6 +382,7 @@ in solver iteration paths do not hide discretisation differences:
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
+| pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
