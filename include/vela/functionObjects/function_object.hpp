@@ -69,6 +69,9 @@ public:
     virtual bool nuIsField() const { return false; }
     // A scalar field by name (p, nut, k, epsilon, omega, nuEff, ...), or null.
     virtual const fv::volScalarField* findScalarField(const std::string& name) const = 0;
+    // True in compressible solvers: phi is the mass flux and nu() is not
+    // the fluid's viscosity, so objects that need them refuse to run.
+    virtual bool compressible() const { return false; }
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function
