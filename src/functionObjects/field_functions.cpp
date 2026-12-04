@@ -561,10 +561,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     const std::string regionType = dict.get<std::string>("regionType");
     operation_ = dict.get<std::string>("operation");
     fields_ = dict.get<std::vector<std::string>>("fields");
-    if (regionType != "patch") {
-        io::notices().ignored(
-            file, scope,
-            "surfaceFieldValue regionType " + regionType + " is not implemented (patch is) and is not run");
+    if (regionType != "patch" && regionType != "faceZone") {
+        io::notices().ignored(file, scope,
+                              "surfaceFieldValue regionType " + regionType +
+                                  " is not implemented (patch and faceZone are) and is not run");
         disabled_ = true;
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
@@ -580,9 +580,13 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
     }
-    const std::string patchName = dict.get<std::string>("name");
-    const auto sel = selectPatches({patchName});
-    patch_ = sel.front();
+    const std::string regionName = dict.get<std::string>("name");
+    if (regionType == "patch") {
+        patch_ = selectPatches({regionName}).front();
+        region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
+    } else {
+        region_ = "faceZone " + regionName;
+    }
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
@@ -591,9 +595,56 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
 
     const fv::FvContext& ctx = host.context();
-    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     std::vector<label> faces;
+    if (patch_ < 0) {
+        // faceZone: PolyMesh face labels, as FvMesh faces (boundary faces of
+        // a processor shift by its coupled faces), flipped where flipMap.
+        const io::Zone* zone = nullptr;
+        for (const auto& z : host.caseRef().meshExtras().faceZones) {
+            if (z.name == regionName) zone = &z;
+        }
+        if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
+        const PolyMesh& pm = host.polyMesh();
+        for (std::size_t k = 0; k < zone->labels.size(); ++k) {
+            const label f = zone->labels[k];
+            label fv = f;
+            if (f >= pm.nInternalFaces()) {
+                for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                    const Patch& pp = pm.patches[pi];
+                    if (f < pp.start || f >= pp.start + pp.size) continue;
+                    if (pp.type == "empty") fv = -1;
+                    if (pp.type == "processor" || pp.type.rfind("cyclic", 0) == 0) {
+                        io::notices().approximated(file, scope + "/name",
+                                                   "surfaceFieldValue: faceZone faces on coupled patches are "
+                                                   "left out");
+                        fv = -1;
+                    }
+                    if (fv >= 0) fv = ctx.patches()[pi].start + (f - pp.start);
+                }
+            }
+            if (fv < 0) continue;
+            zoneFaces_.push_back(fv);
+            zoneSign_.push_back(k < zone->flipMap.size() && zone->flipMap[k] ? -1.0 : 1.0);
+            const auto Sf = geo.faceAreas[static_cast<std::size_t>(fv)];
+            magSf_.push_back(mag(Sf));
+            Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+            area_ += magSf_.back();
+        }
+        nFaces_ = parallel::sum(static_cast<long long>(zoneFaces_.size()));
+        area_ = parallel::sum(static_cast<scalar>(area_));
+        for (const auto& f : fields_) {
+            if (f != host.phi().name()) {
+                throw std::runtime_error(dict.path() + ": faceZone values of " + f +
+                                         " (volume fields have no values on internal faces; OpenFOAM v1912 "
+                                         "stops too): use the flux " +
+                                         host.phi().name());
+            }
+        }
+        if (log_) host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
+        return;
+    }
+    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     if (p.type != "empty") {
         for (label f = 0; f < p.size; ++f) {
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(p.start + f)];
@@ -616,6 +667,16 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
 std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
     std::vector<double> out;
     const label nInt = host_.context().nInternalFaces();
+    if (patch_ < 0) {
+        // faceZone: the flux, signed by flipMap.
+        nComponents = field == host_.phi().name() ? 1 : 0;
+        if (nComponents == 0) return out;
+        const std::vector<scalar> phi = host_.phi().values().toHost();
+        for (std::size_t k = 0; k < zoneFaces_.size(); ++k) {
+            out.push_back(zoneSign_[k] * static_cast<double>(phi[static_cast<std::size_t>(zoneFaces_[k])]));
+        }
+        return out;
+    }
     if (field == host_.phi().name()) {
         nComponents = 1;
         // phi holds every face; boundary faces follow the internal ones.
@@ -639,8 +700,6 @@ std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int
 
 void SurfaceFieldValue::write() {
     if (disabled_ || operation_ == "none") return;
-    const fv::FvContext& ctx = host_.context();
-    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
@@ -740,8 +799,10 @@ void SurfaceFieldValue::write() {
         outs.push_back(o);
     }
     if (!headerWritten_) {
-        const int P = file.precision();
-        file.os() << "# Region type : " << padLeft("patch", P - 3) << " " << p.name << "\n";
+        // OpenFOAM v1912 indents the value by precision - 8 spaces (4 at the
+        // default 12), whatever the region type.
+        file.os() << "# Region type : " << std::string(static_cast<std::size_t>(std::max(0, file.precision() - 8)), ' ')
+                  << region_ << "\n";
         file.headerValue("Faces", std::to_string(nFaces_));
         file.headerValue("Area", file.fmt(area_));
         file.headerValue("Scale factor", file.fmt(scaleFactor_));
@@ -763,7 +824,7 @@ void SurfaceFieldValue::write() {
             file << Vec3(o.v[0], o.v[1], o.v[2]);
         }
         if (log_) {
-            log << "    " << operation_ << "(" << p.name << ") of " << o.field << " = ";
+            log << "    " << operation_ << "(" << region_.substr(region_.find(' ') + 1) << ") of " << o.field << " = ";
             if (o.nc == 1) {
                 log << host_.num(o.v[0]) << "\n";
             } else {

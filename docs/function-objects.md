@@ -164,14 +164,18 @@ points outside the mesh are marked `# Not Found` and written as -1e+300.
 
 ## surfaceFieldValue
 
-`regionType patch` with `name`, `operation`, `fields` (volume fields or
-`phi`), `weightField` for the weighted operations, and `scaleFactor`.
+`regionType patch` (volume fields or `phi`) or `regionType faceZone`
+(`phi` only, as in OpenFOAM v1912, which stops on volume fields there),
+with `name`, `operation`, `fields`, `weightField` for the weighted
+operations, and `scaleFactor`. faceZone values follow the zone's flipMap
+(a flipped face counts with the opposite sign). In a decomposed run, zone
+faces on processor boundaries are left out with an approximated notice.
 Operations: `none`, `sum`, `sumMag`, `average`, `areaAverage`,
 `areaIntegrate`, `min`, `max`, `CoV`, `weightedSum`, `weightedAverage`,
 `weightedAreaAverage`, `weightedAreaIntegrate`, `areaNormalAverage`,
 `areaNormalIntegrate`. Vectors are treated per component, except the
-area-normal operations, which use U & Sf. Other region types (`faceZone`,
-`sampledSurface`) and operations are reported as ignored and not run;
+area-normal operations, which use U & Sf. Other region types
+(`sampledSurface`) and operations are reported as ignored and not run;
 `writeFields` (surface files) is ignored.
 
 ## fieldAverage
@@ -380,13 +384,13 @@ the eigenvalues of OpenFOAM's `grad(U)` instead.
 
 ## volFieldValue
 
-`regionType all` (other region types stop the run), `fields`, `operation`
+`regionType all`, or `regionType cellZone` with `name` (other region
+types stop the run), `fields`, `operation`
 (`sum`, `sumMag`, `average`, `volAverage`, `volIntegrate`, `min`, `max`
 (component by component for vectors), `CoV`, `weightedSum`,
 `weightedAverage`, `weightedVolAverage`, `weightedVolIntegrate` with
 `weightField`, `none`) and `scaleFactor`, written to `volFieldValue.dat`
-in OpenFOAM v1912's layout. `writeFields true` is reported as ignored (the
-fields are the fields themselves).
+in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 
 ## writeObjects
 
@@ -429,6 +433,7 @@ and compares every output:
 | pitzDaily | probes (p, U, k, with a point outside the mesh) | 4.5e-11 |
 | pitzDaily | surfaceFieldValue (sum, areaAverage, weightedAverage with scaleFactor, CoV, areaNormalIntegrate, max) | 6.4e-11 |
 | pitzDaily | vorticity, Q | 1.6e-11 |
+| pitzDaily | volFieldValue on a cellZone, surfaceFieldValue on a faceZone (with and without flipped faces); serial and decomposed | 1.6e-12 |
 | cavity | probes | 9.6e-12 |
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |

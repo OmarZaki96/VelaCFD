@@ -187,7 +187,10 @@ private:
     std::vector<double> patchValues(const std::string& field, int& nComponents) const;
 
     bool disabled_ = false;
-    label patch_ = -1;
+    label patch_ = -1;              // -1: faceZone
+    std::string region_;            // "patch <name>" or "faceZone <name>"
+    std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
+    std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
     std::string operation_, weightField_;
     std::vector<std::string> fields_;
     double scaleFactor_ = 1;
@@ -341,7 +344,8 @@ public:
 
 private:
     std::vector<std::string> fields_;
-    std::string operation_, weightField_;
+    std::string operation_, weightField_, region_;
+    std::vector<label> cells_;
     double scaleFactor_ = 1, volume_ = 0;
     long long nCells_ = 0;
     bool headerWritten_ = false;
