@@ -16,6 +16,10 @@ vela -case path/to/squareBend      # application rhoSimpleFoam
 velaRhoPimple -case path/to/cavity # direct entry point, same options
 ```
 
+`totalPressure` on the pressure takes OpenFOAM's compressible forms:
+`p0 - 0.5 rho |U|^2` by default, `p0/(1 + 0.5 psi |U|^2)` with `psi
+thermo:psi`, and the isentropic form with `gamma` above 1.
+
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
 `LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
 `kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras`) or LES (`Smagorinsky`,
@@ -44,12 +48,12 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | `mixture` | `pureMixture` |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
-| `equationOfState` | `perfectGas` |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`) and `incompressiblePerfectGas` (`pRef`) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (JANAF, polynomial or tabulated properties, liquids, other
-equations of state, mixtures) is refused with the name of the entry. The
+Anything else (JANAF, polynomial or tabulated properties, liquidProperties,
+other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
 iteration (relative tolerance 1e-4), on every cell and boundary face, in a
@@ -79,13 +83,12 @@ adjustable time steps (compressible Courant number).
 
 Refused by name until implemented: `alphatJayatillekeWallFunction`; MRF and fvOptions with compressible
 flow; time schemes other than Euler and backward; `flowRateInletVelocity`
-with `massFlowRate`; `totalPressure` and `uniformTotalPressure` for the
-compressible pressure; the `forces`, wall-field and `scalarTransport`
+with `massFlowRate`; `uniformTotalPressure`; the `forces`, wall-field and `scalarTransport`
 function objects with compressible flow.
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs 26 cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 30 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
 the turbulent cases also compare the model's fields, nut and alphat):
@@ -98,6 +101,8 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | sineWaveTransonic | rhoPimpleFoam | heRhoThermo, transonic pressure equation |
 | squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
+| squareBendTotalPressureRho, -Psi | rhoSimpleFoam | `totalPressure` inlet, p0 - 0.5 rho U^2 and the psi form with gamma 1.4 |
+| squareBendRhoConst, -IncompressiblePerfectGas | rhoSimpleFoam | equations of state without compressibility (water at 1 m/s) |
 | squareBendKEpsilon | rhoSimpleFoam | k-epsilon, wall functions, alphatWallFunction |
 | cavityKOmegaSST | rhoPimpleFoam | k-omega SST, omegaWallFunction, alphat (tutorial schemes, limitedLinear for k and omega) |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |

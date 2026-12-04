@@ -154,6 +154,36 @@ fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBend rhoSimpleFoam 20 U p T rho phi")
 
+# Equations of state without compressibility (heRhoThermo): squareBend with
+# water at constant density (rhoConst, const transport) at 1 m/s,
+# and with incompressiblePerfectGas.
+c="$WORK/squareBendRhoConst"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/equationOfState rhoConst
+thermo "$c" thermoType/transport const
+thermo "$c" mixture/specie/molWeight 18
+thermo "$c" mixture/equationOfState "{ rho 1000; }"
+thermo "$c" mixture/thermodynamics "{ Cp 4195; Hf 0; }"
+thermo "$c" mixture/transport "{ mu 1e-3; Pr 7; }"
+fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (1 0 0); }" "$c/0/U"
+cases+=("squareBendRhoConst rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendIncompressiblePerfectGas"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/equationOfState incompressiblePerfectGas
+thermo "$c" mixture/equationOfState "{ pRef 1.1e5; }"
+thermo "$c" mixture/thermodynamics "{ Cp 1005; Hf 0; }"
+cases+=("squareBendIncompressiblePerfectGas rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend driven by a total-pressure inlet: the density form
+# (p0 - 0.5 rho |U|^2) and the compressible psi form with gamma 1.4.
+for v in Rho:"" Psi:"psi thermo:psi; gamma 1.4;"; do
+    c="$WORK/squareBendTotalPressure${v%%:*}"
+    newCase "$WORK/squareBend" "$c"
+    fd -entry boundaryField/inlet -set "{ type pressureInletOutletVelocity; value uniform (0 0 0); }" "$c/0/U"
+    fd -entry boundaryField/inlet -set "{ type totalPressure; p0 uniform 110100; ${v#*:} value uniform 110000; }" "$c/0/p"
+    cases+=("squareBendTotalPressure${v%%:*} rhoSimpleFoam 20 U p T rho phi")
+done
+
 # squareBend with hePsiThermo, const transport, the enthalpy and the
 # non-transonic SIMPLE corrector with p and rho relaxation.
 c="$WORK/squareBendH"

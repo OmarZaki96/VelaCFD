@@ -60,7 +60,11 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
     const std::string energy = word(tt, "energy");
     if (transport != "const" && transport != "sutherland") refuseModel("transport", transport, "const, sutherland");
     if (thermo != "hConst" && thermo != "eConst") refuseModel("thermo", thermo, "hConst, eConst");
-    if (eos != "perfectGas") refuseModel("equationOfState", eos, "perfectGas");
+    if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas")
+        refuseModel("equationOfState", eos, "perfectGas, rhoConst, incompressiblePerfectGas");
+    // OpenFOAM v1912 builds hePsiThermo only with perfectGas (psi = 0 otherwise).
+    if (eos != "perfectGas" && s.type == "hePsiThermo")
+        refuseModel("equationOfState", eos + " with hePsiThermo", "perfectGas with hePsiThermo; use heRhoThermo");
     if (specie != "specie") refuseModel("specie", specie, "specie");
     if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy")
         refuseModel("energy", energy, "sensibleEnthalpy, sensibleInternalEnergy");
@@ -69,6 +73,16 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
     ThermoProperties& p = s.props;
     const io::Dictionary& sp = mix.subDict("specie");
     p.R = static_cast<scalar>(universalGasConstant() / sp.get<double>("molWeight"));
+    p.eos = eos == "perfectGas" ? ThermoProperties::perfectGas
+            : eos == "rhoConst" ? ThermoProperties::rhoConst
+                                : ThermoProperties::incompressiblePerfectGas;
+    if (eos != "perfectGas") {
+        const io::Dictionary& ed = mix.subDict("equationOfState");
+        if (eos == "rhoConst")
+            p.rho0 = static_cast<scalar>(ed.get<double>("rho"));
+        else
+            p.pRef = static_cast<scalar>(ed.get<double>("pRef"));
+    }
     const io::Dictionary& td = mix.subDict("thermodynamics");
     p.capacity = thermo == "hConst" ? ThermoProperties::hConst : ThermoProperties::eConst;
     p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));

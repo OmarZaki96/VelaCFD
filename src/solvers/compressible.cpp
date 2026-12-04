@@ -126,6 +126,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
              << tt.get<std::string>("energy") << "}\n\n";
     }
     ctx_->registry().add(thermo_->T());
+    ctx_->registry().add(thermo_->psi());  // totalPressure with psi
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     if (case_.hasField("rho", startTimeName_)) {
@@ -179,13 +180,6 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                                      "implemented yet (it needs the density field)");
         }
     }
-    for (label i = 0; i < p_->nPatches(); ++i) {
-        const std::string t = p_->patchField(i).type();
-        if (t == "totalPressure" || t == "uniformTotalPressure")
-            io::refuse("bc", "p patch " + ctx.patches()[i].name + ": " + t +
-                                 " in a compressible solver is not implemented yet (it needs psi and gamma)");
-    }
-
     // pressureControl (rhoSimpleFoam: reference level required when p has
     // no fixed level; rhoPimpleFoam: never).
     const io::Dictionary& d = algorithmDict();

@@ -89,8 +89,26 @@ std::string word(const io::Dictionary& d, const char* key, const char* deflt) {
 
 // --- kernels (free functions: nvcc forbids device lambdas in constructors
 // and non-public member functions) -------------------------------------------
-void totalPressureKernel(label n, const scalar* p0, const scalar* phi, const Vec3* Ub, scalar* rv) {
-    parallel_for(n, VELA_LAMBDA(label i) { rv[i] = p0[i] - (phi[i] < 0 ? scalar(0.5) * magSqr(Ub[i]) : scalar(0)); });
+// OpenFOAM totalPressure: kinematic p0 - 0.5|U|^2, with density p0 -
+// 0.5 rho |U|^2, or with psi p0/(1 + 0.5 psi |U|^2) (gamma 1) and
+// p0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)^(gamma/(gamma-1)); |U|^2 only where
+// the flux enters.
+void totalPressureKernel(label n, const scalar* p0, const scalar* phi, const Vec3* Ub, const scalar* rho,
+                         const scalar* psi, scalar gamma, scalar* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar U2 = phi[i] < 0 ? magSqr(Ub[i]) : scalar(0);
+            if (psi) {
+                if (gamma > 1) {
+                    const scalar gM1ByG = (gamma - 1) / gamma;
+                    rv[i] = p0[i] / std::pow(1 + scalar(0.5) * psi[i] * gM1ByG * U2, 1 / gM1ByG);
+                } else {
+                    rv[i] = p0[i] / (1 + scalar(0.5) * psi[i] * U2);
+                }
+            } else {
+                rv[i] = p0[i] - scalar(0.5) * (rho ? rho[i] : scalar(1)) * U2;
+            }
+        });
 }
 
 void inflowIndicatorKernel(label n, const scalar* phi, scalar* w) {
@@ -207,14 +225,7 @@ namespace {
 PatchFieldSpec<scalar> totalPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
     const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "totalPressure");
     if (!d.found("p0")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": totalPressure needs p0");
-    d.found("rho");  // the kinematic (incompressible) form does not use rho
-    const std::string psi = word(d, "psi", "none");
-    if (psi != "none") {
-        io::refuse("totalPressure-compressible",
-                   "patch " + patchName(ctx, patchi) + ": totalPressure with psi (compressible) is not supported yet");
-    }
-    // gamma only enters the compressible forms.
-    d.found("gamma");
+    // rho, psi and gamma are read by the condition itself.
     if (s.value.empty()) s.value = readPatchValues<scalar>(d, "p0", ctx.patches()[patchi].size);
     return s;
 }
@@ -225,11 +236,21 @@ TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label pat
     toDevice(p0_, readPatchValues<scalar>(*spec.dict, "p0", size_), size_);
     UName_ = word(*spec.dict, "U", "U");
     phiName_ = word(*spec.dict, "phi", "phi");
+    rhoName_ = word(*spec.dict, "rho", "rho");
+    psiName_ = word(*spec.dict, "psi", "none");
+    gamma_ = psiName_ != "none" ? static_cast<scalar>(spec.dict->get<double>("gamma")) : scalar(1);
 }
 
 void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
-    totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), refValue().data());
+    // A pressure in Pa (compressible solvers, which register the density):
+    // the density or psi forms; a kinematic pressure: p0 - 0.5|U|^2.
+    const bool dimPressure = ctx_.registry().scalarField(rhoName_) != nullptr ||
+                             (psiName_ != "none" && ctx_.registry().scalarField(psiName_) != nullptr);
+    const scalar* psi = dimPressure && psiName_ != "none" ? patchValues(psiName_) : nullptr;
+    const scalar* rho = dimPressure && !psi ? patchValues(rhoName_) : nullptr;
+    totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), rho, psi, gamma_,
+                        refValue().data());
 }
 
 // ------------------------------------------ pressureInletOutletVelocity

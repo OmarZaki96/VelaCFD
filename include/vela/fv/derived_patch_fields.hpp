@@ -30,7 +30,8 @@ public:
 
 private:
     Array<scalar> p0_;
-    std::string UName_, phiName_;
+    std::string UName_, phiName_, rhoName_, psiName_;
+    scalar gamma_ = 1;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it

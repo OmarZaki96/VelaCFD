@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compressible solvers: `totalPressure` on the pressure (density, psi and
+  isentropic forms) and the `rhoConst` and `incompressiblePerfectGas`
+  equations of state with `heRhoThermo`, validated against OpenFOAM v1912.
 - All RAS and LES models with compressible flow (rhoSimpleFoam,
   rhoPimpleFoam): RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f,
   kEpsilonPhitF, kOmega, kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras,
