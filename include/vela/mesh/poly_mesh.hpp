@@ -26,6 +26,7 @@ struct PatchCoupling {
     bool hasRotationAngle{false};
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
+    std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     bool AMIRequireMatch{true};
 };
 

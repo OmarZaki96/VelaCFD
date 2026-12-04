@@ -254,7 +254,7 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
             nb[b] = v.boundaryActive[b] != 0 ? a1 * kb[b] / maxS(a1 * wb[b], b1 * fb[b] * std::sqrt(sb[b])) : scalar(0);
         });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -277,6 +277,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     const label* faces = wall_.wallFaces.data();
     scalar* wi = omega_.internal().data();
     scalar* g = G.data();
+    const scalar* fw = wall_.faceWeight.empty() ? nullptr : wall_.faceWeight.data();
     parallel_for(
         wall_.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -304,14 +305,16 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
                     gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * sk / (kappa * y[b]);
                 }
             }
-            wi[c] = om;
-            g[c] = gc;
+            applyWallFaceWeights(fw, faces, off[i], off[i + 1], om, gc, wi[c], g[c]);
         });
     scalar* wb = omega_.boundary().data();
     for (label pi : omegaWallPatches_) {
         const Patch& p = k_.context().patches()[pi];
         const label start = p.start, bstart = p.start - m.nInternalFaces;
-        parallel_for(p.size, VELA_LAMBDA(label i) { wb[bstart + i] = wi[m.owner[start + i]]; });
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) wb[bstart + i] = wi[m.owner[start + i]];
+            });
         fixPatchValues(omega_, pi);
     }
 }
@@ -483,7 +486,7 @@ void KOmega::correctNutKOmega() {
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? kb[b] / wb[b] : scalar(0); });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

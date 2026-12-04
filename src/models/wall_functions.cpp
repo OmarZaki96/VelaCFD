@@ -213,7 +213,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             if (nbr < 0) continue;
             const label t = p.size > 0 ? couplings->ghostTransform[g0] : -1;
             cyclics.push_back(
-                {static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr, g0, p.type == "cyclicAMI"});
+                {static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr, g0, p.type != "cyclic"});
         }
     }
     // Hands the changed faces of each cyclic's neighbour patch over to the
@@ -563,13 +563,21 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     }
     std::vector<label> cells, offsets{0}, faces;
     std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
+    const std::vector<scalar> fw = acmiNonOverlapWeights(mesh);
     for (label c = 0; c < mesh.nCells; ++c) {
         if (cellFaces[c].empty()) continue;
         cells.push_back(c);
         faces.insert(faces.end(), cellFaces[c].begin(), cellFaces[c].end());
         offsets.push_back(static_cast<label>(faces.size()));
         mask[c] = 1;
+        if (!fw.empty()) {
+            // Constrained only through a face that acts.
+            mask[c] = 0;
+            for (label b : cellFaces[c])
+                if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(b)]) mask[c] = 1;
+        }
     }
+    if (!fw.empty()) w.faceWeight.assign(fw);
     w.nWallCells = static_cast<label>(cells.size());
     w.wallCells.assign(cells);
     w.wallOffsets.assign(offsets);

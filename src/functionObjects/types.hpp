@@ -162,8 +162,10 @@ private:
 // -1e+300 and marked "# Not Found".
 class Probes : public FunctionObject {
 public:
-    Probes(Host& host, std::string name, const io::Dictionary& dict);
-    std::string type() const override { return "probes"; }
+    // patch: patchProbes (the nearest point on the `patches`, sampled with
+    // that face's boundary value).
+    Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch = false);
+    std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
     void execute() override {}
     void write() override;
 
@@ -173,7 +175,9 @@ private:
 
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
+    bool patch_ = false;
     std::vector<label> cells_;  // -1 where this processor does not hold the point
+    std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
@@ -526,6 +530,121 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<parallel::ProcessorPatch> procPatches_;
     bool disabled_ = false;
+};
+
+// ddt (field) and ddt2 (fields; magSqr or mag of the derivative).
+class TimeDerivative : public FunctionObject {
+public:
+    TimeDerivative(Host& host, std::string name, const io::Dictionary& dict, bool ddt2);
+    std::string type() const override { return ddt2_ ? "ddt2" : "ddt"; }
+    void execute() override;
+    void write() override;
+    void afterStep() override;
+
+private:
+    struct Item {
+        std::string field, result;
+        std::unique_ptr<fv::volScalarField> s, s0, s00, m;
+        std::unique_ptr<fv::volVectorField> v, v0, v00;
+        io::DimensionSet dims, mDims;
+        bool dimsSet = false, published = false;
+    };
+    bool ddt2_, mag_ = false, warned_ = false;
+    std::vector<Item> items_;
+};
+
+class ZeroGradient : public FunctionObject {
+public:
+    ZeroGradient(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "zeroGradient"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::string field;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::DimensionSet dims;
+    };
+    std::vector<std::string> fields_;
+    std::string pattern_;
+    std::vector<Result> results_;
+};
+
+class SurfaceInterpolate : public FunctionObject {
+public:
+    SurfaceInterpolate(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaceInterpolate"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::string field, result;
+        std::unique_ptr<fv::surfaceScalarField> s;
+        std::unique_ptr<fv::surfaceVectorField> v;
+        io::DimensionSet dims;
+    };
+    std::vector<Result> results_;
+};
+
+// flux: interpolate(U) & Sf of a vector field.
+class Flux : public FunctionObject {
+public:
+    Flux(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "flux"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, resultName_;
+    std::unique_ptr<fv::surfaceScalarField> flux_;
+    io::DimensionSet dims_;
+};
+
+class ContinuityError : public FunctionObject {
+public:
+    ContinuityError(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "continuityError"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double local_ = 0, global_ = 0, cumulative_ = 0;
+    bool headerWritten_ = false;
+};
+
+class TimeInfo : public FunctionObject {
+public:
+    TimeInfo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "timeInfo"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double cpu0_ = 0, wall0_ = 0;
+    bool headerWritten_ = false;
+};
+
+// runTimeControl: stops the run (writing the fields) when its conditions
+// hold: equationInitialResidual, equationMaxIter, maxDuration, minTimeStep.
+class RunTimeControl : public FunctionObject {
+public:
+    RunTimeControl(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "runTimeControl"; }
+    void execute() override;
+
+private:
+    struct Condition {
+        std::string name, type;
+        int group = -1;
+        std::vector<std::string> fields;
+        double value = 0;
+        bool maximum = false;
+    };
+    std::vector<Condition> conditions_;
+    double wall0_ = 0;
 };
 
 // readFields: loads fields from the start time directory and registers
