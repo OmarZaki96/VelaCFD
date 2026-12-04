@@ -43,10 +43,9 @@ jobs:
           cmake --build /opt/vela/build -j2 --target vela_cli test_processor_halo test_distributed_solvers
       - name: Fetch NCCL (loaded by vela at run time)
         run: |
-          # A build for this CUDA version, so it runs on the pod's driver.
-          v=$(apt-cache madison libnccl2 | awk '{print $3}' | grep "cuda${CUDA_VERSION%.*}" | head -1)
-          echo "libnccl2 $v"
-          apt-get install -y -qq --no-install-recommends "libnccl2=$v"
+          # The devel image ships NCCL built for its CUDA version (runs on the pod's driver).
+          ls /usr/lib/x86_64-linux-gnu/libnccl.so.2* >/dev/null 2>&1 ||
+            apt-get install -y -qq --no-install-recommends "${NV_LIBNCCL_PACKAGE:-libnccl2}"
           mkdir -p /opt/vela/nccl && cp -a /usr/lib/x86_64-linux-gnu/libnccl.so.2* /opt/vela/nccl/
       - name: Prepare decomposed cases
         run: |
