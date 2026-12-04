@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
   (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
   with must-fail controls and a determinism gate.
+- Multi-region conjugate heat transfer, first part: `vela` runs
+  `chtMultiRegionSimpleFoam` and `chtMultiRegionFoam` cases whose regions
+  are solids (`heSolidThermo` with `constIso`, `hConst`, `rhoConst`),
+  coupled through `mappedWall` patches with
+  `compressible::turbulentTemperatureCoupledBaffleMixed`, with the
+  adjustable time step on the solid diffusion number (`maxDi`). New
+  executables `velaChtMultiRegionSimple` and `velaChtMultiRegion`. Validated
+  against OpenFOAM v1912 (steady, transient and adaptive cases to 2e-12,
+  identical time steps) with must-fail controls and a determinism gate.
+  Fluid regions are refused until the buoyant solvers land.
 - `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
   `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
   function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
@@ -355,6 +365,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `flowRateInletVelocity` with `massFlowRate` in compressible cases no
   longer replaces the stored `value` at start-up (OpenFOAM keeps it until
   the first update).
+- The energy boundary conditions derived from a mixed or fixedGradient
+  temperature (`mixedEnergy`, `gradientEnergy`) no longer add
+  `deltaCoeffs*(he(Tw) - he(T_cell))` to the gradient: OpenFOAM v1912
+  evaluates that term with the wall temperature on both sides, so it is
+  zero for a pure mixture. Affects `rhoSimpleFoam`/`rhoPimpleFoam` with a
+  fixedGradient temperature or a mixed one with a partial value fraction.
 - `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
   model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,

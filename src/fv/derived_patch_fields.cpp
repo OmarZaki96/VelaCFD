@@ -675,6 +675,12 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
     const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "mapped");
     const Patch& p = ctx.patches()[patchi];
     const std::string& pn = p.name;
+    // Patches sampling another region have no sample cells (see
+    // resolveMappedPatches).
+    if (p.mapping.sampleCells.empty() && this->size_ > 0 && !p.mapping.sampleRegion.empty()) {
+        io::refuse("mappedSampleRegion", "patch " + pn + ": the mapped condition sampling another region (" +
+                                             p.mapping.sampleRegion + ") is not supported");
+    }
     if (static_cast<label>(p.mapping.sampleCells.size()) != this->size_) {
         throw std::runtime_error("patch " + pn + ": the mapped condition needs a mappedPatch or mappedWall patch");
     }

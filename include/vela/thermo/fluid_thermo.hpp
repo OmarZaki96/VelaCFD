@@ -6,9 +6,9 @@
 // hePsiThermo / heRhoThermo with pureMixture), read from
 // constant/thermophysicalProperties:
 //
-//   type             hePsiThermo | heRhoThermo
+//   type             hePsiThermo | heRhoThermo | heSolidThermo
 //   mixture          pureMixture
-//   transport        const | sutherland
+//   transport        const | sutherland | constIso (solids)
 //   thermo           hConst | eConst
 //   equationOfState  perfectGas
 //   specie           specie
@@ -49,22 +49,23 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1 };
     enum Capacity : int { hConst = 0, eConst = 1 };
-    enum Transport : int { constTransport = 0, sutherland = 1 };
+    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2 };
     enum EquationOfState : int { perfectGas = 0, rhoConst = 1, incompressiblePerfectGas = 2 };
 
     int energy = sensibleEnthalpy;
     int capacity = hConst;
     int transport = constTransport;
     int eos = perfectGas;
-    scalar R = 0;     // specific gas constant RR/W [J/(kg K)]
-    scalar c = 0;     // Cp (hConst) or Cv (eConst) [J/(kg K)]
-    scalar Hf = 0;    // heat of formation [J/kg]
-    scalar mu0 = 0;   // const: dynamic viscosity [kg/(m s)]
-    scalar rPr = 1;   // const: 1/Pr
-    scalar As = 0;    // sutherland coefficient
-    scalar Ts = 0;    // sutherland temperature [K]
-    scalar rho0 = 0;  // rhoConst density [kg/m^3]
-    scalar pRef = 0;  // incompressiblePerfectGas reference pressure [Pa]
+    scalar R = 0;       // specific gas constant RR/W [J/(kg K)]
+    scalar c = 0;       // Cp (hConst) or Cv (eConst) [J/(kg K)]
+    scalar Hf = 0;      // heat of formation [J/kg]
+    scalar mu0 = 0;     // const: dynamic viscosity [kg/(m s)]
+    scalar rPr = 1;     // const: 1/Pr
+    scalar As = 0;      // sutherland coefficient
+    scalar Ts = 0;      // sutherland temperature [K]
+    scalar rho0 = 0;    // rhoConst density [kg/m^3]
+    scalar pRef = 0;    // incompressiblePerfectGas reference pressure [Pa]
+    scalar kappa0 = 0;  // constIso (solids): thermal conductivity [W/(m K)]
 
     // perfectGas rho = p/(R T); rhoConst rho = rho0; incompressiblePerfectGas
     // rho = pRef/(R T). The last two have psi = 0 and Cp - Cv = 0, and add
@@ -94,9 +95,11 @@ struct ThermoProperties {
 
     // Transport.
     VELA_HD scalar mu(scalar /*p*/, scalar T) const {
+        if (transport == constIso) return scalar(0);
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
     }
     VELA_HD scalar kappa(scalar p, scalar T) const {
+        if (transport == constIso) return kappa0;
         if (transport == constTransport) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
@@ -156,6 +159,9 @@ public:
     const ThermoSettings& settings() const { return settings_; }
     const ThermoProperties& properties() const { return settings_.props; }
     bool psiThermo() const { return settings_.type == "hePsiThermo"; }
+    // heSolidThermo (constIso, hConst, rhoConst, sensibleEnthalpy): a solid
+    // region of a multi-region case.
+    bool solidThermo() const { return settings_.type == "heSolidThermo"; }
     bool dpdt() const { return settings_.dpdt; }
 
     fv::volScalarField& p() { return p_; }

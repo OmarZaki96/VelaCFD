@@ -306,4 +306,11 @@ std::vector<std::string> supportedPatchFieldTypes();
 // constraint condition of the same name).
 bool isConstraintPatchType(const std::string& patchType);
 
+// The coupled-temperature condition between the regions of a multi-region
+// case (compressible::turbulentTemperatureCoupledBaffleMixed) is a mixed
+// condition whose coefficients the multi-region solver sets; other solvers
+// refuse it. The multi-region solver turns this on before reading fields.
+void setRegionCouplingActive(bool active);
+inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
+
 }  // namespace vela::fv
