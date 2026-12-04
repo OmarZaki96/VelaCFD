@@ -370,6 +370,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LES filter widths vanDriest (recomputed from the flow every
   `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
   OpenFOAM v1912.
+- Device-resident decomposed runs on GPUs: when NCCL is installed (loaded
+  at run time from `libnccl.so.2`; `VELA_NCCL=0` turns it off), halo
+  exchanges go GPU to GPU as NCCL sends and receives queued on the stream,
+  the linear solvers' global sums stay on the device (gathered and added
+  in rank order, bit-identical to the MPI path), and GAMG gathers its
+  agglomerated coarse levels on the device, so nothing waits for the host
+  and solver loops run as CUDA graphs as in serial runs. The log says
+  which path is used (`Exchanges:`).
 
 ### Changed
 

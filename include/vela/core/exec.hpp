@@ -13,6 +13,8 @@
 // testing on machines without a GPU.
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -226,6 +228,15 @@ struct MaxOp {
 #endif
 
 namespace detail {
+// The current stream as an opaque handle (null on the CPU backend).
+inline void* streamHandle() {
+#if defined(VELA_ENABLE_CUDA)
+    return currentStream();
+#else
+    return nullptr;
+#endif
+}
+
 inline bool capturing() {
 #if defined(VELA_ENABLE_CUDA)
     return currentStream() != nullptr;
@@ -520,13 +531,21 @@ VELA_LAUNCH_INLINE T parallel_sum_global(label n, F f) {
     return r;
 }
 
-// The device-resident result is read back, summed over the processes and
-// written back, so with several processes this waits for the device.
+// With device-resident exchanges (dist::deviceResident) the sum over the
+// processes is queued on the device too; otherwise the device-resident
+// result is read back, summed over the processes and written back, which
+// waits for the device.
 template <class T, class F>
 VELA_LAUNCH_INLINE void parallel_sum_to_global(label n, F f, T* out) {
     parallel_sum_to<T>(n, f, out);
     if (!dist::active()) return;
 #if defined(VELA_ENABLE_CUDA)
+    if (dist::deviceResident()) {
+        static_assert(sizeof(T) % sizeof(scalar) == 0, "global sums need scalar components");
+        dist::deviceHooks()->sum(reinterpret_cast<scalar*>(out), static_cast<int>(sizeof(T) / sizeof(scalar)),
+                                 detail::streamHandle());
+        return;
+    }
     T v;
     mem::copyBackendToHost(&v, out, sizeof(T));
     globalSumInPlace(&v);
@@ -763,7 +782,7 @@ public:
 #if defined(VELA_ENABLE_CUDA)
         // Inside another recording (a DeviceLoop body) the launches simply
         // become part of that graph.
-        if (prof::graphsDisabled() || dist::active() || detail::capturing()) {
+        if (prof::graphsDisabled() || dist::hostBound() || detail::capturing()) {
             record();
             return;
         }
@@ -878,7 +897,7 @@ public:
         if (!detail::capturing()) detail::flushDeferredLaunches();
         if (flag_.size() == 0) flag_ = Array<int>(1);
 #if defined(VELA_CONDITIONAL_GRAPHS)
-        if (!prof::graphsDisabled() && !dist::active() && !detail::capturing() && supported()) {
+        if (!prof::graphsDisabled() && !dist::hostBound() && !detail::capturing() && supported()) {
             if (!exec_ || key != key_) {
                 key_.clear();
                 if (!build(body)) {
@@ -899,8 +918,15 @@ public:
         LoopControl ctl;
         ctl.flag = flag_.data();
         int more = 1;
+        // Without conditional nodes each iteration is still one recorded
+        // graph (one launch and one read of the switch per iteration).
+        const bool graph = !prof::graphsDisabled() && !dist::hostBound() && !detail::capturing();
         do {
-            body(ctl);
+            if (graph) {
+                bodyGraph_.run(key, [&] { body(static_cast<const LoopControl&>(ctl)); });
+            } else {
+                body(static_cast<const LoopControl&>(ctl));
+            }
             mem::copyBackendToHost(&more, flag_.data(), sizeof(int));
         } while (more != 0);
     }
@@ -911,11 +937,13 @@ public:
         exec_ = nullptr;
 #endif
         key_.clear();
+        bodyGraph_.reset();
     }
 
 private:
     Array<int> flag_;
     std::vector<const void*> key_;
+    CapturedGraph bodyGraph_;  // body of the host-driven loop
 #if defined(VELA_CONDITIONAL_GRAPHS)
     cudaGraphExec_t exec_ = nullptr;
 
@@ -961,12 +989,12 @@ private:
         detail::reduceCounter();
         reset();
         cudaGraph_t graph = nullptr;
-        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph);
+        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph, "create");
         LoopControl ctl;
         ctl.flag = flag_.data();
         ctl.hasHandle = true;
         if (cudaGraphConditionalHandleCreate(&ctl.handle, graph, 1, cudaGraphCondAssignDefault) != cudaSuccess) {
-            return fail(graph);
+            return fail(graph, "handle");
         }
         cudaGraphNodeParams p{};
         p.type = cudaGraphNodeTypeConditional;
@@ -974,11 +1002,11 @@ private:
         p.conditional.type = cudaGraphCondTypeWhile;
         p.conditional.size = 1;
         cudaGraphNode_t node = nullptr;
-        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph);
+        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph, "add node");
         cudaGraph_t bodyGraph = p.conditional.phGraph_out[0];
         if (cudaStreamBeginCaptureToGraph(stream, bodyGraph, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) !=
             cudaSuccess) {
-            return fail(graph);
+            return fail(graph, "begin capture");
         }
         detail::currentStream() = stream;
         try {
@@ -996,17 +1024,24 @@ private:
         }
         detail::currentStream() = nullptr;
         cudaGraph_t captured = nullptr;
-        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(nullptr);  // see the catch above
+        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess)
+            return fail(nullptr, "end capture");  // see the catch above
         if (cudaGraphInstantiate(&exec_, graph, 0) != cudaSuccess) {
             exec_ = nullptr;
-            return fail(graph);
+            return fail(graph, "instantiate");
         }
         cudaGraphDestroy(graph);
         return true;
     }
-    static bool fail(cudaGraph_t graph) {
+    static bool fail(cudaGraph_t graph, const char* step) {
+        const cudaError_t e = cudaGetLastError();
         if (graph) cudaGraphDestroy(graph);
-        (void)cudaGetLastError();
+        // Said once under VELA_PROFILE: loops then replay one graph per iteration.
+        static bool told = false;
+        if (!told && std::getenv("VELA_PROFILE")) {
+            told = true;
+            std::fprintf(stderr, "DeviceLoop: conditional graph refused at %s (%s)\n", step, cudaGetErrorString(e));
+        }
         return false;
     }
 #endif

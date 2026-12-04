@@ -141,10 +141,17 @@ inline const char* commonUsage() {
            "  -version         print the version\n";
 }
 
+// How the processes of a decomposed run exchange data (set by startParallel).
+inline std::string& exchangeLine() {
+    static std::string s;
+    return s;
+}
+
 inline void printBanner(std::ostream& os, const char* name, const std::string& caseDir) {
     os << "VelaCFD " << VELA_VERSION_STRING << " " << name << " (" << mem::backendName() << " backend)\n"
        << "Case   : " << caseDir << "\n";
     if (parallel::active()) os << "nProcs : " << parallel::nRanks() << "\n";
+    if (!exchangeLine().empty()) os << exchangeLine() << "\n";
     os << "\n";
 }
 
@@ -161,6 +168,7 @@ inline bool startParallel(int& argc, char**& argv, const char* name, const Optio
     if (parallel::active()) {
         mem::selectDevice(parallel::localRank());
         mem::shareHostThreads(parallel::localSize());
+        exchangeLine() = parallel::initDeviceComm();
     }
     if (parallel::active() && !parallel::master()) {
         static std::ostream* null = new std::ostream(nullptr);
