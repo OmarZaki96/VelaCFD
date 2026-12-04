@@ -36,8 +36,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decomposed runs with cyclics split between processors (`processorCyclic`
   patches of translational cyclics), including wall distance across them.
   Validated on the periodic channel and the cyclic ducts cut across their
-  cyclics. Rotational ones, and `cyclicAMI` patches split between
-  processors, are refused.
+  cyclics. Rotational ones are refused.
+- Decomposed runs with `cyclicAMI` pairs split between processors: the
+  overlap weights come from both halves gathered on every process, and the
+  ghosts are filled by a weighted halo exchange (GAMG coarsening and the
+  gathered coarsest solve included). The refined pipeCyclic AMI on 2 and
+  3 processors and its k-omega SST variant on 4 match the serial runs to
+  1e-11.
 - Rotational `cyclic` couplings: vector equations are solved per component
   with the rotated coupling split into an implicit diagonal part and an
   explicit cross-component source, as OpenFOAM does. Validated on the
@@ -157,6 +162,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Wall distance across `cyclicAMI` patches paired faces by index, which
+  reads the wrong faces (or past the patch) when the two halves differ;
+  each face now takes the nearest wall point of the faces it overlaps,
+  moved as a periodic image (a deliberate difference from OpenFOAM v1912,
+  see docs/solvers.md).
 - The `sine` and `square` Function1 read `frequency` as a Function1 of
   time, as OpenFOAM v1912 does (`frequency constant 3000;` was rejected).
 - Binary field files from decomposePar with a patch that has no faces on a

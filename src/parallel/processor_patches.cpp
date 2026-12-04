@@ -324,6 +324,16 @@ public:
     std::shared_ptr<const linalg::HaloExchange> coarsened(const std::vector<label>& agg, label nCoarse) const override {
         return std::make_shared<const ProcessorLduHalo>(halo_->coarsened(agg, nCoarse), offset_);
     }
+    std::vector<std::vector<std::pair<long long, scalar>>> slotDonors(
+        const std::vector<long long>& ownGlobalIds) const override {
+        Array<long long> ids(ownGlobalIds);
+        Array<long long> ghosts(halo_->nGhosts());
+        halo_->updateInto(ids.data(), ghosts.data());
+        const std::vector<long long> g = ghosts.toHost();
+        std::vector<std::vector<std::pair<long long, scalar>>> out(static_cast<std::size_t>(offset_) + g.size());
+        for (std::size_t s = 0; s < g.size(); ++s) out[static_cast<std::size_t>(offset_) + s] = {{g[s], scalar(1)}};
+        return out;
+    }
 
 private:
     std::shared_ptr<const ProcessorHalo> halo_;
