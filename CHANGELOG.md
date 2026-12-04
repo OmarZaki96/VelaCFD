@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
+  compressible model on the mixture density, viscosity and `rhoPhi`, with
+  `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
+  on the mixture viscosity. Validated with kEpsilon against OpenFOAM v1912
+  (depthCharge2DRAS and damBreak4phaseRAS, ~4e-9).
 - `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
   by the translation of a `periodicPatch` cyclic until every face is
   covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
@@ -373,6 +378,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LES filter widths vanDriest (recomputed from the flow every
   `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
   OpenFOAM v1912.
+- Device-resident decomposed runs on GPUs: when NCCL is installed (loaded
+  at run time from `libnccl.so.2`; `VELA_NCCL=0` turns it off), halo
+  exchanges go GPU to GPU as NCCL sends and receives queued on the stream,
+  the linear solvers' global sums stay on the device (gathered and added
+  in rank order, bit-identical to the MPI path), and GAMG gathers its
+  agglomerated coarse levels on the device, so nothing waits for the host
+  and solver loops run as CUDA graphs as in serial runs. The log says
+  which path is used (`Exchanges:`).
 
 ### Changed
 

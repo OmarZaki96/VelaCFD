@@ -270,6 +270,9 @@ protected:
     virtual const fv::volScalarField& pRghDensity() const;
     virtual const fv::volScalarField* ddtCorrDensity() const { return nullptr; }
     virtual const scalar* localRDeltaT() const { return nullptr; }
+    // The flux of the momentum transport model's equations: phi, or the
+    // mass flux rhoPhi of compressibleInterFoam's mixture model.
+    virtual const fv::surfaceScalarField& turbulenceFlux() const { return *phi_; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();

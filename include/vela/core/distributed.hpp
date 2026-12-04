@@ -45,9 +45,34 @@ inline int& localDepth() {
 }
 
 // True while the run is decomposed over several processes: solver loops
-// then reduce globally and are not recorded as CUDA graphs (a reduction
-// over processes needs the host). False inside a LocalScope.
+// then reduce globally. False inside a LocalScope.
 inline bool active() { return sumHook() != nullptr && localDepth() == 0; }
+
+// Device-resident collectives (set when a GPU communication library such as
+// NCCL runs the decomposed run's exchanges). Every call is queued on
+// `stream` (the backend's current stream) and returns without waiting for
+// the device, so it can be recorded in a CUDA graph. All processes must
+// make the same calls in the same order.
+struct DeviceHooks {
+    // Sums n device scalars element-wise over all processes, in place, in
+    // rank order (bit-identical to sumHook).
+    void (*sum)(scalar* values, int n, void* stream) = nullptr;
+    // Concatenates every process's device values in rank order into all
+    // (counts[r] values from rank r; host array of nRanks entries).
+    void (*gatherv)(const scalar* local, scalar* all, const int* counts, void* stream) = nullptr;
+};
+
+inline const DeviceHooks*& deviceHooks() {
+    static const DeviceHooks* h = nullptr;
+    return h;
+}
+
+// Decomposed and every exchange runs on the device: solver loops can be
+// recorded as CUDA graphs.
+inline bool deviceResident() { return active() && deviceHooks() != nullptr; }
+// Decomposed with exchanges that need the host (MPI): solver loops run from
+// the host and are not recorded as CUDA graphs.
+inline bool hostBound() { return active() && deviceHooks() == nullptr; }
 
 // While alive, work runs as in a serial run: a computation every process
 // repeats on the same gathered data (e.g. GAMG's agglomerated coarse

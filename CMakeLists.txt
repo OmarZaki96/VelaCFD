@@ -145,6 +145,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
+  src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
   src/parallel/ami_halo.cpp
 )

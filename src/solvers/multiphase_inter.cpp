@@ -88,9 +88,6 @@ MultiphaseInterSolver::MultiphaseInterSolver(const std::string& caseDir, std::os
     }
     if (!fvOptions_->empty())
         io::refuse("multiphaseInterFoamFvOptions", "fvOptions in multiphaseInterFoam cases are not implemented yet");
-    if (turbulenceProps_->simulationType != "laminar")
-        io::refuse("multiphaseInterFoamTurbulence", "turbulence (" + turbulenceProps_->simulationType +
-                                                        ") in multiphaseInterFoam cases is not implemented yet");
     readMultiphase();
     initMultiphaseFields();
     startTimeIndex_ = time_->timeIndex();
