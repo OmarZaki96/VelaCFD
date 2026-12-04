@@ -185,7 +185,12 @@ These change iteration counts slightly but not the converged solution:
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer
    updated, so every component gets exactly the result and iteration count
-   of a separate solve.
+   of a separate solve. With GAMG, the components share the coarse
+   off-diagonal coefficients (only the coarse diagonals and the coarsest
+   inverse are recomputed per component), their initial residuals come
+   from one pair of reductions, and their device loops are queued back to
+   back with one copy of the results at the end; each component still gets
+   exactly the result of a separate solve.
 4. **Device-resident solver loops.** GAMG (with a dense coarsest level),
    PCG (any preconditioner that never waits for the host) and the
    Gauss-Seidel `smoothSolver` keep every scalar of their iteration

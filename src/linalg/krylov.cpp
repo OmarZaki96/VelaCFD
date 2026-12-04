@@ -744,6 +744,13 @@ void componentFinish(ComponentStatus* st, int nc, label nSweeps, const detail::C
 
 }  // namespace
 
+void detail::componentInitialResiduals(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                       const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                                       std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+    static_assert(detail::maxSharedComponents == maxComponents);
+    initComponents(A, diags, xs, bs, nf, perfs);
+}
+
 // ---------------------------------------------------------------- PCG
 PCG::PCG(SolverControls c) : LinearSolver(std::move(c)) {}
 PCG::~PCG() = default;

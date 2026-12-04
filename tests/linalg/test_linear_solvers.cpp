@@ -287,12 +287,24 @@ void testGamgAgglomerator() {
 }
 
 // solveComponents gives exactly the results of separate solves.
+// GAMG also when its first component needs no iterations (zero system) and
+// with mixed-precision cycles.
 void testSolveComponents() {
-    for (const char* smoother : {"GaussSeidel", "symGaussSeidel", "Jacobi"}) {
+    struct Case {
+        const char* solver;
+        const char* smoother;
+        bool mixed, zeroFirst;
+    };
+    for (const Case& cs :
+         {Case{"smoothSolver", "GaussSeidel", false, false}, Case{"smoothSolver", "symGaussSeidel", false, false},
+          Case{"smoothSolver", "Jacobi", false, false}, Case{"GAMG", "GaussSeidel", false, false},
+          Case{"GAMG", "GaussSeidel", false, true}, Case{"GAMG", "GaussSeidel", true, false}}) {
+        const char* smoother = cs.smoother;
         auto p = makeProblem(12, true, 0.4);
         SolverControls c;
-        c.solver = "smoothSolver";
+        c.solver = cs.solver;
         c.smoother = smoother;
+        c.mixedPrecision = cs.mixed;
         c.tolerance = test::tol(1e-7, 1e-4);
         c.relTol = 0.01;
         c.maxIter = 60;
@@ -305,6 +317,7 @@ void testSolveComponents() {
                 d[i] *= 1 + 0.1 * k + 0.01 * (i % 7);
                 b[i] *= 1 - 0.3 * k;
                 x[i] = 0.01 * k * (i % 5);
+                if (cs.zeroFirst && k == 0) b[i] = 0;
             }
             diags.push_back(d);
             bs.push_back(b);
@@ -349,8 +362,9 @@ void testSolveComponents() {
             for (label i = 0; i < n; ++i) diff = std::max(diff, std::abs(double(xh[i] - xSep[k][i])));
             CHECK(diff <= test::tol(1e-13, 1e-5));
         }
-        std::printf("solveComponents (%s): iterations %d %d %d\n", smoother, pJoint[0].nIterations,
-                    pJoint[1].nIterations, pJoint[2].nIterations);
+        std::printf("solveComponents (%s %s%s%s): iterations %d %d %d\n", cs.solver, smoother, cs.mixed ? " mixed" : "",
+                    cs.zeroFirst ? " zero first" : "", pJoint[0].nIterations, pJoint[1].nIterations,
+                    pJoint[2].nIterations);
     }
 }
 

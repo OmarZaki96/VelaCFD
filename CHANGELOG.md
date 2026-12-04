@@ -284,6 +284,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- GAMG on vector equations (e.g. `U` in `rhoSimpleFoam` squareBend) sums
+  the coarse off-diagonal coefficients once for all components and then
+  only updates the coarse diagonals, computes all initial residuals in two
+  reductions, and queues the components' solves without waiting for the
+  device in between. The coarsest-level inverse (up to 48 cells) runs in
+  shared memory. Same results bit for bit.
 - PCG on small systems (up to 2560 cells, e.g. tutorial-size `interFoam`
   and `pimpleFoam` cases) runs its whole solve as one GPU kernel, with the
   direction and preconditioned residual in shared memory. Same results
