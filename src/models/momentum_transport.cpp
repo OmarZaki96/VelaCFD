@@ -42,7 +42,7 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
         viscosity_->correct(U_, schemes_, *nuField_);
-    } else if (svc_.rho()) {
+    } else if (svc_.rho() || svc_.laminarNu()) {
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", scalar(0), "calculated");
         correctViscosity();
     }
@@ -52,6 +52,12 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() = default;
 
 void IncompressibleMomentumTransport::correctViscosity() {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
+    if (const fv::volScalarField* nu = svc_.laminarNu()) {
+        nuField_->internal() = nu->internal().clone();
+        nuField_->boundary() = nu->boundary().clone();
+        nuField_->updateGhosts();
+        return;
+    }
     if (const fv::volScalarField* rho = svc_.rho()) {
         const fv::volScalarField& mu = *svc_.mu();
         const scalar* rc = rho->internal().data();

@@ -27,11 +27,36 @@ public:
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
+    // Pressure in Pa (variable-density solvers such as interFoam):
+    // p0 - 0.5 rho |U|^2 on inflow, rho from the field named by the
+    // condition's `rho` entry (default rho). OpenFOAM selects this form
+    // from the field's dimensions; the solver calls it for such fields.
+    void useDensity();
+    const std::string& rhoName() const { return rhoName_; }
 
 private:
     Array<scalar> p0_;
     std::string UName_, phiName_, rhoName_, psiName_;
     scalar gamma_ = 1;
+    bool density_ = false;
+};
+
+// constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
+// condition on the phase fraction whose gradient is set by the interface
+// calculation so that the interface meets the wall at theta0 (degrees). The
+// `limit` keyword bounds the result: none, gradient (the face value stays
+// in [0, 1]), zeroGradient, or alpha (the face value is clipped to [0, 1]).
+class AlphaContactAnglePatchField : public MixedPatchField<scalar> {
+public:
+    enum class Limit { none, gradient, zeroGradient, alpha };
+    AlphaContactAnglePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    scalar theta0() const { return theta0_; }  // degrees
+    Limit limit() const { return limit_; }
+
+private:
+    scalar theta0_ = 90;
+    Limit limit_ = Limit::none;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
@@ -42,6 +67,9 @@ class PressureInletOutletVelocityPatchField : public PatchField<Vec3> {
 public:
     PressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     std::string type() const override { return "pressureInletOutletVelocity"; }
+    // As OpenFOAM's directionMixed base: counts as fixing the value (flux
+    // correction coupling, pressure reference decisions).
+    bool fixesValue() const override { return true; }
     bool initialValueFromFile() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;

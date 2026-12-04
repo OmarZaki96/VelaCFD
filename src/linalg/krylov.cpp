@@ -48,6 +48,7 @@ struct Components {
     const scalar* diag[maxComponents] = {};
     const int* active = nullptr;  // backend memory: component still iterating
     int n = 0;
+    int unused = 0;  // no padding bytes (see Word in exec.hpp)
 };
 
 struct Mags {
@@ -80,6 +81,38 @@ void updateHalos(const LduMatrix& A, const Components& C) {
     for (int d = 0; d < C.n; ++d) A.addressing().updateHalo(C.x[d], d);
 }
 
+// One colour of a Gauss-Seidel sweep over the colour-ordered (sliced
+// ELLPACK) coefficients, for N components. The components' active flags
+// are read once per row: read inside the loop they had to be reloaded
+// after every store through x, which may alias them.
+template <int N>
+void ellSweep(label n, label start, const label* cells, const Coloring& col, const scalar* ev, const LduMatrixView M,
+              const Components C) {
+    const label* es = col.ellStart.data();
+    const label* el = col.ellLen.data();
+    const label* ec = col.ellCols.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label p = start + i;
+            const label c = cells[p];
+            bool act[N];
+            for (int d = 0; d < N; ++d) act[d] = C.active[d] != 0;
+            scalar s[N] = {};
+            label q = es[p];
+            const label len = el[p];
+            for (label e = 0; e < len; ++e, q += Coloring::ellSlice) {
+                const scalar a = ev[q];
+                const label j = ec[q];
+                for (int d = 0; d < N; ++d) {
+                    if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                }
+            }
+            for (int d = 0; d < N; ++d) {
+                if (act[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+            }
+        });
+}
+
 void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
     updateHalos(A, C);
     const Coloring& col = A.addressing().coloring();
@@ -91,26 +124,18 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
         const label start = col.hostOffsets[k];
         if (ev) {
             // Colour-ordered coefficients (same entries, same order).
-            const label* es = col.ellStart.data();
-            const label* el = col.ellLen.data();
-            const label* ec = col.ellCols.data();
-            parallel_for(
-                col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                    const label p = start + i;
-                    const label c = cells[p];
-                    scalar s[maxComponents] = {};
-                    label q = es[p];
-                    for (label e = 0; e < el[p]; ++e, q += Coloring::ellSlice) {
-                        const scalar a = ev[q];
-                        const label j = ec[q];
-                        for (int d = 0; d < C.n; ++d) {
-                            if (C.active[d]) s[d] += a * M.colValue(C.x[d], j, d);
-                        }
-                    }
-                    for (int d = 0; d < C.n; ++d) {
-                        if (C.active[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
-                    }
-                });
+            const label nk = col.hostOffsets[k + 1] - start;
+            switch (C.n) {
+                case 1:
+                    ellSweep<1>(nk, start, cells, col, ev, M, C);
+                    break;
+                case 2:
+                    ellSweep<2>(nk, start, cells, col, ev, M, C);
+                    break;
+                default:
+                    ellSweep<3>(nk, start, cells, col, ev, M, C);
+                    break;
+            }
             continue;
         }
         parallel_for(

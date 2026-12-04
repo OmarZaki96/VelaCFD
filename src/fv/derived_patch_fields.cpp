@@ -241,16 +241,82 @@ TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label pat
     gamma_ = psiName_ != "none" ? static_cast<scalar>(spec.dict->get<double>("gamma")) : scalar(1);
 }
 
+void TotalPressurePatchField::useDensity() { density_ = true; }
+
 void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
     // A pressure in Pa (compressible solvers, which register the density):
     // the density or psi forms; a kinematic pressure: p0 - 0.5|U|^2.
-    const bool dimPressure = ctx_.registry().scalarField(rhoName_) != nullptr ||
+    const bool dimPressure = density_ || ctx_.registry().scalarField(rhoName_) != nullptr ||
                              (psiName_ != "none" && ctx_.registry().scalarField(psiName_) != nullptr);
     const scalar* psi = dimPressure && psiName_ != "none" ? patchValues(psiName_) : nullptr;
     const scalar* rho = dimPressure && !psi ? patchValues(rhoName_) : nullptr;
     totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), rho, psi, gamma_,
                         refValue().data());
+}
+
+// ---------------------------------------------- constantAlphaContactAngle
+namespace {
+
+PatchFieldSpec<scalar> contactAngleSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    needDict(ctx, patchi, s.dict, "constantAlphaContactAngle");
+    // Without a stored gradient the condition starts as zero gradient (the
+    // face value is the cell value), whatever the value entry says.
+    if (s.gradient.empty()) s.gradient = {scalar(0)};
+    return s;
+}
+
+void contactAngleLimitKernel(const FvMeshView m, label n, label start, const scalar* b, scalar* g, bool zero) {
+    // gradient: the gradient that keeps the current face value plus its
+    // increment inside [0, 1] (OpenFOAM measures from the face value).
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            if (zero) {
+                g[i] = 0;
+                return;
+            }
+            const scalar dc = m.deltaCoeffs[start + i];
+            g[i] = dc * (maxS(minS(b[i] + g[i] / dc, scalar(1)), scalar(0)) - b[i]);
+        });
+}
+
+void clipKernel(label n, scalar* b) {
+    parallel_for(n, VELA_LAMBDA(label i) { b[i] = maxS(minS(b[i], scalar(1)), scalar(0)); });
+}
+}  // namespace
+
+AlphaContactAnglePatchField::AlphaContactAnglePatchField(const FvContext& ctx, label patchi,
+                                                         const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedGradient, contactAngleSpec(ctx, patchi, spec),
+                              "constantAlphaContactAngle") {
+    const io::Dictionary& d = *spec.dict;
+    if (!d.found("theta0"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + spec.type + " needs theta0");
+    theta0_ = d.get<scalar>("theta0");
+    const std::string l = word(d, "limit", "none");
+    if (l == "none")
+        limit_ = Limit::none;
+    else if (l == "gradient")
+        limit_ = Limit::gradient;
+    else if (l == "zeroGradient")
+        limit_ = Limit::zeroGradient;
+    else if (l == "alpha")
+        limit_ = Limit::alpha;
+    else
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": unknown contact-angle limit '" + l +
+                                 "' (none, gradient, zeroGradient, alpha)");
+}
+
+void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* boundary) const {
+    // As OpenFOAM, the gradient and zeroGradient limits act on the stored
+    // gradient itself each time the condition is evaluated.
+    if (size_ > 0 && (limit_ == Limit::gradient || limit_ == Limit::zeroGradient)) {
+        auto& self = const_cast<AlphaContactAnglePatchField&>(*this);
+        contactAngleLimitKernel(ctx_.mesh().view(), size_, start_, boundary + bstart_, self.refGrad().data(),
+                                limit_ == Limit::zeroGradient);
+    }
+    MixedPatchField<scalar>::evaluate(internal, boundary);
+    if (size_ > 0 && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
 }
 
 // ------------------------------------------ pressureInletOutletVelocity

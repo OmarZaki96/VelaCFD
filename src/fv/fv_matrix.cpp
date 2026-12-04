@@ -462,16 +462,18 @@ void FvMatrix<T>::relax(scalar alpha) {
 template <class T>
 void FvMatrix<T>::setReference(label celli, scalar value) {
     if (celli < 0 || celli >= context().nCells()) return;
-    // source[c] += diag[c]*value; diag[c] += diag[c]  (host round trip of
-    // two values; done once per pressure solve).
-    scalar d;
-    mem::copyBackendToHost(&d, A_.diag().data() + celli, sizeof(scalar));
-    T s;
-    mem::copyBackendToHost(&s, source_.data() + celli, sizeof(T));
-    s += FieldTraits<T>::uniform(d * value);
-    d += d;
-    mem::copyHostToBackend(A_.diag().data() + celli, &d, sizeof(scalar));
-    mem::copyHostToBackend(source_.data() + celli, &s, sizeof(T));
+    // source[c] += diag[c]*value; diag[c] += diag[c], in one kernel (no
+    // host round trip). The product is rounded on its own, as the host
+    // computation this replaces.
+    scalar* d = A_.diag().data() + celli;
+    T* s = source_.data() + celli;
+    const scalar v = value;
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            const scalar dc = *d;
+            *s += FieldTraits<T>::uniform(mulRn(dc, v));
+            *d = dc + dc;
+        });
 }
 
 template <class T>
