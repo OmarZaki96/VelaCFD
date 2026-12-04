@@ -428,7 +428,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
 
     for (const Patch& p : mesh.patches) {
         for (const char* t : {"cyclicACMI", "cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic",
-                              "nonConformalCyclic", "processor", "processorCyclic", "overset"}) {
+                              "nonConformalCyclic", "processorCyclic", "overset"}) {
             if (p.type == t) {
                 io::refuse(p.type, "patch " + p.name + " is of type " + p.type +
                                        ", which is not supported yet (cyclic and cyclicAMI are)");

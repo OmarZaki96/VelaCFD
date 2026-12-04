@@ -48,6 +48,10 @@ struct Couplings {
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
 
+    // Per mesh patch: the neighbouring process of a processor patch, -1
+    // otherwise (empty when there are no processor patches).
+    std::vector<int> patchNeighbProc;
+
     bool empty() const { return nGhosts == 0; }
     // True if any ghost has more than one donor or a weight other than 1.
     bool weighted() const;

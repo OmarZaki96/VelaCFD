@@ -81,6 +81,15 @@ class HaloExchange {
 public:
     virtual ~HaloExchange() = default;
     virtual void update(const scalar* x, scalar* halo) const = 0;
+    // The exchange of an agglomerated (GAMG coarse) level with the same halo
+    // slots: slot values come from coarse cell agg[c] of the fine cell c
+    // that fed them (agg: fine cell -> coarse cell, nCoarse coarse cells).
+    // Null if not supported.
+    virtual std::shared_ptr<const HaloExchange> coarsened(const std::vector<label>& agg, label nCoarse) const {
+        (void)agg;
+        (void)nCoarse;
+        return nullptr;
+    }
 };
 
 // Greedy graph colouring of the matrix graph: no two cells of the same
@@ -124,6 +133,7 @@ public:
     label nHalo() const { return nHalo_; }
     // Sets the exchange that fills the halo before row products.
     void setHaloExchange(std::shared_ptr<const HaloExchange> exchange) { haloExchange_ = std::move(exchange); }
+    const std::shared_ptr<const HaloExchange>& haloExchange() const { return haloExchange_; }
     // Fills halo slots of component `component` (< maxHaloComponents) from
     // the owned values x. Does nothing without halo columns; throws if
     // there are halo columns but no exchange was set.
