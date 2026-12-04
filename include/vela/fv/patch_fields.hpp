@@ -205,8 +205,12 @@ public:
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     // A fixed-gradient patch's snGrad is its gradient (OpenFOAM
     // fixedGradientFvPatchField::snGrad), even when its values were blended
-    // by a field relaxation rather than evaluated.
-    bool snGradFromValue() const override { return kind_ != Kind::fixedGradient; }
+    // by a field relaxation rather than evaluated. Only the plain class:
+    // derived conditions (the alpha contact angles) set their values in
+    // evaluate without keeping refGrad.
+    bool snGradFromValue() const override {
+        return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
+    }
     void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).

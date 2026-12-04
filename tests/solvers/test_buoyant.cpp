@@ -312,9 +312,14 @@ static void run() {
     testStillFluid();
     testHeatedCavity();
     testSteadyCavity();
-    testStillAir();
-    testHeatedAir();
-    testSteadyAir();
+    // The compressible solvers need double precision: single precision
+    // cannot resolve pressure corrections against an absolute pressure of
+    // 1e5 Pa (as in test_compressible).
+    if (sizeof(scalar) == sizeof(double)) {
+        testStillAir();
+        testHeatedAir();
+        testSteadyAir();
+    }
 }
 
 VELA_TEST_MAIN(run)

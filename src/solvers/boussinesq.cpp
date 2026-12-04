@@ -47,6 +47,15 @@ VELA_HD inline scalar jayatillekeYPlusTherm(scalar P, scalar Prat, scalar kappa,
     return ypt;
 }
 
+// f += shift on cells and boundary faces. A free function because nvcc does
+// not allow device lambdas in constructors.
+void shiftField(fv::volScalarField& f, label nc, label nb, scalar shift) {
+    scalar* fi = f.internal().data();
+    scalar* fb = f.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label i) { fi[i] += shift; });
+    parallel_for(nb, VELA_LAMBDA(label i) { fb[i] += shift; });
+}
+
 }  // namespace
 
 BoussinesqSolver::BoussinesqSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
@@ -114,10 +123,7 @@ BoussinesqSolver::BoussinesqSolver(const std::string& caseDir, std::ostream& log
     updateStaticPressure(false);
     if (p_->needReference()) {
         const scalar shift = pRefValue_ - cellValue(*pStatic_, pRefCell_);
-        scalar* pi = pStatic_->internal().data();
-        scalar* pb = pStatic_->boundary().data();
-        parallel_for(ctx.nCells(), VELA_LAMBDA(label i) { pi[i] += shift; });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label i) { pb[i] += shift; });
+        shiftField(*pStatic_, ctx.nCells(), ctx.nBoundaryFaces(), shift);
         if (ctx.nGhosts() > 0) pStatic_->updateGhosts();
     }
     ctx_->registry().add(*pStatic_);
