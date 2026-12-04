@@ -176,6 +176,8 @@ public:
     }
     bool compressible() const override { return s_.compressible_; }
     const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
+    bool postProcessing() const override { return s_.postProcessing_; }
+    bool keepsOldTime(const std::string& name) const override { return s_.keepsOldTime(name); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -448,6 +450,12 @@ void IncompressibleSolver::clearSolverRecords() {
     solverPerf_.clear();
 }
 
+bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
+    if (name == U_->name()) return true;
+    // Transported turbulence fields (not the eddy viscosity).
+    return name != "nut" && turbulence_ && turbulence_->findField(name) != nullptr;
+}
+
 void IncompressibleSolver::startFunctionObjects() {
     foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
@@ -472,6 +480,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
     } else {
         fileStartTimeName_ = io::timeName(control.startTime, control);
     }
+    postProcessing_ = true;
     startFunctionObjects();
     for (std::size_t i = 0; i < times.size(); ++i) {
         const std::string& t = times[i];

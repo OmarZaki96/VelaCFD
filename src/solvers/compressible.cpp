@@ -339,6 +339,12 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term) const {
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
 
+bool CompressibleSolver::keepsOldTime(const std::string& name) const {
+    // rho, p, the energy and K have time derivatives in the equations.
+    if (IncompressibleSolver::keepsOldTime(name) || name == "rho" || name == p_->name() || name == "K") return true;
+    return thermo_ && name == thermo_->he().name();
+}
+
 void CompressibleSolver::reloadExtraFields(const std::string& t) {
     // T of time t, then he, psi, mu, alpha from it (as at the start of a
     // run); rho read if stored, else from the thermo; K from U.

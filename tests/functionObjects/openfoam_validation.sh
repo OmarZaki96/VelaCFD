@@ -543,6 +543,60 @@ echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
     Co vorticityMean vorticityPrime2Mean CoMean || fail=1
 
+# --- cavity: ddt, ddt2, zeroGradient, surfaceInterpolate, flux -------------
+# Euler, and backward with ddt2's mag option. p has no old time in
+# pimpleFoam: OpenFOAM makes it on the first request, so ddt(p) is zero at
+# the first step.
+for scheme in Euler backward; do
+    c="$WORK/cavityDdt_$scheme"
+    newCase "$WORK/cavity" "$c"
+    fd -entry endTime -set 0.02 "$c/system/controlDict"
+    fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fd -entry ddtSchemes/default -set "$scheme" "$c/system/fvSchemes"
+    mag=false && [ "$scheme" = backward ] && mag=true
+    setFunctions "$c" "
+    ddtU { type ddt; libs (\"libfieldFunctionObjects.so\"); field U; writeControl writeTime; }
+    ddtp { type ddt; libs (\"libfieldFunctionObjects.so\"); field p; writeControl writeTime; }
+    ddt2p { type ddt2; libs (\"libfieldFunctionObjects.so\"); fields (p U); mag $mag; writeControl writeTime; }
+    zg { type zeroGradient; libs (\"libfieldFunctionObjects.so\"); fields (p U); writeControl writeTime; }
+    si { type surfaceInterpolate; libs (\"libfieldFunctionObjects.so\"); fields ((p pf) (U Uf)); writeControl writeTime; }
+    fl { type flux; libs (\"libfieldFunctionObjects.so\"); field U; writeControl writeTime; }"
+    rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+    (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityDdt_$scheme: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux"
+    if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+        m=magSqr && [ "$mag" = true ] && m=mag
+        for t in 0.01 0.02; do
+            python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-9 'ddt(U)' 'ddt(p)' "$m(ddt(p))" \
+                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' || fail=1
+        done
+        python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 --time 0.02 --patch-fields 'ddt(p)' "$m(ddt(p))" pf \
+            || fail=1
+    else
+        echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+    fi
+done
+
+# --- pitzDaily -postProcess: continuityError of a non-conservative flux ------
+# phi replaced by interpolate(U) & Sf (the flux function object), so the
+# local and global errors are not round-off.
+pc="$WORK/pitzDailyCont"
+newCase "$WORK/pitzDaily" "$pc"
+mkdir -p "$pc/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$pc/10/"; done
+setFunctions "$pc" '    fl { type flux; libs ("libfieldFunctionObjects.so"); field U; }'
+(cd "$pc" && of simpleFoam -postProcess -latestTime > log.flux 2>&1) || { echo "pitzDailyCont: flux failed"; exit 1; }
+sed 's/object      interpolate(U);/object      phi;/' "$pc/10/interpolate(U)" > "$pc/10/phi"
+rm -f "$pc/10/interpolate(U)"
+setFunctions "$pc" '    cont { type continuityError; libs ("libfieldFunctionObjects.so"); }'
+rm -rf "${pc}_vela" && cp -r "$pc" "${pc}_vela"
+(cd "$pc" && of simpleFoam -postProcess -latestTime > log.postProcess 2>&1) || { echo "pitzDailyCont: failed"; exit 1; }
+echo "== pitzDaily continuityError (-postProcess)"
+if "$BUILD/vela" -strict -postProcess -latestTime -case "${pc}_vela" > "${pc}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${pc}_vela" "$pc" 1e-9 || fail=1
+else
+    echo "  vela -postProcess failed"; tail "${pc}_vela/log.vela"; fail=1
+fi
+
 # --- compressible cavity (rhoPimpleFoam): MachNo, wallHeatFlux, yPlus,
 # wallShearStress. The side walls are held at 350 K, so heat flows in. Both
 # codes run the function objects on the same stored fields (-postProcess on

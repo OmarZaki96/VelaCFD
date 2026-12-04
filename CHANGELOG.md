@@ -97,6 +97,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted.
 - `flowType`, `lambVector` and `PecletNo` function objects, validated against
   OpenFOAM v1912.
+- `ddt`, `ddt2`, `zeroGradient`, `surfaceInterpolate`, `flux`,
+  `continuityError` and `timeInfo` function objects, validated against
+  OpenFOAM v1912 (timeInfo: the layout).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

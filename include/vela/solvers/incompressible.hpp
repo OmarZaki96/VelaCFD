@@ -173,6 +173,9 @@ protected:
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
     virtual void reloadExtraFields(const std::string& /*t*/) {}
+    // Fields whose old-time level the solver keeps (U and the transported
+    // turbulence fields; compressible solvers add theirs).
+    virtual bool keepsOldTime(const std::string& name) const;
     // Compressible solvers: the density and laminar dynamic viscosity the
     // momentum transport models use, and fvm::ddt(rho, psi) for their
     // equations (models::TransportServices).
@@ -229,6 +232,7 @@ protected:
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> solverPerf_;
     std::string startTimeName_;
     std::string fileStartTimeName_;  // postProcessing/<name>/<this>/ for tables
+    bool postProcessing_ = false;    // -postProcess run
     double startTimeValue_ = 0;
     std::unique_ptr<FunctionObjectHost> foHost_;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;
