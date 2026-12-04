@@ -110,7 +110,7 @@ void V2f::correctNutV2f() {
             nb[b] = minS(CmuKEps * (kb[b] * kb[b]) / eb[b], Cmu * vb[b] * Ts);
         });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

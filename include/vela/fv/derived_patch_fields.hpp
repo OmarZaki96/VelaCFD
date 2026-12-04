@@ -91,6 +91,9 @@ public:
     // correction coupling, pressure reference decisions).
     bool fixesValue() const override { return true; }
     bool initialValueFromFile() const override { return false; }
+    // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
+    // after the update (grad(U) in the stress) see the new value fraction.
+    bool valueSetOnUpdate() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
     void valueInternalCoeffs(Vec3* out) const override;

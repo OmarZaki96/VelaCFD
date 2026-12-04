@@ -46,6 +46,8 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         linalg::InterfaceAddressing ifc;
         ifc.nCoeffs = cp.nGhosts;
         const bool weighted = cp.weighted();
+        std::vector<char> uncovered(static_cast<std::size_t>(cp.nGhosts), 0);
+        for (label g : cp.uncoveredGhosts) uncovered[static_cast<std::size_t>(g)] = 1;
         for (label g = 0; g < cp.nGhosts; ++g) {
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
@@ -54,12 +56,15 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
                 ifc.row.push_back(row);
                 ifc.col.push_back(mesh.nCells() + g);
                 if (weighted) ifc.weight.push_back(1);
+                if (!cp.uncoveredGhosts.empty()) ifc.diagShare.push_back(1);
             }
             for (label k = d0; k < d1; ++k) {
                 ifc.coeff.push_back(g);
                 ifc.row.push_back(row);
                 ifc.col.push_back(cp.donorCells[k]);
                 if (weighted) ifc.weight.push_back(cp.donorWeights[k]);
+                if (!cp.uncoveredGhosts.empty())
+                    ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1) : cp.donorWeights[k]);
             }
         }
         o.resize(nPI);
