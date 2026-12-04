@@ -755,6 +755,21 @@ c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
 cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+# Generalised-Newtonian fluids with turbulence models: a shear-thinning
+# CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega
+# SST and Spalart-Allmaras (Spalding walls) pitzDaily cases and the LES case
+# with the van Driest delta (nu at the walls enters y*).
+cpl="nu0 [0 2 -1 0 0 0 0] 1e-4; nuInf [0 2 -1 0 0 0 0] 1e-5; m [0 0 1 0 0 0 0] 0.01; n [0 0 0 0 0 0 0] 1;"
+for nn in pitzDailyKEpsilon:10:"k epsilon nut":simpleFoam pitzDailyKOmegaSST:10:"k omega nut":simpleFoam \
+    pitzDailySpalartAllmaras_nutUSpalding:6:"nuTilda nut":simpleFoam \
+    pitzDailyLES_Smagorinsky_vanDriest:0.0002:"nut":pisoFoam; do
+    IFS=: read -r base t extra solver <<<"$nn"
+    n="${base}_CrossPowerLaw"
+    newCase "$WORK/$base" "$WORK/$n"
+    nonNewtonian "$WORK/$n" CrossPowerLaw "$cpl"
+    vs=velaSimple; [ "$solver" = pisoFoam ] && vs=velaPimple
+    cases+=("$n $solver $vs $t U p phi $extra")
+done
 
 # --- run and compare -----------------------------------------------------------
 fail=0

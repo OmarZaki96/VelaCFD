@@ -37,7 +37,27 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 }  // namespace
 
 IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
-    : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {}
+    : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
+    if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
+        viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
+        nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
+        viscosity_->correct(U_, schemes_, *nuField_);
+    }
+}
+
+IncompressibleMomentumTransport::~IncompressibleMomentumTransport() = default;
+
+void IncompressibleMomentumTransport::correctViscosity() {
+    if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
+}
+
+const scalar* IncompressibleMomentumTransport::nuCells() const {
+    return nuField_ ? nuField_->internal().data() : nullptr;
+}
+
+const scalar* IncompressibleMomentumTransport::nuFaces() const {
+    return nuField_ ? nuField_->boundary().data() : nullptr;
+}
 
 fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorField& U) const {
     const fv::volScalarField& nuEff = this->nuEff();
@@ -70,18 +90,7 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
 }
 
 LaminarStokes::LaminarStokes(const ModelContext& mc)
-    : IncompressibleMomentumTransport(mc), nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated") {
-    if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
-        viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
-        viscosity_->correct(U_, schemes_, nuEff_);
-    }
-}
-
-LaminarStokes::~LaminarStokes() = default;
-
-void LaminarStokes::correct(bool) {
-    if (viscosity_) viscosity_->correct(U_, schemes_, nuEff_);
-}
+    : IncompressibleMomentumTransport(mc), nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated") {}
 
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,
                                                                        const ModelContext& mc) {
@@ -91,10 +100,10 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "laminar" || !props.turbulence) {
         return std::make_unique<LaminarStokes>(mc);
     }
-    if (mc.transport && mc.transport->model != "Newtonian") {
-        io::refuse("transportModel", "transport model " + mc.transport->model + " with simulationType " +
-                                         props.simulationType +
-                                         " is not implemented (generalised-Newtonian viscosity is laminar only)");
+    if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
+        io::refuse("transportModel", "transport model " + mc.transport->model +
+                                         " with kOmegaSSTLM is not implemented (generalised-Newtonian viscosity "
+                                         "works with the other RAS and LES models)");
     }
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);

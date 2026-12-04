@@ -114,13 +114,15 @@ void RealizableKE::correct(bool finalIter) {
     {
         const auto D = diffusivity("DepsilonEff", sigmaEps_);
         fv::fvScalarMatrix eqn = transportMatrix(epsilon_, D);
-        const scalar C2 = C2_, nuL = maxS(nu_, scalar(0));
+        const scalar C2 = C2_, nu0 = nu_;
+        const scalar* vc = nuCells();
         const scalar* ei = epsilon_.internal().data();
         const scalar* c1 = C1.data();
         const scalar* ms = magS.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 sup[c] = c1[c] * ms[c] * ei[c];
+                const scalar nuL = maxS(vc ? vc[c] : nu0, scalar(0));
                 spp[c] = C2 * ei[c] / (ki[c] + std::sqrt(nuL * ei[c]));
             });
         eqn += fv::fvm::Sp(sp, epsilon_);

@@ -49,7 +49,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `codeConstrain`, `codeCorrect`), compiled the same way.
 - Generalised-Newtonian (strain-rate dependent) laminar viscosity:
   `transportModel` CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw and
-  Casson, also used by yPlus, wallShearStress and scalarTransport.
+  Casson, with the laminar, RAS (except kOmegaSSTLM) and LES models; also
+  used by yPlus, wallShearStress and scalarTransport.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and

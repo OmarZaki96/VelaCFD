@@ -112,7 +112,9 @@ void SpalartAllmarasDES::correct(bool finalIter) {
     const label nc = nuTilda_.context().nCells();
     const Coeffs c = c_;
     const DesCoeffs d = d_;
-    const scalar nu = nu_;
+    const scalar nu0 = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
 
     Array<scalar> sp(nc), su(nc);
     {
@@ -132,6 +134,7 @@ void SpalartAllmarasDES::correct(bool finalIter) {
         parallel_for(
             nc, VELA_LAMBDA(label i) {
                 const scalar nt = ti[i];
+                const scalar nu = vc ? vc[i] : nu0;
                 const scalar chi = nt / nu;
                 const scalar chi3 = pow3(chi);
                 const scalar f1 = chi3 / (chi3 + pow3(c.Cv1));
@@ -173,8 +176,8 @@ void SpalartAllmarasDES::correct(bool finalIter) {
         const scalar* tb = nuTilda_.boundary().data();
         scalar* di = D.internal().data();
         scalar* db = D.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { di[i] = (ti[i] + nu) * rs; });
-        parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + nu) * rs; });
+        parallel_for(nc, VELA_LAMBDA(label i) { di[i] = (ti[i] + (vc ? vc[i] : nu0)) * rs; });
+        parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + (vf ? vf[b] : nu0)) * rs; });
     }
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
     eqn += fv::fvm::Sp(sp, nuTilda_);
@@ -215,6 +218,7 @@ void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorF
     const DesMode mode = mode_;
     const IddesCoeffs ic = iddes_;
     const scalar nu = nu_;
+    const scalar* vc = nuCells();
     const scalar small = detail::kSmall;
     const scalar* hm = hmax_.data();
     const scalar* nt = nut_.internal().data();
@@ -233,7 +237,8 @@ void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorF
             const scalar lLES = CDES * dl[c];
             scalar dTilda;
             if (mode == DesMode::IDDES) {
-                dTilda = iddesLength(lRAS, lLES, 1, y[c], hm[c], nt[c], nu, std::sqrt(magSqr(gu[c])), kappa, ic);
+                dTilda = iddesLength(lRAS, lLES, 1, y[c], hm[c], nt[c], vc ? vc[c] : nu, std::sqrt(magSqr(gu[c])),
+                                     kappa, ic);
             } else if (mode == DesMode::DDES) {
                 const scalar fd = shieldFd(ne[c], std::sqrt(magSqr(gu[c])), kappa, y[c], Cd1, Cd2);
                 dTilda = maxS(lRAS - fd * maxS(lRAS - lLES, scalar(0)), small);

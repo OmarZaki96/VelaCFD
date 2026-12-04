@@ -236,9 +236,11 @@ dependent model of OpenFOAM v1912 (`src/models/viscosity.cpp`):
 evaluated on cells and boundary faces from the strain rate sqrt(2)
 |symm(grad U)| at start-up and after each pressure correction (where
 OpenFOAM calls `laminarTransport.correct()`), and is used as nuEff by the
-laminar model; yPlus, wallShearStress and scalarTransport use the field
-too. Combining a generalised-Newtonian fluid with a RAS or LES model is
-refused for now.
+laminar model and in nuEff = nut + nu by the RAS and LES models, whose
+equations, wall functions and van Driest delta read it on cells and wall
+faces as OpenFOAM's `nu()` field; yPlus, wallShearStress and scalarTransport
+use the field too. Not implemented with a generalised-Newtonian fluid (and
+refused by name): kOmegaSSTLM and DarcyForchheimer porosity.
 
 Wall functions (`src/models/wall_functions.cpp`, kernels in
 `k_epsilon.cpp` and `k_omega_sst.cpp`):
@@ -313,6 +315,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
+| pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 
 The steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations instead of the tutorial's uniform fields: on a uniform field the

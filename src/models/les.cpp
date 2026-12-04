@@ -339,17 +339,19 @@ VanDriestDelta::VanDriestDelta(const ModelContext& mc, const io::Dictionary& les
     if (calcInterval_ < 1) throw std::runtime_error(model + ": vanDriest calcInterval must be at least 1");
 }
 
-std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const fv::volScalarField& nut,
-                                            scalar nu) const {
+std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const fv::volScalarField& nut, scalar nu0,
+                                            const fv::volScalarField* nuField) const {
     // y* = nu_w/sqrt((nu_w + nut_w) |snGrad(U)| + VSMALL) on the wall faces.
     const label nIn = polyMesh_.nInternalFaces();
     const std::vector<Vec3> Ui = U.internalToHost(), Ub = U.boundaryToHost();
     const std::vector<scalar> nb = nut.boundaryToHost();
+    const std::vector<scalar> vb = nuField ? nuField->boundaryToHost() : std::vector<scalar>();
     std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
     for (const Patch& p : polyMesh_.patches) {
         if (p.type != "wall") continue;
         for (label i = 0; i < p.size; ++i) {
             const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
+            const scalar nu = nuField ? vb[b] : nu0;
             // OpenFOAM fvPatch deltaCoeffs: 1/|patch-normal part of Cf - C|.
             const Vec3 n = geom_.faceAreas[f] / mag(geom_.faceAreas[f]);
             const Vec3 d = n * dot(n, geom_.faceCentres[f] - geom_.cellCentres[c]);
@@ -388,7 +390,7 @@ LESEddyViscosity::~LESEddyViscosity() = default;
 
 void LESEddyViscosity::correctDelta() {
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0) {
-        delta_.assign(vanDriest_->compute(U_, nut_, nu_));
+        delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
     }
 }
 

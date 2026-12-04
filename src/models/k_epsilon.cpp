@@ -34,35 +34,41 @@ EddyViscosity::EddyViscosity(const ModelContext& mc)
 
 void EddyViscosity::updateNuEff() {
     const scalar nu = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
     const scalar* ni = nut_.internal().data();
     const scalar* nb = nut_.boundary().data();
     scalar* ei = nuEff_.internal().data();
     scalar* eb = nuEff_.boundary().data();
-    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { ei[c] = ni[c] + nu; });
-    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { eb[b] = nb[b] + nu; });
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { ei[c] = ni[c] + (vc ? vc[c] : nu); });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { eb[b] = nb[b] + (vf ? vf[b] : nu); });
 }
 
 fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar sigma) const {
     fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
     const scalar nu = nu_, rs = scalar(1) / sigma;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
     const scalar* ni = nut_.internal().data();
     const scalar* nb = nut_.boundary().data();
     scalar* di = D.internal().data();
     scalar* db = D.boundary().data();
-    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = ni[c] * rs + nu; });
-    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = nb[b] * rs + nu; });
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = ni[c] * rs + (vc ? vc[c] : nu); });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = nb[b] * rs + (vf ? vf[b] : nu); });
     return D;
 }
 
 fv::volScalarField EddyViscosity::scaledDiffusivity(const std::string& name, scalar s) const {
     fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
     const scalar nu = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
     const scalar* ni = nut_.internal().data();
     const scalar* nb = nut_.boundary().data();
     scalar* di = D.internal().data();
     scalar* db = D.boundary().data();
-    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = s * (ni[c] + nu); });
-    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = s * (nb[b] + nu); });
+    parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = s * (ni[c] + (vc ? vc[c] : nu)); });
+    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = s * (nb[b] + (vf ? vf[b] : nu)); });
     return D;
 }
 
@@ -177,7 +183,8 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
     const FvMeshView m = k.context().mesh().view();
     const scalar* ki = k.internal().data();
     scalar* nb = nut_.boundary().data();
-    const scalar nu = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E, ypl = wf_.yPlusLam();
+    const scalar* vf = nuFaces();
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
     const scalar* y = wall_.y.data();
     for (label pi : patches) {
@@ -186,6 +193,7 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
         parallel_for(
             p.size, VELA_LAMBDA(label i) {
                 const label b = bstart + i;
+                const scalar nu = vf ? vf[b] : nu0;
                 const scalar yPlus = Cmu25 * y[b] * std::sqrt(ki[m.owner[start + i]]) / nu;
                 nb[b] = yPlus > ypl ? nu * (yPlus * kappa / std::log(E * yPlus) - 1) : scalar(0);
             });
@@ -264,7 +272,8 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
     const FvMeshView m = nut_.context().mesh().view();
     const Patch& p = nut_.context().patches()[patchi];
     const label start = p.start, bstart = p.start - m.nInternalFaces;
-    const scalar nu = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar* vf = nuFaces();
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
     const scalar* y = wall_.y.data();
     const label* mi = nutMaxIter_.data();
@@ -274,6 +283,7 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
     parallel_for(
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar nu = vf ? vf[b] : nu0;
             const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             const scalar magUp = mag(Ui[c] - Ub[b]);
             const scalar yb = y[b];
@@ -334,7 +344,8 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
     const FvMeshView m = nut_.context().mesh().view();
     const Patch& p = nut_.context().patches()[patchi];
     const label start = p.start, bstart = p.start - m.nInternalFaces;
-    const scalar nu = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar* vf = nuFaces();
     // OpenFOAM ROOTVSMALL and GREAT.
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
     const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
@@ -347,6 +358,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
     parallel_for(
         p.size, VELA_LAMBDA(label i) {
             const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar nu = vf ? vf[b] : nu0;
             const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             const Vec3 n = m.Sf[f] / m.magSf[f];
             Vec3 Up = Ui[c] - Ub[b];
@@ -453,7 +465,8 @@ void KEpsilon::correctNut() {
 void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     if (wall_.nWallCells == 0) return;
     const FvMeshView m = k_.context().mesh().view();
-    const scalar nu = nu_, kappa = wf_.kappa;
+    const scalar nu0 = nu_, kappa = wf_.kappa;
+    const scalar* vf = nuFaces();
     const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25)), Cmu75 = std::pow(wf_.Cmu, scalar(0.75));
     const scalar* y = wall_.y.data();
     const scalar* ki = k_.internal().data();
@@ -474,6 +487,7 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
             for (label j = off[i]; j < off[i + 1]; ++j) {
                 const label b = faces[j];
                 const label f = m.nInternalFaces + b;
+                const scalar nu = vf ? vf[b] : nu0;
                 const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
                 eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
                 gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);

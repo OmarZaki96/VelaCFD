@@ -40,7 +40,8 @@ std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::v
 class VanDriestDelta {
 public:
     VanDriestDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
-    std::vector<scalar> compute(const fv::volVectorField& U, const fv::volScalarField& nut, scalar nu) const;
+    std::vector<scalar> compute(const fv::volVectorField& U, const fv::volScalarField& nut, scalar nu,
+                                const fv::volScalarField* nuField = nullptr) const;
     label calcInterval() const { return calcInterval_; }
 
 private:
