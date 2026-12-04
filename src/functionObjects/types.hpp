@@ -287,4 +287,26 @@ private:
     bool disabled_ = false;
 };
 
+// streamLine: tracks of particles moving along the velocity from seed
+// points (uniform or cloud seed sets), sampled with cellPoint, written in
+// raw or vtk format to postProcessing/sets/<name>/<time>/.
+class StreamLine : public FunctionObject {
+public:
+    StreamLine(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "streamLine"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string U_, format_, axis_;
+    bool forward_ = true;
+    label lifeTime_ = 0, nSubCycle_ = 1;
+    double trackLength_ = 0;  // > 0: fixed step length
+    std::vector<Vec3> seeds_;
+    std::vector<label> seedCells_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool disabled_ = false;
+};
+
 }  // namespace vela::functionObjects

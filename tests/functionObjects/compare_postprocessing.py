@@ -146,6 +146,21 @@ def read_raw(path):
     return headers, rows
 
 
+def read_vtk(path):
+    """Legacy vtk (streamLine): every line is a row; words compared exactly,
+    numbers with the row's scale."""
+    rows = []
+    for i, line in enumerate(open(path)):
+        cells = []
+        for tok in line.split():
+            try:
+                cells.append(("num", float(tok)))
+            except ValueError:
+                cells.append(("word", tok))
+        rows.append((str(i), cells))
+    return [], rows
+
+
 def compare_dat(vela, ref, rtol, name):
     if name.endswith("solverInfo.dat"):
         return compare_solver_info(vela, ref, name)
@@ -154,6 +169,8 @@ def compare_dat(vela, ref, rtol, name):
         reader = read_set
     if name.endswith(".raw"):
         reader = read_raw
+    if name.endswith(".vtk"):
+        reader = read_vtk
     if name.endswith("fieldMinMax.dat"):
         reader = read_min_max
     hv, rv = reader(vela)
@@ -268,7 +285,7 @@ def main():
             i += 1
     ok = True
     # Tables (*.dat) and probes files (one per field, no extension).
-    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw") or "probes" in f.parts[-3]))
+    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw", ".vtk") or "probes" in f.parts[-3]))
     if not files:
         print("  no reference postProcessing files")
         return 1

@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
   (scale-adaptive SST, with the LES delta from its coefficient dictionary),
   validated against OpenFOAM v1912 on pitzDaily.
+- `streamLine` function object (raw and vtk), with OpenFOAM v1912's
+  tracking steps, validated on the pitzDaily tutorial's streamlines.
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).

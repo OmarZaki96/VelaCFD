@@ -243,6 +243,9 @@ void testFieldFunctions() {
         "    q { type Q; writeControl writeTime; }\n"
         "    ln { type sets; writeControl writeTime; setFormat raw; interpolationScheme cell; fields (p U);\n"
         "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n"
+        "    sl { type streamLine; writeControl writeTime; setFormat raw; fields (p U); trackForward true;\n"
+        "        lifeTime 1000; nSubCycle 2;\n"
+        "        seedSampleSet { type cloud; axis x; points ((0.05 0.0525 0.005)); } }\n"
         "    sf { type surfaces; writeControl writeTime; surfaceFormat raw; fields (p);\n"
         "        surfaces ( in { type patch; patches (inlet); } ); }\n");
     std::ostringstream log;
@@ -322,6 +325,25 @@ void testFieldFunctions() {
         CHECK(ll[0].find(" \t") != std::string::npos);
     }
     CHECK(io::fileExists(pp + "ln/" + t + "/l1_U.xy"));
+    // Stream line along the channel axis: from the seed to the outlet, two
+    // steps per cell (10 cells, the seed in the first one's middle, so 1 +
+    // 2 * 9 + 1 samples), ending on the outlet with p = 0.
+    {
+        std::vector<std::string> rows;
+        for (const auto& l : lines(pp + "sets/sl/" + t + "/track0_p.xy")) {
+            if (!l.empty()) rows.push_back(l);
+        }
+        CHECK(rows.size() == 21);
+        if (!rows.empty()) {
+            double x = 0, pv = 1;
+            CHECK(std::sscanf(rows.back().c_str(), "%lf %lf", &x, &pv) == 2);
+            CHECK_NEAR(x, 1.0, 1e-9);
+            CHECK_NEAR(pv, 0.0, 1e-6);
+            CHECK(std::sscanf(rows.front().c_str(), "%lf %lf", &x, &pv) == 2);
+            CHECK_NEAR(x, 0.05, 1e-6);
+            CHECK_NEAR(pv, 0.95, 1e-3);
+        }
+    }
     // Inlet patch: p = 1 on every face.
     const auto sr = lines(pp + "sf/" + t + "/p_in.raw");
     CHECK(sr.size() > 2);
