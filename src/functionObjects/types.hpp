@@ -310,6 +310,7 @@ private:
     std::vector<Set> sets_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
+    bool vtk_ = false;  // setFormat vtk (else raw)
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -331,11 +332,15 @@ private:
         std::vector<label> points;             // mesh points, in order of first use by the faces
         std::vector<CutEdgePoint> edgePoints;  // cuttingPlane with interpolate
         std::vector<Vec3> cutPoints;           // their positions
+        std::vector<Vec3> geomPoints;          // vtk: the surface's points
+        std::vector<label> conn, offsets;      // vtk: its polygons
     };
     std::vector<std::string> fields_;
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
+    bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
+    bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
 };
 
 // streamLine: tracks of particles moving along the velocity from seed

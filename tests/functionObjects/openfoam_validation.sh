@@ -4,7 +4,8 @@
 #
 # Validates the function objects (forces, forceCoeffs, scalarTransport,
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
-# surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces, streamLine,
+# surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
+# vtk), streamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
 # also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
@@ -234,6 +235,36 @@ setFunctions "$c" '
             planeXPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
             planeSlantedPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
             cutY { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.003 0); normal (0.1 1 0); } interpolate false; regularise false; }
+        );
+    }
+    surfVtk
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat vtk; interpolationScheme cellPoint; fields (U p k nut);
+        surfaces
+        (
+            wall { type patch; patches (lowerWall outlet); interpolate false; }
+            wallPts { type patch; patches (lowerWall); interpolate true; }
+            cut { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
+            plane { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
+        );
+    }
+    surfVtkAscii
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat vtk; formatOptions { vtk { format ascii; } } interpolationScheme cellPoint; fields (p U);
+        surfaces
+        (
+            ends { type patch; patches (inlet outlet); interpolate true; }
+            cutX { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+            planeX { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; triangulate false; }
+        );
+    }
+    setsVtk
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat vtk; fields (U p k nut);
+        sets
+        (
+            vtkUniform { type uniform; axis distance; start (0.01 -0.02 0.0001); end (0.01 0.02 0.0001); nPoints 9; }
+            vtkFace { type face; axis xyz; start (0.1 -0.02 0.0002); end (0.1 0.02 0.0002); }
         );
     }
     sets2
