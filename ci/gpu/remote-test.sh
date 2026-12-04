@@ -12,9 +12,14 @@ timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv
 
 $SUDO mkdir -p /opt/vela && $SUDO chown "$(id -u)" /opt/vela
 tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
-if ! command -v ctest >/dev/null; then
-  echo "== Installing ctest"
-  $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake >/dev/null
+# ctest, and a host C++ compiler for the coded conditions and fvOptions
+# (plain CUDA images, e.g. RunPod's, have neither).
+pkgs=""
+command -v ctest >/dev/null || pkgs="$pkgs cmake"
+command -v c++ >/dev/null || pkgs="$pkgs g++"
+if [ -n "$pkgs" ]; then
+  echo "== Installing$pkgs"
+  $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $pkgs >/dev/null
 fi
 
 echo "== Tests"
