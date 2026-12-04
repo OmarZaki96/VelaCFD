@@ -101,6 +101,9 @@ set(VELA_CUDA_SOURCES
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
+  src/fv/fvc_reconstruct.cpp
+  src/fv/fvc_smooth.cpp
+  src/fv/mules.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
@@ -125,6 +128,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
+  src/solvers/inter.cpp
   src/solvers/compressible.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
@@ -210,7 +214,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple)
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
     install(TARGETS ${_app} RUNTIME DESTINATION bin)

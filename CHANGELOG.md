@@ -17,6 +17,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LES model `dynamicLagrangian` (Lagrangian-averaged dynamic Smagorinsky,
   with transported flm and fmm), validated against OpenFOAM v1912 on the
   pisoFoam LES pitzDaily case.
+- Local time stepping (`localEuler`) in `interFoam` cases. The per-cell time
+  step comes from the flow and interface Courant numbers, then is smoothed,
+  spread, swept and damped as in OpenFOAM. Validated against OpenFOAM v1912
+  on damBreak (~5e-8 after 30 steps).
+- Turbulence in `interFoam` cases: the incompressible RAS and LES models
+  run on the mixture viscosity. Validated against OpenFOAM v1912 on the RAS
+  damBreak tutorial with kEpsilon and with kOmegaSST (~1e-8 to 2e-8).
+- `constantAlphaContactAngle` walls in `interFoam` cases (with the `none`,
+  `gradient`, `zeroGradient` and `alpha` limits), validated against OpenFOAM
+  v1912 on the capillaryRise tutorial (~2e-12 after 275 steps, and ~1e-12
+  over the first 1000 steps).
+- Two-phase volume-of-fluid flow: `interFoam` cases run with `vela`
+  (laminar). Alpha transport with interface compression, kept bounded by
+  MULES (explicit, or semi-implicit with `MULESCorr`), with alpha
+  sub-cycling. Also mixture properties, surface tension (continuum surface
+  force) and `p_rgh` with gravity under PISO/PIMPLE, plus `maxAlphaCo`
+  time-step control. Validated against OpenFOAM v1912 on damBreak and four
+  variants, with must-fail and determinism gates (docs/multiphase.md).
+  `totalPressure` now uses `rho` in cases where pressure is in Pa.
 - Energy fvOptions for `rhoSimpleFoam`/`rhoPimpleFoam`: `limitTemperature`,
   `fixedTemperatureConstraint`, `buoyancyEnergy` and `viscousDissipation`, validated against
   OpenFOAM v1912 with must-fail controls.
@@ -233,6 +252,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel each instead of one per coefficient array (up to eight), and the
   remaining turbulence models (LaunderSharmaKE, kEpsilonPhitF, v2f) add
   their Sp/SuSp terms in place. Bit-identical.
+- Setting the pressure reference cell is one kernel instead of two values
+  copied to the host and back (two host waits per pressure solve in
+  closed domains). Bit-identical.
+- Gauss-Seidel sweeps read each component's still-iterating flag once per
+  row instead of once per coefficient, and are specialised for one, two
+  and three components. Bit-identical.
 - Automatic CUDA graphs on meshes of up to 300000 cells: kernel launches
   are queued and flushed in order before anything that needs the device,
   and a launch sequence that repeats exactly (same kernels, sizes, pointers
