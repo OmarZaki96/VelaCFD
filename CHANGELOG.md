@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Energy fvOptions for `rhoSimpleFoam`/`rhoPimpleFoam`: `limitTemperature`,
+  `fixedTemperatureConstraint`, `buoyancyEnergy` and `viscousDissipation`, validated against
+  OpenFOAM v1912 with must-fail controls.
 - fvOptions and MRF in `rhoSimpleFoam` and `rhoPimpleFoam` cases: options
   act on the momentum, energy and turbulence equations with OpenFOAM's
   density-weighted forms, MRF zones add `rho Omega x U` and make the mass

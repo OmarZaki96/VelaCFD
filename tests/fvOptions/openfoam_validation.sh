@@ -30,6 +30,9 @@
 #                 power-law porosity (density-weighted forms)
 #   rhoPimpleSources  rhoPimpleFoam: tabulated acceleration, DarcyForchheimer
 #   rhoRotorDisk  rhoSimpleFoam with a rotor disk
+#   rhoEnergy     limitTemperature and fixedTemperatureConstraint
+#   rhoBuoyancyEnergy  buoyancyEnergy in rhoPimpleFoam
+#   rhoViscousDissipation  viscousDissipation (control: the option off)
 #   rhoMrfSimple  rhoSimpleFoam with an MRF zone and rotating walls
 #   rhoMrfPimple  rhoPimpleFoam with an MRF zone, non-rotating walls and
 #                 fixedFluxPressure
@@ -500,6 +503,35 @@ rotorBox "$c"
 toRho "$c"
 rotorOptions "    geometryMode specified; origin (0 0 0); axis (0 1 0); inletFlowType local;" > "$c/constant/fvOptions"
 cases+=("rhoRotorDisk|5|constant/fvOptions|s/rpm 100/rpm 100.1/|U p T rho phi disk:rotorForce")
+
+# Energy options: limitTemperature on every cell and a fixed temperature in a
+# zone (fixedTemperatureConstraint, uniform mode).
+c="$WORK/rhoEnergy"
+rhoChannel "$c"
+topo "$c" "$boxZone" "$zoneFromSet"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+lim { type limitTemperature; selectionMode all; min 305; max 330; }
+fixT { type fixedTemperatureConstraint; selectionMode cellZone; cellZone zone; mode uniform; temperature constant 320; }
+EOF
+cases+=("rhoEnergy|5|constant/fvOptions|s/max 330;/max 330.33;/|U p T rho phi")
+
+# buoyancyEnergy (rho U.g in the enthalpy equation) in rhoPimpleFoam, with a
+# strong gravity so that the term is visible.
+c="$WORK/rhoBuoyancyEnergy"
+rhoChannel "$c" rhoPimpleFoam
+printf '%s\ndimensions [0 1 -2 0 0 0 0]; value (-3000 500 100);\n' \
+    'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }' > "$c/constant/g"
+printf '%s\nbE { type buoyancyEnergy; fields (h); }\n' "$H" > "$c/constant/fvOptions"
+cases+=("rhoBuoyancyEnergy|0.05|constant/g|s/-3000/-3003/|U p T rho phi")
+
+# viscousDissipation at 30 m/s (viscous heating of about 0.04 K); the
+# control switches the option off.
+c="$WORK/rhoViscousDissipation"
+rhoChannel "$c"
+sed -i 's/(1 0 0)/(30 0 0)/g' "$c/0/U"
+printf '%s\nvd { type viscousDissipation; }\n' "$H" > "$c/constant/fvOptions"
+cases+=("rhoViscousDissipation|5|constant/fvOptions|s/type viscousDissipation;/type viscousDissipation; active false;/|U p T rho phi")
 
 # MRF in rhoSimpleFoam: rotating walls inside the zone (rho-weighted
 # Coriolis term and relative mass flux).
