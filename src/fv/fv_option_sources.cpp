@@ -614,7 +614,7 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
     if (type == "explicitPorositySource") return std::make_unique<ExplicitPorositySource>(name, type, dict, host);
     if (type == "actuationDiskSource") return std::make_unique<ActuationDiskSource>(name, type, dict, host);
     if (type == "rotorDisk") return std::make_unique<RotorDisk>(name, type, dict, host);
-    return nullptr;
+    return makeCodedSourceOption(name, type, dict, host);
 }
 
 }  // namespace vela::fv

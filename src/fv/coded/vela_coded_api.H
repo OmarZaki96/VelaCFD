@@ -515,10 +515,12 @@ public:
         Cf_.resize(n);
         Sf_.resize(n);
         magSf_.resize(n);
+        deltaCoeffs_.resize(n);
         for (label i = 0; i < n; ++i) {
             Cf_[i] = vector(c.Cf[3 * i], c.Cf[3 * i + 1], c.Cf[3 * i + 2]);
             Sf_[i] = vector(c.Sf[3 * i], c.Sf[3 * i + 1], c.Sf[3 * i + 2]);
             magSf_[i] = c.magSf[i];
+            deltaCoeffs_[i] = c.deltaCoeffs ? c.deltaCoeffs[i] : 0.0;
         }
     }
     label size() const { return static_cast<label>(c_.nFaces); }
@@ -527,32 +529,78 @@ public:
     const vectorField& Sf() const { return Sf_; }
     const scalarField& magSf() const { return magSf_; }
     vectorField nf() const { return Sf_ / magSf_; }
+    // 1/|d| between the face and the adjacent cell centre, as the mixed
+    // condition uses it.
+    const scalarField& deltaCoeffs() const { return deltaCoeffs_; }
 
 private:
     const VelaCodedContext& c_;
     vectorField Cf_, Sf_;
-    scalarField magSf_;
+    scalarField magSf_, deltaCoeffs_;
 };
 
-// Base of the generated boundary condition: the patch values themselves
-// (as OpenFOAM's fvPatchField is a Field), with the patch, the time and
-// operator== to set them.
+namespace detail {
 template <class T>
-class codedFixedValueBase : public Field<T> {
-public:
-    explicit codedFixedValueBase(VelaCodedContext& c)
-        : Field<T>(static_cast<label>(c.nFaces)), c_(c), patch_(c), db_(c) {
-        for (label i = 0; i < this->size(); ++i) (*this)[i] = read(c.value, i);
+T read(const double* p, label i) {
+    if constexpr (std::is_same_v<T, scalar>)
+        return p[i];
+    else
+        return vector(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
+}
+template <class T>
+void write(double* p, label i, const T& v) {
+    if constexpr (std::is_same_v<T, scalar>) {
+        p[i] = v;
+    } else {
+        p[3 * i] = v.x();
+        p[3 * i + 1] = v.y();
+        p[3 * i + 2] = v.z();
     }
+}
+template <class T>
+Field<T> readField(const double* p, long n) {
+    Field<T> f(static_cast<label>(n));
+    if (p)
+        for (label i = 0; i < f.size(); ++i) f[i] = read<T>(p, i);
+    return f;
+}
+template <class T>
+void writeField(double* p, const Field<T>& f) {
+    if (p)
+        for (label i = 0; i < f.size(); ++i) write<T>(p, i, f[i]);
+}
+}  // namespace detail
+
+// Common part of the coded boundary conditions: the patch values
+// themselves (as OpenFOAM's fvPatchField is a Field), the patch, the time
+// and the adjacent cell values.
+template <class T>
+class codedPatchFieldBase : public Field<T> {
+public:
+    explicit codedPatchFieldBase(VelaCodedContext& c)
+        : Field<T>(detail::readField<T>(c.value, c.nFaces)), c_(c), patch_(c), db_(c) {}
     const fvPatch& patch() const { return patch_; }
     const objectRegistry& db() const { return db_; }
-    const word& name() const { return name_; }
     word internalFieldName() const { return c_.fieldName; }
-    Field<T> patchInternalField() const {
-        Field<T> r(this->size());
-        for (label i = 0; i < this->size(); ++i) r[i] = read(c_.internal, i);
-        return r;
-    }
+    Field<T> patchInternalField() const { return detail::readField<T>(c_.internal, c_.nFaces); }
+    // Normal gradient from the current values.
+    Field<T> snGrad() const { return patch_.deltaCoeffs() * (*this - patchInternalField()); }
+    bool updated() const { return false; }
+    void updateCoeffs() {}
+
+protected:
+    VelaCodedContext& c_;
+
+private:
+    fvPatch patch_;
+    objectRegistry db_;
+};
+
+// codedFixedValue: operator== sets the values.
+template <class T>
+class codedFixedValueBase : public codedPatchFieldBase<T> {
+public:
+    explicit codedFixedValueBase(VelaCodedContext& c) : codedPatchFieldBase<T>(c) {}
     // Assignment of the boundary values (OpenFOAM's forced assignment).
     void operator==(const Field<T>& v) {
         checkSizes(*this, v, "==");
@@ -564,49 +612,157 @@ public:
     void operator==(A v) {
         Field<T>::operator=(scalar(v));
     }
-    bool updated() const { return false; }
-    void updateCoeffs() {}
-    // Writes the values back for VelaCFD.
+    void store() const { detail::writeField(this->c_.value, static_cast<const Field<T>&>(*this)); }
+};
+
+// codedMixed: the code sets refValue(), refGrad() and valueFraction().
+template <class T>
+class codedMixedBase : public codedPatchFieldBase<T> {
+public:
+    explicit codedMixedBase(VelaCodedContext& c)
+        : codedPatchFieldBase<T>(c),
+          refValue_(detail::readField<T>(c.refValue, c.nFaces)),
+          refGrad_(detail::readField<T>(c.refGrad, c.nFaces)),
+          valueFraction_(detail::readField<scalar>(c.valueFraction, c.nFaces)) {}
+    Field<T>& refValue() { return refValue_; }
+    Field<T>& refGrad() { return refGrad_; }
+    scalarField& valueFraction() { return valueFraction_; }
+    const Field<T>& refValue() const { return refValue_; }
+    const Field<T>& refGrad() const { return refGrad_; }
+    const scalarField& valueFraction() const { return valueFraction_; }
     void store() const {
-        for (label i = 0; i < this->size(); ++i) write(c_.value, i, (*this)[i]);
+        const label n = this->size();
+        checkSizes(refValue_, Field<T>(n), "refValue =");
+        checkSizes(refGrad_, Field<T>(n), "refGrad =");
+        checkSizes(valueFraction_, scalarField(n), "valueFraction =");
+        detail::writeField(this->c_.refValue, refValue_);
+        detail::writeField(this->c_.refGrad, refGrad_);
+        detail::writeField(this->c_.valueFraction, valueFraction_);
     }
 
 private:
-    static T read(const double* p, label i) {
-        if constexpr (std::is_same_v<T, scalar>)
-            return p[i];
-        else
-            return vector(p[3 * i], p[3 * i + 1], p[3 * i + 2]);
-    }
-    static void write(double* p, label i, const T& v) {
-        if constexpr (std::is_same_v<T, scalar>) {
-            p[i] = v;
-        } else {
-            p[3 * i] = v.x();
-            p[3 * i + 1] = v.y();
-            p[3 * i + 2] = v.z();
-        }
-    }
-    VelaCodedContext& c_;
-    fvPatch patch_;
-    objectRegistry db_;
-    word name_ = "codedFixedValue";
+    Field<T> refValue_, refGrad_;
+    scalarField valueFraction_;
 };
 
 template <class T>
 using fixedValueFvPatchField = codedFixedValueBase<T>;
+template <class T>
+using mixedFvPatchField = codedMixedBase<T>;
+
+// ----------------------------------------------------------- sources
+// The mesh as codedSource code sees it: cell centres, volumes and time.
+class fvMesh {
+public:
+    explicit fvMesh(const VelaCodedContext& c)
+        : C_(detail::readField<vector>(c.C, c.nCells)), V_(detail::readField<scalar>(c.V, c.nCells)), time_(c) {}
+    const vectorField& C() const { return C_; }
+    const scalarField& V() const { return V_; }
+    label nCells() const { return C_.size(); }
+    const Time& time() const { return time_; }
+
+private:
+    vectorField C_;
+    scalarField V_;
+    Time time_;
+};
+
+// A volume field: the cell values (OpenFOAM's GeometricField, internal
+// part only).
+template <class T>
+class volField : public Field<T> {
+public:
+    volField(Field<T> v, word name) : Field<T>(std::move(v)), name_(std::move(name)) {}
+    const word& name() const { return name_; }
+    Field<T>& primitiveFieldRef() { return *this; }
+    const Field<T>& primitiveField() const { return *this; }
+    Field<T>& ref() { return *this; }
+    const Field<T>& internalField() const { return *this; }
+
+private:
+    word name_;
+};
+using volScalarField = volField<scalar>;
+using volVectorField = volField<vector>;
+
+// The equation of a field: diagonal and source of its matrix (source on
+// the right-hand side, as OpenFOAM's fvMatrix::source()).
+template <class T>
+class fvMatrix {
+public:
+    explicit fvMatrix(const VelaCodedContext& c)
+        : psi_(detail::readField<T>(c.psi, c.nCells), c.fieldName),
+          source_(detail::readField<T>(c.source, c.nCells)),
+          diag_(detail::readField<scalar>(c.diag, c.nCells)) {}
+    const volField<T>& psi() const { return psi_; }
+    Field<T>& source() { return source_; }
+    scalarField& diag() { return diag_; }
+    const Field<T>& source() const { return source_; }
+    const scalarField& diag() const { return diag_; }
+    void store(const VelaCodedContext& c) const {
+        checkSizes(source_, psi_, "source");
+        checkSizes(diag_, psi_, "diag");
+        detail::writeField(c.source, source_);
+        detail::writeField(c.diag, diag_);
+    }
+
+private:
+    volField<T> psi_;
+    Field<T> source_;
+    scalarField diag_;
+};
+using fvScalarMatrix = fvMatrix<scalar>;
+using fvVectorMatrix = fvMatrix<vector>;
+
+template <class T>
+class codedSourceBase {
+public:
+    explicit codedSourceBase(VelaCodedContext& c)
+        : mesh_(c), cells_(static_cast<std::size_t>(c.nSelected)), V_(c.selectionVolume), c_(c) {
+        for (long i = 0; i < c.nSelected; ++i) cells_[static_cast<std::size_t>(i)] = c.cells[i];
+    }
+    const fvMesh& mesh() const { return mesh_; }
+    word name() const { return c_.patchName; }
+    const labelList& cells() const { return cells_; }
+
+protected:
+    fvMesh mesh_;
+    labelList cells_;
+    scalar V_;
+    VelaCodedContext& c_;
+};
 
 }  // namespace Foam
 
-// Runs `Body::update()` with error capture; used by the generated source.
-template <class Body>
+// Runs the generated code with error capture; used by the generated source.
+// Body is the generated class: updateCoeffs() for conditions, addSup(),
+// setValue() and correct() for sources.
+template <class Body, class T>
 int velaCodedRun(VelaCodedContext* c) {
     if (c->abiVersion != VELA_CODED_ABI) return 2;
     Foam::detail::context() = c;
     try {
-        Body b(*c);
-        b.updateCoeffs();
-        b.store();
+        if constexpr (std::is_base_of_v<Foam::codedSourceBase<T>, Body>) {
+            Body b(*c);
+            if (c->kind == VELA_CODED_CORRECT) {
+                Foam::volField<T> f(Foam::detail::readField<T>(c->psi, c->nCells), c->fieldName);
+                b.correct(f);
+                Foam::checkSizes(static_cast<const Foam::Field<T>&>(f), Foam::detail::readField<T>(c->psi, c->nCells),
+                                 "correct");
+                Foam::detail::writeField(c->psi, static_cast<const Foam::Field<T>&>(f));
+            } else {
+                Foam::fvMatrix<T> eqn(*c);
+                if (c->kind == VELA_CODED_ADD_SUP)
+                    b.addSup(eqn, c->fieldIndex);
+                else
+                    b.setValue(eqn, c->fieldIndex);
+                eqn.store(*c);
+            }
+        } else {
+            Body b(*c);
+            b.updateCoeffs();
+            b.store();
+        }
         Foam::Info.flush();
         Foam::Pout.flush();
     } catch (const std::exception& e) {
