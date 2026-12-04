@@ -231,11 +231,6 @@ struct CycleLevel {
     // otherwise one kernel per colour.
     bool blockLocal = false;
     const label* color = nullptr;  // colour of each cell
-    // Block-local sweeps: the cells of each block grouped by colour
-    // (blockCells, absolute cell numbers) and each block's colour offsets
-    // into its range (nColors + 1 per block).
-    const label* blockCells = nullptr;
-    const label* blockColorOffsets = nullptr;
     // Colour-ordered coefficients (LduMatrix::sweepValues; null if not
     // cached or in single precision) and their layout (Coloring::ell*).
     const V* ellValues = nullptr;
@@ -314,19 +309,16 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
     const label n = M.addr.nCells;
     constexpr label B = BlockContext::maxThreads;
     const label nColors = L.nColors;
-    const label* bc = L.blockCells;
-    const label* bo = L.blockColorOffsets;
+    const label* color = L.color;
     const V* pb = L.b;
     parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
         const label lo = j * B, hi = lo + B < n ? lo + B : n;
         ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
-        const label* off = bo + j * (nColors + 1);
         for (label kk = 0; kk < nColors; ++kk) {
             const label k = forward ? kk : nColors - 1 - kk;
-            // Only the cells of colour k (each thread busy, not one in nColors).
-            const label* cells = bc + lo + off[k];
-            ctx.forEach(off[k + 1] - off[k], [&](label i) {
-                const label c = cells[i];
+            ctx.forEach(hi - lo, [&](label i) {
+                const label c = lo + i;
+                if (color[c] != k) return;
                 V s = 0;
                 for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
                     const label col = M.addr.rowCols[e];
@@ -492,22 +484,6 @@ VELA_HD inline void blockGaussSeidel(const BlockContext& ctx, const CycleLevel<V
         const LduMatrixViewT<V>& M = L.M;
         V* x = L.x;
         const V* b = L.b;
-        if (L.ellValues) {
-            // Colour-ordered coefficients: fewer dependent loads per row
-            // (same entries in the same order as rowOffDiagProduct).
-            const V* ev = L.ellValues;
-            const label* es = L.ellStart + start;
-            const label* el = L.ellLen + start;
-            const label* ec = L.ellCols;
-            ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
-                V s = 0;
-                label q = es[i];
-                for (label e = 0; e < el[i]; ++e, q += Coloring::ellSlice) s += ev[q] * x[ec[q]];
-                const label c = cells[i];
-                x[c] = (b[c] - s) / M.diag[c];
-            });
-            continue;
-        }
         ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
             const label c = cells[i];
             x[c] = (b[c] - M.rowOffDiagProduct(c, x)) / M.diag[c];
@@ -859,9 +835,6 @@ struct GAMGHierarchy::Level {
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
 
-    // Block-local sweeps (CycleLevel::blockCells, blockColorOffsets).
-    Array<label> blockCells, blockColorOffsets;
-
     // Mixed-precision cycles: single-precision matrix (diagonal and
     // row-ordered off-diagonals) and work vectors.
     Array<float> diagF, rowF;
@@ -1132,33 +1105,6 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     for (auto& g : graphs_) g = std::make_unique<CapturedGraph>();
 }
 
-// Cells of each block of BlockContext::maxThreads cells grouped by colour
-// (in cell order within a colour), for blockLocalSweep. Built once per
-// hierarchy from the level's colouring.
-void GAMGHierarchy::buildBlockOrder(Level& lev) {
-    const Coloring& col = lev.addr->coloring();
-    const label n = lev.addr->nCells();
-    if (n == 0 || lev.blockColorOffsets.size() > 0) return;
-    constexpr label B = BlockContext::maxThreads;
-    const label nC = col.nColors, nB = (n + B - 1) / B;
-    std::vector<label> cells(n), color(n);
-    mem::copyBackendToHost(cells.data(), col.cells.data(), sizeof(label) * static_cast<std::size_t>(n));
-    for (label k = 0; k < nC; ++k) {
-        for (label p = col.hostOffsets[k]; p < col.hostOffsets[k + 1]; ++p) color[cells[p]] = k;
-    }
-    std::vector<label> order(n), offsets(static_cast<std::size_t>(nB) * (nC + 1), 0);
-    for (label j = 0; j < nB; ++j) {
-        const label lo = j * B, hi = std::min(lo + B, n);
-        label* off = offsets.data() + static_cast<std::size_t>(j) * (nC + 1);
-        for (label c = lo; c < hi; ++c) ++off[color[c] + 1];
-        for (label k = 0; k < nC; ++k) off[k + 1] += off[k];
-        std::vector<label> fill(off, off + nC);
-        for (label c = lo; c < hi; ++c) order[lo + fill[color[c]]++] = c;
-    }
-    lev.blockCells.assign(order);
-    lev.blockColorOffsets.assign(offsets);
-}
-
 void GAMGHierarchy::update(const LduMatrix& A) {
     if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) {
         agglomerate(A);
@@ -1212,16 +1158,14 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         }
     }
     if (fused.n > 0) galerkinUpdateFused(fused);
-    // Row-ordered and colour-ordered coefficients of every swept level.
+    // Row-ordered coefficients for the levels swept with separate kernels
+    // (fused levels are small enough to stay in cache).
     A.cacheSweepValues();
-    // The fused levels too: one dependent load less per row in their sweeps
-    // (latency bound in a single thread block). The coarsest is not swept.
-    for (label l = 1; l < nL - 1; ++l) levels_[l]->A.cacheSweepValues();
+    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheSweepValues();
     updateCoarsest();
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
     for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
-    for (label l = 1; l < std::min(fuseStart_, nL); ++l) buildBlockOrder(*levels_[l]);
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
@@ -1765,14 +1709,9 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         }
         if (l < L) levelSweeps(l, symmetric, d.nPre, d.nPost, d.scale);
         d.color = col.color.data();
-        if (l > 0) {
-            d.blockCells = levels_[l]->blockCells.data();
-            d.blockColorOffsets = levels_[l]->blockColorOffsets.data();
-        }
         // Not with halo columns (processor or cyclic ghost entries): the
         // ping-pong vector has no halo slots.
-        d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() &&
-                       A.addressing().nHalo() == 0 && d.blockColorOffsets;
+        d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
         d.postForward = !symmetric;
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {

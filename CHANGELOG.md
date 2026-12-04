@@ -214,10 +214,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Gauss-Seidel sweep reads and writes consecutive memory; its residual sums
   still run in cell order. Its residual pass keeps the row sums in
   registers, and a matrix builds its row-ordered and colour-ordered
-  coefficient copies in one pass. GAMG's block-local sweeps visit only the
-  cells of the current colour in each pass (cells grouped by colour per
-  block), and the fused coarse levels sweep colour-ordered coefficients.
-  Results are bit-identical.
+  coefficient copies in one pass. Results are bit-identical.
 - GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
   instead of one per colour (about 6). With face-area agglomeration and the
   level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
