@@ -111,6 +111,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "RNGkEpsilon") {
         return std::make_unique<RNGkEpsilon>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "kOmega") {
+        return std::make_unique<KOmega>(mc, props.coeffs);
+    }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
     }
@@ -150,6 +153,7 @@ std::vector<std::string> availableMomentumTransportModels() {
     return {"laminar Stokes",
             "RAS kEpsilon",
             "RAS RNGkEpsilon",
+            "RAS kOmega",
             "RAS kOmegaSST",
             "RAS kOmegaSSTLM",
             "RAS realizableKE",

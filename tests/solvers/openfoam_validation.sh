@@ -185,6 +185,17 @@ fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
 
+# pitzDaily with Wilcox k-omega, from the k-omega SST non-uniform start.
+# 6 iterations: from the 7th, the limitedLinear limiter of omega at the
+# centre of the inlet channel (a flat extremum) amplifies round-off in both
+# codes (1e-8 to 2e-6 in one iteration).
+c7k="$WORK/pitzDailyKOmega"
+newCase "$c7" "$c7k"
+fd -entry RAS/RASModel -set kOmega "$c7k/constant/turbulenceProperties"
+fd -entry endTime -set 6 "$c7k/system/controlDict"
+fd -entry writeInterval -set 6 "$c7k/system/controlDict"
+cases+=("pitzDailyKOmega simpleFoam velaSimple 6 U p phi k omega nut")
+
 # Transient pitzDaily with k-omega SST: the pimpleFoam tutorial with omega
 # from the simpleFoam tutorial.
 c8="$WORK/pitzDailyKOmegaSSTPimple"

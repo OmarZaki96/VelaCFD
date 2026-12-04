@@ -112,7 +112,7 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, kOmegaSST, kOmegaSSTLM or SpalartAllmaras; or
+kEpsilon, RNGkEpsilon, realizableKE, kOmega, kOmegaSST, kOmegaSSTLM or SpalartAllmaras; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
@@ -169,6 +169,13 @@ epsilon)), and the k equation of kEpsilon. Coefficients A0 4, C2 1.9, sigmak
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**kOmega** (`src/models/k_omega_sst.cpp`) follows OpenFOAM v1912 `kOmega`
+(Wilcox 1998): nut = k/omega, the omega equation with production gamma
+GbyNu and destruction beta omega, and the k equation with destruction
+betaStar omega. Coefficients betaStar 0.09, beta 0.072, gamma 0.52, alphaK
+and alphaOmega 0.5. It uses the omegaWallFunction and nut wall functions of
+kOmegaSST.
 
 **SpalartAllmaras** (`src/models/spalart_allmaras.cpp`) follows OpenFOAM
 v1912 `SpalartAllmaras` (no ft2 term): the nuTilda equation with production
@@ -307,6 +314,7 @@ in solver iteration paths do not hide discretisation differences:
 | backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
 | pitzDaily, simpleFoam, realizableKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 2e-8 |
+| pitzDaily, simpleFoam, kOmega | tutorial schemes, 6 iterations from the k-omega SST non-uniform start (later the limitedLinear limiter at a flat omega extremum amplifies round-off) | fields agree to about 5e-8 |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |

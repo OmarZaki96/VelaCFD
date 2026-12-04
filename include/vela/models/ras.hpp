@@ -227,6 +227,10 @@ public:
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
 
 protected:
+    // For derived models: the model name in messages, and whether the wall
+    // distance is needed (yCells/yBoundary stay empty otherwise).
+    KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model, bool wallDistance);
+
     bool limitGbyNu_ = true;  // OpenFOAM kOmegaSSTBase::GbyNu limiter (off in DES)
     scalar alphaK1_ = 0.85, alphaK2_ = 1.0, alphaOmega1_ = 0.5, alphaOmega2_ = 0.856;
     scalar gamma1_ = scalar(5.0 / 9.0), gamma2_ = 0.44, beta1_ = 0.075, beta2_ = 0.0828, betaStar_ = 0.09;
@@ -240,6 +244,22 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// Wilcox (1998) k-omega, OpenFOAM kOmega: nut = k/omega, with the
+// omegaWallFunction and nut wall functions of kOmegaSST.
+class KOmega : public KOmegaSST {
+public:
+    KOmega(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmega"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc: nut = k/omega, then the nut wall functions.
+    void correctNutKOmega();
+
+private:
+    scalar beta_ = 0.072, gamma_ = 0.52, alphaK_ = 0.5, alphaOmega_ = 0.5;
 };
 
 // k-omega SST with the Langtry-Menter gamma-ReThetat transition model
