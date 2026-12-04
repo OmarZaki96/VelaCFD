@@ -152,7 +152,11 @@ These change iteration counts slightly but not the converged solution:
    faces of equal area (without it the face order decides, and on uniform
    block meshes the aggregates come out shaped differently from
    OpenFOAM's; the squareBend tutorial's loosely solved epsilon went
-   negative and the run stopped). Or by matrix-coefficient magnitude
+   negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
+   solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
+   for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
+   before: on pimpleFoam pitzDaily (110k cells) that needs about 20% fewer
+   p V-cycles. Or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs

@@ -372,7 +372,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   uniform block meshes differed from OpenFOAM's: the v1912 squareBend
   tutorial with its own fvSolution (GAMG, relTol 0.1) drove epsilon
   negative at iteration 3 and stopped at iteration 4. It now converges
-  (153 iterations, no bounding).
+  (153 iterations, no bounding). The plain areas stay available as
+  `faceAreaWeights magnitude` (fewer V-cycles on some meshes).
 - `plane` surfaces cut the cells OpenFOAM v1912 cuts when the plane runs
   along cell faces or through mesh points (one polygon per face, from the
   lower-numbered cell), not the cells on one side only.

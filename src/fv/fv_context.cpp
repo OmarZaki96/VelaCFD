@@ -77,14 +77,17 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         // aggregates come out shaped differently from OpenFOAM's (worse
         // coarse corrections; squareBend's epsilon went negative).
         const auto& Sf = mesh.hostGeometry().faceAreas;
-        std::vector<scalar> a(v.nInternalFaces);
+        // (faceAreaWeights magnitude: the plain areas, as VelaCFD used
+        // before; fewer V-cycles on some meshes, e.g. pitzDaily.)
+        std::vector<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
         for (label f = 0; f < v.nInternalFaces; ++f) {
             const Vec3 s = Sf[f];
             const scalar m = mag(s);
             const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
             a[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
+            am[f] = m;
         }
-        ldu_->setFaceAreas(std::move(a));
+        ldu_->setFaceAreas(std::move(a), std::move(am));
     }
 
     const label nif = mesh.nInternalFaces();
