@@ -5,6 +5,7 @@
 #include "vela/solvers/basic.hpp"
 
 #include <cmath>
+#include <cstdlib>
 #include <ostream>
 #include <stdexcept>
 
@@ -383,6 +384,74 @@ int PotentialSolver::run() {
     io::notices().printSummary(log_);
     log_ << "End\n\n" << std::flush;
     return 0;
+}
+
+}  // namespace vela::solvers
+
+namespace vela::solvers {
+
+namespace {
+// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
+// Debian OpenFOAM v1912 build, whose `tmp<tensorField> & tmp<vectorField>`
+// writes the result into the vector's storage and, in every odd cell, reads
+// the already-updated x (and y) components back (see docs/solvers.md).
+bool emulateV1912Aliasing() {
+    const char* e = std::getenv("VELA_EMULATE_V1912_ALIASING");
+    return e && *e && std::string(e) != "0";
+}
+}  // namespace
+
+NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log)
+    : PimpleSolver(caseDir, log) {
+    // OpenFOAM's nonNewtonianIcoFoam reads no turbulence model.
+    if (turbulenceProps_->simulationType != "laminar")
+        io::refuse(turbulenceProps_->file, "nonNewtonianIcoFoam is laminar: simulationType " +
+                                               turbulenceProps_->simulationType + " is not used by it");
+}
+
+IcoSolver::IcoSolver(const std::string& caseDir, std::ostream& log) : NonNewtonianIcoSolver(caseDir, log) {
+    if (turbulence_->nuField())
+        io::refuse("transportProperties", "icoFoam reads a constant nu: use nonNewtonianIcoFoam for transportModel " +
+                                              transportProps_->model);
+}
+
+fv::fvVectorMatrix NonNewtonianIcoSolver::momentumStress(fv::volVectorField& U) {
+    const fv::FvContext& ctx = U.context();
+    const fv::GradScheme gU = schemes_.grad("grad(" + U.name() + ")");
+    const fv::volScalarField* nuF = turbulence_->nuField();
+    if (!nuF) {
+        // Newtonian: grad(nu) = 0.
+        return -fv::fvm::laplacian(turbulence_->nu(), U, schemes_.laplacian("laplacian(nu," + U.name() + ")"), gU);
+    }
+    fv::volScalarField& nu = const_cast<fv::volScalarField&>(*nuF);
+    fv::fvVectorMatrix M = -fv::fvm::laplacian(nu, U, schemes_.laplacian("laplacian(nu," + U.name() + ")"), gU);
+    // - (grad(U) & grad(nu)): (grad U)_ij (grad nu)_j, explicit.
+    const auto gradU = fv::fvc::grad(U, gU);
+    const auto gradNu = fv::fvc::grad(*nuF, schemes_.grad("grad(nu)"));
+    Array<Vec3> s(ctx.nCells());
+    {
+        const Tensor* g = gradU.internal().data();
+        const Vec3* n = gradNu.internal().data();
+        Vec3* o = s.data();
+        const bool alias = emulateV1912Aliasing();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) {
+            const Tensor& t = g[c];
+            const Vec3& v = n[c];
+            if (alias && c % 2 == 1) {
+                // The Debian v1912 build's vectorised loop, whose result
+                // reuses grad(nu)'s storage: y and z use the new x (and y).
+                const scalar x = t.xx * v.x + t.xy * v.y + t.xz * v.z;
+                const scalar y = t.yx * x + t.yy * v.y + t.yz * v.z;
+                const scalar z = t.zx * x + t.zy * y + t.zz * v.z;
+                o[c] = Vec3{x, y, z};
+            } else {
+                o[c] = Vec3{t.xx * v.x + t.xy * v.y + t.xz * v.z, t.yx * v.x + t.yy * v.y + t.yz * v.z,
+                            t.zx * v.x + t.zy * v.y + t.zz * v.z};
+            }
+        });
+    }
+    M.addSource(s, 1);
+    return M;
 }
 
 }  // namespace vela::solvers

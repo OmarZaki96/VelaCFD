@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a static, offset inlet block (k-epsilon, 20 steps, to 1e-9).
 - Local time stepping now also refuses `cyclicACMI` and
   `cyclicPeriodicAMI` patches (as it does `cyclic` and `cyclicAMI`).
+- `nonNewtonianIcoFoam` (any `transportModel` viscosity), validated against
+  v1912 on the offsetCylinder tutorial. `icoFoam` now runs its own
+  momentum equation (`-laplacian(nu, U)` without pimpleFoam's
+  `dev2` term) and matches v1912 on skewed meshes too.
 - `scalarTransportFoam` and `potentialFoam` (with `-writephi`, `-writePhi`,
   `-writep`, `-initialiseUBCs`, `-withFunctionObjects` and `-pName`) run
   through `vela`, validated against v1912. The Debian v1912 build gets the
@@ -472,6 +476,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
+  interpolation weight and the patch-normal boundary delta); they used
+  plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.
 - Turbulence models overwrote `fixedValue` patches of `nut` with the model
   value; they now keep their own values, as OpenFOAM (only `calculated`
   and wall-function patches take the model value).

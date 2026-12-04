@@ -61,7 +61,7 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=()
+declare -A tolerance=() controlNu=() velaEnv=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -570,6 +570,33 @@ fd -entry SIMPLE/nNonOrthogonalCorrectors -set 1 "$cst2/system/fvSolution"
 fd -entry relaxationFactors -add "{ equations { T 0.9; } }" "$cst2/system/fvSolution"
 cases+=("scalarTransportPitzDailyRelaxed scalarTransportFoam vela 0.002 T U phi")
 
+# nonNewtonianIcoFoam offsetCylinder tutorial (CrossPowerLaw, leastSquares
+# grad(p), skewed cells), 10 steps with tight solvers (from step 13 the
+# tutorial's start-up grows unstable with converged pressure solves). The
+# Debian v1912 build computes its explicit term grad(U) & grad(nu) wrongly
+# in odd cells (the result reuses grad(nu)'s storage and y reads the new x):
+# Vela matches it to 1e-12 with VELA_EMULATE_V1912_ALIASING=1, and the gate
+# also checks that the exact product differs.
+cnn="$WORK/offsetCylinderNonNewtonian"
+newCase "$TUT/incompressible/nonNewtonianIcoFoam/offsetCylinder" "$cnn"
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cnn/system/fvSolution"
+done
+fd -entry solvers/U -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cnn/system/fvSolution"
+fd -entry endTime -set 0.025 "$cnn/system/controlDict"
+fd -entry writeInterval -set 0.025 "$cnn/system/controlDict"
+fd -entry writePrecision -set 15 "$cnn/system/controlDict"
+cases+=("offsetCylinderNonNewtonian nonNewtonianIcoFoam vela 0.025 U p phi")
+velaEnv[offsetCylinderNonNewtonian]="VELA_EMULATE_V1912_ALIASING=1"
+# icoFoam on the same mesh (nu 0.01): the stress is laplacian(nu, U) alone,
+# and leastSquares follows OpenFOAM's weights on the skewed cells.
+cico="$WORK/offsetCylinderIco"
+newCase "$cnn" "$cico"
+fd -entry application -set icoFoam "$cico/system/controlDict"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }\nnu 0.01;\n' \
+    > "$cico/constant/transportProperties"
+cases+=("offsetCylinderIco icoFoam vela 0.025 U p phi")
+
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
 # throughout). The k, omega, gammaInt and ReThetat solvers run to 1e-15:
@@ -867,8 +894,9 @@ cases+=("channel395 pimpleFoam velaPimple 2 U p phi nut")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
-vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+vela() {  # case-dir log-file (environment: $runEnv)
+    # shellcheck disable=SC2086
+    env ${runEnv:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
 }
 for entry in "${cases[@]}"; do
     read -r name ofSolver velaSolver t fields <<<"$entry"
@@ -880,9 +908,10 @@ for entry in "${cases[@]}"; do
         (cd "$c" && blockMesh > log.blockMesh 2>&1)
     fi
     v="$WORK/${name}_vela"
-    rm -rf "$v" "${v}_control"
+    rm -rf "$v" "${v}_control" "${v}_exact"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
+    runEnv=${velaEnv[$name]:-}
     (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela ($velaSolver) failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
@@ -906,6 +935,19 @@ for entry in "${cases[@]}"; do
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # A case run with an emulation of a v1912 defect: without it, Vela must
+    # differ from OpenFOAM (else the emulation is not needed).
+    if [ -n "$runEnv" ]; then
+        cp -r "$c" "${v}_exact"
+        rm -rf "${v}_exact"/[1-9]* "${v}_exact"/0.[0-9]*
+        runEnv="" vela "${v}_exact" "${v}_exact/log.vela" || { echo "$name: run without $runEnv failed"; fail=1; continue; }
+        if python3 "$HERE/compare_fields.py" "${v}_exact/$t" "$c/$t" "$tol" $fields > "${v}_exact/compare.txt"; then
+            echo "  without $runEnv: PASSED the comparison, so the emulation is not needed"; fail=1
+        else
+            echo "  without $runEnv: differs from OpenFOAM (the v1912 defect, as expected)"
+        fi
+    fi
+    runEnv=""
 done
 
 # potentialFoam: one solve at the start time, run with the same options in

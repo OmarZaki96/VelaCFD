@@ -35,6 +35,8 @@ enum class Kind {
     multiphaseInter,
     simple,
     pimple,
+    nonNewtonianIco,
+    ico,
     rhoSimple,
     rhoPimple,
     inter,
@@ -59,7 +61,9 @@ const std::vector<Application> applications = {
     {"simpleFoam", Kind::simple, "steady incompressible, SIMPLE/SIMPLEC"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
-    {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
+    {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
+    {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
+     "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
     {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
@@ -165,6 +169,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
             case Kind::pimple:
                 return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+            case Kind::ico:
+                return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
+            case Kind::nonNewtonianIco:
+                return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
                 return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str());
             case Kind::rhoPimple:

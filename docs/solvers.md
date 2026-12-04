@@ -16,6 +16,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
+| `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
@@ -27,8 +28,9 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 ```
 
 `vela` reads `application` from `system/controlDict` and runs the matching
-solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s, `rhoSimpleFoam`, `rhoPimpleFoam` and
+solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
+`pisoFoam` with `velaPimple`'s, `icoFoam` and `nonNewtonianIcoFoam` with
+their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPimpleFoam` and
 `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `compressibleInterFoam` with the
 compressible two-phase solver
@@ -366,6 +368,28 @@ other low-Re models, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
 
+## nonNewtonianIcoFoam
+
+As OpenFOAM v1912's solver: each time step updates the viscosity of
+`transportModel` (any model of
+[Generalised-Newtonian viscosity](#generalised-newtonian-viscosity), or
+`Newtonian`) from the current `U`, then runs PISO on
+
+    ddt(U) + div(phi,U) - laplacian(nu,U) - (grad(U) & grad(nu)) = -grad(p)
+
+with the scheme names `laplacian(nu,U)`, `grad(U)` and `grad(nu)`. No
+turbulence model is read; a `turbulenceProperties` that is not laminar is
+refused.
+
+Validation: the offsetCylinder tutorial (CrossPowerLaw, `leastSquares`
+`grad(p)`, skewed cells), 10 steps with tight solvers, matches v1912 to
+1e-12, and icoFoam on the same mesh to 1e-13. The Debian v1912 build
+computes `grad(U) & grad(nu)` wrongly in every odd cell: the product is
+written into `grad(nu)`'s storage and its y and z components read the
+already-updated x (and y). The gate therefore runs Vela with
+`VELA_EMULATE_V1912_ALIASING=1`, which repeats that defect (for validation
+only), and checks that the exact product, Vela's default, does differ.
+
 ## Basic solvers: scalarTransportFoam and potentialFoam
 
 `vela` runs these two OpenFOAM v1912 `basic` applications from the case's
@@ -529,9 +553,10 @@ To see where the time goes, set `VELA_PROFILE`:
 
 ## Notes and differences
 
-- `icoFoam` cases run with `velaPimple` (PISO dictionary, no
-  `div((nuEff*dev2(T(grad(U)))))` entry needed); the result is pimpleFoam's,
-  which differs slightly from icoFoam's.
+- `icoFoam` cases run icoFoam's own momentum equation (stress
+  `-laplacian(nu, U)` only, constant `nu`) with the PISO controls of
+  `velaPimple`; `velaPimple -case` on an icoFoam case runs pimpleFoam's
+  equation instead, which differs slightly on skewed meshes.
 - `pRefPoint` selects the cell whose centre is nearest the point.
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.

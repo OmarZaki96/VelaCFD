@@ -137,6 +137,9 @@ public:
 
     // Momentum equation without the pressure gradient (relaxed).
     std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
+    // The stress term of the momentum equation: the momentum transport's
+    // divDevReff(U) (nonNewtonianIcoFoam replaces it).
+    virtual fv::fvVectorMatrix momentumStress(fv::volVectorField& U);
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
     // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
@@ -387,6 +390,21 @@ private:
     const io::Dictionary& dict() const;
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+};
+
+// nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of
+// constant/transportProperties (Newtonian or generalised-Newtonian) and the
+// momentum stress - laplacian(nu, U) - (grad(U) & grad(nu)).
+class NonNewtonianIcoSolver : public PimpleSolver {
+public:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
+    fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+};
+
+// icoFoam: the same with a constant nu (the stress is -laplacian(nu, U)).
+class IcoSolver : public NonNewtonianIcoSolver {
+public:
+    IcoSolver(const std::string& caseDir, std::ostream& log);
 };
 
 }  // namespace vela::solvers

@@ -149,44 +149,57 @@ FvView FvContext::view() const {
     return v;
 }
 
+namespace {
+// OpenFOAM v1912 leastSquaresVectors: sum over the faces of cell c of
+// lambda_f |Sf|/|d|^2 d d, with lambda_f = 1 - w_f for the owner and w_f for
+// the neighbour of an internal (or coupled) face and 1 on a boundary face.
+VELA_HD void lsDd(const FvView& v, label c, scalar dd[6]) {
+    for (int i = 0; i < 6; ++i) dd[i] = 0;
+    for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+        const label f = v.m.cellFaces[k];
+        if (v.active(f) == 0) continue;
+        const Vec3 d = lsDelta(v, c, f);
+        const scalar w = lsFaceWeight(v, c, f) / magSqr(d);
+        dd[0] += w * d.x * d.x;
+        dd[1] += w * d.x * d.y;
+        dd[2] += w * d.x * d.z;
+        dd[3] += w * d.y * d.y;
+        dd[4] += w * d.y * d.z;
+        dd[5] += w * d.z * d.z;
+    }
+}
+}  // namespace
+
 void FvContext::leastSquares() const {
     if (!lsInvDd_.empty()) return;
     lsInvDd_ = Array<scalar>(6 * nCells());
+    if (nCells() == 0) return;
     const FvView v = view();
     scalar* out = lsInvDd_.data();
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
-            scalar xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
-            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
-                const scalar a = v.active(f);
-                if (a == 0) continue;
-                const Vec3 d = v.delta(f);
-                const scalar w = scalar(1) / magSqr(d);
-                xx += w * d.x * d.x;
-                xy += w * d.x * d.y;
-                xz += w * d.x * d.z;
-                yy += w * d.y * d.y;
-                yz += w * d.y * d.z;
-                zz += w * d.z * d.z;
-            }
-            // Directions with no information (2D/1D cases) get a unit entry,
-            // like OpenFOAM's inv(symmTensorField); their gradient is then 0.
-            const scalar trace = xx + yy + zz;
-            const scalar eps = scalar(1e-9) * trace;
-            if (xx < eps) xx += trace;
-            if (yy < eps) yy += trace;
-            if (zz < eps) zz += trace;
+            // OpenFOAM's inv(symmTensorField): diagonal components that are
+            // negligible in the first cell (the empty direction of 2D cases)
+            // get 1 added in every cell before the inversion and subtracted
+            // from the inverse after it.
+            scalar d0[6], dd[6];
+            lsDd(v, 0, d0);
+            lsDd(v, c, dd);
+            const scalar scale = d0[0] * d0[0] + d0[3] * d0[3] + d0[5] * d0[5] +
+                                 2 * (d0[1] * d0[1] + d0[2] * d0[2] + d0[4] * d0[4]);
+            const scalar rx = d0[0] * d0[0] / scale < scalar(1e-15) ? 1 : 0;
+            const scalar ry = d0[3] * d0[3] / scale < scalar(1e-15) ? 1 : 0;
+            const scalar rz = d0[5] * d0[5] / scale < scalar(1e-15) ? 1 : 0;
+            const scalar xx = dd[0] + rx, xy = dd[1], xz = dd[2], yy = dd[3] + ry, yz = dd[4], zz = dd[5] + rz;
             const scalar c00 = yy * zz - yz * yz, c01 = xz * yz - xy * zz, c02 = xy * yz - xz * yy;
             const scalar c11 = xx * zz - xz * xz, c12 = xy * xz - xx * yz, c22 = xx * yy - xy * xy;
             const scalar det = xx * c00 + xy * c01 + xz * c02;
-            const scalar id = scalar(1) / det;
-            out[6 * c + 0] = c00 * id;
-            out[6 * c + 1] = c01 * id;
-            out[6 * c + 2] = c02 * id;
-            out[6 * c + 3] = c11 * id;
-            out[6 * c + 4] = c12 * id;
-            out[6 * c + 5] = c22 * id;
+            out[6 * c + 0] = c00 / det - rx;
+            out[6 * c + 1] = c01 / det;
+            out[6 * c + 2] = c02 / det;
+            out[6 * c + 3] = c11 / det - ry;
+            out[6 * c + 4] = c12 / det;
+            out[6 * c + 5] = c22 / det - rz;
         });
 }
 

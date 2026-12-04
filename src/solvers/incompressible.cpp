@@ -693,7 +693,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
         } else {
             M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
         }
-        *M += turbulence_->divDevReff(U);
+        *M += momentumStress(U);
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*M);
     fvOptions_->addSup(*M);
@@ -701,6 +701,10 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
     fvOptions_->constrain(*M);
     return M;
+}
+
+fv::fvVectorMatrix IncompressibleSolver::momentumStress(fv::volVectorField& U) {
+    return turbulence_->divDevReff(U);
 }
 
 void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter) {
