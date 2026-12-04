@@ -663,4 +663,251 @@ private:
     std::vector<std::unique_ptr<fv::volVectorField>> vectors_;
 };
 
+// fieldExtents: box of the cell (face) centres where the field (|U| for
+// vectors) reaches
+// `threshold`, relative to `referencePosition`, per field and patch.
+class FieldExtents : public FunctionObject {
+public:
+    FieldExtents(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldExtents"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    double threshold_ = 0;
+    bool internal_ = true, headerWritten_ = false;
+    Vec3 ref_{};
+    std::vector<label> patches_;
+    std::vector<Vec3> cellCentres_, faceCentres_;  // PolyMesh numbering
+};
+
+// histogram (setFormat raw): bin centres, volume fractions and cell counts.
+class Histogram : public FunctionObject {
+public:
+    Histogram(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "histogram"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_;
+    int nBins_ = 1;
+    double min_ = 0, max_ = 0;
+    bool hasMin_ = false, hasMax_ = false;
+    std::vector<scalar> volumes_;
+};
+
+// fieldValueDelta: add, subtract, min, max or average of the results of two
+// surfaceFieldValue/volFieldValue objects (region1, region2), by field.
+class FieldValueDelta : public FunctionObject {
+public:
+    FieldValueDelta(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldValueDelta"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string operation_;
+    std::unique_ptr<FunctionObject> regions_[2];
+    bool headerWritten_ = false;
+};
+
+// limitFields: clips scalar fields (cells and boundary values) and the
+// magnitude of vector cell values, in place.
+class LimitFields : public FunctionObject {
+public:
+    LimitFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "limitFields"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    bool lower_ = false, upper_ = false;
+    double min_ = 0, max_ = 0;
+};
+
+// reference: scale*(field - sampled value + offset); the sample is taken
+// at `position` (cell or cellPoint), zero without one.
+class Reference : public FunctionObject {
+public:
+    Reference(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "reference"; }
+    void execute() override;
+    void write() override;
+
+private:
+    template <class T>
+    T sampleValue(const fv::VolField<T>& f) const;
+    template <class T>
+    void compute(const fv::VolField<T>& f, std::unique_ptr<fv::VolField<T>>& out);
+    std::string field_, result_;
+    double scale_ = 1;
+    bool sample_ = false;
+    Vec3 position_{};
+    label cell_ = -1;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    CellPointInterpolation::Weights weights_{};
+    std::unique_ptr<fv::volScalarField> scalarResult_;
+    std::unique_ptr<fv::volVectorField> vectorResult_;
+    io::DimensionSet dims_;
+};
+
+// momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
+class Momentum : public FunctionObject {
+public:
+    Momentum(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "momentum"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double rhoRef_ = 1, volume_ = 0;
+    bool writeToFile_ = true, headerWritten_ = false;
+    Vec3 momentum_{};
+    std::vector<scalar> volumes_;
+};
+
+// abort: ends the run when its file appears (nextWrite, writeNow or
+// noWriteNow, from the next time step), as OpenFOAM's Time::stopAt.
+class Abort : public FunctionObject {
+public:
+    Abort(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "abort"; }
+    void execute() override;
+    void end() override;
+
+private:
+    void removeFile() const;
+    std::string file_;
+    Host::StopAt action_ = Host::StopAt::nextWrite;
+    bool triggered_ = false;
+};
+
+// setTimeStep: deltaT (a Function1 of time) replaces the time step the
+// solver sets each step (adjustTimeStep must be on), as OpenFOAM v1912.
+class SetTimeStep : public FunctionObject {
+public:
+    SetTimeStep(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setTimeStep"; }
+    void execute() override {}
+};
+
+// fieldCoordinateSystemTransform: vector fields in the axes of
+// `coordinateSystem` (scalars copied), as <field>:Transformed.
+class FieldCoordinateSystemTransform : public FunctionObject {
+public:
+    FieldCoordinateSystemTransform(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldCoordinateSystemTransform"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::string field;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::DimensionSet dims;
+    };
+    std::vector<std::string> fields_;
+    Vec3 e1_{1, 0, 0}, e2_{0, 1, 0}, e3_{0, 0, 1};
+    std::vector<Result> results_;
+};
+
+// processorField: processorID, the rank of each cell's processor.
+class ProcessorField : public FunctionObject {
+public:
+    ProcessorField(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "processorField"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::unique_ptr<fv::volScalarField> field_;
+    io::DimensionSet dims_;
+};
+
+// timeActivatedFileUpdate: copies the timeVsFile entry whose time has been
+// reached onto fileToUpdate (at the start and after time steps).
+class TimeActivatedFileUpdate : public FunctionObject {
+public:
+    TimeActivatedFileUpdate(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "timeActivatedFileUpdate"; }
+    void execute() override;
+
+private:
+    struct Entry {
+        double time;
+        std::string file;
+    };
+    void update();
+    std::string target_;
+    std::vector<Entry> entries_;
+    std::size_t next_ = 0;
+};
+
+// removeRegisteredObject: nothing to do (VelaCFD keeps no object registry
+// to trim).
+class RemoveRegisteredObject : public FunctionObject {
+public:
+    RemoveRegisteredObject(Host& host, std::string name, const io::Dictionary& dict)
+        : FunctionObject(host, std::move(name), dict) {
+        (void)dict.get<std::vector<std::string>>("objects");
+    }
+    std::string type() const override { return "removeRegisteredObject"; }
+    void execute() override {}
+};
+
+// heatTransferCoeff: q / (Tref - Tw) on the selected patches, q the wall
+// heat flux, Tref a fixed TRef or the wall cell's T (compressible solvers).
+class HeatTransferCoeff : public FunctionObject {
+public:
+    HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "heatTransferCoeff"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string result_;
+    std::vector<label> patches_;
+    bool fixedReference_ = false;
+    double TRef_ = 0;
+    std::unique_ptr<fv::volScalarField> htc_, q_;
+    io::DimensionSet dims_{{1, 0, -3, -1, 0, 0, 0}};
+};
+
+// proudmanAcousticPower: P_A = alphaEps rho epsilon (sqrt(2k)/a)^5 and
+// L_P = 10 log10(P_A/1e-12), as <name>:P_A and <name>:L_P.
+class ProudmanAcousticPower : public FunctionObject {
+public:
+    ProudmanAcousticPower(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "proudmanAcousticPower"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double alphaEps_ = 0.1, rhoInf_ = 1, aRef_ = 1;
+    std::unique_ptr<fv::volScalarField> PA_, LP_;
+    io::DimensionSet dimsP_{{1, -1, -3, 0, 0, 0, 0}}, dimsL_{};
+};
+
+// DESModelRegions: 1 in the LES cells of a DES model, 0 elsewhere, and the
+// LES / RAS shares of the volume.
+class DESModelRegions : public FunctionObject {
+public:
+    DESModelRegions(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "DESModelRegions"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string result_;
+    std::unique_ptr<fv::volScalarField> field_;
+    Array<char> wall_;
+    std::vector<scalar> volumes_;
+    io::DimensionSet dims_;
+    bool headerWritten_ = false;
+};
+
 }  // namespace vela::functionObjects
