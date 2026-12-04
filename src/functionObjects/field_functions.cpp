@@ -683,13 +683,25 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
                     const Patch& pp = pm.patches[pi];
                     if (f < pp.start || f >= pp.start + pp.size) continue;
                     if (pp.type == "empty") fv = -1;
-                    if (pp.type == "processor" || pp.type.rfind("cyclic", 0) == 0) {
+                    const label patchi = static_cast<label>(pi);
+                    if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
+                        // Counted once, as OpenFOAM v1912's decomposed run
+                        // does: by the lower-ranked processor, whose flipMap
+                        // keeps the zone's orientation (matched black-box).
+                        const auto& np = ctx.mesh().couplings().patchNeighbProc;
+                        if (pi < np.size() && np[pi] > parallel::myRank()) {
+                            fv = ctx.mesh().coupledFace(patchi, f - pp.start);
+                        } else {
+                            fv = -1;
+                        }
+                    } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
                         io::notices().approximated(file, scope + "/name",
-                                                   "surfaceFieldValue: faceZone faces on coupled patches are "
+                                                   "surfaceFieldValue: faceZone faces on cyclic patches are "
                                                    "left out");
                         fv = -1;
+                    } else if (fv >= 0) {
+                        fv = ctx.patches()[pi].start + (f - pp.start);
                     }
-                    if (fv >= 0) fv = ctx.patches()[pi].start + (f - pp.start);
                 }
             }
             if (fv < 0) continue;

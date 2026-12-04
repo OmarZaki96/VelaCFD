@@ -169,7 +169,8 @@ points outside the mesh are marked `# Not Found` and written as -1e+300.
 with `name`, `operation`, `fields`, `weightField` for the weighted
 operations, and `scaleFactor`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone
-faces on processor boundaries are left out with an approximated notice.
+faces on processor boundaries count once, as in OpenFOAM's decomposed run;
+zone faces on cyclic patches are left out with an approximated notice.
 `regionType sampledSurface` with a `sampledSurfaceDict` of `type
 cuttingPlane` (`planeType pointAndNormal`) cuts the mesh as the `surfaces`
 cuttingPlane does and takes the cell value on each triangle
