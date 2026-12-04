@@ -32,6 +32,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both new validation gates.
 - fieldAverage means are visible to fvOptions (`URef UMean` of
   `acousticDampingSource`, as in the sineWaveDamping tutorial).
+- `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
+  by the translation of a `periodicPatch` cyclic until every face is
+  covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
+  with a static, offset inlet block (k-epsilon, 20 steps, to 1e-9).
+- Local time stepping now also refuses `cyclicACMI` and
+  `cyclicPeriodicAMI` patches (as it does `cyclic` and `cyclicAMI`).
 - `cyclicACMI` patches (partly overlapping AMI pairs whose uncovered part
   is a wall patch), with OpenFOAM v1912's area masks, weighted wall
   functions on the non-overlap patch and decomposed runs that keep each
@@ -306,8 +312,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenFOAM v1912.
 - `ddt`, `ddt2`, `zeroGradient`, `surfaceInterpolate`, `flux`,
   `patchProbes`, `continuityError`, `timeInfo` and `runTimeControl`
-  (stop on residuals, iterations, wall time or time step) function objects, validated against
-  OpenFOAM v1912 (timeInfo: the layout).
+  (stop on residuals, iterations, wall time or time step) function objects,
+  validated against OpenFOAM v1912 (timeInfo: the layout).
+- `fieldExtents`, `histogram`, `fieldValueDelta`, `limitFields`, `reference`,
+  `momentum`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`,
+  `fieldCoordinateSystemTransform`, `processorField`, `heatTransferCoeff`,
+  `proudmanAcousticPower`, `DESModelRegions` and `removeRegisteredObject`
+  function objects, validated against OpenFOAM v1912; runTimeControl and
+  abort now stop every solver.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

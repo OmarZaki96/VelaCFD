@@ -32,6 +32,7 @@ public:
     SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
     std::string type() const override;
     void correct(bool finalIter) override;
+    bool lesRegion(scalar* out) const override;
 
     struct DesCoeffs {
         scalar CDES, ck, Ct3, Ct4, fwStar, Cd1, Cd2;

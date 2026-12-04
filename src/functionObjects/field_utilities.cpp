@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <limits>
 #include <map>
@@ -18,6 +19,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -586,6 +588,285 @@ void RunTimeControl::execute() {
         }
     }
     if (stop) host_.requestStop();
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+namespace {
+
+constexpr double kGreatExt = 1e300;
+
+std::string fmtGeneral(double v, int precision) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
+    return buf;
+}
+
+// Values compared with the threshold (host): a scalar field's own (signed)
+// values, a vector field's magnitudes, as in OpenFOAM v1912.
+bool magnitudes(const fv::volScalarField* s, const fv::volVectorField* v, std::vector<double>& cells,
+                std::vector<double>& boundary) {
+    cells.clear();
+    boundary.clear();
+    if (s) {
+        for (scalar x : s->internalToHost()) cells.push_back(static_cast<double>(x));
+        for (scalar x : s->boundaryToHost()) boundary.push_back(static_cast<double>(x));
+        return true;
+    }
+    if (v) {
+        for (const Vec3& x : v->internalToHost()) cells.push_back(static_cast<double>(mag(x)));
+        for (const Vec3& x : v->boundaryToHost()) boundary.push_back(static_cast<double>(mag(x)));
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+// ============================================================== fieldExtents
+
+FieldExtents::FieldExtents(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    // OpenFOAM v1912 writes the fields in sorted order.
+    std::sort(fields_.begin(), fields_.end());
+    threshold_ = dict.get<double>("threshold");
+    internal_ = dict.getOrDefault<bool>("internalField", true);
+    if (dict.findEntry("referencePosition")) ref_ = dict.get<Vec3>("referencePosition");
+    const auto& pl = host.context().patches();
+    if (dict.findEntry("patches")) {
+        patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    } else {
+        for (std::size_t i = 0; i < pl.size(); ++i) {
+            const std::string& t = pl[i].type;
+            if (t != "empty" && t != "processor" && t != "processorCyclic") patches_.push_back(static_cast<label>(i));
+        }
+    }
+    const MeshGeometry geo = computeGeometry(host.polyMesh());
+    cellCentres_ = geo.cellCentres;
+    faceCentres_ = geo.faceCentres;
+}
+
+void FieldExtents::execute() {}
+
+void FieldExtents::write() {
+    const PolyMesh& mesh = host_.polyMesh();
+    const auto& pl = host_.context().patches();
+    const label nIntFv = host_.context().nInternalFaces();
+    DatFile& f = file("fieldExtents");
+    if (!headerWritten_) {
+        f.header("Field extents");
+        f.headerValue("Reference position", f.fmt(ref_));
+        f.headerValue("Threshold", f.fmt(threshold_));
+        std::vector<std::string> cols;
+        for (const std::string& fld : fields_) {
+            if (internal_) cols.push_back(fld + "_internal");
+            for (label i : patches_) cols.push_back(fld + "_" + pl[static_cast<std::size_t>(i)].name);
+        }
+        f.columns(cols);
+        headerWritten_ = true;
+    }
+    std::ostream& log = host_.log();
+    if (log_) log << "fieldExtents " << name_ << " write:\n";
+    // Box of the points whose value (|U| for vectors) reaches the threshold, relative to the
+    // reference position; zero when there is none.
+    auto box = [&](const std::vector<Vec3>& pts, const std::vector<double>& m, std::size_t off, std::size_t n,
+                   const std::vector<std::size_t>* map) {
+        constexpr scalar big = std::numeric_limits<scalar>::max();
+        scalar lo[3] = {big, big, big}, hi[3] = {-big, -big, -big};
+        for (std::size_t k = 0; k < n; ++k) {
+            if (m[off + k] < threshold_) continue;
+            const Vec3 x = pts[map ? (*map)[k] : off + k] - ref_;
+            const scalar c[3] = {x.x, x.y, x.z};
+            for (int d = 0; d < 3; ++d) {
+                lo[d] = std::min(lo[d], c[d]);
+                hi[d] = std::max(hi[d], c[d]);
+            }
+        }
+        for (int d = 0; d < 3; ++d) {
+            lo[d] = parallel::min(lo[d]);
+            hi[d] = parallel::max(hi[d]);
+        }
+        if (lo[0] > hi[0]) return std::pair<Vec3, Vec3>{Vec3{}, Vec3{}};
+        return std::pair<Vec3, Vec3>{Vec3{lo[0], lo[1], lo[2]}, Vec3{hi[0], hi[1], hi[2]}};
+    };
+    auto vec = [&](const Vec3& v) { return "(" + host_.num(v.x) + " " + host_.num(v.y) + " " + host_.num(v.z) + ")"; };
+    for (const std::string& fld : fields_) {
+        std::vector<double> mc, mb;
+        if (!magnitudes(scalarField(fld), vectorField(fld), mc, mb)) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + fld,
+                                  "fieldExtents: field " + fld + " not found");
+            continue;
+        }
+        if (log_) log << "field: " << fld << "\n";
+        f.time(host_.timeName());
+        if (internal_) {
+            const auto b = box(cellCentres_, mc, 0, mc.size(), nullptr);
+            f.os() << f.fmt(b.first) << " " << f.fmt(b.second);
+            if (log_) log << "    internal field: " << vec(b.first) << " " << vec(b.second) << "\n";
+        }
+        for (label i : patches_) {
+            const auto& fp = pl[static_cast<std::size_t>(i)];
+            const Patch& pp = mesh.patches[static_cast<std::size_t>(i)];
+            std::vector<std::size_t> map(static_cast<std::size_t>(fp.size));
+            for (label k = 0; k < fp.size; ++k)
+                map[static_cast<std::size_t>(k)] = static_cast<std::size_t>(pp.start + k);
+            const auto b = box(faceCentres_, mb, static_cast<std::size_t>(fp.start - nIntFv),
+                               static_cast<std::size_t>(fp.size), &map);
+            f.os() << f.fmt(b.first) << " " << f.fmt(b.second);
+            if (log_) log << "    patch " << fp.name << ": " << vec(b.first) << " " << vec(b.second) << "\n";
+        }
+        f.endRow();
+    }
+    if (log_) log << "\n";
+}
+
+// ============================================================== histogram
+
+Histogram::Histogram(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    field_ = dict.get<std::string>("field");
+    nBins_ = dict.get<int>("nBins");
+    if (nBins_ < 1) throw std::runtime_error(dict.path() + ": nBins must be positive");
+    hasMin_ = dict.readIfPresent("min", min_);
+    hasMax_ = dict.readIfPresent("max", max_);
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw is supported)");
+    volumes_ = computeGeometry(host.polyMesh()).cellVolumes;
+}
+
+void Histogram::execute() {}
+
+void Histogram::write() {
+    const fv::volScalarField* s = scalarField(field_);
+    if (!s) throw std::runtime_error("function object " + name_ + ": " + field_ + " is not a scalar field");
+    const std::vector<scalar> x = s->internalToHost();
+    double lo = min_, hi = max_;
+    if (!hasMin_) {
+        lo = kGreatExt;
+        for (scalar v : x) lo = std::min(lo, static_cast<double>(v));
+        lo = parallel::min(static_cast<scalar>(lo));
+    }
+    if (!hasMax_) {
+        hi = -kGreatExt;
+        for (scalar v : x) hi = std::max(hi, static_cast<double>(v));
+        hi = parallel::max(static_cast<scalar>(hi));
+    }
+    const double delta = (hi - lo) / nBins_;
+    // Bin = (x - min)/delta truncated towards zero (so values just below
+    // min fall in the first bin, as in OpenFOAM v1912); other values outside
+    // [0, nBins) are left out. Volume fractions of the binned cells.
+    std::vector<scalar> vol(static_cast<std::size_t>(nBins_), 0), count(static_cast<std::size_t>(nBins_), 0);
+    for (std::size_t c = 0; c < x.size(); ++c) {
+        const long long b = static_cast<long long>((static_cast<double>(x[c]) - lo) / delta);
+        if (b < 0 || b >= nBins_) continue;
+        vol[static_cast<std::size_t>(b)] += volumes_[c];
+        count[static_cast<std::size_t>(b)] += 1;
+    }
+    if (parallel::nRanks() > 1) {
+        parallel::sum(vol.data(), nBins_);
+        parallel::sum(count.data(), nBins_);
+    }
+    double total = 0;
+    for (scalar v : vol) total += v;
+    const int P = host_.caseRef().control().writePrecision;
+    if (log_) {
+        host_.log() << "histogram " << name_ << " write:\n    Looking up field " << field_
+                    << "\n    Writing histogram of " << field_ << "\n\n";
+    }
+    DatFile f(host_, name_, field_ + "_" + field_, ".xy", host_.timeName());
+    if (!parallel::master()) return;
+    for (int b = 0; b < nBins_; ++b) {
+        const std::size_t k = static_cast<std::size_t>(b);
+        f.os() << fmtGeneral(lo + (b + 0.5) * delta, P) << " \t" << fmtGeneral(total > 0 ? vol[k] / total : 0, P)
+               << " \t" << fmtGeneral(count[k], P) << "\n";
+    }
+    f.os() << std::flush;
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== fieldValueDelta
+
+FieldValueDelta::FieldValueDelta(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    operation_ = dict.get<std::string>("operation");
+    if (operation_ != "add" && operation_ != "subtract" && operation_ != "min" && operation_ != "max" &&
+        operation_ != "average") {
+        throw std::runtime_error(dict.path() + ": operation " + operation_ + " (add, subtract, min, max or average)");
+    }
+    for (int r = 0; r < 2; ++r) {
+        const std::string key = r == 0 ? "region1" : "region2";
+        const io::Dictionary& d = dict.subDict(key);
+        const std::string type = d.get<std::string>("type");
+        if (type != "surfaceFieldValue" && type != "volFieldValue") {
+            throw std::runtime_error(d.path() + ": type " + type + " (surfaceFieldValue or volFieldValue)");
+        }
+        regions_[r] = create(type, host, name_ + "." + key, d);
+        if (!regions_[r]) throw std::runtime_error(d.path() + ": cannot create " + type);
+        regions_[r]->setNested();
+    }
+}
+
+void FieldValueDelta::execute() {
+    for (auto& r : regions_) r->execute();
+}
+
+void FieldValueDelta::write() {
+    for (auto& r : regions_) r->write();
+    const auto& a = regions_[0]->results();
+    const auto& b = regions_[1]->results();
+    DatFile& f = file("fieldValueDelta");
+    if (!headerWritten_) {
+        f.headerValue("Source1", regions_[0]->name());
+        f.headerValue("Source2", regions_[1]->name());
+        f.headerValue("Operation", operation_);
+        std::vector<std::string> cols;
+        for (const auto& [field, v] : a) {
+            (void)v;
+            cols.push_back(field);
+        }
+        f.columnsUnpadded(cols);
+        headerWritten_ = true;
+    }
+    if (log_) host_.log() << "fieldValueDelta " << name_ << " write:\n";
+    f.time(host_.timeName());
+    for (const auto& [field, va] : a) {
+        const std::vector<double>* vb = nullptr;
+        for (const auto& [fb, v] : b)
+            if (fb == field) vb = &v;
+        if (!vb || vb->size() != va.size()) {
+            throw std::runtime_error("function object " + name_ + ": " + field + " is not a result of both regions");
+        }
+        std::vector<double> r(va.size());
+        for (std::size_t c = 0; c < va.size(); ++c) {
+            const double x = va[c], y = (*vb)[c];
+            r[c] = operation_ == "add"        ? x + y
+                   : operation_ == "subtract" ? x - y
+                   : operation_ == "min"      ? std::min(x, y)
+                   : operation_ == "max"      ? std::max(x, y)
+                                              : 0.5 * (x + y);
+        }
+        if (r.size() == 1) {
+            f << r[0];
+        } else {
+            f << Vec3(static_cast<scalar>(r[0]), static_cast<scalar>(r[1]), static_cast<scalar>(r[2]));
+        }
+        if (log_) {
+            host_.log() << "    " << operation_ << "(" << field << ") = ";
+            if (r.size() == 1) {
+                host_.log() << host_.num(r[0]) << "\n";
+            } else {
+                host_.log() << "(" << host_.num(r[0]) << " " << host_.num(r[1]) << " " << host_.num(r[2]) << ")\n";
+            }
+        }
+    }
+    f.endRow();
+    if (log_) host_.log() << "\n";
 }
 
 }  // namespace vela::functionObjects
