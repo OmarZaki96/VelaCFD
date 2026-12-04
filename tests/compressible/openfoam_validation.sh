@@ -161,6 +161,7 @@ thermo "$c" thermoType/transport const
 thermo "$c" thermoType/energy sensibleEnthalpy
 thermo "$c" mixture/transport "{ mu 1.8e-05; Pr 0.7; }"
 sed -i 's/div(phi,e)/div(phi,h)/; s/(U|e|k|epsilon)/(U|h|k|epsilon)/' "$c/system/fvSchemes" "$c/system/fvSolution"
+fd -entry 'divSchemes/div(phi,K)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
 fd -entry relaxationFactors/equations/e -remove "$c/system/fvSolution"
 fd -entry relaxationFactors/equations/h -add 0.7 "$c/system/fvSolution"
 fd -entry relaxationFactors/equations/U -set 0.7 "$c/system/fvSolution"
