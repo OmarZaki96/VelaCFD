@@ -156,7 +156,9 @@ serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST "
 fail=0
 velaSerial() { "$BUILD/vela" -strict -case "$1" > "$1/log.vela" 2>&1; }
 velaParallel() {  # case n
-    (cd "$1" && $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2>&1)
+    # stdout and stderr apart: mpirun forwards the two streams separately and
+    # can splice a notice (stderr) into the middle of a log line (stdout).
+    (cd "$1" && $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err)
 }
 decomposed() {  # src dst decomposition n
     newCase "$1" "$2"
@@ -194,7 +196,7 @@ for entry in "${cases[@]}"; do
         python3 "$SOLVERS/compare_fields.py" "$of/$t" "$ref/$t" 1e-6 $fields | sed 's/FAILED$/differs/' || true
     fi
     if ! velaParallel "$v" "$n"; then
-        echo "  vela -parallel failed"; tail -20 "$v/log.vela"; fail=1; continue
+        echo "  vela -parallel failed"; tail -20 "$v/log.vela" "$v/log.vela.err"; fail=1; continue
     fi
     grep -q "^nProcs : $n" "$v/log.vela" || { echo "  vela did not run on $n processes"; fail=1; }
     reconstruct "$v" || { echo "  reconstructPar of VelaCFD's processor directories failed"; tail "$v/log.reconstructPar"; fail=1; continue; }
@@ -215,7 +217,9 @@ for entry in "${cases[@]}"; do
         echo "  time steps: identical"
     else
         echo "  time steps: DIFFER (VelaCFD < > $(basename "$ref"))"
-        diff <(echo "$a") <(echo "$b") | head -10 | sed 's/^/    /'
+        diff <(echo "$a") <(echo "$b") | head -20 | sed 's/^/    /' || true
+        # "Time = " not at the start of a line: output of two processes interleaved.
+        grep -n "Time = " "$v/log.vela" | grep -v ":Time = " | head -5 || true
         fail=1
     fi
     # Must-fail control.
@@ -248,7 +252,7 @@ done
 python3 "$SOLVERS/perturb_nu.py" "${d}ulp" ulp
 echo "== determinism (pitzDailyKEpsilon, 4 processes, binary output)"
 dfail=0
-for k in 1 2 ulp; do velaParallel "$d$k" 4 || { echo "  run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+for k in 1 2 ulp; do velaParallel "$d$k" 4 || { echo "  run $k failed"; tail -3 "$d$k/log.vela" "$d$k/log.vela.err"; dfail=1; }; done
 if [ "$dfail" -ne 0 ]; then
     fail=1
 else

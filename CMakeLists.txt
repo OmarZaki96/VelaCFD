@@ -59,6 +59,7 @@ set(VELA_HOST_SOURCES
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
   src/functionObjects/solver_info.cpp
+  src/functionObjects/point_interpolation.cpp
   src/parallel/comm.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
@@ -101,9 +102,13 @@ set(VELA_CUDA_SOURCES
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp
+  src/models/launder_sharma_ke.cpp
+  src/models/k_omega_sst_sas.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/des.cpp
+  src/models/k_omega_sst_lm.cpp
+  src/models/viscosity.cpp
   src/models/k_omega_sst.cpp
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
@@ -113,6 +118,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/sets.cpp
   src/parallel/processor_patches.cpp
 )
 

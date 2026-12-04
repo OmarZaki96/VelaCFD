@@ -168,6 +168,7 @@ protected:
     std::unique_ptr<models::TransportServices> services_;
     std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
     scalar nu_ = 0;
+    bool nuIsField_ = false;  // generalised-Newtonian viscosity
     std::unique_ptr<fv::OptionsHost> optionsHost_;
     std::unique_ptr<fv::MRFZoneList> mrf_;
     std::unique_ptr<fv::FvOptions> fvOptions_;

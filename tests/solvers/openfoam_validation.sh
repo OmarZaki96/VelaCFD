@@ -185,6 +185,26 @@ fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
 
+# pitzDaily with k-omega SST SAS (cubeRootVol delta), from the k-omega SST
+# non-uniform start.
+c7a="$WORK/pitzDailyKOmegaSSTSAS"
+newCase "$c7" "$c7a"
+fd -entry RAS/RASModel -set kOmegaSSTSAS "$c7a/constant/turbulenceProperties"
+fd -entry RAS/kOmegaSSTSASCoeffs -set "{ delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+    "$c7a/constant/turbulenceProperties"
+cases+=("pitzDailyKOmegaSSTSAS simpleFoam velaSimple 10 U p phi k omega nut")
+
+# pitzDaily with Wilcox k-omega, from the k-omega SST non-uniform start.
+# 6 iterations: from the 7th, the limitedLinear limiter of omega at the
+# centre of the inlet channel (a flat extremum) amplifies round-off in both
+# codes (1e-8 to 2e-6 in one iteration).
+c7k="$WORK/pitzDailyKOmega"
+newCase "$c7" "$c7k"
+fd -entry RAS/RASModel -set kOmega "$c7k/constant/turbulenceProperties"
+fd -entry endTime -set 6 "$c7k/system/controlDict"
+fd -entry writeInterval -set 6 "$c7k/system/controlDict"
+cases+=("pitzDailyKOmega simpleFoam velaSimple 6 U p phi k omega nut")
+
 # Transient pitzDaily with k-omega SST: the pimpleFoam tutorial with omega
 # from the simpleFoam tutorial.
 c8="$WORK/pitzDailyKOmegaSSTPimple"
@@ -231,6 +251,25 @@ c20="$WORK/pitzDailyRealizableKE"
 newCase "$c4" "$c20"
 fd -entry RAS/RASModel -set realizableKE "$c20/constant/turbulenceProperties"
 cases+=("pitzDailyRealizableKE simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily with Launder-Sharma low-Reynolds k-epsilon, from the k-epsilon
+# non-uniform start with the low-Re wall conditions (k 1e-10, epsilon 1e-8,
+# nutLowReWallFunction).
+c20l="$WORK/pitzDailyLaunderSharmaKE"
+newCase "$c4" "$c20l"
+fd -entry RAS/RASModel -set LaunderSharmaKE "$c20l/constant/turbulenceProperties"
+for w in upperWall lowerWall; do
+    fd -entry "boundaryField/$w" -set "{ type fixedValue; value uniform 1e-10; }" "$c20l/0/k"
+    fd -entry "boundaryField/$w" -set "{ type fixedValue; value uniform 1e-08; }" "$c20l/0/epsilon"
+    fd -entry "boundaryField/$w" -set "{ type nutLowReWallFunction; value uniform 0; }" "$c20l/0/nut"
+done
+cases+=("pitzDailyLaunderSharmaKE simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily with RNG k-epsilon, from the k-epsilon non-uniform start.
+c20r="$WORK/pitzDailyRNGkEpsilon"
+newCase "$c4" "$c20r"
+fd -entry RAS/RASModel -set RNGkEpsilon "$c20r/constant/turbulenceProperties"
+cases+=("pitzDailyRNGkEpsilon simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # pitzDaily with Spalart-Allmaras. The tutorial's nuTilda is replaced by a
 # usual set-up (nuTilda = 4 nu at the inlet, 0 on the walls) with Spalding's
@@ -281,7 +320,8 @@ for wf in nutUSpaldingWallFunction nutLowReWallFunction; do
 done
 
 # LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE and kEqn
-# models and the cubeRootVol, maxDeltaxyz and Prandtl filter widths. The
+# models and the cubeRootVol, maxDeltaxyz, Prandtl, vanDriest, smooth and
+# maxDeltaxyzCubeRoot filter widths. The
 # tutorial's random turbulentInlet is replaced by a fixed inlet velocity, and
 # 20 OpenFOAM time steps with kEqn give the non-uniform start (k starts at
 # 0, and near 0 its bounding depends on round-off); the comparison runs 20
@@ -296,7 +336,8 @@ fd -entry endTime -set 0.0002 "$c22s/system/controlDict"
 fd -entry writeInterval -set 20 "$c22s/system/controlDict"
 (cd "$c22s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
     { echo "pitzDailyLESStart: pisoFoam failed"; tail "$c22s/log.pisoFoam"; exit 1; }
-for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl; do
+for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl \
+    Smagorinsky:vanDriest kEqn:vanDriest WALE:smooth Smagorinsky:maxDeltaxyzCubeRoot; do
     model=${les%%:*} delta=${les##*:}
     n=pitzDailyLES_${model}_${delta}
     cs="$WORK/$n"
@@ -306,14 +347,18 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky
     fd -entry LES/delta -set "$delta" "$cs/constant/turbulenceProperties"
     [ "$delta" = maxDeltaxyz ] && fd -entry LES/maxDeltaxyzCoeffs -add "{ deltaCoeff 2; }" "$cs/constant/turbulenceProperties"
     [ "$delta" = Prandtl ] && fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+    # vanDriest and smooth use the tutorial's coefficients (cubeRootVol
+    # geometric delta, Aplus 26, Cdelta 0.158, maxDeltaRatio 1.1).
+    [ "$delta" = maxDeltaxyzCubeRoot ] &&
+        fd -entry LES/maxDeltaxyzCubeRootCoeffs -add "{ }" "$cs/constant/turbulenceProperties"
     fields="U p phi nut"
     [ "$model" = kEqn ] && fields="$fields k"
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
 done
 
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
-# DES/DDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega
-# SST DES/DDES (k and omega wall functions). Each family gets its own 20-step
+# DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega
+# SST DES/DDES/IDDES (k and omega wall functions; IDDESDelta for IDDES). Each family gets its own 20-step
 # OpenFOAM start with the DES model; the comparison runs 20 more steps.
 desStart() {  # name model
     local cs="$WORK/$1"
@@ -359,7 +404,8 @@ for st in "$c23s" "$c24s"; do
     (cd "$st" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
         { echo "$(basename "$st"): pisoFoam failed"; tail "$st/log.pisoFoam"; exit 1; }
 done
-for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA kOmegaSSTDES:SST kOmegaSSTDDES:SST; do
+for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA SpalartAllmarasIDDES:SA \
+    kOmegaSSTDES:SST kOmegaSSTDDES:SST kOmegaSSTIDDES:SST; do
     model=${des%%:*} fam=${des##*:}
     n=pitzDailyDES_$model
     cs="$WORK/$n"
@@ -367,12 +413,35 @@ for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA kOmegaSSTDES:SST kOmegaS
     newCase "$st" "$cs"
     rm -rf "$cs/0" && cp -r "$st/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
     fd -entry LES/LESModel -set "$model" "$cs/constant/turbulenceProperties"
+    if [[ $model == *IDDES ]]; then
+        # IDDESDelta needs the wall-normal directions.
+        fd -entry LES/delta -set IDDESDelta "$cs/constant/turbulenceProperties"
+        fd -entry LES/IDDESDeltaCoeffs -add "{ Cw 0.15; }" "$cs/constant/turbulenceProperties"
+        fd -entry wallDist/nRequired -add yes "$cs/system/fvSchemes"
+    fi
     if [ "$fam" = SA ]; then
         cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
     else
         cases+=("$n pisoFoam velaPimple 0.0002 U p phi nut k omega")
     fi
 done
+
+# T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
+# model, 10 iterations from the tutorial's initial fields (linearUpwind
+# throughout). The k, omega, gammaInt and ReThetat solvers run to 1e-15:
+# at 1e-12 the residual is dominated by the near-wall omega (about 3e6), the
+# free-stream cells converge only to about 1e-8, and the intermittency
+# (through sqrt(gammaInt Fonset)) grows that to 2e-6 in 10 iterations.
+c25="$WORK/T3A"
+newCase "$TUT/incompressible/simpleFoam/T3A" "$c25"
+fd -entry functions -remove "$c25/system/controlDict" || true
+tight "$c25" '"(U|k|omega|gammaInt|ReThetat)"'
+fd -entry 'solvers/"(U|k|omega|gammaInt|ReThetat)"/tolerance' -set 1e-15 "$c25/system/fvSolution"
+fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 20000; }" "$c25/system/fvSolution"
+fd -entry SIMPLE/residualControl -remove "$c25/system/fvSolution"
+fd -entry endTime -set 10 "$c25/system/controlDict"
+fd -entry writeInterval -set 10 "$c25/system/controlDict"
+cases+=("T3A simpleFoam velaSimple 10 U p phi k omega nut ReThetat gammaInt")
 
 # --- 0.2 boundary conditions and schemes --------------------------------------
 # Each case switches a validated case to the new conditions or schemes and is
@@ -702,6 +771,44 @@ boundaryField
 }
 FIELD
 cases+=("ductCyclicKEpsilon simpleFoam velaSimple 20 U p phi k epsilon nut")
+# Generalised-Newtonian (strain-rate dependent) viscosity: laminar
+# pitzDaily with a shear-thinning CrossPowerLaw fluid (simpleFoam), and the
+# cavity with HerschelBulkley and BirdCarreau fluids (pimpleFoam). The
+# controls perturb nu0.
+nonNewtonian() {  # case model coefficients...
+    local c=$1 model=$2; shift 2
+    fd -entry nu -remove "$c/constant/transportProperties"
+    fd -entry transportModel -set "$model" "$c/constant/transportProperties"
+    fd -entry "${model}Coeffs" -add "{ $* }" "$c/constant/transportProperties"
+}
+c="$WORK/pitzDailyCrossPowerLaw"
+newCase "$c3" "$c"
+nonNewtonian "$c" CrossPowerLaw "nu0 [0 2 -1 0 0 0 0] 1e-2; nuInf [0 2 -1 0 0 0 0] 1e-4; m [0 0 1 0 0 0 0] 0.01; n [0 0 0 0 0 0 0] 1;"
+cases+=("pitzDailyCrossPowerLaw simpleFoam velaSimple 50 U p phi")
+c="$WORK/cavityHerschelBulkley"
+newCase "$WORK/cavity" "$c"
+nonNewtonian "$c" HerschelBulkley "k 0.005; n 0.8; tau0 0.002; nu0 0.02;"
+cases+=("cavityHerschelBulkley pimpleFoam velaPimple 0.5 U p phi")
+controlNu[cavityHerschelBulkley]=1.01  # nu0 caps nu only where the strain rate is low
+c="$WORK/cavityBirdCarreau"
+newCase "$WORK/cavity" "$c"
+nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
+cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+# Generalised-Newtonian fluids with turbulence models: a shear-thinning
+# CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega
+# SST and Spalart-Allmaras (Spalding walls) pitzDaily cases and the LES case
+# with the van Driest delta (nu at the walls enters y*).
+cpl="nu0 [0 2 -1 0 0 0 0] 1e-4; nuInf [0 2 -1 0 0 0 0] 1e-5; m [0 0 1 0 0 0 0] 0.01; n [0 0 0 0 0 0 0] 1;"
+for nn in pitzDailyKEpsilon:10:"k epsilon nut":simpleFoam pitzDailyKOmegaSST:10:"k omega nut":simpleFoam \
+    pitzDailySpalartAllmaras_nutUSpalding:6:"nuTilda nut":simpleFoam \
+    pitzDailyLES_Smagorinsky_vanDriest:0.0002:"nut":pisoFoam; do
+    IFS=: read -r base t extra solver <<<"$nn"
+    n="${base}_CrossPowerLaw"
+    newCase "$WORK/$base" "$WORK/$n"
+    nonNewtonian "$WORK/$n" CrossPowerLaw "$cpl"
+    vs=velaSimple; [ "$solver" = pisoFoam ] && vs=velaPimple
+    cases+=("$n $solver $vs $t U p phi $extra")
+done
 
 # --- run and compare -----------------------------------------------------------
 fail=0

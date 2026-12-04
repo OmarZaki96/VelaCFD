@@ -54,9 +54,16 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
 struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
+    std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
 };
+// withNormals: also carry the wall-face normals (OpenFOAM wallDist n).
+// wallData (per boundary face; read on wall faces): a scalar carried with
+// the wall point, and yPlusCutOff > 0 stops the wave where distance/data
+// exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
-                                  const Couplings* couplings = nullptr);
+                                  const Couplings* couplings = nullptr, bool withNormals = false,
+                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -81,6 +88,8 @@ public:
     void updateNuEff();
     // nut/sigma + nu on cells and boundary faces (DkEff, DepsilonEff, ...).
     fv::volScalarField diffusivity(const std::string& name, scalar sigma) const;
+    // s (nut + nu) on cells and boundary faces (DReThetatEff, DgammaIntEff).
+    fv::volScalarField scaledDiffusivity(const std::string& name, scalar s) const;
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
@@ -125,7 +134,7 @@ protected:
 
 // Wall distance of the cells and boundary faces with the fvSchemes wallDist
 // settings (meshWave, correctWalls); refuses other methods.
-WallDistance caseWallDistance(const ModelContext& mc, const std::string& model);
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false);
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
@@ -160,9 +169,19 @@ protected:
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
+    bool rng_ = false;
+    scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
     std::vector<label> epsWallPatches_;  // patches with epsilonWallFunction
+};
+
+// RNG k-epsilon, OpenFOAM RNGkEpsilon.
+class RNGkEpsilon : public KEpsilon {
+public:
+    RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "RNGkEpsilon"; }
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
@@ -206,8 +225,18 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // Extra explicit omega source on cells (OpenFOAM kOmegaSSTBase::Qsas);
+    // returns false when there is none.
+    virtual bool omegaExtraSource(const fv::volScalarField& /*S2*/, const fv::volScalarField& /*F1*/,
+                                  Array<scalar>& /*out*/) const {
+        return false;
+    }
 
 protected:
+    // For derived models: the model name in messages, and whether the wall
+    // distance is needed (yCells/yBoundary stay empty otherwise).
+    KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model, bool wallDistance);
+
     bool limitGbyNu_ = true;  // OpenFOAM kOmegaSSTBase::GbyNu limiter (off in DES)
     scalar alphaK1_ = 0.85, alphaK2_ = 1.0, alphaOmega1_ = 0.5, alphaOmega2_ = 0.856;
     scalar gamma1_ = scalar(5.0 / 9.0), gamma2_ = 0.44, beta1_ = 0.075, beta2_ = 0.0828, betaStar_ = 0.09;
@@ -221,6 +250,73 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// k-omega SST scale-adaptive simulation (Menter & Egorov 2010), OpenFOAM
+// kOmegaSSTSAS: the Qsas source in the omega equation, limited by the
+// LES delta of the coefficient dictionary.
+class KOmegaSSTSAS : public KOmegaSST {
+public:
+    KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTSAS"; }
+    bool omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,
+                          Array<scalar>& out) const override;
+
+private:
+    scalar Cs_ = 0.11, kappa_ = 0.41, zeta2_ = 3.51, sigmaPhi_ = scalar(2.0 / 3.0), C_ = 2;
+    Array<scalar> delta_;
+};
+
+// Wilcox (1998) k-omega, OpenFOAM kOmega: nut = k/omega, with the
+// omegaWallFunction and nut wall functions of kOmegaSST.
+class KOmega : public KOmegaSST {
+public:
+    KOmega(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmega"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc: nut = k/omega, then the nut wall functions.
+    void correctNutKOmega();
+
+private:
+    scalar beta_ = 0.072, gamma_ = 0.52, alphaK_ = 0.5, alphaOmega_ = 0.5;
+};
+
+// k-omega SST with the Langtry-Menter gamma-ReThetat transition model
+// (Langtry & Menter 2009), OpenFOAM kOmegaSSTLM: transport of the
+// intermittency gammaInt and the transition-onset momentum-thickness Reynolds
+// number ReThetat, which scale the k production and dissipation.
+class KOmegaSSTLM : public KOmegaSST {
+public:
+    KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTLM"; }
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "ReThetat") return &ReThetat_;
+        if (name == "gammaInt") return &gammaInt_;
+        return KOmegaSST::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    void F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const override;
+    void Pk(const Array<scalar>& G, Array<scalar>& out) const override;
+    void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
+    // The ReThetat and gammaInt equations, then gammaIntEff.
+    void correctReThetatGammaInt(bool finalIter);
+
+    struct LMCoeffs {
+        scalar ca1, ca2, ce1, ce2, cThetat, sigmaThetat, lambdaErr;
+        label maxLambdaIter;
+    };
+
+private:
+    LMCoeffs lm_{2, scalar(0.06), 1, 50, scalar(0.03), 2, scalar(1e-6), 10};
+    io::FieldData ReThetatData_, gammaIntData_;
+    fv::volScalarField ReThetat_, gammaInt_;
+    Array<scalar> gammaIntEff_;  // [nCells], 0 until the first correct()
 };
 
 // Realizable k-epsilon (Shih et al. 1995), OpenFOAM realizableKE: variable
@@ -240,6 +336,23 @@ public:
 
 private:
     scalar A0_ = 4.0;
+};
+
+// Launder-Sharma low-Reynolds k-epsilon, OpenFOAM LaunderSharmaKE.
+class LaunderSharmaKE : public KEpsilon {
+public:
+    LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "LaunderSharmaKE"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
+    // wall functions.
+    void correctNutLS();
+    // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
+    // fvc::magSqrGradGrad), on cells.
+    void magSqrGradGradU(Array<scalar>& out) const;
 };
 
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM

@@ -75,14 +75,17 @@ void SpalartAllmaras::storeOldTimes() { nuTilda_.storeOldTime(); }
 void SpalartAllmaras::correctNut() {
     const fv::FvView v = nut_.context().view();
     const scalar nu = nu_, Cv1 = c_.Cv1;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
     const scalar* ti = nuTilda_.internal().data();
     const scalar* tb = nuTilda_.boundary().data();
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ti[c] * fv1(ti[c] / nu, Cv1); });
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = ti[c] * fv1(ti[c] / (vc ? vc[c] : nu), Cv1); });
     parallel_for(
-        v.nBoundaryFaces,
-        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / nu, Cv1) : scalar(0); });
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / (vf ? vf[b] : nu), Cv1) : scalar(0);
+        });
     nutWallFunctions(kZero_);
     for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
     nut_.correctBoundaryConditions();
@@ -93,6 +96,8 @@ void SpalartAllmaras::correct(bool finalIter) {
     const label nc = nuTilda_.context().nCells();
     const Coeffs c = c_;
     const scalar nu = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
 
     Array<scalar> sp(nc), su(nc);
     {
@@ -108,7 +113,7 @@ void SpalartAllmaras::correct(bool finalIter) {
         parallel_for(
             nc, VELA_LAMBDA(label i) {
                 const scalar nt = ti[i];
-                const scalar chi = nt / nu;
+                const scalar chi = nt / (vc ? vc[i] : nu);
                 const scalar f1 = fv1(chi, c.Cv1);
                 const scalar f2 = 1 - chi / (1 + chi * f1);
                 const scalar Omega = std::sqrt(scalar(2)) * std::sqrt(magSqr(detail::skew(gu[i])));
@@ -130,8 +135,8 @@ void SpalartAllmaras::correct(bool finalIter) {
         const scalar* tb = nuTilda_.boundary().data();
         scalar* di = D.internal().data();
         scalar* db = D.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { di[i] = (ti[i] + nu) * rs; });
-        parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + nu) * rs; });
+        parallel_for(nc, VELA_LAMBDA(label i) { di[i] = (ti[i] + (vc ? vc[i] : nu)) * rs; });
+        parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + (vf ? vf[b] : nu)) * rs; });
     }
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
     eqn += fv::fvm::Sp(sp, nuTilda_);

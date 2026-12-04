@@ -95,7 +95,7 @@ public:
     // Mutable access. Requesting lower() makes the matrix asymmetric.
     Span<scalar> diag() { return diag_.span(); }
     Span<scalar> upper() {
-        rowValuesValid_ = false;
+        rowValuesValid_ = ellValuesValid_ = false;
         return upper_.span();
     }
     Span<scalar> lower();
@@ -105,6 +105,12 @@ public:
     // sweeps or products with the same coefficients). Mutable access to
     // upper() or lower() drops it again.
     void cacheRowValues() const;
+    // cacheRowValues() plus the colour-ordered (sliced ELLPACK) copy of the
+    // coefficients used by multicolour Gauss-Seidel sweeps, see
+    // Coloring::ellSrc. Builds the colouring if needed (not while a graph
+    // is recorded). sweepValues() is null until then.
+    void cacheSweepValues() const;
+    const scalar* sweepValues() const { return ellValuesValid_ ? ellValues_.data() : nullptr; }
 
     Span<const scalar> diag() const;
     Span<const scalar> upper() const;
@@ -136,6 +142,8 @@ private:
     Array<scalar> diag_, upper_, lower_;
     mutable Array<scalar> rowValues_;
     mutable bool rowValuesValid_ = false;
+    mutable Array<scalar> ellValues_;
+    mutable bool ellValuesValid_ = false;
 };
 
 }  // namespace vela::linalg

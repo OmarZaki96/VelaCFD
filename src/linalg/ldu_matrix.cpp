@@ -24,7 +24,7 @@ LduMatrix LduMatrix::clone() const {
 }
 
 Span<scalar> LduMatrix::lower() {
-    rowValuesValid_ = false;
+    rowValuesValid_ = ellValuesValid_ = false;
     if (!asymmetric_) {
         lower_ = upper_.clone();
         asymmetric_ = true;
@@ -37,7 +37,7 @@ Span<const scalar> LduMatrix::upper() const { return upper_.cspan(); }
 Span<const scalar> LduMatrix::lower() const { return asymmetric_ ? lower_.cspan() : upper_.cspan(); }
 
 void LduMatrix::setZero() {
-    rowValuesValid_ = false;
+    rowValuesValid_ = ellValuesValid_ = false;
     fill(diag_.span(), 0);
     fill(upper_.span(), 0);
     if (asymmetric_) fill(lower_.span(), 0);
@@ -63,6 +63,18 @@ void LduMatrix::cacheRowValues() const {
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) rv[k] = A.rowCoeff(k);
         });
     rowValuesValid_ = true;
+}
+
+void LduMatrix::cacheSweepValues() const {
+    cacheRowValues();
+    if (ellValuesValid_) return;
+    const Coloring& col = addr_->coloring();
+    if (ellValues_.size() != col.nEll) ellValues_ = Array<scalar>(col.nEll);
+    const scalar* rv = rowValues_.data();
+    const label* src = col.ellSrc.data();
+    scalar* ev = ellValues_.data();
+    parallel_for(col.nEll, VELA_LAMBDA(label q) { ev[q] = src[q] >= 0 ? rv[src[q]] : scalar(0); });
+    ellValuesValid_ = true;
 }
 
 void LduMatrix::negSumDiag() {

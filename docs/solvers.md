@@ -112,9 +112,11 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, realizableKE, kOmegaSST or SpalartAllmaras; or `simulationType LES`
-with `LESModel` Smagorinsky, WALE, kEqn, SpalartAllmarasDES,
-SpalartAllmarasDDES, kOmegaSSTDES or kOmegaSSTDDES. `<model>Coeffs`
+kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, kOmega, kOmegaSST,
+kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
+`simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
+SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
+kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
 overrides the coefficients. The model's fields are read from the start time
 (`nut`, `k`, `epsilon`, `omega` or `nuTilda`) with their boundary conditions
 and written at output times.
@@ -143,6 +145,17 @@ OpenFOAM, F1, F2, nut and the diffusivities DkEff and DomegaEff are evaluated
 on boundary faces too (with the boundary gradients and wall distance), since
 those values enter the face diffusivities at inlets and outlets.
 
+**kOmegaSSTLM** (`src/models/k_omega_sst_lm.cpp`) follows OpenFOAM v1912
+`kOmegaSSTLM` (Langtry-Menter gamma-ReThetat transition): before the SST
+equations it solves the transport equations for the transition-onset
+momentum-thickness Reynolds number `ReThetat` (with the free-stream ReThetat0
+from Langtry and Menter's correlations, iterated per cell until the
+pressure-gradient parameter changes by less than `lambdaErr`) and the intermittency `gammaInt`, then gammaIntEff =
+max(gammaInt, gammaSep). The k production is multiplied by gammaIntEff, the
+k destruction by min(max(gammaIntEff, 0.1), 1), and F1 is max(F1, F3) with F3
+= exp(-(Ry/120)^8). Coefficients ca1 2, ca2 0.06, ce1 1, ce2 50, cThetat
+0.03, sigmaThetat 2, lambdaErr 1e-6, deltaU 1e-5.
+
 **realizableKE** (`src/models/realizable_ke.cpp`) follows OpenFOAM v1912
 `realizableKE`: nut = Cmu k^2/epsilon with Cmu = 1/(A0 + As U* k/epsilon)
 from the invariants of dev(symm(grad U)) and skew(grad U) (on cells and
@@ -150,6 +163,38 @@ boundary faces), the epsilon equation with production C1 |S| epsilon, C1 =
 max(eta/(5 + eta), 0.43), and destruction C2 epsilon^2/(k + sqrt(nu
 epsilon)), and the k equation of kEpsilon. Coefficients A0 4, C2 1.9, sigmak
 1, sigmaEps 1.2. It uses the k-epsilon wall functions.
+
+**LaunderSharmaKE** (`src/models/launder_sharma_ke.cpp`) follows OpenFOAM
+v1912 `LaunderSharmaKE`, a low-Reynolds k-epsilon for walls with k and
+epsilon fixed at (near) zero and nutLowReWallFunction: nut = Cmu fMu
+k^2/epsilon with fMu = exp(-3.4/(1 + Ret/50)^2), Ret = k^2/(nu epsilon); the
+epsilon destruction is damped by f2 = 1 - 0.3 exp(-min(Ret^2, 50)) and gains
+the source E = 2 nu nut |grad grad U|^2 (the sum over the components of U,
+OpenFOAM `fvc::magSqrGradGrad`); the k destruction gains D = 2 nu |grad
+sqrt(k)|^2. kEpsilon coefficients.
+
+**RNGkEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
+`RNGkEpsilon`: the kEpsilon equations with the epsilon production
+(C1 - R) GbyNu Cmu k, GbyNu = grad U && dev(twoSymm(grad U)), R =
+eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
+Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
+0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
+`kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =
+min(max(zeta2 kappa S2 (L/Lvk)^2 - (2C/sigmaPhi) k max(|grad omega|^2/omega^2,
+|grad k|^2/k^2), 0), omega/(0.1 deltaT)) with L = sqrt(k)/(betaStar^0.25
+omega) and Lvk = max(kappa sqrt(S2)/|laplacian(U)|, Cs sqrt(kappa zeta2/(beta/
+betaStar - gamma)) delta). The LES delta is set in `kOmegaSSTSASCoeffs`
+(`delta` and `<delta>Coeffs`). Coefficients Cs 0.11, kappa 0.41, zeta2 3.51,
+sigmaPhi 2/3, C 2.
+
+**kOmega** (`src/models/k_omega_sst.cpp`) follows OpenFOAM v1912 `kOmega`
+(Wilcox 1998): nut = k/omega, the omega equation with production gamma
+GbyNu and destruction beta omega, and the k equation with destruction
+betaStar omega. Coefficients betaStar 0.09, beta 0.072, gamma 0.52, alphaK
+and alphaOmega 0.5. It uses the omegaWallFunction and nut wall functions of
+kOmegaSST.
 
 **SpalartAllmaras** (`src/models/spalart_allmaras.cpp`) follows OpenFOAM
 v1912 `SpalartAllmaras` (no ft2 term): the nuTilda equation with production
@@ -176,8 +221,19 @@ host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
 thickness), with the thickness the mesh span in the empty direction),
 `maxDeltaxyz` (deltaCoeff, default 2, times the largest distance from the cell
 centre to the plane of one of its faces) and `Prandtl` (min of a geometric
-delta and kappa/Cdelta y). `vanDriest`, `smooth` and `IDDESDelta` are refused
-for now. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+delta and kappa/Cdelta y) and `IDDESDelta` (min(max(Cw y, Cw hmax,
+the largest distance between two of the cell's face centres along the
+nearest wall's normal), hmax), Cw 0.15, hmax a geometric delta given by
+`hmax`, maxDeltaxyz by default), `maxDeltaxyzCubeRoot` (the larger of
+maxDeltaxyz and cubeRootVol), `smooth` (the geometric delta of
+`smoothCoeffs`, raised by OpenFOAM's face-cell wave so that neighbouring
+cells differ by at most `maxDeltaRatio`; refused on meshes with cyclic or
+processor patches) and `vanDriest` (min(geometric delta, kappa/Cdelta (1 -
+exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
+y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
+y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
+and is recomputed on the host at the start of the model update every
+`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -187,15 +243,37 @@ max(y - psi CDES delta, 0) with fd = 1 - tanh((Cd1 rd)^Cd2)) and
 `kOmegaSSTDES`/`DDES` (k dissipation sqrt(k)/dTilda with dTilda = min(CDES
 delta, sqrt(k)/(betaStar omega)), CDES blended between CDESkom 0.82 and
 CDESkeps 0.60 by F1, the DDES delay with Cd1 20 and Cd2 3, and no GbyNu
-limiter). They are selected with `simulationType LES` and use the LES delta.
+limiter). `SpalartAllmarasIDDES` and `kOmegaSSTIDDES` use the IDDES length
+scale of Shur et al. (2008), max(fdTilda (1 + fe) lRAS + (1 - fdTilda) lLES,
+SMALL) with fdTilda = max(1 - fdt, fB), alpha = max(0.25 - y/hmax, -5) and
+the elevating function fe (coefficients Cdt1 8, Cdt2 3, Cl 3.55, Ct 1.63
+for SA; Cdt1 20, Cdt2 3, Cl 5, Ct 1.87 for SST); they require `delta
+IDDESDelta`. They are selected with `simulationType LES` and use the LES
+delta.
 
 The wall distance y for kOmegaSST, SpalartAllmaras, Prandtl and DES is OpenFOAM's `wallDist` with the
 `meshWave` method (`fvSchemes` `wallDist { method meshWave; }`; meshWave is
 assumed when the entry is missing, other methods are rejected): a face-cell
 wave of the nearest wall-face centre with OpenFOAM's update order and 1%
 propagation tolerance, then (`correctWalls`, default on) exact distances for
-the cells that share a face or a point with a wall. It is computed once on
-the host.
+the cells that share a face or a point with a wall. The wave also carries
+the unit normal of the nearest wall face (OpenFOAM `wallDist` `n`, used by
+IDDESDelta). It is computed once on the host.
+
+## Generalised-Newtonian viscosity
+
+`transportModel` in `constant/transportProperties` may be a strain-rate
+dependent model of OpenFOAM v1912 (`src/models/viscosity.cpp`):
+`CrossPowerLaw`, `BirdCarreau` (`a` defaults to 2), `HerschelBulkley`,
+`powerLaw` or `Casson`, with coefficients in `<model>Coeffs`. nu is a field,
+evaluated on cells and boundary faces from the strain rate sqrt(2)
+|symm(grad U)| at start-up and after each pressure correction (where
+OpenFOAM calls `laminarTransport.correct()`), and is used as nuEff by the
+laminar model and in nuEff = nut + nu by the RAS and LES models, whose
+equations, wall functions and van Driest delta read it on cells and wall
+faces as OpenFOAM's `nu()` field; yPlus, wallShearStress and scalarTransport
+use the field too. Not implemented with a generalised-Newtonian fluid (and
+refused by name): kOmegaSSTLM and DarcyForchheimer porosity.
 
 Wall functions (`src/models/wall_functions.cpp`, kernels in
 `k_epsilon.cpp` and `k_omega_sst.cpp`):
@@ -255,6 +333,10 @@ in solver iteration paths do not hide discretisation differences:
 | backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
 | pitzDaily, simpleFoam, realizableKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 2e-8 |
+| pitzDaily, simpleFoam, kOmega | tutorial schemes, 6 iterations from the k-omega SST non-uniform start (later the limitedLinear limiter at a flat omega extremum amplifies round-off) | fields agree to about 5e-8 |
+| pitzDaily, simpleFoam, LaunderSharmaKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start with low-Re wall conditions | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, kOmegaSSTSAS | tutorial schemes, cubeRootVol delta, 10 iterations from the k-omega SST non-uniform start | fields agree to about 3e-8 (the SAS source changes k by 11% against kOmegaSST) |
+| pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasDES/DDES (Spalding walls) and kOmegaSSTDES/DDES (k and omega wall functions); 20 steps from a 20-step DES start | identical time steps; fields agree to about 1e-9 |
@@ -265,6 +347,12 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | uniformFixedValue lid velocity from a table | fields agree to about 1e-11 |
 | pitzDaily, simpleFoam, laminar | vanAlbada, linearUpwindV, limitedLinearV for U, 5 iterations from OpenFOAM's iteration 5 | fields agree to about 1e-9 |
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
+| T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
+| pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
+| pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
+| pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
+| cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
+| pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 
 The steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations instead of the tutorial's uniform fields: on a uniform field the
