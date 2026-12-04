@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Local time stepping (`localEuler`) in `interFoam` cases. The per-cell time
+  step comes from the flow and interface Courant numbers, then is smoothed,
+  spread, swept and damped as in OpenFOAM. Validated against OpenFOAM v1912
+  on damBreak (~5e-8 after 30 steps).
 - Turbulence in `interFoam` cases: the incompressible RAS and LES models
   run on the mixture viscosity. Validated against OpenFOAM v1912 on the RAS
   damBreak tutorial with kEpsilon and with kOmegaSST (~1e-8 to 2e-8).

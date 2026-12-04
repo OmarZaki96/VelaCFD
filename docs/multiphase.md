@@ -52,6 +52,16 @@ its source.
   (Brackbill et al.'s wall adhesion), and the phase-fraction gradient on the
   wall follows from that normal. The correction runs after each alpha
   sub-cycle and once more after the alpha solution, as in interFoam.
+- **Local time stepping** (`ddtSchemes { default localEuler; }`): each
+  pseudo-time step sets a per-cell 1/deltaT from the flow Courant number
+  (`maxCo`, default 0.9) and, near the interface, from the interface
+  Courant number (`maxAlphaCo`, default 0.2), bounded by `maxDeltaT`. The
+  result is smoothed (`rDeltaTSmoothingCoeff`, 0.1), spread across the
+  interface (`nAlphaSpreadIter`, `alphaSpreadDiff`, `alphaSpreadMin/Max`),
+  swept (`nAlphaSweepIter`, 5), and damped (`rDeltaTDampingCoeff`), as in
+  interFoam. All keywords go in the PIMPLE dictionary. The smoothing waves
+  run on the host in OpenFOAM's visiting order, because their 1% tolerance
+  makes the result depend on that order.
 - **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
@@ -65,7 +75,9 @@ its source.
 - Dynamic contact-angle conditions (`dynamicAlphaContactAngle`,
   `timeVaryingAlphaContactAngle`), waves, mesh motion and adaptive refinement.
 - `MRF` and `fvOptions`.
-- Non-Euler `ddt(alpha)` and `ddt(rho,U)`, including `localEuler` (LTS).
+- `CrankNicolson` and `backward` for `ddt(alpha)` and `ddt(rho,U)`, and local
+  time stepping together with a turbulence model, a decomposed run or
+  coupled patches.
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.
@@ -83,6 +95,7 @@ variants of it, and the capillaryRise tutorial:
 | damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
+| damBreakLTS | localEuler, maxCo 0.5, maxAlphaCo 0.2, maxDeltaT 0.01, damping 0.5, 30 steps | 30 | ~5e-8 |
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |

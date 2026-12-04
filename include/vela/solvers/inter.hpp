@@ -74,6 +74,12 @@ public:
     void correctPhiInitial();
     void alphaCourantNumber(scalar& mean, scalar& max) const;
     void setDeltaT(bool initial);
+    // Local time stepping (ddtSchemes default localEuler): the per-cell
+    // reciprocal time step from the local flow and interface Courant
+    // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).
+    void setRDeltaT();
+    bool localTimeStepping() const { return lts_; }
+    const Array<scalar>& rDeltaT() const { return rDeltaT_; }
     scalar cellValue(const fv::volScalarField& f, label cell) const;
     void logPhaseFraction();
     void continuityErrors();
@@ -109,6 +115,13 @@ private:
     // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).
     Array<scalar> alphaOld_, alphaStepOld_;
     bool hasAlphaPhiCorr0_ = false;
+    // Local time stepping: 1/deltaT per cell (and times nAlphaSubCycles for
+    // the alpha sub-cycles).
+    bool lts_ = false;
+    Array<scalar> rDeltaT_, rSubDeltaT_;
+    long long startTimeIndex_ = 0;
+    // The per-cell 1/deltaT of the alpha equation, or null without LTS.
+    const scalar* alphaRDeltaT() const;
     bool restartAlphaPhi_ = false;
 };
 

@@ -12,9 +12,11 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
+#include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
@@ -102,6 +104,11 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     checkSupport();
     readProperties();
     initFields();
+    if (lts_) {
+        fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
+        startTimeIndex_ = time_->timeIndex();
+        log_ << "Using LTS\n";
+    }
     createTurbulence();
     correctPhiInitial();
     reportNotices(false);
@@ -117,12 +124,26 @@ void InterSolver::checkSupport() {
     if (!mrf_->empty()) io::refuse("interFoamMRF", "MRF zones in interFoam cases are not implemented yet");
     if (!fvOptions_->empty()) io::refuse("interFoamFvOptions", "fvOptions in interFoam cases are not implemented yet");
     const io::Dictionary& fs = case_.fvSchemes();
+    // Local time stepping: ddtSchemes default localEuler (as OpenFOAM's
+    // fv::localEulerDdt::enabled).
+    lts_ = schemes_.ddt("default").kind == fv::DdtScheme::Kind::localEuler;
+    const fv::DdtScheme::Kind want = lts_ ? fv::DdtScheme::Kind::localEuler : fv::DdtScheme::Kind::Euler;
     for (const char* term : {"ddt(alpha)", "ddt(rho,U)"}) {
         const fv::DdtScheme s = schemes_.ddt(term);
-        if (s.kind != fv::DdtScheme::Kind::Euler)
+        if (s.kind != want)
             io::refuse("interFoamDdt", fs.sourceName() + ": ddtSchemes " + term +
-                                           " must be Euler in interFoam cases (CrankNicolson, backward and "
-                                           "localEuler are not implemented yet)");
+                                           " must be Euler (or localEuler with a localEuler default) in interFoam "
+                                           "cases (CrankNicolson and backward are not implemented yet)");
+    }
+    if (lts_) {
+        if (turbulenceProps_->simulationType != "laminar" && turbulenceProps_->turbulence)
+            io::refuse("interFoamLTSTurbulence",
+                       "local time stepping (localEuler) with a turbulence model in "
+                       "interFoam cases is not implemented yet (laminar only)");
+        if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
+            io::refuse("interFoamLTSCoupled",
+                       "local time stepping (localEuler) in interFoam cases is not "
+                       "implemented yet for decomposed runs or coupled patches");
     }
     // Function objects that assume a single fluid (kinematic pressure,
     // one viscosity) would give wrong numbers.
@@ -545,10 +566,12 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             scalar* D = eqn.ldu().diag().data();
             scalar* S = eqn.source().data();
             const scalar* a0 = alphaOld_.data();
+            const scalar* rdc = alphaRDeltaT();
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
-                    D[c] += rDt * v.m.V[c];
-                    S[c] += rDt * a0[c] * v.m.V[c];
+                    const scalar r = rdc ? rdc[c] : rDt;
+                    D[c] += r * v.m.V[c];
+                    S[c] += r * a0[c] * v.m.V[c];
                 });
         }
         logSolve(eqn.solve(linearSolver(solveName)));
@@ -559,7 +582,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         if (alphaApplyPrevCorr_ && hasAlphaPhiCorr0_) {
             log_ << "Applying the previous iteration compression flux\n";
             log_ << "MULES: Correcting " << aName << "\n";
-            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, 1, 0, mulesControls_);
+            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, 1, 0, mulesControls_, alphaRDeltaT());
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c0 = alphaPhiCorr0_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c0[f]; });
@@ -619,7 +642,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             Array<scalar> alpha10 = alpha1.internal().clone();
             Array<scalar> alpha10B = alpha1.boundary().clone();
             log_ << "MULES: Correcting " << aName << "\n";
-            fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_);
+            fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_, alphaRDeltaT());
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c = corr.values().data();
             if (aCorr == 0) {
@@ -638,7 +661,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         } else {
             alphaPhi10_->values() = std::move(alphaPhiUn.values());
             log_ << "MULES: Solving for " << aName << "\n";
-            fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phi, *alphaPhi10_, 1, 0, mulesControls_);
+            fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phi, *alphaPhi10_, 1, 0, mulesControls_, alphaRDeltaT());
         }
         oneMinus(*alpha2_, alpha1);
         correctMixture();
@@ -724,9 +747,10 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     {
         const fv::fvc::GradReuse reuse({&U});
         M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*rhoPhi_, U, ds, dg));
-        // fvm::ddt(rho, U), Euler.
+        // fvm::ddt(rho, U), Euler or localEuler.
         {
             const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+            const scalar* rdc = lts_ ? rDeltaT_.data() : nullptr;
             const scalar* r = rho_->internal().data();
             const scalar* r0 = rho0_.data();
             const Vec3* u0 = U.oldTime().data();
@@ -735,8 +759,9 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
-                    D[c] += rDt * r[c] * V;
-                    S[c] += rDt * r0[c] * u0[c] * V;
+                    const scalar rd = rdc ? rdc[c] : rDt;
+                    D[c] += rd * r[c] * V;
+                    S[c] += rd * r0[c] * u0[c] * V;
                 });
         }
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
@@ -938,6 +963,9 @@ void InterSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorO
         }
         U.updateGhosts();
         const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+        // localEuler: 1/deltaT interpolated linearly to the faces (the cell
+        // value on boundary faces).
+        const scalar* rdc = lts_ ? rDeltaT_.data() : nullptr;
         const Vec3* uo = U.oldTime().data();
         const Vec3* uob = UoldB_.data();
         const scalar* po = phiOld_.data();
@@ -961,7 +989,16 @@ void InterSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorO
                 const scalar corrOld = po[f] - dot(Sf, u0f);
                 scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
                 if (f >= v.m.nInternalFaces) coeff *= fm[f - v.m.nInternalFaces];
-                ph[f] += rf[f] * (coeff * rDt * corrOld);
+                scalar rdf = rDt;
+                if (rdc) {
+                    if (f < v.m.nInternalFaces) {
+                        const scalar w = v.m.weights[f];
+                        rdf = w * (rdc[v.m.owner[f]] - rdc[v.m.neighbour[f]]) + rdc[v.m.neighbour[f]];
+                    } else {
+                        rdf = rdc[v.m.owner[f]];
+                    }
+                }
+                ph[f] += rf[f] * (coeff * rdf * corrOld);
             });
     }
     if (p.needReference()) adjustPhi(phiHbyA);
@@ -1105,6 +1142,106 @@ void InterSolver::setDeltaT(bool initial) {
     log_ << "deltaT = " << num(time_->deltaT()) << "\n";
 }
 
+const scalar* InterSolver::alphaRDeltaT() const {
+    if (!lts_) return nullptr;
+    return nAlphaSubCycles_ > 1 ? rSubDeltaT_.data() : rDeltaT_.data();
+}
+
+void InterSolver::setRDeltaT() {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+    static const io::Dictionary empty;
+    const io::Dictionary& d = pd ? *pd : empty;
+    const scalar maxCo = d.getOrDefault<scalar>("maxCo", scalar(0.9));
+    const scalar maxAlphaCo = d.getOrDefault<scalar>("maxAlphaCo", scalar(0.2));
+    const scalar smoothingCoeff = d.getOrDefault<scalar>("rDeltaTSmoothingCoeff", scalar(0.1));
+    const label nAlphaSpreadIter = d.getOrDefault<label>("nAlphaSpreadIter", 1);
+    const scalar alphaSpreadDiff = d.getOrDefault<scalar>("alphaSpreadDiff", scalar(0.2));
+    const scalar alphaSpreadMax = d.getOrDefault<scalar>("alphaSpreadMax", scalar(0.99));
+    const scalar alphaSpreadMin = d.getOrDefault<scalar>("alphaSpreadMin", scalar(0.01));
+    const label nAlphaSweepIter = d.getOrDefault<label>("nAlphaSweepIter", 5);
+    const scalar dampingCoeff = d.getOrDefault<scalar>("rDeltaTDampingCoeff", scalar(1));
+    const double maxDeltaT = d.getOrDefault<double>("maxDeltaT", 1e15);
+
+    const Array<scalar> rDeltaT0 = rDeltaT_.clone();
+    // From the local Courant number: surfaceSum(|rhoPhi|) / (2 maxCo V rho),
+    // and near the interface surfaceSum(|phi|) / (2 maxAlphaCo V), where
+    // the face average of alpha lies within [alphaSpreadMin, alphaSpreadMax].
+    {
+        scalar* rd = rDeltaT_.data();
+        const scalar* rp = rhoPhi_->values().data();
+        const scalar* ph = phi_->values().data();
+        const scalar* r = rho_->internal().data();
+        const scalar* a = alpha1_->internal().data();
+        const scalar* ab = alpha1_->boundary().data();
+        const scalar rMaxDeltaT = static_cast<scalar>(1.0 / maxDeltaT);
+        const bool alphaLimit = maxAlphaCo < maxCo;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                scalar sRhoPhi = 0, sPhi = 0, sA = 0, sS = 0;
+                for (label j = v.m.cellFaceOffsets[c]; j < v.m.cellFaceOffsets[c + 1]; ++j) {
+                    const label f = v.m.cellFaces[j];
+                    if (v.active(f) == 0) continue;
+                    sRhoPhi += absS(rp[f]);
+                    sPhi += absS(ph[f]);
+                    scalar af;
+                    if (f < v.m.nInternalFaces) {
+                        const scalar w = v.m.weights[f];
+                        af = w * (a[v.m.owner[f]] - a[v.m.neighbour[f]]) + a[v.m.neighbour[f]];
+                    } else {
+                        af = ab[f - v.m.nInternalFaces];
+                    }
+                    sA += v.m.magSf[f] * af;
+                    sS += v.m.magSf[f];
+                }
+                const scalar V = v.m.V[c];
+                scalar x = maxS(rMaxDeltaT, sRhoPhi / ((2 * maxCo) * V * r[c]));
+                if (alphaLimit) {
+                    const scalar aBar = sA / sS;
+                    const scalar near = (aBar - alphaSpreadMin >= 0 ? scalar(1) : scalar(0)) *
+                                        (alphaSpreadMax - aBar >= 0 ? scalar(1) : scalar(0));
+                    x = maxS(x, near * sPhi / ((2 * maxAlphaCo) * V));
+                }
+                rd[c] = x;
+            });
+    }
+    const auto logScale = [&](const char* what) {
+        const scalar* rd = rDeltaT_.data();
+        const scalar big = std::numeric_limits<scalar>::max();
+        const scalar mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return 1 / rd[c]; }, -big));
+        const scalar mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -(1 / rd[c]); }, -big));
+        log_ << what << " = " << num(mn) << ", " << num(mx) << "\n";
+    };
+    logScale("Flow time scale min/max");
+    if (smoothingCoeff < 1 || nAlphaSpreadIter > 0 || nAlphaSweepIter > 0) {
+        std::vector<scalar> h = rDeltaT_.toHost();
+        const std::vector<scalar> a = alpha1_->internal().toHost();
+        const PolyMesh& pm = *polyMesh_;
+        if (smoothingCoeff < 1) fv::fvc::smooth(pm, h, smoothingCoeff);
+        if (nAlphaSpreadIter > 0) fv::fvc::spread(pm, h, a, nAlphaSpreadIter, alphaSpreadDiff);
+        if (nAlphaSweepIter > 0) fv::fvc::sweep(pm, ctx.mesh().hostGeometry(), h, a, nAlphaSweepIter, alphaSpreadDiff);
+        rDeltaT_.assign(h);
+    }
+    logScale("Smoothed flow time scale min/max");
+    // Limit the rate of change: the time scale grows by at most a fraction
+    // of the old one (from the third step on).
+    if (dampingCoeff < 1 && time_->timeIndex() > startTimeIndex_ + 1) {
+        scalar* rd = rDeltaT_.data();
+        const scalar* r0 = rDeltaT0.data();
+        const scalar k = 1 - dampingCoeff;
+        parallel_for(nc, VELA_LAMBDA(label c) { rd[c] = maxS(rd[c], k * r0[c]); });
+        logScale("Damped flow time scale min/max");
+    }
+    if (nAlphaSubCycles_ > 1) {
+        rSubDeltaT_ = rDeltaT_.clone();
+        scalar* rs = rSubDeltaT_.data();
+        const scalar n = static_cast<scalar>(nAlphaSubCycles_);
+        parallel_for(nc, VELA_LAMBDA(label c) { rs[c] *= n; });
+    }
+}
+
 void InterSolver::step() {
     clearSolverRecords();
     storeOldTimes();
@@ -1150,12 +1287,29 @@ void InterSolver::step() {
 
 int InterSolver::run() {
     scalar mean = 0, co = 0;
-    courantNumber(mean, co);
-    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    setDeltaT(true);
+    if (!lts_) {
+        courantNumber(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        setDeltaT(true);
+    }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
+        if (lts_) {
+            setRDeltaT();
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            profileMark("other (logging, time control)");
+            step();
+            ++nIterations_;
+            if (time_->writeTime()) writeFields();
+            logExecutionTime();
+            executeFunctionObjects();
+            if (nIterations_ == 1) reportNotices(true);
+            continue;
+        }
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         // alphaCourantNo.H reads maxAlphaCo every step, adjustable or not.

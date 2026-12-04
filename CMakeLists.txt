@@ -101,6 +101,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
   src/fv/fvc_reconstruct.cpp
+  src/fv/fvc_smooth.cpp
   src/fv/mules.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp

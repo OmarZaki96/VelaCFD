@@ -178,6 +178,8 @@ DdtScheme parseDdtScheme(const std::string& entry) {
         d.kind = DdtScheme::Kind::Euler;
     else if (t[0] == "backward")
         d.kind = DdtScheme::Kind::backward;
+    else if (t[0] == "localEuler")
+        d.kind = DdtScheme::Kind::localEuler;
     else if (t[0] == "CrankNicolson") {
         d.kind = DdtScheme::Kind::CrankNicolson;
         if (t.size() > 1) d.psi = toScalar(t[1], entry);
@@ -190,7 +192,7 @@ DdtScheme parseDdtScheme(const std::string& entry) {
 
 std::vector<std::string> supportedSchemes() {
     return {
-        "ddtSchemes: steadyState, Euler, backward, CrankNicolson <psi>",
+        "ddtSchemes: steadyState, Euler, backward, CrankNicolson <psi>, localEuler (interFoam)",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
         "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V and "

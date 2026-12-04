@@ -66,6 +66,7 @@ struct LimiterArgs {
     const scalar* phiCorr;  // correction flux
     const int* kinds;       // per boundary face
     scalar rDeltaT, psiMax, psiMin;
+    const scalar* rDeltaTc;  // per-cell 1/deltaT (local time stepping), or null
 };
 
 // lambda (nFaces) limiting phiCorr; OpenFOAM's MULES::limiter (explicit
@@ -137,13 +138,14 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                     mn = maxS(smoothLimiter * psiC + (1 - smoothLimiter) * mn, A.psiMin);
                 }
                 const scalar V = v.m.V[cell];
+                const scalar rdt = A.rDeltaTc ? A.rDeltaTc[cell] : A.rDeltaT;
                 if (A.psi0) {
                     const scalar p0 = A.psi0[cell];
-                    pMax[cell] = V * (A.rDeltaT * mx - A.rDeltaT * p0) + sumBD;
-                    pMin[cell] = V * (-(A.rDeltaT * mn) + A.rDeltaT * p0) - sumBD;
+                    pMax[cell] = V * (rdt * mx - rdt * p0) + sumBD;
+                    pMin[cell] = V * (-(rdt * mn) + rdt * p0) - sumBD;
                 } else {
-                    pMax[cell] = V * (A.rDeltaT * mx - psiC * A.rDeltaT);
-                    pMin[cell] = V * (-(A.rDeltaT * mn) + psiC * A.rDeltaT);
+                    pMax[cell] = V * (rdt * mx - psiC * rdt);
+                    pMin[cell] = V * (-(rdt * mn) + psiC * rdt);
                 }
                 sp[cell] = p;
                 sm[cell] = m;
@@ -246,12 +248,21 @@ Controls readControls(const io::Dictionary& d, bool corrector) {
 }
 
 void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
-             scalar psiMax, scalar psiMin, const Controls& c) {
+             scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     psi.updateGhosts();
     const Array<int> kinds = boundaryKinds(psi);
-    LimiterArgs a{psi.internal().data(),   psi.boundary().data(), nullptr, nullptr, phi.values().data(),
-                  phiCorr.values().data(), kinds.data(),          rDeltaT, psiMax,  psiMin};
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  nullptr,
+                  nullptr,
+                  phi.values().data(),
+                  phiCorr.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  rDeltaTc};
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     const FvView v = ctx.view();
@@ -277,14 +288,16 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
                     }
                 }
                 s /= v.m.V[cell];
-                p[cell] = (p[cell] * rDeltaT - s) / rDeltaT;
+                const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
+                p[cell] = (p[cell] * rdt - s) / rdt;
             });
     }
     psi.correctBoundaryConditions();
 }
 
 void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-                   surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c) {
+                   surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+                   const scalar* rDeltaTc) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
     psi.correctBoundaryConditions();
@@ -309,8 +322,17 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
                 pp[f] -= bd[f];
             });
     }
-    LimiterArgs a{psi.internal().data(),  psi.boundary().data(), psi0.data(), phiBD.data(), nullptr,
-                  phiPsi.values().data(), kinds.data(),          rDeltaT,     psiMax,       psiMin};
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  psi0.data(),
+                  phiBD.data(),
+                  nullptr,
+                  phiPsi.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  rDeltaTc};
     Array<scalar> lambda;
     limiter(ctx, a, c, lambda);
     {
@@ -337,7 +359,8 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
                     }
                 }
                 s /= v.m.V[cell];
-                p[cell] = (p0[cell] * rDeltaT - s) / rDeltaT;
+                const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
+                p[cell] = (p0[cell] * rdt - s) / rdt;
             });
     }
     psi.correctBoundaryConditions();

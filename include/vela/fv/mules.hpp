@@ -43,14 +43,17 @@ Controls readControls(const io::Dictionary& solverDict, bool corrector);
 // Corrector form, OpenFOAM's MULES::correct(rho = 1, psi, phi, phiCorr,
 // psiMax, psiMin): limits phiCorr in place (outflow boundary faces, where
 // phi + phiCorr > 0, are limited as well) and applies it to psi.
+// rDeltaTc, when given, holds a per-cell 1/deltaT (local time stepping)
+// that replaces rDeltaT.
 void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
-             scalar psiMax, scalar psiMin, const Controls& c);
+             scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc = nullptr);
 
 // Explicit form, OpenFOAM's MULES::explicitSolve(rho = 1, psi, phi, phiPsi,
 // psiMax, psiMin) with psi.oldTime() = psi0: replaces phiPsi by the limited
 // flux phiBD + lambda (phiPsi - phiBD) and sets
 // psi = psi0 - dt div(phiPsi).
 void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
-                   surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c);
+                   surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+                   const scalar* rDeltaTc = nullptr);
 
 }  // namespace vela::fv::mules

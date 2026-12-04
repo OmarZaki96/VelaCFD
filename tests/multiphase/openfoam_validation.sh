@@ -13,6 +13,8 @@
 #   damBreakPimple       momentum predictor, 2 outer correctors, 2 alpha
 #                        sub-cycles, alphaApplyPrevCorr
 #   damBreakClosed       closed tank (p_rgh needs a reference level)
+#   damBreakLTS          local time stepping (localEuler): rDeltaT from
+#                        maxCo/maxAlphaCo, smoothed, spread, swept and damped
 #   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
@@ -136,6 +138,20 @@ fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/alpha.wat
 fd -entry PIMPLE/pRefPoint -add '(0.51 0.51 0.0073)' "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -add 1e5 "$c/system/fvSolution"
 cases+=("damBreakClosed 0.03")
+
+# Local time stepping: 30 pseudo-time steps of the tutorial with localEuler.
+# A cap of 0.01 s on the local step keeps the comparison out of the range
+# where large steps amplify the pressure solution's round-off.
+c="$WORK/damBreakLTS"
+damBreak "$c" 30 1 no 30
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+for k in adjustTimeStep maxCo maxAlphaCo; do fd -entry $k -remove "$c/system/controlDict"; done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.01 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
+cases+=("damBreakLTS 30")
 
 # Turbulence (the incompressible model on the mixture's nu and phi). With
 # maxCo 1 the large steps amplify round-off; a fixed step keeps the
