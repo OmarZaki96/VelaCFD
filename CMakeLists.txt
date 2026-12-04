@@ -104,6 +104,8 @@ set(VELA_CUDA_SOURCES
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/des.cpp
+  src/models/k_omega_sst_lm.cpp
+  src/models/viscosity.cpp
   src/models/k_omega_sst.cpp
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp

@@ -21,15 +21,17 @@ namespace {
 enum YPlusMode : int { kGeneric = 0, kNutk = 1, kNutU = 2 };
 
 // yPlus on the faces [b0, b0+n) of one patch (boundary-face indices).
-void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu, scalar Cmu25, const scalar* y,
+// nub (generalised-Newtonian wall viscosity) overrides the constant nu when given.
+void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, scalar Cmu25, const scalar* y,
                 const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* nutb, const scalar* ki,
-                scalar* out) {
+                const scalar* nub, scalar* out) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label b = b0 + k;
             const label f = nInt + b;
             const label c = v.m.owner[f];
+            const scalar nu = nub ? nub[b] : nu0;
             scalar yp;
             if (mode == kNutk) {
                 const scalar kc = ki[c] > 0 ? ki[c] : scalar(0);
@@ -130,6 +132,7 @@ void WallFunctionObject::computeYPlus() {
     const fv::volScalarField& nuEff = host_.turbulence().nuEff();
     const fv::volScalarField* nut = host_.findScalarField("nut");
     const fv::volScalarField* k = host_.findScalarField("k");
+    const fv::volScalarField* nuF = host_.nuIsField() ? host_.findScalarField("nu") : nullptr;
     const scalar nu = host_.nu();
     const scalar Cmu25 = std::pow(scalar(0.09), scalar(0.25));
     const label nInt = ctx.nInternalFaces();
@@ -142,7 +145,8 @@ void WallFunctionObject::computeYPlus() {
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
                    U.boundary().data(), nuEff.boundary().data(), nut ? nut->boundary().data() : nullptr,
-                   k ? k->internal().data() : nullptr, yPlus_->boundary().data());
+                   k ? k->internal().data() : nullptr, nuF ? nuF->boundary().data() : nullptr,
+                   yPlus_->boundary().data());
     }
 }
 

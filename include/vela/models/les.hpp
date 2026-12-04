@@ -5,6 +5,7 @@
 // LES eddy-viscosity models (OpenFOAM incompressible LESModels) and the LES
 // filter width (LESdelta).
 
+#include <memory>
 #include <string>
 
 #include "vela/io/case.hpp"
@@ -14,9 +15,43 @@ namespace vela::models {
 
 // LES filter width of the cells (OpenFOAM LESdelta, `delta` and
 // `<delta>Coeffs` of the LES dictionary): cubeRootVol, maxDeltaxyz and
-// Prandtl (with a geometric delta of the first two). Other deltas are
-// refused. Boundary values of OpenFOAM's delta field are 0.
+// Prandtl (with a geometric delta of the first two) and IDDESDelta. Other
+// deltas are refused. Boundary values of OpenFOAM's delta field are 0.
 std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
+
+// IDDESDelta (Shur et al. 2008): min(max(Cw y, Cw hmax, the largest
+// wall-normal face-to-face distance of the cell), hmax), with hmax a
+// geometric delta (maxDeltaxyz by default). hmax is also used by the IDDES
+// models.
+struct IDDESDeltaFields {
+    std::vector<scalar> delta, hmax;  // [nCells]
+};
+IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
+
+// smooth: the geometric delta raised so that neighbouring cells differ by at
+// most maxDeltaRatio (OpenFOAM smoothDelta's face-cell wave).
+std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
+                                scalar maxDeltaRatio, const std::string& model);
+
+// vanDriest (OpenFOAM vanDriestDelta): min(geometric delta, kappa/Cdelta
+// (1 - exp(-y/(y* Aplus))) y), with y and the nearest wall's y* = nu/u_tau
+// from a wall-distance wave cut off at y+ = 500. It depends on the flow, so
+// it is recomputed on the host every calcInterval time steps.
+class VanDriestDelta {
+public:
+    VanDriestDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model);
+    std::vector<scalar> compute(const fv::volVectorField& U, const fv::volScalarField& nut, scalar nu,
+                                const fv::volScalarField* nuField = nullptr) const;
+    label calcInterval() const { return calcInterval_; }
+
+private:
+    const PolyMesh& polyMesh_;
+    const FvMesh& fvMesh_;
+    MeshGeometry geom_;  // PolyMesh face numbering
+    std::vector<scalar> geometric_;
+    scalar kappa_ = 0.41, Aplus_ = 26, Cdelta_ = 0.158;
+    label calcInterval_ = 1;
+};
 
 // The geometric deltas on their own (host, per cell).
 std::vector<scalar> cubeRootVolDelta(const PolyMesh& mesh, const MeshGeometry& geom, scalar deltaCoeff);
@@ -26,7 +61,11 @@ std::vector<scalar> maxDeltaxyzDelta(const PolyMesh& mesh, const MeshGeometry& g
 class LESEddyViscosity : public EddyViscosity {
 public:
     LESEddyViscosity(const ModelContext& mc, const io::TurbulenceProperties& props, const std::string& model);
+    ~LESEddyViscosity() override;
     void validate() override { correctNut(); }
+    // Start of correct() (OpenFOAM LESModel::correct, delta().correct()):
+    // recomputes a flow-dependent filter width (vanDriest).
+    void correctDelta();
     // nut from the model, then the nut wall functions; updates nuEff.
     virtual void correctNut() = 0;
     const Array<scalar>& delta() const { return delta_; }
@@ -41,6 +80,7 @@ protected:
     scalar Ce_ = 1.048;
     scalar kMin_ = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     Array<scalar> delta_;  // [nCells]
+    std::unique_ptr<VanDriestDelta> vanDriest_;
 };
 
 // Smagorinsky (OpenFOAM Smagorinsky): k from the local equilibrium of the
@@ -49,7 +89,10 @@ class Smagorinsky : public LESEddyViscosity {
 public:
     Smagorinsky(const ModelContext& mc, const io::TurbulenceProperties& props);
     std::string type() const override { return "Smagorinsky"; }
-    void correct(bool) override { correctNut(); }
+    void correct(bool) override {
+        correctDelta();
+        correctNut();
+    }
     void correctNut() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
@@ -66,7 +109,10 @@ class WALE : public LESEddyViscosity {
 public:
     WALE(const ModelContext& mc, const io::TurbulenceProperties& props);
     std::string type() const override { return "WALE"; }
-    void correct(bool) override { correctNut(); }
+    void correct(bool) override {
+        correctDelta();
+        correctNut();
+    }
     void correctNut() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
