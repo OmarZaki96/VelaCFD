@@ -34,8 +34,13 @@ public:
     void correctBoundaryVelocity(volVectorField& U);
     // UEqn += Omega x U (the source term of DDt(U)) in the zone cells.
     void addCoriolis(fvVectorMatrix& UEqn) const;
+    // Compressible form MRF.DDt(rho, U): rho*(Omega x U) in the zone cells.
+    void addCoriolis(const volScalarField& rho, fvVectorMatrix& UEqn) const;
     // Face flux relative to the rotating frames.
     void makeRelative(surfaceScalarField& phi) const;
+    // Mass-flux form MRF.makeRelative(rhof, phi): the frame flux is weighted
+    // by the face density rhof.
+    void makeRelative(const surfaceScalarField& rhof, surfaceScalarField& phi) const;
     // Same for boundary-face values only (array of nBoundaryFaces).
     void makeRelativeBoundary(Array<scalar>& phiB) const;
     // Zeroes the flux on every face of the zones (MRF.zeroFilter).

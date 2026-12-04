@@ -17,6 +17,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - LES model `dynamicLagrangian` (Lagrangian-averaged dynamic Smagorinsky,
   with transported flm and fmm), validated against OpenFOAM v1912 on the
   pisoFoam LES pitzDaily case.
+- fvOptions and MRF in `rhoSimpleFoam` and `rhoPimpleFoam` cases: options
+  act on the momentum, energy and turbulence equations with OpenFOAM's
+  density-weighted forms, MRF zones add `rho Omega x U` and make the mass
+  flux relative with the face density; the option fields (`rotorForce`) and
+  states (`meanVelocityForce`) are written. Validated against OpenFOAM
+  v1912 on six cases, including the `rhoPimpleFoam/RAS/mixerVessel2D`
+  tutorial, each with a must-fail control. Coordinate systems accept
+  `rotation { type none; }`.
+- fvOptions `patchMeanVelocityForce`, `radialActuationDiskSource`,
+  `buoyancyForce`, `acousticDampingSource` and
+  `tabulatedAccelerationSource`, and the `readFields`
+  function object (volume scalar and vector fields, e.g. the `URef` of
+  acoustic damping), each validated against OpenFOAM v1912 with a must-fail
+  control.
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -42,9 +56,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   another processor. Validated against OpenFOAM v1912 on pitzDailyMapped
   (kEqn LES), serial and on 10 processors.
 - Decomposed runs with cyclics split between processors (`processorCyclic`
-  patches of translational cyclics), including wall distance across them.
-  Validated on the periodic channel and the cyclic ducts cut across their
-  cyclics. Rotational ones are refused.
+  patches, translational and rotational), including wall distance across
+  them. Validated on the periodic channel, the cyclic ducts and the
+  rotational pipeCyclic sector (k-epsilon on 2 and 4 processors, k-omega
+  SST on 4) cut across their cyclics.
 - Decomposed runs with `cyclicAMI` pairs split between processors: the
   overlap weights come from both halves gathered on every process, and the
   ghosts are filled by a weighted halo exchange (GAMG coarsening and the
@@ -94,6 +109,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
   (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
   validated against OpenFOAM v1912 serial and decomposed.
+- Function objects in the compressible solvers: `MachNo`, `wallHeatFlux`,
+  and `yPlus` and `wallShearStress` (in Pa), validated against OpenFOAM
+  v1912 on a rhoPimpleFoam cavity with heated walls, laminar and kOmegaSST
+  (wallHeatFlux adds alphat). `-postProcess`
+  of compressible cases now reads T and rho at every time. `CourantNo`,
+  `PecletNo` and `pressure` use the mass flux and rho there (they were
+  computed as if incompressible), and `-func totalPressureCompressible` is
+  accepted.
+- `flowType`, `lambVector` and `PecletNo` function objects, validated against
+  OpenFOAM v1912.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -168,8 +193,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
   OpenFOAM v1912.
 
+### Changed
+
+- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
+  instead of one per colour (about 6). With face-area agglomeration and the
+  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
+  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
+  restores multicolour sweeps.
+- Faces of `empty` patches (about half of all faces in a 2D case) are no
+  longer evaluated: empty patch conditions set no values or coefficients,
+  and face loops stop before a trailing empty patch (the usual blockMesh
+  layout). Patch function objects (forces, ...) skip empty patches, as
+  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
+  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
+  unset value is read.
+- The momentum equation computes grad(U) once for its convection, stress
+  and non-orthogonal laplacian terms (three times before), and each
+  turbulence transport equation shares grad(k), grad(epsilon), ... between
+  convection and laplacian. Results are bit-identical.
+- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
+  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
+  so neighbouring threads read neighbouring memory. Same entries in the
+  same order: results are bit-identical.
+- Equation matrices fill, add and negate their boundary coefficients only
+  up to the trailing empty-patch faces (half of all faces in a 2D case),
+  and the explicit stress term no longer pre-fills its tensor field.
+  Results are bit-identical.
+- Fewer small kernels and host waits per iteration in turbulence models:
+  uniform patch parameters (fixedValue, calculated, zeroGradient,
+  fixedGradient, inletOutlet) stay implicit instead of being filled per
+  patch; `bound()` checks cells and boundary faces in one reduction;
+  implicit Sp/SuSp source terms are added in place
+  (`FvMatrix::addSp`/`addSuSp`) instead of through a whole matrix. Results
+  are bit-identical.
+- Equation matrices are created, added, subtracted and negated with one
+  kernel each instead of one per coefficient array (up to eight), and the
+  remaining turbulence models (LaunderSharmaKE, kEpsilonPhitF, v2f) add
+  their Sp/SuSp terms in place. Bit-identical.
+- smoothSolver computes the normalisation factors and initial residuals of
+  all components with two reductions (host waits) instead of three per
+  component. Same values.
+- Boundary evaluation and the value/gradient coefficients launch one kernel
+  for each run of up to 8 plain mixed-type patches (fixedValue,
+  zeroGradient, calculated, inletOutlet, ...) instead of one per patch.
+  Bit-identical.
+- GPU reductions combine their per-block partial sums in parallel (one
+  thread did it, ~200 us per million-cell sum): 11% faster per iteration
+  at 1M cells.
+
 ### Fixed
 
+- `meanVelocityForce` re-evaluates the velocity boundary values after its
+  correction, as OpenFOAM does; this matters when the selection touches a
+  boundary.
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,
@@ -185,6 +261,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   velocity now matches OpenFOAM to round-off instead of about 1%. This also
   makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
   validation), so it is no longer reported as approximated.
+- Field relaxation of the pressure blends its boundary values with the
+  previous iteration (as OpenFOAM does) instead of re-evaluating them, so
+  `freestreamPressure` (whose blend moves with the velocity) now matches
+  OpenFOAM and is no longer reported as approximated.
 - `bound()` no longer changes the values of fixedValue patches (OpenFOAM
   ignores the assignment there), and a field file without an entry for an
   empty patch gets an empty patch field, as in OpenFOAM.
@@ -277,29 +357,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
   `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
   coarser the level, OpenFOAM's defaults 1 and 4).
-- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
-  instead of one per colour (about 6). With face-area agglomeration and the
-  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
-  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
-  restores multicolour sweeps.
-- Faces of `empty` patches (about half of all faces in a 2D case) are no
-  longer evaluated: empty patch conditions set no values or coefficients,
-  and face loops stop before a trailing empty patch (the usual blockMesh
-  layout). Patch function objects (forces, ...) skip empty patches, as
-  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
-  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
-  unset value is read.
-- The momentum equation computes grad(U) once for its convection, stress
-  and non-orthogonal laplacian terms (three times before), and each
-  turbulence transport equation shares grad(k), grad(epsilon), ... between
-  convection and laplacian. Results are bit-identical.
-- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
-  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
-  so neighbouring threads read neighbouring memory. Same entries in the
-  same order: results are bit-identical.
-- GPU reductions combine their per-block partial sums in parallel (one
-  thread did it, ~200 us per million-cell sum): 11% faster per iteration
-  at 1M cells.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200

@@ -175,6 +175,7 @@ public:
         return s_.turbulence_->findField(name);
     }
     bool compressible() const override { return s_.compressible_; }
+    const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -503,6 +504,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 const fv::volScalarField* f = turbulence_->findField(name);
                 if (f && case_.hasField(name, t)) load(const_cast<fv::volScalarField&>(*f), name);
             }
+            reloadExtraFields(t);
         }
         log_ << "\nTime = " << t << "\n\n" << std::flush;
         time_->forceWrite();
@@ -690,7 +692,19 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     }
 }
 
-void IncompressibleSolver::storePrevIter() { pPrevIter_ = p_->internal().clone(); }
+namespace {
+// x = prev + a*(x - prev)
+void relaxValues(Array<scalar>& f, const Array<scalar>& prev, scalar a) {
+    const scalar* pv = prev.data();
+    scalar* x = f.data();
+    parallel_for(f.size(), VELA_LAMBDA(label i) { x[i] = pv[i] + a * (x[i] - pv[i]); });
+}
+}  // namespace
+
+void IncompressibleSolver::storePrevIter() {
+    pPrevIter_ = p_->internal().clone();
+    pPrevIterBoundary_ = p_->boundary().clone();
+}
 
 void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
@@ -1005,11 +1019,17 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     {
         const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
         if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
+            // OpenFOAM's field relaxation blends the boundary values too
+            // rather than re-evaluating them: a mixed pressure whose
+            // valueFraction moved (freestreamPressure) keeps the blend.
             const scalar a = static_cast<scalar>(alpha);
-            const scalar* prev = pPrevIter_.data();
-            scalar* pi = p.internal().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = prev[c] + a * (pi[c] - prev[c]); });
-            p.correctBoundaryConditions();
+            relaxValues(p.internal(), pPrevIter_, a);
+            if (pPrevIterBoundary_.size() == p.boundary().size()) {
+                relaxValues(p.boundary(), pPrevIterBoundary_, a);
+                p.evaluateCoupled();
+            } else {
+                p.correctBoundaryConditions();
+            }
         }
     }
 

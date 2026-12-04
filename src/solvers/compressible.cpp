@@ -152,14 +152,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
 
     // Unsupported combinations.
-    if (!mrf_->empty())
-        io::refuse("MRF",
-                   "MRF zones in a compressible solver are not implemented yet (they need the "
-                   "density-weighted Coriolis term and relative mass fluxes)");
-    if (!fvOptions_->empty())
-        io::refuse("fvOptions",
-                   "fvOptions in a compressible solver are not implemented yet (they need the "
-                   "density-weighted sources)");
+    fvOptions_->setDensity(rho_.get(), &thermo_->mu());
     if (transient_) {
         for (const char* term : {"ddt(rho,U)", "ddt(rho,h)", "ddt(rho,e)", "ddt(rho,K)", "ddt(rho)", "ddt(p)"}) {
             const fv::DdtScheme s = schemes_.ddt(term);
@@ -317,6 +310,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
     if (thermo_ && name == thermo_->T().name()) return &thermo_->T();
     if (thermo_ && name == thermo_->he().name()) return &thermo_->he();
     if (name == "K" && K_) return K_.get();
+    if (alphat_ && name == alphat_->name()) return alphat_.get();
     return nullptr;
 }
 
@@ -337,6 +331,35 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term) const {
 }
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
+
+void CompressibleSolver::reloadExtraFields(const std::string& t) {
+    // T of time t, then he, psi, mu, alpha from it (as at the start of a
+    // run); rho read if stored, else from the thermo; K from U.
+    fv::volScalarField& T = thermo_->T();
+    const auto Tt = makeVolField<scalar>(*ctx_, case_.readField(T.name(), t));
+    T.internal().assign(Tt.internalToHost());
+    T.boundary().assign(Tt.boundaryToHost());
+    thermo_->initEnergy();
+    thermo_->calculate(false);
+    if (case_.hasField("rho", t)) {
+        const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", t));
+        rho_->internal().assign(r.internalToHost());
+        rho_->boundary().assign(r.boundaryToHost());
+    } else {
+        rhoFromThermo();
+    }
+    if (K_) updateK();
+    // alphat as stored (wall-function values included), else from the model.
+    if (alphat_) {
+        if (case_.hasField(alphat_->name(), t)) {
+            const auto a = makeVolField<scalar>(*ctx_, case_.readField(alphat_->name(), t));
+            alphat_->internal().assign(a.internalToHost());
+            alphat_->boundary().assign(a.boundaryToHost());
+        } else {
+            updateAlphat();
+        }
+    }
+}
 
 void CompressibleSolver::updateK() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
@@ -425,6 +448,7 @@ fv::fvVectorMatrix CompressibleSolver::divDevRhoReff() {
 
 std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool finalIter) {
     fv::volVectorField& U = *U_;
+    if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     const fv::FvContext& ctx = *ctx_;
     const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
@@ -464,8 +488,11 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
         }
         *M += divDevRhoReff();
     }
+    if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);  // + MRF.DDt(rho, U)
+    fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
+    fvOptions_->constrain(*M);
     return M;
 }
 
@@ -594,10 +621,13 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         E -= fv::fvm::laplacian(alphaEff, he, schemes_.laplacian("laplacian(" + alphaEff.name() + "," + hn + ")"),
                                 schemes_.grad("grad(" + hn + ")"));
     }
+    fvOptions_->addSup(E);  // == fvOptions(rho, he)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", hn, transient_ && finalIter);
     if (alpha > 0) E.relax(static_cast<scalar>(alpha));
+    fvOptions_->constrain(E);
     profileMark("energy assembly");
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
+    fvOptions_->correct(he);
     thermo_->correct();
     profileMark("energy solve");
     (void)nb;
@@ -858,7 +888,11 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         const scalar* p0 = phi0_.data();
         const scalar* p00 = bw ? phi00_.data() : p0;
         const scalar* rr = rhorAUf.values().data();
-        scalar* ph = phiHbyA.values().data();
+        // With MRF zones the correction is zeroed on the zone faces
+        // (MRF.zeroFilter) before it is added.
+        std::unique_ptr<fv::surfaceScalarField> ddtCorr;
+        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         const label nInt = mv.nInternalFaces;
         parallel_for(
             nf, VELA_LAMBDA(label f) {
@@ -871,7 +905,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
                                        : (coeff * k.rDt) * phiCorr;
                 ph[f] += rr[f] * corr;
             });
+        if (ddtCorr) {
+            mrf_->zeroFilter(*ddtCorr);
+            const scalar* dc = ddtCorr->values().data();
+            scalar* pw = phiHbyA.values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { pw[f] += dc[f]; });
+        }
     }
+    // MRF.makeRelative(interpolate(rho), phiHbyA).
+    if (!mrf_->empty()) mrf_->makeRelative(rhof, phiHbyA);
 
     // SIMPLEC face coefficient rho*rAtU.
     std::unique_ptr<fv::volScalarField> rhorAtU;
@@ -880,7 +922,16 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         product(*rhorAtU, *rho_, *rAtU);
     }
 
-    // constrainPressure: fixedFluxPressure gradient from the mass flux.
+    // constrainPressure: fixedFluxPressure gradient from the mass flux
+    // (with MRF, the boundary flux of U relative to the rotating frames).
+    Array<scalar> UbFlux;
+    if (!mrf_->empty()) {
+        UbFlux.resize(nb);
+        scalar* uf = UbFlux.data();
+        const Vec3* ub = U.boundary().data();
+        parallel_for(nb, VELA_LAMBDA(label b) { uf[b] = dot(mv.Sf[mv.nInternalFaces + b], ub[b]); });
+        mrf_->makeRelativeBoundary(UbFlux);
+    }
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
         if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
@@ -889,11 +940,13 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         const Vec3* ub = U.boundary().data();
         const scalar* rb = rho_->boundary().data();
         const scalar* gam = o.consistent ? rhorAtU->boundary().data() : rhorAUf.values().data() + mv.nInternalFaces;
+        const scalar* uf = UbFlux.empty() ? nullptr : UbFlux.data();
         scalar* g = mp->refGrad().data();
         parallel_for(
             mp->size(), VELA_LAMBDA(label k) {
                 const label f = s0 + k;
-                g[k] = (ph[f] - rb[b0 + k] * dot(mv.Sf[f], ub[b0 + k])) / (mv.magSf[f] * gam[b0 + k]);
+                const scalar fluxU = uf ? uf[b0 + k] : dot(mv.Sf[f], ub[b0 + k]);
+                g[k] = (ph[f] - rb[b0 + k] * fluxU) / (mv.magSf[f] * gam[b0 + k]);
             });
         p.correctBoundaryConditions();
     }
@@ -1126,6 +1179,7 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         Vec3* u = U.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - rt[c] * g[c]; });
         U.correctBoundaryConditions();
+        fvOptions_->correct(U);
     };
     const auto dpdtUpdate = [&]() {
         if (!thermo_->dpdt()) return;
@@ -1302,12 +1356,16 @@ void CompressibleSolver::writeFieldsRho() {
     data.push_back(toFieldData(*phi_, dimensions(1, 0, -1)));
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
+    // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).
+    for (const fv::volVectorField* f : fvOptions_->outputFields())
+        data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
     if (functionObjects_) {
         for (auto& f : functionObjects_->writeData()) data.push_back(std::move(f));
     }
     std::vector<const io::FieldData*> ptrs;
     for (const auto& f : data) ptrs.push_back(&f);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

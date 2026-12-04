@@ -137,8 +137,8 @@ for m in kEpsilon kOmegaSST; do
     cases+=("cavityRAS_$m pimpleFoam velaPimple 0.1 U p phi $flds")
 done
 
-# airFoil2D (Spalart-Allmaras) with freestreamVelocity on the far field.
-# The pressure uses plain conditions (freestreamPressure is approximated).
+# airFoil2D (Spalart-Allmaras) with the tutorial's freestreamVelocity and
+# freestreamPressure far field.
 # renumberMesh puts the tutorial mesh's faces in upper-triangular order.
 c2a="$WORK/airFoil2D"
 newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
@@ -146,8 +146,6 @@ newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
 fd -entry endTime -set 10 "$c2a/system/controlDict"
 fd -entry writeInterval -set 10 "$c2a/system/controlDict"
 tight "$c2a" p U nuTilda
-bc "$c2a" p inlet "type zeroGradient;"
-bc "$c2a" p outlet "type fixedValue; value uniform 0;"
 cases+=("airFoil2D simpleFoam velaSimple 10 U p phi nuTilda")
 
 # pitzDaily, laminar at nu = 1e-3 (steady), tutorial schemes and SIMPLEC.

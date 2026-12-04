@@ -31,6 +31,10 @@
 #include "vela/linalg/solver.hpp"
 #include "vela/models/momentum_transport.hpp"
 
+namespace vela::thermo {
+class FluidThermo;
+}  // namespace vela::thermo
+
 namespace vela::functionObjects {
 
 // Everything a function object reads from the solver that runs it.
@@ -72,6 +76,9 @@ public:
     // True in compressible solvers: phi is the mass flux and nu() is not
     // the fluid's viscosity, so objects that need them refuse to run.
     virtual bool compressible() const { return false; }
+    // The fluid's thermophysical state in compressible solvers (T, psi, mu,
+    // alpha), or null.
+    virtual const thermo::FluidThermo* thermo() const { return nullptr; }
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function

@@ -387,6 +387,8 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 std::vector<std::string> availableTypes() {
     std::vector<std::string> t = {"CourantNo",
                                   "Lambda2",
+                                  "MachNo",
+                                  "PecletNo",
                                   "Q",
                                   "add",
                                   "components",
@@ -394,13 +396,16 @@ std::vector<std::string> availableTypes() {
                                   "enstrophy",
                                   "fieldAverage",
                                   "fieldMinMax",
+                                  "flowType",
                                   "forceCoeffs",
                                   "forces",
                                   "grad",
+                                  "lambVector",
                                   "mag",
                                   "magSqr",
                                   "pressure",
                                   "probes",
+                                  "readFields",
                                   "residuals",
                                   "scalarTransport",
                                   "sets",
@@ -412,6 +417,7 @@ std::vector<std::string> availableTypes() {
                                   "turbulenceFields",
                                   "volFieldValue",
                                   "vorticity",
+                                  "wallHeatFlux",
                                   "wallShearStress",
                                   "writeCellCentres",
                                   "writeCellVolumes",
@@ -428,6 +434,9 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "solverInfo") return std::make_unique<SolverInfo>(host, name, dict, false);
     if (type == "residuals") return std::make_unique<SolverInfo>(host, name, dict, true);
     if (type == "yPlus") return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::yPlus);
+    if (type == "wallHeatFlux") {
+        return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallHeatFlux);
+    }
     if (type == "wallShearStress") {
         return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallShearStress);
     }
@@ -439,6 +448,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
@@ -449,6 +459,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "grad") return std::make_unique<FieldOperation>(host, name, dict, FO::grad);
     if (type == "div") return std::make_unique<FieldOperation>(host, name, dict, FO::div);
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
+    if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
+    if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
+    if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
+    if (type == "lambVector") return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
     if (type == "writeCellCentres") return std::make_unique<FieldOperation>(host, name, dict, FO::cellCentres);
     if (type == "writeCellVolumes") return std::make_unique<FieldOperation>(host, name, dict, FO::cellVolumes);
     if (type == "turbulenceFields") return std::make_unique<TurbulenceFields>(host, name, dict);
