@@ -1,0 +1,74 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Multi-region conjugate heat transfer (chtMultiRegionSimpleFoam and
+// chtMultiRegionFoam cases). The regions listed in constant/regionProperties
+// each have their own mesh (constant/<region>/polyMesh), fields
+// (<time>/<region>/), schemes and solution settings (system/<region>/) and
+// thermophysical model (constant/<region>/thermophysicalProperties).
+// Regions are coupled through mappedWall patches carrying the
+// compressible::turbulentTemperatureCoupledBaffleMixed temperature
+// condition: each face takes the temperature of the facing cell of the
+// other region, weighted by the two sides' kappa*deltaCoeffs.
+//
+// Solid regions (heSolidThermo) solve the enthalpy equation
+//   steady:    -laplacian(alpha, h) = 0        (relaxed)
+//   transient: ddt(rho, h) - laplacian(alpha, h) = 0
+// in the order of the solid list, once per iteration (steady) or per outer
+// corrector (transient). Fluid regions are not supported yet.
+
+#include <iosfwd>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+class ChtMultiRegionSolver {
+public:
+    ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient);
+    virtual ~ChtMultiRegionSolver();
+    int run();
+    int postProcess(const std::vector<std::string>& times);
+
+    struct Region;
+    struct Coupling;
+    // Access for tests.
+    int nRegions() const { return static_cast<int>(regions_.size()); }
+    const Region& region(int i) const { return *regions_[static_cast<std::size_t>(i)]; }
+    const fv::volScalarField& T(int i) const;
+
+    // Building blocks; public because nvcc does not allow device lambdas in
+    // private member functions.
+    void updateCoupledTemperature(Region& r);
+    void solveSolid(Region& r, bool finalIter);
+    void write();
+    scalar solidDiffusionNumber() const;
+
+private:
+    std::string caseDir_;
+    std::ostream& log_;
+    bool transient_;
+    std::unique_ptr<io::Case> case_;  // the case root: controlDict, fvSolution
+    std::unique_ptr<RunTime> time_;
+    std::vector<std::unique_ptr<Region>> regions_;
+    double cpu0_ = 0;
+    std::string num(double x) const;
+};
+
+class ChtMultiRegionSimpleSolver : public ChtMultiRegionSolver {
+public:
+    ChtMultiRegionSimpleSolver(const std::string& caseDir, std::ostream& log)
+        : ChtMultiRegionSolver(caseDir, log, false) {}
+};
+
+class ChtMultiRegionPimpleSolver : public ChtMultiRegionSolver {
+public:
+    ChtMultiRegionPimpleSolver(const std::string& caseDir, std::ostream& log)
+        : ChtMultiRegionSolver(caseDir, log, true) {}
+};
+
+}  // namespace vela::solvers

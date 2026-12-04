@@ -49,10 +49,9 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   first step is Euler, later steps use the coefficient 1 + psi and keep the
   stored old-time derivative of each field (`ddt0`), so the momentum
   equation matches OpenFOAM to round-off. The `ddtCorr` flux correction in
-  the pressure equation is approximated (a notice says so): with
-  `CrankNicolson 0.9` on the cavity, p differs from OpenFOAM by about 5e-4
-  of its maximum while the flow develops, and the difference fades as it
-  becomes steady.
+  the pressure equation keeps OpenFOAM's off-centred history of U and phi,
+  advanced on every pressure corrector, so U, p and phi match OpenFOAM to
+  round-off as well (1e-12 on the developing cavity flow).
 
 ## Boundary conditions
 

@@ -97,13 +97,15 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
     for (Patch& p : mesh.patches) {
         if (!isMappedPatchType(p.type)) continue;
         PatchMapping& m = p.mapping;
+        // Patches sampling another region (multi-region cases) are coupled
+        // by the multi-region solver; they have no sample cells here.
+        if (!m.sampleRegion.empty() && m.sampleRegion != thisRegion) {
+            m.sampleCells.clear();
+            continue;
+        }
         if (m.sampleMode != "nearestCell") {
             io::refuse("mappedSampleMode",
                        "patch " + p.name + ": sampleMode " + m.sampleMode + " is not supported yet (nearestCell is)");
-        }
-        if (!m.sampleRegion.empty() && m.sampleRegion != thisRegion) {
-            io::refuse("mappedSampleRegion",
-                       "patch " + p.name + ": sampling another region (" + m.sampleRegion + ") is not supported");
         }
         const std::vector<Vec3> x = mappedSamplePoints(p, g);
         m.sampleCells.assign(x.size(), -1);

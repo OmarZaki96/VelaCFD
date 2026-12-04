@@ -18,12 +18,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   new `derivedFields` (rhoU, pTotal) and `pressure` `mode isentropic`.
   Validated against OpenFOAM v1912 to 1.3e-11. Entries named `_<name>`
   (templates for `${_<name>}`) are not reported as unread.
+- Crank-Nicolson off-centring of the alpha equation in `interFoam` cases
+  (`ddt(alpha) CrankNicolson <psi>`, with an Euler momentum equation),
+  validated against OpenFOAM v1912 on damBreak (~8e-8, and ~4e-12 with
+  explicit MULES).
+- Crank-Nicolson momentum in `interFoam` cases (`ddt(rho,U)` and the
+  `ddt(U)` flux correction), with the end-of-step alpha flux when alpha is
+  Crank-Nicolson too. Two new damBreak gates against OpenFOAM v1912:
+  default `CrankNicolson 0.9` (~1.2e-7) and Crank-Nicolson momentum with
+  Euler alpha (~4e-8).
+- The GPU test workflow can rent from RunPod (`provider: runpod`).
 - Density-based solver `velaRhoCentral`: `vela` runs `rhoCentralFoam`
   cases (Kurganov and Tadmor central schemes, inviscid or laminar with the
   viscous and conductive corrections, adjustable time step, decomposed
   runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
   (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
   with must-fail controls and a determinism gate.
+- Multi-region conjugate heat transfer, first part: `vela` runs
+  `chtMultiRegionSimpleFoam` and `chtMultiRegionFoam` cases whose regions
+  are solids (`heSolidThermo` with `constIso`, `hConst`, `rhoConst`),
+  coupled through `mappedWall` patches with
+  `compressible::turbulentTemperatureCoupledBaffleMixed`, with the
+  adjustable time step on the solid diffusion number (`maxDi`). New
+  executables `velaChtMultiRegionSimple` and `velaChtMultiRegion`. Validated
+  against OpenFOAM v1912 (steady, transient and adaptive cases to 2e-12,
+  identical time steps) with must-fail controls and a determinism gate.
+  Fluid regions are refused until the buoyant solvers land.
 - `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
   `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
   function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
@@ -356,10 +376,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `plane` surfaces cut the cells OpenFOAM v1912 cuts when the plane runs
   along cell faces or through mesh points (one polygon per face, from the
   lower-numbered cell), not the cells on one side only.
-
+- The pressure flux correction (`ddtCorr`) under `CrankNicolson` time
+  stepping now matches OpenFOAM: its off-centred history of U and phi is
+  advanced on every pressure corrector, as OpenFOAM does. The cavity gate is
+  back to the 1e-6 tolerance (fields agree to ~1e-12) and the approximation
+  notice is gone.
 - `flowRateInletVelocity` with `massFlowRate` in compressible cases no
   longer replaces the stored `value` at start-up (OpenFOAM keeps it until
   the first update).
+- The energy boundary conditions derived from a mixed or fixedGradient
+  temperature (`mixedEnergy`, `gradientEnergy`) no longer add
+  `deltaCoeffs*(he(Tw) - he(T_cell))` to the gradient: OpenFOAM v1912
+  evaluates that term with the wall temperature on both sides, so it is
+  zero for a pure mixture. Affects `rhoSimpleFoam`/`rhoPimpleFoam` with a
+  fixedGradient temperature or a mixed one with a partial value fraction.
 - `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
   model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,
