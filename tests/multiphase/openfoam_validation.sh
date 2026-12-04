@@ -13,6 +13,10 @@
 #   damBreakPimple       momentum predictor, 2 outer correctors, 2 alpha
 #                        sub-cycles, alphaApplyPrevCorr
 #   damBreakClosed       closed tank (p_rgh needs a reference level)
+#   damBreakPorosity     explicitPorositySource (DarcyForchheimer, rotated
+#                        axes) on a cellZone: fvOptions(rho, U)
+#   damBreakSources      vectorSemiImplicitSource on a cellZone and
+#                        limitVelocity
 #   damBreakLTS          local time stepping (localEuler): rDeltaT from
 #                        maxCo/maxAlphaCo, smoothed, spread, swept and damped
 #   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
@@ -138,6 +142,41 @@ fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/alpha.wat
 fd -entry PIMPLE/pRefPoint -add '(0.51 0.51 0.0073)' "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -add 1e5 "$c/system/fvSolution"
 cases+=("damBreakClosed 0.03")
+
+# fvOptions(rho, U): a cellZone around the lower part of the water column
+# and the interface.
+foamHeader() {  # class object
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+zone() {  # case-dir
+    { foamHeader dictionary topoSetDict
+      printf 'actions (\n'
+      printf ' { name zoneSet; type cellSet; action new; source boxToCell; sourceInfo { box (0 0.03 -1) (0.25 0.2 1); } }\n'
+      printf ' { name zone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set zoneSet; } }\n'
+      printf ');\n'; } > "$1/system/topoSetDict"
+    (cd "$1" && topoSet > log.topoSet 2>&1) || { echo "$1: topoSet failed"; exit 1; }
+}
+# Porosity (DarcyForchheimer: rho-weighted, with the mixture's rho*nu).
+c="$WORK/damBreakPorosity"
+damBreak "$c" 0.05 0.001 no 0.05
+zone "$c"
+{ foamHeader dictionary fvOptions
+  printf '%s\n' 'porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs {' \
+    '  selectionMode cellZone; cellZone zone; type DarcyForchheimer;' \
+    '  DarcyForchheimerCoeffs { d (2e5 5e5 1e5); f (20 50 10);' \
+    '    coordinateSystem { type cartesian; origin (0 0 0); coordinateRotation { type axesRotation; e1 (1 1 0); e2 (-1 1 0); } } } } }'
+} > "$c/constant/fvOptions"
+cases+=("damBreakPorosity 0.05")
+# Explicit and implicit momentum sources (unweighted) and a velocity limit.
+c="$WORK/damBreakSources"
+damBreak "$c" 0.05 0.001 no 0.05
+zone "$c"
+{ foamHeader dictionary fvOptions
+  printf '%s\n' 'src1 { type vectorSemiImplicitSource; selectionMode cellZone; cellZone zone; volumeMode specific;' \
+    '  injectionRateSuSp { U ((2 0.5 0) -1.5); } }' \
+    'limitU { type limitVelocity; selectionMode all; max 0.6; }'
+} > "$c/system/fvOptions"
+cases+=("damBreakSources 0.05")
 
 # Local time stepping: 30 pseudo-time steps of the tutorial with localEuler.
 # A cap of 0.01 s on the local step keeps the comparison out of the range

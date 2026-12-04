@@ -66,6 +66,11 @@ its source.
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
   the single-phase solvers support.
+- **fvOptions** (`constant/fvOptions` or `system/fvOptions`) on the momentum
+  equation, as `fvOptions(rho, U)` in interFoam: each option uses the same
+  density-weighted form as in the compressible solvers (porosity with the
+  mixture's `rho` and `rho*nu`), constraints act on the momentum matrix,
+  and corrections (such as `limitVelocity`) run after each velocity update.
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.
@@ -74,7 +79,9 @@ its source.
 
 - Dynamic contact-angle conditions (`dynamicAlphaContactAngle`,
   `timeVaryingAlphaContactAngle`), waves, mesh motion and adaptive refinement.
-- `MRF` and `fvOptions`.
+- `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
+  within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
+  non-rotating rotor wall, so there is no reference to validate against.
 - `CrankNicolson` and `backward` for `ddt(alpha)` and `ddt(rho,U)`, and local
   time stepping together with a turbulence model, a decomposed run or
   coupled patches.
@@ -95,6 +102,8 @@ variants of it, and the capillaryRise tutorial:
 | damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
+| damBreakPorosity | explicitPorositySource (DarcyForchheimer, rotated axes) on a cellZone | 0.05 | ~3e-8 |
+| damBreakSources | vectorSemiImplicitSource on a cellZone, limitVelocity | 0.05 | ~4e-8 |
 | damBreakLTS | localEuler, maxCo 0.5, maxAlphaCo 0.2, maxDeltaT 0.01, damping 0.5, 30 steps | 30 | ~5e-8 |
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |

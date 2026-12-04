@@ -121,8 +121,10 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
 InterSolver::~InterSolver() = default;
 
 void InterSolver::checkSupport() {
+    // The MRF terms below follow interFoam, but OpenFOAM v1912's interFoam
+    // diverges within a few steps on its own MRF tutorial (mixerVessel2D),
+    // so there is no reference to validate them against yet.
     if (!mrf_->empty()) io::refuse("interFoamMRF", "MRF zones in interFoam cases are not implemented yet");
-    if (!fvOptions_->empty()) io::refuse("interFoamFvOptions", "fvOptions in interFoam cases are not implemented yet");
     const io::Dictionary& fs = case_.fvSchemes();
     // Local time stepping: ddtSchemes default localEuler (as OpenFOAM's
     // fv::localEulerDdt::enabled).
@@ -265,6 +267,10 @@ void InterSolver::initFields() {
     rho0_ = rho_->internal().clone();
     nu_ = std::make_unique<fv::volScalarField>(calcField(ctx, "nu"));
     rhoNu_ = std::make_unique<fv::volScalarField>(calcField(ctx, "(rho*nuEff)"));
+    // fvOptions(rho, U): density-weighted sources; porosity takes the
+    // mixture's dynamic viscosity rho*nu.
+    mu_ = std::make_unique<fv::volScalarField>(calcField(ctx, "(rho*nu)"));
+    fvOptions_->setDensity(rho_.get(), mu_.get());
     K_ = std::make_unique<fv::volScalarField>(calcField(ctx, "interfaceProperties:K"));
     nHatf_ = std::make_unique<fv::surfaceScalarField>(ctx, "nHatf", scalar(0));
     correctMixture();
@@ -739,7 +745,15 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * (ni[i] + (ti ? ti[i] : scalar(0))); });
         parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * (nbv[i] + (tb ? tb[i] : scalar(0))); });
         if (ctx.nGhosts() > 0) rhoNu_->updateGhosts();
+        if (!fvOptions_->empty()) {
+            scalar* mi = mu_->internal().data();
+            scalar* mb = mu_->boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label i) { mi[i] = ri[i] * ni[i]; });
+            parallel_for(nb, VELA_LAMBDA(label i) { mb[i] = rb[i] * nbv[i]; });
+            if (ctx.nGhosts() > 0) mu_->updateGhosts();
+        }
     }
+    if (!mrf_->empty()) mrf_->correctBoundaryVelocity(U);
     const fv::DivScheme ds = schemes_.div("div(rhoPhi," + U.name() + ")");
     const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");
     const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);
@@ -764,6 +778,8 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                     S[c] += rd * r0[c] * u0[c] * V;
                 });
         }
+        // + MRF.DDt(rho, U)
+        if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
@@ -785,8 +801,10 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         L.addSource(divTau.internal(), 1);
         *M += L;
     }
+    fvOptions_->addSup(*M);  // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
+    fvOptions_->constrain(*M);
     return M;
 }
 
@@ -809,6 +827,7 @@ void InterSolver::solveUEqn(fv::fvVectorMatrix& UEqn, bool finalIter) {
     const std::string name = finalIter ? U_->name() + "Final" : U_->name();
     profileMark("momentum assembly");
     logSolve(UEqn.solve(linearSolver(name), rhs.internal()));
+    fvOptions_->correct(*U_);
     profileMark("momentum solve");
 }
 
@@ -971,7 +990,11 @@ void InterSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorO
         const scalar* po = phiOld_.data();
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
-        scalar* ph = phiHbyA.values().data();
+        // With MRF zones the correction is zeroed on the zone faces
+        // (MRF.zeroFilter) before it is added.
+        std::unique_ptr<fv::surfaceScalarField> ddtCorr;
+        if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
+        scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
         parallel_for(
             nf, VELA_LAMBDA(label f) {
                 if (v.active(f) == 0) {
@@ -1000,7 +1023,14 @@ void InterSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorO
                 }
                 ph[f] += rf[f] * (coeff * rdf * corrOld);
             });
+        if (ddtCorr) {
+            mrf_->zeroFilter(*ddtCorr);
+            const scalar* dc = ddtCorr->values().data();
+            scalar* pw = phiHbyA.values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { pw[f] += dc[f]; });
+        }
     }
+    if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
     if (p.needReference()) adjustPhi(phiHbyA);
 
     // phig = faceForce rAUf |Sf|; phiHbyA += phig.
@@ -1017,19 +1047,30 @@ void InterSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorO
             });
     }
 
-    // constrainPressure: fixedFluxPressure gradient from phiHbyA.
+    // constrainPressure: fixedFluxPressure gradient from phiHbyA (with MRF,
+    // the boundary flux of U relative to the rotating frames).
+    Array<scalar> UbFlux;
+    if (!mrf_->empty()) {
+        UbFlux.resize(nb);
+        scalar* uf = UbFlux.data();
+        const Vec3* ub = U.boundary().data();
+        parallel_for(nb, VELA_LAMBDA(label b) { uf[b] = dot(v.m.Sf[v.m.nInternalFaces + b], ub[b]); });
+        mrf_->makeRelativeBoundary(UbFlux);
+    }
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
         if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();
+        const scalar* uf = UbFlux.empty() ? nullptr : UbFlux.data();
         const scalar* ra = rAUf.values().data();
         scalar* g = mp->refGrad().data();
         parallel_for(
             mp->size(), VELA_LAMBDA(label k) {
                 const label f = s0 + k;
-                g[k] = (ph[f] - dot(v.m.Sf[f], ub[b0 + k])) / (v.m.magSf[f] * ra[f]);
+                const scalar ubf = uf ? uf[b0 + k] : dot(v.m.Sf[f], ub[b0 + k]);
+                g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
     }
     p.correctBoundaryConditions();
@@ -1083,6 +1124,7 @@ void InterSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorO
                 parallel_for(nc, VELA_LAMBDA(label c) { ui[c] = hb[c] + r[c] * rc[c]; });
             }
             U.correctBoundaryConditions();
+            fvOptions_->correct(U);
         }
     }
     continuityErrors();

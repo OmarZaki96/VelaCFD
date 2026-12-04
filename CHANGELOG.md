@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvOptions in `interFoam` cases, applied to the momentum equation in the
+  density-weighted form `fvOptions(rho, U)`. Porosity and momentum sources
+  match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused
+  in `interFoam` cases: OpenFOAM's own `interFoam` diverges on its MRF
+  tutorial, so there is nothing to validate against yet.
 - Local time stepping (`localEuler`) in `interFoam` cases. The per-cell time
   step comes from the flow and interface Courant numbers, then is smoothed,
   spread, swept and damped as in OpenFOAM. Validated against OpenFOAM v1912
