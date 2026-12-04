@@ -397,6 +397,10 @@ void KOmegaSST::correct(bool finalIter) {
         eqn += fv::fvm::Sp(sp, omega_);
         eqn += fv::fvm::SuSp(susp2, omega_);
         eqn.addSource(su, 1);
+        {
+            Array<scalar> q(nc);
+            if (omegaExtraSource(S2, F1f, q)) eqn.addSource(q, 1);
+        }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);

@@ -225,6 +225,12 @@ public:
     virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
     // Dissipation of k divided by k: betaStar omega.
     virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
+    // Extra explicit omega source on cells (OpenFOAM kOmegaSSTBase::Qsas);
+    // returns false when there is none.
+    virtual bool omegaExtraSource(const fv::volScalarField& /*S2*/, const fv::volScalarField& /*F1*/,
+                                  Array<scalar>& /*out*/) const {
+        return false;
+    }
 
 protected:
     // For derived models: the model name in messages, and whether the wall
@@ -244,6 +250,21 @@ protected:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// k-omega SST scale-adaptive simulation (Menter & Egorov 2010), OpenFOAM
+// kOmegaSSTSAS: the Qsas source in the omega equation, limited by the
+// LES delta of the coefficient dictionary.
+class KOmegaSSTSAS : public KOmegaSST {
+public:
+    KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kOmegaSSTSAS"; }
+    bool omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,
+                          Array<scalar>& out) const override;
+
+private:
+    scalar Cs_ = 0.11, kappa_ = 0.41, zeta2_ = 3.51, sigmaPhi_ = scalar(2.0 / 3.0), C_ = 2;
+    Array<scalar> delta_;
 };
 
 // Wilcox (1998) k-omega, OpenFOAM kOmega: nut = k/omega, with the
@@ -315,6 +336,23 @@ public:
 
 private:
     scalar A0_ = 4.0;
+};
+
+// Launder-Sharma low-Reynolds k-epsilon, OpenFOAM LaunderSharmaKE.
+class LaunderSharmaKE : public KEpsilon {
+public:
+    LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "LaunderSharmaKE"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
+    // wall functions.
+    void correctNutLS();
+    // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
+    // fvc::magSqrGradGrad), on cells.
+    void magSqrGradGradU(Array<scalar>& out) const;
 };
 
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM
