@@ -22,6 +22,11 @@
 
 namespace vela::linalg {
 
+// A coarsest-level pivot below this fraction of the largest diagonal marks
+// the matrix as singular (pure Neumann pressure). In single precision the
+// coarse matrix of a singular system is only singular to float rounding.
+constexpr double singularPivotRatio = sizeof(scalar) == sizeof(double) ? 1e-10 : 1e-5;
+
 using detail::cspan;
 using detail::ensureSize;
 
@@ -798,7 +803,7 @@ void invertOnDevice(const DeviceInverse& Dg) {
         const scalar maxDiag = ctx.reduce(part, [](scalar a, scalar b) { return a < b ? b : a; });
         assembleAugmented(ctx, D, 0);
         const scalar minPivot = gaussJordan(ctx, D);
-        if (minPivot < 1e-10 * maxDiag) {
+        if (minPivot < scalar(singularPivotRatio) * maxDiag) {
             assembleAugmented(ctx, D, maxDiag / n);
             gaussJordan(ctx, D);
         }
@@ -1325,7 +1330,7 @@ void GAMGHierarchy::updateCoarsest() {
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(n, work, inv);
-    if (minPivot < 1e-10 * maxDiag) {
+    if (minPivot < singularPivotRatio * maxDiag) {
         // Singular (e.g. pressure with only Neumann conditions): remove the
         // constant null space with a rank-one shift. For consistent
         // right-hand sides this yields the zero-mean solution.
@@ -1419,7 +1424,7 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(N, work, inv);
-    if (minPivot < 1e-10 * maxDiag) {
+    if (minPivot < singularPivotRatio * maxDiag) {
         // Singular (pressure with only Neumann conditions): rank-one shift,
         // as for the single-process dense coarsest level.
         const double shift = maxDiag / N;

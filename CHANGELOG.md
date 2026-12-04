@@ -350,6 +350,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Single-precision builds detect a singular coarsest GAMG level (pure
+  Neumann pressure) at a pivot ratio of 1e-5 instead of 1e-10, so float
+  rounding no longer hides the singularity and blows up the constant
+  null-space component of the coarse correction.
 - An explicit `preconditioner GAMG` now applies `nVcycles` V-cycles
   (default 2, as in OpenFOAM) instead of one, and reads its GAMG settings
   from the `preconditioner` sub-dictionary as OpenFOAM does.
