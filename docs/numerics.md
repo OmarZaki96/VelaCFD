@@ -146,8 +146,17 @@ These change iteration counts slightly but not the converged solution:
    hex meshes) and sweeps one colour at a time in parallel.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
-   levels). Faces are weighted by their area (`agglomerator faceAreaPair`,
-   the default, as in OpenFOAM) or by matrix-coefficient magnitude
+   levels). Faces are weighted as OpenFOAM's `faceAreaPair` (the default)
+   weighs them, |Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|: the square root of the
+   area, with a slight preference by direction that breaks ties between
+   faces of equal area (without it the face order decides, and on uniform
+   block meshes the aggregates come out shaped differently from
+   OpenFOAM's; the squareBend tutorial's loosely solved epsilon went
+   negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
+   solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
+   for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
+   before: on pimpleFoam pitzDaily (110k cells) that needs about 20% fewer
+   p V-cycles. Or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
@@ -194,7 +203,16 @@ These change iteration counts slightly but not the converged solution:
    whole loop is one CUDA graph with a conditional while node; with older
    CUDA, the CPU backend or `VELA_PROFILE=3` the host runs the same body and
    reads a flag after each iteration. Arithmetic and reduction order are
-   those of the host loops, so logs are identical.
+   those of the host loops, so logs are identical. PCG on systems of at
+   most 2560 cells (without coupled or processor patches) runs the whole
+   solve as one single-block kernel instead: the preconditioned residual
+   and the direction stay in shared memory in colour order, the matrix is
+   read in its colour-ordered ELL layout, and the sums are taken in
+   exactly the order of the multi-kernel reductions, with each multiply-add
+   rounded as the multi-kernel kernels round it, so the results are the
+   same bit for bit (about 10 µs per iteration instead of 13-56 µs on an
+   A100). `VELA_PCG_FUSE_CELLS` sets the size limit (0 turns it off; off on
+   the CPU backend, where the OpenMP reduction order differs).
 5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 

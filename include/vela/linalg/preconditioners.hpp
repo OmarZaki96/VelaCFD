@@ -20,6 +20,7 @@ public:
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
 
     std::vector<const void*> graphKey() const override { return {this, rD_.data()}; }
+    const scalar* reciprocalDiagonal() const { return rD_.data(); }
 
 private:
     Array<scalar> rD_;
@@ -37,6 +38,7 @@ public:
     void precondition(Span<scalar> w, Span<const scalar> r) const override;
 
     std::vector<const void*> graphKey() const override;
+    const scalar* reciprocalDiagonal() const { return rDinv_.data(); }
 
 private:
     const LduMatrix* A_ = nullptr;

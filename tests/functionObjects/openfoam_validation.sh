@@ -667,6 +667,55 @@ if command -v rhoPimpleFoam >/dev/null; then
             echo "  must-fail control: detected (as required)"
         fi
     done
+    # The v1912 squareBend tutorial's own function objects (rhoSimpleFoam,
+    # coarsened, tight solvers): derivedFields (rhoU, pTotal), a surfaces
+    # function object with a surfaces dictionary, surfaceFormat none and
+    # stored planes trimmed by bounds, surfaceFieldValue on those planes
+    # (regionType functionObjectSurface: areaNormalIntegrate, uniformity,
+    # weighted operations with the scalar T and the vector rhoU as weights)
+    # and isentropic pressure. The tutorial's distanceSurface plane (plane3,
+    # UI3) is left out: distanceSurface is not implemented.
+    c="$WORK/squareBendSampling"
+    newCase "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"
+    sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+    fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
+    fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+    sed -i 's/^endTime .*/endTime 6;/; s/^writeInterval .*/writeInterval 3;/; s/^writePrecision .*/writePrecision 12;/' \
+        "$c/system/controlDict"
+    sed -i 's/writeControl    none;/writeControl    writeTime;/' "$c/system/derivedFields"
+    python3 - "$c/system/sampling" <<'PY'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+s = re.sub(r"\n        // Angled plane.*?\n        }\n", "\n", s, flags=re.S)
+s = re.sub(r"\nUI3\n\{.*?\n\}\n", "\n", s, flags=re.S)
+assert "plane3" not in s, "squareBendSampling: plane3 left in system/sampling"
+open(f, "w").write(s)
+PY
+    # (After the edits above: foamDictionary writes the included files
+    # into controlDict.)
+    tight "$c" p '"(U|e|k|epsilon)"'
+    v="${c}_vela"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "squareBendSampling: blockMesh failed"; exit 1; }
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    (cd "$c" && of rhoSimpleFoam > log.rhoSimpleFoam 2>&1) ||
+        { echo "squareBendSampling: rhoSimpleFoam failed"; tail "$c/log.rhoSimpleFoam"; exit 1; }
+    echo "== squareBendSampling (vela -strict as rhoSimpleFoam): the tutorial's sampling function objects"
+    if "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1; then
+        python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time 6 || fail=1
+        python3 "$HERE/../solvers/compare_fields.py" "$v/6" "$c/6" 1e-6 rhoU pTotal isentropicP || fail=1
+    else
+        echo "  vela failed"; tail "$v/log.vela"; fail=1
+    fi
+    # Must-fail control: mu x 1.001.
+    python3 "$HERE/../compressible/perturb_mu.py" "${v}_control" 1.001
+    if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in mu"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
 fi

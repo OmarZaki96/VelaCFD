@@ -93,6 +93,15 @@ public:
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // Surfaces kept by the surfaces function object (store true), as
+    // "<function object>.<surface>", for surfaceFieldValue's regionType
+    // functionObjectSurface: one polygon per cut cell (this processor's).
+    struct StoredSurface {
+        std::vector<label> cells;  // cut cell of each face
+        std::vector<Vec3> Sf;      // area vector of each face
+        long long nFaces = 0;      // faces OpenFOAM reports (triangles when triangulated), all processors
+    };
+    std::map<std::string, StoredSurface> functionObjectSurfaces;
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).
