@@ -79,7 +79,8 @@ in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
 Moved to 0.3: CUDA graphs over the whole SIMPLE/PIMPLE loop, the GAMG
 hierarchy cache with a prepare-only option, fewer bytes per cell in the
 momentum smoother, and the function objects `probes`, `fieldAverage`,
-`surfaceFieldValue` and `fieldMinMax`.
+`surfaceFieldValue` and `fieldMinMax` (these four, with `vorticity` and
+`Q`, are now done).
 
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 
@@ -95,8 +96,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   mean velocity force, velocity limit and damping, semi-implicit sources,
   fixed-value constraints; MRF. Done ([fv-options.md](fv-options.md));
   `rotorDisk` `targetCoeffTrim` remains.
-- `codedFixedValue` boundary conditions, compiled at run time against a
-  subset of the OpenFOAM interface. Done ([coded.md](coded.md)).
+- `codedFixedValue` and `codedMixed` boundary conditions and coded fvOptions
+  sources, compiled at run time against a subset of the OpenFOAM interface.
+  Done ([coded.md](coded.md)); `codeDict` code and `codedMixed`-style
+  conditions beyond these remain.
 - The motorBike tutorial as the flagship validation case.
 - Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`
   cases (`processor*` directories) and writing them back (done for

@@ -6,6 +6,7 @@
 // the MRF Coriolis term and relative fluxes. The OpenFOAM comparisons are in
 // tests/fvOptions/openfoam_validation.sh.
 
+#include <filesystem>
 #include <sstream>
 
 #include "../io/io_test_util.hpp"
@@ -159,9 +160,45 @@ void testMRF() {
     }
 }
 
+// scalarCodedSource: codeAddSup, codeSetValue and codeCorrect compiled at
+// run time into <case>/dynamicCode.
+void testCodedSource() {
+    Setup s;
+    s.t = 2;
+    writeText(s.dir / "constant/fvOptions",
+              hdr +
+                  "c { type scalarCodedSource; selectionMode cellZone; cellZone zone; fields (T); name testSrc;\n"
+                  "    codeAddSup #{ const scalarField& V = mesh_.V(); scalarField& S = eqn.source();\n"
+                  "        forAll(cells_, k) { const label i = cells_[k];\n"
+                  "            S[i] += V[i]*mesh().time().value(); eqn.diag()[i] += V[i]*eqn.psi()[i]; } #};\n"
+                  "    codeSetValue #{ eqn.source()[0] = 7; #};\n"
+                  "    codeCorrect #{ field[1] = 3*V_; #};\n"
+                  "}\n");
+    fv::FvOptions opts(s.host);
+    fv::volScalarField T(s.ctx, "T", scalar(4), "zeroGradient");
+    fv::fvScalarMatrix M(T);
+    opts.addSup(M);
+    const auto& V = s.mesh.hostGeometry().cellVolumes;
+    auto src = M.source().toHost();
+    std::vector<scalar> D(s.ctx.nCells());
+    mem::copyBackendToHost(D.data(), M.ldu().diag().data(), sizeof(scalar) * D.size());
+    CHECK_NEAR(src[5], 2 * V[5], kTol);  // zone cell
+    CHECK_NEAR(D[5], 4 * V[5], kTol);
+    CHECK_NEAR(src[6], 0, 0);  // outside the zone
+    opts.constrain(M);
+    src = M.source().toHost();
+    CHECK_NEAR(src[0], 7, 0);
+    opts.correct(T);
+    const auto t = T.internal().toHost();
+    CHECK_NEAR(t[1], 3 * (V[1] + V[5] + V[9] + V[13]), kTol);
+    CHECK_NEAR(t[2], 4, 0);
+    CHECK(std::filesystem::exists(std::filesystem::path(s.dir.str()) / "dynamicCode" / "testSrc" / "code.C"));
+}
+
 }  // namespace
 
 static void run() {
+    testCodedSource();
     testSemiImplicitAndConstraint();
     testLimitAndPoints();
     testCoordinateSystem();

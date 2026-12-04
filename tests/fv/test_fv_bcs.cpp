@@ -319,6 +319,17 @@ void testCodedFixedValue() {
     q.correctBoundaryConditions();
     for (scalar v : s.patchValues(q, "xMin")) CHECK_NEAR(v, 1, vela::test::tol(1e-12, 1e-5));
 
+    // codedMixed: refValue, refGrad and valueFraction from the code; the
+    // value is f*refValue + (1 - f)*(cell value + refGrad/deltaCoeffs).
+    volScalarField m(*s.c.ctx, "m", std::vector<scalar>(s.c.mesh->nCells(), 2),
+                     s.specs<scalar>("xMin",
+                                     "type codedMixed; name testMixed; refValue uniform 0;"
+                                     "refGradient uniform 0; valueFraction uniform 0; value uniform 0;"
+                                     "code #{ this->refValue() = 10.0; this->refGrad() = 0*patch().deltaCoeffs();"
+                                     " this->valueFraction() = 0.25; #};"));
+    m.correctBoundaryConditions();
+    for (scalar v : s.patchValues(m, "xMin")) CHECK_NEAR(v, 0.25 * 10 + 0.75 * 2, vela::test::tol(1e-12, 1e-5));
+
     // A size mismatch at run time and code that does not compile both stop.
     CHECK(throws([&] {
         volScalarField b(*s.c.ctx, "b", std::vector<scalar>(s.c.mesh->nCells(), 0),

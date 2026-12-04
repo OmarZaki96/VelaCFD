@@ -1,0 +1,905 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Field function objects: fieldMinMax, probes, surfaceFieldValue,
+// fieldAverage, vorticity and Q. Behaviour and file layouts follow OpenFOAM
+// v1912 as observed from its output (tests/functionObjects).
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <limits>
+#include <ostream>
+#include <sstream>
+
+#include "types.hpp"
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::functionObjects {
+
+namespace {
+
+constexpr scalar kBig = std::numeric_limits<scalar>::max();
+
+// Smallest and largest value with the lowest index of each, combined with
+// operator+ so that parallel_sum performs the scan (associative and
+// commutative, so the result does not depend on the reduction order).
+// Indices are stored plus one, so the zero value T{} that parallel_sum
+// starts from is "no value" (and the type stays trivial, as CUDA shared
+// memory requires).
+struct MinMaxIndex {
+    scalar mn, mx;
+    label imn, imx;  // index + 1; 0 = none
+};
+
+VELA_HD inline MinMaxIndex operator+(const MinMaxIndex& a, const MinMaxIndex& b) {
+    if (a.imn == 0) return b;
+    if (b.imn == 0) return a;
+    MinMaxIndex r;
+    const bool aMin = a.mn < b.mn || (a.mn == b.mn && a.imn < b.imn);
+    r.mn = aMin ? a.mn : b.mn;
+    r.imn = aMin ? a.imn : b.imn;
+    const bool aMax = a.mx > b.mx || (a.mx == b.mx && a.imx < b.imx);
+    r.mx = aMax ? a.mx : b.mx;
+    r.imx = aMax ? a.imx : b.imx;
+    return r;
+}
+
+// Over cells [0, nCells) then boundary faces (index nCells + b), skipping
+// boundary faces with skip[b] != 0. `mag` takes the magnitude of vectors.
+MinMaxIndex scanScalar(label nCells, label nBoundary, const scalar* in, const scalar* bnd, const int* skip) {
+    return parallel_sum<MinMaxIndex>(
+        nCells + nBoundary, VELA_LAMBDA(label i) {
+            MinMaxIndex r{0, 0, 0, 0};
+            if (i >= nCells && skip[i - nCells]) return r;
+            const scalar v = i < nCells ? in[i] : bnd[i - nCells];
+            r.mn = r.mx = v;
+            r.imn = r.imx = i + 1;
+            return r;
+        });
+}
+
+MinMaxIndex scanMagnitude(label nCells, label nBoundary, const Vec3* in, const Vec3* bnd, const int* skip) {
+    return parallel_sum<MinMaxIndex>(
+        nCells + nBoundary, VELA_LAMBDA(label i) {
+            MinMaxIndex r{0, 0, 0, 0};
+            if (i >= nCells && skip[i - nCells]) return r;
+            const scalar v = mag(i < nCells ? in[i] : bnd[i - nCells]);
+            r.mn = r.mx = v;
+            r.imn = r.imx = i + 1;
+            return r;
+        });
+}
+
+template <class T>
+void gather(label n, const label* idx, const T* src, T* out) {
+    parallel_for(n, VELA_LAMBDA(label k) { out[k] = idx[k] >= 0 ? src[idx[k]] : T{}; });
+}
+
+template <class T>
+std::vector<T> gatherToHost(const Array<label>& idx, const T* src) {
+    Array<T> out(idx.size());
+    gather(idx.size(), idx.data(), src, out.data());
+    return out.toHost();
+}
+
+// Running mean and variance (prime2Mean = mean of sqr(x) - sqr(mean)):
+//   mean' = a mean + b x
+//   p2'   = a (p2 + sqr(mean)) + b sqr(x) - sqr(mean')
+void averageScalar(label n, scalar a, scalar b, const scalar* x, scalar* mean, scalar* p2) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar m0 = mean[i];
+            const scalar m1 = a * m0 + b * x[i];
+            mean[i] = m1;
+            if (p2) p2[i] = a * (p2[i] + m0 * m0) + b * x[i] * x[i] - m1 * m1;
+        });
+}
+
+void averageVector(label n, scalar a, scalar b, const Vec3* x, Vec3* mean, Vec3* diag, Vec3* off) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 m0 = mean[i];
+            const Vec3 m1 = a * m0 + b * x[i];
+            mean[i] = m1;
+            if (diag) {
+                const Vec3 u = x[i];
+                Vec3 d = diag[i], o = off[i];
+                d.x = a * (d.x + m0.x * m0.x) + b * u.x * u.x - m1.x * m1.x;
+                d.y = a * (d.y + m0.y * m0.y) + b * u.y * u.y - m1.y * m1.y;
+                d.z = a * (d.z + m0.z * m0.z) + b * u.z * u.z - m1.z * m1.z;
+                o.x = a * (o.x + m0.x * m0.y) + b * u.x * u.y - m1.x * m1.y;
+                o.y = a * (o.y + m0.x * m0.z) + b * u.x * u.z - m1.x * m1.z;
+                o.z = a * (o.z + m0.y * m0.z) + b * u.y * u.z - m1.y * m1.z;
+                diag[i] = d;
+                off[i] = o;
+            }
+        });
+}
+
+// curl U = (G.yz - G.zy, G.zx - G.xz, G.xy - G.yx) with G = grad U
+// (G.ij = d u_j / d x_i), and Q = 0.5 (tr(G)^2 - tr(G & G)).
+void curlOrQ(label n, const Tensor* G, Vec3* curl, scalar* Q) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor g = G[i];
+            if (curl) {
+                curl[i] = Vec3(g.yz - g.zy, g.zx - g.xz, g.xy - g.yx);
+            } else {
+                const scalar trG = g.xx + g.yy + g.zz;
+                const scalar trGG =
+                    g.xx * g.xx + g.yy * g.yy + g.zz * g.zz + 2 * (g.xy * g.yx + g.xz * g.zx + g.yz * g.zy);
+                Q[i] = scalar(0.5) * (trG * trG - trGG);
+            }
+        });
+}
+
+std::string fmtG(double v, int precision) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
+    return buf;
+}
+
+std::string padLeft(const std::string& s, int w) {
+    return static_cast<int>(s.size()) >= w ? s : std::string(static_cast<std::size_t>(w) - s.size(), ' ') + s;
+}
+
+std::string padRight(const std::string& s, int w) {
+    return static_cast<int>(s.size()) >= w ? s : s + std::string(static_cast<std::size_t>(w) - s.size(), ' ');
+}
+
+// Per processor rows of k numbers, gathered in processor order on every
+// processor.
+std::vector<double> gatherRows(const std::vector<double>& local) {
+    const int n = parallel::nRanks(), k = static_cast<int>(local.size());
+    std::vector<scalar> all(static_cast<std::size_t>(n * k), scalar(0));
+    for (int j = 0; j < k; ++j)
+        all[static_cast<std::size_t>(parallel::myRank() * k + j)] = static_cast<scalar>(local[j]);
+    if (n > 1) parallel::sum(all.data(), n * k);
+    return {all.begin(), all.end()};
+}
+
+bool skippedPatch(const std::string& type) { return type == "empty" || type == "processor"; }
+
+}  // namespace
+
+// ============================================================== fieldMinMax
+
+FieldMinMax::FieldMinMax(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    std::sort(fields_.begin(), fields_.end());
+    fields_.erase(std::unique(fields_.begin(), fields_.end()), fields_.end());
+    const std::string mode = dict.getOrDefault<std::string>("mode", "magnitude");
+    if (mode != "magnitude" && mode != "component") {
+        throw std::runtime_error(dict.path() + ": mode " + mode + " (magnitude or component)");
+    }
+    component_ = mode == "component";
+    location_ = dict.getOrDefault<bool>("location", true);
+    const fv::FvContext& ctx = host.context();
+    std::vector<int> skip(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
+    for (const auto& p : ctx.patches()) {
+        if (!skippedPatch(p.type)) continue;
+        for (label f = 0; f < p.size; ++f) skip[static_cast<std::size_t>(p.start - ctx.nInternalFaces() + f)] = 1;
+    }
+    skipFace_.assign(skip);
+}
+
+void FieldMinMax::write() {
+    const fv::FvContext& ctx = host_.context();
+    const label nC = ctx.nCells(), nB = ctx.nBoundaryFaces(), nInt = ctx.nInternalFaces();
+    const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    // Location of a scan result (index + 1; 0 when this processor has no
+    // values).
+    auto where = [&](label i1) -> Vec3 {
+        if (i1 == 0) return Vec3{};
+        const label i = i1 - 1;
+        return i < nC ? geo.cellCentres[static_cast<std::size_t>(i)]
+                      : geo.faceCentres[static_cast<std::size_t>(nInt + i - nC)];
+    };
+    struct Result {
+        std::string name;
+        bool vector;
+        Vec3 mn, mx, lmn, lmx;
+    };
+    std::vector<Result> results;
+    for (const auto& f : fields_) {
+        const fv::volScalarField* s = scalarField(f);
+        const fv::volVectorField* v = s ? nullptr : vectorField(f);
+        if (!s && !v) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                  "fieldMinMax: field " + f + " not found");
+            continue;
+        }
+        Result r;
+        r.name = f;
+        r.vector = v && component_;
+        if (!r.vector) {
+            const MinMaxIndex m =
+                s ? scanScalar(nC, nB, s->internal().data(), s->boundary().data(), skipFace_.data())
+                  : scanMagnitude(nC, nB, v->internal().data(), v->boundary().data(), skipFace_.data());
+            if (v) r.name = "mag(" + f + ")";
+            // Global value; the location from the lowest processor holding it.
+            const scalar mn = m.imn ? m.mn : kBig, mx = m.imx ? m.mx : -kBig;
+            const scalar gmn = parallel::min(mn), gmx = parallel::max(mx);
+            const Vec3 lmn = where(m.imn), lmx = where(m.imx);
+            const auto rows = gatherRows({mn, lmn.x, lmn.y, lmn.z, mx, lmx.x, lmx.y, lmx.z});
+            bool haveMin = false, haveMax = false;
+            for (int p = 0; p < parallel::nRanks(); ++p) {
+                const double* row = rows.data() + 8 * p;
+                if (!haveMin && static_cast<scalar>(row[0]) == gmn) {
+                    r.lmn = Vec3(row[1], row[2], row[3]);
+                    haveMin = true;
+                }
+                if (!haveMax && static_cast<scalar>(row[4]) == gmx) {
+                    r.lmx = Vec3(row[5], row[6], row[7]);
+                    haveMax = true;
+                }
+            }
+            r.mn = Vec3(gmn, 0, 0);
+            r.mx = Vec3(gmx, 0, 0);
+        } else {
+            // A vector is smaller than another only if every component is
+            // (OpenFOAM's VectorSpace comparison), so the result depends on
+            // the scan order: cells, then each patch, then the candidates of
+            // the patches in order, then processors in order.
+            const std::vector<Vec3> in = v->internalToHost(), bnd = v->boundaryToHost();
+            auto less = [](const Vec3& a, const Vec3& b) { return a.x < b.x && a.y < b.y && a.z < b.z; };
+            auto greater = [](const Vec3& a, const Vec3& b) { return a.x > b.x && a.y > b.y && a.z > b.z; };
+            std::vector<std::pair<Vec3, Vec3>> mins, maxs;  // value, location per segment
+            auto segment = [&](const Vec3* vals, label n, auto loc) {
+                if (n == 0) return;
+                label a = 0, b = 0;
+                for (label i = 1; i < n; ++i) {
+                    if (less(vals[i], vals[a])) a = i;
+                    if (greater(vals[i], vals[b])) b = i;
+                }
+                mins.emplace_back(vals[a], loc(a));
+                maxs.emplace_back(vals[b], loc(b));
+            };
+            segment(in.data(), nC, [&](label i) { return geo.cellCentres[static_cast<std::size_t>(i)]; });
+            for (const auto& p : ctx.patches()) {
+                if (skippedPatch(p.type)) continue;
+                const label b0 = p.start - nInt;
+                segment(bnd.data() + b0, p.size,
+                        [&](label i) { return geo.faceCentres[static_cast<std::size_t>(p.start + i)]; });
+            }
+            // Row: has-values flag, then min, min location, max, max location.
+            std::vector<double> row(13, 0.0);
+            if (!mins.empty()) {
+                std::size_t a = 0, b = 0;
+                for (std::size_t i = 1; i < mins.size(); ++i) {
+                    if (less(mins[i].first, mins[a].first)) a = i;
+                    if (greater(maxs[i].first, maxs[b].first)) b = i;
+                }
+                const Vec3 q[4] = {mins[a].first, mins[a].second, maxs[b].first, maxs[b].second};
+                row[0] = 1;
+                for (int k = 0; k < 4; ++k) {
+                    row[static_cast<std::size_t>(1 + 3 * k)] = q[k].x;
+                    row[static_cast<std::size_t>(2 + 3 * k)] = q[k].y;
+                    row[static_cast<std::size_t>(3 + 3 * k)] = q[k].z;
+                }
+            }
+            const auto rows = gatherRows(row);
+            bool first = true;
+            for (int p = 0; p < parallel::nRanks(); ++p) {
+                const double* q = rows.data() + 13 * p;
+                if (q[0] == 0) continue;
+                const Vec3 mn(q[1], q[2], q[3]), lmn(q[4], q[5], q[6]), mx(q[7], q[8], q[9]), lmx(q[10], q[11], q[12]);
+                if (first || less(mn, r.mn)) {
+                    r.mn = mn;
+                    r.lmn = lmn;
+                }
+                if (first || greater(mx, r.mx)) {
+                    r.mx = mx;
+                    r.lmx = lmx;
+                }
+                first = false;
+            }
+        }
+        results.push_back(r);
+    }
+
+    std::ostream& log = host_.log();
+    DatFile& file = this->file("fieldMinMax");
+    if (!headerWritten_) {
+        file.header("Field minima and maxima");
+        if (location_) {
+            file.columns({"field", "min", "location(min)", "max", "location(max)"});
+        } else {
+            std::vector<std::string> cols;
+            for (const auto& r : results) {
+                cols.push_back("min(" + r.name + ")");
+                cols.push_back("max(" + r.name + ")");
+            }
+            file.columns(cols);
+        }
+        headerWritten_ = true;
+    }
+    if (log_) log << "fieldMinMax " << name_ << " write:\n";
+    auto value = [&](const Result& r, const Vec3& v) { return r.vector ? file.fmt(v) : file.fmt(v.x); };
+    auto logValue = [&](const Result& r, const Vec3& v) {
+        return r.vector ? "(" + host_.num(v.x) + " " + host_.num(v.y) + " " + host_.num(v.z) + ")" : host_.num(v.x);
+    };
+    if (!location_) file.time(host_.timeName());
+    for (const auto& r : results) {
+        if (location_) {
+            file.time(host_.timeName());
+            file.word(padRight(r.name, file.width()));
+            file.word(value(r, r.mn)) << r.lmn;
+            file.word(value(r, r.mx)) << r.lmx;
+            file.endRow();
+            if (log_) {
+                log << "    min(" << r.name << ") = " << logValue(r, r.mn) << " at location (" << host_.num(r.lmn.x)
+                    << " " << host_.num(r.lmn.y) << " " << host_.num(r.lmn.z) << ")\n";
+                log << "    max(" << r.name << ") = " << logValue(r, r.mx) << " at location (" << host_.num(r.lmx.x)
+                    << " " << host_.num(r.lmx.y) << " " << host_.num(r.lmx.z) << ")\n";
+            }
+        } else {
+            file.word(value(r, r.mn));
+            file.word(value(r, r.mx));
+            if (log_)
+                log << "    min/max(" << r.name << ") = " << logValue(r, r.mn) << " " << logValue(r, r.mx) << "\n";
+        }
+    }
+    if (!location_) file.endRow();
+    if (log_) log << "\n";
+}
+
+// ============================================================== probes
+
+Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    points_ = dict.get<std::vector<Vec3>>("probeLocations");
+    const std::string file = dict.sourceName();
+    const std::string scope = "functions/" + name_;
+    if (const io::Entry* e = dict.findEntry("interpolationScheme")) {
+        (void)e;
+        const std::string s = dict.get<std::string>("interpolationScheme");
+        if (s != "cell") {
+            io::notices().approximated(file, scope + "/interpolationScheme",
+                                       "probes use the value of the cell holding the point (interpolationScheme cell), "
+                                       "not " +
+                                           s);
+        }
+    }
+    if (!dict.getOrDefault<bool>("fixedLocations", true)) {
+        io::notices().ignored(file, scope + "/fixedLocations", "the mesh does not move, so probes stay where they are");
+    }
+    io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
+
+    // The cell holding each point: every face plane of the cell has the point
+    // on its inner side or on the plane (cells are taken as convex). A point
+    // on a face shared by two cells goes to the lower cell index, as in
+    // OpenFOAM v1912.
+    const PolyMesh& mesh = host.polyMesh();
+    const MeshGeometry& geo = host.context().mesh().hostGeometry();
+    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
+    std::vector<char> outside(static_cast<std::size_t>(nCells));
+    cells_.assign(points_.size(), -1);
+    for (std::size_t k = 0; k < points_.size(); ++k) {
+        const Vec3 x = points_[k];
+        std::fill(outside.begin(), outside.end(), 0);
+        for (label f = 0; f < nFaces; ++f) {
+            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+            const scalar tol = scalar(1e-12) * mag(Sf);
+            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
+            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
+            if (f < nInt && -d > tol)
+                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
+        }
+        for (label c = 0; c < nCells; ++c) {
+            if (!outside[static_cast<std::size_t>(c)]) {
+                cells_[k] = c;
+                break;
+            }
+        }
+    }
+    // A point on a processor boundary is kept by the lowest processor.
+    found_.assign(points_.size(), false);
+    std::vector<scalar> owner(points_.size());
+    for (std::size_t k = 0; k < points_.size(); ++k) {
+        owner[k] = cells_[k] >= 0 ? static_cast<scalar>(parallel::myRank()) : kBig;
+    }
+    for (std::size_t k = 0; k < points_.size(); ++k) {
+        const scalar o = parallel::min(owner[k]);
+        found_[k] = o < kBig;
+        if (o != owner[k]) cells_[k] = -1;
+    }
+    deviceCells_.assign(cells_);
+    if (log_) {
+        host.log() << "probes " << name_ << ":\n";
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (!found_[k]) {
+                host.log() << "    probe " << k << " (" << host.num(points_[k].x) << " " << host.num(points_[k].y)
+                           << " " << host.num(points_[k].z) << ") is not inside the mesh\n";
+            }
+        }
+        host.log() << "\n";
+    }
+}
+
+template <class T>
+std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
+    return gatherToHost<T>(deviceCells_, f.internal().data());
+}
+
+void Probes::write() {
+    const int P = host_.caseRef().control().writePrecision;
+    const int w = P + 7;
+    const double vGreat = 1e300;
+    for (const auto& f : fields_) {
+        const fv::volScalarField* s = scalarField(f);
+        const fv::volVectorField* v = s ? nullptr : vectorField(f);
+        if (!s && !v) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + f,
+                                  "probes: field " + f + " not found");
+            continue;
+        }
+        const std::size_t n = points_.size();
+        // Values of the probes held here, then summed over processors.
+        std::vector<scalar> vals(3 * n, scalar(0));
+        if (s) {
+            const auto x = sample(*s);
+            for (std::size_t k = 0; k < n; ++k) vals[3 * k] = cells_[k] >= 0 ? x[k] : scalar(0);
+        } else {
+            const auto x = sample(*v);
+            for (std::size_t k = 0; k < n; ++k) {
+                if (cells_[k] < 0) continue;
+                vals[3 * k] = x[k].x;
+                vals[3 * k + 1] = x[k].y;
+                vals[3 * k + 2] = x[k].z;
+            }
+        }
+        if (parallel::nRanks() > 1) parallel::sum(vals.data(), static_cast<int>(vals.size()));
+        DatFile& file = this->file(f, "");
+        std::ostream& os = file.os();
+        if (!parallel::master()) continue;
+        if (!headerWritten_[f]) {
+            // Locations with no more digits than the scalar type holds (single
+            // precision would otherwise print 0.52 as 0.51999998).
+            const int Pl = std::min(P, std::numeric_limits<scalar>::digits10);
+            for (std::size_t k = 0; k < n; ++k) {
+                os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
+                   << fmtG(points_[k].z, Pl) << ")";
+                if (!found_[k]) os << "  # Not Found";
+                os << "\n";
+            }
+            os << "#" << padLeft("Probe", w - 1);
+            for (std::size_t k = 0; k < n; ++k) os << " " << padLeft(std::to_string(k), w);
+            os << "\n#" << padLeft("Time", w - 1) << "\n";
+            headerWritten_[f] = true;
+        }
+        os << padLeft(host_.timeName(), w);
+        for (std::size_t k = 0; k < n; ++k) {
+            if (s) {
+                os << " " << padLeft(fmtG(found_[k] ? vals[3 * k] : -vGreat, P), w);
+            } else {
+                const double q[3] = {found_[k] ? vals[3 * k] : -vGreat, found_[k] ? vals[3 * k + 1] : -vGreat,
+                                     found_[k] ? vals[3 * k + 2] : -vGreat};
+                os << " " << padLeft("(", w) << fmtG(q[0], P) << " " << fmtG(q[1], P) << " " << fmtG(q[2], P) << ")";
+            }
+        }
+        os << std::endl;
+    }
+}
+
+// ============================================================== surfaceFieldValue
+
+namespace {
+const std::vector<std::string>& surfaceOperations() {
+    static const std::vector<std::string> ops = {"none",
+                                                 "sum",
+                                                 "sumMag",
+                                                 "average",
+                                                 "areaAverage",
+                                                 "areaIntegrate",
+                                                 "min",
+                                                 "max",
+                                                 "CoV",
+                                                 "weightedSum",
+                                                 "weightedAverage",
+                                                 "weightedAreaAverage",
+                                                 "weightedAreaIntegrate",
+                                                 "areaNormalAverage",
+                                                 "areaNormalIntegrate"};
+    return ops;
+}
+}  // namespace
+
+SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string file = dict.sourceName();
+    const std::string scope = "functions/" + name_;
+    const std::string regionType = dict.get<std::string>("regionType");
+    operation_ = dict.get<std::string>("operation");
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    if (regionType != "patch") {
+        io::notices().ignored(
+            file, scope,
+            "surfaceFieldValue regionType " + regionType + " is not implemented (patch is) and is not run");
+        disabled_ = true;
+        for (const io::Entry* e : dict.entries()) e->markUsed();
+        return;
+    }
+    const auto& ops = surfaceOperations();
+    if (std::find(ops.begin(), ops.end(), operation_) == ops.end()) {
+        std::string list;
+        for (const auto& o : ops) list += (list.empty() ? "" : ", ") + o;
+        io::notices().ignored(
+            file, scope + "/operation",
+            "surfaceFieldValue operation " + operation_ + " is not implemented (" + list + ") and is not run");
+        disabled_ = true;
+        for (const io::Entry* e : dict.entries()) e->markUsed();
+        return;
+    }
+    const std::string patchName = dict.get<std::string>("name");
+    const auto sel = selectPatches({patchName});
+    patch_ = sel.front();
+    if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
+    scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
+    if (dict.getOrDefault<bool>("writeFields", false)) {
+        io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");
+    }
+    io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
+
+    const fv::FvContext& ctx = host.context();
+    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
+    const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    std::vector<label> faces;
+    if (p.type != "empty") {
+        for (label f = 0; f < p.size; ++f) {
+            const auto Sf = geo.faceAreas[static_cast<std::size_t>(p.start + f)];
+            magSf_.push_back(mag(Sf));
+            Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+            faces.push_back(p.start - ctx.nInternalFaces() + f);
+            area_ += magSf_.back();
+        }
+    }
+    deviceFaces_.assign(faces);
+    nFaces_ = parallel::sum(static_cast<long long>(faces.size()));
+    area_ = parallel::sum(static_cast<scalar>(area_));
+    if (log_) {
+        host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
+        if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
+        host.log() << "\n\n";
+    }
+}
+
+std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
+    std::vector<double> out;
+    const label nInt = host_.context().nInternalFaces();
+    if (field == host_.phi().name()) {
+        nComponents = 1;
+        // phi holds every face; boundary faces follow the internal ones.
+        for (scalar x : gatherToHost<scalar>(deviceFaces_, host_.phi().values().data() + nInt)) out.push_back(x);
+        return out;
+    }
+    if (const fv::volScalarField* s = scalarField(field)) {
+        nComponents = 1;
+        for (scalar x : gatherToHost<scalar>(deviceFaces_, s->boundary().data())) out.push_back(x);
+        return out;
+    }
+    if (const fv::volVectorField* v = vectorField(field)) {
+        nComponents = 3;
+        for (const Vec3& x : gatherToHost<Vec3>(deviceFaces_, v->boundary().data()))
+            out.insert(out.end(), {x.x, x.y, x.z});
+        return out;
+    }
+    nComponents = 0;
+    return out;
+}
+
+void SurfaceFieldValue::write() {
+    if (disabled_ || operation_ == "none") return;
+    const fv::FvContext& ctx = host_.context();
+    const auto& p = ctx.patches()[static_cast<std::size_t>(patch_)];
+    const std::size_t nf = magSf_.size();
+    std::ostream& log = host_.log();
+    DatFile& file = this->file("surfaceFieldValue");
+    std::vector<double> w;
+    if (!weightField_.empty()) {
+        int nc = 0;
+        w = patchValues(weightField_, nc);
+        if (nc != 1) {
+            throw std::runtime_error("function object " + name_ + ": weightField " + weightField_ +
+                                     " is not a scalar field");
+        }
+    }
+    struct Out {
+        std::string column, field;
+        int nc;
+        double v[3];
+    };
+    std::vector<Out> outs;
+    for (const auto& field : fields_) {
+        int nc = 0;
+        const std::vector<double> x = patchValues(field, nc);
+        if (nc == 0) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
+                                  "surfaceFieldValue: field " + field + " not found");
+            continue;
+        }
+        const bool normal = operation_ == "areaNormalAverage" || operation_ == "areaNormalIntegrate";
+        if (normal && nc != 3) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
+                                  operation_ + " needs a vector field");
+            continue;
+        }
+        Out o{operation_ + "(" + field + ")", field, normal ? 1 : nc, {0, 0, 0}};
+        // Sums over this processor's faces (in face order), then over all.
+        auto at = [&](std::size_t f, int c) {
+            return x[f * static_cast<std::size_t>(nc) + static_cast<std::size_t>(c)];
+        };
+        if (operation_ == "min" || operation_ == "max") {
+            for (int c = 0; c < nc; ++c) {
+                scalar m = operation_ == "min" ? kBig : -kBig;
+                for (std::size_t f = 0; f < nf; ++f) {
+                    m = operation_ == "min" ? std::min(m, static_cast<scalar>(at(f, c)))
+                                            : std::max(m, static_cast<scalar>(at(f, c)));
+                }
+                o.v[c] = operation_ == "min" ? parallel::min(m) : parallel::max(m);
+            }
+        } else if (normal) {
+            double num = 0;
+            for (std::size_t f = 0; f < nf; ++f) {
+                num += at(f, 0) * Sf_[3 * f] + at(f, 1) * Sf_[3 * f + 1] + at(f, 2) * Sf_[3 * f + 2];
+            }
+            num = parallel::sum(static_cast<scalar>(num));
+            o.v[0] = operation_ == "areaNormalAverage" ? num / area_ : num;
+        } else {
+            for (int c = 0; c < nc; ++c) {
+                double num = 0, den = 0;
+                for (std::size_t f = 0; f < nf; ++f) {
+                    const double xf = at(f, c), A = magSf_[f], wf = w.empty() ? 1.0 : w[f];
+                    if (operation_ == "sum") {
+                        num += xf;
+                    } else if (operation_ == "sumMag") {
+                        num += std::abs(xf);
+                    } else if (operation_ == "average") {
+                        num += xf;
+                        den += 1;
+                    } else if (operation_ == "areaAverage" || operation_ == "CoV") {
+                        num += A * xf;
+                        den += A;
+                    } else if (operation_ == "areaIntegrate") {
+                        num += A * xf;
+                    } else if (operation_ == "weightedSum") {
+                        num += wf * xf;
+                    } else if (operation_ == "weightedAverage") {
+                        num += wf * xf;
+                        den += wf;
+                    } else if (operation_ == "weightedAreaAverage") {
+                        num += wf * A * xf;
+                        den += wf * A;
+                    } else if (operation_ == "weightedAreaIntegrate") {
+                        num += wf * A * xf;
+                    }
+                }
+                num = parallel::sum(static_cast<scalar>(num));
+                den = parallel::sum(static_cast<scalar>(den));
+                double r = den != 0 ? num / den : num;
+                if (operation_ == "CoV") {
+                    const double mean = r;
+                    double s2 = 0;
+                    for (std::size_t f = 0; f < nf; ++f) s2 += magSf_[f] * (at(f, c) - mean) * (at(f, c) - mean);
+                    s2 = parallel::sum(static_cast<scalar>(s2));
+                    r = std::sqrt(s2 / den) / mean;
+                }
+                o.v[c] = r;
+            }
+        }
+        for (double& v : o.v) v *= scaleFactor_;
+        outs.push_back(o);
+    }
+    if (!headerWritten_) {
+        const int P = file.precision();
+        file.os() << "# Region type : " << padLeft("patch", P - 3) << " " << p.name << "\n";
+        file.headerValue("Faces", std::to_string(nFaces_));
+        file.headerValue("Area", file.fmt(area_));
+        file.headerValue("Scale factor", file.fmt(scaleFactor_));
+        if (!weightField_.empty()) file.headerValue("Weight field", weightField_);
+        std::vector<std::string> cols;
+        for (const auto& o : outs) cols.push_back(o.column);
+        file.columnsUnpadded(cols);
+        headerWritten_ = true;
+    }
+    if (log_) {
+        log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
+            << "\n    total area    = " << host_.num(area_) << "\n\n";
+    }
+    file.time(host_.timeName());
+    for (const auto& o : outs) {
+        if (o.nc == 1) {
+            file << o.v[0];
+        } else {
+            file << Vec3(o.v[0], o.v[1], o.v[2]);
+        }
+        if (log_) {
+            log << "    " << operation_ << "(" << p.name << ") of " << o.field << " = ";
+            if (o.nc == 1) {
+                log << host_.num(o.v[0]) << "\n";
+            } else {
+                log << "(" << host_.num(o.v[0]) << " " << host_.num(o.v[1]) << " " << host_.num(o.v[2]) << ")\n";
+            }
+        }
+    }
+    file.endRow();
+    if (log_) log << "\n";
+}
+
+// ============================================================== fieldAverage
+
+FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string file = dict.sourceName();
+    const std::string scope = "functions/" + name_;
+    const io::Entry* fe = dict.findEntry("fields");
+    if (!fe || !fe->isStream()) throw std::runtime_error(dict.path() + ": fields ( <field> { ... } ... ) expected");
+    // fields ( U { mean on; prime2Mean on; base time; } p { ... } )
+    std::string text = io::toString(fe->stream());
+    const auto a = text.find('('), b = text.rfind(')');
+    if (a == std::string::npos || b == std::string::npos || b < a) {
+        throw std::runtime_error(dict.path() + ": fields ( <field> { ... } ... ) expected");
+    }
+    const io::Dictionary fields = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/fields");
+    io::notices().ignored(dict, "restartOnRestart", "averaging always starts with the run");
+    io::notices().ignored(dict, "restartOnOutput", "averages are not reset at write times");
+    io::notices().ignored(dict, "periodicRestart", "averages are not reset periodically");
+    for (const io::Entry* e : fields.entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        Item it;
+        it.field = e->keyword();
+        it.mean = d.getOrDefault<bool>("mean", true);
+        it.prime2Mean = d.getOrDefault<bool>("prime2Mean", false);
+        const std::string base = d.getOrDefault<std::string>("base", "time");
+        if (base != "time" && base != "iteration")
+            throw std::runtime_error(d.path() + ": base " + base + " (time or iteration)");
+        it.timeBase = base == "time";
+        if (d.found("window")) {
+            io::refuse("fieldAverageWindow",
+                       "functions/" + name_ + "/fields/" + it.field + ": windowed averages are not implemented yet");
+        }
+        // prime2Mean needs the mean.
+        if (it.prime2Mean) it.mean = true;
+        const fv::volScalarField* s = scalarField(it.field);
+        const fv::volVectorField* v = s ? nullptr : vectorField(it.field);
+        if (!s && !v) {
+            io::notices().ignored(file, scope + "/fields/" + it.field,
+                                  "fieldAverage: field " + it.field + " not found");
+            continue;
+        }
+        it.vector = v != nullptr;
+        const fv::FvContext& ctx = host.context();
+        if (it.vector) {
+            it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
+            if (it.prime2Mean) {
+                it.vPrime2Diag =
+                    std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
+                it.vPrime2Off =
+                    std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
+            }
+        } else {
+            it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
+            if (it.prime2Mean) {
+                it.sPrime2 =
+                    std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
+            }
+        }
+        items_.push_back(std::move(it));
+    }
+    if (host.startTime() > 0) {
+        io::notices().approximated(file, scope,
+                                   "fieldAverage starts averaging at the start time of this run; averages stored by "
+                                   "an earlier run are not continued");
+    }
+    if (log_) {
+        host.log() << "fieldAverage " << name_ << ":\n    Starting averaging for fields:\n";
+        for (const auto& it : items_) {
+            host.log() << "        " << it.field << ": starting averaging at time " << host.startTimeName() << "\n";
+        }
+        host.log() << "\n";
+    }
+}
+
+void FieldAverage::execute() {
+    const double dt = host_.deltaT();
+    for (auto& it : items_) {
+        ++it.count;
+        it.totalTime += dt;
+        // Weights of the old average and the new value.
+        const double beta = it.timeBase ? dt / it.totalTime : 1.0 / static_cast<double>(it.count);
+        const scalar a = static_cast<scalar>(1 - beta), b = static_cast<scalar>(beta);
+        if (it.vector) {
+            const fv::volVectorField& x = *vectorField(it.field);
+            averageVector(x.internal().size(), a, b, x.internal().data(), it.vMean->internal().data(),
+                          it.vPrime2Diag ? it.vPrime2Diag->internal().data() : nullptr,
+                          it.vPrime2Off ? it.vPrime2Off->internal().data() : nullptr);
+            averageVector(x.boundary().size(), a, b, x.boundary().data(), it.vMean->boundary().data(),
+                          it.vPrime2Diag ? it.vPrime2Diag->boundary().data() : nullptr,
+                          it.vPrime2Off ? it.vPrime2Off->boundary().data() : nullptr);
+        } else {
+            const fv::volScalarField& x = *scalarField(it.field);
+            averageScalar(x.internal().size(), a, b, x.internal().data(), it.sMean->internal().data(),
+                          it.sPrime2 ? it.sPrime2->internal().data() : nullptr);
+            averageScalar(x.boundary().size(), a, b, x.boundary().data(), it.sMean->boundary().data(),
+                          it.sPrime2 ? it.sPrime2->boundary().data() : nullptr);
+        }
+    }
+}
+
+void FieldAverage::write() {
+    if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
+    for (auto& it : items_) {
+        const auto dims = solvers::dimensions(0, 0, 0);
+        if (it.vector) {
+            writeField(solvers::toFieldData(*it.vMean, solvers::dimensions(0, 1, -1)));
+            if (it.vPrime2Diag) {
+                // symmTensor XX XY XZ YY YZ ZZ from the diagonal and
+                // off-diagonal vectors.
+                io::FieldData d = solvers::toFieldData(*it.vPrime2Diag, solvers::dimensions(0, 2, -2));
+                const io::FieldData o = solvers::toFieldData(*it.vPrime2Off, solvers::dimensions(0, 2, -2));
+                auto merge = [](const std::vector<double>& dg, const std::vector<double>& od) {
+                    std::vector<double> r;
+                    r.reserve(2 * dg.size());
+                    for (std::size_t i = 0; i + 2 < dg.size(); i += 3) {
+                        r.insert(r.end(), {dg[i], od[i], od[i + 1], dg[i + 1], od[i + 2], dg[i + 2]});
+                    }
+                    return r;
+                };
+                d.name = it.field + "Prime2Mean";
+                d.className = "volSymmTensorField";
+                d.nComponents = 6;
+                d.internal = merge(d.internal, o.internal);
+                for (std::size_t p = 0; p < d.patches.size(); ++p) {
+                    if (d.patches[p].hasValue) d.patches[p].value = merge(d.patches[p].value, o.patches[p].value);
+                }
+                writeField(d);
+            }
+        } else {
+            // Dimensions of the averaged field are not tracked here: use the
+            // ones of p-like (kinematic) and generic scalars alike.
+            const bool isP = it.field == host_.p().name();
+            const auto sd = isP ? solvers::dimensions(0, 2, -2) : dims;
+            writeField(solvers::toFieldData(*it.sMean, sd));
+            if (it.sPrime2) writeField(solvers::toFieldData(*it.sPrime2, sd));
+        }
+    }
+}
+
+// ============================================================== vorticity, Q
+
+VelocityGradientField::VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q)
+    : FunctionObject(host, std::move(name), dict), Q_(Q) {
+    UName_ = dict.getOrDefault<std::string>(Q ? "U" : "field", host.U().name());
+    if (!Q && dict.found("U")) UName_ = dict.get<std::string>("U");
+    resultName_ = dict.getOrDefault<std::string>("result", Q ? "Q" : "vorticity");
+    if (UName_ != host.U().name()) {
+        throw std::runtime_error("function object " + name_ + ": field " + UName_ + " is not a velocity field here");
+    }
+}
+
+void VelocityGradientField::write() {
+    const fv::volVectorField& U = host_.U();
+    const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    if (log_)
+        host_.log() << (Q_ ? "Q " : "vorticity ") << name_ << " write:\n    writing field " << resultName_ << "\n\n";
+    if (Q_) {
+        fv::volScalarField q(host_.context(), resultName_, scalar(0), "calculated");
+        curlOrQ(G.internal().size(), G.internal().data(), nullptr, q.internal().data());
+        curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q.boundary().data());
+        writeField(solvers::toFieldData(q, solvers::dimensions(0, 0, -2)));
+    } else {
+        fv::volVectorField c(host_.context(), resultName_, Vec3{}, "calculated");
+        curlOrQ(G.internal().size(), G.internal().data(), c.internal().data(), nullptr);
+        curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
+        writeField(solvers::toFieldData(c, solvers::dimensions(0, 0, -1)));
+    }
+}
+
+}  // namespace vela::functionObjects

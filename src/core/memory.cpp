@@ -154,6 +154,10 @@ void* allocateImpl(std::size_t bytes) {
     const std::size_t rounded = (bytes + 255) / 256 * 256;
     void* p = std::aligned_alloc(256, rounded);
     if (!p) throw std::bad_alloc();
+    // Debugging aid: VELA_POISON_ALLOC=1 fills new memory with all-ones
+    // bytes (NaN as floating point), so reads of unset values show up.
+    static const bool poison = std::getenv("VELA_POISON_ALLOC") != nullptr;
+    if (poison) std::memset(p, 0xff, rounded);
     return p;
 #endif
 }

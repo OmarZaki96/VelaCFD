@@ -504,9 +504,7 @@ PatchFieldSpec<scalar> freestreamPressureSpec(const FvContext& ctx, label patchi
 FreestreamVelocityPatchField::FreestreamVelocityPatchField(const FvContext& ctx, label patchi,
                                                            const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, freestreamVelocitySpec(ctx, patchi, spec), "freestreamVelocity") {
-    io::notices().approximated(*spec.dict, "freestreamValue",
-                               "freestreamVelocity blends by the face velocity direction; this blend does not yet "
-                               "reproduce OpenFOAM's iteration history (same type of condition, different path)");
+    if (const io::Entry* e = spec.dict->findEntry("freestreamValue")) e->markUsed();
 }
 
 void FreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {

@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   processes into one dense solve (one gather per V-cycle instead of an
   iterative solve over processes), matrix products overlap the halo
   exchange with computation, and staged halo buffers are pinned.
+- Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
+  `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
+  validated against OpenFOAM v1912 (`docs/function-objects.md`).
 - Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
   (`docs/parallel.md`). Processor patches are coupled patches with ghost
   cells filled by the halo exchange (OpenFOAM's processorFvPatch weights
@@ -45,6 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cached in `<case>/dynamicCode`, and validated against OpenFOAM v1912 by
   `tests/coded/openfoam_validation.sh` (`docs/coded.md`).
   `VELA_ALLOW_SYSTEM_OPERATIONS=0` refuses them.
+- `codedMixed` boundary conditions and the `scalarCodedSource` and
+  `vectorCodedSource` fvOptions (`codeAddSup`, `codeSetValue`/
+  `codeConstrain`, `codeCorrect`), compiled the same way.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
@@ -53,6 +59,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mixed` velocity conditions are no longer assignable in the pressure
+  equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
+  velocity now matches OpenFOAM to round-off instead of about 1%. This also
+  makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
+  validation), so it is no longer reported as approximated.
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
@@ -136,6 +147,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
   30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
   restores multicolour sweeps.
+- Faces of `empty` patches (about half of all faces in a 2D case) are no
+  longer evaluated: empty patch conditions set no values or coefficients,
+  and face loops stop before a trailing empty patch (the usual blockMesh
+  layout). Patch function objects (forces, ...) skip empty patches, as
+  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
+  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
+  unset value is read.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.

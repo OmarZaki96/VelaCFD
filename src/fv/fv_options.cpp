@@ -554,7 +554,8 @@ std::vector<std::string> supportedFvOptionTypes() {
             "scalarFixedValueConstraint", "vectorFixedValueConstraint",
             "meanVelocityForce",          "limitVelocity",
             "velocityDampingConstraint",  "explicitPorositySource",
-            "actuationDiskSource",        "rotorDisk"};
+            "actuationDiskSource",        "rotorDisk",
+            "scalarCodedSource",          "vectorCodedSource"};
 }
 
 FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
