@@ -176,8 +176,8 @@ fluid) = alphaEff snGrad(he) on the wall patches (or `patches`), alphaEff
 the energy variable's diffusivity (alpha = kappa/Cp for the enthalpy,
 Cp/Cv alpha for the internal energy; with a RAS model, Cp/Cv (alpha +
 alphat), alphat as stored at that time), and `wallHeatFlux.dat` with the
-minimum, maximum and integral (W) per patch. There is no radiation model,
-so `qr` is ignored with a notice. `MachNo` writes `Ma` = |U| / sqrt(gamma
+minimum, maximum and integral (W) per patch. With a radiation model the
+radiative flux `qr` (or the field named by `qr`) is subtracted. `MachNo` writes `Ma` = |U| / sqrt(gamma
 / psi) on cells and patches. Both need a compressible solver.
 
 ## fieldMinMax

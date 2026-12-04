@@ -423,6 +423,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
     if (thermo_ && name == thermo_->he().name()) return &thermo_->he();
     if (name == "K" && K_) return K_.get();
     if (alphat_ && name == alphat_->name()) return alphat_.get();
+    if (radiation_ && name == "qr") return &radiation_->qr();
     return nullptr;
 }
 
@@ -844,7 +845,8 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                                 schemes_.grad("grad(" + hn + ")"));
     }
     addEnergySource(E);
-    fvOptions_->addSup(E);  // == fvOptions(rho, he)
+    if (radiation_) radiation_->addSh(E);  // == radiation->Sh(thermo, he)
+    fvOptions_->addSup(E);                 // == fvOptions(rho, he)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", hn, transient_ && finalIter);
     if (alpha > 0) E.relax(static_cast<scalar>(alpha));
     fvOptions_->constrain(E);
@@ -852,6 +854,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
+    if (radiation_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
@@ -1918,6 +1921,9 @@ void CompressibleSolver::writeFieldsRho() {
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
     if (functionObjects_) {
         for (auto& f : functionObjects_->writeData()) data.push_back(std::move(f));
+    }
+    if (radiation_) {
+        for (auto& f : radiation_->writeData()) data.push_back(std::move(f));
     }
     std::vector<const io::FieldData*> ptrs;
     for (const auto& f : data) ptrs.push_back(&f);

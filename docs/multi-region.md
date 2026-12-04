@@ -22,7 +22,7 @@ tutorial after `splitMeshRegions -cellZones`):
 | `constant/regionProperties` | `regions ( fluid (bottomWater topAir) solid (heater leftSolid ...) );` |
 | `constant/<region>/polyMesh` | the region's mesh |
 | `constant/<region>/thermophysicalProperties` | `heSolidThermo` (solids), `heRhoThermo` (fluids) |
-| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model; radiation must be `none` |
+| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model and radiation (`P1`, see [heat-transfer.md](heat-transfer.md#radiation)); solids: radiation must be `none` |
 | `constant/g`, `constant/hRef` | gravity and the reference height, shared by all fluid regions |
 | `<time>/<region>/T`, `p`; fluids also `U`, `p_rgh` and the turbulence fields | the region's fields (written back the same way, fluids with `phi`) |
 | `system/<region>/fvSchemes`, `fvSolution` | the region's schemes, solvers (`h`, `hFinal`, fluids `rho`, `U`, `p_rgh`, ...), `SIMPLE`/`PIMPLE` and relaxation |
@@ -171,8 +171,8 @@ is refused in decomposed runs for now.
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
-above), and `constantHeatTransfer` in decomposed runs; radiation (`qr` in the coupled condition, a
-`radiationModel` in a fluid); `kappaMethod` other than the region's own
+above), and `constantHeatTransfer` in decomposed runs; radiation in solids (`opaqueSolid`), `qr`/`qrNbr` in the coupled condition and radiation models
+other than P1 in fluids; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler. Fluid
 regions support what the buoyant solvers do (see

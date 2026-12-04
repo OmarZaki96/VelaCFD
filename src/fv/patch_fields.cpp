@@ -631,6 +631,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestreamVelocity",
             "freestreamPressure",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
+            "MarshakRadiation (P1 radiation)",
+            "MarshakRadiationFixedTemperature (P1 radiation)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -758,6 +760,16 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                                  "(chtMultiRegionSimpleFoam, chtMultiRegionFoam)");
         // As OpenFOAM's constructor without refValue: the value, zero
         // gradient, value fraction 1; the solver sets the coefficients.
+        if (spec.refValue.empty()) {
+            spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
+            spec.refGradient = {FieldTraits<T>::uniform(0)};
+            spec.valueFraction = {scalar(1)};
+        }
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
+    if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature") {
+        // The incident radiation G of the P1 model: a mixed condition whose
+        // coefficients the radiation model sets (vela/solvers/radiation.hpp).
         if (spec.refValue.empty()) {
             spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
             spec.refGradient = {FieldTraits<T>::uniform(0)};
