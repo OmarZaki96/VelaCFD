@@ -79,6 +79,14 @@ public:
     // The fluid's thermophysical state in compressible solvers (T, psi, mu,
     // alpha), or null.
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
+    // -postProcess: fields are read from time directories, nothing is solved.
+    virtual bool postProcessing() const { return false; }
+    // Ends the run after this time step, writing the fields (runTimeControl).
+    virtual void requestStop() {}
+    // True for a field whose old-time level the solver keeps (one with a
+    // time derivative in its equations). OpenFOAM makes the old time of any
+    // other field when it is first asked for, so its first ddt is zero.
+    virtual bool keepsOldTime(const std::string& /*name*/) const { return false; }
     // Compressible solvers: the density and dynamic viscosity fields, and
     // fvm::ddt(rho, psi) added to a scalar equation (the solver's ddt
     // scheme and old density levels).
@@ -176,6 +184,9 @@ public:
     virtual void write() {}
     // Called once after the last time step.
     virtual void end() {}
+    // Called after every completed time step, once all objects have
+    // executed and written (old-time levels of ddt).
+    virtual void afterStep() {}
     // Fields the solver writes with its own fields at write times
     // (scalarTransport's field).
     virtual std::vector<io::FieldData> writeData() const { return {}; }

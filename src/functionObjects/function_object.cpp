@@ -379,6 +379,7 @@ void FunctionObjectList::execute() {
         if (it->executeControl.check(host_)) it->fo->execute();
         if (it->writeControl.check(host_)) it->fo->write();
     }
+    for (auto& it : items_) it->fo->afterStep();
 }
 
 void FunctionObjectList::end() {
@@ -407,29 +408,37 @@ std::vector<std::string> availableTypes() {
                                   "Q",
                                   "add",
                                   "components",
+                                  "continuityError",
+                                  "ddt",
+                                  "ddt2",
                                   "derivedFields",
                                   "div",
                                   "enstrophy",
                                   "fieldAverage",
                                   "fieldMinMax",
+                                  "flux",
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
                                   "grad",
                                   "lambVector",
+                                  "patchProbes",
                                   "mag",
                                   "magSqr",
                                   "pressure",
                                   "probes",
                                   "readFields",
                                   "residuals",
+                                  "runTimeControl",
                                   "scalarTransport",
                                   "sets",
                                   "solverInfo",
                                   "streamLine",
                                   "subtract",
                                   "surfaceFieldValue",
+                                  "surfaceInterpolate",
                                   "surfaces",
+                                  "timeInfo",
                                   "turbulenceFields",
                                   "volFieldValue",
                                   "vorticity",
@@ -438,12 +447,22 @@ std::vector<std::string> availableTypes() {
                                   "writeCellCentres",
                                   "writeCellVolumes",
                                   "writeObjects",
-                                  "yPlus"};
+                                  "yPlus",
+                                  "zeroGradient"};
     return t;
 }
 
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
                                        const io::Dictionary& dict) {
+    if (type == "patchProbes") return std::make_unique<Probes>(host, name, dict, true);
+    if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
+    if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
+    if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
+    if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);
+    if (type == "surfaceInterpolate") return std::make_unique<SurfaceInterpolate>(host, name, dict);
+    if (type == "flux") return std::make_unique<Flux>(host, name, dict);
+    if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
+    if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
