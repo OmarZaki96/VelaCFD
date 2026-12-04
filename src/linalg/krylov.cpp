@@ -3,6 +3,7 @@
 #include "vela/linalg/krylov.hpp"
 
 #include <cmath>
+#include <cstdlib>
 
 #include "detail.hpp"
 #include "device_loop.hpp"
@@ -98,6 +99,73 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
                 }
             });
     }
+}
+
+// Gauss-Seidel sweeps without one launch per colour (VELA_SMOOTH_BLOCK_GS,
+// default on; not for matrices with halo columns or decomposed runs).
+bool blockLocalSmoothing(const LduMatrix& A) {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_SMOOTH_BLOCK_GS");
+        return e ? std::atoi(e) != 0 : true;
+    }();
+    return on && !dist::active() && A.addressing().nHalo() == 0;
+}
+
+// One (symmetric: forward then backward) Gauss-Seidel sweep of every
+// component as a single kernel. Each thread block sweeps the colours of its
+// own range of BlockContext::maxThreads cells with barriers in between and
+// reads neighbours in other blocks from xIn (Jacobi coupling across blocks).
+// Only xOut is written, so the result does not depend on block order; the
+// rows of a block are contiguous, so their coefficients are read coalesced
+// and the backward pass finds them in cache.
+void blockLocalSweepComponents(const LduMatrix& A, const Components& C, const label* color, label nColors,
+                               scalar* const (&xIn)[maxComponents], scalar* const (&xOut)[maxComponents],
+                               bool symmetric) {
+    const LduMatrixView M = A.view();
+    const label n = M.addr.nCells;
+    constexpr label B = BlockContext::maxThreads;
+    const int nc = C.n;
+    const int* active = C.active;
+    const scalar* b0 = C.b[0];
+    const scalar* b1 = C.b[1];
+    const scalar* b2 = C.b[2];
+    const scalar* d0 = C.diag[0];
+    const scalar* d1 = C.diag[1];
+    const scalar* d2 = C.diag[2];
+    const scalar* i0 = xIn[0];
+    const scalar* i1 = xIn[1];
+    const scalar* i2 = xIn[2];
+    scalar* o0 = xOut[0];
+    scalar* o1 = xOut[1];
+    scalar* o2 = xOut[2];
+    const label passes = symmetric ? 2 * nColors : nColors;
+    parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
+        const label lo = j * B, hi = lo + B < n ? lo + B : n;
+        const scalar* in[maxComponents] = {i0, i1, i2};
+        scalar* out[maxComponents] = {o0, o1, o2};
+        const scalar* bb[maxComponents] = {b0, b1, b2};
+        const scalar* dd[maxComponents] = {d0, d1, d2};
+        ctx.forEach(hi - lo, [&](label i) {
+            for (int d = 0; d < nc; ++d) out[d][lo + i] = in[d][lo + i];
+        });
+        for (label p = 0; p < passes; ++p) {
+            const label k = p < nColors ? p : 2 * nColors - 1 - p;
+            ctx.forEach(hi - lo, [&](label i) {
+                const label c = lo + i;
+                if (color[c] != k) return;
+                scalar s[maxComponents] = {};
+                for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
+                    const label col = M.addr.rowCols[e];
+                    const scalar a = M.rowCoeff(e);
+                    const bool local = col >= lo && col < hi;
+                    for (int d = 0; d < nc; ++d) s[d] += a * (local ? out[d][col] : in[d][col]);
+                }
+                for (int d = 0; d < nc; ++d) {
+                    if (active[d]) out[d][c] = (bb[d][c] - s[d]) / dd[d][c];
+                }
+            });
+        }
+    });
 }
 
 // Device state of a component solve.
@@ -531,10 +599,37 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     std::vector<const void*> key{st,      &A.addressing(), M.diag,
                                  M.upper, M.lower,         reinterpret_cast<const void*>(std::size_t(nc))};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
+    const bool blockLocal = blockLocalSmoothing(A);
+    scalar* xa[maxComponents] = {};
+    scalar* xb[maxComponents] = {};
+    if (blockLocal) {
+        for (int d = 0; d < nc; ++d) {
+            ensureSize(work_[d], A.nCells());
+            xa[d] = xs[d].data();
+            xb[d] = work_[d].data();
+            key.push_back(xb[d]);
+        }
+    }
+    const Coloring& col = A.addressing().coloring();
     dev_->loop.run(key, [&](const LoopControl& ctl) {
-        for (label k = 0; k < nSweeps; ++k) {
-            gaussSeidelSweepComponents(A, C, true);
-            if (symmetric) gaussSeidelSweepComponents(A, C, false);
+        if (blockLocal) {
+            // Alternate between x and the work vectors; an odd number of
+            // sweeps copies the result back.
+            for (label k = 0; k < nSweeps; ++k) {
+                if (k % 2 == 0) {
+                    blockLocalSweepComponents(A, C, col.color.data(), col.nColors, xa, xb, symmetric);
+                } else {
+                    blockLocalSweepComponents(A, C, col.color.data(), col.nColors, xb, xa, symmetric);
+                }
+            }
+            if (nSweeps % 2 == 1) {
+                for (int d = 0; d < nc; ++d) copy(xs[d], cspan(work_[d].span()));
+            }
+        } else {
+            for (label k = 0; k < nSweeps; ++k) {
+                gaussSeidelSweepComponents(A, C, true);
+                if (symmetric) gaussSeidelSweepComponents(A, C, false);
+            }
         }
         residualMagsComponents(A, C, &st->sums);
         componentFinish(st, nc, nSweeps, cv, ctl);

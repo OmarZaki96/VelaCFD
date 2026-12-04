@@ -139,6 +139,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenFOAM, where they have no faces. Results are unchanged; on the CPU
   backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
   unset value is read.
+- smoothSolver's Gauss-Seidel smoothers sweep block-locally as well: one
+  kernel per (symmetric) sweep of all velocity components instead of one per
+  colour and direction, with the rows of each 512-cell block read once.
+  Blocks are coupled Jacobi-style, so a solve can take one more sweep.
+  `VELA_SMOOTH_BLOCK_GS=0` restores multicolour sweeps; decomposed runs
+  keep them.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.

@@ -60,6 +60,7 @@ private:
                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
                    const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
     Array<scalar> r_, tmp_;
+    Array<scalar> work_[3];  // block-local sweeps alternate x with these
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 
