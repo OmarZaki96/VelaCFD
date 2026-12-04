@@ -7,9 +7,11 @@
 #include <cmath>
 #include <cstdlib>
 #include <functional>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 
 #include "detail.hpp"
 #include "device_loop.hpp"
@@ -35,6 +37,17 @@ constexpr label maxDenseCoarsest = 1024;
 // (O(n^3), recomputed every solve) negligible.
 constexpr label gpuCoarsestTarget = 128;
 constexpr label fusedCoarsestTarget = 32;
+
+// Decomposed runs: cells over all processes at or below which a level is
+// gathered onto every process (processor agglomeration, see gamg.hpp;
+// VELA_GAMG_AGGLOMERATE_CELLS, 0 disables).
+label agglomerateCells() {
+    static const label t = [] {
+        const char* e = std::getenv("VELA_GAMG_AGGLOMERATE_CELLS");
+        return e ? static_cast<label>(std::atol(e)) : label(32768);
+    }();
+    return t;
+}
 // Mixed precision only means something in double-precision builds.
 constexpr bool mixedAvailable = !std::is_same_v<scalar, float>;
 
@@ -828,6 +841,26 @@ struct GAMGHierarchy::Level {
     Array<float> xf, bf, rf, tf, qf;
 };
 
+// The gathered coarse level of a decomposed run and the serial hierarchy
+// below it (processor agglomeration).
+struct GAMGHierarchy::Agglomerated {
+    label N = 0;       // cells over all processes
+    label offset = 0;  // global index of this process's first cell
+    // This process's entries in gathering order: kind 0 diagonal (index =
+    // cell), 1 face upper coefficient, 2 face lower coefficient (index =
+    // face), 3 interface entry (index = row entry k, value upper[e] * w,
+    // times the donor weight for an interpolated halo slot).
+    std::vector<std::pair<int, label>> local;
+    std::vector<scalar> localWeight;  // donor weight of each local entry (1 unless interpolated)
+    // Gathered entries (all processes, rank order): destination 0 diagonal,
+    // 1 upper, 2 lower of the gathered matrix, and its index there.
+    std::vector<std::pair<int, label>> dest;
+    std::unique_ptr<LduAddressing> addr;
+    LduMatrix A;
+    std::unique_ptr<GAMGHierarchy> inner;
+    Array<scalar> x, b;
+};
+
 GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
 GAMGHierarchy::~GAMGHierarchy() = default;
 
@@ -839,6 +872,9 @@ const LduMatrix& GAMGHierarchy::matrix(label l) const { return l == 0 ? *fine_ :
 
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     levels_.clear();
+    agglomerated_ = false;
+    aggFaceAreas_.clear();
+    agg_.reset();
     fineAddr_ = &A.addressing();
     levels_.push_back(std::make_unique<Level>());
 
@@ -906,6 +942,17 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         return x > 0;
     };
     while (static_cast<label>(levels_.size()) < controls_.maxLevels) {
+        if (dist::active() && dist::gatherHook() && levels_.size() > 1 && agglomerateCells() > 0) {
+            scalar total = static_cast<scalar>(nFine);
+            globalSumInPlace(&total);  // the same decision on every process
+            if (total <= static_cast<scalar>(agglomerateCells())) {
+                agglomerated_ = true;
+                // Summed face areas of this level, so that the gathered
+                // hierarchy keeps agglomerating on face area (faceAreaPair).
+                if (areaWeights) aggFaceAreas_.assign(weight.begin(), weight.begin() + lower.size());
+                break;
+            }
+        }
         const bool want = nFine > target;
         if (!dist::active() && !want) break;
         const bool withIfc = levels_.size() == 1 && !ifEntry.empty();
@@ -1133,6 +1180,11 @@ void GAMGHierarchy::updateCoarsest() {
     // V-cycle); if that is too large, solved iteratively over all
     // processes, with the processor coupling.
     gatherN_ = 0;
+    if (agglomerated_) {
+        coarseDenseN_ = 0;
+        setupAgglomerated();
+        return;
+    }
     if (dist::active() && setupGatheredCoarsest()) {
         coarseDenseN_ = 0;
         return;
@@ -1236,10 +1288,18 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     }
     if (N > maxDenseCoarsest) return false;  // same decision on every process
 
-    // Global index of the cell behind each halo slot: the halo exchange of
-    // the global indices of the own cells (exact in floating point).
+    // The cells behind each halo slot in global numbering: from the halo
+    // exchange's slot donors (interpolated AMI slots have several), else
+    // the halo exchange of the global indices of the own cells (exact in
+    // floating point).
+    std::vector<std::vector<std::pair<long long, scalar>>> slotDonors;
+    if (ad.nHalo() > 0 && ad.haloExchange()) {
+        std::vector<long long> gid(static_cast<std::size_t>(n));
+        for (label c = 0; c < n; ++c) gid[c] = offset + c;
+        slotDonors = ad.haloExchange()->slotDonors(gid);
+    }
     std::vector<scalar> haloIdx;
-    if (ad.nHalo() > 0) {
+    if (ad.nHalo() > 0 && slotDonors.empty()) {
         std::vector<scalar> gi(static_cast<std::size_t>(n));
         for (label c = 0; c < n; ++c) gi[c] = static_cast<scalar>(offset + c);
         Array<scalar> g(gi);
@@ -1266,8 +1326,14 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
                 const label e = ad.hostRowEntries()[k];
                 if (e < ad.nFaces()) continue;
                 const label j = ad.hostRowCols()[k];
+                const scalar v = up[e] * (rw.empty() ? scalar(1) : rw[k]);
+                if (j >= n && !slotDonors.empty()) {
+                    for (const auto& [g, w] : slotDonors.at(static_cast<std::size_t>(j - n)))
+                        add(offset + c, static_cast<label>(g), v * w);
+                    continue;
+                }
                 const label col = j < n ? offset + j : static_cast<label>(std::llround(haloIdx[j - n]));
-                add(offset + c, col, up[e] * (rw.empty() ? scalar(1) : rw[k]));
+                add(offset + c, col, v);
             }
         }
     }
@@ -1323,6 +1389,198 @@ void GAMGHierarchy::solveGatheredCoarsest() {
     gatheredMatVec(n, gatherN_, gatherInv_.data(), gatherB_.data(), lev.x.data());
 }
 
+void GAMGHierarchy::setupAgglomerated() {
+    const label L = static_cast<label>(levels_.size()) - 1;
+    const LduMatrix& A = matrix(L);
+    const LduAddressing& ad = A.addressing();
+    const label n = A.nCells();
+    const bool asym = fine_->asymmetric();
+    if (!agg_) {
+        // Structure (once per agglomeration): global numbering, this
+        // process's entries, and where each gathered entry goes.
+        agg_ = std::make_unique<Agglomerated>();
+        Agglomerated& G = *agg_;
+        std::vector<int> counts;
+        dist::gatherHook()(std::vector<scalar>(static_cast<std::size_t>(n)), &counts);
+        const int me = dist::rank();
+        for (std::size_t r = 0; r < counts.size(); ++r) {
+            if (static_cast<int>(r) < me) G.offset += counts[r];
+            G.N += counts[r];
+        }
+        // The cells behind each halo slot in global numbering: the halo
+        // exchange's slot donors (interpolated AMI slots have several), else
+        // the global index of the cell behind it (exact in floating point).
+        std::vector<std::vector<std::pair<long long, scalar>>> slotDonors;
+        if (ad.nHalo() > 0 && ad.haloExchange()) {
+            std::vector<long long> gid(static_cast<std::size_t>(n));
+            for (label c = 0; c < n; ++c) gid[c] = G.offset + c;
+            slotDonors = ad.haloExchange()->slotDonors(gid);
+        }
+        std::vector<scalar> haloIdx;
+        if (ad.nHalo() > 0 && slotDonors.empty()) {
+            std::vector<scalar> gi(static_cast<std::size_t>(n));
+            for (label c = 0; c < n; ++c) gi[c] = static_cast<scalar>(G.offset + c);
+            Array<scalar> g(gi);
+            ad.updateHalo(g.data());
+            haloIdx.resize(static_cast<std::size_t>(ad.nHalo()));
+            mem::copyBackendToHost(haloIdx.data(), ad.view().halo, sizeof(scalar) * haloIdx.size());
+        }
+        // Face-area weights: the level's own faces carry their summed areas;
+        // interface (processor) entries, whose areas were not tracked, the
+        // coefficient magnitude scaled to area units by the ratio of the two
+        // over the own faces (half per side, each pair being seen twice).
+        const bool areas = aggFaceAreas_.size() == static_cast<std::size_t>(ad.nFaces());
+        std::vector<scalar> up0(ad.nCoeffs());
+        if (ad.nCoeffs() > 0) mem::copyBackendToHost(up0.data(), A.upper().data(), sizeof(scalar) * up0.size());
+        scalar ratio = 1;
+        if (areas) {
+            double sa = 0, sc = 0;
+            for (label f = 0; f < ad.nFaces(); ++f) {
+                sa += aggFaceAreas_[f];
+                sc += std::abs(up0[f]);
+            }
+            // Summed over all processes: every process uses the same ratio.
+            scalar sums[2] = {static_cast<scalar>(sa), static_cast<scalar>(sc)};
+            dist::sumHook()(sums, 2);
+            ratio = sums[1] > 0 ? sums[0] / sums[1] : scalar(1);
+        }
+        std::vector<scalar> rc;  // (row, column, area weight) of each local entry, global numbering
+        auto add = [&](int kind, label index, label r, label c, scalar dw = 1) {
+            G.local.emplace_back(kind, index);
+            G.localWeight.push_back(dw);
+            rc.push_back(static_cast<scalar>(r));
+            rc.push_back(static_cast<scalar>(c));
+            scalar w = 0;
+            if (areas && kind == 1) w = aggFaceAreas_[index];
+            if (areas && kind == 3) w = scalar(0.5) * ratio * std::abs(up0[ad.hostRowEntries()[index]]) * dw;
+            rc.push_back(w);
+        };
+        for (label c = 0; c < n; ++c) add(0, c, G.offset + c, G.offset + c);
+        for (label f = 0; f < ad.nFaces(); ++f) {
+            const label lo = G.offset + ad.hostLower()[f], up = G.offset + ad.hostUpper()[f];
+            add(1, f, lo, up);
+            add(2, f, up, lo);
+        }
+        if (ad.hasInterfaces()) {
+            for (label c = 0; c < n; ++c) {
+                for (label k = ad.hostRowOffsets()[c]; k < ad.hostRowOffsets()[c + 1]; ++k) {
+                    if (ad.hostRowEntries()[k] < ad.nFaces()) continue;
+                    const label j = ad.hostRowCols()[k];
+                    if (j >= n && !slotDonors.empty()) {
+                        for (const auto& [g, w] : slotDonors.at(static_cast<std::size_t>(j - n)))
+                            add(3, k, G.offset + c, static_cast<label>(g), w);
+                        continue;
+                    }
+                    const label col = j < n ? G.offset + j : static_cast<label>(std::llround(haloIdx[j - n]));
+                    add(3, k, G.offset + c, col);
+                }
+            }
+        }
+        const std::vector<scalar> all = dist::gatherHook()(rc, nullptr);
+        // Faces of the gathered matrix in upper-triangular order; entries
+        // for the same pair of cells (several processor faces between two
+        // coarse cells) add up.
+        std::map<std::pair<label, label>, label> faceOf;
+        for (std::size_t i = 0; i + 2 < all.size(); i += 3) {
+            const label r = static_cast<label>(std::llround(all[i])), c = static_cast<label>(std::llround(all[i + 1]));
+            if (r != c) faceOf.emplace(std::make_pair(std::min(r, c), std::max(r, c)), 0);
+        }
+        std::vector<label> lower, upper;
+        lower.reserve(faceOf.size());
+        upper.reserve(faceOf.size());
+        for (auto& [key, f] : faceOf) {
+            f = static_cast<label>(lower.size());
+            lower.push_back(key.first);
+            upper.push_back(key.second);
+        }
+        G.dest.reserve(all.size() / 3);
+        std::vector<scalar> faceArea(lower.size(), 0);
+        for (std::size_t i = 0; i + 2 < all.size(); i += 3) {
+            const label r = static_cast<label>(std::llround(all[i])), c = static_cast<label>(std::llround(all[i + 1]));
+            if (r == c) {
+                G.dest.emplace_back(0, r);
+            } else {
+                const label f = faceOf.at(std::make_pair(std::min(r, c), std::max(r, c)));
+                G.dest.emplace_back(r < c ? 1 : 2, f);
+                faceArea[static_cast<std::size_t>(f)] += all[i + 2];
+            }
+        }
+        G.addr = std::make_unique<LduAddressing>(G.N, lower, upper);
+        if (areas) G.addr->setFaceAreas(std::move(faceArea));
+        G.A = LduMatrix(*G.addr);
+        if (asym) (void)G.A.lower();
+        G.inner = std::make_unique<GAMGHierarchy>(controls_);
+        G.x = Array<scalar>(G.N);
+        G.b = Array<scalar>(G.N);
+    }
+    Agglomerated& G = *agg_;
+
+    // Coefficients (every update): gather this process's values in the
+    // structure's order and assemble the gathered matrix.
+    std::vector<scalar> diag(n), up(ad.nCoeffs()), lo(ad.nFaces());
+    if (n > 0) mem::copyBackendToHost(diag.data(), A.diag().data(), sizeof(scalar) * n);
+    if (ad.nCoeffs() > 0) mem::copyBackendToHost(up.data(), A.upper().data(), sizeof(scalar) * ad.nCoeffs());
+    if (ad.nFaces() > 0) mem::copyBackendToHost(lo.data(), A.lower().data(), sizeof(scalar) * ad.nFaces());
+    const auto& rw = ad.hostRowWeights();
+    std::vector<scalar> v(G.local.size());
+    for (std::size_t i = 0; i < G.local.size(); ++i) {
+        const auto [kind, idx] = G.local[i];
+        switch (kind) {
+            case 0:
+                v[i] = diag[idx];
+                break;
+            case 1:
+                v[i] = up[idx];
+                break;
+            case 2:
+                v[i] = lo[idx];
+                break;
+            default:
+                v[i] = up[ad.hostRowEntries()[idx]] * (rw.empty() ? scalar(1) : rw[idx]) * G.localWeight[i];
+                break;
+        }
+    }
+    const std::vector<scalar> all = dist::gatherHook()(v, nullptr);
+    if (all.size() != G.dest.size()) throw std::logic_error("GAMG: gathered coarse level changed size");
+    const label nF = G.addr->nFaces();
+    std::vector<scalar> gd(static_cast<std::size_t>(G.N), 0), gu(static_cast<std::size_t>(nF), 0),
+        gl(static_cast<std::size_t>(nF), 0);
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        const auto [d, idx] = G.dest[i];
+        (d == 0 ? gd : d == 1 ? gu : gl)[static_cast<std::size_t>(idx)] += all[i];
+    }
+    if (G.N > 0) mem::copyHostToBackend(G.A.diag().data(), gd.data(), sizeof(scalar) * gd.size());
+    if (nF > 0) {
+        mem::copyHostToBackend(G.A.upper().data(), gu.data(), sizeof(scalar) * gu.size());
+        if (asym) mem::copyHostToBackend(G.A.lower().data(), gl.data(), sizeof(scalar) * gl.size());
+    }
+    const dist::LocalScope local;
+    G.inner->update(G.A);
+}
+
+namespace {
+void copySlice(label n, const scalar* from, scalar* to) {
+    parallel_for(n, VELA_LAMBDA(label i) { to[i] = from[i]; });
+}
+}  // namespace
+
+void GAMGHierarchy::solveAgglomerated() {
+    const label L = static_cast<label>(levels_.size()) - 1;
+    Level& lev = *levels_[L];
+    Agglomerated& G = *agg_;
+    const label n = nCells(L);
+    std::vector<scalar> b(static_cast<std::size_t>(n));
+    if (n > 0) mem::copyBackendToHost(b.data(), lev.b.data(), sizeof(scalar) * n);
+    const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
+    if (!all.empty()) mem::copyHostToBackend(G.b.data(), all.data(), sizeof(scalar) * all.size());
+    {
+        // Every process runs the same serial V-cycle on the gathered level.
+        const dist::LocalScope local;
+        G.inner->vcycle(G.x.span(), G.b.cspan(), cycleSymmetric_);
+    }
+    if (n > 0) copySlice(n, G.x.data() + G.offset, lev.x.data());
+}
+
 void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const {
     const label L = static_cast<label>(levels_.size()) - 1;
     const SolverControls& c = controls_;
@@ -1342,8 +1600,9 @@ void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPo
     nPre = symmetric ? std::max<label>(post, 1) : pre;
     nPost = symmetric ? nPre : post;
     // OpenFOAM scales every correction except the one from the coarsest
-    // level (where the factor is 1 for an exact coarse solve).
-    scale = !symmetric && controls_.scaleCorrection && (l == 0 || l < L - 1);
+    // level (where the factor is 1 for an exact coarse solve). An
+    // agglomerated coarsest level is one V-cycle, not exact: scaled too.
+    scale = !symmetric && controls_.scaleCorrection && (l == 0 || l < L - 1 || (agglomerated_ && l < L));
 }
 
 namespace {
@@ -1413,6 +1672,7 @@ void runCycle(const CycleSetup<V>& S, label l) {
 
 template <class V>
 void GAMGHierarchy::cycleIn(bool symmetric) {
+    cycleSymmetric_ = symmetric;
     const label nL = static_cast<label>(levels_.size());
     const label L = nL - 1;
     CycleSetup<V> S;
@@ -1471,7 +1731,9 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
     } else {
         // Only scalar cycles have an iterative coarsest level (mixed
         // precision needs the dense inverse).
-        if (gatherN_ > 0) {
+        if (agglomerated_) {
+            S.coarseSolve = [this] { solveAgglomerated(); };
+        } else if (gatherN_ > 0) {
             S.coarseSolve = [this] { solveGatheredCoarsest(); };
         } else
             S.coarseSolve = [this, L] {

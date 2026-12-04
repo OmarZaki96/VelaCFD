@@ -4,6 +4,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
+
+#include "vela/parallel/comm.hpp"
 
 namespace vela::functionObjects {
 
@@ -19,14 +22,53 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
     // Boundary faces whose patch values define the point values, and points
     // touching coupled faces.
     std::vector<char> patchFace(sz(nFaces - nInt), 0);
-    std::vector<char> patchPoint(sz(nPoints), 0), coupledPoint(sz(nPoints), 0);
+    std::vector<char> patchPoint(sz(nPoints), 0), coupledPoint(sz(nPoints), 0), procPoint(sz(nPoints), 0);
     for (const Patch& p : mesh.patches) {
         const bool coupled = isCoupledPatchType(p.type);
+        const bool proc = p.type == "processor";
         if (p.type == "empty") continue;
         for (label f = p.start; f < p.start + p.size; ++f) {
             const label* v = mesh.face(f);
-            for (label i = 0; i < mesh.faceSize(f); ++i) (coupled ? coupledPoint : patchPoint)[sz(v[i])] = 1;
+            for (label i = 0; i < mesh.faceSize(f); ++i) {
+                (proc ? procPoint : coupled ? coupledPoint : patchPoint)[sz(v[i])] = 1;
+            }
             if (!coupled) patchFace[sz(f - nInt)] = 1;
+        }
+    }
+
+    // Points on processor patches are shared with other processors: they
+    // are matched by their coordinates (decomposePar copies them exactly)
+    // and numbered by the sorted list of all shared points, so that every
+    // processor adds its contributions to the same entry. A shared point is
+    // a patch point if it is one on any processor.
+    std::vector<label> sharedLocal;  // this processor's shared points, by entry
+    if (parallel::nRanks() > 1) {
+        std::vector<scalar> mine;
+        for (label p = 0; p < nPoints; ++p) {
+            if (!procPoint[sz(p)]) continue;
+            const Vec3 x = mesh.points[sz(p)];
+            mine.insert(mine.end(), {x.x, x.y, x.z});
+        }
+        const std::vector<scalar> all = parallel::allGatherv(mine);
+        using Key = std::tuple<scalar, scalar, scalar>;
+        std::vector<Key> keys;
+        for (std::size_t i = 0; i + 2 < all.size(); i += 3) keys.emplace_back(all[i], all[i + 1], all[i + 2]);
+        std::sort(keys.begin(), keys.end());
+        keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
+        nShared_ = static_cast<label>(keys.size());
+        sharedEntry_.assign(sz(nPoints), -1);
+        std::vector<scalar> flags(keys.size(), 0);
+        for (label p = 0; p < nPoints; ++p) {
+            if (!procPoint[sz(p)]) continue;
+            const Vec3 x = mesh.points[sz(p)];
+            const auto it = std::lower_bound(keys.begin(), keys.end(), Key{x.x, x.y, x.z});
+            const label e = static_cast<label>(it - keys.begin());
+            sharedEntry_[sz(p)] = e;
+            if (patchPoint[sz(p)]) flags[sz(e)] = 1;
+        }
+        parallel::max(flags.data(), static_cast<int>(flags.size()));
+        for (label p = 0; p < nPoints; ++p) {
+            if (sharedEntry_[sz(p)] >= 0 && flags[sz(sharedEntry_[sz(p)])] > 0) patchPoint[sz(p)] = 1;
         }
     }
 
@@ -45,25 +87,39 @@ CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mes
             }
         }
     }
+    // Inverse-distance weights; those of shared points are normalised by
+    // the sum over all processors.
     pointOffsets_.assign(sz(nPoints) + 1, 0);
+    std::vector<double> raw, sums(sz(nPoints), 0);
     for (label p = 0; p < nPoints; ++p) {
         auto& s = src[sz(p)];
         std::sort(s.begin(), s.end());
         s.erase(std::unique(s.begin(), s.end()), s.end());
         if (!patchPoint[sz(p)] && coupledPoint[sz(p)]) coupledPoints_ = true;
         const Vec3 x = mesh.points[sz(p)];
-        double sum = 0;
-        std::vector<double> w;
         for (label k : s) {
             const Vec3 c = k >= 0 ? geo_.cellCentres[sz(k)] : geo_.faceCentres[sz(nInt - k - 1)];
-            w.push_back(1.0 / std::sqrt(static_cast<double>(magSqr(x - c))));
-            sum += w.back();
-        }
-        for (std::size_t i = 0; i < s.size(); ++i) {
-            pointSources_.push_back(s[i]);
-            pointWeights_.push_back(static_cast<scalar>(w[i] / sum));
+            raw.push_back(1.0 / std::sqrt(static_cast<double>(magSqr(x - c))));
+            sums[sz(p)] += raw.back();
+            pointSources_.push_back(k);
         }
         pointOffsets_[sz(p) + 1] = static_cast<label>(pointSources_.size());
+    }
+    if (nShared_ > 0) {
+        std::vector<scalar> shared(sz(nShared_), 0);
+        for (label p = 0; p < nPoints; ++p) {
+            if (sharedEntry_[sz(p)] >= 0) shared[sz(sharedEntry_[sz(p)])] += static_cast<scalar>(sums[sz(p)]);
+        }
+        parallel::sum(shared.data(), static_cast<int>(shared.size()));
+        for (label p = 0; p < nPoints; ++p) {
+            if (sharedEntry_[sz(p)] >= 0) sums[sz(p)] = static_cast<double>(shared[sz(sharedEntry_[sz(p)])]);
+        }
+    }
+    pointWeights_.resize(raw.size());
+    for (label p = 0; p < nPoints; ++p) {
+        for (label i = pointOffsets_[sz(p)]; i < pointOffsets_[sz(p) + 1]; ++i) {
+            pointWeights_[sz(i)] = static_cast<scalar>(raw[sz(i)] / sums[sz(p)]);
+        }
     }
 
     // Faces of every cell.
@@ -96,6 +152,24 @@ std::vector<T> CellPointInterpolation::pointValues(const std::vector<T>& cellVal
             v = v + pointWeights_[static_cast<std::size_t>(i)] * s;
         }
         out[static_cast<std::size_t>(p)] = v;
+    }
+    if (nShared_ > 0) {
+        // Add the other processors' parts of shared points (collective).
+        constexpr int nc = sizeof(T) / sizeof(scalar);
+        std::vector<scalar> shared(static_cast<std::size_t>(nShared_) * nc, 0);
+        for (label p = 0; p < nPoints; ++p) {
+            const label e = sharedEntry_[static_cast<std::size_t>(p)];
+            if (e < 0) continue;
+            const scalar* v = reinterpret_cast<const scalar*>(&out[static_cast<std::size_t>(p)]);
+            for (int c = 0; c < nc; ++c) shared[static_cast<std::size_t>(e) * nc + c] += v[c];
+        }
+        parallel::sum(shared.data(), static_cast<int>(shared.size()));
+        for (label p = 0; p < nPoints; ++p) {
+            const label e = sharedEntry_[static_cast<std::size_t>(p)];
+            if (e < 0) continue;
+            scalar* v = reinterpret_cast<scalar*>(&out[static_cast<std::size_t>(p)]);
+            for (int c = 0; c < nc; ++c) v[c] = shared[static_cast<std::size_t>(e) * nc + c];
+        }
     }
     return out;
 }

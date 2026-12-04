@@ -95,7 +95,10 @@ GPU builds. A compile-time `#error` enforces this.
   boundary faces follow, grouped by patch, with outward normals.
   `validate()` checks all of these invariants.
 - `computeGeometry` uses the same face-triangle and cell-pyramid
-  decomposition as OpenFOAM, so cell centres and volumes match to round-off.
+  decomposition as OpenFOAM, with the same operations in the same order, so
+  cell centres and volumes are identical to OpenFOAM's to the last bit
+  (ASCII numbers are read in long double and rounded, as OpenFOAM reads
+  them). Limited convection schemes on flat fields depend on that round-off.
 - `FvMesh` is built once from a `PolyMesh` and uploads the solver-facing
   data: owner, neighbour, `Sf`, `magSf`, `Cf`, `C`, `V`, linear interpolation
   `weights`, `deltaCoeffs`, `nonOrthDeltaCoeffs`, and a cell-to-face CSR

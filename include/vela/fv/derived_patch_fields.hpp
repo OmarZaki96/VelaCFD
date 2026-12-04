@@ -115,6 +115,31 @@ public:
     scalar area_ = 0;
 };
 
+// mapped (OpenFOAM mappedFixedValue): fixed value equal to the field in the
+// cells sampled by the mesh patch (mappedPatch / mappedWall, sampleMode
+// nearestCell, interpolationScheme cell), optionally scaled or offset so
+// that the area-weighted patch mean is `average` (setAverage).
+template <class T>
+class MappedPatchField : public MixedPatchField<T> {
+public:
+    MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    void exchangeRemote(const T* internal, T* rv);
+
+    Array<label> sampleCells_;  // -1 for faces sampled on another rank
+    // Decomposed runs (PatchMapping send/receive lists).
+    std::vector<int> sendProcs_, recvProcs_;
+    std::vector<label> sendOffsets_, recvOffsets_;
+    Array<label> sendCells_, recvFaces_;
+    Array<T> sendBuf_, recvBuf_;
+    bool setAverage_ = false;
+    T average_{};
+    scalar area_ = 0;
+};
+
 // freestreamVelocity: mixed condition blending continuously from fixed value
 // (freestreamValue) where the flow enters to zero gradient where it leaves,
 // by the angle between the current face velocity and the face normal:

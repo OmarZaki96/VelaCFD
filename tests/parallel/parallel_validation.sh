@@ -143,6 +143,46 @@ fd -entry endTime -set 10 "$c5/system/controlDict"
 fd -entry writeInterval -set 10 "$c5/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 
+# Cyclic cases (tests/solvers/cyclic_cases.sh) cut across their cyclic
+# directions, so that each cyclic pair is split between processors
+# (decomposePar writes processorCyclic patches): the periodic channel in x
+# and z, the k-epsilon duct (wall functions) in z.
+source "$SOLVERS/cyclic_cases.sh"
+cyclicCases "$WORK"
+cases+=("channelCyclic pimpleFoam 0.1 2_1_2 4 U p phi")
+cases+=("ductCyclicKEpsilon simpleFoam 20 1_1_2 2 U p phi k epsilon nut")
+cases+=("ductCyclicKOmegaSST simpleFoam 20 2_1_2 4 U p phi k omega nut")
+
+# LES pitzDaily with a recycled inlet (mappedPatch, as in tests/solvers) from
+# 20 OpenFOAM pisoFoam steps, cut in x so that the inlet faces and the cells
+# they sample (0.0495 downstream) are on different processors (processor0
+# ends at x = -0.024, the samples are at -0.0205).
+c5s="$WORK/pitzDailyMappedStart"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDailyMapped" "$c5s"
+fd -entry functions -remove "$c5s/system/controlDict" || true
+tight "$c5s" p pFinal '"(U|k|B|nuTilda)"'
+fd -entry endTime -set 0.0002 "$c5s/system/controlDict"
+fd -entry writeInterval -set 20 "$c5s/system/controlDict"
+(cd "$c5s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
+    { echo "pitzDailyMappedStart: pisoFoam failed"; tail "$c5s/log.pisoFoam"; exit 1; }
+c5="$WORK/pitzDailyMapped"
+newCase "$c5s" "$c5"
+rm -rf "$c5/0" && cp -r "$c5s/0.0002" "$c5/0" && rm -rf "$c5/0/uniform"
+cases+=("pitzDailyMapped pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+
+# The pipeCyclic tutorial with its rotational cyclicAMI sides, the cells next
+# to part of side1 refined (non-matching faces), cut so that the two halves of
+# the AMI are on different processors (1_2_1: every donor on the other
+# process) or split along the pipe (1_1_3); the k-omega SST variant also
+# carries the wall distance across the split AMI.
+c6="$WORK/pipeCyclicAMIRefined"
+pipeCase "$c6" cyclicAMI refine
+cases+=("pipeCyclicAMIRefined simpleFoam 10 1_2_1 2 U p phi k epsilon nut")
+cases+=("pipeCyclicAMIRefined simpleFoam 10 1_1_3 3 U p phi k epsilon nut")
+c7="$WORK/pipeCyclicAMISST"
+pipeCase "$c7" cyclicAMI "" sst
+cases+=("pipeCyclicAMISST simpleFoam 10 2_2_1 4 U p phi k omega nut")
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
@@ -150,7 +190,21 @@ cases+=("pitzDailyKOmegaSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 # run reproduces the serial solution, so for this case the reference is
 # OpenFOAM's serial run; the difference of OpenFOAM's parallel run is
 # printed for information.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST "
+#
+# The same holds for OpenFOAM v1912 runs where a cyclic is split between
+# processors (processorCyclic) in the periodic channel (pimpleFoam, from the
+# first time step, by up to 3e-3 in U; cut in y instead, without
+# processorCyclic patches, it matches its serial run to 1e-11) and in the
+# k-omega SST duct (1e-4 in k). Its k-epsilon duct does match, so that case
+# is compared with OpenFOAM's decomposed run. Its refined AMI pipe split
+# along the pipe (1_1_3) differs from its serial run by up to 3e-4
+# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11.
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined "
+# Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
+# the face centres, which is wrong unless faces match one to one (see
+# docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
+# is compared with VelaCFD's serial run (OpenFOAM's printed for information).
+velaRef=" pipeCyclicAMISST "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -160,9 +214,11 @@ velaParallel() {  # case n
     # can splice a notice (stderr) into the middle of a log line (stdout).
     (cd "$1" && $MPIRUN -np "$2" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err)
 }
+# blockMesh, unless the case brings its own (refined) mesh.
+meshIfNeeded() { [ -f "$1/constant/polyMesh/owner" ] || (cd "$1" && blockMesh > log.blockMesh 2>&1); }
 decomposed() {  # src dst decomposition n
     newCase "$1" "$2"
-    (cd "$2" && blockMesh > log.blockMesh 2>&1)
+    meshIfNeeded "$2"
     decompDict "$2" "$4" "${3//_/ }"
     (cd "$2" && decomposePar -force > log.decomposePar 2>&1) || { echo "decomposePar failed in $2"; exit 1; }
 }
@@ -189,7 +245,7 @@ for entry in "${cases[@]}"; do
         ref="$WORK/${name}_openfoam_serial"
         if [ ! -d "$ref/$t" ]; then
             newCase "$base" "$ref"
-            (cd "$ref" && blockMesh > log.blockMesh 2>&1 && $ofSolver > log.$ofSolver 2>&1) ||
+            (meshIfNeeded "$ref" && cd "$ref" && $ofSolver > log.$ofSolver 2>&1) ||
                 { echo "  OpenFOAM $ofSolver (serial) failed"; exit 1; }
         fi
         echo "  (information) OpenFOAM -parallel vs OpenFOAM serial:"
@@ -201,20 +257,26 @@ for entry in "${cases[@]}"; do
     grep -q "^nProcs : $n" "$v/log.vela" || { echo "  vela did not run on $n processes"; fail=1; }
     reconstruct "$v" || { echo "  reconstructPar of VelaCFD's processor directories failed"; tail "$v/log.reconstructPar"; fail=1; continue; }
     if [ "$ref" = "$of" ]; then echo "  vs OpenFOAM -parallel:"; else echo "  vs OpenFOAM serial:"; fi
-    python3 "$SOLVERS/compare_fields.py" "$v/$t" "$ref/$t" 1e-6 $fields || fail=1
+    if [[ $velaRef == *" $name "* ]]; then
+        python3 "$SOLVERS/compare_fields.py" "$v/$t" "$ref/$t" 1e-6 $fields | sed 's/FAILED$/differs (information)/' || true
+    else
+        python3 "$SOLVERS/compare_fields.py" "$v/$t" "$ref/$t" 1e-6 $fields || fail=1
+    fi
     if [ ! -d "$s/$t" ]; then
         newCase "$base" "$s"
-        (cd "$s" && blockMesh > log.blockMesh 2>&1)
+        meshIfNeeded "$s"
         velaSerial "$s" || { echo "  serial vela failed"; tail "$s/log.vela"; fail=1; continue; }
     fi
     echo "  vs VelaCFD serial:"
     python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
+    refLog="$ref/log.$ofSolver"
+    if [[ $velaRef == *" $name "* ]]; then ref="$s"; refLog="$s/log.vela"; fi
     # mpirun forwards stdout and stderr separately, so a notice (stderr) can
     # land on the same line as a "Time =" line: match the entries anywhere.
     steps() { grep -oE "(deltaT|(^|[^[:alpha:]])Time) = [-+.e0-9]+$" "$1" | sed -E 's/^[^dT]*//' || true; }
     a=$(steps "$v/log.vela")
-    # The reference run's log (OpenFOAM serial for the cases in serialRef).
-    refLog="$ref/log.$ofSolver"
+    # The reference run's log (OpenFOAM serial for the cases in serialRef,
+    # VelaCFD serial for those in velaRef).
     b=$(steps "$refLog")
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"

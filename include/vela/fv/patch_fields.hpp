@@ -22,6 +22,7 @@ namespace vela::fv {
 template <class T>
 struct PatchFieldSpec {
     std::string type;                   // OpenFOAM type name
+    std::string fieldName;              // name of the field (may be empty for fields built in code)
     std::vector<T> value;               // "value"
     std::vector<T> gradient;            // fixedGradient "gradient"
     std::vector<T> inletValue;          // inletOutlet / outletInlet
