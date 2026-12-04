@@ -241,12 +241,37 @@ void FvMatrix<T>::addSource(const Array<T>& su, scalar coeff) {
     addVolSource(context().view(), source_.data(), su.data(), coeff);
 }
 
+// a * b rounded on its own: the separate-matrix form these updates replace
+// stored the product before adding it, so it must not be fused into a
+// multiply-add (nvcc contracts a * b + c by default).
+VELA_HD inline double mulRn(double a, double b) {
+#if defined(__CUDA_ARCH__)
+    return __dmul_rn(a, b);
+#else
+    return a * b;
+#endif
+}
+VELA_HD inline float mulRn(float a, float b) {
+#if defined(__CUDA_ARCH__)
+    return __fmul_rn(a, b);
+#else
+    return a * b;
+#endif
+}
+template <class T>
+VELA_HD inline T mulRn(scalar a, const T& b) {
+    T r = b;
+    for (int d = 0; d < FieldTraits<T>::nComponents; ++d)
+        FieldTraits<T>::setCmpt(r, d, mulRn(a, FieldTraits<T>::cmpt(b, d)));
+    return r;
+}
+
 template <class T>
 void FvMatrix<T>::addSp(const Array<scalar>& sp) {
     const FvView v = context().view();
     scalar* d = A_.diag().data();
     const scalar* s = sp.data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { d[c] += s[c] * v.m.V[c]; });
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { d[c] += mulRn(s[c], v.m.V[c]); });
 }
 
 template <class T>
@@ -260,8 +285,8 @@ void FvMatrix<T>::addSuSp(const Array<scalar>& susp) {
         v.m.nCells, VELA_LAMBDA(label c) {
             const scalar V = v.m.V[c];
             const scalar sc = s[c];
-            d[c] += V * (sc > 0 ? sc : scalar(0));
-            src[c] += -(V * (sc < 0 ? sc : scalar(0))) * pi[c];
+            d[c] += mulRn(V, sc > 0 ? sc : scalar(0));
+            src[c] += mulRn(-(V * (sc < 0 ? sc : scalar(0))), pi[c]);
         });
 }
 
