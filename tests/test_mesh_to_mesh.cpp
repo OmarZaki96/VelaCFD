@@ -65,7 +65,7 @@ static void boxes() {
                 if (n > 0) CHECK_NEAR(wsum, 1.0, 1e-12);
                 // Any extra entry is a touching neighbour with a round-off volume.
                 for (label e = w.offsets[c]; e < w.offsets[c + 1]; ++e) wsum -= w.volumes[e];
-                CHECK_NEAR(-wsum, sum - (n > 0 ? 1.0 : 0.0), 1e-10);
+                CHECK_NEAR(-wsum, sum - (n > 0 ? 1.0 : 0.0), vela::test::tol(1e-10, 1e-7));
             }
 }
 
