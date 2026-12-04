@@ -280,6 +280,10 @@ void TimeDerivative::write() {
 ZeroGradient::ZeroGradient(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     fields_ = dict.get<std::vector<std::string>>("fields");
+    for (const std::string& f : fields_) {
+        if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos)
+            io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
+    }
     pattern_ = dict.getOrDefault<std::string>("result", "zeroGradient(@@)");
 }
 
@@ -630,6 +634,10 @@ bool magnitudes(const fv::volScalarField* s, const fv::volVectorField* v, std::v
 FieldExtents::FieldExtents(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     fields_ = dict.get<std::vector<std::string>>("fields");
+    for (const std::string& f : fields_) {
+        if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos)
+            io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
+    }
     // OpenFOAM v1912 writes the fields in sorted order.
     std::sort(fields_.begin(), fields_.end());
     threshold_ = dict.get<double>("threshold");
@@ -784,6 +792,274 @@ void Histogram::write() {
                << " \t" << fmtGeneral(count[k], P) << "\n";
     }
     f.os() << std::flush;
+}
+
+// ============================================================== regionSizeDistribution
+
+RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": regionSizeDistribution in parallel runs");
+    field_ = dict.get<std::string>("field");
+    threshold_ = dict.get<double>("threshold");
+    maxDiameter_ = dict.get<double>("maxDiameter");
+    dict.readIfPresent("minDiameter", minDiameter_);
+    nBins_ = dict.get<int>("nBins");
+    if (nBins_ < 1) throw std::runtime_error(dict.path() + ": nBins must be positive");
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    for (const std::string& f : fields_) {
+        if (f.find_first_of(".*+?|()[]{}^$\\") != std::string::npos)
+            io::refuse("functionObjects", dict.path() + ": field pattern " + f + " (list the fields by name)");
+    }
+    const std::string format = dict.get<std::string>("setFormat");
+    if (format != "raw") io::refuse("functionObjects", dict.path() + ": setFormat " + format + " (raw is supported)");
+    bool iso = false;
+    dict.readIfPresent("isoPlanes", iso);
+    if (iso) io::refuse("functionObjects", dict.path() + ": isoPlanes");
+    const PolyMesh& mesh = host.polyMesh();
+    for (const Patch& q : mesh.patches) {
+        if (q.type.rfind("cyclic", 0) == 0 || q.type == "processor")
+            io::refuse("functionObjects",
+                       dict.path() + ": regionSizeDistribution on a mesh with " + q.type + " patches");
+    }
+    const auto& pl = host.context().patches();
+    for (label id : selectPatches(dict.get<std::vector<std::string>>("patches"))) {
+        for (const Patch& q : mesh.patches) {
+            if (q.name != pl[static_cast<std::size_t>(id)].name) continue;
+            for (label k = 0; k < q.size; ++k) patchCells_.push_back(mesh.owner[static_cast<std::size_t>(q.start + k)]);
+        }
+    }
+    volumes_ = computeGeometry(mesh).cellVolumes;
+}
+
+void RegionSizeDistribution::write() {
+    // The field is looked up, else read from the time directory.
+    const fv::volScalarField* alphaField = scalarField(field_);
+    std::unique_ptr<fv::volScalarField> read;
+    const bool lookedUp = alphaField != nullptr;
+    if (!alphaField && host_.caseRef().hasField(field_, host_.timeName())) {
+        const io::FieldData data = host_.caseRef().readField(field_, host_.timeName());
+        if (data.className == "volScalarField") {
+            read = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host_.context(), data));
+            alphaField = read.get();
+        }
+    }
+    if (!alphaField) throw std::runtime_error("function object " + name_ + ": " + field_ + " is not a scalar field");
+    const std::vector<scalar> alpha = alphaField->internalToHost();
+    const PolyMesh& mesh = host_.polyMesh();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const std::size_t nCells = alpha.size();
+    const double thr = threshold_;
+
+    // Regions: a face separates its cells only if one is above the
+    // threshold and the other below (a cell at the threshold joins both).
+    std::vector<label> start(nCells + 1, 0), adj;
+    const label nInt = mesh.nInternalFaces();
+    const auto joined = [&](label f) {
+        const double a = alpha[sz(mesh.owner[sz(f)])] - thr, b = alpha[sz(mesh.neighbour[sz(f)])] - thr;
+        return !((a > 0 && b < 0) || (a < 0 && b > 0));
+    };
+    for (label f = 0; f < nInt; ++f) {
+        if (!joined(f)) continue;
+        ++start[sz(mesh.owner[sz(f)]) + 1];
+        ++start[sz(mesh.neighbour[sz(f)]) + 1];
+    }
+    for (std::size_t c = 0; c < nCells; ++c) start[c + 1] += start[c];
+    adj.resize(sz(start[nCells]));
+    {
+        std::vector<label> pos(start.begin(), start.end() - 1);
+        for (label f = 0; f < nInt; ++f) {
+            if (!joined(f)) continue;
+            const label o = mesh.owner[sz(f)], n = mesh.neighbour[sz(f)];
+            adj[sz(pos[sz(o)]++)] = n;
+            adj[sz(pos[sz(n)]++)] = o;
+        }
+    }
+    std::vector<label> region(nCells, -1), stack;
+    label nRegions = 0;
+    for (std::size_t c = 0; c < nCells; ++c) {
+        if (region[c] >= 0) continue;
+        region[c] = nRegions;
+        stack.assign(1, static_cast<label>(c));
+        while (!stack.empty()) {
+            const label x = stack.back();
+            stack.pop_back();
+            for (label k = start[sz(x)]; k < start[sz(x) + 1]; ++k) {
+                const label y = adj[sz(k)];
+                if (region[sz(y)] < 0) {
+                    region[sz(y)] = nRegions;
+                    stack.push_back(y);
+                }
+            }
+        }
+        ++nRegions;
+    }
+    const std::size_t nR = sz(nRegions);
+    std::vector<double> meshVol(nR, 0), alphaVol(nR, 0);
+    double totalAlpha = 0, totalMesh = 0;
+    for (std::size_t c = 0; c < nCells; ++c) {
+        const double v = volumes_[c], av = static_cast<double>(alpha[c]) * v;
+        meshVol[sz(region[c])] += v;
+        alphaVol[sz(region[c])] += av;
+        totalAlpha += av;
+        totalMesh += v;
+    }
+    // v1912 takes d^3/6 (no pi) as the largest droplet volume.
+    const double maxDropletVol = maxDiameter_ * maxDiameter_ * maxDiameter_ / 6;
+    enum Kind : char { droplet, core, background, other };
+    std::vector<char> kind(nR, other);
+    for (label c : patchCells_) kind[sz(region[sz(c)])] = core;
+    for (std::size_t r = 0; r < nR; ++r) {
+        if (kind[r] == core) continue;
+        if (meshVol[r] > maxDropletVol)
+            kind[r] = background;
+        else if (alphaVol[r] > thr * meshVol[r])
+            kind[r] = droplet;
+    }
+
+    const int P = host_.caseRef().control().writePrecision;
+    const auto g = [P](double v) { return fmtGeneral(v, P); };
+    std::ostream& log = host_.log();
+    double coreVol = 0, backgroundVol = 0;
+    if (log_) {
+        log << "regionSizeDistribution " << name_ << " write:\n    " << (lookedUp ? "Looking up" : "Reading")
+            << " field " << field_ << "\n    Volume of alpha          = " << g(totalAlpha)
+            << "\n    Mesh volume              = " << g(totalMesh)
+            << "\n    Maximum droplet diameter = " << g(maxDiameter_)
+            << "\n    Maximum droplet volume   = " << g(maxDropletVol) << "\n    Determined " << nRegions
+            << " disconnected regions\n    Patch connected regions (liquid core):\n\t    Region\tVolume(mesh)\tVolume("
+            << field_ << "):\n";
+    }
+    for (std::size_t r = 0; r < nR; ++r) {
+        if (kind[r] != core) continue;
+        coreVol += alphaVol[r];
+        if (log_) log << "    \t" << r << '\t' << g(meshVol[r]) << '\t' << g(alphaVol[r]) << "\n";
+    }
+    if (log_) log << "\n    Background regions:\n    \tRegion\tVolume(mesh)\tVolume(" << field_ << "):\n";
+    for (std::size_t r = 0; r < nR; ++r) {
+        if (kind[r] != background) continue;
+        backgroundVol += alphaVol[r];
+        if (log_) log << "    \t" << r << '\t' << g(meshVol[r]) << '\t' << g(alphaVol[r]) << "\n";
+    }
+    if (log_) {
+        log << "\n    Volume of liquid-core = " << g(coreVol) << "\n    Volume of background  = " << g(backgroundVol)
+            << "\n";
+    }
+
+    // alpha_liquidCore and alpha_background: alpha in their regions, zero
+    // elsewhere; patch values are alpha's.
+    const std::vector<scalar> boundary = alphaField->boundaryToHost();
+    const io::DimensionSet dims = dimensionsOf(field_);
+    for (const auto& [suffix, which] :
+         {std::pair<std::string, char>{"_liquidCore", core}, {"_background", background}}) {
+        std::vector<scalar> y(nCells, scalar(0));
+        for (std::size_t c = 0; c < nCells; ++c)
+            if (kind[sz(region[c])] == which) y[c] = alpha[c];
+        fv::volScalarField out(host_.context(), field_ + suffix, scalar(0), "calculated");
+        out.internal().assign(y);
+        out.boundary().assign(boundary);
+        if (log_) {
+            log << "    Writing " << (which == core ? "liquid-core" : "background") << " field to " << field_ + suffix
+                << "\n";
+        }
+        writeField(solvers::toFieldData(out, dims, "calculated"));
+    }
+
+    std::vector<std::size_t> drops;
+    for (std::size_t r = 0; r < nR; ++r)
+        if (kind[r] == droplet) drops.push_back(r);
+    if (drops.empty()) {
+        if (log_) log << "\n";
+        return;
+    }
+    // Bin = (d - minDiameter)/delta truncated towards zero; the bins are
+    // written at (i + 1/2) delta, without minDiameter (as v1912 does).
+    const double delta = (maxDiameter_ - minDiameter_) / nBins_;
+    std::vector<int> bin(drops.size());
+    std::vector<double> count(sz(nBins_), 0);
+    for (std::size_t i = 0; i < drops.size(); ++i) {
+        const double d = std::cbrt(6 * alphaVol[drops[i]] / M_PI);
+        const long long b = static_cast<long long>((d - minDiameter_) / delta);
+        if (b < 0 || b >= nBins_) {
+            throw std::runtime_error("function object " + name_ + ": droplet diameter " + g(d) +
+                                     " is outside the bins (OpenFOAM v1912 fails here too)");
+        }
+        bin[i] = static_cast<int>(b);
+        count[sz(b)] += 1;
+    }
+    std::string caseDir = std::filesystem::absolute(host_.caseRef().dir()).lexically_normal().string();
+    while (caseDir.size() > 1 && caseDir.back() == '/') caseDir.pop_back();
+    const auto writeDist = [&](const std::string& name, const std::vector<double>& v) {
+        if (log_) {
+            log << "    Writing distribution of " << name << " to \"" << caseDir << "/postProcessing/" << name_ << "/"
+                << host_.timeName() << "/diameter_" << name << ".xy\"\n";
+        }
+        DatFile f(host_, name_, "diameter_" + name, ".xy", host_.timeName());
+        if (!parallel::master()) return;
+        for (int b = 0; b < nBins_; ++b) f.os() << g((b + 0.5) * delta) << " \t" << g(v[sz(b)]) << "\n";
+        f.os() << std::flush;
+    };
+    writeDist("count", count);
+    if (log_) {
+        log << "    Bins:\n    \tBin\tMin diameter\tCount:\n";
+        for (int b = 0; b < nBins_; ++b) log << "    \t" << b << '\t' << g(b * delta) << '\t' << count[sz(b)] << "\n";
+        log << "\n";
+    }
+    // Sum, average and standard deviation by bin of one value per droplet.
+    const auto stats = [&](const std::string& name, const std::vector<double>& value) {
+        std::vector<double> sum(sz(nBins_), 0), avg(sz(nBins_), 0), dev(sz(nBins_), 0);
+        for (std::size_t i = 0; i < drops.size(); ++i) sum[sz(bin[i])] += value[i];
+        for (int b = 0; b < nBins_; ++b)
+            if (count[sz(b)] > 0) avg[sz(b)] = sum[sz(b)] / count[sz(b)];
+        for (std::size_t i = 0; i < drops.size(); ++i) dev[sz(bin[i])] += value[i] * value[i];
+        for (int b = 0; b < nBins_; ++b)
+            if (count[sz(b)] > 0)
+                dev[sz(b)] = std::sqrt(std::max(dev[sz(b)] / count[sz(b)] - avg[sz(b)] * avg[sz(b)], 0.0));
+        writeDist(name + "_sum", sum);
+        writeDist(name + "_avg", avg);
+        writeDist(name + "_dev", dev);
+    };
+    {
+        std::vector<double> v(drops.size());
+        for (std::size_t i = 0; i < drops.size(); ++i) v[i] = alphaVol[drops[i]];
+        stats("volume", v);
+    }
+    // Field values: alpha-volume weighted averages over each droplet.
+    std::vector<long long> slot(nR, -1);
+    for (std::size_t i = 0; i < drops.size(); ++i) slot[drops[i]] = static_cast<long long>(i);
+    const auto average = [&](const auto& cellValue) {
+        std::vector<double> v(drops.size(), 0);
+        for (std::size_t c = 0; c < nCells; ++c) {
+            const long long i = slot[sz(region[c])];
+            if (i >= 0) v[static_cast<std::size_t>(i)] += cellValue(c) * static_cast<double>(alpha[c]) * volumes_[c];
+        }
+        for (std::size_t i = 0; i < drops.size(); ++i) v[i] /= alphaVol[drops[i]];
+        return v;
+    };
+    // Scalar fields, then vector fields; names that are not fields are
+    // skipped, as in v1912.
+    for (const std::string& name : fields_) {
+        if (const fv::volScalarField* s = scalarField(name)) {
+            if (log_) log << "    Scalar field " << name << "\n";
+            const std::vector<scalar> x = s->internalToHost();
+            stats(name, average([&](std::size_t c) { return static_cast<double>(x[c]); }));
+        }
+    }
+    for (const std::string& name : fields_) {
+        if (scalarField(name)) continue;
+        if (const fv::volVectorField* u = vectorField(name)) {
+            if (log_) log << "    Vector field " << name << "\n";
+            const std::vector<Vec3> x = u->internalToHost();
+            stats(name + "x", average([&](std::size_t c) { return static_cast<double>(x[c].x); }));
+            stats(name + "y", average([&](std::size_t c) { return static_cast<double>(x[c].y); }));
+            stats(name + "z", average([&](std::size_t c) { return static_cast<double>(x[c].z); }));
+            stats(name + "mag", average([&](std::size_t c) {
+                      const double a = x[c].x, b = x[c].y, d = x[c].z;
+                      return std::sqrt(a * a + b * b + d * d);
+                  }));
+        }
+    }
+    if (log_) log << "\n";
 }
 
 }  // namespace vela::functionObjects

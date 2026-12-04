@@ -325,6 +325,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ensightWrite` function object: EnSight Gold output (ascii and C binary)
   identical to OpenFOAM v1912's on hexahedral, prismatic and polyhedral
   meshes.
+- `regionSizeDistribution` function object: droplet size distributions
+  and liquid-core/background fields, identical to OpenFOAM v1912's output.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

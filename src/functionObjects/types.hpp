@@ -728,6 +728,27 @@ private:
     std::vector<scalar> volumes_;
 };
 
+// regionSizeDistribution: the regions of a phase fraction field (cells
+// joined by faces that the threshold does not separate), split into the
+// liquid core (regions touching `patches`), background (other regions
+// larger than the largest droplet) and droplets, whose count, volume and
+// field averages are binned by diameter, as OpenFOAM v1912 does.
+class RegionSizeDistribution : public FunctionObject {
+public:
+    RegionSizeDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "regionSizeDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string field_;
+    double threshold_ = 0, minDiameter_ = 0, maxDiameter_ = 0;
+    int nBins_ = 1;
+    std::vector<std::string> fields_;
+    std::vector<label> patchCells_;  // owner cells of the faces of `patches`
+    std::vector<scalar> volumes_;
+};
+
 // fieldValueDelta: add, subtract, min, max or average of the results of two
 // surfaceFieldValue/volFieldValue objects (region1, region2), by field.
 class FieldValueDelta : public FunctionObject {

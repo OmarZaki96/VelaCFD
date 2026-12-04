@@ -19,7 +19,8 @@ enum class Kind { tet, pyramid, prism, hex, poly };
 // order (the order OpenFOAM's shape matching and polyhedron output use).
 inline std::vector<std::vector<label>> cellFaces(const PolyMesh& mesh) {
     std::vector<std::vector<label>> cf(static_cast<std::size_t>(mesh.nCells));
-    for (label f = 0; f < mesh.nFaces(); ++f) cf[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
+    for (label f = 0; f < mesh.nFaces(); ++f)
+        cf[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
     for (label f = 0; f < mesh.nInternalFaces(); ++f)
         cf[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
     return cf;

@@ -451,6 +451,7 @@ std::vector<std::string> availableTypes() {
                                   "readFields",
                                   "removeRegisteredObject",
                                   "reference",
+                                  "regionSizeDistribution",
                                   "residuals",
                                   "runTimeControl",
                                   "scalarTransport",
@@ -489,6 +490,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
     if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
     if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
+    if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);

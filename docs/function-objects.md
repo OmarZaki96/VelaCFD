@@ -55,6 +55,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
+| `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
@@ -706,6 +707,30 @@ Output is identical to v1912's on hexahedral, prismatic and polyhedral
 meshes (pyramids and tetrahedra not checked). Field name patterns, cell
 zones (`selection`), face zones, point data (`nodeValues`), `collateTimes
 false` and parallel runs are refused.
+
+## regionSizeDistribution
+
+`regionSizeDistribution` (`field`, `threshold`, `patches`, `maxDiameter`,
+optional `minDiameter` (0), `nBins`, `fields`, `setFormat raw`) follows
+OpenFOAM v1912. The cells are split into regions: a face separates two
+cells only when one is above `threshold` and the other below (a cell at the
+threshold joins both sides). Regions touching `patches` are the liquid
+core; other regions with a mesh volume above `maxDiameter^3/6` (v1912's
+largest droplet volume, without the factor pi) are background; of the
+rest, those whose volume of `field` exceeds `threshold` times their mesh
+volume are droplets, of diameter `(6 V/pi)^(1/3)` from that field volume.
+`<field>_liquidCore` and `<field>_background` are the field in those
+regions and zero elsewhere (patch values are the field's). When there are
+droplets, `postProcessing/<name>/<time>/diameter_<q>.xy` holds per bin the
+count and the `_sum`, `_avg` and `_dev` (standard deviation) of the droplet
+volume and of the field-volume-weighted droplet averages of `fields`
+(scalars, and `x`, `y`, `z` and `mag` of vectors; names that are not fields
+are skipped). A droplet goes in bin `(d - minDiameter)/delta`, truncated
+towards zero, and the bins are written at `(i + 1/2) delta` without
+`minDiameter`, as v1912 does; a droplet outside the bins is an error (v1912
+aborts). The field is looked up, else read from the time directory.
+Output files and fields are identical to v1912's. `isoPlanes`, field name
+patterns, cyclic patches and parallel runs are refused.
 
 ## writeObjects
 

@@ -759,6 +759,29 @@ else
     echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# --- pitzDaily -postProcess: regionSizeDistribution of k (a solver field)
+# and of alpha (a copy of k read from the time directory).
+c="$WORK/pitzDailyRegions"
+newCase "$WORK/pitzDaily" "$c"
+for t in 5 10; do
+    mkdir -p "$c/$t" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/$t/$f" "$c/$t/"; done
+    sed 's/object      k;/object      alpha;/' "$c/$t/k" > "$c/$t/alpha"
+done
+setFunctions "$c" '    rsd1 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field k; threshold 0.5; nBins 10; maxDiameter 0.05; setFormat raw; fields (p U k); patches (outlet); }
+    rsd2 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field alpha; threshold 1.2; nBins 6; maxDiameter 0.03; minDiameter 0.001; setFormat raw; fields (U); patches (inlet lowerWall); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyRegions: failed"; exit 1; }
+echo "== pitzDaily regionSizeDistribution (-postProcess)"
+if "$BUILD/vela" -strict -postProcess -time '1:' -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 || fail=1
+    for t in 5 10; do
+        python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-12 k_liquidCore k_background alpha_liquidCore \
+            alpha_background || fail=1
+    done
+else
+    echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
 # --- pitzDaily SpalartAllmarasDDES (pisoFoam LES tutorial, fixed inlet):
 # DESModelRegions with -postProcess on the fields OpenFOAM wrote.
 c="$WORK/pitzDailyDES"

@@ -100,7 +100,8 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
         io::refuse("functionObjects", dict.path() + ": ensightWrite collateTimes false");
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         if (f.find_first_of(".*+?|()[]^$\\") != std::string::npos) {
-            io::refuse("functionObjects", dict.path() + ": ensightWrite field patterns (" + f + "); list the field names");
+            io::refuse("functionObjects",
+                       dict.path() + ": ensightWrite field patterns (" + f + "); list the field names");
         }
         fields_.push_back(f);
     }
@@ -322,7 +323,8 @@ void EnsightWrite::write() {
     }
 
     // The case file, for every time written so far.
-    if (times_.empty() || times_.back().first != host_.timeIndex()) times_.emplace_back(host_.timeIndex(), host_.time());
+    if (times_.empty() || times_.back().first != host_.timeIndex())
+        times_.emplace_back(host_.timeIndex(), host_.time());
     for (const std::string& f : scalars) variables_[f] = 1;
     for (const std::string& f : vectors) variables_[f] = 3;
     std::ofstream os(dir / (caseName + ".case"));
