@@ -114,6 +114,13 @@ std::unique_ptr<fv::VolField<T>> copyOf(const fv::VolField<T>& x) {
     return c;
 }
 
+// Sums of |div phi| V, div phi V and V (continuityError). At namespace
+// scope: a CUDA extended lambda cannot return a function-local type.
+struct ContinuitySums {
+    scalar a = 0, b = 0, v = 0;
+    VELA_HD ContinuitySums operator+(const ContinuitySums& o) const { return {a + o.a, b + o.b, v + o.v}; }
+};
+
 double cpuSeconds() { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; }
 
 }  // namespace
@@ -408,14 +415,10 @@ void ContinuityError::execute() {
     const auto d = fv::fvc::div(host_.phi());
     const FvMeshView m = host_.context().mesh().view();
     const scalar* di = d.internal().data();
-    struct Pair {
-        scalar a = 0, b = 0, v = 0;
-        VELA_HD Pair operator+(const Pair& o) const { return {a + o.a, b + o.b, v + o.v}; }
-    };
-    const Pair s = parallel_sum<Pair>(
+    const ContinuitySums s = parallel_sum<ContinuitySums>(
         m.nCells, VELA_LAMBDA(label i) {
             const scalar x = di[i];
-            return Pair{(x < 0 ? -x : x) * m.V[i], x * m.V[i], m.V[i]};
+            return ContinuitySums{(x < 0 ? -x : x) * m.V[i], x * m.V[i], m.V[i]};
         });
     scalar buf[3] = {s.a, s.b, s.v};
     parallel::sum(buf, 3);
