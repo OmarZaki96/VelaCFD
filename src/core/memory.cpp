@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/core/memory.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,10 @@
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
 #include "vela/core/exec.hpp"
+#endif
+
+#if defined(_OPENMP)
+#include <omp.h>
 #endif
 
 namespace vela::mem {
@@ -266,6 +271,15 @@ int selectDevice(int localRank) {
 #else
     (void)localRank;
     return -1;
+#endif
+}
+
+void shareHostThreads(int processesOnNode) {
+#if defined(_OPENMP)
+    if (processesOnNode <= 1 || std::getenv("OMP_NUM_THREADS")) return;
+    omp_set_num_threads(std::max(1, omp_get_num_procs() / processesOnNode));
+#else
+    (void)processesOnNode;
 #endif
 }
 

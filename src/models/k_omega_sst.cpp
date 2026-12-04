@@ -90,7 +90,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
 
     readNutWallFunctions("kOmegaSST");
     const auto& patches = mc.U.context().patches();
-    const label nIn = polyMesh_.nInternalFaces();
+    const label nIn = mc.U.context().nInternalFaces();  // fv numbering, like patches
     std::vector<bool> omegaWall(patches.size(), false);
     std::vector<scalar> beta1(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<scalar> blended(beta1.size(), 0);
@@ -122,16 +122,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs)
     wallBlended_.assign(blended);
     const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
     wall_ = makeWallData(polyMesh_, geom.cellCentres, omegaWall);
-    // fvSchemes wallDist (OpenFOAM requires it; meshWave is assumed if absent).
-    bool correctWalls = true;
-    if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
-        const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
-        if (method != "meshWave") {
-            throw std::runtime_error("kOmegaSST: wallDist method " + method + " is not implemented (use meshWave)");
-        }
-        correctWalls = wd->getOrDefault<bool>("correctWalls", true);
-    }
-    const WallDistance wd = meshWaveWallDistance(polyMesh_, geom, correctWalls);
+    const WallDistance wd = caseWallDistance(mc, "kOmegaSST");
     yCells_.assign(wd.cells);
     yBoundary_.assign(wd.boundary);
 
@@ -302,8 +293,8 @@ void KOmegaSST::correct(bool finalIter) {
     const auto divU = fv::fvc::div(phi_);
     fv::volScalarField S2(ctx, "S2", scalar(0), "calculated");
     Array<scalar> GbyNu0(nc), G(nc);
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     {
-        const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         strainRate(gradU, S2);
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
@@ -356,6 +347,7 @@ void KOmegaSST::correct(bool finalIter) {
         fv::fvScalarMatrix eqn = transportMatrix(omega_, D);
         const scalar g1 = gamma1_, g2 = gamma2_, be1 = beta1_, be2 = beta2_, bs = betaStar_;
         const scalar a1 = a1_, b1 = b1_, c1 = c1_, wInf = omegaInf_;
+        const bool limit = limitGbyNu_;
         const scalar* wi = omega_.internal().data();
         const scalar* f23 = F23f.internal().data();
         const scalar* s2 = S2.internal().data();
@@ -365,7 +357,8 @@ void KOmegaSST::correct(bool finalIter) {
                 const scalar gamma = f1[c] * (g1 - g2) + g2;
                 const scalar beta = f1[c] * (be1 - be2) + be2;
                 const scalar w = wi[c];
-                const scalar GbyNu = minS(g0[c], (c1 / a1) * bs * w * maxS(a1 * w, b1 * f23[c] * std::sqrt(s2[c])));
+                const scalar GbyNu =
+                    limit ? minS(g0[c], (c1 / a1) * bs * w * maxS(a1 * w, b1 * f23[c] * std::sqrt(s2[c]))) : g0[c];
                 sup[c] = gamma * GbyNu + beta * sqrS(wInf);
                 susv[c] = (scalar(2) / scalar(3)) * gamma * dU[c];
                 spp[c] = beta * w;
@@ -385,15 +378,13 @@ void KOmegaSST::correct(bool finalIter) {
     {
         const auto D = blendedDiffusivity("DkEff", F1f, alphaK1_, alphaK2_);
         fv::fvScalarMatrix eqn = transportMatrix(k_, D);
-        const scalar bs = betaStar_, c1 = c1_, kwInf = betaStar_ * omegaInf_ * kInf_;
-        const scalar* ki = k_.internal().data();
-        const scalar* wi = omega_.internal().data();
-        const scalar* g = G.data();
+        const scalar kwInf = betaStar_ * omegaInf_ * kInf_;
+        Pk(G, su);
+        epsilonByk(F1f, gradU, sp);
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                sup[c] = minS(g[c], (c1 * bs) * ki[c] * wi[c]) + kwInf;
+                sup[c] += kwInf;
                 susv[c] = (scalar(2) / scalar(3)) * dU[c];
-                spp[c] = bs * wi[c];
             });
         eqn += fv::fvm::SuSp(susp, k_);
         eqn += fv::fvm::Sp(sp, k_);
@@ -404,6 +395,22 @@ void KOmegaSST::correct(bool finalIter) {
     }
 
     correctNut(S2);
+}
+
+void KOmegaSST::Pk(const Array<scalar>& G, Array<scalar>& out) const {
+    const scalar bs = betaStar_, c1 = c1_;
+    const scalar* ki = k_.internal().data();
+    const scalar* wi = omega_.internal().data();
+    const scalar* g = G.data();
+    scalar* o = out.data();
+    parallel_for(out.size(), VELA_LAMBDA(label c) { o[c] = minS(g[c], (c1 * bs) * ki[c] * wi[c]); });
+}
+
+void KOmegaSST::epsilonByk(const fv::volScalarField&, const fv::volTensorField&, Array<scalar>& out) const {
+    const scalar bs = betaStar_;
+    const scalar* wi = omega_.internal().data();
+    scalar* o = out.data();
+    parallel_for(out.size(), VELA_LAMBDA(label c) { o[c] = bs * wi[c]; });
 }
 
 std::vector<io::FieldData> KOmegaSST::writeData() const {

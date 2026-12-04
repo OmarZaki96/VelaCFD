@@ -1,0 +1,226 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Multiple reference frames: constant/MRFProperties zones, face
+// classification and the device kernels for the Coriolis source, relative
+// fluxes and rotating walls. Written from the OpenFOAM v1912 user
+// documentation and checked against its solvers (tests/fvOptions).
+#include "vela/fv/mrf.hpp"
+
+#include <filesystem>
+#include <ostream>
+#include <regex>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+
+namespace fs = std::filesystem;
+
+namespace vela::fv {
+
+struct MRFZoneList::Zone {
+    std::string name;
+    Vec3 origin, axis;
+    std::unique_ptr<Function1<scalar>> omega;
+    Array<label> cells;
+    Array<label> internalFaces;  // global face indices
+    Array<label> includedFaces;  // global boundary face indices (rotating walls)
+    Array<label> excludedFaces;  // global boundary face indices (non-rotating)
+    // Rotating-wall faces grouped by patch: patch index and patch-local faces.
+    std::vector<std::pair<label, Array<label>>> includedByPatch;
+    Vec3 Omega(double t) const { return omega->value(t) * axis; }
+};
+
+namespace {
+
+void coriolisKernel(fvVectorMatrix& eqn, const Array<label>& cellsA, Vec3 Om) {
+    const FvView v = eqn.context().view();
+    const label* cells = cellsA.data();
+    Vec3* src = eqn.source().data();
+    const Vec3* U = eqn.psi().internal().data();
+    parallel_for(
+        cellsA.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            src[c] -= v.m.V[c] * cross(Om, U[c]);
+        });
+}
+
+// phi[f - offset] -= (Omega x (Cf - origin)).Sf, or = 0 with `zero`.
+void relativeKernel(const FvMeshView m, scalar* phi, label offset, const Array<label>& facesA, Vec3 Om, Vec3 o,
+                    bool zero) {
+    const label* faces = facesA.data();
+    parallel_for(
+        facesA.size(), VELA_LAMBDA(label i) {
+            const label f = faces[i];
+            if (zero) {
+                phi[f - offset] = 0;
+            } else {
+                phi[f - offset] -= dot(cross(Om, m.Cf[f] - o), m.Sf[f]);
+            }
+        });
+}
+
+void wallVelocityKernel(const FvMeshView m, Vec3* ub, Vec3* ref, label patchStart, label b0, const Array<label>& localA,
+                        Vec3 Om, Vec3 o) {
+    const label* local = localA.data();
+    parallel_for(
+        localA.size(), VELA_LAMBDA(label i) {
+            const label k = local[i];
+            const Vec3 u = cross(Om, m.Cf[patchStart + k] - o);
+            ub[b0 + k] = u;
+            if (ref) ref[k] = u;
+        });
+}
+
+bool matchesAny(const std::vector<std::string>& pats, const std::string& name) {
+    for (const auto& p : pats) {
+        if (p == name) return true;
+        if (p.find_first_of(".*+?[](|") != std::string::npos && std::regex_match(name, std::regex(p))) return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+MRFZoneList::MRFZoneList(const OptionsHost& host) : host_(host) {
+    const fs::path file = fs::path(host.caseDir) / "constant" / "MRFProperties";
+    if (!fs::exists(file)) {
+        host_.log << "No MRF models present\n\n";
+        return;
+    }
+    io::ParseOptions po;
+    po.caseDir = host.caseDir;
+    dict_ = io::readDictionary(file.string(), po);
+    io::notices().watch(dict_, "constant/MRFProperties");
+    const PolyMesh& pm = host.polyMesh;
+    const MeshGeometry& g = host.ctx.mesh().hostGeometry();
+    (void)g;
+    for (const io::Entry* e : dict_.entries()) {
+        if (!e->isDict()) continue;
+        e->markUsed();
+        const io::Dictionary& d = e->dict();
+        bool active = true;
+        d.readIfPresent("active", active);
+        host_.log << "Creating MRF zone: " << e->keyword() << "\n";
+        if (!active) {
+            host_.log << "    MRF zone " << e->keyword() << " is inactive\n";
+            continue;
+        }
+        auto z = std::make_unique<Zone>();
+        z->name = e->keyword();
+        z->origin = d.get<Vec3>("origin");
+        const Vec3 ax = d.get<Vec3>("axis");
+        if (mag(ax) < 1e-300) throw std::runtime_error(d.path() + "/axis: zero vector");
+        z->axis = ax / mag(ax);
+        if (d.found("rpm") && !d.found("omega"))
+            io::refuse("MRF", d.path() + "/rpm: give the angular velocity as omega [rad/s] (OpenFOAM v1912 form)");
+        z->omega = Function1<scalar>::New("omega", d);
+        std::vector<std::string> nonRot;
+        if (!d.readIfPresent("nonRotatingPatches", nonRot)) d.readIfPresent("excludedPatches", nonRot);
+        for (const auto& pn : nonRot) {
+            bool found = false;
+            for (const Patch& p : pm.patches) found = found || matchesAny({pn}, p.name);
+            if (!found) throw std::runtime_error(d.path() + "/nonRotatingPatches: no patch matches " + pn);
+        }
+
+        const std::string zn = d.get<std::string>("cellZone");
+        const io::Zone* cz = nullptr;
+        for (const auto& c : host.extras.cellZones)
+            if (c.name == zn) cz = &c;
+        if (!cz) throw std::runtime_error(d.path() + "/cellZone: cannot find MRF cellZone " + zn);
+        std::vector<bool> inZone(pm.nCells, false);
+        for (label c : cz->labels) inZone[c] = true;
+
+        std::vector<label> internal, included, excluded;
+        for (label f = 0; f < pm.nInternalFaces(); ++f)
+            if (inZone[pm.owner[f]] || inZone[pm.neighbour[f]]) internal.push_back(f);
+        for (label pi = 0; pi < static_cast<label>(pm.patches.size()); ++pi) {
+            const Patch& p = pm.patches[pi];
+            if (p.type == "empty") continue;
+            const bool coupled = p.type == "cyclic" || p.type == "processor" || p.type == "cyclicAMI";
+            if (coupled) io::refuse("MRF", "coupled patch " + p.name + " next to an MRF zone is not supported yet");
+            const bool exclude = matchesAny(nonRot, p.name);
+            std::vector<label> local;
+            for (label k = 0; k < p.size; ++k) {
+                const label f = p.start + k;
+                if (!inZone[pm.owner[f]]) continue;
+                if (exclude) {
+                    excluded.push_back(f);
+                } else {
+                    included.push_back(f);
+                    local.push_back(k);
+                }
+            }
+            if (!local.empty()) z->includedByPatch.emplace_back(pi, Array<label>(local));
+        }
+        z->cells.assign(cz->labels);
+        z->internalFaces.assign(internal);
+        z->includedFaces.assign(included);
+        z->excludedFaces.assign(excluded);
+        host_.log << "    cellZone " << zn << " (" << cz->labels.size() << " cells), " << internal.size()
+                  << " internal faces, " << included.size() << " rotating and " << excluded.size()
+                  << " non-rotating boundary faces\n";
+        zones_.push_back(std::move(z));
+    }
+    host_.log << "\n";
+}
+
+MRFZoneList::~MRFZoneList() = default;
+
+void MRFZoneList::correctBoundaryVelocity(volVectorField& U) {
+    const double t = host_.time();
+    const FvMeshView m = host_.ctx.view().m;
+    for (const auto& z : zones_) {
+        const Vec3 Om = z->Omega(t);
+        for (auto& [pi, local] : z->includedByPatch) {
+            PatchField<Vec3>& pf = U.patchField(pi);
+            Vec3* ref = nullptr;
+            if (auto* mp = dynamic_cast<MixedPatchField<Vec3>*>(&pf);
+                mp && mp->kind() == MixedPatchField<Vec3>::Kind::fixedValue)
+                ref = mp->refValue().data();
+            wallVelocityKernel(m, U.boundary().data(), ref, pf.start(), pf.boundaryStart(), local, Om, z->origin);
+        }
+    }
+}
+
+void MRFZoneList::addCoriolis(fvVectorMatrix& UEqn) const {
+    const double t = host_.time();
+    for (const auto& z : zones_) coriolisKernel(UEqn, z->cells, z->Omega(t));
+}
+
+void MRFZoneList::makeRelative(surfaceScalarField& phi) const {
+    const double t = host_.time();
+    const FvMeshView m = host_.ctx.view().m;
+    scalar* p = phi.values().data();
+    for (const auto& z : zones_) {
+        const Vec3 Om = z->Omega(t);
+        relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true);
+        relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
+    }
+}
+
+void MRFZoneList::makeRelativeBoundary(Array<scalar>& phiB) const {
+    const double t = host_.time();
+    const FvMeshView m = host_.ctx.view().m;
+    scalar* p = phiB.data();
+    for (const auto& z : zones_) {
+        const Vec3 Om = z->Omega(t);
+        relativeKernel(m, p, m.nInternalFaces, z->includedFaces, Om, z->origin, true);
+        relativeKernel(m, p, m.nInternalFaces, z->excludedFaces, Om, z->origin, false);
+    }
+}
+
+void MRFZoneList::zeroFilter(surfaceScalarField& phi) const {
+    const FvMeshView m = host_.ctx.view().m;
+    scalar* p = phi.values().data();
+    for (const auto& z : zones_) {
+        relativeKernel(m, p, 0, z->internalFaces, Vec3{}, Vec3{}, true);
+        relativeKernel(m, p, 0, z->includedFaces, Vec3{}, Vec3{}, true);
+        relativeKernel(m, p, 0, z->excludedFaces, Vec3{}, Vec3{}, true);
+    }
+}
+
+}  // namespace vela::fv

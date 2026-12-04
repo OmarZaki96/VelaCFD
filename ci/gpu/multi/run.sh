@@ -40,6 +40,12 @@ for c in /opt/vm/cases/*/; do
         { echo "  parallel run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel.log"; fail=1; continue; }
     (cd "$s" && timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
         { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
+    if command -v python3 >/dev/null; then
+        python3 /tmp/compare_decomposed.py "$c" "$s" 1e-6 U p k epsilon nut 2>&1 | tee -a "$out/summary.txt" ||
+            { echo "  decomposed vs serial: FIELDS DIFFER" | tee -a "$out/summary.txt"; fail=1; }
+    else
+        echo "  (no python3 on the pod: fields not compared)" | tee -a "$out/summary.txt"
+    fi
     grep -h "^Timing\|ExecutionTime" "$out/$name.parallel.log" | tail -2 | sed 's/^/  parallel: /' | tee -a "$out/summary.txt"
     grep -h "^Timing\|ExecutionTime" "$out/$name.serial.log" | tail -2 | sed 's/^/  serial  : /' | tee -a "$out/summary.txt"
     tar -C "$c" -czf "$out/$name-processors.tgz" $(cd "$c" && ls -d processor*) 2>/dev/null || true

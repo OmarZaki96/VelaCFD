@@ -21,6 +21,7 @@ namespace vela::models {
 using detail::coeff;
 using detail::devTwoSymmDdot;
 using detail::maxS;
+using detail::minS;
 using detail::readModelField;
 
 // ================================================================ base
@@ -68,13 +69,17 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
 }
 
 void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
+    // fvOptions sources enter before relaxation, constraints after it.
+    svc_.addSources(eqn);
     const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", eqn.psi().name(), finalIter);
     if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+    svc_.constrain(eqn);
 }
 
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+    svc_.correctField(eqn.psi());
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -166,8 +171,9 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
 
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
-    const label nIn = polyMesh_.nInternalFaces();
+    const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
+    std::vector<label> maxIter(blendN.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const std::string& nt = nutData_.patches[i].type;
         const label pi = static_cast<label>(i);
@@ -177,9 +183,22 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
             nutUBlendedPatches_.push_back(pi);
             const scalar n = coeff(nutData_.patches[i].dict, "n", 4);
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) blendN[f - nIn] = n;
+        } else if (nt == "nutUSpaldingWallFunction") {
+            nutUSpaldingPatches_.push_back(pi);
+            const io::Dictionary& d = nutData_.patches[i].dict;
+            label it = 10;
+            d.readIfPresent("maxIter", it);
+            double tol = 0.01;
+            if (d.readIfPresent("tolerance", tol) && tol != 0.01)
+                io::refuse("nutUSpaldingWallFunction",
+                           "tolerance other than 0.01 on patch " + patches[i].name + " is not implemented");
+            for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) maxIter[f - nIn] = it;
+        } else if (nt == "nutLowReWallFunction") {
+            nutLowRePatches_.push_back(pi);
         } else if (nt.find("WallFunction") != std::string::npos || nt.find("LowRe") != std::string::npos) {
             throw std::runtime_error(model + ": nut boundary condition " + nt + " on patch " + patches[i].name +
-                                     " is not implemented (use nutkWallFunction or nutUBlendedWallFunction)");
+                                     " is not implemented (use nutkWallFunction, nutUBlendedWallFunction,"
+                                     " nutUSpaldingWallFunction or nutLowReWallFunction)");
         } else {
             continue;
         }
@@ -198,11 +217,90 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
         }
     }
     nutBlendN_.assign(blendN);
+    nutMaxIter_.assign(maxIter);
 }
 
 void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     nutkWallFunction(k, nutkPatches_);
     for (label pi : nutUBlendedPatches_) nutUBlendedWallFunction(pi);
+    for (label pi : nutUSpaldingPatches_) nutUSpaldingWallFunction(pi);
+    scalar* nb = nut_.boundary().data();
+    for (label pi : nutLowRePatches_) {
+        const Patch& p = nut_.context().patches()[pi];
+        const label bstart = p.start - nut_.context().nInternalFaces();
+        parallel_for(p.size, VELA_LAMBDA(label i) { nb[bstart + i] = 0; });
+    }
+}
+
+void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
+    // The wall nut of the last update is the starting guess (OpenFOAM's
+    // fixedValue-derived patch keeps it when nut is reassigned).
+    const auto* mp = dynamic_cast<const fv::MixedPatchField<scalar>*>(&nut_.patchField(patchi));
+    if (!mp) throw std::runtime_error("nutUSpaldingWallFunction: unexpected patch field");
+    const scalar* old = mp->refValue().data();
+    const FvMeshView m = nut_.context().mesh().view();
+    const Patch& p = nut_.context().patches()[patchi];
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+    const scalar* y = wall_.y.data();
+    const label* mi = nutMaxIter_.data();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+            const scalar magUp = mag(Ui[c] - Ub[b]);
+            const scalar yb = y[b];
+            // Spalding's law y+ = u+ + (exp(kappa u+) - 1 - kappa u+ - (kappa u+)^2/2
+            // - (kappa u+)^3/6)/E solved for u_tau by Newton's method.
+            scalar ut = std::sqrt((old[i] + nu) * magGradU);
+            scalar uTau = 0;
+            if (rootVSmall < ut) {
+                label iter = 0;
+                scalar err;
+                do {
+                    const scalar kUu = minS(kappa * magUp / ut, scalar(50));
+                    const scalar fkUu = std::exp(kUu) - 1 - kUu * (1 + scalar(0.5) * kUu);
+                    const scalar fn = -ut * yb / nu + magUp / ut + (fkUu - kUu * kUu * kUu / scalar(6)) / E;
+                    const scalar df = yb / nu + magUp / (ut * ut) + kUu * fkUu / (E * ut);
+                    const scalar utNew = ut + fn / df;
+                    err = std::abs((ut - utNew) / ut);
+                    ut = utNew;
+                } while (ut > rootVSmall && err > scalar(0.01) && ++iter < mi[b]);
+                uTau = maxS(scalar(0), ut);
+            }
+            nb[b] = maxS(scalar(0), uTau * uTau / (magGradU + rootVSmall) - nu);
+        });
+}
+
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model) {
+    bool correctWalls = true;
+    if (const io::Dictionary* wd = mc.schemes.dict().findDict("wallDist")) {
+        const std::string method = wd->getOrDefault<std::string>("method", "meshWave");
+        if (method != "meshWave") {
+            throw std::runtime_error(model + ": wallDist method " + method + " is not implemented (use meshWave)");
+        }
+        correctWalls = wd->getOrDefault<bool>("correctWalls", true);
+    }
+    // The wave walks PolyMesh faces: face geometry back in PolyMesh
+    // numbering (FvMesh puts the coupled faces after the internal ones).
+    const FvMesh& fvm = mc.U.context().mesh();
+    const MeshGeometry& geom = fvm.hostGeometry();
+    const PolyMesh& pm = mc.polyMesh;
+    MeshGeometry pg;
+    pg.cellCentres = geom.cellCentres;
+    pg.cellVolumes = geom.cellVolumes;
+    pg.faceCentres.resize(static_cast<std::size_t>(pm.nFaces()));
+    pg.faceAreas.resize(pg.faceCentres.size());
+    for (label f = 0; f < pm.nFaces(); ++f) {
+        const label ff = f < pm.nInternalFaces() ? f : f + fvm.nGhosts();
+        pg.faceCentres[f] = geom.faceCentres[ff];
+        pg.faceAreas[f] = geom.faceAreas[ff];
+    }
+    return meshWaveWallDistance(pm, pg, correctWalls, &fvm.couplings());
 }
 
 void EddyViscosity::nutUBlendedWallFunction(label patchi) {
@@ -252,20 +350,22 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
 
 // ============================================================ kEpsilon
 
-KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
-    : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
-    // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
-    mc.U.context().registry().add(k_);
-    mc.U.context().registry().add(epsilon_);
-
+KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsilon(mc, FieldsOnly{}, "kEpsilon") {
     Cmu_ = coeff(coeffs, "Cmu", Cmu_);
     C1_ = coeff(coeffs, "C1", C1_);
     C2_ = coeff(coeffs, "C2", C2_);
     C3_ = coeff(coeffs, "C3", C3_);
     sigmak_ = coeff(coeffs, "sigmak", sigmak_);
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+}
 
-    readNutWallFunctions("kEpsilon");
+KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
+    : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
+    // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
+    mc.U.context().registry().add(k_);
+    mc.U.context().registry().add(epsilon_);
+
+    readNutWallFunctions(model);
     const auto& patches = mc.U.context().patches();
     std::vector<bool> epsWall(patches.size(), false);
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -280,13 +380,13 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
             epsWall[i] = true;
             epsWallPatches_.push_back(static_cast<label>(i));
         } else if (et.find("WallFunction") != std::string::npos) {
-            throw std::runtime_error("kEpsilon: epsilon boundary condition " + et + " is not implemented");
+            throw std::runtime_error(model + ": epsilon boundary condition " + et + " is not implemented");
         }
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
-            throw std::runtime_error("kEpsilon: k boundary condition " + kt + " is not implemented");
+            throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
         if (epsWall[i] && patches[i].type != "wall") {
-            throw std::runtime_error("kEpsilon: wall function on patch " + patches[i].name +
+            throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
     }

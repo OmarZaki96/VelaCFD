@@ -42,9 +42,10 @@ void MulticolorDILUPreconditioner::update(const LduMatrix& A) {
                 const label c = cells[start + i];
                 scalar d = M.diag[c];
                 for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    const label e = M.addr.rowEntries[q];
+                    if (M.addr.isInterfaceEntry(e)) continue;  // as OpenFOAM: no interfaces in ILU
                     const label j = M.addr.rowCols[q];
                     if (color[j] < k) {
-                        const label e = M.addr.rowEntries[q];
                         const scalar acj = M.offDiag(e);
                         const scalar ajc = M.offDiag(~e);  // transposed entry
                         d -= acj * ajc * rDinv[j];
@@ -77,6 +78,7 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
                 const label c = cells[start + i];
                 scalar s = pr[c];
                 for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    if (M.addr.isInterfaceEntry(M.addr.rowEntries[q])) continue;
                     const label j = M.addr.rowCols[q];
                     if (color[j] < k) s -= M.rowCoeff(q) * pw[j];
                 }
@@ -91,6 +93,7 @@ void MulticolorDILUPreconditioner::precondition(Span<scalar> w, Span<const scala
                 const label c = cells[start + i];
                 scalar s = 0;
                 for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                    if (M.addr.isInterfaceEntry(M.addr.rowEntries[q])) continue;
                     const label j = M.addr.rowCols[q];
                     if (color[j] > k) s += M.rowCoeff(q) * pw[j];
                 }
@@ -105,6 +108,9 @@ void gaussSeidelSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, 
     const label* cells = col.cells.data();
     scalar* px = x.data();
     const scalar* pb = b.data();
+    // Halo values stay those of the start of the sweep (other ranks sweep
+    // concurrently).
+    A.addressing().updateHalo(px);
     for (label kk = 0; kk < col.nColors; ++kk) {
         const label k = forward ? kk : col.nColors - 1 - kk;
         const label start = col.hostOffsets[k];
@@ -121,6 +127,7 @@ void jacobiSweep(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scala
     scalar* px = x.data();
     scalar* pt = tmp.data();
     const scalar* pb = b.data();
+    A.addressing().updateHalo(px);
     parallel_for(
         M.addr.nCells, VELA_LAMBDA(label c) {
             pt[c] = px[c] + omega * (pb[c] - M.diag[c] * px[c] - M.rowOffDiagProduct(c, px)) / M.diag[c];

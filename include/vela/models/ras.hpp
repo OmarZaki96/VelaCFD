@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/momentum_transport.hpp"
 
@@ -45,11 +46,17 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
 // (if correctWalls) exact distances for the cells that share a face or a
 // point with a wall.
 // Boundary values include OpenFOAM's +SMALL (so wall faces are not 0).
+// geom is in PolyMesh numbering (computeGeometry(mesh), not
+// FvMesh::hostGeometry, whose faces are renumbered when there are coupled
+// patches). With couplings (from buildCouplings), the wave crosses cyclic
+// patches like OpenFOAM's FaceCellWave, carrying the wall point through the
+// patch transform.
 struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
 };
-WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true);
+WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
+                                  const Couplings* couplings = nullptr);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
@@ -93,6 +100,10 @@ public:
     // viscous/log law (exponent n, default 4), iterated from the previous
     // wall nut, then nut_w = u_tau^2/|snGrad(U)| - nu.
     void nutUBlendedWallFunction(label patchi);
+    // nutUSpaldingWallFunction on one patch: u_tau from Spalding's law by
+    // Newton iteration (maxIter per face, tolerance 0.01) started from the
+    // wall nut of the last update, then nut_w = max(0, u_tau^2/|snGrad(U)| - nu).
+    void nutUSpaldingWallFunction(label patchi);
     // Finds the nut wall-function patches of the nut file; throws for
     // wall functions that are not implemented.
     void readNutWallFunctions(const std::string& model);
@@ -107,9 +118,14 @@ protected:
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
     const PolyMesh& polyMesh_;
-    std::vector<label> nutkPatches_, nutUBlendedPatches_;
+    std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
+    Array<label> nutMaxIter_;  // nutUSpaldingWallFunction maxIter per boundary face
 };
+
+// Wall distance of the cells and boundary faces with the fvSchemes wallDist
+// settings (meshWave, correctWalls); refuses other methods.
+WallDistance caseWallDistance(const ModelContext& mc, const std::string& model);
 
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
@@ -137,7 +153,11 @@ public:
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
 
-private:
+protected:
+    // Fields and wall-function setup only (for derived k-epsilon models).
+    struct FieldsOnly {};
+    KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model);
+
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     io::FieldData kData_, epsData_;
@@ -171,7 +191,7 @@ public:
     // S2 = 2 |symm(grad U)|^2 on cells and boundary faces.
     void strainRate(const fv::volTensorField& gradU, fv::volScalarField& S2) const;
     // Blending functions on cells and boundary faces.
-    void F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const;
+    virtual void F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const;
     // F2, times F3 when the F3 switch is on.
     void F23(fv::volScalarField& F23) const;
     // F1*(psi1 - psi2) + psi2 blended diffusivity alpha(F1)*nut + nu.
@@ -181,8 +201,14 @@ public:
     void correctNut(const fv::volScalarField& S2);
     // omegaWallFunction: omega and G in the wall cells, omega on the wall faces.
     void omegaWallFunction(Array<scalar>& G);
+    // Hooks of the derived models (OpenFOAM kOmegaSSTBase::Pk, epsilonByk),
+    // on cells. Production of k from G: min(G, c1 betaStar k omega).
+    virtual void Pk(const Array<scalar>& G, Array<scalar>& out) const;
+    // Dissipation of k divided by k: betaStar omega.
+    virtual void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const;
 
-private:
+protected:
+    bool limitGbyNu_ = true;  // OpenFOAM kOmegaSSTBase::GbyNu limiter (off in DES)
     scalar alphaK1_ = 0.85, alphaK2_ = 1.0, alphaOmega1_ = 0.5, alphaOmega2_ = 0.856;
     scalar gamma1_ = scalar(5.0 / 9.0), gamma2_ = 0.44, beta1_ = 0.075, beta2_ = 0.0828, betaStar_ = 0.09;
     scalar a1_ = 0.31, b1_ = 1.0, c1_ = 10.0;
@@ -195,6 +221,63 @@ private:
     std::vector<label> omegaWallPatches_;  // patches with omegaWallFunction
     // omegaWallFunction settings per boundary face: beta1 and blended (1/0).
     Array<scalar> wallBeta1_, wallBlended_;
+};
+
+// Realizable k-epsilon (Shih et al. 1995), OpenFOAM realizableKE: variable
+// Cmu from the strain and rotation invariants, with the k-epsilon wall
+// functions.
+class RealizableKE : public KEpsilon {
+public:
+    RealizableKE(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "realizableKE"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc (device lambdas).
+    // nut = rCmu k^2/epsilon on cells and boundary faces, then the nut wall
+    // functions; S2 = 2|dev(symm(grad U))|^2.
+    void correctNut(const fv::volTensorField& gradU);
+
+private:
+    scalar A0_ = 4.0;
+};
+
+// Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM
+// SpalartAllmaras: transport of nuTilda, nut = nuTilda fv1.
+class SpalartAllmaras : public EddyViscosity {
+public:
+    SpalartAllmaras(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "SpalartAllmaras"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+
+    const fv::volScalarField& nuTilda() const { return nuTilda_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "nuTilda") return &nuTilda_;
+        return EddyViscosity::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // nut = nuTilda fv1(chi) on cells and boundary faces, then the nut wall
+    // functions.
+    void correctNut();
+    // Wall distance of the cells.
+    const Array<scalar>& yCells() const { return y_; }
+
+    struct Coeffs {
+        scalar sigmaNut, kappa, Cb1, Cb2, Cw1, Cw2, Cw3, Cv1, Cs;
+    };
+    const Coeffs& coeffs() const { return c_; }
+
+protected:
+    Coeffs c_{scalar(0.66666), scalar(0.41), scalar(0.1355), scalar(0.622), 0,
+              scalar(0.3),     scalar(2.0),  scalar(7.1),    scalar(0.3)};
+    io::FieldData nuTildaData_;
+    fv::volScalarField nuTilda_;
+    fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
+    Array<scalar> y_;
 };
 
 }  // namespace vela::models

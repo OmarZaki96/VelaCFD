@@ -39,4 +39,40 @@ VELA_HD inline scalar devTwoSymmDdot(const Tensor& g) {
     return s;
 }
 
+// OpenFOAM SMALL and ROOTVSMALL for the build's scalar type.
+constexpr scalar kSmall = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+constexpr scalar kRootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+
+VELA_HD inline scalar sqr(scalar a) { return a * a; }
+
+// symm(g) = (g + g^T)/2
+VELA_HD inline Tensor symm(const Tensor& g) { return scalar(0.5) * (g + transpose(g)); }
+// skew(g) = (g - g^T)/2
+VELA_HD inline Tensor skew(const Tensor& g) { return scalar(0.5) * (g - transpose(g)); }
+// dev(t) = t - tr(t)/3 I
+VELA_HD inline Tensor dev(Tensor t) {
+    const scalar d = tr(t) / scalar(3);
+    t.xx -= d;
+    t.yy -= d;
+    t.zz -= d;
+    return t;
+}
+// Inner product a & b.
+VELA_HD inline Tensor dot(const Tensor& a, const Tensor& b) {
+    Tensor r;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            scalar s = 0;
+            for (int k = 0; k < 3; ++k) s += a[3 * i + k] * b[3 * k + j];
+            r[3 * i + j] = s;
+        }
+    return r;
+}
+// Double inner product a && b.
+VELA_HD inline scalar ddot(const Tensor& a, const Tensor& b) {
+    scalar s = 0;
+    for (int i = 0; i < 9; ++i) s += a[i] * b[i];
+    return s;
+}
+
 }  // namespace vela::models::detail

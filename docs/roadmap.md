@@ -85,7 +85,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 
 - The 0.2 items listed above as moved.
-- `cyclic` and `cyclicAMI` patches.
+- `cyclic` patches (done: ghost-cell coupling, validated against OpenFOAM
+  v1912 on periodic channel and duct cases) and `cyclicAMI` patches.
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
 - LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
@@ -93,11 +94,14 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Generalised Newtonian viscosity models.
 - `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,
   mean velocity force, velocity limit and damping, semi-implicit sources,
-  fixed-value constraints; MRF.
+  fixed-value constraints; MRF. Done ([fv-options.md](fv-options.md));
+  `rotorDisk` `targetCoeffTrim` remains.
 - `codedFixedValue` boundary conditions.
 - The motorBike tutorial as the flagship validation case.
 - Multi-GPU domain decomposition with CUDA-aware MPI, reading `decomposePar`
-  cases (`processor*` directories) and writing them back.
+  cases (`processor*` directories) and writing them back (done for
+  incompressible cases, validated against OpenFOAM `-parallel`; see
+  [parallel.md](parallel.md)).
 
 ## 0.4: compressible steady and transient flow
 

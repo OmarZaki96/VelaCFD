@@ -3,31 +3,94 @@
 #include "vela/mesh/fv_mesh.hpp"
 
 #include <algorithm>
+#include <stdexcept>
+
+#include "vela/io/notices.hpp"
 
 namespace vela {
 
-FvMesh::FvMesh(const PolyMesh& mesh)
-    : nCells_(mesh.nCells),
-      nFaces_(mesh.nFaces()),
-      nInternalFaces_(mesh.nInternalFaces()),
-      patches_(mesh.patches),
-      geometry_(computeGeometry(mesh)) {
+FvMesh::FvMesh(const PolyMesh& mesh) : nCells_(mesh.nCells), geometry_(computeGeometry(mesh)) {
     mesh.validate();
+    couplings_ = buildCouplings(mesh, geometry_);
+    build(mesh);
+}
+
+FvMesh::FvMesh(const PolyMesh& mesh, Couplings couplings)
+    : nCells_(mesh.nCells), couplings_(std::move(couplings)), geometry_(computeGeometry(mesh)) {
+    mesh.validate();
+    if (couplings_.patchGhostStart.size() != mesh.patches.size()) {
+        throw std::invalid_argument("FvMesh: couplings do not match the mesh patches");
+    }
+    build(mesh);
+}
+
+void FvMesh::build(const PolyMesh& mesh) {
+    const Couplings& cp = couplings_;
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        // Processor patches are coupled by the decomposed-run setup
+        // (parallel::addProcessorCouplings).
+        if (mesh.patches[i].type == "processor" && cp.patchGhostStart[i] < 0) {
+            io::refuse("processor", "patch " + mesh.patches[i].name +
+                                        ": processor patches need a decomposed run (mpirun ... vela -parallel)");
+        }
+    }
+    const label nG = cp.nGhosts;
+    const label nPI = mesh.nInternalFaces();
+    const label nPF = mesh.nFaces();
+    nInternalFaces_ = nPI + nG;
+    nFaces_ = nPF + nG;
+
+    // PolyMesh face of each FvMesh face.
+    std::vector<label> polyFace(nFaces_);
+    for (label f = 0; f < nPI; ++f) polyFace[f] = f;
+    for (label g = 0; g < nG; ++g) polyFace[nPI + g] = cp.ghostFace[g];
+    for (label f = nPI; f < nPF; ++f) polyFace[f + nG] = f;
+
+    patches_ = mesh.patches;
+    for (Patch& p : patches_) p.start += nG;
+
+    // Geometry in FvMesh numbering (cell arrays without ghosts).
+    MeshGeometry pg = std::move(geometry_);
+    geometry_.cellCentres = pg.cellCentres;
+    geometry_.cellVolumes = pg.cellVolumes;
+    geometry_.faceAreas.resize(nFaces_);
+    geometry_.faceCentres.resize(nFaces_);
+    for (label f = 0; f < nFaces_; ++f) {
+        geometry_.faceAreas[f] = pg.faceAreas[polyFace[f]];
+        geometry_.faceCentres[f] = pg.faceCentres[polyFace[f]];
+    }
     const MeshGeometry& g = geometry_;
+
+    std::vector<label> owner(nFaces_), neighbour(nInternalFaces_);
+    for (label f = 0; f < nFaces_; ++f) owner[f] = mesh.owner[polyFace[f]];
+    for (label f = 0; f < nPI; ++f) neighbour[f] = mesh.neighbour[f];
+    for (label gi = 0; gi < nG; ++gi) neighbour[nPI + gi] = nCells_ + gi;
+
+    std::vector<Vec3> C = g.cellCentres;
+    std::vector<scalar> V = g.cellVolumes;
+    for (label gi = 0; gi < nG; ++gi) {
+        C.push_back(g.cellCentres[owner[nPI + gi]] + cp.delta[gi]);
+        const label d0 = cp.donorOffsets[gi], d1 = cp.donorOffsets[gi + 1];
+        V.push_back(d1 > d0 ? g.cellVolumes[cp.donorCells[d0]] : g.cellVolumes[owner[nPI + gi]]);
+    }
 
     std::vector<scalar> magSf(nFaces_), w(nFaces_), dc(nFaces_), ndc(nFaces_);
     for (label f = 0; f < nFaces_; ++f) {
         magSf[f] = mag(g.faceAreas[f]);
         const Vec3 nf = g.faceAreas[f] / std::max(magSf[f], scalar(1e-300));
-        const Vec3& Co = g.cellCentres[mesh.owner[f]];
+        const Vec3& Co = g.cellCentres[owner[f]];
         Vec3 d;
-        if (f < nInternalFaces_) {
-            const Vec3& Cn = g.cellCentres[mesh.neighbour[f]];
+        if (f < nPI) {
+            const Vec3& Cn = g.cellCentres[neighbour[f]];
             // OpenFOAM surfaceInterpolation::makeWeights
             const scalar dOwn = std::abs(dot(g.faceAreas[f], g.faceCentres[f] - Co));
             const scalar dNei = std::abs(dot(g.faceAreas[f], Cn - g.faceCentres[f]));
             w[f] = (dOwn + dNei > 0) ? dNei / (dOwn + dNei) : scalar(0.5);
             d = Cn - Co;
+        } else if (f < nInternalFaces_) {
+            // Coupled face: the patch's own weights and delta.
+            w[f] = cp.weight[f - nPI];
+            d = cp.delta[f - nPI];
         } else {
             w[f] = 1;
             // OpenFOAM fvPatch::delta(): patch-normal component of Cf - C
@@ -43,38 +106,49 @@ FvMesh::FvMesh(const PolyMesh& mesh)
     // Faces of empty patches are left out: they carry no flux and every
     // consumer weighted them by zero (FvView::boundaryActive), so dropping
     // them only saves work (2D cases have about as many empty faces as
-    // internal ones).
+    // internal ones). The boundary copies of coupled faces are left out
+    // the same way; ghost cells have no face lists.
     std::vector<char> listed(nFaces_, 1);
-    for (const Patch& p : patches_) {
-        if (p.type != "empty") continue;
+    for (label pi = 0; pi < static_cast<label>(patches_.size()); ++pi) {
+        const Patch& p = patches_[pi];
+        if (p.type != "empty" && cp.patchGhostStart[pi] < 0) continue;
         for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
     }
     std::vector<label> offsets(nCells_ + 1, 0);
     for (label f = 0; f < nFaces_; ++f) {
-        if (listed[f]) ++offsets[mesh.owner[f] + 1];
+        if (listed[f]) ++offsets[owner[f] + 1];
     }
-    for (label f = 0; f < nInternalFaces_; ++f) ++offsets[mesh.neighbour[f] + 1];
+    for (label f = 0; f < nPI; ++f) ++offsets[neighbour[f] + 1];
     for (label c = 0; c < nCells_; ++c) offsets[c + 1] += offsets[c];
     std::vector<label> cellFaces(offsets.back());
     std::vector<label> fill(offsets.begin(), offsets.end() - 1);
     for (label f = 0; f < nFaces_; ++f) {
         if (!listed[f]) continue;
-        cellFaces[fill[mesh.owner[f]]++] = f;
-        if (f < nInternalFaces_) cellFaces[fill[mesh.neighbour[f]]++] = f;
+        cellFaces[fill[owner[f]]++] = f;
+        if (f < nPI) cellFaces[fill[neighbour[f]]++] = f;
     }
 
-    owner_.assign(mesh.owner);
-    neighbour_.assign(mesh.neighbour);
+    owner_.assign(owner);
+    neighbour_.assign(neighbour);
     Sf_.assign(g.faceAreas);
     Cf_.assign(g.faceCentres);
-    C_.assign(g.cellCentres);
+    C_.assign(C);
     magSf_.assign(magSf);
-    V_.assign(g.cellVolumes);
+    V_.assign(V);
     weights_.assign(w);
     deltaCoeffs_.assign(dc);
     nonOrthDeltaCoeffs_.assign(ndc);
     cellFaceOffsets_.assign(offsets);
     cellFaces_.assign(cellFaces);
+    if (nG > 0) {
+        donorOffsets_.assign(cp.donorOffsets);
+        if (!cp.donorCells.empty()) {
+            donorCells_.assign(cp.donorCells);
+            donorWeights_.assign(cp.donorWeights);
+        }
+        ghostTransform_.assign(cp.ghostTransform);
+        if (!cp.transforms.empty()) transforms_.assign(cp.transforms);
+    }
 }
 
 FvMeshView FvMesh::view() const {
@@ -94,6 +168,19 @@ FvMeshView FvMesh::view() const {
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
     v.cellFaceOffsets = cellFaceOffsets_.data();
     v.cellFaces = cellFaces_.data();
+    v.nGhosts = couplings_.nGhosts;
+    return v;
+}
+
+GhostView FvMesh::ghostView() const {
+    GhostView v;
+    v.nCells = nCells_;
+    v.nGhosts = couplings_.nGhosts;
+    v.donorOffsets = donorOffsets_.data();
+    v.donorCells = donorCells_.data();
+    v.donorWeights = donorWeights_.data();
+    v.transform = ghostTransform_.data();
+    v.transforms = transforms_.data();
     return v;
 }
 

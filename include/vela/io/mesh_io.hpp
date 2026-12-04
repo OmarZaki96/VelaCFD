@@ -50,6 +50,9 @@ std::string polyMeshDir(const std::string& caseDir, const std::string& region = 
 // unless `validate` is false.
 PolyMesh readPolyMesh(const std::string& polyMeshDirectory, MeshExtras* extras = nullptr, bool validate = true);
 
+// Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
+std::vector<label> readSetLabels(const std::string& path);
+
 // Read only the boundary file.
 std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::vector<Patch>* patches = nullptr);
 

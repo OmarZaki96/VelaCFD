@@ -1,0 +1,52 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Multiple reference frames (OpenFOAM MRFZoneList, constant/MRFProperties).
+//
+// Each zone is a cellZone rotating with angular velocity Omega = omega(t)*axis
+// about `origin`. The momentum equation of the absolute velocity gets the
+// Coriolis term Omega x U in the zone cells, the face flux in the zone is
+// made relative to the rotating frame (phi -= (Omega x r).Sf), and wall
+// patches inside the zone rotate with it (U = Omega x r) unless listed in
+// nonRotatingPatches. Face classification as OpenFOAM:
+//   internal faces with a zone cell on either side     relative flux
+//   boundary faces of zone cells on rotating patches   flux 0, U = Omega x r
+//   boundary faces on nonRotatingPatches / coupled     relative flux
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/function1.hpp"
+#include "vela/fv/fv_options.hpp"
+
+namespace vela::fv {
+
+class MRFZoneList {
+public:
+    // Reads constant/MRFProperties; empty when there is none.
+    explicit MRFZoneList(const OptionsHost& host);
+    ~MRFZoneList();
+    bool empty() const { return zones_.empty(); }
+
+    // Rotating-wall velocity on the zone's moving boundary faces.
+    void correctBoundaryVelocity(volVectorField& U);
+    // UEqn += Omega x U (the source term of DDt(U)) in the zone cells.
+    void addCoriolis(fvVectorMatrix& UEqn) const;
+    // Face flux relative to the rotating frames.
+    void makeRelative(surfaceScalarField& phi) const;
+    // Same for boundary-face values only (array of nBoundaryFaces).
+    void makeRelativeBoundary(Array<scalar>& phiB) const;
+    // Zeroes the flux on every face of the zones (MRF.zeroFilter).
+    void zeroFilter(surfaceScalarField& phi) const;
+
+    struct Zone;
+
+private:
+    OptionsHost host_;
+    io::Dictionary dict_;
+    std::vector<std::unique_ptr<Zone>> zones_;
+};
+
+}  // namespace vela::fv
