@@ -424,7 +424,7 @@ void IncompressibleSolver::createTurbulence() {
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+        *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";

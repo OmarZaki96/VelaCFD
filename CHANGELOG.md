@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
+  compressible model on the mixture density, viscosity and `rhoPhi`, with
+  `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
+  on the mixture viscosity. Validated with kEpsilon against OpenFOAM v1912
+  (depthCharge2DRAS and damBreak4phaseRAS, ~4e-9).
 - `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
   by the translation of a `periodicPatch` cyclic until every face is
   covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
