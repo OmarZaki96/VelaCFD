@@ -424,7 +424,8 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
 
 // Cell gather: out[c] (+)= coeff * sum_f sign * faceVal[f] (active faces).
 template <class T>
-void surfaceSumKernel(const FvView v, const T* faceVal, scalar coeff, bool divideByV, bool accumulate, T* out) {
+void surfaceSumKernel(const FvView v, const T* faceVal, scalar coeff, bool divideByVol, bool accumulateOut, T* out) {
+    const Word<bool> divideByV{divideByVol}, accumulate{accumulateOut};
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             T s = FieldTraits<T>::uniform(0);

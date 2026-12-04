@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   time-step control. Validated against OpenFOAM v1912 on damBreak and four
   variants, with must-fail and determinism gates (docs/multiphase.md).
   `totalPressure` now uses `rho` in cases where pressure is in Pa.
+- Energy fvOptions for `rhoSimpleFoam`/`rhoPimpleFoam`: `limitTemperature`,
+  `fixedTemperatureConstraint`, `buoyancyEnergy` and `viscousDissipation`, validated against
+  OpenFOAM v1912 with must-fail controls.
 - fvOptions and MRF in `rhoSimpleFoam` and `rhoPimpleFoam` cases: options
   act on the momentum, energy and turbulence equations with OpenFOAM's
   density-weighted forms, MRF zones add `rho Omega x U` and make the mass
@@ -241,6 +244,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel each instead of one per coefficient array (up to eight), and the
   remaining turbulence models (LaunderSharmaKE, kEpsilonPhitF, v2f) add
   their Sp/SuSp terms in place. Bit-identical.
+- Automatic CUDA graphs on meshes of up to 300000 cells: kernel launches
+  are queued and flushed in order before anything that needs the device,
+  and a launch sequence that repeats exactly (same kernels, sizes, pointers
+  and values) is recorded as a CUDA graph once and replayed after that. On
+  pitzDaily every launch outside the solver loops repeats from the second
+  iteration on. Bit-identical by construction. `VELA_AUTO_GRAPH=0` turns it
+  off (see `docs/architecture.md`).
 - smoothSolver computes the normalisation factors and initial residuals of
   all components with two reductions (host waits) instead of three per
   component. Same values.

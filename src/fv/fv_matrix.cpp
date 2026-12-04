@@ -114,7 +114,8 @@ void fillT(Array<T>& a, const T& v, label n = -1) {
 // Per-cell sum of a boundary-face quantity f(bf) over the cell's active
 // boundary faces (gather; no atomics).
 template <class F>
-void boundaryGather(const FvView v, scalar* out, F f, bool accumulate) {
+void boundaryGather(const FvView v, scalar* out, F f, bool accumulateOut) {
+    const Word<bool> accumulate{accumulateOut};
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
@@ -130,19 +131,22 @@ void boundaryGather(const FvView v, scalar* out, F f, bool accumulate) {
 }
 
 template <class T>
-void extractComponent(const T* src, scalar* dst, label n, int d) {
+void extractComponent(const T* src, scalar* dst, label n, int cmpt) {
+    const Word<int> d{cmpt};
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = FieldTraits<T>::cmpt(src[i], d); });
 }
 
 template <class T>
-void insertComponent(T* dst, const scalar* src, label n, int d) {
+void insertComponent(T* dst, const scalar* src, label n, int cmpt) {
+    const Word<int> d{cmpt};
     parallel_for(n, VELA_LAMBDA(label i) { FieldTraits<T>::setCmpt(dst[i], d, src[i]); });
 }
 
 // diagD = diag0 + sum_b ic_d ; bD = source_d + sum_b bc_d
 template <class T>
-void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, const T* su, int d,
-                     scalar* diagD, scalar* bD) {
+void componentSystem(const FvView v, const scalar* diag0, const T* source, const T* ic, const T* bc, const T* su,
+                     int cmpt, scalar* diagD, scalar* bD) {
+    const Word<int> d{cmpt};
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar sd = 0, sb = 0;
