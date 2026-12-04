@@ -75,6 +75,7 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
         const std::size_t n = static_cast<std::size_t>(patches[i].size);
         fv::PatchFieldSpec<T>& s = specs[i];
         s.type = pd.type;
+        s.fieldName = data.name;
         s.dict = std::make_shared<io::Dictionary>(pd.dict);
         if (pd.hasValue && n > 0) s.value = toValues<T>(data.patchValues(i, n));
         s.gradient = patchEntry<T>(pd.dict, "gradient", n);

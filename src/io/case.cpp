@@ -11,6 +11,7 @@
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
@@ -285,6 +286,11 @@ void Case::reloadSystem() {
 
 const PolyMesh& Case::readMesh(bool validate) {
     mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
+    // Every sample point must lie in this mesh (decomposed cases: in some
+    // processor's part of it).
+    const std::string missing = resolveMappedPatches(mesh_, region_);
+    if (!missing.empty())
+        throw ParseError("patch " + missing + ": a sample point (face centre + offset) lies outside the mesh");
     patchSizes_.clear();
     for (const auto& p : mesh_.patches) patchSizes_.push_back(p.size);
     meshRead_ = true;

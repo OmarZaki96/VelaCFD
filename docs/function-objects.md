@@ -45,7 +45,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
 | `sets` | `<set>_<fields>.xy` per write time | field values along lines and at point clouds (raw format) |
-| `surfaces` | `<field>_<surface>.raw` per write time | face values on patches (raw format) |
+| `surfaces` | `<field>_<surface>.raw` per write time | values on patches and plane cuts (raw format) |
+| `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -194,9 +195,82 @@ patches (...); } )`, written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values. Only `patch` surfaces are
-written. `cuttingPlane`, `isoSurface` and the other surface types, and
-formats other than `raw`, are reported as ignored.
+use them, with their cellPoint point values.
+
+`type plane` (`planeType pointAndNormal`) cuts the cells: one polygon per
+cut cell, in cell order, written at its centre with the cell value, exactly
+as OpenFOAM v1912 with `triangulate false`. With `triangulate true` (the
+default) OpenFOAM splits each polygon into triangles in an order that
+follows its internal edge numbering; VelaCFD writes the whole polygons and
+reports this as approximated. With `interpolate true` the file holds the
+points where the plane crosses mesh edges (cells in order, each cell's
+faces in order, each face's edges in vertex order, each point once) with
+values linear along the edge between the cellPoint point values; this
+matches OpenFOAM v1912 for either `triangulate` setting.
+
+`type cuttingPlane` matches OpenFOAM v1912 (black-box comparison, to
+round-off) with `regularise false`:
+
+- the mesh is split into tetrahedra: for every face, in face order, and
+  every face edge, the tetrahedron of the owner cell centre, the neighbour
+  cell centre (the face centre on boundary faces) and the edge's two
+  points;
+- each tetrahedron cut by the plane gives one triangle, or a quadrilateral
+  split into two triangles, written at the triangle centre with the owner
+  cell's value;
+- with `interpolate true`, the points (one per cut tetrahedron edge) are
+  written in order of distance from the origin, with values linear along
+  the edge: cell values at cell centres, cellPoint values at mesh points,
+  patch values at boundary face centres (the owner cell's value on `empty`
+  patches). Points at exactly the same distance (mirror images in 2D
+  cases) can come in a different order than OpenFOAM's, which depends on
+  its round-off.
+
+With `regularise true` (the default) OpenFOAM also snaps cut points
+together and merges triangles. VelaCFD does not, and reports this as
+approximated. The two agree when nothing is snapped, as for planes along
+straight mesh lines (the x = const plane of pitzDaily). `bounds`, `zone`
+and `mergeTol` are reported as ignored. In parallel runs, processor faces
+are cut like boundary faces (approximated). `isoSurface`, the other surface
+types and plane types, and formats other than `raw`, are reported as
+ignored.
+
+## streamLine
+
+`U` (default `U`), `fields`, `trackForward`, `lifeTime`, either
+`nSubCycle` or `trackLength` (both is an error, as in OpenFOAM), `setFormat`
+(`raw` or `vtk`) and `seedSampleSet` (`uniform` or `cloud`, with `axis`),
+written to `postProcessing/sets/<name>/<time>/track0_<scalar fields>` and
+`track0_<vector fields>` with the extension of the format. Tracking follows
+OpenFOAM v1912 (matched by comparing tracks):
+
+- a particle moves along the unit vector of the cellPoint velocity (reversed
+  with `trackForward false`) in straight steps, and is sampled at the start
+  of every step;
+- in each cell, the first step is 1/nSubCycle of the distance to where its
+  line leaves the cell, the next ones keep that length, and step nSubCycle
+  goes to the cell face; with `trackLength`, every step has that length and
+  is cut at cell faces;
+- every step uses one unit of `lifeTime`; a particle reaching a boundary
+  face stops there and is sampled once more.
+
+The raw files hold the tracks one after the other, each followed by two
+empty lines, in seed order. The vtk files are legacy POLYDATA with one line
+per track, coordinates rounded to single precision as OpenFOAM's writer
+does. Other seed set types and formats are reported as ignored. Tracks stop
+at cyclic patches (reported as approximated). A seed exactly on a cell face
+with `nSubCycle 1` stays where it is in OpenFOAM v1912; VelaCFD moves it on.
+
+In parallel runs a particle that reaches a processor face moves on to the
+neighbouring processor with its track so far, exactly as if it had crossed
+an internal face, so the tracks are the serial ones. Particles move in
+rounds (every processor moves its particles, then hands over those at
+processor faces; received particles queue in the order of the sending
+processors) and a track is kept where its particle stops. The master
+writes the tracks of processor 0, then processor 1, and so on, each in the
+order its particles stopped. This is the order OpenFOAM v1912 writes them
+in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
+of a serial run.
 
 ## cellPoint interpolation
 
@@ -211,9 +285,11 @@ As in OpenFOAM v1912 (matched by comparing sampled values, to round-off):
   and the triangles of a fan from the first vertex of each face: the cell
   value at the centre, the point values at the vertices.
 
-In parallel runs, and next to cyclic patches, point values on the coupled
-boundary only use the cells on this side; this is reported as
-approximated.
+In parallel runs, points on processor patches add the cells (or patch
+faces) of every processor that shares them, so point values are the serial
+ones (shared points are matched by their coordinates). Next to cyclic
+patches, point values on the coupled boundary only use the cells on this
+side; this is reported as approximated.
 
 ## vorticity and Q
 
@@ -246,6 +322,8 @@ and compares every output:
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
 | pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
 | pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
+| pitzDaily | surfaces: plane (axis-aligned and slanted, triangulate false) | 7.9e-11 |
+| pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this

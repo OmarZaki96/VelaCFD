@@ -14,11 +14,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `VELA_GAMG_AGGLOMERATE_CELLS`), matrix products overlap the halo
   exchange with computation, and halo values are staged through pinned
   buffers that kernels read and write directly.
+- `mappedPatch`/`mappedWall` patches with the `mapped` condition (recycling
+  inlets: nearestCell sampling at the face centres plus the offset,
+  `setAverage`), also in decomposed runs where the sampled cells are on
+  another processor. Validated against OpenFOAM v1912 on pitzDailyMapped
+  (kEqn LES), serial and on 10 processors.
+- Decomposed runs with cyclics split between processors (`processorCyclic`
+  patches of translational cyclics), including wall distance across them.
+  Validated on the periodic channel and the cyclic ducts cut across their
+  cyclics. Rotational ones, and `cyclicAMI` patches split between
+  processors, are refused.
+- Rotational `cyclic` couplings: vector equations are solved per component
+  with the rotated coupling split into an implicit diagonal part and an
+  explicit cross-component source, as OpenFOAM does. Validated on the
+  pipeCyclic tutorial (swirling inflow, rotational cyclic sides).
+- `cyclicAMI` patches (translational and rotational): face-overlap weights
+  computed once on the host and AMI patch weights/deltas as in OpenFOAM
+  v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
+  part of one side refined, so the faces do not match.
 - `sets` function object: field values along lines (`uniform`, `face`,
   `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
   format, validated against OpenFOAM v1912.
 - `surfaces` function object: patch face values in OpenFOAM's raw format
   (`patch` surfaces only for now), validated against OpenFOAM v1912.
+- `plane` surfaces (cell cuts, exact for `triangulate false`); `cuttingPlane`
+  is written as the cell cut and reported as approximated.
 - `cellPoint` interpolation for `sets`, `probes` and `surfaces`
   (`interpolate true` patch surfaces with point values), matching OpenFOAM
   v1912's cell-to-point and in-cell interpolation.
@@ -27,6 +47,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
   (scale-adaptive SST, with the LES delta from its coefficient dictionary),
   validated against OpenFOAM v1912 on pitzDaily.
+- `streamLine` function object (raw and vtk), with OpenFOAM v1912's
+  tracking steps, validated on the pitzDaily tutorial's streamlines.
+- `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
+  of the mesh, exact with `regularise false`, and on planes along mesh
+  lines with the default), with point values for `interpolate true`; `plane`
+  surfaces with `interpolate true` write the cut points with their values.
+- `streamLine` in decomposed runs: particles cross processor patches and
+  the tracks are written by the master in OpenFOAM v1912's order; cellPoint
+  point values on processor patches now add every processor's cells, so
+  parallel `sets`, `probes` and stream lines match the serial values.
+  Validated against OpenFOAM v1912 on pitzDaily with 3 and 4 processors.
 - RAS models `v2f` and `kEpsilonPhitF` with the `v2WallFunction` and
   `fWallFunction` wall conditions, validated against OpenFOAM v1912 on
   pitzDaily (fields agree to about 1e-7).
@@ -40,8 +71,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   faces as interface entries on every coarse level (coarsened halo) and
   solves its coarsest level over all processes. Each process uses its
   share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
-- `cyclic` patches (translational, and the default transform when the
-  halves are parallel; rotational ones are refused for now), as ghost cells
+- `cyclic` patches (translational, rotational, and the default transform
+  when the halves are parallel), as ghost cells
   shared by every fv operator, interface entries in the LDU solvers (Krylov,
   smoothers, GAMG agglomeration across the coupling) and meshWave wall
   distance across the coupling. Validated against OpenFOAM v1912 on a

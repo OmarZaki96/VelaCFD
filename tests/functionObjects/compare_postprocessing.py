@@ -136,14 +136,44 @@ def read_set(path):
 
 def read_raw(path):
     """surfaces raw files: '#' header lines compared exactly, then one row
-    per face of coordinates and values, compared as numbers."""
+    per face of coordinates and values, compared as numbers. POINT_DATA
+    rows that follow each other at the same distance from the origin
+    (cuttingPlane numbers its points by distance; OpenFOAM orders exact ties
+    such as mirror images by round-off) are put in coordinate order."""
     headers, rows = [], []
     for i, line in enumerate(open(path)):
         if line.startswith("#"):
             headers.append(line.rstrip("\n"))
         elif line.strip():
             rows.append((str(i), [("num", float(x)) for x in line.split()]))
+    if any("POINT_DATA" in h for h in headers):
+        def mag(r):
+            return sum(v * v for _, v in r[1][:3]) ** 0.5
+        out, i = [], 0
+        while i < len(rows):
+            j = i + 1
+            while j < len(rows) and abs(mag(rows[j]) - mag(rows[i])) <= 1e-12 * max(mag(rows[i]), 1e-300):
+                j += 1
+            group = sorted(rows[i:j], key=lambda r: [v for _, v in r[1][:3]])
+            out += [(rows[i + k][0], g[1]) for k, g in enumerate(group)]
+            i = j
+        rows = out
     return headers, rows
+
+
+def read_vtk(path):
+    """Legacy vtk (streamLine): every line is a row; words compared exactly,
+    numbers with the row's scale."""
+    rows = []
+    for i, line in enumerate(open(path)):
+        cells = []
+        for tok in line.split():
+            try:
+                cells.append(("num", float(tok)))
+            except ValueError:
+                cells.append(("word", tok))
+        rows.append((str(i), cells))
+    return [], rows
 
 
 def compare_dat(vela, ref, rtol, name):
@@ -154,6 +184,8 @@ def compare_dat(vela, ref, rtol, name):
         reader = read_set
     if name.endswith(".raw"):
         reader = read_raw
+    if name.endswith(".vtk"):
+        reader = read_vtk
     if name.endswith("fieldMinMax.dat"):
         reader = read_min_max
     hv, rv = reader(vela)
@@ -268,7 +300,7 @@ def main():
             i += 1
     ok = True
     # Tables (*.dat) and probes files (one per field, no extension).
-    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw") or "probes" in f.parts[-3]))
+    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw", ".vtk") or "probes" in f.parts[-3]))
     if not files:
         print("  no reference postProcessing files")
         return 1

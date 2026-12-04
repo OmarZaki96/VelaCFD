@@ -12,6 +12,9 @@
 //  - inside a cell, a value is interpolated linearly on tetrahedra made of
 //    the cell centre and the triangles of a fan from each face's first
 //    vertex: w0 * cell value + w1..w3 * point values.
+// In decomposed runs the points on processor patches add the cells (or
+// patch faces) of every processor sharing them, so point values are the
+// serial ones; pointValues() is then collective (every processor calls it).
 // The work is done on the host: sampling evaluates a few points per write.
 #pragma once
 
@@ -51,8 +54,9 @@ public:
                w.w[3] * pointValues[static_cast<std::size_t>(w.p[2])];
     }
 
-    // True when some point values miss contributions from across a coupled
-    // (cyclic or processor) patch, which this implementation does not add.
+    // True when some point values miss contributions from across a cyclic
+    // patch, which this implementation does not add (processor patches are
+    // handled).
     bool coupledPoints() const { return coupledPoints_; }
 
     const MeshGeometry& geometry() const { return geo_; }
@@ -68,6 +72,8 @@ private:
     std::vector<scalar> pointWeights_;
     std::vector<label> cellFaceOffsets_, cellFaces_;
     bool coupledPoints_ = false;
+    label nShared_ = 0;               // points shared with other processors
+    std::vector<label> sharedEntry_;  // per point: entry among them, or -1
 };
 
 // Whether a patch type couples its faces to other cells (no patch values

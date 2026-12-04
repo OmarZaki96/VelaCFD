@@ -98,6 +98,20 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
 }
 
+// mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
+// that is present (offsets, distance, offset).
+void readMapping(const Dictionary& d, PatchMapping& m) {
+    d.readIfPresent("sampleMode", m.sampleMode);
+    d.readIfPresent("sampleRegion", m.sampleRegion);
+    d.readIfPresent("samplePatch", m.samplePatch);
+    d.readIfPresent("offset", m.offset);
+    d.readIfPresent("distance", m.distance);
+    if (d.found("offsets")) m.offsets = d.get<std::vector<Vec3>>("offsets");
+    if (!d.readIfPresent("offsetMode", m.offsetMode)) {
+        m.offsetMode = d.found("offsets") ? "nonuniform" : d.found("distance") ? "normal" : "uniform";
+    }
+}
+
 }  // namespace
 
 std::vector<label> readSetLabels(const std::string& path) {
@@ -154,6 +168,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
             if (info.type == "cyclic" || info.type == "cyclicAMI") readCoupling(d, p.coupling);
+            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

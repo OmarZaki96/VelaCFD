@@ -36,11 +36,18 @@ struct ProcessorPatch {
     label start = 0;        // first face (global face index)
     label size = 0;
     label ghostStart = 0;  // first ghost slot (offset after nCells)
+    // Message tag offset: 0 for processor patches; for processorCyclic
+    // patches (the faces of a cyclic whose other half is on the neighbouring
+    // processor) 1 + the index of the owner half of the cyclic, so that both
+    // sides of the pair use the same tag (as OpenFOAM's processorCyclic tag).
+    int tag = 0;
 };
 
 // The processor patches of a mesh, in patch order, with ghost slots numbered
-// consecutively from 0. Throws for processorCyclic patches (not supported)
-// and for processor patches whose myProcNo is not this rank.
+// consecutively from 0. processorCyclic patches of translational cyclics are
+// processor patches like the others (the ghost geometry is exchanged, so the
+// separation needs no special treatment); rotational ones are refused. Throws
+// for processor patches whose myProcNo is not this rank.
 std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::MeshExtras& extras);
 
 // Centres of the neighbouring cells across each processor face, as seen

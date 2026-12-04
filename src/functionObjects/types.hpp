@@ -9,6 +9,7 @@
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
 
@@ -235,6 +236,15 @@ private:
     std::string UName_, resultName_;
 };
 
+// A point of a cuttingPlane surface: on the edge between nodes a and b
+// (cell centre: cell index; mesh point p: -(p+1); centre of boundary face
+// b, counted from the first boundary face: -(nPoints+b+1)), at fraction t
+// from a.
+struct CutEdgePoint {
+    label a, b;
+    double t;
+};
+
 // sets: cell values of fields at the points of line sets (uniform, face,
 // midPoint, midPointAndFace) and point clouds, written in OpenFOAM's raw
 // format, one file for the scalar fields and one for the vector fields of
@@ -276,14 +286,41 @@ public:
 private:
     struct Surface {
         std::string name;
-        Array<label> faces;  // boundary-face indices
+        Array<label> faces;    // boundary-face indices, or cells (onCells)
+        bool onCells = false;  // plane: one face per cut cell
         std::vector<Vec3> centres;
-        bool interpolate = false;   // point values (POINT_DATA)
-        std::vector<label> points;  // mesh points, in order of first use by the faces
+        bool interpolate = false;              // point values (POINT_DATA)
+        std::vector<label> points;             // mesh points, in order of first use by the faces
+        std::vector<CutEdgePoint> edgePoints;  // cuttingPlane with interpolate
+        std::vector<Vec3> cutPoints;           // their positions
     };
     std::vector<std::string> fields_;
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool disabled_ = false;
+};
+
+// streamLine: tracks of particles moving along the velocity from seed
+// points (uniform or cloud seed sets), sampled with cellPoint, written in
+// raw or vtk format to postProcessing/sets/<name>/<time>/.
+class StreamLine : public FunctionObject {
+public:
+    StreamLine(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "streamLine"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string U_, format_, axis_;
+    bool forward_ = true;
+    label lifeTime_ = 0, nSubCycle_ = 1;
+    double trackLength_ = 0;   // > 0: fixed step length
+    std::vector<Vec3> seeds_;  // the seeds this processor holds
+    std::vector<label> seedCells_, seedIds_;
+    long long nSeeds_ = 0;  // on all processors
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<parallel::ProcessorPatch> procPatches_;
     bool disabled_ = false;
 };
 

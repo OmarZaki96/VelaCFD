@@ -4,11 +4,13 @@
 // sets: field values along lines and point clouds, in OpenFOAM v1912's raw
 // format (postProcessing/<name>/<time>/<set>_<fields>.xy).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <ostream>
 
 #include "point_interpolation.hpp"
@@ -57,10 +59,259 @@ bool intersectFace(const PolyMesh& mesh, const MeshGeometry& geo, label f, const
     return false;
 }
 
+// Cells cut by the plane through p0 with normal n: per cut cell, the
+// centre of the cut polygon (the points where the plane crosses the cell's
+// edges), computed like a face centre (triangles around the average point,
+// area weighted). Cells in ascending order.
+void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<label>& cells,
+              std::vector<Vec3>& centres) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<double> dist(sz(mesh.nPoints()));
+    for (label p = 0; p < mesh.nPoints(); ++p) dist[sz(p)] = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
+    struct Cut {
+        label cell, a, b;
+    };
+    std::vector<Cut> cuts;
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        const label m = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        for (label i = 0; i < m; ++i) {
+            const label a = std::min(v[i], v[(i + 1) % m]), b = std::max(v[i], v[(i + 1) % m]);
+            if ((dist[sz(a)] < 0) == (dist[sz(b)] < 0)) continue;
+            cuts.push_back({mesh.owner[sz(f)], a, b});
+            if (f < mesh.nInternalFaces()) cuts.push_back({mesh.neighbour[sz(f)], a, b});
+        }
+    }
+    std::sort(cuts.begin(), cuts.end(), [](const Cut& x, const Cut& y) {
+        return x.cell != y.cell ? x.cell < y.cell : (x.a != y.a ? x.a < y.a : x.b < y.b);
+    });
+    std::size_t i = 0;
+    while (i < cuts.size()) {
+        std::size_t j = i;
+        std::vector<Vec3> poly;
+        while (j < cuts.size() && cuts[j].cell == cuts[i].cell) {
+            if (j == i || cuts[j].a != cuts[j - 1].a || cuts[j].b != cuts[j - 1].b) {
+                const double da = dist[sz(cuts[j].a)], db = dist[sz(cuts[j].b)];
+                const Vec3 xa = mesh.points[sz(cuts[j].a)], xb = mesh.points[sz(cuts[j].b)];
+                poly.push_back(xa + static_cast<scalar>(da / (da - db)) * (xb - xa));
+            }
+            ++j;
+        }
+        if (poly.size() >= 3) {
+            Vec3 avg{};
+            for (const Vec3& x : poly) avg = avg + x;
+            avg = avg / static_cast<scalar>(poly.size());
+            // Order the points around the average (cut polygons are convex
+            // for convex cells).
+            const Vec3 u = poly[0] - avg, w = cross(n, u);
+            std::vector<std::pair<double, Vec3>> ordered;
+            for (const Vec3& x : poly) {
+                ordered.push_back(
+                    {std::atan2(static_cast<double>(dot(x - avg, w)), static_cast<double>(dot(x - avg, u))), x});
+            }
+            std::sort(ordered.begin(), ordered.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+            double area = 0;
+            Vec3 sum{};
+            for (std::size_t k = 0; k < ordered.size(); ++k) {
+                const Vec3 a = ordered[k].second, b = ordered[(k + 1) % ordered.size()].second;
+                const double ar = 0.5 * static_cast<double>(mag(cross(a - avg, b - avg)));
+                area += ar;
+                sum = sum + static_cast<scalar>(ar) * ((a + b + avg) / scalar(3));
+            }
+            cells.push_back(cuts[i].cell);
+            centres.push_back(area > 0 ? sum / static_cast<scalar>(area) : avg);
+        }
+        i = j;
+    }
+}
+
 std::string fmtG(double v, int precision) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
     return buf;
+}
+
+// Points of a plane cut for `plane` surfaces with interpolate true (OpenFOAM
+// v1912 order, matched black-box): cells in ascending order, each cell's
+// faces in ascending order, each face's edges in vertex order; a cut edge
+// adds its point the first time it is met.
+void planeCutPoints(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<CutEdgePoint>& edges,
+                    std::vector<Vec3>& points) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<double> dist(sz(mesh.nPoints()));
+    for (label p = 0; p < mesh.nPoints(); ++p) dist[sz(p)] = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
+    std::vector<std::vector<label>> cellFaces(sz(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        cellFaces[sz(mesh.owner[sz(f)])].push_back(f);
+        if (f < mesh.nInternalFaces()) cellFaces[sz(mesh.neighbour[sz(f)])].push_back(f);
+    }
+    std::map<std::pair<label, label>, label> seen;
+    for (label c = 0; c < mesh.nCells; ++c) {
+        for (label f : cellFaces[sz(c)]) {
+            const label m = mesh.faceSize(f);
+            const label* v = mesh.face(f);
+            for (label k = 0; k < m; ++k) {
+                const label a = v[k], b = v[(k + 1) % m];
+                if ((dist[sz(a)] < 0) == (dist[sz(b)] < 0)) continue;
+                if (!seen.emplace(std::make_pair(std::min(a, b), std::max(a, b)), 0).second) continue;
+                const double t = dist[sz(a)] / (dist[sz(a)] - dist[sz(b)]);
+                edges.push_back({-(a + 1), -(b + 1), t});
+                points.push_back(mesh.points[sz(a)] +
+                                 static_cast<scalar>(t) * (mesh.points[sz(b)] - mesh.points[sz(a)]));
+            }
+        }
+    }
+}
+
+// cuttingPlane (OpenFOAM v1912, regularise false; matched black-box): the
+// iso-surface of the signed distance to the plane on a tetrahedral split of
+// the mesh. Every face, in face order, and every face edge (k, k+1), in
+// vertex order, gives the tetrahedron (owner centre, neighbour centre, or
+// the face centre on boundary faces, vertex k, vertex k+1). A tetrahedron
+// with one node on its own side of the plane gives a triangle, one with two
+// a quadrilateral split along the diagonal from (first negative node, first
+// positive node) to (second negative, second positive), into two triangles
+// in the order of kQuadFirst. Distances below zero are negative.
+// Each triangle carries the owner cell of its face. Cut points are shared
+// between triangles (one per tetrahedron edge) and numbered by increasing
+// distance from the origin, ties in order of first use (OpenFOAM's order of
+// points at exactly the same distance, such as mirror images in 2D cases,
+// depends on its round-off and differs now and then).
+// With interpolate, a cut point's value is linear along its edge between
+// the node values: cell values at centres, cellPoint values at mesh points,
+// patch values at boundary face centres (the owner cell's value on empty
+// patches).
+struct TetCut {
+    std::vector<Vec3> points;
+    std::vector<CutEdgePoint> edges;  // per point
+    std::vector<std::array<label, 3>> triangles;
+    std::vector<label> cells;  // per triangle
+};
+
+TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const label nInt = mesh.nInternalFaces(), nPts = mesh.nPoints();
+    std::vector<double> dPoint(sz(nPts)), dCell(sz(mesh.nCells)), dFace(sz(mesh.nFaces() - nInt));
+    for (label p = 0; p < nPts; ++p) dPoint[sz(p)] = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
+    for (label c = 0; c < mesh.nCells; ++c) dCell[sz(c)] = static_cast<double>(dot(geo.cellCentres[sz(c)] - p0, n));
+    for (label f = nInt; f < mesh.nFaces(); ++f)
+        dFace[sz(f - nInt)] = static_cast<double>(dot(geo.faceCentres[sz(f)] - p0, n));
+    // Node encoding as in EdgePoint.
+    auto dist = [&](label k) {
+        if (k >= 0) return dCell[sz(k)];
+        if (k >= -nPts) return dPoint[sz(-k - 1)];
+        return dFace[sz(-k - 1 - nPts)];
+    };
+    auto pos = [&](label k) {
+        if (k >= 0) return geo.cellCentres[sz(k)];
+        if (k >= -nPts) return mesh.points[sz(-k - 1)];
+        return geo.faceCentres[sz(-k - 1 - nPts + nInt)];
+    };
+    TetCut out;
+    std::map<std::pair<label, label>, label> index;
+    auto cutPoint = [&](label a, label b) {
+        const std::pair<label, label> key{std::min(a, b), std::max(a, b)};
+        const auto it = index.find(key);
+        if (it != index.end()) return it->second;
+        const double da = dist(a), db = dist(b), t = da / (da - db);
+        const label i = static_cast<label>(out.points.size());
+        out.points.push_back(pos(a) + static_cast<scalar>(t) * (pos(b) - pos(a)));
+        out.edges.push_back({a, b, t});
+        index.emplace(key, i);
+        return i;
+    };
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        const label m = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        const label own = mesh.owner[sz(f)];
+        const label other = f < nInt ? mesh.neighbour[sz(f)] : -(nPts + (f - nInt) + 1);
+        for (label k = 0; k < m; ++k) {
+            const label tet[4] = {own, other, -(v[k] + 1), -(v[(k + 1) % m] + 1)};
+            int mask = 0, nNeg = 0;
+            for (int i = 0; i < 4; ++i) {
+                if (dist(tet[i]) < 0) {
+                    mask |= 1 << i;
+                    ++nNeg;
+                }
+            }
+            if (nNeg == 0 || nNeg == 4) continue;
+            if (nNeg == 1 || nNeg == 3) {
+                int lone = 0;
+                for (int i = 0; i < 4; ++i)
+                    if (((mask >> i) & 1) == (nNeg == 1 ? 1 : 0)) lone = i;
+                label q[3];
+                int j = 0;
+                for (int i = 0; i < 4; ++i)
+                    if (i != lone) q[j++] = cutPoint(tet[lone], tet[i]);
+                // Vertex order of OpenFOAM's triangle (by the lone node and
+                // its sign); kept for the order in which points are first
+                // used.
+                static const int perm[2][4][3] = {{{1, 2, 0}, {1, 0, 2}, {2, 0, 1}, {2, 1, 0}},   // lone negative
+                                                  {{1, 0, 2}, {1, 2, 0}, {2, 1, 0}, {2, 0, 1}}};  // lone positive
+                const int* pm = perm[nNeg == 1 ? 0 : 1][lone];
+                out.triangles.push_back({q[pm[0]], q[pm[1]], q[pm[2]]});
+                out.cells.push_back(own);
+            } else {
+                int neg[2], posi[2], a = 0, b = 0;
+                for (int i = 0; i < 4; ++i) ((mask >> i) & 1 ? neg[a++] : posi[b++]) = i;
+                const label q[4] = {cutPoint(tet[neg[0]], tet[posi[0]]), cutPoint(tet[neg[0]], tet[posi[1]]),
+                                    cutPoint(tet[neg[1]], tet[posi[0]]), cutPoint(tet[neg[1]], tet[posi[1]])};
+                // By the sign pattern of (owner, other, k, k+1).
+                int t1[3], t2[3];
+                auto set = [&](std::initializer_list<int> x, std::initializer_list<int> y) {
+                    std::copy(x.begin(), x.end(), t1);
+                    std::copy(y.begin(), y.end(), t2);
+                };
+                switch (mask) {
+                    case 0b0011:
+                        set({2, 0, 3}, {3, 0, 1});
+                        break;  // owner, other negative
+                    case 0b1100:
+                        set({1, 3, 0}, {3, 2, 0});
+                        break;
+                    case 0b1001:
+                        set({3, 2, 0}, {3, 0, 1});
+                        break;  // owner, k+1 negative
+                    case 0b0101:
+                        set({3, 0, 2}, {3, 1, 0});
+                        break;  // owner, k negative
+                    case 0b1010:
+                        set({3, 1, 0}, {3, 0, 2});
+                        break;
+                    default:
+                        set({3, 0, 1}, {3, 2, 0});
+                        break;  // 0b0110
+                }
+                out.triangles.push_back({q[t1[0]], q[t1[1]], q[t1[2]]});
+                out.triangles.push_back({q[t2[0]], q[t2[1]], q[t2[2]]});
+                out.cells.push_back(own);
+                out.cells.push_back(own);
+            }
+        }
+    }
+    // Renumber the points: by first use, then stably by distance from the
+    // origin.
+    std::vector<label> firstUse;
+    std::vector<char> seen(out.points.size(), 0);
+    for (const auto& t : out.triangles)
+        for (label i : t)
+            if (!seen[sz(i)]) {
+                seen[sz(i)] = 1;
+                firstUse.push_back(i);
+            }
+    std::stable_sort(firstUse.begin(), firstUse.end(),
+                     [&](label a, label b) { return magSqr(out.points[sz(a)]) < magSqr(out.points[sz(b)]); });
+    std::vector<label> newIndex(out.points.size(), -1);
+    TetCut sorted;
+    for (label i : firstUse) {
+        newIndex[sz(i)] = static_cast<label>(sorted.points.size());
+        sorted.points.push_back(out.points[sz(i)]);
+        sorted.edges.push_back(out.edges[sz(i)]);
+    }
+    for (const auto& t : out.triangles)
+        sorted.triangles.push_back({newIndex[sz(t[0])], newIndex[sz(t[1])], newIndex[sz(t[2])]});
+    sorted.cells = std::move(out.cells);
+    return sorted;
 }
 
 }  // namespace
@@ -83,8 +334,8 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
         cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
         if (cellPoint_->coupledPoints()) {
             io::notices().approximated(file, scope + "/interpolationScheme",
-                                       "sets: cellPoint point values next to cyclic or processor patches use the "
-                                       "cells of this side only");
+                                       "sets: cellPoint point values next to cyclic patches use the cells of "
+                                       "this side only");
         }
     } else if (interp != "cell") {
         io::notices().approximated(file, scope + "/interpolationScheme",
@@ -428,10 +679,85 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
         const std::string type = d.get<std::string>("type");
+        if (type == "plane" || type == "cuttingPlane") {
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            const std::string planeType = d.get<std::string>("planeType");
+            if (planeType != "pointAndNormal") {
+                io::notices().ignored(file, key + "/planeType",
+                                      "surfaces: planeType " + planeType +
+                                          " is not implemented (pointAndNormal is) and the surface is not written");
+                for (const io::Entry* x : d.entries()) x->markUsed();
+                continue;
+            }
+            const io::Dictionary& pn = d.subDict("pointAndNormalDict");
+            Vec3 normal = pn.get<Vec3>("normal");
+            normal = normal / mag(normal);
+            Surface s;
+            s.name = e->keyword();
+            s.onCells = true;
+            if (type == "cuttingPlane") {
+                const TetCut cut = tetCut(host.polyMesh(), geo, pn.get<Vec3>("point"), normal);
+                std::vector<label> cells = cut.cells;
+                s.faces.assign(cells);
+                for (const auto& t : cut.triangles) {
+                    s.centres.push_back((cut.points[static_cast<std::size_t>(t[0])] +
+                                         cut.points[static_cast<std::size_t>(t[1])] +
+                                         cut.points[static_cast<std::size_t>(t[2])]) /
+                                        scalar(3));
+                }
+                if (d.getOrDefault<bool>("interpolate", false)) {
+                    s.interpolate = true;
+                    s.edgePoints = cut.edges;
+                    s.cutPoints = cut.points;
+                    if (scheme != "cellPoint") {
+                        io::notices().approximated(
+                            file, scope + "/interpolationScheme",
+                            "surfaces: point values are interpolated with cellPoint, not " + scheme);
+                    }
+                    if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                }
+                if (d.getOrDefault<bool>("regularise", true)) {
+                    io::notices().approximated(
+                        file, key + "/regularise",
+                        "surfaces: cuttingPlane is written without OpenFOAM's regularisation (as regularise false); "
+                        "the two agree where regularisation snaps nothing, e.g. planes along straight mesh lines");
+                }
+                for (const char* k : {"mergeTol", "bounds", "zone", "zones", "triangulate"}) {
+                    io::notices().ignored(d, k, "surfaces: cuttingPlane uses the whole mesh, untrimmed");
+                }
+                if (parallel::nRanks() > 1) {
+                    io::notices().approximated(file, key,
+                                               "surfaces: cuttingPlane in parallel runs cuts processor faces with "
+                                               "their face centres and writes each processor's triangles in turn");
+                }
+                surfaces_.push_back(std::move(s));
+                continue;
+            }
+            std::vector<label> cells;
+            planeCut(host.polyMesh(), pn.get<Vec3>("point"), normal, cells, s.centres);
+            s.faces.assign(cells);
+            const bool triangulate = d.getOrDefault<bool>("triangulate", true);
+            if (triangulate && !d.getOrDefault<bool>("interpolate", false)) {
+                // (Point data is the same either way.)
+                io::notices().approximated(file, key + "/triangulate",
+                                           "surfaces: the cut polygons are written whole (as triangulate false)");
+            }
+            if (d.getOrDefault<bool>("interpolate", false)) {
+                s.interpolate = true;
+                planeCutPoints(host.polyMesh(), pn.get<Vec3>("point"), normal, s.edgePoints, s.cutPoints);
+                if (!cellPoint_) cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+                if (scheme != "cellPoint") {
+                    io::notices().approximated(file, scope + "/interpolationScheme",
+                                               "surfaces: point values are interpolated with cellPoint, not " + scheme);
+                }
+            }
+            surfaces_.push_back(std::move(s));
+            continue;
+        }
         if (type != "patch") {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
-                "surfaces: surface type " + type + " is not implemented (patch is) and is not written");
+                "surfaces: surface type " + type + " is not implemented (patch, plane) and is not written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
@@ -445,10 +771,14 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         }
         if (s.interpolate && !cellPoint_) {
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
-            if (cellPoint_->coupledPoints() || parallel::nRanks() > 1) {
+            if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
-                                           "surfaces: point values next to cyclic or processor patches use the cells "
-                                           "of this side only, and points shared by processors are written by each");
+                                           "surfaces: point values next to cyclic patches use the cells of this side "
+                                           "only");
+            }
+            if (parallel::nRanks() > 1) {
+                io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
+                                           "surfaces: points shared by processors are written by each of them");
             }
         }
         std::vector<label> faces;
@@ -502,9 +832,55 @@ void Surfaces::write() {
         }
         for (const Surface& s : surfaces_) {
             const std::size_t width = 3 + nc;
-            const label n = s.interpolate ? static_cast<label>(s.points.size()) : s.faces.size();
+            const label n = s.interpolate
+                                ? static_cast<label>(s.edgePoints.empty() ? s.points.size() : s.edgePoints.size())
+                                : s.faces.size();
             std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
-            if (s.interpolate) {
+            if (s.interpolate && !s.edgePoints.empty()) {
+                // Linear along the edge between the two nodes' values.
+                const PolyMesh& mesh = host_.polyMesh();
+                const label nPts = mesh.nPoints();
+                const std::vector<scalar> sc = sfld ? sfld->internalToHost() : std::vector<scalar>{};
+                const std::vector<scalar> sb = sfld ? sfld->boundaryToHost() : std::vector<scalar>{};
+                const std::vector<Vec3> vc = vfld ? vfld->internalToHost() : std::vector<Vec3>{};
+                const std::vector<Vec3> vb = vfld ? vfld->boundaryToHost() : std::vector<Vec3>{};
+                auto node = [&](label k, double* out) {
+                    if (k < -nPts) {
+                        // Boundary face centre: the patch value, or the
+                        // owner cell's value on empty patches.
+                        const label f = -k - 1 - nPts + mesh.nInternalFaces();
+                        for (const Patch& pp : mesh.patches) {
+                            if (f >= pp.start && f < pp.start + pp.size && pp.type == "empty") {
+                                k = mesh.owner[static_cast<std::size_t>(f)];
+                            }
+                        }
+                    }
+                    if (sfld) {
+                        out[0] = static_cast<double>(k >= 0       ? sc[static_cast<std::size_t>(k)]
+                                                     : k >= -nPts ? sPts[static_cast<std::size_t>(-k - 1)]
+                                                                  : sb[static_cast<std::size_t>(-k - 1 - nPts)]);
+                        return;
+                    }
+                    const Vec3 v = k >= 0       ? vc[static_cast<std::size_t>(k)]
+                                   : k >= -nPts ? vPts[static_cast<std::size_t>(-k - 1)]
+                                                : vb[static_cast<std::size_t>(-k - 1 - nPts)];
+                    out[0] = v.x;
+                    out[1] = v.y;
+                    out[2] = v.z;
+                };
+                for (label k = 0; k < n; ++k) {
+                    const CutEdgePoint& ep = s.edgePoints[static_cast<std::size_t>(k)];
+                    const Vec3 x = s.cutPoints[static_cast<std::size_t>(k)];
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                    r[0] = x.x;
+                    r[1] = x.y;
+                    r[2] = x.z;
+                    double a[3], b[3];
+                    node(ep.a, a);
+                    node(ep.b, b);
+                    for (std::size_t c = 0; c < nc; ++c) r[3 + c] = a[c] + ep.t * (b[c] - a[c]);
+                }
+            } else if (s.interpolate) {
                 const PolyMesh& mesh = host_.polyMesh();
                 for (label k = 0; k < n; ++k) {
                     const std::size_t p = static_cast<std::size_t>(s.points[static_cast<std::size_t>(k)]);
@@ -530,13 +906,15 @@ void Surfaces::write() {
             if (n > 0 && !s.interpolate) {
                 if (sfld) {
                     Array<scalar> out(n);
-                    gatherValues(n, s.faces.data(), sfld->boundary().data(), out.data());
+                    gatherValues(n, s.faces.data(), (s.onCells ? sfld->internal() : sfld->boundary()).data(),
+                                 out.data());
                     const auto h = out.toHost();
                     for (label k = 0; k < n; ++k)
                         rows[static_cast<std::size_t>(k) * width + 3] = h[static_cast<std::size_t>(k)];
                 } else {
                     Array<Vec3> out(n);
-                    gatherValues(n, s.faces.data(), vfld->boundary().data(), out.data());
+                    gatherValues(n, s.faces.data(), (s.onCells ? vfld->internal() : vfld->boundary()).data(),
+                                 out.data());
                     const auto h = out.toHost();
                     for (label k = 0; k < n; ++k) {
                         double* r = rows.data() + static_cast<std::size_t>(k) * width + 3;

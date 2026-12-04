@@ -420,7 +420,8 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 
 // ---------------------------------------------------------- factory
 bool isConstraintPatchType(const std::string& t) {
-    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" || t == "processor";
+    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
+           t == "cyclicAMI" || t == "processor" || t == "processorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -441,13 +442,16 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "slip",
             "wedge",
             "cyclic",
+            "cyclicAMI",
             "processor",
+            "processorCyclic",
             "fixedFluxPressure",
             "totalPressure",
             "pressureInletOutletVelocity",
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
             "fixedMean",
+            "mapped",
             "codedFixedValue",
             "codedMixed",
             "freestream",
@@ -519,6 +523,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
+        }
+    }
+    if (t == "mapped") {
+        if constexpr (std::is_same_v<T, Tensor>) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec);
         }
     }
     if (t == "fixedMean") {
