@@ -53,6 +53,7 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
         else
             tmp.assign(v);
         mem::copyBackendToBackend(boundary_.data() + pf.boundaryStart(), tmp.data(), sizeof(T) * pf.size());
+        pf.valueLoadedFromFile();
     }
 }
 
@@ -122,6 +123,7 @@ void VolField<T>::correctBoundaryConditions() {
     for (auto& p : patches_) {
         if (p->batchableEvaluate()) {
             p->update(args);
+            static_cast<const MixedPatchField<T>&>(*p).markEvaluated();
             run[nRun++] = static_cast<const MixedPatchField<T>&>(*p).evalParams();
             if (nRun == maxMixedBatch) flush();
         } else {

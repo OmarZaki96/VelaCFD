@@ -21,12 +21,26 @@
 #     two outer correctors, the first relaxed;
 #   - jouleHeating, jouleHeatingSigmaT, jouleHeatingTransient: the
 #     jouleHeatingSolid tutorial (jouleHeatingSource; electrical
-#     conductivity from a field file, or a table of T), shortened.
+#     conductivity from a field file, or a table of T), shortened;
+#   - fluidRoom, fluidRoomOuter: the buoyantPimpleFoam hotRoom tutorial
+#     (coarsened, kEpsilon, closed volume) as the single fluid region of a
+#     chtMultiRegionFoam case; the second with two outer correctors and
+#     relaxation;
+#   - fluidCavity: the buoyantSimpleFoam buoyantCavity tutorial
+#     (coarsened, kOmegaSST) as the fluid region of a
+#     chtMultiRegionSimpleFoam case, continued for 5 iterations from
+#     OpenFOAM's iteration 20 (as the heatTransfer gate);
+#   - multiRegionHeater: the chtMultiRegionFoam tutorial (two fluids, three
+#     solids, contact-resistance layers, adjustable time step) to t = 0.02
+#     (17 steps). The air's p_rgh solves stop at 1e-7: both codes stall
+#     between 1e-8 and 1e-9 there (p_rgh ~ 1e5 Pa).
+# Fluid regions compare T, U, p_rgh and p (and the turbulence fields).
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
 # Must-fail controls: each comparison is repeated with the conductivity of
 # one region changed by 0.1% in the VelaCFD copy (in the Joule heating
-# cases, the applied voltage), and must FAIL. A
+# cases, the applied voltage; in the fluid cases, the air's viscosity), and
+# must FAIL. A
 # determinism gate runs the transient case twice with binary output and
 # requires identical bytes; its control changes a conductivity by one unit
 # in the last place and requires different bytes.
@@ -170,6 +184,7 @@ cases=()
 kappaCtl="constant/rightSolid/thermophysicalProperties kappa 1.001"
 voltCtl="0/solid/jouleHeatingSource:V value 1.001"
 TUT=${FOAM_TUTORIALS:-/usr/share/doc/openfoam-examples/examples}
+declare -A warm=()
 newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 
 c="$WORK/steadySolids"
@@ -269,6 +284,83 @@ done
 printf '%s\nPIMPLE { nOuterCorrectors 1; }\n' "$H" > "$c/system/fvSolution"
 cases+=("jouleHeatingTransient chtMultiRegionFoam 400 $voltCtl")
 
+# Fluid regions. A single-region tutorial (blockMesh, setFields, tight
+# solvers) moved into region "air" of a multi-region case.
+tightSolvers() {  # fvSolution
+    local k
+    for k in $(foamDictionary -entry solvers -keywords "$1"); do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$1"
+        fd -entry "solvers/$k/relTol" -set 0 "$1"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$1"
+    done
+}
+fluidCase() {  # tutorial dst endTime writeInterval blockMesh-cells application
+    local c=$2 f
+    { rm -rf "$c" && cp -r "$TUT/$1" "$c" && chmod -R u+w "$c" && rm -rf "$c"/log.*; } || { echo "$1: copy failed"; exit 1; }
+    sed -i -E "s/hex \(([0-9 ]+)\) \([0-9 ]+\)/hex (\1) ($5)/" "$c/system/blockMeshDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+    [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+    if [ -f "$c/system/setFieldsDict" ]; then
+        [ -f "$c/0/T.orig" ] && cp "$c/0/T.orig" "$c/0/T"
+        (cd "$c" && setFields > log.setFields 2>&1) || { echo "$c: setFields failed"; exit 1; }
+    fi
+    rm -f "$c"/0/*.orig
+    foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+    fd -entry application -set "$6" "$c/system/controlDict"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$4" "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    fd -entry purgeWrite -set 0 "$c/system/controlDict"
+    tightSolvers "$c/system/fvSolution"
+    mkdir -p "$c/constant/air" "$c/system/air" "$c/0/air"
+    for f in "$c"/constant/*; do
+        case $(basename "$f") in g | hRef | air) ;; *) mv "$f" "$c/constant/air/" ;; esac
+    done
+    for f in "$c"/0/*; do [ "$(basename "$f")" = air ] || mv "$f" "$c/0/air/"; done
+    mv "$c/system/fvSchemes" "$c/system/fvSolution" "$c/system/air/"
+    printf '%s\n' "$H" > "$c/system/fvSchemes"
+    printf '%s\nPIMPLE { nOuterCorrectors 1; }\n' "$H" > "$c/system/fvSolution"
+    printf '%s\nregions ( fluid (air) solid () );\n' "$H" > "$c/constant/regionProperties"
+}
+muCtl="constant/air/thermophysicalProperties mu 1.001"
+c="$WORK/fluidRoom"
+fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
+fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
+cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+c="$WORK/fluidRoomOuter"
+newCase "$WORK/fluidRoom" "$c"
+printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
+fd -entry relaxationFactors -set \
+    '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|h|k|epsilon)" 0.7; ".*Final" 1; } }' \
+    "$c/system/air/fvSolution"
+cases+=("fluidRoomOuter chtMultiRegionFoam 20 $muCtl")
+c="$WORK/fluidCavity"
+fluidCase heatTransfer/buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4" chtMultiRegionSimpleFoam
+sed -i 's/nutUWallFunction/nutkWallFunction/' "$c/0/air/nut"
+cases+=("fluidCavity chtMultiRegionSimpleFoam 25 $muCtl")
+warm[fluidCavity]=20
+
+# The multiRegionHeater tutorial (Allrun.pre without RunFunctions).
+c="$WORK/multiRegionHeater"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/multiRegionHeater" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+) || { echo "multiRegionHeater: case setup failed"; exit 1; }
+foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
+cases+=("multiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
@@ -277,6 +369,10 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
     for r in $(cd "$2" && ls -d -- */ | tr -d / | grep -v '^uniform$'); do
         f=T
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
+        if [ -f "$2/$r/U" ]; then
+            f="T U p_rgh p"
+            for x in alphat nut k epsilon omega; do [ -f "$2/$r/$x" ] && f="$f $x"; done
+        fi
         echo "  $r:"
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 $f | sed 's/^/  /' || ok=1
@@ -289,6 +385,18 @@ for entry in "${cases[@]}"; do
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
+    # Warm start: OpenFOAM runs to warm[name], and both codes continue
+    # from there.
+    if [ -n "${warm[$name]:-}" ]; then
+        w=${warm[$name]}
+        rm -rf "$c"/[1-9]*
+        fd -entry endTime -set "$w" "$c/system/controlDict"
+        fd -entry writeInterval -set "$w" "$c/system/controlDict"
+        (cd "$c" && $ofSolver > log.warm 2>&1) || { echo "$name: $ofSolver (warm start) failed"; tail "$c/log.warm"; exit 1; }
+        fd -entry startFrom -set latestTime "$c/system/controlDict"
+        fd -entry endTime -set "$t" "$c/system/controlDict"
+        fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fi
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
     (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
@@ -306,7 +414,7 @@ for entry in "${cases[@]}"; do
     scaleEntry "${v}_control/$ctlFile" "$ctlKey" "$ctlFactor"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if compareRegions "${v}_control/$t" "$c/$t" > "${v}_control/compare.txt"; then
-        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% conductivity change"
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change of $ctlKey"
         cat "${v}_control/compare.txt"; fail=1
     else
         echo "  must-fail control: detected (as required)"

@@ -54,12 +54,11 @@ void IncompressibleSolver::readGravity() {
         io::notices().watch(hd, hFile, {{"dimensions", io::UnreadLevel::silent}});
         hRef_ = hd.get<scalar>("value");
     }
-
 }
 
 void IncompressibleSolver::refuseRadiation() {
     // Radiation is not implemented: only "radiation off" / "none" pass.
-    const std::string radFile = case_.dir() + "/constant/radiationProperties";
+    const std::string radFile = case_.constantDir() + "/radiationProperties";
     if (io::fileExists(radFile)) {
         io::ParseOptions po;
         po.caseDir = case_.dir();
@@ -97,7 +96,6 @@ void IncompressibleSolver::makeGh() {
         parallel_for(nf, VELA_LAMBDA(label f) { gf[f] = dot(g, v.m.Cf[f]) - ghRef; });
         if (ctx.nGhosts() > 0) gh_->updateGhosts();
     }
-
 }
 
 fv::surfaceScalarField IncompressibleSolver::pRghFaceForce() const {
@@ -105,8 +103,8 @@ fv::surfaceScalarField IncompressibleSolver::pRghFaceForce() const {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const fv::volScalarField& rho = pRghDensity();
-    const auto snR = fv::fvc::snGrad(rho, schemes_.snGrad("snGrad(" + rho.name() + ")"),
-                                     schemes_.grad("grad(" + rho.name() + ")"));
+    const auto snR =
+        fv::fvc::snGrad(rho, schemes_.snGrad("snGrad(" + rho.name() + ")"), schemes_.grad("grad(" + rho.name() + ")"));
     fv::surfaceScalarField out(ctx, "faceForce");
     scalar* o = out.values().data();
     const scalar* sr = snR.values().data();

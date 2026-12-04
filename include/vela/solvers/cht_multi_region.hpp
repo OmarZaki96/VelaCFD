@@ -44,7 +44,9 @@ public:
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
     void updateCoupledTemperature(Region& r);
+    void updateBoundaryKappa(Region& r);
     void solveSolid(Region& r, bool finalIter);
+    void solveFluid(Region& r, bool firstOuter, bool finalIter);
     void write();
     scalar solidDiffusionNumber() const;
 

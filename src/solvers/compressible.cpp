@@ -151,8 +151,8 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 // ============================================================== set-up
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                                       bool buoyant)
-    : IncompressibleSolver(caseDir, log, algorithm, Setup{buoyant ? "p_rgh" : "p", false, true}) {
+                                       bool buoyant, const std::string& region)
+    : IncompressibleSolver(caseDir, log, algorithm, Setup{buoyant ? "p_rgh" : "p", false, true, region}) {
     transient_ = algorithm_ != "SIMPLE";
     buoyant_ = buoyant;
     const fv::FvContext& ctx = *ctx_;
@@ -679,6 +679,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const FvMeshView m = ctx.mesh().view();
+    if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
     const std::string hn = he.name();
@@ -1345,8 +1346,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
         if (st.evaluate) {
             U0_.ensure00();
             rho0_.ensure00();
-            cnAdvance(z.c, nc, st.rDtCoef0, st.oc, rho0_.c0.data(), U0_.c0.data(), rho0_.c00.data(),
-                      U0_.c00.data());
+            cnAdvance(z.c, nc, st.rDtCoef0, st.oc, rho0_.c0.data(), U0_.c0.data(), rho0_.c00.data(), U0_.c00.data());
         }
         if (sp.evaluate) {
             if (!hasPhi00_) {
@@ -1520,8 +1520,8 @@ void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& 
             if (d0r)
                 dr[c] = sr.rDtCoef * (r[c] - r0[c]) - sr.oc * d0r[c];
             else
-                dr[c] = bwr ? kr.cell(c) * (kr.c * r[c] - kr.c0 * r0[c] + kr.c00 * r00[c])
-                            : kr.cell(c) * (r[c] - r0[c]);
+                dr[c] =
+                    bwr ? kr.cell(c) * (kr.c * r[c] - kr.c0 * r0[c] + kr.c00 * r00[c]) : kr.cell(c) * (r[c] - r0[c]);
             scalar D, S;
             if (d0p) {
                 D = sp.rDtCoef * V;
@@ -1572,6 +1572,7 @@ void CompressibleSolver::updateDpdt() {
     const FvMeshView mv = ctx_->mesh().view();
     // The thermodynamic pressure's old levels (created by createDpdt.H).
     TimeLevels<scalar>& pt0 = ptLevels();
+    pt0.ensure0(pt_->internal(), pt_->boundary());  // created by the first fvc::ddt(p)
     const DdtCoeffs k = ddtCoeffs("ddt(p)");
     const bool bw = k.backward;
     if (bw) pt0.ensure00();

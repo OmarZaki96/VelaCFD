@@ -17,7 +17,9 @@ namespace vela::solvers {
 
 class BuoyantSolver : public CompressibleSolver {
 public:
-    BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
+    // `region`: a fluid region of a multi-region case (chtMultiRegion).
+    BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                  const std::string& region = "");
     ~BuoyantSolver() override;
 
     // p_rgh is p(); the thermodynamic pressure p = p_rgh + rho g.h is
@@ -45,7 +47,7 @@ protected:
 
 class BuoyantSimpleSolver : public BuoyantSolver {
 public:
-    BuoyantSimpleSolver(const std::string& caseDir, std::ostream& log);
+    BuoyantSimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "");
     int run() override;
     void iterate();
     bool converged() const { return simpleConverged(); }
@@ -53,9 +55,14 @@ public:
 
 class BuoyantPimpleSolver : public BuoyantSolver {
 public:
-    BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log);
+    BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region = "");
     int run() override;
     void step();
+    // Pieces of step() (chtMultiRegionFoam drives them per region): the
+    // old levels, one outer corrector (momentum, energy, pressure
+    // correctors, optionally turbulence).
+    void beginStep();
+    void outerCorrector(bool final, bool turbulence);
 };
 
 }  // namespace vela::solvers

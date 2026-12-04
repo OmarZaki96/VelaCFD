@@ -89,7 +89,7 @@ bool matchesAny(const std::vector<std::string>& pats, const std::string& name) {
 }  // namespace
 
 MRFZoneList::MRFZoneList(const OptionsHost& host) : host_(host) {
-    const fs::path file = fs::path(host.caseDir) / "constant" / "MRFProperties";
+    const fs::path file = fs::path(host.dir("constant")) / "MRFProperties";
     if (!fs::exists(file)) {
         host_.log << "No MRF models present\n\n";
         return;

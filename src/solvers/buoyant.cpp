@@ -52,8 +52,9 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 
 }  // namespace
 
-BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
-    : CompressibleSolver(caseDir, log, algorithm, true) {
+BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                             const std::string& region)
+    : CompressibleSolver(caseDir, log, algorithm, true, region) {
     refuseRadiation();
     readGravity();
     makeGh();
@@ -62,8 +63,10 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     // buoyantPimpleFoam: p takes the reference level when p_rgh has no
     // fixed level (p_rgh keeps its values).
     if (transient_ && p_->needReference()) shiftThermoPressure(pRefValue_ - cellValue(*pt_, pRefCell_));
-    // createDpdt.H: fvc::ddt(p) creates p's old level.
-    if (transient_) pt0_.ensure0(pt_->internal(), pt_->boundary());
+    // createDpdt.H: fvc::ddt(p) creates p's old level. A fluid region of
+    // chtMultiRegionFoam has no createDpdt.H: the level is created by the
+    // first fvc::ddt(p), in the first pressure corrector.
+    if (transient_ && region.empty()) pt0_.ensure0(pt_->internal(), pt_->boundary());
     reportNotices(false);
     mem::synchronize();
 }
@@ -81,7 +84,14 @@ void BuoyantSolver::pRghFromP() {
     scalar* wi = p_->internal().data();
     scalar* wb = p_->boundary().data();
     parallel_for(nc, VELA_LAMBDA(label i) { wi[i] = pi[i] - ri[i] * gi[i]; });
-    parallel_for(nb, VELA_LAMBDA(label i) { wb[i] = pb[i] - rb[i] * gb[i]; });
+    // As OpenFOAM's assignment, fixed-value patches keep their values.
+    for (label k = 0; k < p_->nPatches(); ++k) {
+        const fv::PatchField<scalar>& pf = p_->patchField(k);
+        if (pf.size() == 0 || pf.isEmpty() || (pf.fixesValue() && !pf.assignable())) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(pf.size(), VELA_LAMBDA(label j) { wb[b0 + j] = pb[b0 + j] - rb[b0 + j] * gb[b0 + j]; });
+    }
+    (void)nb;
     p_->updateGhosts();
 }
 
@@ -172,9 +182,8 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
         const scalar* gf = ghf_->values().data();
         scalar* pg = phig.values().data();
         parallel_for(
-            nf, VELA_LAMBDA(label f) {
-                pg[f] = v.active(f) > 0 ? ((-rr[f] * gf[f]) * sr[f]) * mv.magSf[f] : scalar(0);
-            });
+            nf,
+            VELA_LAMBDA(label f) { pg[f] = v.active(f) > 0 ? ((-rr[f] * gf[f]) * sr[f]) * mv.magSf[f] : scalar(0); });
     }
 
     // phiHbyA = flux(rho*HbyA) (+ rhorAUf*ddtCorr(rho, U, phi)).
@@ -264,7 +273,8 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
             const scalar* b = fl.values().data();
             scalar* out = phi_->values().data();
             parallel_for(
-                nf, VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? (sgn > 0 ? a[f] + b[f] : a[f] - b[f]) : scalar(0); });
+                nf,
+                VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? (sgn > 0 ? a[f] + b[f] : a[f] - b[f]) : scalar(0); });
         }
         // Explicitly relax p_rgh for the momentum corrector, which uses the
         // flux of the relaxed pressure.
@@ -323,14 +333,16 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
         // rho min/max (cells and boundary faces).
         const scalar* rc = rho_->internal().data();
         const scalar* rb = rho_->boundary().data();
-        const scalar mx = parallel::max(std::max(
-            parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return rc[c]; }, -kGreat),
-            parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? rb[b] : -kGreat; },
-                                 -kGreat)));
-        const scalar mn = parallel::min(std::min(
-            -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -rc[c]; }, -kGreat),
-            -parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -rb[b] : -kGreat; },
-                                  -kGreat)));
+        const scalar mx = parallel::max(
+            std::max(parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return rc[c]; }, -kGreat),
+                     parallel_max<scalar>(
+                         nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? rb[b] : -kGreat; }, -kGreat)));
+        const scalar mn = parallel::min(
+            std::min(-parallel_max<scalar>(
+                         nc, VELA_LAMBDA(label c) { return -rc[c]; }, -kGreat),
+                     -parallel_max<scalar>(
+                         nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] > 0 ? -rb[b] : -kGreat; }, -kGreat)));
         log_ << "rho min/max : " << num(mn) << " " << num(mx) << "\n";
         return;
     }
@@ -357,8 +369,8 @@ void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const Press
 
 // ------------------------------------------------------------- SIMPLE
 
-BuoyantSimpleSolver::BuoyantSimpleSolver(const std::string& caseDir, std::ostream& log)
-    : BuoyantSolver(caseDir, log, "SIMPLE") {}
+BuoyantSimpleSolver::BuoyantSimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region)
+    : BuoyantSolver(caseDir, log, "SIMPLE", region) {}
 
 void BuoyantSimpleSolver::iterate() {
     clearSolverRecords();
@@ -409,39 +421,48 @@ int BuoyantSimpleSolver::run() {
 
 // ------------------------------------------------------------- PIMPLE
 
-BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log)
-    : BuoyantSolver(caseDir, log, "PIMPLE") {}
+BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostream& log, const std::string& region)
+    : BuoyantSolver(caseDir, log, "PIMPLE", region) {}
 
-void BuoyantPimpleSolver::step() {
+void BuoyantPimpleSolver::beginStep() {
     clearSolverRecords();
     storeOldTimesRho();
+}
+
+void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
     const io::Dictionary& d = algorithmDict();
-    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
-    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    storePrevIterRho();
+    auto UEqn = assembleMomentumRho(final);
+    if (momentumPredictor) {
+        solveMomentumPRgh(*UEqn, final);
+        updateK();
+    }
+    solveEnergy(final);
+    o.finalOuter = final;
+    for (label corr = 1; corr <= nCorr; ++corr) {
+        o.finalCorrector = corr == nCorr;
+        correctPressureBuoyant(*UEqn, o);
+        profileMark("pressure correction");
+    }
+    if (turbulence) correctTurbulence(final);
+    profileMark("turbulence");
+}
+
+void BuoyantPimpleSolver::step() {
+    beginStep();
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     solveContinuity();  // rhoEqn.H
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
-        storePrevIterRho();
-        auto UEqn = assembleMomentumRho(final);
-        if (momentumPredictor) {
-            solveMomentumPRgh(*UEqn, final);
-            updateK();
-        }
-        solveEnergy(final);
-        o.finalOuter = final;
-        for (label corr = 1; corr <= nCorr; ++corr) {
-            o.finalCorrector = corr == nCorr;
-            correctPressureBuoyant(*UEqn, o);
-            profileMark("pressure correction");
-        }
-        if (!turbFinalOnly || final) correctTurbulence(final);
-        profileMark("turbulence");
+        outerCorrector(final, !turbFinalOnly || final);
     }
     rhoFromThermo();
 }

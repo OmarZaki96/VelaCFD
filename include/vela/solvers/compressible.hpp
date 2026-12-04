@@ -11,6 +11,7 @@
 // mass flux. They share the case set-up, time control, logging and
 // function objects of the incompressible solvers.
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -87,13 +88,18 @@ public:
     // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
     // p_rgh and keep the thermodynamic pressure p in pStatic_.
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                       bool buoyant = false);
+                       bool buoyant = false, const std::string& region = "");
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
     const thermo::FluidThermo& thermo() const { return *thermo_; }
     const fv::volScalarField& rho() const { return *rho_; }
     const fv::volScalarField& T() const { return thermo_->T(); }
+    // Turbulent thermal diffusivity; null when laminar.
+    const fv::volScalarField* alphat() const { return alphat_.get(); }
+    // Called before the energy equation is assembled (multi-region
+    // coupled temperature conditions).
+    void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
     // The thermodynamic pressure p (the solved pressure, except for the
     // buoyant solvers, which solve for p_rgh).
     const fv::volScalarField& thermoPressure() const { return *pt_; }
@@ -232,6 +238,7 @@ protected:
     // patches (0 elsewhere).
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
+    std::function<void()> beforeEnergy_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
     // compressible::alphatJayatillekeWallFunction patches and their
