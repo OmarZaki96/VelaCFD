@@ -9,6 +9,7 @@
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
 
@@ -303,10 +304,12 @@ private:
     std::string U_, format_, axis_;
     bool forward_ = true;
     label lifeTime_ = 0, nSubCycle_ = 1;
-    double trackLength_ = 0;  // > 0: fixed step length
-    std::vector<Vec3> seeds_;
-    std::vector<label> seedCells_;
+    double trackLength_ = 0;   // > 0: fixed step length
+    std::vector<Vec3> seeds_;  // the seeds this processor holds
+    std::vector<label> seedCells_, seedIds_;
+    long long nSeeds_ = 0;  // on all processors
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<parallel::ProcessorPatch> procPatches_;
     bool disabled_ = false;
 };
 

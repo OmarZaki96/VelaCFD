@@ -149,8 +149,8 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
         cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
         if (cellPoint_->coupledPoints()) {
             io::notices().approximated(file, scope + "/interpolationScheme",
-                                       "sets: cellPoint point values next to cyclic or processor patches use the "
-                                       "cells of this side only");
+                                       "sets: cellPoint point values next to cyclic patches use the cells of "
+                                       "this side only");
         }
     } else if (interp != "cell") {
         io::notices().approximated(file, scope + "/interpolationScheme",
@@ -548,10 +548,14 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         }
         if (s.interpolate && !cellPoint_) {
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
-            if (cellPoint_->coupledPoints() || parallel::nRanks() > 1) {
+            if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
-                                           "surfaces: point values next to cyclic or processor patches use the cells "
-                                           "of this side only, and points shared by processors are written by each");
+                                           "surfaces: point values next to cyclic patches use the cells of this side "
+                                           "only");
+            }
+            if (parallel::nRanks() > 1) {
+                io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
+                                           "surfaces: points shared by processors are written by each of them");
             }
         }
         std::vector<label> faces;

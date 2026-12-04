@@ -232,9 +232,19 @@ The raw files hold the tracks one after the other, each followed by two
 empty lines, in seed order. The vtk files are legacy POLYDATA with one line
 per track, coordinates rounded to single precision as OpenFOAM's writer
 does. Other seed set types and formats are reported as ignored. Tracks stop
-at cyclic patches (reported as approximated), and streamLine is not written
-in parallel runs yet (reported as ignored). A seed exactly on a cell face
+at cyclic patches (reported as approximated). A seed exactly on a cell face
 with `nSubCycle 1` stays where it is in OpenFOAM v1912; VelaCFD moves it on.
+
+In parallel runs a particle that reaches a processor face moves on to the
+neighbouring processor with its track so far, exactly as if it had crossed
+an internal face, so the tracks are the serial ones. Particles move in
+rounds (every processor moves its particles, then hands over those at
+processor faces; received particles queue in the order of the sending
+processors) and a track is kept where its particle stops. The master
+writes the tracks of processor 0, then processor 1, and so on, each in the
+order its particles stopped. This is the order OpenFOAM v1912 writes them
+in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
+of a serial run.
 
 ## cellPoint interpolation
 
@@ -249,9 +259,11 @@ As in OpenFOAM v1912 (matched by comparing sampled values, to round-off):
   and the triangles of a fan from the first vertex of each face: the cell
   value at the centre, the point values at the vertices.
 
-In parallel runs, and next to cyclic patches, point values on the coupled
-boundary only use the cells on this side; this is reported as
-approximated.
+In parallel runs, points on processor patches add the cells (or patch
+faces) of every processor that shares them, so point values are the serial
+ones (shared points are matched by their coordinates). Next to cyclic
+patches, point values on the coupled boundary only use the cells on this
+side; this is reported as approximated.
 
 ## vorticity and Q
 

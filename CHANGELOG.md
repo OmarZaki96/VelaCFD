@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validated against OpenFOAM v1912 on pitzDaily.
 - `streamLine` function object (raw and vtk), with OpenFOAM v1912's
   tracking steps, validated on the pitzDaily tutorial's streamlines.
+- `streamLine` in decomposed runs: particles cross processor patches and
+  the tracks are written by the master in OpenFOAM v1912's order; cellPoint
+  point values on processor patches now add every processor's cells, so
+  parallel `sets`, `probes` and stream lines match the serial values.
+  Validated against OpenFOAM v1912 on pitzDaily with 3 and 4 processors.
 - RAS models `v2f` and `kEpsilonPhitF` with the `v2WallFunction` and
   `fWallFunction` wall conditions, validated against OpenFOAM v1912 on
   pitzDaily (fields agree to about 1e-7).
