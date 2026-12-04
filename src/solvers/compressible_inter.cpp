@@ -20,6 +20,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -91,11 +92,11 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     if (!fvOptions_->empty())
         io::refuse("compressibleInterFoamFvOptions",
                    "fvOptions in compressibleInterFoam cases are not implemented yet");
-    if (turbulenceProps_->simulationType != "laminar")
+    if (turbulenceProps_->simulationType == "twoPhaseTransport")
         io::refuse("compressibleInterFoamTurbulence",
-                   "turbulence (" + turbulenceProps_->simulationType +
-                       ") in compressibleInterFoam cases is not implemented yet (laminar only; twoPhaseTransport "
-                       "and the viscoelastic phase models of climbingRod neither)");
+                   "simulationType twoPhaseTransport (a momentum transport model per phase, as the viscoelastic "
+                   "liquid of climbingRod) in compressibleInterFoam cases is not implemented yet (laminar, RAS "
+                   "and LES on the mixture are)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("transonic", false))
             io::refuse("compressibleInterFoamTransonic",
@@ -107,7 +108,10 @@ CompressibleInterSolver::CompressibleInterSolver(const std::string& caseDir, std
     trackAlphaPhiMean_ = true;
     initCompressibleFields();
     momentumSp_ = &contErr_;
+    // The model's laminar viscosity mu/rho needs the mixture mu.
+    updateViscosity();
     createTurbulence();
+    createAlphat();
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -238,6 +242,7 @@ void CompressibleInterSolver::initCompressibleFields() {
 
 const fv::volScalarField* CompressibleInterSolver::findExtraScalarField(const std::string& name) const {
     if (T_ && name == "T") return T_.get();
+    if (alphat_ && name == alphat_->name()) return alphat_.get();
     if (thermo1_ && name == thermo1_->T().name()) return &thermo1_->T();
     if (thermo2_ && name == thermo2_->T().name()) return &thermo2_->T();
     return InterSolver::findExtraScalarField(name);
@@ -246,6 +251,7 @@ const fv::volScalarField* CompressibleInterSolver::findExtraScalarField(const st
 void CompressibleInterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     InterSolver::extraWriteData(data);
     data.push_back(toFieldData(*T_, Tdata_));
+    if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     data.push_back(thermo1_->TwriteData());
     data.push_back(thermo2_->TwriteData());
     data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
@@ -387,11 +393,12 @@ void CompressibleInterSolver::solveTemperature(bool finalIter) {
     const auto divUp = fv::fvc::div(*phi_, *pStatic_, schemes_.div("div(phi,p)"));
     // ddt(rho, K) + div(rhoPhi, K).
     const auto divK = fv::fvc::div(*rhoPhi_, *KE_, schemes_.div("div(rhoPhi,K)"));
-    // alphaEff = alpha1 CpByCpv1 alpha1_thermo + alpha2 (...) (laminar).
+    // alphaEff = alpha1 CpByCpv1 (alpha1_thermo + alphat) + alpha2 (...)
+    // (laminar: no alphat).
     fv::volScalarField alphaEff = calculated(ctx, "alphaEff");
     {
-        const fv::volScalarField e1 = thermo1_->alphahe();
-        const fv::volScalarField e2 = thermo2_->alphahe();
+        const fv::volScalarField e1 = alphat_ ? thermo1_->alphaEff(*alphat_) : thermo1_->alphahe();
+        const fv::volScalarField e2 = alphat_ ? thermo2_->alphaEff(*alphat_) : thermo2_->alphahe();
         scalar* oi = alphaEff.internal().data();
         scalar* ob = alphaEff.boundary().data();
         const scalar* a1 = alpha1_->internal().data();
@@ -742,6 +749,7 @@ void CompressibleInterSolver::step() {
     const label nOuter = std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d->getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     PressureCorrectorOptions o;
     o.transient = true;
     o.adjustPhi = false;
@@ -791,7 +799,87 @@ void CompressibleInterSolver::step() {
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
+        if (!turbFinalOnly || final) {
+            correctTurbulence(final);
+            profileMark("turbulence");
+        }
     }
+}
+
+// ============================================================== turbulence
+
+void CompressibleInterSolver::createAlphat() {
+    const fv::FvContext& ctx = *ctx_;
+    if (!turbulence_->findField("nut")) return;
+    // EddyDiffusivity: alphat = rho nut/Prt, Prt from the model's
+    // coefficients (default 1).
+    log_ << "Reading field alphat\n\n";
+    alphatData_ = case_.readField("alphat", startTimeName_);
+    alphat_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, alphatData_));
+    double prt = 1.0;
+    turbulenceProps_->coeffs.readIfPresent("Prt", prt);
+    Prt_ = static_cast<scalar>(prt);
+    std::vector<scalar> wallPrt(static_cast<std::size_t>(ctx.nBoundaryFaces()), 0);
+    for (label i = 0; i < alphat_->nPatches(); ++i) {
+        const io::PatchFieldData& pd = alphatData_.patches[static_cast<std::size_t>(i)];
+        if (pd.type == "compressible::alphatWallFunction") {
+            const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
+            const fv::PatchField<scalar>& pf = alphat_->patchField(i);
+            for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = prtw;
+        } else if (pd.type.find("alphat") != std::string::npos) {
+            io::refuse("bc", "alphat patch " + ctx.patches()[i].name + ": " + pd.type +
+                                 " is not implemented in compressibleInterFoam cases "
+                                 "(compressible::alphatWallFunction is)");
+        }
+    }
+    alphatWallPrt_.assign(wallPrt);
+    updateAlphat();
+}
+
+void CompressibleInterSolver::updateAlphat() {
+    const fv::volScalarField& nut = *turbulence_->findField("nut");
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    const scalar Prt = Prt_;
+    const scalar* rc = rho_->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const scalar* tc = nut.internal().data();
+    const scalar* tb = nut.boundary().data();
+    const scalar* wp = alphatWallPrt_.data();
+    scalar* ac = alphat_->internal().data();
+    scalar* ab = alphat_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
+    parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
+    // Calculated and wall-function patches keep these values; the others
+    // are evaluated (alphat.correctBoundaryConditions()).
+    for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
+    alphat_->correctBoundaryConditions();
+}
+
+void CompressibleInterSolver::correctTurbulence(bool finalIter) {
+    // CompressibleTurbulenceModel::nu() = mixture mu/rho with the current
+    // density (after the pressure correctors) and the mu of the last
+    // temperature equation.
+    updateViscosity();
+    turbulence_->correctViscosity();
+    turbulence_->correct(finalIter);
+    if (alphat_) updateAlphat();
+}
+
+void CompressibleInterSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
+    // fvm::ddt(rho, psi), Euler, with rho's and psi's old-time values.
+    const fv::FvView v = ctx_->view();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const scalar* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
+    scalar* D = eqn.ldu().diag().data();
+    scalar* S = eqn.source().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) {
+            const scalar V = v.m.V[c];
+            D[c] += rDt * r[c] * V;
+            S[c] += rDt * r0[c] * f0[c] * V;
+        });
 }
 
 }  // namespace vela::solvers

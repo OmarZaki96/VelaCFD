@@ -16,6 +16,8 @@
 #                            phase fractions)
 #   damBreak4phaseContactAngle  alphaContactAngle walls on water, oil and
 #                            mercury (static and dynamic angles)
+#   damBreak4phaseRAS        kEpsilon with wall functions (k, epsilon and
+#                            nut compared too)
 # The linear solvers are converged to 1e-13 (p_rgh and pcorr with
 # DIC-PCG), so that the comparison checks the discretisation and the
 # algorithm rather than solver iteration paths. Every written time must
@@ -93,6 +95,7 @@ tutorialCase() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
+declare -A extraFields
 
 tutorialCase "$WORK/damBreak4phase" 0.02
 cases+=("damBreak4phase 0.02")
@@ -156,6 +159,21 @@ PY
 grep -q alphaContactAngle "$c/0/alpha.water" || { echo "$c: contact angles not set"; exit 1; }
 cases+=("damBreak4phaseContactAngle 0.05")
 
+# RAS: kEpsilon with wall functions on the mixture viscosity (the fields and
+# settings of the interFoam RAS damBreak tutorial).
+c="$WORK/damBreak4phaseRAS"
+tutorialCase "$c" 0.05
+RAS="$TUT/multiphase/interFoam/RAS/damBreak/damBreak"
+cp "$RAS/constant/turbulenceProperties" "$c/constant/"
+for f in k epsilon nut; do cp "$RAS/0/$f" "$c/0/"; done
+fd -entry 'divSchemes/div(phi,k)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,epsilon)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'solvers/"(k|epsilon).*"' -add \
+    '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+cases+=("damBreak4phaseRAS 0.05")
+extraFields[damBreak4phaseRAS]="k epsilon nut"
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water alpha.oil alpha.mercury alpha.air alphas p_rgh p U phi"
 mercuryUp='/mercury/,/}/s/^\( *rho  *\)13529;/\113542.529;/'
@@ -183,9 +201,9 @@ for entry in "${cases[@]}"; do
         [ "$t" = 0 ] && continue
         if [ "$t" = "$tEnd" ]; then
             echo " t = $t"
-            python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 $fields || fail=1
+            python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 $fields ${extraFields[$name]:-} || fail=1
         else
-            python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 $fields > "$v/compare_$t.txt" ||
+            python3 "$COMPARE" "$v/$t" "$c/$t" 1e-8 $fields ${extraFields[$name]:-} > "$v/compare_$t.txt" ||
                 { echo " t = $t"; cat "$v/compare_$t.txt"; fail=1; }
         fi
     done
@@ -202,7 +220,7 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" 1e-8 $fields > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" 1e-8 $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% density change"
         cat "${v}_control/compare.txt"; fail=1
     else

@@ -197,8 +197,17 @@ pressure equation), and `alpha2`'s, which with alpha sub-cycles OpenFOAM
 stores again at each pressure equation, so `ddt(alpha2)` sees the current
 value.
 
-Refused: turbulence (laminar only; climbingRod's `twoPhaseTransport` and
-viscoelastic phase models neither, and its `rotatingWallVelocity`),
+Turbulence (RAS and LES, as OpenFOAM's `compressibleInterPhaseTransportModel`
+in its mixture form) is one compressible model on the mixture: its equations
+use the mixture density, `rhoPhi` (so `div(rhoPhi,k)` and the like select
+their schemes) and `nu = mu/rho` with the current density. The turbulent
+thermal diffusivity `alphat = rho nut/Prt` (`Prt` from the model
+coefficients, default 1; `compressible::alphatWallFunction` walls with their
+own `Prt`) adds to each phase's diffusivity in the temperature equation.
+The case needs `0/alphat`.
+
+Refused: `simulationType twoPhaseTransport` (a model per phase, as
+climbingRod's viscoelastic liquid) and climbingRod's `rotatingWallVelocity`,
 `transonic yes`, fvOptions, local time stepping, and any ddt scheme other
 than Euler.
 
@@ -337,9 +346,11 @@ runs any number of incompressible, isothermal, immiscible fluids
   OpenFOAM, the condition on the last phase has no effect (damBreak4phase
   sets it on `alpha.air` only).
 
-Refused: turbulence (laminar only), fvOptions, MRF, local time stepping,
-ddt schemes other than Euler, and alpha sub-cycles together with more than
-one outer corrector.
+Turbulence (RAS and LES) is the incompressible model of interFoam, on the
+mixture viscosity.
+
+Refused: fvOptions, MRF, local time stepping, ddt schemes other than Euler,
+and alpha sub-cycles together with more than one outer corrector.
 
 `tests/multiphase/multiphase_openfoam_validation.sh <build-dir>` runs OpenFOAM
 v1912 `multiphaseInterFoam` and `vela -strict` on the damBreak4phase
