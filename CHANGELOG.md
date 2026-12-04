@@ -54,7 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `mixed` velocity conditions are no longer assignable in the pressure
   equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
-  velocity now matches OpenFOAM to round-off instead of about 1%.
+  velocity now matches OpenFOAM to round-off instead of about 1%. This also
+  makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
+  validation), so it is no longer reported as approximated.
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
