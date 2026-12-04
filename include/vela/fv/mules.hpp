@@ -1,0 +1,62 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Multidimensional universal limiter for explicit solution (MULES), as used
+// by OpenFOAM's VOF solvers to keep a phase fraction bounded:
+//
+//  * explicit form (MULESCorr no): the high-order flux phiPsi is split into
+//    the bounded upwind flux phiBD and a correction phiCorr = phiPsi - phiBD;
+//    a face limiter lambda in [0, 1] scales the correction so that the
+//    explicit update psi = psi0 - dt div(phiBD + lambda phiCorr) stays inside
+//    the local extrema of psi (and inside [psiMin, psiMax]);
+//  * corrector form (MULESCorr yes, OpenFOAM's CMULES): psi already holds an
+//    implicit bounded (upwind) solution; only the correction flux is limited
+//    and applied, psi -= dt div(lambda phiCorr).
+//
+// The limiter is iterative (nLimiterIter sweeps): per cell, the largest
+// incoming and outgoing corrections that keep psi bounded give the cell
+// factors lambda+ and lambda-, and each face takes the smaller factor of the
+// two cells it connects (in the direction of its correction flux).
+//
+// GPU form: every per-cell sum is a gather over the cell's faces (no
+// atomics), in increasing face order, which is OpenFOAM's accumulation
+// order. Coupled faces are internal faces with ghost neighbours, so the
+// cell factors are copied to the ghosts between the two halves of a sweep.
+// The density is one and the explicit sources are zero (interFoam).
+
+#include "vela/fv/vol_field.hpp"
+#include "vela/io/dictionary.hpp"
+
+namespace vela::fv::mules {
+
+// fvSolution/solvers/<field> settings of the limiter.
+struct Controls {
+    label nLimiterIter = 3;
+    scalar smoothLimiter = 0;
+    scalar extremaCoeff = 0;
+    scalar boundaryExtremaCoeff = 0;
+};
+// Reads the limiter settings; the corrector form requires nLimiterIter.
+Controls readControls(const io::Dictionary& solverDict, bool corrector);
+
+// Corrector form, OpenFOAM's MULES::correct(rho = 1, psi, phi, phiCorr,
+// psiMax, psiMin): limits phiCorr in place (outflow boundary faces, where
+// phi + phiCorr > 0, are limited as well) and applies it to psi.
+// rDeltaTc, when given, holds a per-cell 1/deltaT (local time stepping)
+// that replaces rDeltaT. Sp and Su, when given, are the per-cell implicit
+// and explicit sources of the transported quantity (OpenFOAM's Sp, Su:
+// psi = (psi rDeltaT + Su - div(phiCorr))/(rDeltaT - Sp)); null is zero.
+void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
+             scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc = nullptr,
+             const scalar* Sp = nullptr, const scalar* Su = nullptr);
+
+// Explicit form, OpenFOAM's MULES::explicitSolve(rho = 1, psi, phi, phiPsi,
+// psiMax, psiMin) with psi.oldTime() = psi0: replaces phiPsi by the limited
+// flux phiBD + lambda (phiPsi - phiBD) and sets
+// psi = psi0 - dt div(phiPsi).
+void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
+                   surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+                   const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr, const scalar* Su = nullptr);
+
+}  // namespace vela::fv::mules

@@ -52,6 +52,11 @@ public:
     // Agglomerate (first call, or when the addressing changes) and update
     // all coarse matrices from A.
     void update(const LduMatrix& A);
+    // As update, for an A whose off-diagonal coefficients are unchanged
+    // since the last update (only its diagonal differs, as between the
+    // components of a vector equation): recomputes only the coarse
+    // diagonals and the coarsest level. Falls back to update otherwise.
+    void updateDiagonal(const LduMatrix& A);
 
     // x = approximate solution of A x = b with one V-cycle from x = 0.
     // symmetric: equal pre/post sweeps (forward/backward GS) and no
@@ -132,12 +137,25 @@ public:
     explicit GAMGSolver(SolverControls c);
     ~GAMGSolver() override;
     SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+    // The components share A's off-diagonal coefficients, so the coarse
+    // off-diagonals are summed once and later components only update the
+    // coarse diagonals.
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override;
     const GAMGHierarchy& hierarchy() const { return *amg_; }
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
+    // Inside solveComponents: whether the hierarchy holds A's off-diagonals yet.
+    enum class ComponentState { none, first, updated };
+    ComponentState components_ = ComponentState::none;
     Array<scalar> r_, e_;                            // residual, scratch for the norm factor
     std::unique_ptr<detail::DeviceSolveState> dev_;  // device-resident loop
+    // solveComponents: one loop per component; comp_[0] also holds the
+    // status of all of them.
+    static constexpr int maxSharedComponentLoops = 3;
+    std::unique_ptr<detail::DeviceSolveState> comp_[maxSharedComponentLoops];
 };
 
 class GAMGPreconditioner final : public Preconditioner {

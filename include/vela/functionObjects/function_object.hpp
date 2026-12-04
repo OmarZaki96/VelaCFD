@@ -87,6 +87,12 @@ public:
     // time derivative in its equations). OpenFOAM makes the old time of any
     // other field when it is first asked for, so its first ddt is zero.
     virtual bool keepsOldTime(const std::string& /*name*/) const { return false; }
+    // Compressible solvers: the density and dynamic viscosity fields, and
+    // fvm::ddt(rho, psi) added to a scalar equation (the solver's ddt
+    // scheme and old density levels).
+    virtual const fv::volScalarField* rho() const { return nullptr; }
+    virtual const fv::volScalarField* mu() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function
@@ -95,6 +101,15 @@ public:
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // Surfaces kept by the surfaces function object (store true), as
+    // "<function object>.<surface>", for surfaceFieldValue's regionType
+    // functionObjectSurface: one polygon per cut cell (this processor's).
+    struct StoredSurface {
+        std::vector<label> cells;  // cut cell of each face
+        std::vector<Vec3> Sf;      // area vector of each face
+        long long nFaces = 0;      // faces OpenFOAM reports (triangles when triangulated), all processors
+    };
+    std::map<std::string, StoredSurface> functionObjectSurfaces;
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).

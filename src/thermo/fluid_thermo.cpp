@@ -26,15 +26,18 @@ const std::vector<io::UnreadRule> thermoRules = {
     // Comments and alternatives that tutorials keep in the file.
     {"mixture/specie/nMoles", L::quiet},
     {"mixture/specie/massFraction", L::quiet},
+    // pRef of the buoyant tutorials (hotRoom), which OpenFOAM v1912 does
+    // not read either.
+    {"pRef", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
 
 }  // namespace
 
-ThermoSettings readThermophysicalProperties(const io::Case& c) {
+ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
     ThermoSettings s;
-    s.file = c.dir() + "/constant/thermophysicalProperties";
+    s.file = c.constantDir() + "/thermophysicalProperties" + (phase.empty() ? "" : "." + phase);
     if (!io::fileExists(s.file)) {
         io::refuse("thermophysicalProperties",
                    "constant/thermophysicalProperties not found; compressible solvers need it (OpenFOAM.org "
@@ -49,7 +52,8 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
         io::refuse("thermophysicalProperties",
                    s.file + ": " + what + " " + name + " is not implemented (supported: " + supported + ")");
     };
-    if (s.type != "hePsiThermo" && s.type != "heRhoThermo") refuseModel("type", s.type, "hePsiThermo, heRhoThermo");
+    if (s.type != "hePsiThermo" && s.type != "heRhoThermo" && s.type != "heSolidThermo")
+        refuseModel("type", s.type, "hePsiThermo, heRhoThermo, heSolidThermo");
     if (mixture != "pureMixture") refuseModel("mixture", mixture, "pureMixture");
     if (tt.found("properties"))
         refuseModel("properties", word(tt, "properties"), "the specie/thermo/transport form; liquidProperties later");
@@ -58,9 +62,27 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
     const std::string eos = word(tt, "equationOfState");
     const std::string specie = word(tt, "specie");
     const std::string energy = word(tt, "energy");
-    if (transport != "const" && transport != "sutherland") refuseModel("transport", transport, "const, sutherland");
+    const bool solid = s.type == "heSolidThermo";
+    if (solid) {
+        // Isotropic solid with constant properties (the multi-region
+        // tutorials' form).
+        if (transport != "constIso") refuseModel("transport", transport, "constIso for heSolidThermo");
+        if (word(tt, "thermo") != "hConst") refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
+        if (word(tt, "equationOfState") != "rhoConst")
+            refuseModel("equationOfState", word(tt, "equationOfState"), "rhoConst for heSolidThermo");
+        if (word(tt, "energy") != "sensibleEnthalpy")
+            refuseModel("energy", word(tt, "energy"), "sensibleEnthalpy for heSolidThermo");
+    } else if (transport != "const" && transport != "sutherland") {
+        refuseModel("transport", transport, "const, sutherland");
+    }
     if (thermo != "hConst" && thermo != "eConst") refuseModel("thermo", thermo, "hConst, eConst");
-    if (eos != "perfectGas") refuseModel("equationOfState", eos, "perfectGas");
+    if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
+        eos != "rPolynomial")
+        refuseModel("equationOfState", eos,
+                    "perfectGas, rhoConst, incompressiblePerfectGas, perfectFluid, rPolynomial");
+    // OpenFOAM v1912 builds hePsiThermo only with perfectGas (psi = 0 otherwise).
+    if (eos != "perfectGas" && s.type == "hePsiThermo")
+        refuseModel("equationOfState", eos + " with hePsiThermo", "perfectGas with hePsiThermo; use heRhoThermo");
     if (specie != "specie") refuseModel("specie", specie, "specie");
     if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy")
         refuseModel("energy", energy, "sensibleEnthalpy, sensibleInternalEnergy");
@@ -69,12 +91,36 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
     ThermoProperties& p = s.props;
     const io::Dictionary& sp = mix.subDict("specie");
     p.R = static_cast<scalar>(universalGasConstant() / sp.get<double>("molWeight"));
+    p.eos = eos == "perfectGas"     ? ThermoProperties::perfectGas
+            : eos == "rhoConst"     ? ThermoProperties::rhoConst
+            : eos == "perfectFluid" ? ThermoProperties::perfectFluid
+            : eos == "rPolynomial"  ? ThermoProperties::rPolynomial
+                                    : ThermoProperties::incompressiblePerfectGas;
+    if (eos != "perfectGas") {
+        const io::Dictionary& ed = mix.subDict("equationOfState");
+        if (eos == "rhoConst") {
+            p.rho0 = static_cast<scalar>(ed.get<double>("rho"));
+        } else if (eos == "perfectFluid") {
+            // Its own gas constant replaces the specie's in every relation.
+            p.R = static_cast<scalar>(ed.get<double>("R"));
+            p.rho0 = static_cast<scalar>(ed.get<double>("rho0"));
+        } else if (eos == "rPolynomial") {
+            const auto c = ed.get<std::vector<double>>("C");
+            if (c.size() != 5) throw std::runtime_error(ed.sourceName() + ": rPolynomial C needs 5 coefficients");
+            for (int i = 0; i < 5; ++i) p.C[i] = static_cast<scalar>(c[i]);
+        } else {
+            p.pRef = static_cast<scalar>(ed.get<double>("pRef"));
+        }
+    }
     const io::Dictionary& td = mix.subDict("thermodynamics");
     p.capacity = thermo == "hConst" ? ThermoProperties::hConst : ThermoProperties::eConst;
     p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));
     p.Hf = static_cast<scalar>(td.get<double>("Hf"));
     const io::Dictionary& tr = mix.subDict("transport");
-    if (transport == "const") {
+    if (solid) {
+        p.transport = ThermoProperties::constIso;
+        p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+    } else if (transport == "const") {
         p.transport = ThermoProperties::constTransport;
         p.mu0 = static_cast<scalar>(tr.get<double>("mu"));
         p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
@@ -123,8 +169,11 @@ int energyKind(const fv::PatchField<scalar>& pf) {
 
 FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
                          fv::volScalarField& p)
-    : settings_(readThermophysicalProperties(c)), ctx_(ctx), p_(p) {
-    Tdata_ = c.readField("T", startTime);
+    : FluidThermo(ctx, readThermophysicalProperties(c), c.readField("T", startTime), p) {}
+
+FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::FieldData Tdata, fv::volScalarField& p)
+    : settings_(std::move(settings)), ctx_(ctx), p_(p) {
+    Tdata_ = std::move(Tdata);
     T_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(ctx, Tdata_));
     const label nc = ctx.nCells();
     psi_ = std::make_unique<fv::volScalarField>(ctx, "thermo:psi", scalar(0), "calculated");
@@ -286,6 +335,35 @@ void FluidThermo::calculate(bool updateCellT) {
 
 void FluidThermo::correct() { calculate(true); }
 
+void FluidThermo::setEnergyFrom(const fv::volScalarField& T) {
+    const ThermoProperties tp = settings_.props;
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = T.internal().data();
+    const scalar* Tb = T.boundary().data();
+    scalar* hc = he_->internal().data();
+    scalar* hb = he_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { hc[c] = tp.HE(pc[c], Tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { hb[b] = tp.HE(pb[b], Tb[b]); });
+    he_->updateGhosts();
+}
+
+void FluidThermo::Cv(Array<scalar>& cells, Array<scalar>& boundary) const {
+    const ThermoProperties tp = settings_.props;
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    cells.resize(nc);
+    boundary.resize(nb);
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = T_->internal().data();
+    const scalar* Tb = T_->boundary().data();
+    scalar* oc = cells.data();
+    scalar* ob = boundary.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = tp.Cv(pc[c], Tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = tp.Cv(pb[b], Tb[b]); });
+}
+
 void FluidThermo::rho(fv::volScalarField& rho) const {
     const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
     scalar* rc = rho.internal().data();
@@ -330,17 +408,15 @@ void FluidThermo::updateEnergyBoundaries() {
     // Tw.evaluate() of every energy patch, then the energy coefficients.
     T_->correctBoundaryConditions();
     const ThermoProperties tp = settings_.props;
-    const FvMeshView m = ctx_.mesh().view();
     const scalar* pb = p_.boundary().data();
     const scalar* Tb = T_->boundary().data();
-    const scalar* Tc = T_->internal().data();
     scalar* hb = he_->boundary().data();
     for (label i = 0; i < he_->nPatches(); ++i) {
         const int kind = heKind_[i];
         if (kind == heOther) continue;
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(he_->patchField(i));
         if (mp.size() == 0) continue;
-        const label s0 = mp.start(), b0 = mp.boundaryStart();
+        const label b0 = mp.boundaryStart();
         if (kind == heFixed) {
             // operator==(he(pw, Tw)): coefficients and face values.
             scalar* rv = mp.refValue().data();
@@ -353,16 +429,17 @@ void FluidThermo::updateEnergyBoundaries() {
             continue;
         }
         const auto& Tp = dynamic_cast<const fv::MixedPatchField<scalar>&>(T_->patchField(i));
-        // Cpv(pw, Tw) * dT/dn + deltaCoeffs * (he(pw, Tw) - he(pw, T_cell)),
-        // with dT/dn = T's gradient (zeroGradient: 0) or, for mixed, refGrad.
+        // Cpv(pw, Tw) * dT/dn, with dT/dn = T's gradient (zeroGradient: 0)
+        // or, for mixed, refGrad. OpenFOAM adds deltaCoeffs*(he(pw, Tw) -
+        // he(pw, Tw, faceCells)): the same temperature with the face cells'
+        // composition, which is zero for a pure mixture.
         scalar* rg = mp.refGrad().data();
         const bool mixed = kind == heMixed;
         const scalar* Trg = Tp.refGrad().data();
         parallel_for(
             mp.size(), VELA_LAMBDA(label k) {
-                const label f = s0 + k, b = b0 + k;
-                const scalar p = pb[b], Tw = Tb[b], TP = Tc[m.owner[f]];
-                rg[k] = tp.Cpv(p, Tw) * Trg[k] + m.deltaCoeffs[f] * (tp.HE(p, Tw) - tp.HE(p, TP));
+                const label b = b0 + k;
+                rg[k] = tp.Cpv(pb[b], Tb[b]) * Trg[k];
             });
         if (mixed) {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tp.valueFraction().data(), mp.size() * sizeof(scalar));

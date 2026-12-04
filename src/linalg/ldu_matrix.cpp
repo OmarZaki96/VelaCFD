@@ -13,6 +13,8 @@ LduMatrix::LduMatrix(const LduAddressing& addr) : addr_(&addr), diag_(addr.nCell
     setZero();
 }
 
+LduMatrix::LduMatrix(const LduAddressing& addr, Unset) : addr_(&addr), diag_(addr.nCells()), upper_(addr.nCoeffs()) {}
+
 LduMatrix LduMatrix::clone() const {
     LduMatrix m;
     m.addr_ = addr_;
@@ -66,15 +68,47 @@ void LduMatrix::cacheRowValues() const {
 }
 
 void LduMatrix::cacheSweepValues() const {
-    cacheRowValues();
-    if (ellValuesValid_) return;
+    if (ellValuesValid_) {
+        cacheRowValues();
+        return;
+    }
     const Coloring& col = addr_->coloring();
-    if (ellValues_.size() != col.nEll) ellValues_ = Array<scalar>(col.nEll);
-    const scalar* rv = rowValues_.data();
-    const label* src = col.ellSrc.data();
+    if (ellValues_.size() != col.nEll) {
+        ellValues_ = Array<scalar>(col.nEll);
+        fill(ellValues_.span(), 0);  // padding elements, never written again
+    }
     scalar* ev = ellValues_.data();
-    parallel_for(col.nEll, VELA_LAMBDA(label q) { ev[q] = src[q] >= 0 ? rv[src[q]] : scalar(0); });
-    ellValuesValid_ = true;
+    if (rowValuesValid_) {
+        const scalar* rv = rowValues_.data();
+        const label* src = col.ellSrc.data();
+        parallel_for(
+            col.nEll, VELA_LAMBDA(label q) {
+                if (src[q] >= 0) ev[q] = rv[src[q]];
+            });
+        ellValuesValid_ = true;
+        return;
+    }
+    // Both caches in one pass over the rows in colour order: each
+    // coefficient is computed once (as rowCoeff computes it) and stored in
+    // its row entry and its colour-ordered element.
+    if (rowValues_.size() != addr_->nEntries()) rowValues_ = Array<scalar>(addr_->nEntries());
+    const LduMatrixView A = view();  // rowValues not valid yet: raw coefficients
+    scalar* rv = rowValues_.data();
+    const label* cells = col.cells.data();
+    const label* es = col.ellStart.data();
+    const label* el = col.ellLen.data();
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label p) {
+            const label k0 = A.addr.rowOffsets[cells[p]];
+            label q = es[p];
+            const label len = el[p];
+            for (label e = 0; e < len; ++e, q += Coloring::ellSlice) {
+                const scalar a = A.rowCoeff(k0 + e);
+                rv[k0 + e] = a;
+                ev[q] = a;
+            }
+        });
+    rowValuesValid_ = ellValuesValid_ = true;
 }
 
 void LduMatrix::negSumDiag() {

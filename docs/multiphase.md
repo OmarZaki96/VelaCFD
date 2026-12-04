@@ -1,0 +1,303 @@
+# Two-phase flow: interFoam cases
+
+`vela` runs a case whose `system/controlDict` names `application interFoam;`
+with the two-phase volume-of-fluid solver (`velaInter`, `src/solvers/inter.cpp`).
+It covers two incompressible, isothermal, immiscible fluids on a static mesh,
+as OpenFOAM's `interFoam` (v1912) does. The behaviour below was derived from
+the published equations and from comparing results with OpenFOAM, not from
+its source.
+
+## What is solved
+
+- **Phase fraction** `alpha.<phase1>`, transported with the volumetric flux
+  plus the interface-compression flux `cAlpha |phi/|Sf|| nHatf`, with the
+  `div(phi,alpha)` scheme for the transport term and `div(phirb,alpha)` for
+  the compression term. Compression is switched off on boundary faces.
+- **MULES** keeps alpha in [0, 1]:
+  - `MULESCorr no`: explicit MULES (limited high-order flux).
+  - `MULESCorr yes`: semi-implicit. An implicit upwind predictor (solved with
+    the `alpha.<phase1>` linear solver), then `nAlphaCorr` limited
+    corrections. Corrections after the first are under-relaxed by 0.5.
+  - `nLimiterIter`, `nAlphaSubCycles` (sub-cycling), `alphaApplyPrevCorr`,
+    `icAlpha` (isotropic compression), and `scAlpha` (shear compression)
+    are read.
+- **Mixture properties**: `rho = alpha1 rho1 + alpha2 rho2`. The viscosity
+  is the alpha-weighted mixture of the phases' dynamic viscosities, using
+  alpha limited to [0, 1].
+- **Surface tension**: continuum surface force `sigma K grad(alpha)`, with
+  curvature `K = -div(nHatf)` and the face normal from `grad(alpha)` plus
+  `deltaN = 1e-8 / cbrt(mean cell volume)`. `sigma` is read as a value or as
+  `{ type constant; sigma ...; }`.
+- **Gravity** through `p_rgh = p - rho g.h`. `gh` and `ghf` are measured from
+  `hRef` (`constant/hRef`, optional). Surface tension and gravity both enter
+  the face fluxes (`phig`), so a still, flat interface stays still.
+- **Pressure-velocity coupling**: PISO/PIMPLE on `p_rgh`
+  (`momentumPredictor`, `nOuterCorrectors`, `nCorrectors`,
+  `nNonOrthogonalCorrectors`). Velocity is rebuilt with `fvc::reconstruct` of
+  the corrected face fluxes. The `ddtCorr` flux correction is scaled with
+  `rho rAU`. `p` is updated from `p_rgh`, and a closed domain is anchored with
+  `pRefCell`/`pRefPoint` and `pRefValue`.
+- **Turbulence**: any incompressible model of the single-phase solvers
+  (RAS kEpsilon, kOmegaSST, ..., LES), solved as in interFoam with the
+  volumetric flux and the mixture's kinematic viscosity. The momentum
+  equation uses `rho*nuEff = rho (nut + nu)`, and the model is corrected
+  after the pressure correctors (`turbOnFinalIterOnly`).
+- **CorrectPhi** at start-up makes the initial flux divergence free.
+- **Time step control**: `adjustTimeStep` with both `maxCo` and `maxAlphaCo`.
+  The alpha Courant number is taken over cells near the interface
+  (0.01 <= alpha <= 0.99).
+- **Contact angle**: `constantAlphaContactAngle` walls (`theta0` in
+  degrees, `limit none | gradient | zeroGradient | alpha`). Each interface
+  correction turns the boundary normal so that it meets the wall at `theta0`
+  (Brackbill et al.'s wall adhesion), and the phase-fraction gradient on the
+  wall follows from that normal. The correction runs after each alpha
+  sub-cycle and once more after the alpha solution, as in interFoam.
+  `timeVaryingAlphaContactAngle` ramps the angle linearly from `thetaT0`
+  at `t0` to `thetaTe` at `te` (inside alpha sub-cycles it uses the
+  sub-cycle's time, as interFoam does). `dynamicAlphaContactAngle` uses
+  `theta0 + (thetaA - thetaR) tanh(u/uTheta)`, with `u` the velocity of the
+  wall cell along the wall, resolved along the interface normal projected
+  onto the wall.
+- **Crank-Nicolson alpha** (`ddt(alpha) CrankNicolson <psi>`): from the
+  second step, the alpha transport uses the off-centred flux
+  `phiCN = cnCoeff phi + (1 - cnCoeff) phi.oldTime()` and the high-order
+  flux the off-centred phase fraction, with `cnCoeff = 1/(1 + psi)`, as in
+  interFoam. Alpha sub-cycling is refused with it (as in OpenFOAM).
+- **Crank-Nicolson momentum** (`ddt(rho,U) CrankNicolson <psi>`, and
+  `ddt(U)` for the pressure equation's flux correction): the momentum
+  equation keeps the stored derivative of rho U, the flux correction the
+  off-centred history of U and phi (both as in the single-phase solvers).
+  With Crank-Nicolson alpha as well, the alpha flux is turned into its
+  end-of-step value, `(alphaPhi - (1 - cnCoeff) alphaPhi.oldTime())/cnCoeff`,
+  and the mass flux uses `phi` rather than `phiCN`, as interFoam does.
+- **Local time stepping** (`ddtSchemes { default localEuler; }`): each
+  pseudo-time step sets a per-cell 1/deltaT from the flow Courant number
+  (`maxCo`, default 0.9) and, near the interface, from the interface
+  Courant number (`maxAlphaCo`, default 0.2), bounded by `maxDeltaT`. The
+  result is smoothed (`rDeltaTSmoothingCoeff`, 0.1), spread across the
+  interface (`nAlphaSpreadIter`, `alphaSpreadDiff`, `alphaSpreadMin/Max`),
+  swept (`nAlphaSweepIter`, 5), and damped (`rDeltaTDampingCoeff`), as in
+  interFoam. All keywords go in the PIMPLE dictionary. The smoothing waves
+  run on the host in OpenFOAM's visiting order, because their 1% tolerance
+  makes the result depend on that order. Turbulence equations use the
+  same per-cell time step.
+- **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
+  `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
+  `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
+  the single-phase solvers support.
+- **fvOptions** (`constant/fvOptions` or `system/fvOptions`) on the momentum
+  equation, as `fvOptions(rho, U)` in interFoam: each option uses the same
+  density-weighted form as in the compressible solvers (porosity with the
+  mixture's `rho` and `rho*nu`), constraints act on the momentum matrix,
+  and corrections (such as `limitVelocity`) run after each velocity update.
+- **Decomposed runs** (`mpirun -np N vela -parallel`): MULES, the
+  interface curvature and contact-angle walls work across processor
+  boundaries; checked against OpenFOAM's decomposed `interFoam` in
+  `tests/parallel/parallel_validation.sh` (damBreak, RAS damBreak and
+  capillaryRise on 3 and 4 processes, ~2e-8 from OpenFOAM and ~1e-11 from
+  VelaCFD's serial run).
+- **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
+  `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
+  restart from them.
+
+## Refused (with an error, or with -strict)
+
+- `temperatureDependentAlphaContactAngle`, waves, mesh motion and adaptive
+  refinement.
+- `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
+  within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
+  non-rotating rotor wall, so there is no reference to validate against.
+- `backward`, and local time stepping together with a decomposed run or
+  coupled patches.
+- Non-Newtonian phase transport models.
+- Function objects that need the two-phase stress or density: `forces`,
+  `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.
+
+## Validation
+
+`tests/multiphase/openfoam_validation.sh <build-dir>` runs OpenFOAM v1912
+`interFoam` and `vela -strict` on the laminar damBreak tutorial, four
+variants of it, and the capillaryRise tutorial:
+
+| case | settings | t | max rel. difference |
+|---|---|---|---|
+| damBreak | tutorial (MULESCorr, 2 alpha correctors, PISO 3) | 0.05 | ~2e-8 |
+| damBreakAdjustable | maxCo/maxAlphaCo time step; identical deltaT sequence | 0.1 | ~1e-8 |
+| damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
+| damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
+| damBreakCN | ddt(alpha) CrankNicolson 0.9 (MULESCorr) | 0.05 | ~8e-8 |
+| damBreakCNExplicit | ddt(alpha) CrankNicolson 0.5, explicit MULES | 0.03 | ~4e-12 |
+| damBreakCNFull | default CrankNicolson 0.9 (alpha, momentum, flux correction) | 0.05 | ~1.2e-7 |
+| damBreakCNMomentum | ddt(rho,U) and ddt(U) CrankNicolson 0.7, Euler alpha | 0.05 | ~4e-8 |
+| damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
+| damBreakPorosity | explicitPorositySource (DarcyForchheimer, rotated axes) on a cellZone | 0.05 | ~3e-8 |
+| damBreakSources | vectorSemiImplicitSource on a cellZone, limitVelocity | 0.05 | ~4e-8 |
+| damBreakLTS | localEuler, maxCo 0.5, maxAlphaCo 0.2, maxDeltaT 0.01, damping 0.5, 30 steps | 30 | ~5e-8 |
+| damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
+| damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
+| damBreakRASLTS | RAS tutorial with localEuler (k and epsilon on the local time step), 15 steps | 15 | ~4e-9 |
+| capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
+| capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
+| capillaryRiseDynamic | dynamicAlphaContactAngle (theta0 45, thetaA 70, thetaR 20, uTheta 0.1), ~140 steps | 0.0009 | ~4e-12 |
+
+The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`, plus
+the turbulence fields in the RAS cases. Linear
+solvers run at a tolerance of 1e-13 with relTol 0, and the threshold is 2e-7
+of the largest reference value. Must-fail controls change the water
+viscosity by 0.1%, which gives differences of 3e-6 to 8e-6, and each one
+must fail the comparison. A determinism gate runs damBreak twice with binary
+output and requires identical bytes. Changing the water viscosity by one ULP
+must give different bytes.
+
+`tests/solvers/test_inter.cpp` covers `fvc::reconstruct`, a still water layer
+(velocity stays at round-off and `p` is hydrostatic), and a collapsing column
+in a closed tank (phase volume is conserved and alpha stays bounded, with the
+same determinism checks).
+
+On Ubuntu's v1912 package, `interFoam` aborts in `dictionary::digest()`. The
+script builds a one-function `LD_PRELOAD` shim to work around this.
+
+## compressibleInterFoam cases
+
+A case whose `system/controlDict` names `application compressibleInterFoam;`
+runs two compressible, non-isothermal, immiscible fluids
+(`src/solvers/compressible_inter.cpp`), as OpenFOAM's `compressibleInterFoam`
+(v1912) does on a static mesh. The interface handling above (MULES,
+sub-cycles, compression, surface tension, contact angles, gravity) is the
+same. On top of it:
+
+- **Thermo per phase.** `constant/thermophysicalProperties` names the
+  `phases`, `pMin` and `sigma`; each phase has its own
+  `constant/thermophysicalProperties.<phase>` (`heRhoThermo`, `pureMixture`,
+  `const` or `sutherland` transport, `hConst` or `eConst`, either energy
+  form) evaluated at the shared temperature `T`. Equations of state:
+  `perfectGas`, `rhoConst`, `incompressiblePerfectGas`, `perfectFluid`
+  (`rho = rho0 + p/(R T)`) and `rPolynomial`
+  (`1/rho = C0 + C1 T + C2 T^2 - C3 p - C4 p T`). `T.<phase>` are written
+  as OpenFOAM does.
+- **Phase fraction** with the compressibility sources of the last pressure
+  corrector's dilatation `dgdt` (implicit where it removes the phase,
+  explicit where it adds it, plus `alpha div(phi)`), in the explicit and the
+  semi-implicit MULES paths.
+- **Momentum** on the mixture density `rho = alpha1 rho1 + alpha2 rho2`,
+  with the continuity error `ddt(rho) + div(rhoPhi)` removed implicitly;
+  the laminar stress uses `mu = alpha1 mu1 + alpha2 mu2`.
+- **Temperature**, with the pressure work `div(phi,p)` (its own scheme), the
+  kinetic energy terms and the phase-weighted `1/Cv`, then the phases'
+  thermo at the new temperature.
+- **p_rgh**, with each phase's compressibility switched on where its
+  volume fraction is not negative (`pos(alpha)`); afterwards `p` is limited
+  to `pMin`, the phase densities follow the pressure change, and `p_rgh` is
+  recomputed from `p`.
+
+The old-time values follow OpenFOAM's, including where it first stores them
+during the first time step (the mixture density after the phase fraction,
+the kinetic energy at the temperature equation, the phase densities at the
+pressure equation), and `alpha2`'s, which with alpha sub-cycles OpenFOAM
+stores again at each pressure equation, so `ddt(alpha2)` sees the current
+value.
+
+Refused: turbulence (laminar only; climbingRod's `twoPhaseTransport` and
+viscoelastic phase models neither, and its `rotatingWallVelocity`),
+`transonic yes`, fvOptions, local time stepping, and any ddt scheme other
+than Euler.
+
+`tests/multiphase/compressible_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `compressibleInterFoam` and `vela -strict` on the depthCharge
+tutorials on coarse meshes, with linear solvers at 1e-13 (p_rgh with
+DIC-PCG):
+
+| case | settings | steps | after the first step | at the end |
+|---|---|---|---|---|
+| depthCharge2D | tutorial (explicit MULES, 2 sub-cycles, PISO 2), 20x40 | 20 | ~2e-10 | ~1.2e-6 |
+| depthCharge2DMULESCorr | semi-implicit MULES, 2 alpha correctors, no sub-cycles | 10 | ~2e-10 | ~4e-8 |
+| depthCharge2DPimple | momentum predictor, 2 outer correctors | 10 | ~1.4e-10 | ~1.2e-7 |
+| depthCharge2DAdjustable | maxCo/maxAlphaCo 0.25; identical deltaT sequence | 10 | | ~3e-7 |
+| depthCharge2DOpen | open top: fixedValue `p_rgh`, inletOutlet alpha and T | 10 | ~2e-10 | ~1.6e-7 |
+| depthCharge3D | tutorial (water `rPolynomial`), 12x24x12 | 5 | ~3e-10 | ~1.5e-7 |
+
+The first time step is held to 1e-8, later steps to 2e-5. The gap is
+OpenFOAM's `pos(alpha)`: MULES leaves alpha values of order +-1e-20 near the
+interface, and in a few cells they take opposite signs in the two codes,
+which switches a phase's compressibility term on in one and off in the
+other. The local pressure difference this makes (up to ~3e-6 of the largest
+value) does not grow. Must-fail controls change the water compressibility by
+0.1% (perfectFluid `R`, rPolynomial `C3`), which gives differences of about
+3e-4, and each must fail. A determinism gate runs depthCharge2D twice with
+binary output and requires identical bytes, and a one-ULP change of the water
+`R` must change them. `tests/solvers/test_compressible_inter.cpp` checks the
+liquid equations of state and a small depth charge (bounded alpha, mass to
+5e-4, the same determinism checks).
+
+## interPhaseChangeFoam cases
+
+A case whose `system/controlDict` names `application interPhaseChangeFoam;`
+runs a liquid and its vapour, both incompressible and isothermal, with mass
+transfer between them (`src/solvers/inter_phase_change.cpp`), as OpenFOAM's
+`interPhaseChangeFoam` (v1912) does on a static mesh. The interface handling
+of interFoam cases applies, with these differences:
+
+- **Cavitation models.** `constant/transportProperties` names
+  `phaseChangeTwoPhaseMixture` (`Kunz`, `Merkle` or `SchnerrSauer`), `pSat`
+  and the model's `<model>Coeffs` (`UInf`, `tInf`, `Cc`, `Cv`; or `n`,
+  `dNuc`, `Cc`, `Cv`). The models give condensation and vaporisation rates
+  from the static pressure `p` against `pSat` and the phase fraction.
+- **Phase fraction** with the rates as sources: implicit for
+  vaporisation minus condensation, explicit for condensation, plus
+  `alpha div(phi)`. The rates are evaluated once per alpha equation, from
+  `p` and alpha as they stand at its start. In the semi-implicit path,
+  `alpha.vapour` keeps its start-of-equation value through the upwind
+  predictor and is first updated after the first MULES correction, as in
+  OpenFOAM (the compression flux of the first correction uses it).
+- **p_rgh** with the pressure-dependent rates as an implicit term and an
+  explicit term in `pSat - rho g.h`, evaluated once per pressure corrector.
+- **Momentum** with the continuity error `ddt(rho) + div(rhoPhi)` removed
+  implicitly.
+- **Viscosity frozen at its initial value.** In v1912 the three models
+  override the mixture's `correct()` with an empty function, so the mixture
+  viscosity is never updated from the phase fraction after start-up. VelaCFD
+  reproduces this; the interface curvature is updated after the alpha
+  equation as usual.
+- **Time step** from `maxCo` alone (`maxAlphaCo` and the interface Courant
+  number are not used by `interPhaseChangeFoam`).
+- The compression flux `phic` is kept on boundary faces (interFoam zeroes
+  it there), and there is no previous-corrector compression flux
+  (`alphaApplyPrevCorr`) or shear compression (`scAlpha`).
+
+Turbulence works as in interFoam cases (the validation runs kOmegaSST with
+wall functions). Refused: fvOptions, local time stepping and any ddt scheme
+other than Euler.
+
+`tests/multiphase/phase_change_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `interPhaseChangeFoam` and `vela -strict` on generated cases.
+The v1912 tutorial (cavitatingBullet) needs snappyHexMesh and diverges in
+OpenFOAM itself (the time step collapses, then a floating-point exception)
+on any mesh coarse enough for CI. The cases are therefore a 2D water tank,
+0.1 x 0.2 m with 16 x 32 cells, whose open top is held at 1500 Pa, below
+`pSat` = 2300 Pa: the water boils near the top and the vapour condenses
+lower down. They use the tutorial's fluid properties, model coefficients and
+schemes, with linear solvers at 1e-13 (p_rgh with DIC-PCG):
+
+| case | settings | steps | after the first step | at the end (alpha) |
+|---|---|---|---|---|
+| tankSchnerrSauer | closed bottom, semi-implicit MULES, 2 correctors | 100 | ~6e-8 | ~9e-9 (6e-13) |
+| tankKunz | the same, Kunz | 100 | ~6e-9 | ~4e-10 (5e-13) |
+| tankMerkle | the same, Merkle (strong vaporisation) | 100 | ~8e-7 | ~1.5e-6 (1e-11) |
+| tankExplicit | explicit MULES, 2 alpha sub-cycles | 100 | ~9e-8 | ~2e-9 (3e-13) |
+| tankPimple | momentum predictor, 2 outer correctors | 50 | ~7e-8 | ~3e-9 (2e-13) |
+| inflow | 0.5 m/s through the bottom, slip walls, `icAlpha 0.5` | 100 | ~6e-9 | ~1.2e-8 (4e-13) |
+| inflowExplicit | the same, explicit MULES | 100 | ~6e-9 | ~1.1e-8 (6e-13) |
+| inflowRAS | inflow with kOmegaSST and wall functions (k, omega, nut compared too) | 20 | ~5e-7 | ~5e-7 (4e-11) |
+| inflowAdjustable | `maxCo 0.1`; identical deltaT sequence | 52 | | ~2e-10 (2e-10) |
+
+The numbers are the largest difference of alpha.water, p_rgh, p, U and phi
+relative to their largest values. The phase fraction agrees to 1e-11 or
+better; the rest is the level of the converged pressure solves (the tanks
+start at rest, so the first step's `phi` is only ~1e-9). The first step is
+held to 2e-6, later steps to 2e-5. Must-fail controls raise `pSat` by 0.1%,
+and each must fail. A determinism gate runs tankSchnerrSauer twice with
+binary output and requires identical bytes, and a one-ULP change of `pSat`
+must change them. `tests/solvers/test_inter_phase_change.cpp` checks the
+three models' rates against their formulas and a small boiling tank (vapour
+at the top, liquid at the bottom, bounded alpha, the same determinism
+checks).

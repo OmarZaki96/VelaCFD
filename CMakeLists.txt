@@ -85,6 +85,7 @@ list(APPEND VELA_HOST_SOURCES ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp)
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
   src/core/fill.cpp
+  src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
@@ -100,8 +101,12 @@ set(VELA_CUDA_SOURCES
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp
+  src/fv/fvc_reconstruct.cpp
+  src/fv/fvc_smooth.cpp
+  src/fv/mules.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_energy.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
@@ -120,7 +125,15 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
+  src/solvers/inter.cpp
+  src/solvers/compressible_inter.cpp
+  src/solvers/inter_phase_change.cpp
+  src/solvers/p_rgh.cpp
+  src/solvers/boussinesq.cpp
+  src/solvers/buoyant.cpp
+  src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
+  src/solvers/rho_central.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -206,7 +219,8 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple)
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter velaRhoCentral
+               velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
     install(TARGETS ${_app} RUNTIME DESTINATION bin)

@@ -56,6 +56,7 @@ int SimpleSolver::run() {
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         iterate();
         ++nIterations_;
         if (time_->writeTime()) writeFields();

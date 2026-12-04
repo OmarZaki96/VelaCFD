@@ -21,11 +21,24 @@
 #include <string>
 #include <vector>
 
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 
+namespace vela::thermo {
+class FluidThermo;
+}
+
 namespace vela::fv {
+
+class FvOption;
+struct OptionsHost;
+
+// Option types a solver implements itself (null for other types).
+using OptionFactory = std::function<std::unique_ptr<FvOption>(const std::string& name, const std::string& type,
+                                                              const io::Dictionary& dict, const OptionsHost& host)>;
 
 // What options read from the solver.
 struct OptionsHost {
@@ -39,6 +52,26 @@ struct OptionsHost {
     std::function<bool()> writeTime;  // true while the current step is written
     std::function<std::string(double)> num;
     scalar nu;  // laminar kinematic viscosity (incompressible "nu")
+    // Compressible solvers: density and dynamic viscosity (set after the
+    // thermophysical model is read; null in incompressible runs).
+    const volScalarField* rho = nullptr;
+    const volScalarField* mu = nullptr;
+    // The thermophysical model (energy options); null in incompressible runs.
+    const thermo::FluidThermo* thermo = nullptr;
+    // Compressible solvers: the discretisation schemes and the turbulent
+    // viscosity nut (null when laminar), for viscousDissipation.
+    const FvSchemes* schemes = nullptr;
+    std::function<const volScalarField*()> nut = {};
+    // Multi-region cases: the region whose files the options read
+    // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
+    std::string region = {};
+    // Option types the solver adds to the built-in ones.
+    OptionFactory extraOptions = {};
+
+    // <caseDir>/<top>, or <caseDir>/<top>/<region> in a region.
+    std::string dir(const std::string& top) const {
+        return region.empty() ? caseDir + "/" + top : caseDir + "/" + top + "/" + region;
+    }
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -66,6 +99,12 @@ public:
 
     virtual void addSup(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
+    // Sources of a density-weighted equation (compressible solvers). As
+    // OpenFOAM's option base, the default adds the same source as for the
+    // incompressible equation; options whose source scales with density
+    // override these.
+    virtual void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
+    virtual void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -74,6 +113,9 @@ public:
     virtual void write(const std::string& /*timeDir*/) const {}
     // A field the option writes with the solution fields (rotorDisk force).
     virtual const volVectorField* outputField() const { return nullptr; }
+    // Fields the option writes with the solution fields at write times
+    // (jouleHeatingSource:V); host-side copies.
+    virtual std::vector<io::FieldData> writeData() const { return {}; }
 
     // Field names the option was applied to (for the unused-field warning).
     std::vector<bool>& applied() { return applied_; }
@@ -101,6 +143,19 @@ public:
     ~FvOptions();
     bool empty() const { return options_.empty(); }
 
+    // Density of the compressible solvers: when set, sources use the
+    // density-weighted form (fvOptions(rho, psi)).
+    void setDensity(const volScalarField* rho, const volScalarField* mu, const thermo::FluidThermo* thermo = nullptr,
+                    const FvSchemes* schemes = nullptr, std::function<const volScalarField*()> nut = {}) {
+        rho_ = rho;
+        host_.rho = rho;
+        host_.mu = mu;
+        host_.thermo = thermo;
+        host_.schemes = schemes;
+        host_.nut = std::move(nut);
+    }
+    const volScalarField* density() const { return rho_; }
+
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
@@ -111,6 +166,7 @@ public:
     // State files at a write time.
     void write(const std::string& timeDir) const;
     std::vector<const volVectorField*> outputFields() const;
+    std::vector<io::FieldData> writeData() const;
     // Warns once about fields an option names but no equation used.
     void checkApplied();
 
@@ -118,6 +174,7 @@ public:
 
 private:
     OptionsHost host_;
+    const volScalarField* rho_ = nullptr;
     io::Dictionary dict_;
     std::vector<std::unique_ptr<FvOption>> options_;
     bool checked_ = false;
@@ -141,6 +198,13 @@ void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Ve
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
                                                 const io::Dictionary& dict, const OptionsHost& host);
+
+// Energy options of the compressible solvers (src/fv/fv_option_energy.cpp):
+// limitTemperature, fixedTemperatureConstraint, buoyancyEnergy,
+// viscousDissipation; null for
+// other types.
+std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
+                                           const OptionsHost& host);
 
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);

@@ -69,6 +69,9 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args = {});
     // Face values from the current coefficients only (no update).
     void evaluateBoundaries();
+    // Coupled patch values only, from the current cells (after a direct
+    // change of internal and boundary values, as in field relaxation).
+    void evaluateCoupled();
     // Ghost values only (no boundary update). Const: the ghost values are a
     // cache of the owned values.
     void updateGhosts() const;
@@ -115,6 +118,10 @@ public:
     std::vector<T> boundaryToHost() const { return boundary_.toHost(); }
 
 private:
+    // Applies op to every patch: runs of plain mixed patches in one kernel
+    // (mixedBatch), any other patch through single(patch), in patch order.
+    template <class F>
+    void forPatchesBatched(MixedOp op, T* out, F single) const;
     const FvContext* ctx_;
     std::string name_;
     Array<T> internal_, boundary_;

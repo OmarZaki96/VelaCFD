@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <ostream>
 #include <regex>
 #include <stdexcept>
@@ -176,6 +177,19 @@ void DatFile::endRow() { os_ << std::endl; }
 FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionary& dict)
     : host_(host), name_(std::move(name)), dict_(dict) {
     log_ = dict.getOrDefault<bool>("log", true);
+    // Entries named _<name> are templates for ${_<name>} substitutions (as
+    // in the v1912 tutorials): OpenFOAM never reads them, so neither do we.
+    const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+        for (const io::Entry* e : d.entries()) {
+            e->markUsed();
+            if (e->isDict()) markAll(e->dict());
+        }
+    };
+    for (const io::Entry* e : dict.entries()) {
+        if (e->keyword().empty() || e->keyword()[0] != '_') continue;
+        e->markUsed();
+        if (e->isDict()) markAll(e->dict());
+    }
 }
 
 std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names) const {
@@ -355,6 +369,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectDimensions.clear();
+    host_.functionObjectSurfaces.clear();
 }
 
 void FunctionObjectList::execute() {
@@ -396,6 +411,7 @@ std::vector<std::string> availableTypes() {
                                   "continuityError",
                                   "ddt",
                                   "ddt2",
+                                  "derivedFields",
                                   "div",
                                   "enstrophy",
                                   "fieldAverage",
@@ -411,6 +427,7 @@ std::vector<std::string> availableTypes() {
                                   "magSqr",
                                   "pressure",
                                   "probes",
+                                  "readFields",
                                   "residuals",
                                   "runTimeControl",
                                   "scalarTransport",
@@ -466,6 +483,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);
@@ -478,6 +496,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
     if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
+    if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
     if (type == "lambVector") return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
     if (type == "writeCellCentres") return std::make_unique<FieldOperation>(host, name, dict, FO::cellCentres);

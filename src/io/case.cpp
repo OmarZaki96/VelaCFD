@@ -215,11 +215,12 @@ double relaxationFactor(const Dictionary& fvSolution, const std::string& kind, c
     const Dictionary* rf = fvSolution.findDict("relaxationFactors");
     if (!rf) return deflt;
     if (const Dictionary* sec = rf->findDict(kind)) {
-        if (const Entry* e = sec->findEntry(name); e && e->isStream()) return sec->get<double>(e->keyword());
+        // get(name), not get(keyword): a regex keyword does not match itself.
+        if (const Entry* e = sec->findEntry(name); e && e->isStream()) return sec->get<double>(name);
         if (sec->found("default", false)) return sec->get<double>("default");
         return deflt;
     }
-    if (const Entry* e = rf->findEntry(name); e && e->isStream()) return rf->get<double>(e->keyword());
+    if (const Entry* e = rf->findEntry(name); e && e->isStream()) return rf->get<double>(name);
     return deflt;
 }
 
@@ -227,9 +228,10 @@ double relaxationFactor(const Dictionary& fvSolution, const std::string& kind, c
 
 namespace {
 
-std::string firstExisting(const std::string& caseDir, std::initializer_list<const char*> names) {
+std::string firstExisting(const std::string& caseDir, std::initializer_list<const char*> names,
+                          const std::string& region = "") {
     for (const char* n : names) {
-        const std::string p = (fs::path(caseDir) / "constant" / n).string();
+        const std::string p = (fs::path(caseDir) / "constant" / region / n).string();
         if (fileExists(p)) return p;
     }
     return {};
@@ -267,9 +269,9 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
     return tp;
 }
 
-TurbulenceProperties readTurbulenceProperties(const std::string& caseDir) {
+TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region) {
     TurbulenceProperties t;
-    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"});
+    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region);
     if (t.file.empty()) return t;  // laminar
     ParseOptions po;
     po.caseDir = caseDir;

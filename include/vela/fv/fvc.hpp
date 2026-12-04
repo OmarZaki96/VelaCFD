@@ -72,6 +72,12 @@ template <class T>
 SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& scheme = {}, const GradScheme& gradScheme = {});
 
 // sum_f(phi_f) / V
+// reconstruct(ssf): cell vector from face fluxes,
+// inv(sum_f n_f Sf^T) & sum_f n_f ssf_f over the faces of each cell
+// (OpenFOAM fvc::reconstruct). Directions without faces (the empty
+// direction of 2D cases) get zero. Boundary values: the cell values.
+volVectorField reconstruct(const surfaceScalarField& ssf);
+
 volScalarField div(const surfaceScalarField& phi);
 // sum_f(phi_f * vf_f) / V with the given convection scheme.
 template <class T>

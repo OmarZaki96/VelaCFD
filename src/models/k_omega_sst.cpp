@@ -400,13 +400,16 @@ void KOmegaSST::correct(bool finalIter) {
         rhoScale(susp);
         rhoScale(sp);
         rhoScale(susp2);
-        eqn += fv::fvm::SuSp(susp, omega_);
-        eqn += fv::fvm::Sp(sp, omega_);
-        eqn += fv::fvm::SuSp(susp2, omega_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
+        eqn.addSuSp(susp2);
         eqn.addSource(su, 1);
         {
             Array<scalar> q(nc);
-            if (omegaExtraSource(S2, F1f, q)) eqn.addSource(q, 1);
+            if (omegaExtraSource(S2, F1f, q)) {
+                rhoScale(q);
+                eqn.addSource(q, 1);
+            }
         }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
@@ -429,8 +432,8 @@ void KOmegaSST::correct(bool finalIter) {
         rhoScale(su);
         rhoScale(susp);
         rhoScale(sp);
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -490,7 +493,7 @@ void KOmega::correct(bool finalIter) {
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     Array<scalar> GbyNu(nc), G(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
@@ -527,8 +530,11 @@ void KOmega::correct(bool finalIter) {
                 susv[c] = ((scalar(2) / scalar(3)) * gamma) * dU[c];
                 spp[c] = beta * wi[c];
             });
-        eqn += fv::fvm::SuSp(susp, omega_);
-        eqn += fv::fvm::Sp(sp, omega_);
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
@@ -547,8 +553,11 @@ void KOmega::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = Cmu * wi[c];
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(G);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(G, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
