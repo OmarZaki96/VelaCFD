@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pair on one processor. Validated against OpenFOAM v1912 on
   oscillatingInletACMI2D with a static mesh (laminar and k-epsilon, 20
   steps, to 1e-9).
+- `multiphaseInterFoam` cases (laminar): any number of immiscible
+  phases with VOF interfaces, explicit MULES with pairwise compression and
+  `limitSum`, a surface tension for each pair (`sigmas`) and
+  `alphaContactAngle` walls. Validated against OpenFOAM v1912 on
+  damBreak4phase (six variants, ~2e-10) in
+  `tests/multiphase/multiphase_openfoam_validation.sh`.
 - `interPhaseChangeFoam` cases: a liquid and its vapour with a VOF
   interface and cavitation mass transfer (`Kunz`, `Merkle`,
   `SchnerrSauer`) in the phase fraction and `p_rgh` equations, following
