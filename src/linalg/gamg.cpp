@@ -673,6 +673,20 @@ void galerkinUpdateFused(const GalerkinFused& G) {
     });
 }
 
+// Coarse diagonals only (the off-diagonals are current).
+void galerkinDiagonal(const GalerkinLevel& g) {
+    parallel_for(g.nCells, VELA_LAMBDA(label c) { galerkinDiag(c, g); });
+}
+
+void galerkinDiagonalFused(const GalerkinFused& G) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        for (int l = 0; l < G.n; ++l) {
+            const GalerkinLevel& g = G.lv[l];
+            ctx.forEach(g.nCells, [&](label c) { galerkinDiag(c, g); });
+        }
+    });
+}
+
 // Coarsest-level inverse on the device: Gauss-Jordan elimination with
 // partial pivoting of [A | I] in one thread block (no copies to the host;
 // pivots are chosen as in the host LU of invertDense). A singular matrix
@@ -758,8 +772,22 @@ VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& 
     return minPivot;
 }
 
-void invertOnDevice(const DeviceInverse& D) {
+// Coarsest levels up to this size are eliminated in shared memory: the
+// elimination is a long chain of dependent steps, each waiting for global
+// memory otherwise. Same operations in the same order either way.
+[[maybe_unused]] constexpr label maxSharedInverse = 40;
+
+void invertOnDevice(const DeviceInverse& Dg) {
     single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        DeviceInverse D = Dg;
+#if defined(__CUDA_ARCH__)
+        __shared__ scalar sAug[2 * maxSharedInverse * maxSharedInverse];
+        __shared__ scalar sFac[maxSharedInverse];
+        if (D.A.addr.nCells <= maxSharedInverse) {
+            D.aug = sAug;
+            D.fac = sFac;
+        }
+#endif
         const label n = D.A.addr.nCells;
         const LduMatrixView& A = D.A;
         scalar part = 0;
@@ -1178,6 +1206,40 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
+    if (mixed_) refreshSingle();
+}
+
+void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
+    const label nL = static_cast<label>(levels_.size());
+    if (!fineAddr_ || &A.addressing() != fineAddr_ || fine_ != &A || nL == 0 || agglomerated_ || dist::active()) {
+        update(A);
+        return;
+    }
+    // The same sums as update, without touching the coarse off-diagonals
+    // (mutable access to them would drop their cached sweep values).
+    GalerkinFused fused;
+    for (label l = 1; l < nL; ++l) {
+        Level& lev = *levels_[l];
+        GalerkinLevel g;
+        g.fine = matrix(l - 1).view();
+        g.diag = lev.A.diag().data();
+        g.nCells = lev.addr->nCells();
+        g.cellOffsets = lev.cellOffsets.data();
+        g.fineCells = lev.fineCells.data();
+        g.innerOffsets = lev.innerOffsets.data();
+        g.innerFaces = lev.innerFaces.data();
+        if (!lev.ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
+        }
+        if (l - 1 >= fuseStart_) {
+            fused.lv[fused.n++] = g;
+        } else {
+            galerkinDiagonal(g);
+        }
+    }
+    if (fused.n > 0) galerkinDiagonalFused(fused);
+    updateCoarsest();
     if (mixed_) refreshSingle();
 }
 
@@ -1840,7 +1902,12 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
-        amg_->update(A);
+        if (components_ == ComponentState::updated) {
+            amg_->updateDiagonal(A);
+        } else {
+            amg_->update(A);
+            if (components_ == ComponentState::first) components_ = ComponentState::updated;
+        }
         if (amg_->deviceResident()) {
             // Whole solve on the device: V-cycle, residual and convergence
             // test per iteration, no host round trip until it has converged.
@@ -1874,6 +1941,106 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
+}
+
+std::vector<SolverPerformance> GAMGSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                           const std::vector<Span<scalar>>& xs,
+                                                           const std::vector<Span<const scalar>>& bs) {
+    const int nc = static_cast<int>(xs.size());
+    std::vector<SolverPerformance> perfs;
+    if (nc < 2 || nc > detail::maxSharedComponents || dist::active() || A.addressing().nHalo() > 0) {
+        // One solve after the other; later components still reuse the
+        // coarse off-diagonals.
+        components_ = ComponentState::first;
+        try {
+            for (int d = 0; d < nc; ++d) {
+                copy(A.diag(), diags[d]);
+                perfs.push_back(solve(A, xs[d], bs[d]));
+            }
+        } catch (...) {
+            components_ = ComponentState::none;
+            throw;
+        }
+        components_ = ComponentState::none;
+        return perfs;
+    }
+
+    // All initial residuals in two reductions; then, for each component
+    // that needs it, its residual, the hierarchy update (coarse
+    // off-diagonals once, then only the diagonals) and its device loop are
+    // queued without waiting for the device in between, and one copy
+    // brings back all results. Each component sees the same operations as
+    // in solve(), so the results are the same.
+    const label n = A.nCells();
+    perfs.resize(nc);
+    for (SolverPerformance& p : perfs) p.solverName = "GAMG";
+    std::vector<scalar> nf;
+    detail::componentInitialResiduals(A, diags, xs, bs, nf, perfs);
+    ensureSize(r_, n);
+    for (int d = 0; d < maxSharedComponentLoops; ++d) {
+        if (!comp_[d]) comp_[d] = std::make_unique<detail::DeviceSolveState>();
+    }
+    Array<detail::LoopStatus>& status = comp_[0]->status;
+    if (status.size() != maxSharedComponentLoops) status = Array<detail::LoopStatus>(maxSharedComponentLoops);
+    std::vector<detail::LoopStatus> s0(maxSharedComponentLoops);
+    std::vector<int> run(nc, 0);
+    bool any = false;
+    for (int d = 0; d < nc; ++d) {
+        run[d] = controls_.minIter > 0 || !perfs[d].checkConvergence(controls_.tolerance, controls_.relTol);
+        any = any || run[d];
+        s0[d].normFactor = nf[d];
+        s0[d].initialResidual = s0[d].finalResidual = perfs[d].initialResidual;
+    }
+    bool updated = false, queued = false;
+    if (any) {
+        mem::copyHostToBackend(status.data(), s0.data(), sizeof(detail::LoopStatus) * maxSharedComponentLoops);
+        const detail::Convergence cv(controls_);
+        for (int d = 0; d < nc; ++d) {
+            copy(A.diag(), diags[d]);
+            if (!run[d]) continue;
+            Span<scalar> x = xs[d];
+            Span<const scalar> b = bs[d];
+            A.residual(r_.span(), x, b);
+            if (updated) {
+                amg_->updateDiagonal(A);
+            } else {
+                amg_->update(A);
+                updated = true;
+            }
+            SolverPerformance& perf = perfs[d];
+            if (!amg_->deviceResident()) {
+                do {
+                    amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+                    perf.finalResidual = residualSumMag(A, r_.data(), x.data(), b.data()) / nf[d];
+                } while ((++perf.nIterations < controls_.maxIter &&
+                          !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+                         perf.nIterations < controls_.minIter);
+                run[d] = 0;  // done on the host
+                continue;
+            }
+            detail::LoopStatus* st = status.data() + d;
+            std::vector<const void*> key = amg_->cycleKey();
+            const LduMatrixView M = A.view();
+            key.insert(key.end(), {x.data(), b.data(), r_.data(), st, M.diag, M.upper, M.lower, M.rowValues});
+            comp_[d]->loop.run(key, [&](const LoopControl& ctl) {
+                amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+                residualSumMagTo(A, r_.data(), x.data(), b.data(), &st->sum);
+                detail::finishIteration(st, cv, ctl);
+            });
+            queued = true;
+        }
+    }
+    if (queued) {
+        std::vector<detail::LoopStatus> s(maxSharedComponentLoops);
+        mem::copyBackendToHost(s.data(), status.data(), sizeof(detail::LoopStatus) * maxSharedComponentLoops);
+        for (int d = 0; d < nc; ++d) {
+            if (!run[d]) continue;
+            perfs[d].finalResidual = s[d].finalResidual;
+            perfs[d].nIterations = s[d].nIterations;
+        }
+    }
+    for (SolverPerformance& p : perfs) p.converged = p.checkConvergence(controls_.tolerance, controls_.relTol);
+    return perfs;
 }
 
 GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c) : amg_(std::make_unique<GAMGHierarchy>(c)) {}
