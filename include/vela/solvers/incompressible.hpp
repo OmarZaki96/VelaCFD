@@ -146,8 +146,19 @@ public:
     std::string num(double x) const;
 
 protected:
+    // Compressible solvers (vela/solvers/compressible.hpp) build on this
+    // set-up: with `compressible`, no transportProperties is read, the
+    // momentum transport is set up by the derived solver, and transient runs
+    // need no pressure reference (OpenFOAM pressureControl).
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         bool compressible);
+    // Compressible solvers: further scalar fields for function objects and
+    // boundary conditions (T, rho, ...).
+    virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+
     class SolverServices;
     class FunctionObjectHost;
+    bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;

@@ -44,6 +44,8 @@ void setZero(fv::volScalarField& s) {
 
 ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
+    if (host.compressible())
+        io::refuse("functionObjects", "scalarTransport in a compressible solver is not implemented yet");
     fieldName_ = dict.getOrDefault<std::string>("field", "s");
     phiName_ = dict.getOrDefault<std::string>("phi", "phi");
     schemesField_ = dict.getOrDefault<std::string>("schemesField", fieldName_);

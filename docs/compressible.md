@@ -1,0 +1,89 @@
+# Compressible solvers: rhoSimpleFoam and rhoPimpleFoam
+
+`vela` runs `rhoSimpleFoam` and `rhoPimpleFoam` cases with the pressure-based
+compressible solvers `velaRhoSimple` and `velaRhoPimple`. They follow
+OpenFOAM v1912's algorithms step by step (the order of every equation,
+relaxation and limit), so fields agree with OpenFOAM's to round-off when the
+linear solvers are converged tightly. `phi` is the mass flux.
+
+| VelaCFD | OpenFOAM | Algorithm | fvSolution dictionary |
+|---|---|---|---|
+| `velaRhoSimple` | `rhoSimpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`), transonic | `SIMPLE` |
+| `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
+
+```bash
+vela -case path/to/squareBend      # application rhoSimpleFoam
+velaRhoPimple -case path/to/cavity # direct entry point, same options
+```
+
+This first step is laminar. Turbulence models with compressible flow
+(k-epsilon, k-omega SST, `alphat` wall functions) come next and are refused
+by name (`compressibleTurbulence`) until then.
+
+## Thermophysical models
+
+`constant/thermophysicalProperties`, `thermoType`:
+
+| Entry | Supported |
+|---|---|
+| `type` | `hePsiThermo`, `heRhoThermo` |
+| `mixture` | `pureMixture` |
+| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
+| `equationOfState` | `perfectGas` |
+| `specie` | `specie` (`molWeight`) |
+| `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
+
+Anything else (JANAF, polynomial or tabulated properties, liquids, other
+equations of state, mixtures) is refused with the name of the entry. The
+gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
+constants). Temperature follows from the energy by OpenFOAM's Newton
+iteration (relative tolerance 1e-4), on every cell and boundary face, in a
+kernel. `dpdt` (default yes) adds dp/dt to the enthalpy equation.
+
+The energy field takes its boundary conditions from `T` as OpenFOAM does:
+fixed-value `T` patches give a fixed energy, `zeroGradient` and
+`fixedGradient` a gradient energy condition, mixed-type patches
+(`inletOutlet`, ...) a mixed energy condition.
+
+## Algorithm
+
+`rhoSimpleFoam`: momentum predictor with `divDevRhoReff`, energy equation,
+pressure corrector (`pEqn` or the SIMPLEC `pcEqn`), with the transonic
+form (`transonic yes`, `div(phid,p)`), the closed-domain mass correction,
+`pressureControl` (`pMin`/`pMax`, `pMinFactor`/`pMaxFactor`, or the older
+`rhoMin`/`rhoMax`), and field relaxation of `p` and `rho`.
+
+`rhoPimpleFoam`: continuity (`rhoEqn`) at the first outer corrector,
+momentum with `ddt(rho,U)`, energy with the kinetic energy terms, pressure
+corrector with `psi*ddt(p)`, the compressible `ddtCorr`, the transonic
+form, `pressureControl` and `rhoMin`/`rhoMax`, `SIMPLErho`, `nOuterCorrectors`,
+`nCorrectors`, `consistent`, Euler and backward time schemes, fixed and
+adjustable time steps (compressible Courant number).
+
+## Not yet supported
+
+Refused by name until implemented: MRF and fvOptions with compressible
+flow; time schemes other than Euler and backward; `flowRateInletVelocity`
+with `massFlowRate`; `totalPressure` and `uniformTotalPressure` for the
+compressible pressure; the `forces`, wall-field and `scalarTransport`
+function objects with compressible flow.
+
+## Validation
+
+`tests/compressible/openfoam_validation.sh` runs six cases with OpenFOAM
+v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
+difference at most 1e-6 of the largest value; in practice about 1e-8):
+
+| Case | Solver | Covers |
+|---|---|---|
+| cavity (laminar) | rhoPimpleFoam | hePsiThermo, const, hConst, h, PISO, pMin/pMax |
+| cavityE | rhoPimpleFoam | eConst, e, 3 outer correctors, SIMPLEC |
+| sineWave | rhoPimpleFoam | backward, Sutherland, rhoMax, sine inlet pressure |
+| sineWaveTransonic | rhoPimpleFoam | heRhoThermo, transonic pressure equation |
+| squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
+| squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
+
+Each comparison has a must-fail control (viscosity x 1.001 must fail the
+comparison), and a determinism gate runs sineWave twice with binary output
+(identical bytes) and once with As changed by one ULP (different bytes).

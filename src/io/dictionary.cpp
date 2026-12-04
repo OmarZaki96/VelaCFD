@@ -19,7 +19,12 @@ bool looksLikePattern(std::string_view key) { return key.find_first_of(".*+?[]()
 namespace {
 std::shared_ptr<const std::regex> compilePattern(const std::string& key) {
     try {
-        return std::make_shared<const std::regex>(key, std::regex::ECMAScript | std::regex::optimize);
+        // OpenFOAM's regExp accepts a leading (?i) for a case-insensitive
+        // match; std::regex has no inline flags.
+        auto flags = std::regex::ECMAScript | std::regex::optimize;
+        if (key.rfind("(?i)", 0) == 0)
+            return std::make_shared<const std::regex>(key.substr(4), flags | std::regex::icase);
+        return std::make_shared<const std::regex>(key, flags);
     } catch (const std::regex_error& e) {
         throw ParseError("invalid regular expression keyword \"" + key + "\": " + e.what());
     }

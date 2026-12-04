@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
+  `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
+  `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
+  transport, `hConst`/`eConst`, sensible enthalpy or internal energy, the
+  transonic formulation, SIMPLEC and OpenFOAM's pressure limits, validated
+  against OpenFOAM v1912 on six cases with must-fail and determinism gates
+  (`docs/compressible.md`).
+- Dictionary keywords with OpenFOAM's case-insensitive `(?i)` regular
+  expression prefix.
+
 - `sets` function object: field values along lines (`uniform`, `face`,
   `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
   format, validated against OpenFOAM v1912.
@@ -79,6 +89,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The `sine` and `square` Function1 read `frequency` as a Function1 of
+  time, as OpenFOAM v1912 does (`frequency constant 3000;` was rejected).
 - `mixed` velocity conditions are no longer assignable in the pressure
   equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
   velocity now matches OpenFOAM to round-off instead of about 1%. This also

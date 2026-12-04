@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates of the compressible solvers: VelaCFD (the `vela` command,
+# as rhoSimpleFoam and rhoPimpleFoam) against a real OpenFOAM installation,
+# on laminar cases generated from the compressible tutorials:
+#   - rhoPimpleFoam/RAS/cavity made laminar: hePsiThermo, const transport,
+#     hConst, sensible enthalpy, PISO with pMin/pMax;
+#   - the same cavity with eConst and sensible internal energy,
+#     three outer correctors and the consistent
+#     (SIMPLEC) pressure corrector;
+#   - rhoPimpleFoam/laminar/sineWaveDamping (backward time scheme, Sutherland
+#     transport, rhoMax, a sine inlet pressure) without its fvOptions source
+#     and with a fixed outlet pressure, and a transonic variant of it;
+#   - rhoSimpleFoam/squareBend coarsened and made laminar (heRhoThermo,
+#     Sutherland, sensible internal energy, transonic, consistent,
+#     pMinFactor/pMaxFactor) with a fixed inlet velocity, and a variant with
+#     hePsiThermo, sensible enthalpy, the non-transonic SIMPLE corrector and
+#     field relaxation of p and rho.
+# Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
+# comparison checks the discretisation and the algorithm. VelaCFD runs with
+# -strict, so every setting of these cases must be honoured.
+#
+# Must-fail controls: each comparison is repeated with the viscosity (mu or
+# Sutherland's As) changed by 0.1% in the VelaCFD copy, and that comparison
+# must FAIL (the default threshold is 1e-6 of the largest value; tighter
+# where viscosity has little effect). A determinism gate runs one case twice with binary output and
+# requires identical bytes; its control changes As by one unit in the last
+# place and requires different bytes.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/compressible/openfoam_validation.sh <build-dir> [work-dir]
+# VELA_CASES=<regex> runs only the matching cases (and skips the
+# determinism gate).
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v rhoPimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (rhoPimpleFoam not found)"; exit 1; }
+for b in vela velaRhoSimple velaRhoPimple; do [ -x "$BUILD/$b" ] || { echo "missing $BUILD/$b"; exit 1; }; done
+COMPARE="$HERE/../solvers/compare_fields.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/compressible/rhoPimpleFoam/RAS/cavity" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v rhoPimpleFoam), tutorials: $TUT, work dir: $WORK"
+
+fd() { foamDictionary "$@" >/dev/null; }
+tight() {  # case, solver dictionary keys...
+    local c=$1; shift
+    for k in "$@"; do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+}
+newCase() {  # src dst
+    rm -rf "$2"
+    cp -r "$1" "$2"
+    chmod -R u+w "$2"
+    rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/constant/polyMesh
+}
+laminar() {  # case: laminar, no turbulence fields or function objects
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$1/constant/turbulenceProperties"
+    rm -f "$1"/0/k "$1"/0/epsilon "$1"/0/omega "$1"/0/nut "$1"/0/alphat "$1"/0/V
+    fd -entry functions -remove "$1/system/controlDict" || true
+    rm -f "$1/system/fvOptions" "$1/constant/fvOptions"
+}
+thermo() {  # case entry value
+    fd -entry "$2" -set "$3" "$1/constant/thermophysicalProperties"
+}
+
+# --- cases -------------------------------------------------------------------
+cases=()
+declare -A tolerance=()
+
+# Laminar compressible cavity (rhoPimpleFoam, PISO: 1 outer, 2 correctors).
+c="$WORK/cavity"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/cavity" "$c"
+laminar "$c"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
+cases+=("cavity rhoPimpleFoam 0.1 U p T rho phi")
+
+# Same cavity with eConst and the internal energy (v1912 builds eConst
+# only with hePsiThermo); PIMPLE with three outer correctors, pressure
+# limits, SIMPLEC corrector.
+c="$WORK/cavityE"
+newCase "$WORK/cavity" "$c"
+thermo "$c" thermoType/thermo eConst
+thermo "$c" thermoType/energy sensibleInternalEnergy
+fd -entry mixture/thermodynamics/Cp -remove "$c/constant/thermophysicalProperties"
+thermo "$c" mixture/thermodynamics/Cv 720
+fd -entry 'divSchemes/div(phi,h)' -remove "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,e)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phiv,p)' -add "Gauss linear" "$c/system/fvSchemes"
+fd -entry PIMPLE -set "{ momentumPredictor yes; nOuterCorrectors 3; nCorrectors 1; nNonOrthogonalCorrectors 0;
+    consistent yes; pMin 0.9e5; pMax 1.1e5; }" "$c/system/fvSolution"
+fd -entry relaxationFactors -add "{ equations { \".*\" 1; } }" "$c/system/fvSolution"
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|e|R|k|epsilon|omega)/' "$c/system/fvSolution"
+cases+=("cavityE rhoPimpleFoam 0.05 U p T rho phi")
+
+# One-dimensional pressure wave (sineWaveDamping without its acoustic
+# damping source): backward, Sutherland, rhoMax, sine inlet pressure.
+c="$WORK/sineWave"
+newCase "$TUT/compressible/rhoPimpleFoam/laminar/sineWaveDamping" "$c"
+laminar "$c"
+fd -entry boundaryField/outlet -set "{ type fixedValue; value uniform 101325; }" "$c/0/p"
+fd -entry endTime -set 2e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 1e-4 "$c/system/controlDict"
+fd -entry PIMPLE/nOuterCorrectors -set 3 "$c/system/fvSolution"
+fd -entry 'solvers/"(U|h)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
+tight "$c" p pFinal '"rho.*"' '"(U|h)"' '"(U|h)Final"'
+cases+=("sineWave rhoPimpleFoam 0.0002 U p T rho phi")
+# Viscosity barely changes an acoustic wave over 100 steps (mu x 1.001
+# moves U by 2e-8), so the comparison is tighter than the default.
+tolerance[sineWave]=1e-9
+
+# The same wave with the transonic pressure equation (heRhoThermo, Euler).
+c="$WORK/sineWaveTransonic"
+newCase "$WORK/sineWave" "$c"
+thermo "$c" thermoType/type heRhoThermo
+fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phid,p)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+for k in p pFinal; do fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"; done
+tight "$c" p pFinal
+cases+=("sineWaveTransonic rhoPimpleFoam 0.0002 U p T rho phi")
+tolerance[sineWaveTransonic]=1e-9
+
+# squareBend, coarsened and laminar (rhoSimpleFoam: transonic, consistent).
+c="$WORK/squareBend"
+newCase "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"
+laminar "$c"
+sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
+fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+tight "$c" p '"(U|e|k|epsilon)"'
+cases+=("squareBend rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend with hePsiThermo, const transport, the enthalpy and the
+# non-transonic SIMPLE corrector with p and rho relaxation.
+c="$WORK/squareBendH"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/type hePsiThermo
+thermo "$c" thermoType/transport const
+thermo "$c" thermoType/energy sensibleEnthalpy
+thermo "$c" mixture/transport "{ mu 1.8e-05; Pr 0.7; }"
+sed -i 's/div(phi,e)/div(phi,h)/; s/(U|e|k|epsilon)/(U|h|k|epsilon)/' "$c/system/fvSchemes" "$c/system/fvSolution"
+fd -entry relaxationFactors/equations/e -remove "$c/system/fvSolution"
+fd -entry relaxationFactors/equations/h -add 0.7 "$c/system/fvSolution"
+fd -entry relaxationFactors/equations/U -set 0.7 "$c/system/fvSolution"
+fd -entry relaxationFactors/fields -set "{ p 0.3; rho 0.05; }" "$c/system/fvSolution"
+fd -entry SIMPLE -set "{ nNonOrthogonalCorrectors 0; pMinFactor 0.1; pMaxFactor 2; }" "$c/system/fvSolution"
+cases+=("squareBendH rhoSimpleFoam 20 U p T rho phi")
+
+# --- run and compare -----------------------------------------------------------
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+for entry in "${cases[@]}"; do
+    read -r name ofSolver t fields <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    c="$WORK/$name"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
+    echo "== $name (vela as $ofSolver, t = $t)"
+    tol=${tolerance[$name]:-1e-6}
+    python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
+    if [ "$a" = "$b" ]; then
+        echo "  time steps: identical"
+    else
+        echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
+    fi
+    python3 "$HERE/perturb_mu.py" "${v}_control" 1.001
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% viscosity change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gate: the same run twice gives identical bytes (binary
+# output); one ULP in As gives different bytes.
+d="$WORK/sineWave_determinism"
+for k in 1 2 ulp; do
+    rm -rf "$d$k" && cp -r "$WORK/sineWave_vela" "$d$k"
+    rm -rf "$d$k"/[1-9]* "$d$k"/0.[0-9]* "$d$k"/log.*
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+python3 "$HERE/perturb_mu.py" "${d}ulp" ulp
+dfail=0
+for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+echo "== determinism (sineWave, binary output)"
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+elif diff -r "${d}1/0.0002" "${d}2/0.0002" > /dev/null; then
+    echo "  repeated run: identical bytes"
+else
+    echo "  repeated run: DIFFERENT bytes"; fail=1
+fi
+if diff -r -q "${d}1/0.0002" "${d}ulp/0.0002" > /dev/null; then
+    echo "  1-ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+else
+    echo "  1-ULP control: different bytes (as required)"
+fi
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all compressible validation gates passed"
