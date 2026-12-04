@@ -805,6 +805,38 @@ tolerance[channelACMILaminar]=1e-9
 tolerance[channelACMILaminarStep1]=1e-9
 tolerance[channelACMIKEpsilon]=1e-9
 
+# oscillatingInletPeriodicAMI2D on a static mesh: the inlet block is moved
+# once by the tutorial's own motion (moveDynamicMesh to t = 0.1, 0.154 m),
+# so that the cyclicPeriodicAMI sides cover each other only partly and the
+# neighbour side must be repeated by the cyclic period in y to cover every
+# face (about half of the weight comes from the image). k-epsilon, 20 steps.
+c26="$WORK/channelPeriodicAMI"
+newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletPeriodicAMI2D" "$c26"
+fd -entry adjustTimeStep -set no "$c26/system/controlDict"
+fd -entry endTime -set 0.1 "$c26/system/controlDict"
+fd -entry writeControl -set timeStep "$c26/system/controlDict"
+fd -entry writeInterval -set 20 "$c26/system/controlDict"
+fd -entry writePrecision -set 12 "$c26/system/controlDict"
+(cd "$c26" && blockMesh > log.blockMesh 2>&1 && moveDynamicMesh > log.moveDynamicMesh 2>&1) ||
+    { echo "channelPeriodicAMI: mesh generation failed"; exit 1; }
+cp "$c26/0.1/polyMesh/points" "$c26/constant/polyMesh/points"
+rm -rf "$c26/0.1" "$c26"/log.*
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+    > "$c26/constant/dynamicMeshDict"
+cat > "$c26/system/fvSolution" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+    pFinal { $p; }
+    "(U|k|epsilon)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }
+    "(U|k|epsilon)Final" { $U; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF
+cases+=("channelPeriodicAMI pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
+tolerance[channelPeriodicAMI]=1e-9
+
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
 # that the comparison runs on a developed, non-uniform flow: 10 steps.
