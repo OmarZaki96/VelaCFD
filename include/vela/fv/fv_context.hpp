@@ -4,6 +4,7 @@
 
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -53,6 +54,7 @@ template <class T>
 class VolField;
 template <class T>
 class SurfaceField;
+class FvSchemes;
 
 // Fields and time that boundary conditions look up by name (the part of
 // OpenFOAM's objectRegistry that patch fields use: totalPressure reads U and
@@ -81,6 +83,15 @@ public:
     void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
     double turbulenceCmu() const { return turbulenceCmu_; }
 
+    // The case's fvSchemes, for conditions that depend on a field's ddt
+    // scheme (advective, waveTransmissive). Null until a solver sets it.
+    void setSchemes(const FvSchemes* s) { schemes_ = s; }
+    const FvSchemes* schemes() const { return schemes_; }
+    // Flux fields that are mass fluxes (kg/s; OpenFOAM tells them by their
+    // dimensions): conditions divide them by the boundary density.
+    void setMassFlux(const std::string& phiName) { massFluxes_.insert(phiName); }
+    bool massFlux(const std::string& phiName) const { return massFluxes_.count(phiName) != 0; }
+
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
@@ -94,6 +105,8 @@ public:
 private:
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
+    const FvSchemes* schemes_ = nullptr;
+    std::set<std::string> massFluxes_;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;

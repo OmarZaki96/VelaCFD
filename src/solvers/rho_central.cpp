@@ -245,6 +245,19 @@ void muEffKernel(label n, const scalar* mu, const scalar* rho, const scalar* nut
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = rho[i] * nut[i] + mu[i]; });
 }
 
+// The correctBoundaryConditions() that ends OpenFOAM's solve of a field
+// whose patches are calculated apart from the constraint ones (rho): the
+// calculated patches keep their values, the constraint patches (wedge,
+// symmetry, ...) take the new cell values.
+template <class T>
+void evaluateConstraintPatches(fv::VolField<T>& f) {
+    for (label i = 0; i < f.nPatches(); ++i) {
+        fv::PatchField<T>& p = f.patchField(i);
+        if (p.size() == 0 || dynamic_cast<const fv::MixedPatchField<T>*>(&p)) continue;
+        p.evaluate(f.internal().data(), f.boundary().data());
+    }
+}
+
 template <class T>
 fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolField<T>& vf, const fv::InterpScheme& s,
                              const fv::GradScheme& g) {
@@ -488,6 +501,7 @@ void RhoCentralSolver::step() {
         const Array<scalar> sum = fv::fvc::surfaceIntegrate(phi);
         explicitUpdateKernel<scalar>(m, rDt, rho0.data(), sum.data(), nullptr, rho.internal().data());
         rho.updateGhosts();
+        evaluateConstraintPatches(rho);
         logDiagonal("rho");
     }
     // --- momentum: solve(ddt(rhoU) + div(phiUp)), U = rhoU/rho
@@ -539,13 +553,15 @@ void RhoCentralSolver::step() {
         if (!inviscid_) {
             // solve(fvm::ddt(rho, e) - fvc::ddt(rho, e) - fvm::laplacian(alphaEff, e))
             const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
+            // The energy patches are updated (with this step's psi) when the
+            // matrix is assembled, as OpenFOAM's updateCoeffs().
+            thermo_->updateEnergyBoundaries();
             fv::fvScalarMatrix E =
                 fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
                                    schemes_.grad("grad(" + e.name() + ")"));
             E.negate();
             viscousDdtKernel<scalar>(m, rDt, rho.internal().data(), rho0.data(), e.internal().data(), e0.data(),
                                      E.ldu().diag().data(), E.source().data());
-            thermo_->updateEnergyBoundaries();
             logSolve(E.solve(linearSolver(e.name())));
             thermo_->correct();
             rhoEKernel(nc, rho.internal().data(), e.internal().data(), U.internal().data(), rhoE_->internal().data());

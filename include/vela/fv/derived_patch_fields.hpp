@@ -44,6 +44,22 @@ private:
     bool density_ = false;
 };
 
+// totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):
+//   T = T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2) where the flux enters
+//   (phi < 0), T = T0 elsewhere. Keywords: T0, gamma, U, phi, psi
+//   (defaults U, phi, thermo:psi).
+class TotalTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    TotalTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<scalar> T0_;
+    std::string UName_, phiName_, psiName_;
+    scalar gamma_ = 1;
+};
+
 // constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
 // condition on the phase fraction whose gradient is set by the interface
 // calculation so that the interface meets the wall at theta0 (degrees). The
@@ -227,6 +243,35 @@ public:
 private:
     std::string UName_;
     bool supersonic_ = false;
+};
+
+// advective / waveTransmissive (OpenFOAM advectiveFvPatchField and
+// waveTransmissiveFvPatchField): non-reflecting outflow. The field is
+// advected out of the domain with the wave speed w = max(phi/|Sf|, 0)
+// (phi/(rho |Sf|) for a mass flux), plus the speed of sound sqrt(gamma/psi)
+// for waveTransmissive; the ddt scheme of the field sets the mixed
+// coefficients from the boundary values of the previous time steps, with an
+// optional relaxation towards fieldInf over the length lInf.
+template <class T>
+class AdvectivePatchField : public MixedPatchField<T> {
+public:
+    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool wave_;
+    bool valueGiven_;
+    std::string fieldName_, phiName_ = "phi", rhoName_ = "rho", psiName_ = "thermo:psi";
+    scalar gamma_ = 0;
+    scalar lInf_ = -1;
+    T fieldInf_{};
+    // Boundary values of the field at the end of the last two time steps
+    // (OpenFOAM's field.oldTime() and oldTime().oldTime() on this patch),
+    // taken at the first update of each time step.
+    Array<T> old_, oldOld_;
+    long long snapshotIndex_ = -1;
+    long long startIndex_ = 0;  // time index when the field was read
 };
 
 // Turbulence inlet conditions (inletOutlet: the computed value where the

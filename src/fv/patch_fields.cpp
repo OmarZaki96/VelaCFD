@@ -580,6 +580,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "fixedFluxPressure",
             "totalPressure",
             "uniformTotalPressure",
+            "totalTemperature",
             "pressureInletOutletVelocity",
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
@@ -590,6 +591,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestream",
             "freestreamVelocity",
             "freestreamPressure",
+            "advective",
+            "waveTransmissive",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
@@ -719,6 +722,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
+    if (t == "advective" || t == "waveTransmissive") {
+        if constexpr (std::is_same_v<T, Tensor>) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive");
+        }
+    }
     if (t == "freestream") {
         // inletOutlet towards freestreamValue.
         if (spec.dict && spec.dict->found("freestreamBC")) {
@@ -737,6 +747,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "totalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec);
         if (t == "uniformTotalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec, true);
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
+        if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
@@ -754,7 +765,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthOmega, spec);
     } else {
         if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
+            t == "totalTemperature" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
             t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");

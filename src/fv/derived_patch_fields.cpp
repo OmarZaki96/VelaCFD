@@ -4,9 +4,12 @@
 
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
+#include <utility>
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
@@ -279,6 +282,47 @@ void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     const scalar* rho = dimPressure && !psi ? patchValues(rhoName_) : nullptr;
     totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), rho, psi, gamma_,
                         refValue().data());
+}
+
+// ---------------------------------------------------------- totalTemperature
+namespace {
+PatchFieldSpec<scalar> totalTemperatureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "totalTemperature");
+    if (!d.found("T0")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": totalTemperature needs T0");
+    if (!d.found("gamma"))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": totalTemperature needs gamma");
+    if (s.value.empty()) s.value = readPatchValues<scalar>(d, "T0", ctx.patches()[patchi].size);
+    return s;
+}
+
+void totalTemperatureKernel(label n, const scalar* T0, const scalar* phi, const Vec3* U, const scalar* psi,
+                            scalar gM1ByG, scalar* T) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar U2 = phi[i] < 0 ? magSqr(U[i]) : scalar(0);
+            T[i] = T0[i] / (scalar(1) + scalar(0.5) * psi[i] * gM1ByG * U2);
+        });
+}
+}  // namespace
+
+TotalTemperaturePatchField::TotalTemperaturePatchField(const FvContext& ctx, label patchi,
+                                                       const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, totalTemperatureSpec(ctx, patchi, spec),
+                              "totalTemperature") {
+    const io::Dictionary& d = *spec.dict;
+    toDevice(T0_, readPatchValues<scalar>(d, "T0", size_), size_);
+    UName_ = word(d, "U", "U");
+    phiName_ = word(d, "phi", "phi");
+    psiName_ = word(d, "psi", "thermo:psi");
+    gamma_ = static_cast<scalar>(d.get<double>("gamma"));
+    // Cases often copy totalPressure's rho entry; OpenFOAM ignores it.
+    if (const io::Entry* e = d.findEntry("rho")) e->markUsed();
+}
+
+void TotalTemperaturePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    totalTemperatureKernel(size_, T0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_),
+                           patchValues(psiName_), (gamma_ - 1) / gamma_, refValue().data());
 }
 
 // ---------------------------------------------- constantAlphaContactAngle
@@ -835,6 +879,159 @@ void FreestreamPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {
                              supersonic_ ? scalar(-1) : scalar(1), valueFraction().data());
 }
 
+// ------------------------------------------------- advective / waveTransmissive
+namespace {
+template <class T>
+void copyKernel(label n, const T* src, T* dst) {
+    parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
+}
+
+// scheme: 0 Euler/CrankNicolson, 1 backward, 2 localEuler (rDeltaT: cell
+// values, taken at the face owner as OpenFOAM's extrapolatedCalculated
+// boundary of rDeltaT).
+template <class T>
+void advectiveKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho, const scalar* psi,
+                     scalar gamma, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf,
+                     const T* old, const T* oldOld, T* rv, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            scalar speed = rho ? phi[i] / (rho[i] * m.magSf[f]) : phi[i] / m.magSf[f];
+            if (psi) speed += std::sqrt(gamma / psi[i]);
+            const scalar w = maxS(speed, scalar(0));
+            // Time step of the face: deltaT, or 1/rDeltaT of its cell.
+            const scalar t = scheme == 2 ? scalar(1) / rDeltaT[m.owner[f]] : dt;
+            const scalar alpha = w * t * m.deltaCoeffs[f];
+            const scalar k = lInf > 0 ? w * t / lInf : scalar(0);
+            if (scheme == 1) {
+                rv[i] = (scalar(2) * old[i] - scalar(0.5) * oldOld[i] + k * fieldInf) / (scalar(1.5) + k);
+                vf[i] = (scalar(1.5) + k) / (scalar(1.5) + alpha + k);
+            } else {
+                rv[i] = (old[i] + k * fieldInf) / (scalar(1) + k);
+                vf[i] = (scalar(1) + k) / (scalar(1) + alpha + k);
+            }
+        });
+}
+
+template <class T>
+PatchFieldSpec<T> advectiveSpec(PatchFieldSpec<T> s, label n) {
+    // As OpenFOAM's constructor: refValue = the value (or the cell values,
+    // set at the first evaluation), refGrad 0, valueFraction 0.
+    s.refValue = s.value.empty() ? std::vector<T>{FieldTraits<T>::uniform(0)} : s.value;
+    s.refGradient = {FieldTraits<T>::uniform(0)};
+    s.valueFraction = {scalar(0)};
+    (void)n;
+    return s;
+}
+}  // namespace
+
+template <class T>
+AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
+                                            bool waveTransmissive)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed,
+                         advectiveSpec(spec, ctx.patches()[patchi].size),
+                         waveTransmissive ? "waveTransmissive" : "advective"),
+      wave_(waveTransmissive),
+      valueGiven_(!spec.value.empty()),
+      fieldName_(spec.fieldName),
+      startIndex_(ctx.registry().timeIndex()) {
+    const std::string type = waveTransmissive ? "waveTransmissive" : "advective";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+    if (wave_) {
+        psiName_ = word(d, "psi", "thermo:psi");
+        if (!d.found("gamma"))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": waveTransmissive needs gamma");
+        gamma_ = static_cast<scalar>(d.get<double>("gamma"));
+    }
+    if (d.found("lInf")) {
+        lInf_ = static_cast<scalar>(d.get<double>("lInf"));
+        if (!d.found("fieldInf"))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " with lInf needs fieldInf");
+        fieldInf_ = readPatchValues<T>(d, "fieldInf", 1).at(0);
+        if (lInf_ < 0) {
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type +
+                                     " needs a positive lInf, got " + std::to_string(lInf_));
+        }
+    }
+    // Older cases name the field; OpenFOAM v1912 ignores the entry.
+    if (const io::Entry* e = d.findEntry("field")) e->markUsed();
+    if (const io::Entry* e = d.findEntry("refValue")) e->markUsed();
+    if (const io::Entry* e = d.findEntry("refGradient")) e->markUsed();
+    if (const io::Entry* e = d.findEntry("valueFraction")) e->markUsed();
+}
+
+template <class T>
+void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    const label n = this->size_;
+    if (n == 0) return;
+    const FieldRegistry& reg = this->ctx_.registry();
+    const T* current = nullptr;
+    if (args.boundary) {
+        current = static_cast<const T*>(args.boundary) + this->bstart_;
+    } else if constexpr (std::is_same_v<T, scalar>) {
+        if (const VolField<scalar>* f = reg.scalarField(fieldName_)) current = f->boundary().data() + this->bstart_;
+    } else {
+        if (const VolField<Vec3>* f = reg.vectorField(fieldName_)) current = f->boundary().data() + this->bstart_;
+    }
+    if (!current) {
+        this->updated_ = false;
+        return;
+    }
+    // Before the first time step (setup evaluations) the condition keeps
+    // its value: OpenFOAM evaluates it only inside the time loop.
+    if (reg.timeIndex() <= startIndex_ || !reg.schemes()) {
+        copyKernel(n, current, this->refValue().data());
+        fillArray(this->valueFraction(), n, scalar(1));
+        return;
+    }
+    // OpenFOAM's oldTime() boundary values: those at the end of the last
+    // time step, i.e. the values before this step's first evaluation.
+    if (snapshotIndex_ != reg.timeIndex()) {
+        if (snapshotIndex_ < 0) {
+            old_.resize(n);
+            oldOld_.resize(n);
+            copyKernel(n, current, old_.data());
+            copyKernel(n, current, oldOld_.data());
+        } else {
+            std::swap(old_, oldOld_);
+            copyKernel(n, current, old_.data());
+        }
+        snapshotIndex_ = reg.timeIndex();
+    }
+
+    const DdtScheme ddt = reg.schemes()->ddt(fieldName_);
+    int scheme = 0;
+    const scalar* rDeltaT = nullptr;
+    switch (ddt.kind) {
+        case DdtScheme::Kind::Euler:
+        case DdtScheme::Kind::CrankNicolson:
+            break;
+        case DdtScheme::Kind::backward:
+            scheme = 1;
+            break;
+        case DdtScheme::Kind::localEuler: {
+            scheme = 2;
+            const VolField<scalar>* r = reg.scalarField("rDeltaT");
+            if (!r) throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + ": " + this->type() +
+                                             " with localEuler needs the solver's rDeltaT field");
+            rDeltaT = r->internal().data();
+            break;
+        }
+        default:
+            throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + ": " + this->type() +
+                                     " does not support the ddt scheme of " + fieldName_ +
+                                     " (Euler, CrankNicolson, backward or localEuler)");
+    }
+    const scalar* phi = this->patchFlux(args, phiName_);
+    const scalar* rho = reg.massFlux(phiName_) ? this->patchValues(rhoName_) : nullptr;
+    const scalar* psi = wave_ ? this->patchValues(psiName_) : nullptr;
+    advectiveKernel(this->ctx_.mesh().view(), this->start_, n, phi, rho, psi, gamma_, scheme,
+                    static_cast<scalar>(reg.deltaT()), rDeltaT, lInf_, fieldInf_, old_.data(), oldOld_.data(),
+                    this->refValue().data(), this->valueFraction().data());
+}
+
 // ------------------------------------------------- turbulence inlet values
 namespace {
 PatchFieldSpec<scalar> turbulentInletSpec(PatchFieldSpec<scalar> s) {
@@ -1041,6 +1238,8 @@ template class FixedMeanPatchField<scalar>;
 template class FixedMeanPatchField<Vec3>;
 template class MappedPatchField<scalar>;
 template class MappedPatchField<Vec3>;
+template class AdvectivePatchField<scalar>;
+template class AdvectivePatchField<Vec3>;
 template class WedgePatchField<scalar>;
 template class WedgePatchField<Vec3>;
 template class WedgePatchField<Tensor>;

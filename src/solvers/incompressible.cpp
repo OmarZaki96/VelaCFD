@@ -259,6 +259,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (amiHalo) ctx_->setAmiHalo(amiHalo);
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    ctx_->registry().setSchemes(&schemes_);
 
     log_ << "Reading field " << setup_.pressureName << "\n\n";
     pdata_ = case_.readField(setup_.pressureName, t0.name);

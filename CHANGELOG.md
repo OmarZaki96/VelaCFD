@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `advective` and `waveTransmissive` (non-reflecting outflow, with the
+  field's ddt scheme and optional relaxation towards `fieldInf` over
+  `lInf`) and `totalTemperature` boundary conditions. Validated against
+  OpenFOAM v1912 on the LadenburgJet60psi rhoCentralFoam tutorial (at
+  write precision) and the full sineWaveDamping rhoPimpleFoam tutorial,
+  both new validation gates.
+- fieldAverage means are visible to fvOptions (`URef UMean` of
+  `acousticDampingSource`, as in the sineWaveDamping tutorial).
 - `multiphaseInterFoam` cases (laminar): any number of immiscible
   phases with VOF interfaces, explicit MULES with pairwise compression and
   `limitSum`, a surface tension for each pair (`sigmas`) and
@@ -444,6 +452,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- rhoCentralFoam: after the density update the wedge and symmetry patches
+  of rho take the new cell values (OpenFOAM's solve corrects them), so
+  axisymmetric (wedge) cases match; and the energy patches are updated
+  before the viscous energy matrix is assembled, as OpenFOAM, which matters
+  for temperature conditions that depend on psi (`totalTemperature`).
+- `acousticDampingSource` reads its fields as OpenFOAM v1912 (`UNames`, or
+  `U` with default U) instead of `fields`.
 - `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
   patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
   them. Open-outlet cases with gravity and a compressible gas were off by

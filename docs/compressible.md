@@ -21,6 +21,14 @@ velaRhoPimple -case path/to/cavity # direct entry point, same options
 `p0 - 0.5 rho |U|^2` by default, `p0/(1 + 0.5 psi |U|^2)` with `psi
 thermo:psi`, and the isentropic form with `gamma` above 1;
 `uniformTotalPressure` likewise, with `p0` a Function1 of time.
+`totalTemperature` gives `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)` on
+inflow faces and `T0` on outflow faces. The non-reflecting outflow
+conditions `advective` and `waveTransmissive` (any field, usually p) advect
+the field out with the wave speed `phi/|Sf|` (divided by the face density
+for a mass flux), plus the speed of sound `sqrt(gamma/psi)` for
+`waveTransmissive`, using the field's ddt scheme (Euler, CrankNicolson,
+backward or localEuler) and the boundary values of the last time steps;
+with `lInf` the value relaxes towards `fieldInf` over that length.
 
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
 `LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
@@ -121,7 +129,7 @@ or with coupled patches (`localEulerCoupled`).
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs 38 cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 39 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
 the turbulent cases also compare the model's fields, nut and alphat):
@@ -132,6 +140,7 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityE | rhoPimpleFoam | eConst, e, 3 outer correctors, SIMPLEC |
 | sineWave | rhoPimpleFoam | backward, Sutherland, rhoMax, sine inlet pressure |
 | sineWaveTransonic | rhoPimpleFoam | heRhoThermo, transonic pressure equation |
+| sineWaveDamping (to t = 0.01) | rhoPimpleFoam | the full tutorial: `waveTransmissive` outlet (backward, lInf), `acousticDampingSource` towards the `fieldAverage` mean UMean (also compared) |
 | squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
 | squareBendTotalPressureRho, -Psi | rhoSimpleFoam | `totalPressure` inlet, p0 - 0.5 rho U^2 and the psi form with gamma 1.4 |
@@ -215,6 +224,7 @@ every time step of the adjustable time stepping:
 | forwardStepViscous | mu 5e-3: viscous U and e corrections, sigmaDotU |
 | obliqueShock (to t = 0.5) | oblique shock reflection |
 | forwardStepKOmegaSST, -KEpsilon, -SpalartAllmaras, -KEqn | turbulent forwardStep (mu 5e-4, no-slip step with wall functions and compressible::alphatWallFunction): RAS k-omega SST, k-epsilon, Spalart-Allmaras with nutUSpaldingWallFunction, LES kEqn |
+| LadenburgJet60psi (to t = 2e-5) | the tutorial from its converged 0 directory: axisymmetric wedge mesh, Sutherland viscosity, `waveTransmissive` outlet, `totalPressure` and `totalTemperature` freestream |
 | forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to

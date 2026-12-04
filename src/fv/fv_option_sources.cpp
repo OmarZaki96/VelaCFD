@@ -366,7 +366,7 @@ void dampTowardsKernel(fvVectorMatrix& eqn, const CellSelection& sel, const Arra
 }
 
 // acousticDampingSource: relaxes U towards the field URef (registered by a
-// readFields function object) with the rate w*frequency (w defaults to 20),
+// readFields or fieldAverage function object) with the rate w*frequency (w defaults to 20),
 // blended in the selected cells from 0 within radius1 of origin to 1 beyond
 // radius2 (cosine ramp).
 class AcousticDampingSource final : public FvOption {
@@ -375,7 +375,10 @@ public:
         : FvOption(std::move(name), std::move(type), dict, host) {
         const io::Dictionary& cd = coeffs();
         sel_.read(cd, host_);
-        setFieldNames(cd.get<std::vector<std::string>>("fields"));
+        // As OpenFOAM v1912: UNames, else the single field U (default U).
+        std::vector<std::string> fields;
+        if (!cd.readIfPresent("UNames", fields)) fields = {cd.getOrDefault<std::string>("U", "U")};
+        setFieldNames(fields);
         const scalar frequency = options_detail::readDimensionedScalar(cd, "frequency");
         URefName_ = cd.get<std::string>("URef");
         const Vec3 origin = cd.get<Vec3>("origin");

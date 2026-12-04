@@ -156,6 +156,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     transient_ = algorithm_ != "SIMPLE";
     buoyant_ = buoyant;
     const fv::FvContext& ctx = *ctx_;
+    ctx_->registry().setMassFlux("phi");  // kg/s
 
     log_ << "Reading thermophysical properties\n\n";
     if (buoyant_) {
