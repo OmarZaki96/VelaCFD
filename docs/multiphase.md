@@ -52,6 +52,12 @@ its source.
   (Brackbill et al.'s wall adhesion), and the phase-fraction gradient on the
   wall follows from that normal. The correction runs after each alpha
   sub-cycle and once more after the alpha solution, as in interFoam.
+  `timeVaryingAlphaContactAngle` ramps the angle linearly from `thetaT0`
+  at `t0` to `thetaTe` at `te` (inside alpha sub-cycles it uses the
+  sub-cycle's time, as interFoam does). `dynamicAlphaContactAngle` uses
+  `theta0 + (thetaA - thetaR) tanh(u/uTheta)`, with `u` the velocity of the
+  wall cell along the wall, resolved along the interface normal projected
+  onto the wall.
 - **Local time stepping** (`ddtSchemes { default localEuler; }`): each
   pseudo-time step sets a per-cell 1/deltaT from the flow Courant number
   (`maxCo`, default 0.9) and, near the interface, from the interface
@@ -84,8 +90,8 @@ its source.
 
 ## Refused (with an error, or with -strict)
 
-- Dynamic contact-angle conditions (`dynamicAlphaContactAngle`,
-  `timeVaryingAlphaContactAngle`), waves, mesh motion and adaptive refinement.
+- `temperatureDependentAlphaContactAngle`, waves, mesh motion and adaptive
+  refinement.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
@@ -115,6 +121,8 @@ variants of it, and the capillaryRise tutorial:
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
 | damBreakRASLTS | RAS tutorial with localEuler (k and epsilon on the local time step), 15 steps | 15 | ~4e-9 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
+| capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
+| capillaryRiseDynamic | dynamicAlphaContactAngle (theta0 45, thetaA 70, thetaR 20, uTheta 0.1), ~140 steps | 0.0009 | ~4e-12 |
 
 The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`, plus
 the turbulence fields in the RAS cases. Linear

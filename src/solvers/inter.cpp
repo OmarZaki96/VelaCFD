@@ -7,6 +7,7 @@
 #include "vela/solvers/inter.hpp"
 
 #include <cmath>
+#include <optional>
 #include <cstdio>
 #include <ostream>
 #include <stdexcept>
@@ -415,7 +416,14 @@ void InterSolver::correctInterface() {
             auto* ca = dynamic_cast<fv::AlphaContactAnglePatchField*>(&alpha1_->patchField(pi));
             if (!ca || ca->size() == 0) continue;
             const label start = ca->start();
-            const scalar theta = ca->theta0() * scalar(M_PI / 180.0);
+            const scalar theta0 = ca->theta0(interfaceTime_ ? *interfaceTime_ : time_->value());
+            // Dynamic angle: theta0 + (thetaA - thetaR) tanh(u/uTheta).
+            const bool dynamic =
+                ca->model() == fv::AlphaContactAnglePatchField::Model::dynamic && ca->uTheta() >= kSmall;
+            const scalar uTheta = ca->uTheta(), dTheta = ca->thetaA() - ca->thetaR();
+            const Vec3* Ui = U_->internal().data();
+            const Vec3* Ub = U_->boundary().data();
+            const label nInt = v.m.nInternalFaces;
             scalar* rg = ca->refGrad().data();
             parallel_for(
                 ca->size(), VELA_LAMBDA(label i) {
@@ -424,6 +432,18 @@ void InterSolver::correctInterface() {
                     const scalar magG = std::sqrt(dot(g, g));
                     const Vec3 np = g / (magG + dN);
                     const Vec3 nf = v.m.Sf[f] / v.m.magSf[f];
+                    scalar thetaDeg = theta0;
+                    if (dynamic) {
+                        // Velocity of the cell relative to the wall, along
+                        // the wall, resolved along the wall-projected
+                        // interface normal.
+                        Vec3 uw = Ui[v.m.owner[f]] - Ub[f - nInt];
+                        uw = uw - nf * dot(nf, uw);
+                        Vec3 nw = np - nf * dot(nf, np);
+                        nw = nw / (std::sqrt(dot(nw, nw)) + kSmall);
+                        thetaDeg = theta0 + dTheta * std::tanh(dot(nw, uw) / uTheta);
+                    }
+                    const scalar theta = thetaDeg * scalar(M_PI / 180.0);
                     const scalar a12 = dot(np, nf);
                     const scalar b1 = std::cos(theta);
                     const scalar b2 = std::cos(std::acos(a12) - theta);
@@ -491,15 +511,23 @@ void InterSolver::solveAlpha(bool finalIter) {
         const label nf = ctx.nFaces();
         fv::surfaceScalarField sum(ctx, "rhoPhiSum", scalar(0));
         const scalar dts = dt / static_cast<scalar>(nAlphaSubCycles_);
+        // The interface corrections inside a sub-cycle see the sub-cycle's
+        // time (time-varying contact angles), as OpenFOAM's subCycleTime:
+        // the step's start plus the sub-steps so far.
+        const double dtsd = time_->deltaT() / static_cast<double>(nAlphaSubCycles_);
+        double ts = time_->value() - time_->deltaT();
         for (label i = 0; i < nAlphaSubCycles_; ++i) {
             // Each sub-cycle starts from the previous one (subCycleField).
             if (i > 0) alphaOld_ = alpha1_->internal().clone();
+            ts += dtsd;
+            interfaceTime_ = ts;
             alphaEqn(dts, finalIter);
             const scalar w = dts / dt;
             scalar* s = sum.values().data();
             const scalar* r = rhoPhi_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { s[f] += w * r[f]; });
         }
+        interfaceTime_.reset();
         rhoPhi_->values() = std::move(sum.values());
         // The step's old time is the value at its start again.
         alphaOld_ = alphaStepOld_.clone();

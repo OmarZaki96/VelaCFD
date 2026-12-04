@@ -559,6 +559,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestreamVelocity",
             "freestreamPressure",
             "constantAlphaContactAngle",
+            "timeVaryingAlphaContactAngle",
+            "dynamicAlphaContactAngle",
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
             "turbulentMixingLengthFrequencyInlet",
@@ -685,7 +687,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         using TI = TurbulentInletPatchField;
         if (t == "totalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec);
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
-        if (t == "constantAlphaContactAngle") return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
+            return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
         if (t == "turbulentIntensityKineticEnergyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
         if (t == "turbulentMixingLengthDissipationRateInlet")
@@ -694,6 +697,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthOmega, spec);
     } else {
         if (t == "totalPressure" || t == "freestreamPressure" || t == "constantAlphaContactAngle" ||
+            t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");

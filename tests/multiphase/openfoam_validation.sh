@@ -26,6 +26,9 @@
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
+#   capillaryRiseTimeVarying, capillaryRiseDynamic
+#                        timeVaryingAlphaContactAngle and
+#                        dynamicAlphaContactAngle walls
 # Each case is generated from its tutorial (blockMesh + setFields), the
 # linear-solver tolerances are tightened (1e-13, relTol 0) so that the
 # comparison checks the discretisation and the algorithm rather than solver
@@ -233,6 +236,25 @@ extraFields[damBreakRASLTS]="k epsilon nut"
 c="$WORK/capillaryRise"
 tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
 cases+=("capillaryRise 0.003")
+# The same with the angle varying in time (45 to 60 degrees over the run)
+# and with the velocity-dependent dynamic angle.
+c="$WORK/capillaryRiseTimeVarying"
+tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
+fd -entry boundaryField/walls -set \
+    '{ type timeVaryingAlphaContactAngle; t0 0.0005; thetaT0 45; te 0.0025; thetaTe 60; limit gradient; value uniform 0; }' \
+    "$c/0/alpha.water"
+cases+=("capillaryRiseTimeVarying 0.003")
+# The dynamic angle is decided by round-off where alpha is uniform: there the
+# phase-fraction gradient is ~1e-12, its direction is noise, and the angle
+# changes by (thetaA - thetaR) tanh(u/uTheta) with the sign of that noise.
+# The codes agree to round-off for 160 steps; after one differing bit the
+# runs separate (to ~1e-4), so the gate stops at 0.0009 (~140 steps).
+c="$WORK/capillaryRiseDynamic"
+tutorialCase capillaryRise "$c" 0.0009 1e-5 yes 0.0009
+fd -entry boundaryField/walls -set \
+    '{ type dynamicAlphaContactAngle; theta0 45; uTheta 0.1; thetaA 70; thetaR 20; limit gradient; value uniform 0; }' \
+    "$c/0/alpha.water"
+cases+=("capillaryRiseDynamic 0.0009")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"

@@ -22,6 +22,7 @@
 // OpenFOAM and the settings that are refused.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -119,6 +120,8 @@ private:
     // the alpha sub-cycles).
     bool lts_ = false;
     Array<scalar> rDeltaT_, rSubDeltaT_;
+    // Time seen by the interface correction inside alpha sub-cycles.
+    std::optional<double> interfaceTime_;
     long long startTimeIndex_ = 0;
     // The per-cell 1/deltaT of the alpha equation, or null without LTS.
     const scalar* alphaRDeltaT() const;
