@@ -92,7 +92,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
   oscillatingInletPeriodicAMI2D with the inlet block offset).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
-  Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
+  Langtry-Menter (transition); Reynolds-stress models LRR and SSG; the
+  incompressible-only models of OpenFOAM v1912 (LamBremhorstKE,
+  LienLeschziner, ShihQuadraticKE, LienCubicKE, qZeta and the kkLOmega
+  transition model). With these Vela has every incompressible RAS and LES
+  model of OpenFOAM v1912; the `laplace` and `anisotropic` LES filters and
+  the compressible `buoyantKEpsilon` are still missing.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
   and k-omega SST based), with `pimpleFoam`.
 - Generalised Newtonian viscosity models.

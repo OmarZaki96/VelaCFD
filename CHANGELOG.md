@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- RAS models of OpenFOAM v1912's incompressible library: `LamBremhorstKE`
+  and `LienLeschziner` (wall-damped low-Reynolds k-epsilon),
+  `ShihQuadraticKE` and `LienCubicKE` (nonlinear eddy viscosity, adding
+  `div(nonlinearStress)` to the momentum equation), `qZeta` and the
+  `kkLOmega` transition model. Each is validated against OpenFOAM v1912 on
+  pitzDaily with a must-fail control. Vela now has every incompressible RAS
+  and LES model of OpenFOAM v1912.
 - LES model `dynamicKEqn` (dynamic one-equation model with locally computed
   Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily

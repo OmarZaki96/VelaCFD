@@ -239,8 +239,9 @@ mesh, restarting from a written `Uf`, and moving meshes in solvers other than
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
 kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
-kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, or the Reynolds-stress models
-LRR and SSG; or
+kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, the Reynolds-stress models
+LRR and SSG, or the incompressible-only LamBremhorstKE, LienLeschziner,
+ShihQuadraticKE, LienCubicKE, qZeta and kkLOmega; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
 dynamicLagrangian, DeardorffDiffStress,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
@@ -300,6 +301,46 @@ epsilon destruction is damped by f2 = 1 - 0.3 exp(-min(Ret^2, 50)) and gains
 the source E = 2 nu nut |grad grad U|^2 (the sum over the components of U,
 OpenFOAM `fvc::magSqrGradGrad`); the k destruction gains D = 2 nu |grad
 sqrt(k)|^2. kEpsilon coefficients.
+
+**LamBremhorstKE** and **LienLeschziner** (`src/models/low_re_k_epsilon.cpp`)
+follow OpenFOAM v1912's incompressible low-Reynolds k-epsilon models, damped
+with the wall distance y (meshWave, as for kOmegaSST). LamBremhorstKE: fMu
+= (1 - exp(-0.0165 Ry))^2 (1 + 20.5/Rt) with Ry = sqrt(k) y/nu and Rt =
+k^2/(nu epsilon), f1 = 1 + (0.05/fMu)^3 on the epsilon production and f2 =
+1 - exp(-Rt^2) on its destruction; k diffuses with nut + nu and the epsilon
+constant is read as `alphaEps`. LienLeschziner: fMu = (1 - exp(-Anu
+y*))/(1 - exp(-Aeps y*)) with y* = sqrt(k) y/nu, f2 = 1 - 0.3 exp(-Rt^2) and
+the extra epsilon source E = Ceps2 Cmu^0.75 f2 sqrt(k) epsilon/le exp(-AE
+y*^2), le = kappa y (1 - exp(-Aeps y*)). Like the other models of OpenFOAM's
+incompressible library, production is nut (twoSymm(grad U) && grad U)
+without the dev and div(U) terms, and they are refused in compressible
+cases.
+
+**ShihQuadraticKE** and **LienCubicKE** (`src/models/nonlinear_k_epsilon.cpp`)
+are OpenFOAM's nonlinear eddy-viscosity k-epsilon models. With S =
+symm(grad U), W = skew(grad U), sBar and wBar the strain and rotation rates
+scaled by sqrt(2) k/epsilon and Cmu = (2/3)/(Cmu1 + sBar + Cmu2 wBar), the
+nonlinear stress is k (k/epsilon)^2/(Cbeta + sBar^3) (Cbeta1 dev(S.S) +
+Cbeta2 twoSymm(S.W) + Cbeta3 dev(symm(W.W))); LienCubicKE adds the cubic
+terms -(Cmu k/epsilon)^3 ((Cgamma1 |S|^2 - Cgamma2 |W|^2) S + Cgamma4
+twoSymm((S.S).W)), scales everything with the wall damping fMu and uses the
+LienLeschziner epsilon equation. The nonlinear stress lowers the production
+G and adds `fvc::div(nonlinearStress)` to the momentum equation, so cases
+need `div(nonlinearStress) Gauss linear` in `divSchemes` (as OpenFOAM does).
+
+**qZeta** (`src/models/q_zeta.cpp`) transports q = sqrt(k) and zeta =
+epsilon/(2q) (Gibson & Dafa'Alla), with the `anisotropic` switch of
+OpenFOAM. As in OpenFOAM, q and zeta are built from the k and epsilon files
+and take their patch types (inletOutlet with inletValue 0); fixedValue,
+zeroGradient, inletOutlet and the constraint types work. q and zeta are
+written along with k and epsilon.
+
+**kkLOmega** (`src/models/kkl_omega.cpp`) is the k-kl-omega transition model
+of Walters & Cokljat: turbulent and laminar kinetic energy (kt, kl) and
+omega, with bypass and natural transition terms that move energy from kl
+to kt. As in OpenFOAM, the model does not evaluate nut on start (the nut
+file is used for the first iteration) and kt, kl are zero on walls (wall
+functions are refused).
 
 **v2f** (`src/models/v2f.cpp`) follows OpenFOAM v1912 `v2f` (Lien &
 Kalitzin 2001): k, epsilon, the wall-normal stress v2 and the elliptic
@@ -616,6 +657,10 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, realizableKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 2e-8 |
 | pitzDaily, simpleFoam, kOmega | tutorial schemes, 6 iterations from the k-omega SST non-uniform start (later the limitedLinear limiter at a flat omega extremum amplifies round-off) | fields agree to about 5e-8 |
 | pitzDaily, simpleFoam, LaunderSharmaKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start with low-Re wall conditions | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, LamBremhorstKE and LienLeschziner | as LaunderSharmaKE | fields agree to about 1e-8 (LamBremhorstKE nut 1e-7) |
+| pitzDaily, simpleFoam, ShihQuadraticKE and LienCubicKE | ShihQuadraticKE from the k-epsilon start, LienCubicKE from the low-Re start, `div(nonlinearStress) Gauss linear`, 10 iterations | fields agree to about 1e-9 (nut 1e-7 to 5e-7); zeroing the nonlinear coefficients changes U by 5 to 11% |
+| pitzDaily, simpleFoam, qZeta | low-Re start, isotropic and anisotropic fMu, 10 iterations | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, kkLOmega | k-omega SST start with kt = kl = k, zero on the walls, 5 iterations (OpenFOAM against itself with tighter solver tolerances already differs by 6e-6 in nut after 10) | fields agree to about 5e-7 |
 | pitzDaily, simpleFoam, kOmegaSSTSAS | tutorial schemes, cubeRootVol delta, 10 iterations from the k-omega SST non-uniform start | fields agree to about 3e-8 (the SAS source changes k by 11% against kOmegaSST) |
 | pitzDaily, simpleFoam, v2f | tutorial v2 and f fields and schemes, 10 iterations from a 3-iteration upwind start | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, kEpsilonPhitF | tutorial schemes, 10 iterations from the k-epsilon start plus 3 upwind-phit iterations | fields agree to about 1e-7 |
