@@ -131,7 +131,7 @@ GPU builds. A compile-time `#error` enforces this.
 
 ### Coupled patches (`vela/mesh/coupling.hpp`)
 
-Coupled patches (`cyclic`, `cyclicAMI` and, in decomposed runs, `processor`)
+Coupled patches (`cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and, in decomposed runs, `processor`)
 are ghost cells. Every face of a coupled patch gets
 one ghost, numbered after the owned cells (`nCells + g`, in patch order and
 patch face order), and `FvMesh` turns the face into an extra internal face
@@ -161,6 +161,29 @@ to 1 (OpenFOAM's `faceAreaWeightAMI`, conformal). The patch weights and
 delta then use the AMI-interpolated neighbour deltas (OpenFOAM
 `cyclicAMIFvPatch`). `lowWeightCorrection` is honoured; a face with no
 overlap at all stops the run.
+
+`cyclicACMI` is an AMI pair that is only partly covered (OpenFOAM v1912's
+form). Each face's coverage, clamped to [1e-10, 1 - 1e-10], is its mask:
+the ACMI face areas are multiplied by it and the faces of its
+`nonOverlapPatch` (an ordinary wall patch with the same faces) by one minus
+it, before the cell centres and volumes are computed; the AMI weights come
+from the unscaled faces. A face with no overlap interpolates to zero: its
+ghost has no donors (an interface entry with weight 0, whose diagonal share
+`rowDiagShare` stays 1 so the matrix diagonal is unchanged) and its weight
+is 1. Wall functions on the `nonOverlapPatch` blend the wall values of a
+cell by the face weights (one minus the mask), as OpenFOAM's weighted
+`manipulateMatrix`, and constrain only cells with a weight above 1e-5.
+Unlike `cyclicAMI`, ACMI faces keep the pressure equation's flux
+correction (OpenFOAM's `cyclicACMIFvPatch` is not a `cyclicAMIFvPatch`).
+An ACMI pair split between processors is refused (`preservePatches`).
+
+`cyclicPeriodicAMI` is a `cyclicAMI` whose neighbour patch is repeated by
+the translation of its `periodicPatch` (a translational `cyclic`): each
+face overlaps the neighbour faces and their images shifted by whole periods,
+both ways, so that sides offset along the period still cover each other
+(OpenFOAM's replicated AMI). A donor's image shift is kept in
+`Couplings::donorPointShift` for the wall distance. A rotational
+`periodicPatch` is refused.
 
 Rotational couplings rotate vectors: a vector equation is solved one
 component at a time like OpenFOAM's segregated solve, with the implicit

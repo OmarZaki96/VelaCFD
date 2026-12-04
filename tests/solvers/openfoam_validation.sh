@@ -77,19 +77,17 @@ fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; t
 tight "$c" p pFinal U UFinal
 cases+=("cavity pimpleFoam velaPimple 0.5 U p phi")
 
-# Same cavity with CrankNicolson 0.9. The ddt term matches OpenFOAM exactly,
-# but the ddtCorr flux term is an approximation (reported as such), so this
-# case has a looser tolerance (2e-3) and its control changes nu by 1%.
+# Same cavity with CrankNicolson 0.9: the ddt terms and the ddtCorr flux
+# correction (with its off-centred history, advanced every corrector) match
+# OpenFOAM.
 cCN="$WORK/cavityCrankNicolson"
 newCase "$c" "$cCN"
 fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCN/system/fvSchemes"
-# Compared at t = 0.05 (10 steps), while the flow still develops: by t = 0.5
-# it is nearly steady and the ddtCorr difference is no longer visible.
+# Compared at t = 0.05 (10 steps), while the flow still develops and the
+# Crank-Nicolson history terms are large.
 fd -entry endTime -set 0.05 "$cCN/system/controlDict"
 fd -entry writeInterval -set 10 "$cCN/system/controlDict"
 cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
-tolerance[cavityCrankNicolson]=2e-3
-controlNu[cavityCrankNicolson]=1.01
 
 # Same cavity with backward ddt, PIMPLE outer correctors, SIMPLEC,
 # relaxation, linearUpwind and an adjustable time step.
@@ -852,6 +850,84 @@ cases+=("pipeCyclicAMI simpleFoam velaSimple 10 U p phi k epsilon nut")
 c21="$WORK/pipeCyclicAMIRefined"
 pipeCase "$c21" cyclicAMI refine
 cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# oscillatingInletACMI2D on a static mesh (staticFvMesh instead of the
+# moving inlet block): the cyclicACMI pair couples where the two sides
+# overlap and the uncovered part acts as the wall patch, with face areas
+# scaled by the overlap mask. Laminar and k-epsilon, 20 steps at the
+# tutorial's deltaT. p uses PCG: GAMG on the first step stalls at its
+# round-off floor in both codes, so its iteration paths differ.
+acmiCase() {  # dst model
+    local c=$1
+    newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletACMI2D" "$c"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+        > "$c/constant/dynamicMeshDict"
+    if [ "$2" = laminar ]; then fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"; fi
+    cat > "$c/system/fvSolution" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+    pFinal { $p; }
+    "(U|k|epsilon)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }
+    "(U|k|epsilon)Final" { $U; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry endTime -set 0.1 "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet -constant > log.topoSet 2>&1 &&
+        createBaffles -overwrite > log.createBaffles 2>&1) || { echo "acmiCase $c: mesh generation failed"; exit 1; }
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+}
+acmiCase "$WORK/channelACMILaminar" laminar
+cases+=("channelACMILaminar pimpleFoam velaPimple 0.1 U p phi")
+acmiCase "$WORK/channelACMIKEpsilon" kEpsilon
+cases+=("channelACMIKEpsilon pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
+# The first step alone: the uncovered faces' share of the pressure matrix
+# diagonal changes it by about 4e-9 (relative), which later steps diffuse.
+acmiCase "$WORK/channelACMILaminarStep1" laminar
+fd -entry endTime -set 0.005 "$WORK/channelACMILaminarStep1/system/controlDict"
+fd -entry writeInterval -set 1 "$WORK/channelACMILaminarStep1/system/controlDict"
+cases+=("channelACMILaminarStep1 pimpleFoam velaPimple 0.005 U p phi")
+tolerance[channelACMILaminar]=1e-9
+tolerance[channelACMILaminarStep1]=1e-9
+tolerance[channelACMIKEpsilon]=1e-9
+
+# oscillatingInletPeriodicAMI2D on a static mesh: the inlet block is moved
+# once by the tutorial's own motion (moveDynamicMesh to t = 0.1, 0.154 m),
+# so that the cyclicPeriodicAMI sides cover each other only partly and the
+# neighbour side must be repeated by the cyclic period in y to cover every
+# face (about half of the weight comes from the image). k-epsilon, 20 steps.
+c26="$WORK/channelPeriodicAMI"
+newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletPeriodicAMI2D" "$c26"
+fd -entry adjustTimeStep -set no "$c26/system/controlDict"
+fd -entry endTime -set 0.1 "$c26/system/controlDict"
+fd -entry writeControl -set timeStep "$c26/system/controlDict"
+fd -entry writeInterval -set 20 "$c26/system/controlDict"
+fd -entry writePrecision -set 12 "$c26/system/controlDict"
+(cd "$c26" && blockMesh > log.blockMesh 2>&1 && moveDynamicMesh > log.moveDynamicMesh 2>&1) ||
+    { echo "channelPeriodicAMI: mesh generation failed"; exit 1; }
+cp "$c26/0.1/polyMesh/points" "$c26/constant/polyMesh/points"
+rm -rf "$c26/0.1" "$c26"/log.*
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+    > "$c26/constant/dynamicMeshDict"
+cat > "$c26/system/fvSolution" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+    pFinal { $p; }
+    "(U|k|epsilon)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }
+    "(U|k|epsilon)Final" { $U; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF
+cases+=("channelPeriodicAMI pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
+tolerance[channelPeriodicAMI]=1e-9
 
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so

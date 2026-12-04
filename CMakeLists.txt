@@ -130,14 +130,25 @@ set(VELA_CUDA_SOURCES
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
   src/solvers/inter.cpp
+  src/solvers/compressible_inter.cpp
+  src/solvers/inter_phase_change.cpp
+  src/solvers/multiphase_inter.cpp
+  src/solvers/p_rgh.cpp
+  src/solvers/boussinesq.cpp
+  src/solvers/buoyant.cpp
+  src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
+  src/solvers/rho_central.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
+  src/functionObjects/field_utilities.cpp
+  src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
+  src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
   src/parallel/ami_halo.cpp
 )
@@ -215,7 +226,8 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter)
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter velaRhoCentral
+               velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
     install(TARGETS ${_app} RUNTIME DESTINATION bin)

@@ -70,6 +70,7 @@ int SimpleSolver::run() {
             writeFields();
         }
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) break;
         // Every keyword (residualControl, function objects) has been read
         // after the first iteration.
         if (nIterations_ == 1) reportNotices(true);

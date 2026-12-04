@@ -68,8 +68,7 @@ Boundary conditions and schemes:
   `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet`.
 - `vanAlbada` and the `V` (vector-limited) forms of the limited schemes;
-  `CrankNicolson` time stepping (its pressure flux correction is
-  approximated).
+  `CrankNicolson` time stepping.
 
 Function objects (`functions` in `controlDict`, written to `postProcessing/`
 in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
@@ -88,7 +87,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - `cyclic` and `cyclicAMI` patches (done: ghost-cell coupling, translational
   and rotational, validated against OpenFOAM v1912 on periodic channel and
   duct cases and on the pipeCyclic tutorial with cyclic, matching and
-  non-matching cyclicAMI sides). `cyclicACMI` is next.
+  non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
+  oscillatingInletACMI2D tutorial with a static mesh, laminar and
+  k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
+  oscillatingInletPeriodicAMI2D with the inlet block offset).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
@@ -125,22 +127,43 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   sub-cycling, interface compression, surface tension and `p_rgh` with
   gravity, validated against OpenFOAM on damBreak (see multiphase.md).
 - Done: contact angle (`constantAlphaContactAngle`), turbulence in
-  two-phase cases, and local time stepping.
-- Next: MRF/fvOptions and decomposed runs in two-phase cases, and local
-  time stepping with turbulence.
+  two-phase cases, local time stepping, and fvOptions.
+- Done: local time stepping with turbulence, and decomposed two-phase runs.
+- Done: laminar `compressibleInterFoam` cases (per-phase thermo with
+  `perfectFluid` and `rPolynomial` liquids, temperature equation,
+  compressible `p_rgh`), validated against OpenFOAM on depthCharge2D/3D.
+- Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
+  cavitation), validated against OpenFOAM on a boiling-tank case (the
+  cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
+- Done: laminar `multiphaseInterFoam` cases (any number of phases,
+  pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
+- Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
+  `interPhaseChangeFoam` and `multiphaseInterFoam`.
+- Next: fvOptions and `transonic` for `compressibleInterFoam`; the
+  `twoPhaseTransport` per-phase models.
+- Next: MRF (needs a working reference: OpenFOAM v1912's
+  interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
 - Mesh motion: solid-body and six-degree-of-freedom motion,
   `displacementLaplacian`, adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
 
-- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes), JANAF
-  thermodynamics, local time stepping.
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
+  laminar and turbulent (RAS, LES) done; next wedge and `waveTransmissive`
+  patches, JANAF thermodynamics, local time stepping.
 
 ## Later
 
-- Heat transfer and buoyancy (`buoyantSimpleFoam`, `buoyantPimpleFoam`,
-  Boussinesq variants).
+- Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
+  and the Boussinesq variants are done (see
+  [heat-transfer.md](heat-transfer.md)); next radiation,
+  `nutUWallFunction` and `lumpedMassWallTemperature`.
+- Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
+  `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
+  and fluid regions, their coupling (with contact-resistance layers) and
+  their fvOptions (heat sources, Joule heating) done; next the
+  `interRegion` fvOptions, decomposed runs, radiation.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver

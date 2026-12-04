@@ -20,13 +20,13 @@ namespace vela::functionObjects {
 
 namespace {
 
-enum YPlusMode : int { kGeneric = 0, kNutk = 1, kNutU = 2 };
+enum YPlusMode : int { kGeneric = 0, kNutk = 1 };
 
 // yPlus on the faces [b0, b0+n) of one patch (boundary-face indices).
 // nub (generalised-Newtonian wall viscosity) overrides the constant nu when given.
 void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, scalar Cmu25, const scalar* y,
-                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* nutb, const scalar* ki,
-                const scalar* nub, scalar* out) {
+                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub,
+                scalar* out) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -40,8 +40,7 @@ void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, sca
                 yp = Cmu25 * y[b] * std::sqrt(kc) / nu;
             } else {
                 const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
-                const scalar nuW = mode == kNutU ? nutb[b] + nu : nuEffb[b];
-                yp = y[b] * std::sqrt(nuW * magGradU) / nu;
+                yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
             }
             out[b] = yp;
         });
@@ -194,16 +193,19 @@ void WallFunctionObject::computeYPlus() {
     }
     const scalar Cmu25 = std::pow(scalar(0.09), scalar(0.25));
     const label nInt = ctx.nInternalFaces();
+    const auto* ev = dynamic_cast<const models::EddyViscosity*>(&host_.turbulence());
     for (label i : patches_) {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
             if (t == "nutkWallFunction" && k) mode = kNutk;
-            if (t == "nutUBlendedWallFunction") mode = kNutU;
+            // u_tau iterated from the wall nut (nutWallFunction::yPlus()).
+            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction") && ev &&
+                ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
+                continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
-                   U.boundary().data(), nuEffB, nut ? nut->boundary().data() : nullptr,
-                   k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
+                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
     }
 }
 
@@ -328,6 +330,72 @@ void WallFunctionObject::write() {
         }
     }
     if (log_) log << "\n";
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== heatTransferCoeff
+
+HeatTransferCoeff::HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (!host.thermo())
+        io::refuse("functionObjects", "heatTransferCoeff needs a compressible solver (an energy equation)");
+    const std::string field = dict.getOrDefault<std::string>("field", "T");
+    if (field != "T") throw std::runtime_error(dict.path() + ": field " + field + " (only T)");
+    result_ = dict.getOrDefault<std::string>("result", "heatTransferCoeff(" + field + ")");
+    patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    const std::string model = dict.get<std::string>("htcModel");
+    if (model == "fixedReferenceTemperature") {
+        fixedReference_ = true;
+        TRef_ = dict.get<double>("TRef");
+    } else if (model != "localReferenceTemperature") {
+        io::refuse("functionObjects", dict.path() + ": htcModel " + model +
+                                          " is not supported (fixedReferenceTemperature, localReferenceTemperature)");
+    }
+    io::notices().ignored(dict, "qr", "heatTransferCoeff: no radiation model, so no radiative heat flux");
+    const fv::FvContext& ctx = host.context();
+    htc_ = std::make_unique<fv::volScalarField>(ctx, result_, scalar(0), "calculated");
+    q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
+    publish(*htc_, &dims_);
+}
+
+void HeatTransferCoeff::execute() {
+    // htc = q / (Tref - Tw), q the wall heat flux into the fluid (as
+    // wallHeatFlux), Tref TRef or the wall cell's T, as OpenFOAM v1912.
+    const fv::FvContext& ctx = host_.context();
+    const auto& pl = ctx.patches();
+    const thermo::FluidThermo& th = *host_.thermo();
+    const fv::volScalarField* alphat = host_.findScalarField("alphat");
+    const fv::volScalarField alphaEff = alphat ? th.alphaEff(*alphat) : th.alphahe();
+    const label nInt = ctx.nInternalFaces();
+    const fv::FvView v = ctx.view();
+    const scalar* Ti = th.T().internal().data();
+    const scalar* Tb = th.T().boundary().data();
+    const scalar* q = q_->boundary().data();
+    scalar* h = htc_->boundary().data();
+    const bool fixed = fixedReference_;
+    const scalar TRef = static_cast<scalar>(TRef_);
+    for (label i : patches_) {
+        const label b0 = pl[i].start - nInt;
+        wallHeatFluxPatch(v, b0, pl[i].size, th.he().internal().data(), th.he().boundary().data(),
+                          alphaEff.boundary().data(), q_->boundary().data());
+        parallel_for(
+            pl[i].size, VELA_LAMBDA(label k) {
+                const label b = b0 + k;
+                scalar d = (fixed ? TRef : Ti[v.m.owner[nInt + b]]) - Tb[b];
+                const scalar tiny = std::numeric_limits<scalar>::min();
+                if ((d < 0 ? -d : d) < tiny) d = tiny;
+                h[b] = q[b] / d;
+            });
+    }
+}
+
+void HeatTransferCoeff::write() {
+    if (log_)
+        host_.log() << "    functionObjects::heatTransferCoeff " << name_ << " writing field: " << result_ << "\n";
+    writeField(solvers::toFieldData(*htc_, dims_, "calculated"));
 }
 
 }  // namespace vela::functionObjects

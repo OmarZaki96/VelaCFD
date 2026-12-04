@@ -11,6 +11,8 @@
 // mass flux. They share the case set-up, time control, logging and
 // function objects of the incompressible solvers.
 
+#include <functional>
+#include <map>
 #include <memory>
 #include <string>
 
@@ -57,17 +59,50 @@ struct TimeLevels {
 struct DdtCoeffs {
     scalar rDt = 0, c = 1, c0 = 1, c00 = 0;
     bool backward = false;
+    // Local time stepping (localEuler): the reciprocal time step per cell
+    // and per face (linear interpolate of the cell values); null otherwise.
+    const scalar* rDtCells = nullptr;
+    const scalar* rDtFaces = nullptr;
+    VELA_HD scalar cell(label c) const { return rDtCells ? rDtCells[c] : rDt; }
+    VELA_HD scalar face(label f) const { return rDtFaces ? rDtFaces[f] : rDt; }
+};
+
+// Crank-Nicolson state of one ddt term (OpenFOAM's DDt0Field "ddt0(...)"):
+// the off-centred time derivative on cells and boundary faces (or on faces
+// for a flux), and the time index of the step that created it.
+template <class T>
+struct CnDdt0 {
+    Array<T> c, b;
+    long long start = -1;
+};
+// Coefficients of one Crank-Nicolson term in the current step:
+//   ddt(x) = rDtCoef*(x - x0) - oc*ddt0, with ddt0 first advanced (when
+//   evaluate) to rDtCoef0*(x0 - x00) - oc*ddt0.
+struct CnStep {
+    scalar rDtCoef = 0, rDtCoef0 = 0, oc = 0;
+    bool evaluate = false;
 };
 
 class CompressibleSolver : public IncompressibleSolver {
 public:
-    CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
+    // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
+    // p_rgh and keep the thermodynamic pressure p in pStatic_.
+    CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                       bool buoyant = false, const std::string& region = "");
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
     const thermo::FluidThermo& thermo() const { return *thermo_; }
     const fv::volScalarField& rho() const { return *rho_; }
     const fv::volScalarField& T() const { return thermo_->T(); }
+    // Turbulent thermal diffusivity; null when laminar.
+    const fv::volScalarField* alphat() const { return alphat_.get(); }
+    // Called before the energy equation is assembled (multi-region
+    // coupled temperature conditions).
+    void setBeforeEnergy(std::function<void()> f) { beforeEnergy_ = std::move(f); }
+    // The thermodynamic pressure p (the solved pressure, except for the
+    // buoyant solvers, which solve for p_rgh).
+    const fv::volScalarField& thermoPressure() const { return *pt_; }
 
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
@@ -82,10 +117,31 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // Further explicit sources of the energy equation (right-hand side),
+    // added after the diffusion term: the buoyant solvers' rho (U.g).
+    virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
     void solveContinuity();
+    // compressibleContinuityErrs.H: rho against thermo.rho().
+    void compressibleContinuityErrors();
+    // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
+    // thermodynamic pressure.
+    void correctThermoRho(const fv::volScalarField& psip0);
+    // dpdt = fvc::ddt(p) of the thermodynamic pressure (if thermo.dpdt()).
+    void updateDpdt();
+    // Transient part of the pressure equation of the solved pressure p_:
+    // fvc::ddt(rho) per cell and psi*correction(fvm::ddt(p_)) as diagonal
+    // and source coefficients.
+    void pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
+    // fvc::ddtCorr(rho, U, phi) weighted by rhorAUf, added to phiHbyA (with
+    // MRF zones, zeroed on their faces first).
+    void addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA);
+    // constrainPressure: fixedFluxPressure gradients of p from the mass flux
+    // phiHbyA, rho and U on the boundary and the face coefficient gammaB
+    // (per boundary face).
+    void constrainPressureRho(fv::volScalarField& p, const fv::surfaceScalarField& phiHbyA, const scalar* gammaB);
     // - div((rho*nuEff)*dev2(T(grad(U)))) - laplacian(rho*nuEff, U) with
     // nuEff = mu/rho (laminar).
     fv::fvVectorMatrix divDevRhoReff();
@@ -106,7 +162,26 @@ public:
     // functions (OpenFOAM EddyDiffusivity::correctNut).
     void correctTurbulence(bool finalIter);
     void updateAlphat();
-    // fvm::ddt(rho, psi) of a model equation (Euler or backward).
+    // A compressible::alphatJayatillekeWallFunction patch and its coefficients.
+    struct JayatillekePatch {
+        label patchi;
+        scalar Prt, kappa, E;
+    };
+    // compressible::alphatJayatillekeWallFunction on its patches: alphat_w
+    // from the thermal law of the wall, with the heat flux lagged on the
+    // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
+    void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
+    // Local time stepping (ddtSchemes default localEuler, rhoPimpleFoam's
+    // setRDeltaT.H): rDeltaT per cell from the local Courant number
+    // (maxCo, maxDeltaT; transonic: also the psi flux), smoothed and damped.
+    void setRDeltaT();
+    // Crank-Nicolson: the state of term key (created zero at its first use)
+    // and the coefficients of a use of ddt scheme `term` in this step.
+    bool crankNicolson(const std::string& term) const;
+    CnStep cnStep(const std::string& term, long long start) const;
+    CnDdt0<scalar>& cnScalar(const std::string& key, label nb);
+    CnDdt0<Vec3>& cnVector(const std::string& key, label nb);
+    // fvm::ddt(rho, psi) of a model equation (Euler, backward or localEuler).
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
@@ -116,12 +191,34 @@ protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
     void reloadExtraFields(const std::string& t) override;
+    bool keepsOldTime(const std::string& name) const override;
     const io::Dictionary& algorithmDict() const;
+    // residualControl check of steady runs on the last iteration's residuals.
+    bool simpleConverged() const;
+    // adjustTimeStep (setInitialDeltaT.H / setDeltaT.H); co: the Courant
+    // number just computed.
+    void adjustDeltaT(bool initial, scalar co);
+    // Old-time levels of the thermodynamic pressure.
+    TimeLevels<scalar>& ptLevels() { return buoyant_ ? pt0_ : p0_; }
 
     bool transient_ = false;
+    bool buoyant_ = false;
+    fv::volScalarField* pt_ = nullptr;  // thermodynamic pressure
+    io::FieldData ptData_;              // buoyant: p as read
+    TimeLevels<scalar> pt0_;            // buoyant: old levels of p
+    // Local time stepping: reciprocal time step on cells and faces, and the
+    // registered field that fvm::ddt's localEuler reads.
+    bool lts_ = false;
+    Array<scalar> rDeltaT_, rDeltaTf_;
+    std::unique_ptr<fv::volScalarField> rDeltaTField_;
+    long long startTimeIndex_ = 0;
+    // Crank-Nicolson ddt0 fields by name.
+    std::map<std::string, CnDdt0<scalar>> cnScalar_;
+    std::map<std::string, CnDdt0<Vec3>> cnVector_;
     std::unique_ptr<thermo::FluidThermo> thermo_;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
+    bool writePhi_ = true;  // rhoCentralFoam does not write phi
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
     TimeLevels<scalar> rho0_, K0_, he0_, p0_;
@@ -142,8 +239,13 @@ protected:
     // patches (0 elsewhere).
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
+    std::function<void()> beforeEnergy_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
+    // compressible::alphatJayatillekeWallFunction patches and their
+    // coefficients; near-wall distance of the boundary faces.
+    std::vector<JayatillekePatch> jayatilleke_;
+    Array<scalar> wallY_, yPlusB_;
 };
 
 class RhoSimpleSolver : public CompressibleSolver {
@@ -161,7 +263,8 @@ public:
     void step();
 
 private:
-    void setDeltaT(bool initial);
+    // co: the Courant number just computed for this time step.
+    void setDeltaT(bool initial, scalar co);
 };
 
 }  // namespace vela::solvers

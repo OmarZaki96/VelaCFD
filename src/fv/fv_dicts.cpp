@@ -53,6 +53,10 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     d.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
     d.readIfPresent("maxLevels", c.maxLevels);
     d.readIfPresent("agglomerator", c.agglomerator);
+    d.readIfPresent("faceAreaWeights", c.faceAreaWeights);
+    if (c.faceAreaWeights != "directional" && c.faceAreaWeights != "magnitude") {
+        throw std::runtime_error(d.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
+    }
     d.readIfPresent("mixedPrecision", c.mixedPrecision);
     if (const io::Entry* e = d.findEntry("preconditioner"); e && e->isDict()) {
         e->dict().readIfPresent("mixedPrecision", c.mixedPrecision);

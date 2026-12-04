@@ -33,6 +33,14 @@ nvcc. With a CUDA-aware MPI (detected through `MPIX_Query_cuda_support`, or
 forced with `VELA_CUDA_AWARE_MPI=1`/`0`), halo buffers go from GPU to GPU
 directly; otherwise they are staged through host memory.
 
+On GPUs, decomposed runs use NCCL when it is installed (`libnccl.so.2` on
+the library path, NCCL 2.7 or later, e.g. `apt install libnccl2` from
+NVIDIA's CUDA repository). VelaCFD loads it at run time, so building needs
+neither its headers nor its library. With NCCL, every exchange between
+processes runs on the GPUs without waiting for the host (see Design), which
+is what makes decomposed runs scale; without it (or with `VELA_NCCL=0`)
+exchanges go through MPI. The log's `Exchanges:` line says which is used.
+
 ## Design
 
 - `vela/parallel/comm.hpp`: rank, size, reductions, point-to-point
@@ -51,13 +59,30 @@ directly; otherwise they are staged through host memory.
   `ProcessorHalo`, which fills one ghost slot per processor face (after the
   processor's own cells, in patch face order) with the neighbouring
   processor's cell values.
+- Device-resident exchanges (NCCL, `src/parallel/device_comm.cpp`):
+  `parallel::initDeviceComm` starts an NCCL communicator after the GPU is
+  selected and sets `dist::deviceHooks`. Halo exchanges are then a pack
+  kernel and grouped `ncclSend`/`ncclRecv` straight into the ghost slots,
+  queued on the current stream (messages between two processes are posted
+  by neighbour, then coupling tag, since NCCL matches them in order);
+  global sums of the linear solvers (`parallel_sum_to_global`) all-gather
+  the partial values and add them in rank order in a kernel, bit-identical
+  to the MPI path; GAMG's gathered coarse levels are gathered with grouped
+  `ncclBroadcast`s. None of these waits for the host, so `CapturedGraph`
+  and `DeviceLoop` record solver loops in decomposed runs too (they only
+  run eagerly while `dist::hostBound()`, i.e. decomposed without NCCL).
+  Without conditional graph nodes, a `DeviceLoop` replays its body as one
+  graph per iteration. Exchanges in code that may be recorded must not
+  allocate or touch the host: use `parallel::deviceExchange` when
+  `parallel::deviceComm()` is true.
 - Linear solvers: `vela/core/distributed.hpp` holds a hook the MPI layer
   sets when more than one process runs. `parallel_sum_global` and
   `parallel_sum_to_global` (`exec.hpp`) add the hook's reduction to the
   ordinary sums; PCG, PBiCGStab, smoothSolver and the residual
   normalisation use them. While the hook is set, `DeviceLoop` and
   `CapturedGraph` run their bodies directly instead of as CUDA graphs (a
-  reduction over processes needs the host). Preconditioners and smoothers
+  reduction over processes needs the host), unless the exchanges are
+  device-resident (above). Preconditioners and smoothers
   stay per processor, as in OpenFOAM.
 - Processor patches are coupled patches (`vela/mesh/coupling.hpp`), like
   cyclics: `parallel::addProcessorCouplings` gives every processor face a
@@ -143,7 +168,11 @@ on 2 and with k-omega SST on 4, the pipeCyclic tutorial with its
 rotational cyclicAMI sides (refined next to one side) with the two halves
 on different processors (2) and split along the pipe (3), and its k-omega
 SST variant on 4, and the same pipe with its sides as a rotational cyclic
-cut between processors (k-epsilon on 2 and 4, k-omega SST on 4). Results agree
+cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
+three interFoam cases: damBreak cut through the water column and the
+interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
+functions) on 4, and capillaryRise with its contact-angle walls and
+interface split over 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
 and SST wall functions, split cyclics, the AMI pipe split along its axis)

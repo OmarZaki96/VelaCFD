@@ -19,6 +19,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::functionObjects {
 
@@ -401,7 +402,33 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
 
 // ============================================================== probes
 
-Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
+namespace {
+
+// Closest point to p on triangle (a, b, c).
+Vec3 closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c) {
+    const Vec3 ab = b - a, ac = c - a, ap = p - a;
+    const scalar d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return a;
+    const Vec3 bp = p - b;
+    const scalar d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return b;
+    const scalar vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + (d1 / (d1 - d3)) * ab;
+    const Vec3 cp = p - c;
+    const scalar d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return c;
+    const scalar vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + (d2 / (d2 - d6)) * ac;
+    const scalar va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
+    const scalar den = scalar(1) / (va + vb + vc);
+    return a + (vb * den) * ab + (vc * den) * ac;
+}
+
+}  // namespace
+
+Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch)
+    : FunctionObject(host, std::move(name), dict), patch_(patch) {
     fields_ = dict.get<std::vector<std::string>>("fields");
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
@@ -434,6 +461,59 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     for (const auto& f : fields_) {
         if (!scalarField(f) && !vectorField(f)) laterFields_.insert(f);
     }
+    if (patch_) {
+        // Each point moves to the nearest point of the patches' faces (faces
+        // split into triangles about their centres); the face's boundary
+        // value is sampled. The nearest over processors wins (lowest rank on
+        // a tie).
+        if (cellPoint_) {
+            io::notices().ignored(file, scope + "/interpolationScheme", "patchProbes sample face values");
+            cellPoint_.reset();
+        }
+        const std::vector<label> sel = selectPatches(dict.get<std::vector<std::string>>("patches"));
+        const PolyMesh& mesh = host.polyMesh();
+        const auto& pl = host.context().patches();
+        const label nIntFv = host.context().nInternalFaces();
+        cells_.assign(points_.size(), -1);
+        faces_.assign(points_.size(), -1);
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            scalar best = kBig;
+            Vec3 at = points_[k];
+            for (label i : sel) {
+                const Patch& pp = mesh.patches[static_cast<std::size_t>(i)];
+                for (label j = 0; j < pp.size; ++j) {
+                    const label f = pp.start + j;
+                    const label* v = mesh.face(f);
+                    const label nv = mesh.faceSize(f);
+                    Vec3 c{};
+                    for (label q = 0; q < nv; ++q) c = c + mesh.points[static_cast<std::size_t>(v[q])];
+                    c = (scalar(1) / static_cast<scalar>(nv)) * c;
+                    for (label q = 0; q < nv; ++q) {
+                        const Vec3 x = closestOnTriangle(points_[k], c, mesh.points[static_cast<std::size_t>(v[q])],
+                                                         mesh.points[static_cast<std::size_t>(v[(q + 1) % nv])]);
+                        const scalar d = mag(x - points_[k]);
+                        if (d < best) {
+                            best = d;
+                            at = x;
+                            faces_[k] = pl[static_cast<std::size_t>(i)].start - nIntFv + j;
+                        }
+                    }
+                }
+            }
+            const scalar bestAll = parallel::min(best);
+            const scalar mine = best == bestAll ? static_cast<scalar>(parallel::myRank()) : kBig;
+            if (parallel::min(mine) != mine || bestAll == kBig) faces_[k] = -1;
+            // The location written in the file header: the holder's.
+            scalar xyz[3] = {faces_[k] >= 0 ? at.x : 0, faces_[k] >= 0 ? at.y : 0, faces_[k] >= 0 ? at.z : 0};
+            if (parallel::nRanks() > 1) parallel::sum(xyz, 3);
+            if (bestAll != kBig) points_[k] = Vec3{xyz[0], xyz[1], xyz[2]};
+            cells_[k] = faces_[k] >= 0 ? 0 : -1;
+        }
+        found_.assign(points_.size(), false);
+        for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = parallel::sum(faces_[k] >= 0 ? 1LL : 0LL) > 0;
+        if (log_) host.log() << "patchProbes " << name_ << ":\n\n";
+        return;
+    }
     cells_ = findCells(host, points_);
     found_.assign(points_.size(), false);
     for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
@@ -459,6 +539,13 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
+    if (patch_) {
+        const std::vector<T> b = f.boundaryToHost();
+        std::vector<T> out(points_.size(), T{});
+        for (std::size_t k = 0; k < points_.size(); ++k)
+            if (faces_[k] >= 0) out[k] = b[static_cast<std::size_t>(faces_[k])];
+        return out;
+    }
     if (cellPoint_) {
         const std::vector<T> cells = f.internalToHost();
         const std::vector<T> points = cellPoint_->pointValues(cells, f.boundaryToHost());
@@ -549,7 +636,9 @@ const std::vector<std::string>& surfaceOperations() {
                                                  "weightedAreaAverage",
                                                  "weightedAreaIntegrate",
                                                  "areaNormalAverage",
-                                                 "areaNormalIntegrate"};
+                                                 "areaNormalIntegrate",
+                                                 "uniformity",
+                                                 "weightedUniformity"};
     return ops;
 }
 }  // namespace
@@ -561,10 +650,12 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     const std::string regionType = dict.get<std::string>("regionType");
     operation_ = dict.get<std::string>("operation");
     fields_ = dict.get<std::vector<std::string>>("fields");
-    if (regionType != "patch" && regionType != "faceZone" && regionType != "sampledSurface") {
+    if (regionType != "patch" && regionType != "faceZone" && regionType != "sampledSurface" &&
+        regionType != "functionObjectSurface") {
         io::notices().ignored(file, scope,
                               "surfaceFieldValue regionType " + regionType +
-                                  " is not implemented (patch, faceZone and sampledSurface are) and is not run");
+                                  " is not implemented (patch, faceZone, sampledSurface and functionObjectSurface "
+                                  "are) and is not run");
         disabled_ = true;
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
@@ -591,12 +682,44 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::notices().ignored(file, scope + "/writeFields", "surfaceFieldValue does not write surface files");
+        io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
+    } else {
+        dict.findEntry("surfaceFormat");  // only used with writeFields true
     }
-    io::notices().ignored(dict, "surfaceFormat", "surfaceFieldValue does not write surface files");
 
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     std::vector<label> faces;
+    if (regionType == "functionObjectSurface") {
+        // A surface kept by a surfaces function object (store true), named
+        // <function object>.<surface>; the cell value on each face.
+        const auto it = host.functionObjectSurfaces.find(regionName);
+        if (it == host.functionObjectSurfaces.end()) {
+            io::notices().ignored(file, scope + "/name",
+                                  "surfaceFieldValue: no stored surface " + regionName +
+                                      " (a surfaces function object before this one, with store true, keeps it; "
+                                      "plane and cuttingPlane surfaces can be kept) and it is not run");
+            disabled_ = true;
+            for (const io::Entry* e : dict.entries()) e->markUsed();
+            return;
+        }
+        sampled_ = true;
+        const Host::StoredSurface& st = it->second;
+        cutCells_ = st.cells;
+        for (const Vec3& Sf : st.Sf) {
+            magSf_.push_back(static_cast<double>(mag(Sf)));
+            Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+            area_ += magSf_.back();
+        }
+        nFaces_ = st.nFaces;
+        area_ = parallel::sum(static_cast<scalar>(area_));
+        if (log_) {
+            host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n";
+            if (!weightField_.empty()) host.log() << "    weight field  = " << weightField_ << "\n";
+            host.log() << "\n\n";
+        }
+        return;
+    }
     if (regionType == "sampledSurface") {
         // A cuttingPlane cut as the surfaces function object cuts it, with
         // the cell value on each triangle (interpolate false).
@@ -784,13 +907,24 @@ void SurfaceFieldValue::write() {
     const std::size_t nf = magSf_.size();
     std::ostream& log = host_.log();
     DatFile& file = this->file("surfaceFieldValue");
-    std::vector<double> w;
+    // Weights (OpenFOAM v1912): w for the plain weighted operations and
+    // w |Sf| for the area ones; a vector weight field gives |w| and w . Sf.
+    std::vector<double> w, wA;
     if (!weightField_.empty()) {
         int nc = 0;
-        w = patchValues(weightField_, nc);
-        if (nc != 1) {
-            throw std::runtime_error("function object " + name_ + ": weightField " + weightField_ +
-                                     " is not a scalar field");
+        const std::vector<double> wv = patchValues(weightField_, nc);
+        if (nc != 1 && nc != 3) {
+            throw std::runtime_error("function object " + name_ + ": weightField " + weightField_ + " not found");
+        }
+        for (std::size_t f = 0; f < nf; ++f) {
+            if (nc == 1) {
+                w.push_back(wv[f]);
+                wA.push_back(wv[f] * magSf_[f]);
+            } else {
+                const double* x = &wv[3 * f];
+                w.push_back(std::sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]));
+                wA.push_back(x[0] * Sf_[3 * f] + x[1] * Sf_[3 * f + 1] + x[2] * Sf_[3 * f + 2]);
+            }
         }
     }
     struct Out {
@@ -808,12 +942,13 @@ void SurfaceFieldValue::write() {
             continue;
         }
         const bool normal = operation_ == "areaNormalAverage" || operation_ == "areaNormalIntegrate";
+        const bool uniformity = operation_ == "uniformity" || operation_ == "weightedUniformity";
         if (normal && nc != 3) {
             io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
                                   operation_ + " needs a vector field");
             continue;
         }
-        Out o{operation_ + "(" + field + ")", field, normal ? 1 : nc, {0, 0, 0}};
+        Out o{operation_ + "(" + field + ")", field, normal || uniformity ? 1 : nc, {0, 0, 0}};
         // Sums over this processor's faces (in face order), then over all.
         auto at = [&](std::size_t f, int c) {
             return x[f * static_cast<std::size_t>(nc) + static_cast<std::size_t>(c)];
@@ -827,6 +962,25 @@ void SurfaceFieldValue::write() {
                 }
                 o.v[c] = operation_ == "min" ? parallel::min(m) : parallel::max(m);
             }
+        } else if (uniformity) {
+            // 1 - sum |w a - mean |Sf|| / (2 |mean A|), a = x |Sf| (x . Sf for
+            // vectors), mean = sum w a / A, clipped to [0, 1].
+            std::vector<double> a(nf);
+            for (std::size_t f = 0; f < nf; ++f) {
+                a[f] = nc == 1 ? at(f, 0) * magSf_[f]
+                               : at(f, 0) * Sf_[3 * f] + at(f, 1) * Sf_[3 * f + 1] + at(f, 2) * Sf_[3 * f + 2];
+                if (!w.empty()) a[f] *= w[f];
+            }
+            double sumA = 0;
+            for (double x : a) sumA += x;
+            const double mean = parallel::sum(static_cast<scalar>(sumA)) / area_;
+            double numer = 0;
+            for (std::size_t f = 0; f < nf; ++f) numer += std::abs(a[f] - mean * magSf_[f]);
+            numer = parallel::sum(static_cast<scalar>(numer));
+            const double ui = 1 - numer / (2 * std::abs(mean * area_) + 1e-150);
+            o.v[0] = std::min(std::max(ui, 0.0), 1.0);
+            outs.push_back(o);  // independent of scaleFactor
+            continue;
         } else if (normal) {
             double num = 0;
             for (std::size_t f = 0; f < nf; ++f) {
@@ -839,6 +993,7 @@ void SurfaceFieldValue::write() {
                 double num = 0, den = 0;
                 for (std::size_t f = 0; f < nf; ++f) {
                     const double xf = at(f, c), A = magSf_[f], wf = w.empty() ? 1.0 : w[f];
+                    const double wAf = wA.empty() ? A : wA[f];
                     if (operation_ == "sum") {
                         num += xf;
                     } else if (operation_ == "sumMag") {
@@ -857,10 +1012,10 @@ void SurfaceFieldValue::write() {
                         num += wf * xf;
                         den += wf;
                     } else if (operation_ == "weightedAreaAverage") {
-                        num += wf * A * xf;
-                        den += wf * A;
+                        num += wAf * xf;
+                        den += wAf;
                     } else if (operation_ == "weightedAreaIntegrate") {
-                        num += wf * A * xf;
+                        num += wAf * xf;
                     }
                 }
                 num = parallel::sum(static_cast<scalar>(num));
@@ -897,6 +1052,8 @@ void SurfaceFieldValue::write() {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
     }
+    results_.clear();
+    for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.nc)});
     file.time(host_.timeName());
     for (const auto& o : outs) {
         if (o.nc == 1) {
@@ -1185,6 +1342,16 @@ void pressureKernel(label n, const scalar* p, const Vec3* U, const scalar* rho, 
         });
 }
 
+void isentropicKernel(label n, thermo::ThermoProperties props, const scalar* p, const Vec3* U, const scalar* rho,
+                      const scalar* T, scalar pRef, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar g = props.gamma(p[i], T[i]);
+            const scalar Ma2 = magSqr(U[i]) * rho[i] / (g * p[i]);
+            out[i] = pRef + p[i] * pow(1 + (g - 1) / 2 * Ma2, g / (g - 1));
+        });
+}
+
 }  // namespace
 
 DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
@@ -1206,11 +1373,14 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
     } else {
         pName_ = dict.getOrDefault<std::string>("p", "p");
         const std::string mode = dict.getOrDefault<std::string>("mode", "static");
-        static const char* modes[] = {"static", "total", "staticCoeff", "totalCoeff"};
+        static const char* modes[] = {"static", "total", "isentropic", "staticCoeff", "totalCoeff"};
         if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
             throw std::runtime_error(dict.path() + ": mode " + mode +
-                                     " (static, total, staticCoeff or totalCoeff; "
-                                     "isentropic modes need a compressible solver)");
+                                     " (static, total, isentropic, staticCoeff or totalCoeff)");
+        }
+        isentropic_ = mode == "isentropic";
+        if (isentropic_ && !host.thermo()) {
+            throw std::runtime_error(dict.path() + ": mode isentropic needs a thermophysical model");
         }
         total_ = mode.rfind("total", 0) == 0;
         coeff_ = mode.find("Coeff") != std::string::npos;
@@ -1235,7 +1405,10 @@ DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& d
             pInf_ = dict.get<double>("pInf");
             UInf_ = dict.get<Vec3>("UInf");
         }
-        const std::string def = std::string(total_ ? "total(" : "static(") + pName_ + ")" + (coeff_ ? "_coeff" : "");
+        const std::string def = std::string(isentropic_ ? "isentropic("
+                                            : total_    ? "total("
+                                                        : "static(") +
+                                pName_ + ")" + (coeff_ ? "_coeff" : "");
         resultName_ = dict.getOrDefault<std::string>("result", def);
         io::notices().ignored(dict, "hydroStaticMode", "pressure: no hydrostatic contribution (incompressible)");
         io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
@@ -1271,6 +1444,20 @@ void DerivedField::execute() {
     }
     const fv::volScalarField* p = host_.findScalarField(pName_);
     if (!p) throw std::runtime_error("function object " + name_ + ": pressure field " + pName_ + " not found");
+    if (isentropic_) {
+        // p (1 + (gamma-1)/2 Ma^2)^(gamma/(gamma-1)) + pRef, Ma = |U| / sqrt(gamma p / rho)
+        // with the thermodynamic density (OpenFOAM v1912).
+        const thermo::FluidThermo& th = *host_.thermo();
+        fv::volScalarField rho(host_.context(), "thermo:rho", scalar(0), "calculated");
+        th.rho(rho);
+        isentropicKernel(out.internal().size(), th.properties(), p->internal().data(), U.internal().data(),
+                         rho.internal().data(), th.T().internal().data(), static_cast<scalar>(pRef_),
+                         out.internal().data());
+        isentropicKernel(out.boundary().size(), th.properties(), p->boundary().data(), U.boundary().data(),
+                         rho.boundary().data(), th.T().boundary().data(), static_cast<scalar>(pRef_),
+                         out.boundary().data());
+        return;
+    }
     // Incompressible: rhoInf (p + 0.5|U|^2 [total]) + pRef. Compressible:
     // p + 0.5 rho |U|^2 [total] + pRef, rho the field or rhoInf.
     const bool comp = host_.compressible();

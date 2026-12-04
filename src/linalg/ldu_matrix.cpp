@@ -68,15 +68,47 @@ void LduMatrix::cacheRowValues() const {
 }
 
 void LduMatrix::cacheSweepValues() const {
-    cacheRowValues();
-    if (ellValuesValid_) return;
+    if (ellValuesValid_) {
+        cacheRowValues();
+        return;
+    }
     const Coloring& col = addr_->coloring();
-    if (ellValues_.size() != col.nEll) ellValues_ = Array<scalar>(col.nEll);
-    const scalar* rv = rowValues_.data();
-    const label* src = col.ellSrc.data();
+    if (ellValues_.size() != col.nEll) {
+        ellValues_ = Array<scalar>(col.nEll);
+        fill(ellValues_.span(), 0);  // padding elements, never written again
+    }
     scalar* ev = ellValues_.data();
-    parallel_for(col.nEll, VELA_LAMBDA(label q) { ev[q] = src[q] >= 0 ? rv[src[q]] : scalar(0); });
-    ellValuesValid_ = true;
+    if (rowValuesValid_) {
+        const scalar* rv = rowValues_.data();
+        const label* src = col.ellSrc.data();
+        parallel_for(
+            col.nEll, VELA_LAMBDA(label q) {
+                if (src[q] >= 0) ev[q] = rv[src[q]];
+            });
+        ellValuesValid_ = true;
+        return;
+    }
+    // Both caches in one pass over the rows in colour order: each
+    // coefficient is computed once (as rowCoeff computes it) and stored in
+    // its row entry and its colour-ordered element.
+    if (rowValues_.size() != addr_->nEntries()) rowValues_ = Array<scalar>(addr_->nEntries());
+    const LduMatrixView A = view();  // rowValues not valid yet: raw coefficients
+    scalar* rv = rowValues_.data();
+    const label* cells = col.cells.data();
+    const label* es = col.ellStart.data();
+    const label* el = col.ellLen.data();
+    parallel_for(
+        A.addr.nCells, VELA_LAMBDA(label p) {
+            const label k0 = A.addr.rowOffsets[cells[p]];
+            label q = es[p];
+            const label len = el[p];
+            for (label e = 0; e < len; ++e, q += Coloring::ellSlice) {
+                const scalar a = A.rowCoeff(k0 + e);
+                rv[k0 + e] = a;
+                ev[q] = a;
+            }
+        });
+    rowValuesValid_ = ellValuesValid_ = true;
 }
 
 void LduMatrix::negSumDiag() {
@@ -85,7 +117,7 @@ void LduMatrix::negSumDiag() {
     // and the neighbour of lower entries (subtract upper). Interface entries
     // subtract their face's lower coefficient from their own row, as the
     // owner side of an internal face (the ghost side has no row); entries of
-    // a face with several donors share it by their weights.
+    // a face with several donors share it by their weights (rowDiagShare).
     const LduMatrixView A = view();
     scalar* d = diag_.data();
     parallel_for(
@@ -93,7 +125,7 @@ void LduMatrix::negSumDiag() {
             scalar s = 0;
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
                 const label e = A.addr.rowEntries[k];
-                s += e >= 0 ? A.lower[e] * A.addr.rowWeight(k) : A.upper[~e];
+                s += e >= 0 ? A.lower[e] * A.addr.rowDiagShare(k) : A.upper[~e];
             }
             d[c] -= s;
         });

@@ -19,6 +19,7 @@
 // maxima) come back to the host.
 
 #include <fstream>
+#include <functional>
 #include <iosfwd>
 #include <map>
 #include <memory>
@@ -79,6 +80,27 @@ public:
     // The fluid's thermophysical state in compressible solvers (T, psi, mu,
     // alpha), or null.
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
+    // -postProcess: fields are read from time directories, nothing is solved.
+    virtual bool postProcessing() const { return false; }
+    // Ends the run. now: after this time step, writing the fields
+    // (runTimeControl). writeNow / noWriteNow: after the next time step,
+    // with or without writing the fields; nextWrite: at the next write time
+    // (abort, as OpenFOAM's Time::stopAt).
+    enum class StopAt { now, writeNow, noWriteNow, nextWrite };
+    virtual void requestStop(StopAt /*when*/ = StopAt::now) {}
+    // Every time step size the solver sets is replaced by f(time)
+    // (setTimeStep).
+    virtual void setDeltaTFunction(std::function<double(double)> /*f*/) {}
+    // True for a field whose old-time level the solver keeps (one with a
+    // time derivative in its equations). OpenFOAM makes the old time of any
+    // other field when it is first asked for, so its first ddt is zero.
+    virtual bool keepsOldTime(const std::string& /*name*/) const { return false; }
+    // Compressible solvers: the density and dynamic viscosity fields, and
+    // fvm::ddt(rho, psi) added to a scalar equation (the solver's ddt
+    // scheme and old density levels).
+    virtual const fv::volScalarField* rho() const { return nullptr; }
+    virtual const fv::volScalarField* mu() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function
@@ -87,6 +109,15 @@ public:
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
     std::map<std::string, io::DimensionSet> functionObjectDimensions;
+    // Surfaces kept by the surfaces function object (store true), as
+    // "<function object>.<surface>", for surfaceFieldValue's regionType
+    // functionObjectSurface: one polygon per cut cell (this processor's).
+    struct StoredSurface {
+        std::vector<label> cells;  // cut cell of each face
+        std::vector<Vec3> Sf;      // area vector of each face
+        long long nFaces = 0;      // faces OpenFOAM reports (triangles when triangulated), all processors
+    };
+    std::map<std::string, StoredSurface> functionObjectSurfaces;
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).
@@ -161,6 +192,14 @@ public:
     virtual void write() {}
     // Called once after the last time step.
     virtual void end() {}
+    // Called after every completed time step, once all objects have
+    // executed and written (old-time levels of ddt).
+    virtual void afterStep() {}
+    // Values of the last write by field (surfaceFieldValue, volFieldValue),
+    // for fieldValueDelta: one or three components.
+    const std::vector<std::pair<std::string, std::vector<double>>>& results() const { return results_; }
+    // Made by another function object (fieldValueDelta's regions).
+    void setNested() { nested_ = true; }
     // Fields the solver writes with its own fields at write times
     // (scalarTransport's field).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
@@ -195,6 +234,8 @@ protected:
     std::string name_;
     io::Dictionary dict_;
     bool log_ = true;
+    bool nested_ = false;
+    std::vector<std::pair<std::string, std::vector<double>>> results_;
 
 private:
     std::map<std::string, std::unique_ptr<DatFile>> files_;

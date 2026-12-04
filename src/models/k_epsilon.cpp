@@ -25,6 +25,57 @@ using detail::maxS;
 using detail::minS;
 using detail::readModelField;
 
+namespace {
+
+// OpenFOAM ROOTVSMALL and GREAT.
+constexpr scalar kRootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
+constexpr scalar kGreatWf = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+
+// nutUBlendedWallFunction::calcUTau on one face, from the wall nut nutw.
+VELA_HD inline scalar blendedUTau(scalar nutw, scalar nu, scalar magGradU, scalar magUp, scalar y, scalar nExp,
+                                  scalar kappa, scalar E) {
+    scalar ut = std::sqrt((nutw + nu) * magGradU);
+    if (std::abs(ut) > kRootVSmall) {
+        scalar error = kGreatWf;
+        int iter = 0;
+        while (iter++ < 10 && error > scalar(0.001)) {
+            const scalar yPlus = y * ut / nu;
+            const scalar uTauVis = magUp / yPlus;
+            const scalar uTauLog = kappa * magUp / std::log(E * yPlus);
+            const scalar utNew = std::pow(std::pow(uTauVis, nExp) + std::pow(uTauLog, nExp), scalar(1.0) / nExp);
+            error = std::abs(ut - utNew) / (ut + kRootVSmall);
+            ut = scalar(0.5) * (ut + utNew);
+        }
+    }
+    return ut;
+}
+
+// nutUSpaldingWallFunction::calcUTau on one face, from the wall nut nutw:
+// Spalding's law y+ = u+ + (exp(kappa u+) - 1 - kappa u+ - (kappa u+)^2/2
+// - (kappa u+)^3/6)/E solved for u_tau by Newton's method.
+VELA_HD inline scalar spaldingUTau(scalar nutw, scalar nu, scalar magGradU, scalar magUp, scalar y, label maxIter,
+                                   scalar kappa, scalar E) {
+    scalar ut = std::sqrt((nutw + nu) * magGradU);
+    scalar uTau = 0;
+    if (kRootVSmall < ut) {
+        label iter = 0;
+        scalar err;
+        do {
+            const scalar kUu = minS(kappa * magUp / ut, scalar(50));
+            const scalar fkUu = std::exp(kUu) - 1 - kUu * (1 + scalar(0.5) * kUu);
+            const scalar fn = -ut * y / nu + magUp / ut + (fkUu - kUu * kUu * kUu / scalar(6)) / E;
+            const scalar df = y / nu + magUp / (ut * ut) + kUu * fkUu / (E * ut);
+            const scalar utNew = ut + fn / df;
+            err = std::abs((ut - utNew) / ut);
+            ut = utNew;
+        } while (ut > kRootVSmall && err > scalar(0.01) && ++iter < maxIter);
+        uTau = maxS(scalar(0), ut);
+    }
+    return uTau;
+}
+
+}  // namespace
+
 // ================================================================ base
 
 EddyViscosity::EddyViscosity(const ModelContext& mc)
@@ -238,6 +289,24 @@ void EddyViscosity::fixPatchValues(fv::volScalarField& f, label patchi) {
     parallel_for(mp->size(), VELA_LAMBDA(label i) { rv[i] = b[i]; });
 }
 
+void EddyViscosity::fixNutPatchValues() {
+    for (label i = 0; i < nut_.nPatches(); ++i) {
+        const std::string& t = static_cast<std::size_t>(i) < nutData_.patches.size()
+                                   ? nutData_.patches[static_cast<std::size_t>(i)].type
+                                   : std::string();
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&nut_.patchField(i));
+        const bool userFixed = mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::fixedValue &&
+                               t.find("WallFunction") == std::string::npos && t != "calculated" && !t.empty();
+        if (!userFixed) {
+            fixPatchValues(nut_, i);
+            continue;
+        }
+        const scalar* rv = mp->refValue().data();
+        scalar* b = nut_.boundary().data() + mp->boundaryStart();
+        parallel_for(mp->size(), VELA_LAMBDA(label j) { b[j] = rv[j]; });
+    }
+}
+
 void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vector<label>& patches) {
     const FvMeshView m = k.context().mesh().view();
     const scalar* ki = k.internal().data();
@@ -346,26 +415,66 @@ void EddyViscosity::nutUSpaldingWallFunction(label patchi) {
             const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
             const scalar magUp = mag(Ui[c] - Ub[b]);
             const scalar yb = y[b];
-            // Spalding's law y+ = u+ + (exp(kappa u+) - 1 - kappa u+ - (kappa u+)^2/2
-            // - (kappa u+)^3/6)/E solved for u_tau by Newton's method.
-            scalar ut = std::sqrt((old[i] + nu) * magGradU);
-            scalar uTau = 0;
-            if (rootVSmall < ut) {
-                label iter = 0;
-                scalar err;
-                do {
-                    const scalar kUu = minS(kappa * magUp / ut, scalar(50));
-                    const scalar fkUu = std::exp(kUu) - 1 - kUu * (1 + scalar(0.5) * kUu);
-                    const scalar fn = -ut * yb / nu + magUp / ut + (fkUu - kUu * kUu * kUu / scalar(6)) / E;
-                    const scalar df = yb / nu + magUp / (ut * ut) + kUu * fkUu / (E * ut);
-                    const scalar utNew = ut + fn / df;
-                    err = std::abs((ut - utNew) / ut);
-                    ut = utNew;
-                } while (ut > rootVSmall && err > scalar(0.01) && ++iter < mi[b]);
-                uTau = maxS(scalar(0), ut);
-            }
+            const scalar uTau = spaldingUTau(old[i], nu, magGradU, magUp, yb, mi[b], kappa, E);
             nb[b] = maxS(scalar(0), uTau * uTau / (magGradU + rootVSmall) - nu);
         });
+}
+
+bool EddyViscosity::wallFunctionYPlus(label patchi, scalar* out) const {
+    constexpr int kNutk = 0, kLowRe = 1, kBlended = 2, kSpalding = 3;
+    int mode;
+    auto has = [patchi](const std::vector<label>& v) {
+        for (label p : v)
+            if (p == patchi) return true;
+        return false;
+    };
+    if (has(nutkPatches_)) {
+        mode = kNutk;
+    } else if (has(nutLowRePatches_)) {
+        mode = kLowRe;
+    } else if (has(nutUBlendedPatches_)) {
+        mode = kBlended;
+    } else if (has(nutUSpaldingPatches_)) {
+        mode = kSpalding;
+    } else {
+        return false;
+    }
+    const fv::volScalarField* k = mode == kNutk ? findField("k") : nullptr;
+    if (mode == kNutk && !k) return false;
+    const FvMeshView m = nut_.context().mesh().view();
+    const Patch& p = nut_.context().patches()[patchi];
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const scalar nu0 = nu_, kappa = wf_.kappa, E = wf_.E;
+    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25));
+    const scalar* vf = nuFaces();
+    const scalar* y = wall_.y.data();
+    const scalar* bn = nutBlendN_.data();
+    const label* mi = nutMaxIter_.data();
+    const scalar* ki = k ? k->internal().data() : nullptr;
+    const scalar* nb = nut_.boundary().data();  // the current wall nut
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar nu = vf ? vf[b] : nu0;
+            if (mode == kNutk) {
+                out[b] = Cmu25 * y[b] * std::sqrt(ki[c]) / nu;
+                return;
+            }
+            const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+            if (mode == kLowRe) {
+                out[b] = y[b] * std::sqrt(nu * magGradU) / nu;
+            } else if (mode == kBlended) {
+                const Vec3 n = m.Sf[f] / m.magSf[f];
+                Vec3 Up = Ui[c] - Ub[b];
+                Up = Up - n * dot(n, Up);
+                out[b] = y[b] * blendedUTau(nb[b], nu, magGradU, mag(Up), y[b], bn[b], kappa, E) / nu;
+            } else {
+                out[b] = y[b] * spaldingUTau(nb[b], nu, magGradU, mag(Ui[c] - Ub[b]), y[b], mi[b], kappa, E) / nu;
+            }
+        });
+    return true;
 }
 
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals) {
@@ -407,7 +516,6 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
     const scalar* vf = nuFaces();
     // OpenFOAM ROOTVSMALL and GREAT.
     const scalar rootVSmall = sizeof(scalar) == 4 ? scalar(1e-18) : scalar(1e-150);
-    const scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
     const scalar* y = wall_.y.data();
     const scalar* bn = nutBlendN_.data();
     const scalar* old = mp->refValue().data();  // nut_w from the last update
@@ -424,21 +532,7 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
             Up = Up - n * dot(n, Up);
             const scalar magUp = mag(Up);
             const scalar nExp = bn[b];
-            // nutUBlendedWallFunction::calcUTau
-            scalar ut = std::sqrt((old[i] + nu) * magGradU);
-            if (std::abs(ut) > rootVSmall) {
-                scalar error = great;
-                int iter = 0;
-                while (iter++ < 10 && error > scalar(0.001)) {
-                    const scalar yPlus = y[b] * ut / nu;
-                    const scalar uTauVis = magUp / yPlus;
-                    const scalar uTauLog = kappa * magUp / std::log(E * yPlus);
-                    const scalar utNew =
-                        std::pow(std::pow(uTauVis, nExp) + std::pow(uTauLog, nExp), scalar(1.0) / nExp);
-                    error = std::abs(ut - utNew) / (ut + rootVSmall);
-                    ut = scalar(0.5) * (ut + utNew);
-                }
-            }
+            const scalar ut = blendedUTau(old[i], nu, magGradU, magUp, y[b], nExp, kappa, E);
             const scalar r = ut * ut / (magGradU + rootVSmall) - nu;
             nb[b] = r > 0 ? r : scalar(0);
         });
@@ -491,6 +585,7 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
     const label* faces = wall.wallFaces.data();
     scalar* ei = epsilon.internal().data();
     scalar* g = G.data();
+    const scalar* fw = wall.faceWeight.empty() ? nullptr : wall.faceWeight.data();
     parallel_for(
         wall.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -505,15 +600,18 @@ void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, sca
                 eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
                 gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
             }
-            ei[c] = eps;
-            g[c] = gc;
+            applyWallFaceWeights(fw, faces, off[i], off[i + 1], eps, gc, ei[c], g[c]);
         });
-    // Wall-face values follow the cell values.
+    // Wall-face values follow the cell values (weighted faces only where
+    // they act).
     scalar* eb = epsilon.boundary().data();
     for (label pi : patches) {
         const Patch& p = k.context().patches()[pi];
         const label start = p.start, bstart = p.start - m.nInternalFaces;
-        parallel_for(p.size, VELA_LAMBDA(label i) { eb[bstart + i] = ei[m.owner[start + i]]; });
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) eb[bstart + i] = ei[m.owner[start + i]];
+            });
         EddyViscosity::fixPatchValues(epsilon, pi);
     }
 }
@@ -590,7 +688,7 @@ void KEpsilon::correctNut() {
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
     // nut = ...; nut.correctBoundaryConditions().
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

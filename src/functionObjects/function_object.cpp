@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <ctime>
 #include <filesystem>
+#include <functional>
 #include <ostream>
 #include <regex>
 #include <stdexcept>
@@ -176,6 +177,19 @@ void DatFile::endRow() { os_ << std::endl; }
 FunctionObject::FunctionObject(Host& host, std::string name, const io::Dictionary& dict)
     : host_(host), name_(std::move(name)), dict_(dict) {
     log_ = dict.getOrDefault<bool>("log", true);
+    // Entries named _<name> are templates for ${_<name>} substitutions (as
+    // in the v1912 tutorials): OpenFOAM never reads them, so neither do we.
+    const std::function<void(const io::Dictionary&)> markAll = [&](const io::Dictionary& d) {
+        for (const io::Entry* e : d.entries()) {
+            e->markUsed();
+            if (e->isDict()) markAll(e->dict());
+        }
+    };
+    for (const io::Entry* e : dict.entries()) {
+        if (e->keyword().empty() || e->keyword()[0] != '_') continue;
+        e->markUsed();
+        if (e->isDict()) markAll(e->dict());
+    }
 }
 
 std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>& names) const {
@@ -355,6 +369,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectScalars.clear();
     host_.functionObjectVectors.clear();
     host_.functionObjectDimensions.clear();
+    host_.functionObjectSurfaces.clear();
 }
 
 void FunctionObjectList::execute() {
@@ -364,6 +379,7 @@ void FunctionObjectList::execute() {
         if (it->executeControl.check(host_)) it->fo->execute();
         if (it->writeControl.check(host_)) it->fo->write();
     }
+    for (auto& it : items_) it->fo->afterStep();
 }
 
 void FunctionObjectList::end() {
@@ -386,34 +402,58 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 
 std::vector<std::string> availableTypes() {
     std::vector<std::string> t = {"CourantNo",
+                                  "DESModelRegions",
                                   "Lambda2",
                                   "MachNo",
                                   "PecletNo",
                                   "Q",
+                                  "abort",
                                   "add",
                                   "components",
+                                  "continuityError",
+                                  "ddt",
+                                  "ddt2",
+                                  "derivedFields",
                                   "div",
                                   "enstrophy",
                                   "fieldAverage",
+                                  "fieldCoordinateSystemTransform",
+                                  "fieldExtents",
                                   "fieldMinMax",
+                                  "fieldValueDelta",
+                                  "flux",
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
                                   "grad",
+                                  "heatTransferCoeff",
+                                  "histogram",
                                   "lambVector",
+                                  "limitFields",
+                                  "patchProbes",
                                   "mag",
                                   "magSqr",
+                                  "momentum",
                                   "pressure",
                                   "probes",
+                                  "processorField",
+                                  "proudmanAcousticPower",
                                   "readFields",
+                                  "removeRegisteredObject",
+                                  "reference",
                                   "residuals",
+                                  "runTimeControl",
                                   "scalarTransport",
+                                  "setTimeStep",
                                   "sets",
                                   "solverInfo",
                                   "streamLine",
                                   "subtract",
                                   "surfaceFieldValue",
+                                  "surfaceInterpolate",
                                   "surfaces",
+                                  "timeActivatedFileUpdate",
+                                  "timeInfo",
                                   "turbulenceFields",
                                   "volFieldValue",
                                   "vorticity",
@@ -422,12 +462,38 @@ std::vector<std::string> availableTypes() {
                                   "writeCellCentres",
                                   "writeCellVolumes",
                                   "writeObjects",
-                                  "yPlus"};
+                                  "yPlus",
+                                  "zeroGradient"};
     return t;
 }
 
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
                                        const io::Dictionary& dict) {
+    if (type == "patchProbes") return std::make_unique<Probes>(host, name, dict, true);
+    if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
+    if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
+    if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
+    if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
+    if (type == "reference") return std::make_unique<Reference>(host, name, dict);
+    if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
+    if (type == "abort") return std::make_unique<Abort>(host, name, dict);
+    if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "fieldCoordinateSystemTransform")
+        return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
+    if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
+    if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
+    if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
+    if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
+    if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
+    if (type == "removeRegisteredObject") return std::make_unique<RemoveRegisteredObject>(host, name, dict);
+    if (type == "fieldValueDelta") return std::make_unique<FieldValueDelta>(host, name, dict);
+    if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
+    if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
+    if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);
+    if (type == "surfaceInterpolate") return std::make_unique<SurfaceInterpolate>(host, name, dict);
+    if (type == "flux") return std::make_unique<Flux>(host, name, dict);
+    if (type == "continuityError") return std::make_unique<ContinuityError>(host, name, dict);
+    if (type == "timeInfo") return std::make_unique<TimeInfo>(host, name, dict);
     if (type == "forces") return std::make_unique<Forces>(host, name, dict, false);
     if (type == "forceCoeffs") return std::make_unique<Forces>(host, name, dict, true);
     if (type == "scalarTransport") return std::make_unique<ScalarTransport>(host, name, dict);
@@ -461,6 +527,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "Lambda2") return std::make_unique<FieldOperation>(host, name, dict, FO::Lambda2);
     if (type == "PecletNo") return std::make_unique<PecletNo>(host, name, dict);
     if (type == "MachNo") return std::make_unique<FieldOperation>(host, name, dict, FO::MachNo);
+    if (type == "derivedFields") return std::make_unique<FieldOperation>(host, name, dict, FO::derivedFields);
     if (type == "flowType") return std::make_unique<FieldOperation>(host, name, dict, FO::flowType);
     if (type == "lambVector") return std::make_unique<FieldOperation>(host, name, dict, FO::lambVector);
     if (type == "writeCellCentres") return std::make_unique<FieldOperation>(host, name, dict, FO::cellCentres);

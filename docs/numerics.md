@@ -49,10 +49,9 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   first step is Euler, later steps use the coefficient 1 + psi and keep the
   stored old-time derivative of each field (`ddt0`), so the momentum
   equation matches OpenFOAM to round-off. The `ddtCorr` flux correction in
-  the pressure equation is approximated (a notice says so): with
-  `CrankNicolson 0.9` on the cavity, p differs from OpenFOAM by about 5e-4
-  of its maximum while the flow develops, and the difference fades as it
-  becomes steady.
+  the pressure equation keeps OpenFOAM's off-centred history of U and phi,
+  advanced on every pressure corrector, so U, p and phi match OpenFOAM to
+  round-off as well (1e-12 on the developing cavity flow).
 
 ## Boundary conditions
 
@@ -60,25 +59,28 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`, `wedge`, `cyclic` and `cyclicAMI` (translational or rotational, see
+`symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
 wall functions of the turbulence models, and `processor` in decomposed runs
 ([parallel.md](parallel.md)). Other coupled types
-(`cyclicACMI`, `cyclicSlip`, ...) are refused by name.
+(`cyclicSlip`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
   polynomial, sine, square, ramps; `fv/function1.hpp`).
-- `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate` (with
-  `rhoInlet`), as a Function1 of time, optional `extrapolateProfile`.
+- `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
+  Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
+  the density field named by `rho` (default rho) in the compressible
+  solvers, else the constant `rhoInlet`.
 - `surfaceNormalFixedValue`: `refValue` along the face normal, optional
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
-  (kinematic form; the compressible `psi` form is refused).
+  (kinematic form; compressible forms in docs/compressible.md).
+  `uniformTotalPressure` is the same with `p0` a Function1 of time.
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset
@@ -144,8 +146,17 @@ These change iteration counts slightly but not the converged solution:
    hex meshes) and sweeps one colour at a time in parallel.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
-   levels). Faces are weighted by their area (`agglomerator faceAreaPair`,
-   the default, as in OpenFOAM) or by matrix-coefficient magnitude
+   levels). Faces are weighted as OpenFOAM's `faceAreaPair` (the default)
+   weighs them, |Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|: the square root of the
+   area, with a slight preference by direction that breaks ties between
+   faces of equal area (without it the face order decides, and on uniform
+   block meshes the aggregates come out shaped differently from
+   OpenFOAM's; the squareBend tutorial's loosely solved epsilon went
+   negative and the run stopped). `faceAreaWeights magnitude` in a GAMG
+   solver dictionary (a VelaCFD extension; `VELA_GAMG_FACE_WEIGHTS=magnitude`
+   for every GAMG solve) uses the plain areas |Sf| instead, as VelaCFD did
+   before: on pimpleFoam pitzDaily (110k cells) that needs about 20% fewer
+   p V-cycles. Or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
@@ -183,7 +194,12 @@ These change iteration counts slightly but not the converged solution:
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer
    updated, so every component gets exactly the result and iteration count
-   of a separate solve.
+   of a separate solve. With GAMG, the components share the coarse
+   off-diagonal coefficients (only the coarse diagonals and the coarsest
+   inverse are recomputed per component), their initial residuals come
+   from one pair of reductions, and their device loops are queued back to
+   back with one copy of the results at the end; each component still gets
+   exactly the result of a separate solve.
 4. **Device-resident solver loops.** GAMG (with a dense coarsest level),
    PCG (any preconditioner that never waits for the host) and the
    Gauss-Seidel `smoothSolver` keep every scalar of their iteration
@@ -192,7 +208,16 @@ These change iteration counts slightly but not the converged solution:
    whole loop is one CUDA graph with a conditional while node; with older
    CUDA, the CPU backend or `VELA_PROFILE=3` the host runs the same body and
    reads a flag after each iteration. Arithmetic and reduction order are
-   those of the host loops, so logs are identical.
+   those of the host loops, so logs are identical. PCG on systems of at
+   most 2560 cells (without coupled or processor patches) runs the whole
+   solve as one single-block kernel instead: the preconditioned residual
+   and the direction stay in shared memory in colour order, the matrix is
+   read in its colour-ordered ELL layout, and the sums are taken in
+   exactly the order of the multi-kernel reductions, with each multiply-add
+   rounded as the multi-kernel kernels round it, so the results are the
+   same bit for bit (about 10 µs per iteration instead of 13-56 µs on an
+   A100). `VELA_PCG_FUSE_CELLS` sets the size limit (0 turns it off; off on
+   the CPU backend, where the OpenMP reduction order differs).
 5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 

@@ -171,7 +171,7 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     } else if (mode == "cellSet") {
         const std::string sn = dict.get<std::string>("cellSet");
         host.log << "    - selecting cells using cellSet " << sn << "\n";
-        const fs::path p = fs::path(io::polyMeshDir(host.caseDir)) / "sets" / sn;
+        const fs::path p = fs::path(io::polyMeshDir(host.caseDir, host.region)) / "sets" / sn;
         if (!fs::exists(p) && !fs::exists(p.string() + ".gz"))
             throw std::runtime_error(dict.path() + ": cellSet file " + p.string() + " not found");
         cells = io::readSetLabels(p.string());
@@ -515,7 +515,8 @@ public:
         }
         coeffs().readIfPresent("relaxation", relaxation_);
         flowDir_ = Ubar_ / mag(Ubar_);
-        const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
+        const fs::path props =
+            fs::path(host.caseDir) / host.startTime / host.region / "uniform" / (name_ + "Properties");
         if (fs::exists(props)) {
             io::ParseOptions po;
             po.caseDir = host.caseDir;
@@ -599,23 +600,28 @@ std::vector<std::string> supportedFvOptionTypes() {
             "buoyancyEnergy",
             "viscousDissipation",
             "scalarCodedSource",
-            "vectorCodedSource"};
+            "vectorCodedSource",
+            "jouleHeatingSource"};
 }
 
 FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
-    const fs::path c(host.caseDir);
-    std::string file;
-    for (const char* f : {"constant/fvOptions", "system/fvOptions"}) {
-        if (fs::exists(c / f)) {
-            file = f;
+    // constant/fvOptions, else system/fvOptions (in a region's directories
+    // for multi-region cases; OpenFOAM's log names the file without them).
+    std::string file, path;
+    for (const char* top : {"constant", "system"}) {
+        if (fs::exists(host.dir(top) + "/fvOptions")) {
+            file = std::string(top) + "/fvOptions";
+            path = host.dir(top) + "/fvOptions";
             break;
         }
     }
     if (file.empty()) return;
     io::ParseOptions po;
     po.caseDir = host.caseDir;
-    dict_ = io::readDictionary((c / file).string(), po);
-    io::notices().watch(dict_, file);
+    dict_ = io::readDictionary(path, po);
+    const std::string where =
+        host.region.empty() ? file : file.substr(0, file.find('/')) + "/" + host.region + "/fvOptions";
+    io::notices().watch(dict_, where);
     host_.log << "Creating finite volume options from \"" << file << "\"\n\n";
     for (const io::Entry* e : dict_.entries()) {
         if (!e->isDict()) continue;
@@ -626,7 +632,13 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         host_.log << "    Source: " << e->keyword() << "\n";
         std::unique_ptr<FvOption> o;
         const std::string& n = e->keyword();
-        if (type == "scalarSemiImplicitSource") {
+        if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
+        if (o) {
+        } else if (type == "jouleHeatingSource") {
+            io::refuse("fvOptions", where + ": " + n +
+                                        ": jouleHeatingSource is supported in the solid regions of "
+                                        "chtMultiRegion cases");
+        } else if (type == "scalarSemiImplicitSource") {
             o = std::make_unique<SemiImplicitSource<scalar>>(n, type, d, host_);
         } else if (type == "vectorSemiImplicitSource") {
             o = std::make_unique<SemiImplicitSource<Vec3>>(n, type, d, host_);
@@ -647,7 +659,7 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         if (!o) {
             std::string list;
             for (const auto& t : supportedFvOptionTypes()) list += (list.empty() ? "" : ", ") + t;
-            io::refuse("fvOptions", file + ": " + n + " has type " + type +
+            io::refuse("fvOptions", where + ": " + n + " has type " + type +
                                         ", which VelaCFD does not implement (supported: " + list + ")");
         }
         options_.push_back(std::move(o));
@@ -658,7 +670,7 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         gravity = gravity || o->type() == "buoyancyForce";
     }
     if (accel && gravity) {
-        io::refuse("fvOptions", file +
+        io::refuse("fvOptions", where +
                                     ": tabulatedAccelerationSource with buoyancyForce is not supported (OpenFOAM "
                                     "then moves gravity, which needs the buoyant solvers' hRef)");
     }
@@ -711,6 +723,14 @@ void FvOptions::correct(volScalarField& psi) {
 
 void FvOptions::write(const std::string& timeDir) const {
     for (const auto& o : options_) o->write(timeDir);
+}
+
+std::vector<io::FieldData> FvOptions::writeData() const {
+    std::vector<io::FieldData> out;
+    for (const auto& o : options_) {
+        for (auto& d : o->writeData()) out.push_back(std::move(d));
+    }
+    return out;
 }
 
 std::vector<const volVectorField*> FvOptions::outputFields() const {

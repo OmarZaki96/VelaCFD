@@ -25,6 +25,8 @@
 // cell factors are copied to the ghosts between the two halves of a sweep.
 // The density is one and the explicit sources are zero (interFoam).
 
+#include <vector>
+
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 
@@ -44,9 +46,12 @@ Controls readControls(const io::Dictionary& solverDict, bool corrector);
 // psiMax, psiMin): limits phiCorr in place (outflow boundary faces, where
 // phi + phiCorr > 0, are limited as well) and applies it to psi.
 // rDeltaTc, when given, holds a per-cell 1/deltaT (local time stepping)
-// that replaces rDeltaT.
+// that replaces rDeltaT. Sp and Su, when given, are the per-cell implicit
+// and explicit sources of the transported quantity (OpenFOAM's Sp, Su:
+// psi = (psi rDeltaT + Su - div(phiCorr))/(rDeltaT - Sp)); null is zero.
 void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
-             scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc = nullptr);
+             scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc = nullptr,
+             const scalar* Sp = nullptr, const scalar* Su = nullptr);
 
 // Explicit form, OpenFOAM's MULES::explicitSolve(rho = 1, psi, phi, phiPsi,
 // psiMax, psiMin) with psi.oldTime() = psi0: replaces phiPsi by the limited
@@ -54,6 +59,23 @@ void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi,
 // psi = psi0 - dt div(phiPsi).
 void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
                    surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
-                   const scalar* rDeltaTc = nullptr);
+                   const scalar* rDeltaTc = nullptr, const scalar* Sp = nullptr, const scalar* Su = nullptr);
+
+// OpenFOAM's MULES::limit(rDeltaT, rho = 1, psi, phi, phiPsi, Sp = 0,
+// Su = 0, psiMax, psiMin, returnCorr = true) with psi.oldTime() = psi0:
+// replaces the high-order flux phiPsi by its limited correction
+// lambda (phiPsi - phiBD), phiBD the upwind flux of psi on internal faces
+// and phiPsi itself on boundary faces (where the correction is zero).
+void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c);
+
+// OpenFOAM's MULES::limitSum for N corrections: on each face, the
+// corrections of the sign that dominates are scaled so that they sum to
+// zero.
+void limitSum(const std::vector<surfaceScalarField*>& phiCorrs);
+
+// OpenFOAM's three-argument MULES::explicitSolve(rho = 1, psi, phiPsi),
+// unlimited: psi = psi0 - dt div(phiPsi), then the boundary conditions.
+void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi);
 
 }  // namespace vela::fv::mules

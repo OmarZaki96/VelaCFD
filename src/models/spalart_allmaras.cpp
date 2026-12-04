@@ -87,7 +87,7 @@ void SpalartAllmaras::correctNut() {
             nb[b] = v.boundaryActive[b] != 0 ? tb[b] * fv1(tb[b] / (vf ? vf[b] : nu), Cv1) : scalar(0);
         });
     nutWallFunctions(kZero_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -139,6 +139,8 @@ void SpalartAllmaras::correct(bool finalIter) {
         parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + (vf ? vf[b] : nu)) * rs; });
     }
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
+    rhoScale(su);
+    rhoScale(sp);
     eqn.addSp(sp);
     eqn.addSource(su, 1);
     relax(eqn, finalIter);

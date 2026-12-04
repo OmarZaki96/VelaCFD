@@ -13,8 +13,11 @@
 // testing on machines without a GPU.
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -225,6 +228,15 @@ struct MaxOp {
 #endif
 
 namespace detail {
+// The current stream as an opaque handle (null on the CPU backend).
+inline void* streamHandle() {
+#if defined(VELA_ENABLE_CUDA)
+    return currentStream();
+#else
+    return nullptr;
+#endif
+}
+
 inline bool capturing() {
 #if defined(VELA_ENABLE_CUDA)
     return currentStream() != nullptr;
@@ -420,6 +432,30 @@ VELA_LAUNCH_INLINE T parallel_max(label n, F f, T init) {
     });
 }
 
+// NS sums followed by 4 - NS maxima, for one parallel_sum instead of
+// several reductions (each a host wait). Each sum member is added in the
+// order parallel_sum adds a scalar and the maxima are exact, so the values
+// equal those of separate parallel_sum / parallel_max calls (with init
+// -max for the maxima).
+template <int NS>
+struct SumsMaxes {
+    scalar v[4];
+    VELA_HD SumsMaxes() {
+        for (int d = 0; d < 4; ++d) v[d] = d < NS ? scalar(0) : -std::numeric_limits<scalar>::max();
+    }
+    VELA_HD SumsMaxes operator+(const SumsMaxes& o) const {
+        SumsMaxes r;
+        for (int d = 0; d < 4; ++d) {
+            if (d < NS) {
+                r.v[d] = v[d] + o.v[d];
+            } else {
+                r.v[d] = v[d] < o.v[d] ? o.v[d] : v[d];
+            }
+        }
+        return r;
+    }
+};
+
 // Sum of f(i) for i in [0, n), written to backend memory *out without the
 // host waiting for it (no synchronisation; usable inside a CapturedGraph).
 // Same value as parallel_sum. T must be a plain struct of 4-byte multiples
@@ -495,13 +531,21 @@ VELA_LAUNCH_INLINE T parallel_sum_global(label n, F f) {
     return r;
 }
 
-// The device-resident result is read back, summed over the processes and
-// written back, so with several processes this waits for the device.
+// With device-resident exchanges (dist::deviceResident) the sum over the
+// processes is queued on the device too; otherwise the device-resident
+// result is read back, summed over the processes and written back, which
+// waits for the device.
 template <class T, class F>
 VELA_LAUNCH_INLINE void parallel_sum_to_global(label n, F f, T* out) {
     parallel_sum_to<T>(n, f, out);
     if (!dist::active()) return;
 #if defined(VELA_ENABLE_CUDA)
+    if (dist::deviceResident()) {
+        static_assert(sizeof(T) % sizeof(scalar) == 0, "global sums need scalar components");
+        dist::deviceHooks()->sum(reinterpret_cast<scalar*>(out), static_cast<int>(sizeof(T) / sizeof(scalar)),
+                                 detail::streamHandle());
+        return;
+    }
     T v;
     mem::copyBackendToHost(&v, out, sizeof(T));
     globalSumInPlace(&v);
@@ -602,6 +646,67 @@ void deferredSingleBlock(const void* p, label) {
 }
 }  // namespace detail
 
+// Like single_block, with `bytes` of dynamic shared memory: f(const
+// BlockContext&, unsigned char* buffer). On the CPU backend the buffer is
+// host memory. Never deferred (launched at once, or recorded when a graph
+// is being captured). Use maxSingleBlockSharedBytes() for the limit.
+#if defined(VELA_ENABLE_CUDA)
+namespace detail {
+template <class F>
+__global__ void __launch_bounds__(BlockContext::maxThreads) singleBlockDynKernel(F f) {
+    extern __shared__ __align__(16) unsigned char dynSmem[];
+    f(BlockContext{}, dynSmem);
+}
+}  // namespace detail
+#endif
+
+// Dynamic shared memory one single_block_shared kernel may use on this
+// device (the opt-in limit, less what BlockContext and a margin need).
+inline std::size_t maxSingleBlockSharedBytes() {
+#if defined(VELA_ENABLE_CUDA)
+    static const std::size_t m = [] {
+        int dev = 0, v = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&v, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return std::size_t(0);
+        }
+        const std::size_t reserved = BlockContext::maxThreads * 16 + 1024;
+        return v > static_cast<int>(reserved) ? static_cast<std::size_t>(v) - reserved : std::size_t(0);
+    }();
+    return m;
+#else
+    return std::size_t(1) << 30;
+#endif
+}
+
+template <class F>
+void single_block_shared(std::size_t bytes, F f) {
+    if (!detail::capturing()) detail::flushDeferredLaunches();
+    detail::countKernel();
+    detail::profiled<F>([&] {
+#if defined(VELA_ENABLE_CUDA)
+        static std::size_t attr = 0;  // largest size the kernel was enabled for
+        if (bytes > attr) {
+            // Allowed while a graph is being recorded (relaxed capture mode).
+            cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+            cudaThreadExchangeStreamCaptureMode(&mode);
+            const cudaError_t e = cudaFuncSetAttribute(
+                detail::singleBlockDynKernel<F>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+            cudaThreadExchangeStreamCaptureMode(&mode);
+            VELA_CUDA_CHECK(e);
+            attr = bytes;
+        }
+        detail::singleBlockDynKernel<<<1, BlockContext::maxThreads, bytes, detail::currentStream()>>>(f);
+        VELA_CUDA_CHECK(cudaGetLastError());
+#else
+        static std::vector<std::uint64_t> buffer;
+        if (buffer.size() * 8 < bytes) buffer.resize((bytes + 7) / 8);
+        f(BlockContext{}, reinterpret_cast<unsigned char*>(buffer.data()));
+#endif
+    });
+}
+
 template <class F>
 VELA_LAUNCH_INLINE void single_block(F f) {
     if constexpr (detail::deferrable<F>) {
@@ -677,7 +782,7 @@ public:
 #if defined(VELA_ENABLE_CUDA)
         // Inside another recording (a DeviceLoop body) the launches simply
         // become part of that graph.
-        if (prof::graphsDisabled() || dist::active() || detail::capturing()) {
+        if (prof::graphsDisabled() || dist::hostBound() || detail::capturing()) {
             record();
             return;
         }
@@ -792,7 +897,7 @@ public:
         if (!detail::capturing()) detail::flushDeferredLaunches();
         if (flag_.size() == 0) flag_ = Array<int>(1);
 #if defined(VELA_CONDITIONAL_GRAPHS)
-        if (!prof::graphsDisabled() && !dist::active() && !detail::capturing() && supported()) {
+        if (!prof::graphsDisabled() && !dist::hostBound() && !detail::capturing() && supported()) {
             if (!exec_ || key != key_) {
                 key_.clear();
                 if (!build(body)) {
@@ -813,8 +918,15 @@ public:
         LoopControl ctl;
         ctl.flag = flag_.data();
         int more = 1;
+        // Without conditional nodes each iteration is still one recorded
+        // graph (one launch and one read of the switch per iteration).
+        const bool graph = !prof::graphsDisabled() && !dist::hostBound() && !detail::capturing();
         do {
-            body(ctl);
+            if (graph) {
+                bodyGraph_.run(key, [&] { body(static_cast<const LoopControl&>(ctl)); });
+            } else {
+                body(static_cast<const LoopControl&>(ctl));
+            }
             mem::copyBackendToHost(&more, flag_.data(), sizeof(int));
         } while (more != 0);
     }
@@ -825,11 +937,13 @@ public:
         exec_ = nullptr;
 #endif
         key_.clear();
+        bodyGraph_.reset();
     }
 
 private:
     Array<int> flag_;
     std::vector<const void*> key_;
+    CapturedGraph bodyGraph_;  // body of the host-driven loop
 #if defined(VELA_CONDITIONAL_GRAPHS)
     cudaGraphExec_t exec_ = nullptr;
 
@@ -875,12 +989,12 @@ private:
         detail::reduceCounter();
         reset();
         cudaGraph_t graph = nullptr;
-        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph);
+        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph, "create");
         LoopControl ctl;
         ctl.flag = flag_.data();
         ctl.hasHandle = true;
         if (cudaGraphConditionalHandleCreate(&ctl.handle, graph, 1, cudaGraphCondAssignDefault) != cudaSuccess) {
-            return fail(graph);
+            return fail(graph, "handle");
         }
         cudaGraphNodeParams p{};
         p.type = cudaGraphNodeTypeConditional;
@@ -888,11 +1002,11 @@ private:
         p.conditional.type = cudaGraphCondTypeWhile;
         p.conditional.size = 1;
         cudaGraphNode_t node = nullptr;
-        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph);
+        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph, "add node");
         cudaGraph_t bodyGraph = p.conditional.phGraph_out[0];
         if (cudaStreamBeginCaptureToGraph(stream, bodyGraph, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) !=
             cudaSuccess) {
-            return fail(graph);
+            return fail(graph, "begin capture");
         }
         detail::currentStream() = stream;
         try {
@@ -910,17 +1024,24 @@ private:
         }
         detail::currentStream() = nullptr;
         cudaGraph_t captured = nullptr;
-        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(nullptr);  // see the catch above
+        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess)
+            return fail(nullptr, "end capture");  // see the catch above
         if (cudaGraphInstantiate(&exec_, graph, 0) != cudaSuccess) {
             exec_ = nullptr;
-            return fail(graph);
+            return fail(graph, "instantiate");
         }
         cudaGraphDestroy(graph);
         return true;
     }
-    static bool fail(cudaGraph_t graph) {
+    static bool fail(cudaGraph_t graph, const char* step) {
+        const cudaError_t e = cudaGetLastError();
         if (graph) cudaGraphDestroy(graph);
-        (void)cudaGetLastError();
+        // Said once under VELA_PROFILE: loops then replay one graph per iteration.
+        static bool told = false;
+        if (!told && std::getenv("VELA_PROFILE")) {
+            told = true;
+            std::fprintf(stderr, "DeviceLoop: conditional graph refused at %s (%s)\n", step, cudaGetErrorString(e));
+        }
         return false;
     }
 #endif
