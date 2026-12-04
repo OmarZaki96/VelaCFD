@@ -220,7 +220,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
             });
         const auto D = scaledDiffusivity("DReThetatEff", lm.sigmaThetat);
         fv::fvScalarMatrix eqn = transportMatrix(ReThetat_, D);
-        eqn += fv::fvm::Sp(sp, ReThetat_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -255,7 +255,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
             });
         const auto D = scaledDiffusivity("DgammaIntEff", 1);
         fv::fvScalarMatrix eqn = transportMatrix(gammaInt_, D);
-        eqn += fv::fvm::Sp(sp, gammaInt_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

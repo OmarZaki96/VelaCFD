@@ -115,6 +115,10 @@ public:
     std::vector<T> boundaryToHost() const { return boundary_.toHost(); }
 
 private:
+    // Applies op to every patch: runs of plain mixed patches in one kernel
+    // (mixedBatch), any other patch through single(patch), in patch order.
+    template <class F>
+    void forPatchesBatched(MixedOp op, T* out, F single) const;
     const FvContext* ctx_;
     std::string name_;
     Array<T> internal_, boundary_;

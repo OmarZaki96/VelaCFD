@@ -133,27 +133,47 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
     const label n = this->size_;
     const std::string& pn = ctx.patches()[patchi].name;
     const T z = zeroOf<T>();
+    // Uniform parameters stay implicit (no arrays, no fill kernels) until
+    // someone asks for the arrays; per-face entries are stored at once.
+    const auto uniform = [&](const std::vector<T>& v, const char* what, bool required) {
+        if (v.empty() && required && n > 0) throw std::runtime_error("patch " + pn + ": missing entry '" + what + "'");
+        return v.size() <= 1;
+    };
+    const auto first = [&](const std::vector<T>& v) { return v.empty() ? z : v[0]; };
     switch (kind) {
         case Kind::fixedValue:
         case Kind::calculated:
-            setPatchArray(refValue_, spec.value, n, z, "value", pn, kind == Kind::fixedValue);
-            fillArray(refGrad_, n, z);
-            fillArray(valueFraction_, n, scalar(1));
+            if (uniform(spec.value, "value", kind == Kind::fixedValue)) {
+                setImplicit(first(spec.value), z, 1);
+            } else {
+                setPatchArray(refValue_, spec.value, n, z, "value", pn, kind == Kind::fixedValue);
+                fillArray(refGrad_, n, z);
+                fillArray(valueFraction_, n, scalar(1));
+            }
             break;
         case Kind::zeroGradient:
-            implicitZero_ = n > 0;
+            setImplicit(z, z, 0);
             break;
         case Kind::fixedGradient:
-            fillArray(refValue_, n, z);
-            setPatchArray(refGrad_, spec.gradient, n, z, "gradient", pn, true);
-            fillArray(valueFraction_, n, scalar(0));
+            if (uniform(spec.gradient, "gradient", true)) {
+                setImplicit(z, first(spec.gradient), 0);
+            } else {
+                fillArray(refValue_, n, z);
+                setPatchArray(refGrad_, spec.gradient, n, z, "gradient", pn, true);
+                fillArray(valueFraction_, n, scalar(0));
+            }
             break;
         case Kind::inletOutlet:
         case Kind::outletInlet: {
             const char* key = kind == Kind::inletOutlet ? "inletValue" : "outletValue";
-            setPatchArray(refValue_, spec.inletValue, n, z, key, pn, true);
-            fillArray(refGrad_, n, z);
-            fillArray(valueFraction_, n, scalar(1));  // until the first updateCoeffs with a flux
+            // valueFraction 1 until the first updateCoeffs with a flux.
+            if (uniform(spec.inletValue, key, true)) {
+                setImplicit(first(spec.inletValue), z, 1);
+            } else {
+                setPatchArray(refValue_, spec.inletValue, n, z, key, pn, true);
+                fillArray(refGrad_, n, z);
+                fillArray(valueFraction_, n, scalar(1));
+            }
             break;
         }
         case Kind::mixed:
@@ -167,6 +187,14 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
 }
 
 template <class T>
+void MixedPatchField<T>::setImplicit(const T& rv, const T& rg, scalar vf) {
+    implicit_ = this->size_ > 0;
+    rv0_ = rv;
+    rg0_ = rg;
+    vf0_ = vf;
+}
+
+template <class T>
 MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kind, const PatchFieldSpec<T>& spec,
                                     std::string typeName)
     : MixedPatchField(ctx, patchi, kind, spec) {
@@ -175,11 +203,11 @@ MixedPatchField<T>::MixedPatchField(const FvContext& ctx, label patchi, Kind kin
 
 template <class T>
 void MixedPatchField<T>::materialise() const {
-    if (!implicitZero_) return;
-    implicitZero_ = false;
-    fillArray(refValue_, this->size_, zeroOf<T>());
-    fillArray(refGrad_, this->size_, zeroOf<T>());
-    fillArray(valueFraction_, this->size_, scalar(0));
+    if (!implicit_) return;
+    implicit_ = false;
+    fillArray(refValue_, this->size_, rv0_);
+    fillArray(refGrad_, this->size_, rg0_);
+    fillArray(valueFraction_, this->size_, vf0_);
 }
 
 template <class T>
@@ -198,6 +226,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
         return;
     }
     const scalar* phi = this->patchFlux(args, phiName_);
+    materialise();
     scalar* vf = valueFraction_.data();
     const bool inlet = kind_ == Kind::inletOutlet;
     // inletOutlet: fixed value where flow enters (phi < 0), zero gradient where it leaves.
@@ -216,13 +245,79 @@ void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
     const T* rv = refValue_.data();
     const T* rg = refGrad_.data();
     const scalar* vf = valueFraction_.data();
-    const T z = zeroOf<T>();
+    const T rv0 = rv0_, rg0 = rg0_;
+    const scalar vf0 = vf0_;
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
             const label f = start + i;
-            const scalar w = vf ? vf[i] : scalar(0);
+            const scalar w = vf ? vf[i] : vf0;
             const T iF = internal[m.owner[f]];
-            b[i] = w * (rv ? rv[i] : z) + (scalar(1) - w) * (iF + (rg ? rg[i] : z) / m.deltaCoeffs[f]);
+            b[i] = w * (rv ? rv[i] : rv0) + (scalar(1) - w) * (iF + (rg ? rg[i] : rg0) / m.deltaCoeffs[f]);
+        });
+}
+
+template <class T>
+MixedEval<T> MixedPatchField<T>::evalParams() const {
+    MixedEval<T> e;
+    e.start = this->start_;
+    e.bstart = this->bstart_;
+    e.size = this->size_;
+    e.rv = refValue_.data();
+    e.rg = refGrad_.data();
+    e.vf = valueFraction_.data();
+    e.rv0 = rv0_;
+    e.rg0 = rg0_;
+    e.vf0 = vf0_;
+    return e;
+}
+
+template <class T>
+struct MixedBatch {
+    MixedEval<T> p[maxMixedBatch];
+    label end[maxMixedBatch] = {};  // running face count
+    int n = 0;
+};
+
+template <class T>
+void mixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, MixedOp op, const T* internal, T* out) {
+    MixedBatch<T> B;
+    label total = 0;
+    for (int k = 0; k < n; ++k) {
+        B.p[k] = patches[k];
+        total += patches[k].size;
+        B.end[k] = total;
+    }
+    B.n = n;
+    if (total == 0) return;
+    const FvMeshView m = ctx.mesh().view();
+    // Same arithmetic as the MixedPatchField member of each operation.
+    parallel_for(
+        total, VELA_LAMBDA(label j) {
+            int k = 0;
+            while (j >= B.end[k]) ++k;
+            const MixedEval<T>& e = B.p[k];
+            const label i = j - (k > 0 ? B.end[k - 1] : 0);
+            const label f = e.start + i;
+            const scalar w = e.vf ? e.vf[i] : e.vf0;
+            T& o = out[e.bstart + i];
+            switch (op) {
+                case MixedOp::evaluate:
+                    o = w * (e.rv ? e.rv[i] : e.rv0) +
+                        (scalar(1) - w) * (internal[m.owner[f]] + (e.rg ? e.rg[i] : e.rg0) / m.deltaCoeffs[f]);
+                    break;
+                case MixedOp::valueInternalCoeffs:
+                    o = FieldTraits<T>::uniform(scalar(1) - w);
+                    break;
+                case MixedOp::valueBoundaryCoeffs:
+                    o = w * (e.rv ? e.rv[i] : e.rv0) + (scalar(1) - w) * (e.rg ? e.rg[i] : e.rg0) / m.deltaCoeffs[f];
+                    break;
+                case MixedOp::gradientInternalCoeffs:
+                    o = FieldTraits<T>::uniform(-w * m.deltaCoeffs[f]);
+                    break;
+                case MixedOp::gradientBoundaryCoeffs:
+                    o = (w * m.deltaCoeffs[f]) * (e.rv ? e.rv[i] : e.rv0) + (scalar(1) - w) * (e.rg ? e.rg[i] : e.rg0);
+                    break;
+            }
         });
 }
 
@@ -230,8 +325,8 @@ template <class T>
 void MixedPatchField<T>::valueInternalCoeffs(T* out) const {
     T* o = out + this->bstart_;
     const scalar* vf = valueFraction_.data();
-    parallel_for(
-        this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(scalar(1) - (vf ? vf[i] : scalar(0))); });
+    const scalar vf0 = vf0_;
+    parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(scalar(1) - (vf ? vf[i] : vf0)); });
 }
 
 template <class T>
@@ -242,11 +337,12 @@ void MixedPatchField<T>::valueBoundaryCoeffs(const T*, const T*, T* out) const {
     const T* rv = refValue_.data();
     const T* rg = refGrad_.data();
     const scalar* vf = valueFraction_.data();
-    const T z = zeroOf<T>();
+    const T rv0 = rv0_, rg0 = rg0_;
+    const scalar vf0 = vf0_;
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
-            const scalar w = vf ? vf[i] : scalar(0);
-            o[i] = w * (rv ? rv[i] : z) + (scalar(1) - w) * (rg ? rg[i] : z) / m.deltaCoeffs[start + i];
+            const scalar w = vf ? vf[i] : vf0;
+            o[i] = w * (rv ? rv[i] : rv0) + (scalar(1) - w) * (rg ? rg[i] : rg0) / m.deltaCoeffs[start + i];
         });
 }
 
@@ -256,9 +352,10 @@ void MixedPatchField<T>::gradientInternalCoeffs(T* out) const {
     const label start = this->start_;
     T* o = out + this->bstart_;
     const scalar* vf = valueFraction_.data();
+    const scalar vf0 = vf0_;
     parallel_for(
         this->size_,
-        VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-(vf ? vf[i] : scalar(0)) * m.deltaCoeffs[start + i]); });
+        VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(-(vf ? vf[i] : vf0) * m.deltaCoeffs[start + i]); });
 }
 
 template <class T>
@@ -269,11 +366,12 @@ void MixedPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
     const T* rv = refValue_.data();
     const T* rg = refGrad_.data();
     const scalar* vf = valueFraction_.data();
-    const T z = zeroOf<T>();
+    const T rv0 = rv0_, rg0 = rg0_;
+    const scalar vf0 = vf0_;
     parallel_for(
         this->size_, VELA_LAMBDA(label i) {
-            const scalar w = vf ? vf[i] : scalar(0);
-            o[i] = (w * m.deltaCoeffs[start + i]) * (rv ? rv[i] : z) + (scalar(1) - w) * (rg ? rg[i] : z);
+            const scalar w = vf ? vf[i] : vf0;
+            o[i] = (w * m.deltaCoeffs[start + i]) * (rv ? rv[i] : rv0) + (scalar(1) - w) * (rg ? rg[i] : rg0);
         });
 }
 
@@ -612,12 +710,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                              ". Supported types:" + list);
 }
 
-#define VELA_INSTANTIATE_PATCH(T)         \
-    template class PatchField<T>;         \
-    template class MixedPatchField<T>;    \
-    template class EmptyPatchField<T>;    \
-    template class SymmetryPatchField<T>; \
-    template class CoupledPatchField<T>;  \
+#define VELA_INSTANTIATE_PATCH(T)                                                                   \
+    template class PatchField<T>;                                                                   \
+    template class MixedPatchField<T>;                                                              \
+    template void mixedBatch<T>(const FvContext&, const MixedEval<T>*, int, MixedOp, const T*, T*); \
+    template class EmptyPatchField<T>;                                                              \
+    template class SymmetryPatchField<T>;                                                           \
+    template class CoupledPatchField<T>;                                                            \
     template std::unique_ptr<PatchField<T>> makePatchField<T>(const FvContext&, label, const PatchFieldSpec<T>&);
 VELA_INSTANTIATE_PATCH(scalar)
 VELA_INSTANTIATE_PATCH(Vec3)
