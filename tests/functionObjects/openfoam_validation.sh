@@ -206,6 +206,15 @@ setFunctions "$c" '
             endsPts { type patch; patches (inlet outlet); interpolate true; }
         );
     }
+    surf3
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U);
+        surfaces
+        (
+            xPlane { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } triangulate false; }
+            slanted { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } triangulate false; }
+        );
+    }
     sets2
     {
         type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat raw; fields (p U);
@@ -216,6 +225,24 @@ setFunctions "$c" '
             cpBoth { type midPointAndFace; axis x; start (-0.01 0.011 -0.0001); end (0.05 0.011 -0.0001); }
             cpCloud { type cloud; axis xyz; points ((0.02 0.001 0.0003) (0.12 -0.005 -0.0002) (0.25 0.01 0) (-0.02 0.02 0.0004)); }
         );
+    }
+    streamlines
+    {
+        type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat vtk;
+        U U; fields (p k U); trackForward true; lifeTime 10000; nSubCycle 5; cloud particleTracks;
+        seedSampleSet { type uniform; axis x; start (-0.0205 0.001 1e-05); end (-0.0205 0.0251 1e-05); nPoints 10; }
+    }
+    streamBack
+    {
+        type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat raw;
+        fields (p k U nut); trackForward false; lifeTime 30; nSubCycle 3; cloud tracksBack;
+        seedSampleSet { type cloud; axis distance; points ((0.1 0.001 0) (0.2 -0.01 0.0002) (5 5 5) (0.15 0.02 0)); }
+    }
+    streamFixed
+    {
+        type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat raw;
+        fields (U p); trackForward true; lifeTime 200; trackLength 1e-3; cloud tracksFixed;
+        seedSampleSet { type uniform; axis xyz; start (0.001 -0.02 0.0001); end (0.001 0.02 0.0001); nPoints 4; }
     }
     probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress

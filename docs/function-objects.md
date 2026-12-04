@@ -45,7 +45,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
 | `sets` | `<set>_<fields>.xy` per write time | field values along lines and at point clouds (raw format) |
-| `surfaces` | `<field>_<surface>.raw` per write time | face values on patches (raw format) |
+| `surfaces` | `<field>_<surface>.raw` per write time | values on patches and plane cuts (raw format) |
+| `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -194,9 +195,46 @@ patches (...); } )`, written to
 `FACE_DATA` header, then the face centre and the patch value of each face
 of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
 the file has `POINT_DATA`: the patch points, in the order the faces first
-use them, with their cellPoint point values. Only `patch` surfaces are
-written. `cuttingPlane`, `isoSurface` and the other surface types, and
-formats other than `raw`, are reported as ignored.
+use them, with their cellPoint point values.
+
+`type plane` (`planeType pointAndNormal`) cuts the cells: one polygon per
+cut cell, in cell order, written at its centre with the cell value, exactly
+as OpenFOAM v1912 with `triangulate false`. With `triangulate true` (the
+default) OpenFOAM splits each polygon into triangles in an order that
+follows its internal edge numbering; VelaCFD writes the whole polygons and
+reports this as approximated. `cuttingPlane` in v1912 cuts a tetrahedral
+split of the cells and gives about four times as many faces; VelaCFD writes
+the cell cut instead, reported as approximated. `interpolate true` on
+planes writes the cell values (approximated). `isoSurface` and the other
+surface types, other plane types, and formats other than `raw`, are
+reported as ignored.
+
+## streamLine
+
+`U` (default `U`), `fields`, `trackForward`, `lifeTime`, either
+`nSubCycle` or `trackLength` (both is an error, as in OpenFOAM), `setFormat`
+(`raw` or `vtk`) and `seedSampleSet` (`uniform` or `cloud`, with `axis`),
+written to `postProcessing/sets/<name>/<time>/track0_<scalar fields>` and
+`track0_<vector fields>` with the extension of the format. Tracking follows
+OpenFOAM v1912 (matched by comparing tracks):
+
+- a particle moves along the unit vector of the cellPoint velocity (reversed
+  with `trackForward false`) in straight steps, and is sampled at the start
+  of every step;
+- in each cell, the first step is 1/nSubCycle of the distance to where its
+  line leaves the cell, the next ones keep that length, and step nSubCycle
+  goes to the cell face; with `trackLength`, every step has that length and
+  is cut at cell faces;
+- every step uses one unit of `lifeTime`; a particle reaching a boundary
+  face stops there and is sampled once more.
+
+The raw files hold the tracks one after the other, each followed by two
+empty lines, in seed order. The vtk files are legacy POLYDATA with one line
+per track, coordinates rounded to single precision as OpenFOAM's writer
+does. Other seed set types and formats are reported as ignored. Tracks stop
+at cyclic patches (reported as approximated), and streamLine is not written
+in parallel runs yet (reported as ignored). A seed exactly on a cell face
+with `nSubCycle 1` stays where it is in OpenFOAM v1912; VelaCFD moves it on.
 
 ## cellPoint interpolation
 
@@ -246,6 +284,8 @@ and compares every output:
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
 | pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
 | pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
+| pitzDaily | surfaces: plane (axis-aligned and slanted, triangulate false) | 7.9e-11 |
+| pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this
