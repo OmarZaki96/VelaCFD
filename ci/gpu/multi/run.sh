@@ -40,7 +40,9 @@ for c in /opt/vm/cases/*/; do
         { echo "  parallel run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel.log"; fail=1; continue; }
     (cd "$s" && VELA_PROFILE=1 timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
         { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
-    if command -v python3 >/dev/null; then
+    if [ ! -f "$c/GATE" ]; then
+        echo "  (timing case: fields not compared)" | tee -a "$out/summary.txt"
+    elif command -v python3 >/dev/null; then
         # Gate: the first write (10 iterations). The last write is reported
         # for information: 200 unconverged iterations can amplify round-off.
         first=$(ls "$s" | grep -E '^[0-9.]+$' | grep -v '^0$' | sort -g | head -1)
@@ -57,7 +59,7 @@ for c in /opt/vm/cases/*/; do
     # Per-phase profile (VELA_PROFILE=1: time, kernels, copies, MPI calls per iteration).
     sed -n '/^Profile/,/^$/p' "$out/$name.parallel.log" | sed 's/^/  parallel /' | tee -a "$out/summary.txt"
     sed -n '/^Profile/,/^$/p' "$out/$name.serial.log" | sed 's/^/  serial   /' | tee -a "$out/summary.txt"
-    tar -C "$c" -czf "$out/$name-processors.tgz" $(cd "$c" && ls -d processor*) 2>/dev/null || true
+    [ -f "$c/GATE" ] && tar -C "$c" -czf "$out/$name-processors.tgz" $(cd "$c" && ls -d processor*) 2>/dev/null || true
 done
 echo "exit $fail" | tee -a "$out/summary.txt"
 exit $fail
