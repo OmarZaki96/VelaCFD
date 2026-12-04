@@ -4,7 +4,8 @@
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
 # Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
 # PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
-# changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars). Results: /tmp/cmp-out/{logs,summary.tsv}.
+# changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars;
+# BIN=<ref> runs the build of an alternative commit instead). Results: /tmp/cmp-out/{logs,summary.tsv}.
 # If VelaCFD crashes on the 1M canary, a gdb backtrace is saved (logs/vela-crash-gdb.log)
 # and only brae is run.
 set -uo pipefail
@@ -196,7 +197,11 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
   IFS=";" read -ra extra <<< "$EXTRA_RUNS"
   for e in "${extra[@]}"; do
     read -r xc xv xenv <<< "$e"; [ -n "$xc" ] || continue
-    runOne vela "$xc" "$xv" $xenv
+    # BIN=<ref> picks an alternative build (workflow input vela_alt_refs).
+    bin=/opt/vela/build; envs=()
+    for kv in $xenv; do case $kv in BIN=*) bin=/opt/vela/build-${kv#BIN=} ;; *) envs+=("$kv") ;; esac; done
+    [ -x "$bin/velaSimple" ] || { echo "WARNING: no build at $bin, skipping $e"; continue; }
+    VELA_BIN=$bin runOne vela "$xc" "$xv" "${envs[@]}"
   done
 fi
 echo "== Summary"
