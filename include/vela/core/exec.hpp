@@ -627,6 +627,67 @@ void deferredSingleBlock(const void* p, label) {
 }
 }  // namespace detail
 
+// Like single_block, with `bytes` of dynamic shared memory: f(const
+// BlockContext&, unsigned char* buffer). On the CPU backend the buffer is
+// host memory. Never deferred (launched at once, or recorded when a graph
+// is being captured). Use maxSingleBlockSharedBytes() for the limit.
+#if defined(VELA_ENABLE_CUDA)
+namespace detail {
+template <class F>
+__global__ void __launch_bounds__(BlockContext::maxThreads) singleBlockDynKernel(F f) {
+    extern __shared__ __align__(16) unsigned char dynSmem[];
+    f(BlockContext{}, dynSmem);
+}
+}  // namespace detail
+#endif
+
+// Dynamic shared memory one single_block_shared kernel may use on this
+// device (the opt-in limit, less what BlockContext and a margin need).
+inline std::size_t maxSingleBlockSharedBytes() {
+#if defined(VELA_ENABLE_CUDA)
+    static const std::size_t m = [] {
+        int dev = 0, v = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&v, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return std::size_t(0);
+        }
+        const std::size_t reserved = BlockContext::maxThreads * 16 + 1024;
+        return v > static_cast<int>(reserved) ? static_cast<std::size_t>(v) - reserved : std::size_t(0);
+    }();
+    return m;
+#else
+    return std::size_t(1) << 30;
+#endif
+}
+
+template <class F>
+void single_block_shared(std::size_t bytes, F f) {
+    if (!detail::capturing()) detail::flushDeferredLaunches();
+    detail::countKernel();
+    detail::profiled<F>([&] {
+#if defined(VELA_ENABLE_CUDA)
+        static std::size_t attr = 0;  // largest size the kernel was enabled for
+        if (bytes > attr) {
+            // Allowed while a graph is being recorded (relaxed capture mode).
+            cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+            cudaThreadExchangeStreamCaptureMode(&mode);
+            const cudaError_t e = cudaFuncSetAttribute(
+                detail::singleBlockDynKernel<F>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+            cudaThreadExchangeStreamCaptureMode(&mode);
+            VELA_CUDA_CHECK(e);
+            attr = bytes;
+        }
+        detail::singleBlockDynKernel<<<1, BlockContext::maxThreads, bytes, detail::currentStream()>>>(f);
+        VELA_CUDA_CHECK(cudaGetLastError());
+#else
+        static std::vector<std::uint64_t> buffer;
+        if (buffer.size() * 8 < bytes) buffer.resize((bytes + 7) / 8);
+        f(BlockContext{}, reinterpret_cast<unsigned char*>(buffer.data()));
+#endif
+    });
+}
+
 template <class F>
 VELA_LAUNCH_INLINE void single_block(F f) {
     if constexpr (detail::deferrable<F>) {

@@ -307,6 +307,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The single-kernel PCG for small systems copies all its per-cell data
+  (residual, diagonals, colour order and row layout) into shared memory
+  where the GPU allows it (opt-in shared memory, e.g. up to ~2900 cells on
+  an A100), so each step of its loop waits on global memory only for the
+  coefficients. Same results bit for bit; `VELA_PCG_FUSE_SHARED=0` keeps
+  the previous kernel. interFoam, rhoCentralFoam and the multi-region
+  solver reuse the same device blocks every time step, as the other
+  solvers do, so more of their launch sequences replay as CUDA graphs.
 - GAMG on vector equations (e.g. `U` in `rhoSimpleFoam` squareBend) sums
   the coarse off-diagonal coefficients once for all components and then
   only updates the coarse diagonals, computes all initial residuals in two
