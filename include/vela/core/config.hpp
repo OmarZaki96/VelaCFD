@@ -11,17 +11,20 @@
 // either backend (CUDA or the CPU reference backend). Any translation unit
 // that launches kernels (includes vela/core/exec.hpp) must be compiled by nvcc
 // when VELA_ENABLE_CUDA is set; CMake does that via vela_cuda_sources().
+// In CUDA builds VELA_LAMBDA is a __device__ lambda: only kernels call it,
+// and unlike a __host__ __device__ lambda (nvcc's __nv_hdl_wrapper_t, which
+// copies through helpers local to one translation unit) it is a plain,
+// trivially copyable object, which automatic graphs need (exec.hpp).
 // ---------------------------------------------------------------------------
 #if defined(__CUDACC__)
 #define VELA_HD __host__ __device__
 #define VELA_DEVICE __device__
-#define VELA_LAMBDA [=] __host__ __device__
+#define VELA_LAMBDA [=] __device__
 #else
 #define VELA_HD
 #define VELA_DEVICE
 #define VELA_LAMBDA [=]
 #endif
-
 
 namespace vela {
 
