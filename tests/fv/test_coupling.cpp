@@ -351,6 +351,44 @@ void testAmiWeights() {
     CHECK(multi > cp.nGhosts / 2);
 }
 
+// Wall distance across a cyclicAMI: one wall face on yMin next to xMin; the
+// cells near xMax find it through the AMI (its periodic image at x + 1).
+void testWallDistanceAcrossAmi() {
+    const label n = 6;
+    PolyMesh m = amiBox(n);
+    Vec3 wall{};
+    for (std::size_t i = 0; i < m.patches.size(); ++i) {
+        if (m.patches[i].name != "yMin") continue;
+        Patch rest = m.patches[i];
+        rest.name = "yMinRest";
+        rest.start += 1;
+        rest.size -= 1;
+        m.patches[i].type = "wall";
+        m.patches[i].size = 1;
+        m.patches.insert(m.patches.begin() + static_cast<long>(i) + 1, rest);
+        break;
+    }
+    const MeshGeometry g = computeGeometry(m);
+    for (const Patch& p : m.patches)
+        if (p.type == "wall") wall = g.faceCentres[p.start];
+    CHECK(wall.x < scalar(0.5));
+    const Couplings cp = buildCouplings(m, g);
+    for (bool coupled : {true, false}) {
+        const models::WallDistance d = models::meshWaveWallDistance(m, g, false, coupled ? &cp : nullptr);
+        double maxErr = 0;
+        for (label c = 0; c < m.nCells; ++c) {
+            const Vec3& x = g.cellCentres[c];
+            const scalar exact = std::min(mag(x - wall), mag(x - (wall + Vec3{1, 0, 0})));
+            maxErr = std::max(maxErr, double(std::abs(d.cells[c] - exact)));
+        }
+        if (coupled) {
+            CHECK(maxErr < tol(1e-12, 1e-5));
+        } else {
+            CHECK(maxErr > 0.1);  // control: without the coupling the image is missed
+        }
+    }
+}
+
 // Periodic Poisson across the non-matching faces converges with the mesh.
 double solveAmiPoisson(label n) {
     test::Case c(amiBox(n));
@@ -495,6 +533,7 @@ void run() {
     testRotationalGhosts();
     testAmiWeights();
     testWallDistanceAcrossCyclic();
+    testWallDistanceAcrossAmi();
     testHalo();
     if (test::tol(1, 0) == 1) {  // double precision only
         testPeriodicPoisson();

@@ -340,6 +340,9 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
     }
     const Vec3 centre = c.rotationCentre;
     auto toThisSide = [&](const Vec3& x) { return isIdentity ? x + shift : centre + dot(R, x - centre); };
+    if (cp.patchPointShift.empty()) cp.patchPointShift.assign(mesh.patches.size(), Vec3{0, 0, 0});
+    cp.patchPointShift[static_cast<std::size_t>(&p - mesh.patches.data())] =
+        isIdentity ? shift : centre - dot(R, centre);
     const AmiWeights w = amiWeights(mesh, g, p, nb, toThisSide);
     const scalar lwc = c.lowWeightCorrection;
     for (label i = 0; i < p.size; ++i) {
@@ -362,6 +365,7 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
             dni = 1;
             cp.donorCells.push_back(o);
             cp.donorWeights.push_back(1);
+            cp.donorFaces.push_back(-1);
         } else {
             for (label k = k0; k < k1; ++k) {
                 const label fn = nb.start + w.faces[k];
@@ -372,6 +376,7 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
                 dni += w.weights[k] * dot(nn, dk);
                 cp.donorCells.push_back(on);
                 cp.donorWeights.push_back(w.weights[k]);
+                cp.donorFaces.push_back(fn);
             }
         }
         const scalar di = dot(nf, d);
@@ -416,7 +421,9 @@ Tensor rotationOnto(const Vec3& n1, const Vec3& n2) {
     return identity();
 }
 
-Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
+Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
+
+Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
     Couplings cp;
     const label np = static_cast<label>(mesh.patches.size());
     cp.patchGhostStart.assign(np, -1);
@@ -441,6 +448,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
     for (label pi = 0; pi < np; ++pi) {
         const Patch& p = mesh.patches[pi];
         if (!isCoupledPatchType(p.type)) continue;
+        if (static_cast<std::size_t>(pi) < skip.size() && skip[pi]) continue;
         const label ni = findPatch(p.coupling.neighbourPatch);
         if (ni < 0) {
             throw std::runtime_error("patch " + p.name + " (" + p.type + "): neighbourPatch '" +
@@ -484,6 +492,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
             cp.ghostTransform.push_back(tIndex);
             cp.donorCells.push_back(on);
             cp.donorWeights.push_back(1);
+            cp.donorFaces.push_back(fn);
             cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
             ++cp.nGhosts;
         }

@@ -391,6 +391,26 @@ fv::volScalarField FluidThermo::alphahe() const {
     return a;
 }
 
+fv::volScalarField FluidThermo::alphaEff(const fv::volScalarField& alphat) const {
+    fv::volScalarField a(ctx_, "alphaEff", scalar(0), "calculated");
+    const ThermoProperties tp = settings_.props;
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = T_->internal().data();
+    const scalar* Tb = T_->boundary().data();
+    const scalar* ac = alpha_->internal().data();
+    const scalar* ab = alpha_->boundary().data();
+    const scalar* tc = alphat.internal().data();
+    const scalar* tb = alphat.boundary().data();
+    scalar* oc = a.internal().data();
+    scalar* ob = a.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = tp.CpByCpv(pc[c], Tc[c]) * (ac[c] + tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = tp.CpByCpv(pb[b], Tb[b]) * (ab[b] + tb[b]); });
+    a.updateGhosts();
+    return a;
+}
+
 Array<scalar> FluidThermo::CpCells() const {
     const ThermoProperties tp = settings_.props;
     const label nc = ctx_.nCells();

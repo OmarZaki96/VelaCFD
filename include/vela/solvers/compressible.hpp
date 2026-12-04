@@ -72,7 +72,7 @@ public:
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
 
-    DdtCoeffs ddtCoeffs() const;
+    DdtCoeffs ddtCoeffs(const std::string& term = "ddt(rho,U)") const;
     // rho = thermo.rho() (cells and boundary faces).
     void rhoFromThermo();
     // K = 0.5 |U|^2 (cells and boundary faces).
@@ -101,6 +101,15 @@ public:
     void storeOldTimesRho();
     void storePrevIterRho();
     void courantNumberRho(scalar& mean, scalar& max) const;
+    // Momentum transport (compressible::momentumTransportModel): nu =
+    // mu/rho, the model update, then alphat = rho*nut/Prt with its wall
+    // functions (OpenFOAM EddyDiffusivity::correctNut).
+    void correctTurbulence(bool finalIter);
+    void updateAlphat();
+    // fvm::ddt(rho, psi) of a model equation (Euler or backward).
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+    const fv::volScalarField* densityField() const override { return rho_.get(); }
+    const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
 
 protected:
@@ -128,6 +137,13 @@ protected:
     scalar rhoMin_ = 0, rhoMax_ = 0;
     scalar initialMass_ = 0;
     bool transonic_ = false;
+    // Turbulent thermal diffusivity (RAS models): alphat field, model Prt,
+    // and Prt per boundary face of compressible::alphatWallFunction
+    // patches (0 elsewhere).
+    io::FieldData alphatData_;
+    std::unique_ptr<fv::volScalarField> alphat_;
+    scalar Prt_ = 1;
+    Array<scalar> alphatWallPrt_;
 };
 
 class RhoSimpleSolver : public CompressibleSolver {

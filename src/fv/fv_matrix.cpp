@@ -97,13 +97,25 @@ void rotatedCouplingSource(const linalg::LduMatrixView A, const GhostView gv, co
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
                 const label e = A.addr.rowEntries[k];
                 const label j = A.addr.rowCols[k];
-                if (!A.addr.isInterfaceEntry(e) || j >= A.addr.nCells) continue;
+                if (!A.addr.isInterfaceEntry(e)) continue;
                 const label t = gv.transform[e - A.addr.nFaces];
                 if (t < 0) continue;
                 const Tensor& R = gv.transforms[t];
                 scalar cross = 0;
-                for (int m = 0; m < FieldTraits<T>::nComponents; ++m) {
-                    if (m != d) cross += R[3 * d + m] * FieldTraits<T>::cmpt(psi[j], m);
+                if (j < A.addr.nCells) {
+                    for (int m = 0; m < FieldTraits<T>::nComponents; ++m) {
+                        if (m != d) cross += R[3 * d + m] * FieldTraits<T>::cmpt(psi[j], m);
+                    }
+                } else {
+                    // Halo column (split cyclicAMI): the ghost holds R (sum
+                    // w x), so the interpolated x is R^T times it.
+                    for (int m = 0; m < FieldTraits<T>::nComponents; ++m) {
+                        if (m == d) continue;
+                        scalar xm = 0;
+                        for (int q = 0; q < FieldTraits<T>::nComponents; ++q)
+                            xm += R[3 * q + m] * FieldTraits<T>::cmpt(psi[j], q);
+                        cross += R[3 * d + m] * xm;
+                    }
                 }
                 s += A.rowCoeff(k) * cross;
             }

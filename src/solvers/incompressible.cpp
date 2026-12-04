@@ -23,6 +23,7 @@
 #include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -132,6 +133,9 @@ public:
     void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    const fv::volScalarField* rho() const override { return s_.densityField(); }
+    const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
 
 private:
     IncompressibleSolver& s_;
@@ -219,26 +223,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());
     label haloOffset = 0;
+    std::shared_ptr<const parallel::AmiHalo> amiHalo;
     if (procPatches.empty()) {
         mesh_ = std::make_unique<FvMesh>(pm);
     } else {
-        // cyclicAMI weights are computed from the faces this process holds:
-        // both halves must be whole on one processor (preservePatches).
-        for (const Patch& p : pm.patches) {
-            if (p.type != "cyclicAMI") continue;
-            const long long global = parallel::sum(static_cast<long long>(p.size));
-            label nbSize = 0;
-            for (const Patch& q : pm.patches)
-                if (q.name == p.coupling.neighbourPatch) nbSize = q.size;
-            if (parallel::any(p.size > 0 && (p.size != global || nbSize == 0))) {
-                io::refuse("cyclicAMI", "patch " + p.name +
-                                            " is split between processors; keep cyclicAMI patches on one processor "
-                                            "(decomposeParDict: preservePatches (<both halves>);)");
-            }
-        }
+        // cyclicAMI pairs split between processors: weights from both
+        // halves gathered on every process, ghosts filled by an AmiHalo.
+        const std::vector<char> splitAmi = parallel::splitAmiPatches(pm);
         const MeshGeometry g = computeGeometry(pm);
-        Couplings cp = buildCouplings(pm, g);
+        Couplings cp = buildCouplings(pm, g, splitAmi);
+        parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, pm, g, splitAmi);
         haloOffset = parallel::addProcessorCouplings(cp, pm, g, procPatches);
+        if (!cp.splitAmi.empty()) amiHalo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), pm.nCells);
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
@@ -247,6 +243,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
                                haloOffset);
     }
+    if (amiHalo) ctx_->setAmiHalo(amiHalo);
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
@@ -330,19 +327,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     nu_ = static_cast<scalar>(tp.nu);
     nuIsField_ = tp.model != "Newtonian";
     if (!compressible_) log_ << "Selecting incompressible transport model " << tp.model << "\n";
-    const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
-    if (compressible_ && turb.simulationType != "laminar" && turb.turbulence)
-        io::refuse("compressibleTurbulence", turb.file + ": " + turb.simulationType + " model " + turb.model +
-                                                 " in a compressible solver is not implemented yet (laminar only; "
-                                                 "compressible RAS models are next on the 0.4 roadmap)");
-    log_ << "Selecting momentum transport model type "
-         << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
+    transportProps_ = std::make_unique<io::TransportProperties>(tp);
+    turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir));
     services_ = std::make_unique<SolverServices>(*this);
-    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm, &tp};
-    turbulence_ = models::makeMomentumTransport(turb, mc);
-    log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
-         << turbulence_->type() << "\n\n";
-    turbulence_->validate();
+    // Compressible solvers create the model once their density exists.
+    if (!compressible_) createTurbulence();
 
     // MRF zones and finite-volume options (createMRF.H, createFvOptions.H).
     optionsHost_ = std::make_unique<fv::OptionsHost>(
@@ -396,6 +385,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 }
 
 IncompressibleSolver::~IncompressibleSolver() = default;
+
+void IncompressibleSolver::createTurbulence() {
+    const io::TurbulenceProperties& turb = *turbulenceProps_;
+    log_ << "Selecting momentum transport model type "
+         << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
+    const models::ModelContext mc{
+        *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+    turbulence_ = models::makeMomentumTransport(turb, mc);
+    log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
+         << turbulence_->type() << "\n\n";
+    turbulence_->validate();
+}
 
 void IncompressibleSolver::reportNotices(bool scanUnread) {
     if (scanUnread) {
