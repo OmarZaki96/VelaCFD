@@ -137,6 +137,12 @@ public:
 
     // Momentum equation without the pressure gradient (relaxed).
     std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
+    // The stress term of the momentum equation: the momentum transport's
+    // divDevReff(U) (nonNewtonianIcoFoam replaces it).
+    virtual fv::fvVectorMatrix momentumStress(fv::volVectorField& U);
+    // Terms added to the momentum matrix after its relaxation (before the
+    // fvOptions constraints): porousSimpleFoam's porosity resistance.
+    virtual void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) {}
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
     // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
@@ -234,6 +240,12 @@ protected:
         // written to) the region's directories, and the multi-region solver
         // drives the time loop (no function objects).
         std::string region = {};
+        // Solvers of a given velocity field (scalarTransportFoam, potentialFoam,
+        // laplacianFoam): no pressure field (p() is an unwritten zero
+        // placeholder), no transportProperties viscosity and no momentum
+        // transport model are read; U is read only if `readU`.
+        bool passive = false;
+        bool readU = true;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -368,8 +380,26 @@ public:
     // OpenFOAM residualControl check on the last iteration's residuals.
     bool converged() const;
 
+protected:
+    // porousSimpleFoam: always solves the momentum predictor, no SIMPLEC.
+    bool porous_ = false;
+
 private:
     const io::Dictionary& dict() const;
+};
+
+// porousSimpleFoam: simpleFoam with the porosity zones of
+// constant/porosityProperties, whose resistance is added to the relaxed
+// momentum matrix (pressure-explicit porosity).
+class PorousSimpleSolver : public SimpleSolver {
+public:
+    PorousSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~PorousSimpleSolver() override;
+    void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+
+private:
+    std::vector<std::unique_ptr<io::Dictionary>> zoneDicts_;
+    std::vector<std::unique_ptr<fv::FvOption>> zones_;
 };
 
 class PimpleSolver : public IncompressibleSolver {
@@ -384,6 +414,21 @@ private:
     const io::Dictionary& dict() const;
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+};
+
+// nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of
+// constant/transportProperties (Newtonian or generalised-Newtonian) and the
+// momentum stress - laplacian(nu, U) - (grad(U) & grad(nu)).
+class NonNewtonianIcoSolver : public PimpleSolver {
+public:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
+    fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+};
+
+// icoFoam: the same with a constant nu (the stress is -laplacian(nu, U)).
+class IcoSolver : public NonNewtonianIcoSolver {
+public:
+    IcoSolver(const std::string& caseDir, std::ostream& log);
 };
 
 }  // namespace vela::solvers
