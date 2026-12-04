@@ -78,7 +78,7 @@ for k in ${SIZES:-8}; do
     fd -entry writeInterval -set 100 "$c/system/controlDict"
     fd -entry writeFormat -set binary "$c/system/controlDict"   # ~3x smaller to ship
     fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution" || true
-    K=$k perl -0pi -e 's/\((\d+) (\d+) 1\)(\s*simpleGrading)/"(".($ENV{K}*$1)." ".($ENV{K}*$2)." 1)$3"/ge' \
+    K=$k perl -0pi -e 's/(hex\s*\([^)]*\)\s*)\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/"$1(".($ENV{K}*$2)." ".($ENV{K}*$3)." $4)"/ge' \
         "$c/system/blockMeshDict"
     cat > "$c/system/decomposeParDict" <<DICT
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
