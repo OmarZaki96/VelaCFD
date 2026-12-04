@@ -50,22 +50,30 @@ struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1 };
     enum Capacity : int { hConst = 0, eConst = 1 };
     enum Transport : int { constTransport = 0, sutherland = 1 };
+    enum EquationOfState : int { perfectGas = 0, rhoConst = 1, incompressiblePerfectGas = 2 };
 
     int energy = sensibleEnthalpy;
     int capacity = hConst;
     int transport = constTransport;
-    scalar R = 0;    // specific gas constant RR/W [J/(kg K)]
-    scalar c = 0;    // Cp (hConst) or Cv (eConst) [J/(kg K)]
-    scalar Hf = 0;   // heat of formation [J/kg]
-    scalar mu0 = 0;  // const: dynamic viscosity [kg/(m s)]
-    scalar rPr = 1;  // const: 1/Pr
-    scalar As = 0;   // sutherland coefficient
-    scalar Ts = 0;   // sutherland temperature [K]
+    int eos = perfectGas;
+    scalar R = 0;     // specific gas constant RR/W [J/(kg K)]
+    scalar c = 0;     // Cp (hConst) or Cv (eConst) [J/(kg K)]
+    scalar Hf = 0;    // heat of formation [J/kg]
+    scalar mu0 = 0;   // const: dynamic viscosity [kg/(m s)]
+    scalar rPr = 1;   // const: 1/Pr
+    scalar As = 0;    // sutherland coefficient
+    scalar Ts = 0;    // sutherland temperature [K]
+    scalar rho0 = 0;  // rhoConst density [kg/m^3]
+    scalar pRef = 0;  // incompressiblePerfectGas reference pressure [Pa]
 
-    // perfectGas
-    VELA_HD scalar rho(scalar p, scalar T) const { return p / (R * T); }
-    VELA_HD scalar psi(scalar /*p*/, scalar T) const { return scalar(1) / (R * T); }
-    VELA_HD scalar CpMCv() const { return R; }
+    // perfectGas rho = p/(R T); rhoConst rho = rho0; incompressiblePerfectGas
+    // rho = pRef/(R T). The last two have psi = 0 and Cp - Cv = 0, and add
+    // nothing to H and E (OpenFOAM's equations of state).
+    VELA_HD scalar rho(scalar p, scalar T) const {
+        return eos == perfectGas ? p / (R * T) : eos == rhoConst ? rho0 : pRef / (R * T);
+    }
+    VELA_HD scalar psi(scalar /*p*/, scalar T) const { return eos == perfectGas ? scalar(1) / (R * T) : scalar(0); }
+    VELA_HD scalar CpMCv() const { return eos == perfectGas ? R : scalar(0); }
 
     // hConst (Cp given) / eConst (Cv given), with OpenFOAM's H <-> E
     // conversions through the equation of state.

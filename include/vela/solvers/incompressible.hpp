@@ -121,6 +121,9 @@ public:
     std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
+    // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
+    // the boundary fluxes balance (pressure without a fixed level).
+    void adjustPhi(fv::surfaceScalarField& phiHbyA);
     // One pressure correction (pEqn.H of simpleFoam / pimpleFoam).
     void correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
 
@@ -160,15 +163,29 @@ public:
     std::string num(double x) const;
 
 protected:
-    // Compressible solvers (vela/solvers/compressible.hpp) build on this
-    // set-up: with `compressible`, no transportProperties is read, the
-    // momentum transport is set up by the derived solver, and transient runs
-    // need no pressure reference (OpenFOAM pressureControl).
+    // Set-up variants for solvers built on this class.
+    struct Setup {
+        // The solved pressure field: p, or p_rgh (interFoam).
+        std::string pressureName = "p";
+        // transportProperties describes two phases (interFoam): the derived
+        // solver reads it, supplies the viscous stress and the mixture
+        // viscosity, and creates the momentum transport model.
+        bool twoPhase = false;
+        // Compressible solvers (vela/solvers/compressible.hpp): no
+        // transportProperties is read, the momentum transport is set up by the
+        // derived solver, and transient runs need no pressure reference
+        // (OpenFOAM pressureControl).
+        bool compressible = false;
+    };
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         const Setup& setup);
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          bool compressible);
-    // Compressible solvers: further scalar fields for function objects and
-    // boundary conditions (T, rho, ...).
+    // Further scalar fields for function objects and boundary conditions
+    // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Further fields written at write times.
+    virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
@@ -179,12 +196,15 @@ protected:
     virtual const fv::volScalarField* densityField() const { return nullptr; }
     virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // Two-phase solvers: the mixture's laminar kinematic viscosity.
+    virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();
 
     class SolverServices;
     class FunctionObjectHost;
+    Setup setup_;
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
@@ -278,7 +298,8 @@ public:
 private:
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
-    void setDeltaT(bool initial);
+    // co: the Courant number just computed for this time step.
+    void setDeltaT(bool initial, scalar co);
 };
 
 }  // namespace vela::solvers

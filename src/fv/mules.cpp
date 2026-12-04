@@ -1,0 +1,369 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// MULES limiter (vela/fv/mules.hpp). Every cell quantity is a gather over
+// the cell's faces in increasing face order; face quantities are written by
+// face loops.
+#include "vela/fv/mules.hpp"
+
+#include <limits>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+
+namespace vela::fv::mules {
+
+namespace {
+
+#ifdef VELA_SINGLE_PRECISION
+constexpr scalar kRootVSmall = 1e-18f;  // OpenFOAM ROOTVSMALL (float)
+constexpr scalar kSmallSqr = 1e-12f;    // SMALL*SMALL (float)
+#else
+constexpr scalar kRootVSmall = 1e-150;  // OpenFOAM ROOTVSMALL (double)
+constexpr scalar kSmallSqr = 1e-30;     // SMALL*SMALL (double)
+#endif
+constexpr scalar kSmall = std::numeric_limits<scalar>::epsilon() > 1e-10 ? scalar(1e-6) : scalar(1e-15);
+
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+
+// Boundary face kinds for the limiter.
+enum : int { kOther = 0, kFixesValue = 1, kWedge = 2, kSkip = 3 };
+
+Array<int> boundaryKinds(const volScalarField& psi) {
+    const FvContext& ctx = psi.context();
+    const label nb = ctx.nBoundaryFaces();
+    Array<int> kinds(nb);
+    int* k = kinds.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { k[b] = kOther; });
+    const auto& patches = ctx.patches();
+    for (label i = 0; i < psi.nPatches(); ++i) {
+        const PatchField<scalar>& pf = psi.patchField(i);
+        if (pf.size() == 0) continue;
+        int kind = kOther;
+        // Coupled patches take part as internal faces with ghost cells;
+        // their boundary copies are skipped like empty faces.
+        if (pf.isEmpty() || pf.coupled()) {
+            kind = kSkip;
+        } else if (patches[i].type == "wedge") {
+            kind = kWedge;
+        } else if (pf.fixesValue()) {
+            kind = kFixesValue;
+        }
+        if (kind == kOther) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(pf.size(), VELA_LAMBDA(label j) { k[b0 + j] = kind; });
+    }
+    return kinds;
+}
+
+struct LimiterArgs {
+    const scalar* psi;      // cells with ghosts
+    const scalar* psiB;     // boundary values
+    const scalar* psi0;     // explicit form: old-time cells; null in the corrector form
+    const scalar* phiBD;    // explicit form: bounded flux; null otherwise
+    const scalar* phi;      // corrector form: total flux for the outflow test; null otherwise
+    const scalar* phiCorr;  // correction flux
+    const int* kinds;       // per boundary face
+    scalar rDeltaT, psiMax, psiMin;
+    const scalar* rDeltaTc;  // per-cell 1/deltaT (local time stepping), or null
+};
+
+// lambda (nFaces) limiting phiCorr; OpenFOAM's MULES::limiter (explicit
+// form) and MULES::limiterCorr (corrector form).
+void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Array<scalar>& lambda) {
+    const FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    const label nGhostCells = ctx.nCellsWithGhosts();
+    const bool corrector = a.psi0 == nullptr;
+    const scalar boundaryDeltaExtrema = maxS(c.boundaryExtremaCoeff - c.extremaCoeff, scalar(0));
+    const scalar extremaCoeff = c.extremaCoeff, smoothLimiter = c.smoothLimiter;
+
+    // Allowed increase (psiMaxn) and decrease (psiMinn) of each cell's
+    // content, and the sums of its positive / negative corrections.
+    Array<scalar> psiMaxn(nc), psiMinn(nc), sumPhip(nc), mSumPhim(nc);
+    {
+        scalar* pMax = psiMaxn.data();
+        scalar* pMin = psiMinn.data();
+        scalar* sp = sumPhip.data();
+        scalar* sm = mSumPhim.data();
+        const LimiterArgs A = a;
+        parallel_for(
+            nc, VELA_LAMBDA(label cell) {
+                scalar mx = A.psiMin, mn = A.psiMax, sumBD = 0, p = 0, m = 0;
+                for (label k = v.m.cellFaceOffsets[cell]; k < v.m.cellFaceOffsets[cell + 1]; ++k) {
+                    const label f = v.m.cellFaces[k];
+                    const scalar pc = A.phiCorr[f];
+                    if (f < v.m.nInternalFaces) {
+                        const bool own = v.m.owner[f] == cell;
+                        const scalar other = A.psi[own ? v.m.neighbour[f] : v.m.owner[f]];
+                        mx = maxS(mx, other);
+                        mn = minS(mn, other);
+                        if (A.phiBD) sumBD += own ? A.phiBD[f] : -A.phiBD[f];
+                        if (own) {
+                            if (pc > 0)
+                                p += pc;
+                            else
+                                m -= pc;
+                        } else {
+                            if (pc > 0)
+                                m += pc;
+                            else
+                                p -= pc;
+                        }
+                    } else {
+                        const label b = f - v.m.nInternalFaces;
+                        const int kind = A.kinds[b];
+                        if (kind == kSkip) continue;
+                        if (kind == kFixesValue) {
+                            mx = maxS(mx, A.psiB[b]);
+                            mn = minS(mn, A.psiB[b]);
+                        } else if (boundaryDeltaExtrema > 0) {
+                            const scalar extrema = boundaryDeltaExtrema * (A.psiMax - A.psiMin);
+                            mx += extrema;
+                            mn -= extrema;
+                        }
+                        if (A.phiBD) sumBD += A.phiBD[f];
+                        if (pc > 0)
+                            p += pc;
+                        else
+                            m -= pc;
+                    }
+                }
+                mx = minS(mx + extremaCoeff * (A.psiMax - A.psiMin), A.psiMax);
+                mn = maxS(mn - extremaCoeff * (A.psiMax - A.psiMin), A.psiMin);
+                const scalar psiC = A.psi[cell];
+                if (smoothLimiter > kSmall) {
+                    mx = minS(smoothLimiter * psiC + (1 - smoothLimiter) * mx, A.psiMax);
+                    mn = maxS(smoothLimiter * psiC + (1 - smoothLimiter) * mn, A.psiMin);
+                }
+                const scalar V = v.m.V[cell];
+                const scalar rdt = A.rDeltaTc ? A.rDeltaTc[cell] : A.rDeltaT;
+                if (A.psi0) {
+                    const scalar p0 = A.psi0[cell];
+                    pMax[cell] = V * (rdt * mx - rdt * p0) + sumBD;
+                    pMin[cell] = V * (-(rdt * mn) + rdt * p0) - sumBD;
+                } else {
+                    pMax[cell] = V * (rdt * mx - psiC * rdt);
+                    pMin[cell] = V * (-(rdt * mn) + psiC * rdt);
+                }
+                sp[cell] = p;
+                sm[cell] = m;
+            });
+    }
+
+    lambda = Array<scalar>(nf);
+    scalar* lam = lambda.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { lam[f] = 1; });
+    // Cell factors, with ghost copies for the coupled faces.
+    Array<scalar> lambdaM(nGhostCells), lambdaP(nGhostCells);
+    for (label it = 0; it < c.nLimiterIter; ++it) {
+        {
+            scalar* lm = lambdaM.data();
+            scalar* lp = lambdaP.data();
+            const scalar* pMax = psiMaxn.data();
+            const scalar* pMin = psiMinn.data();
+            const scalar* sp = sumPhip.data();
+            const scalar* sm = mSumPhim.data();
+            const scalar* pcorr = a.phiCorr;
+            const int* kinds = a.kinds;
+            parallel_for(
+                nc, VELA_LAMBDA(label cell) {
+                    scalar slp = 0, mslm = 0;
+                    for (label k = v.m.cellFaceOffsets[cell]; k < v.m.cellFaceOffsets[cell + 1]; ++k) {
+                        const label f = v.m.cellFaces[k];
+                        const scalar lpc = lam[f] * pcorr[f];
+                        if (f < v.m.nInternalFaces) {
+                            if (v.m.owner[f] == cell) {
+                                if (lpc > 0)
+                                    slp += lpc;
+                                else
+                                    mslm -= lpc;
+                            } else {
+                                if (lpc > 0)
+                                    mslm += lpc;
+                                else
+                                    slp -= lpc;
+                            }
+                        } else {
+                            if (kinds[f - v.m.nInternalFaces] == kSkip) continue;
+                            if (lpc > 0)
+                                slp += lpc;
+                            else
+                                mslm -= lpc;
+                        }
+                    }
+                    lm[cell] = maxS(minS((slp + pMax[cell]) / (sm[cell] + kRootVSmall), scalar(1)), scalar(0));
+                    lp[cell] = maxS(minS((mslm + pMin[cell]) / (sp[cell] + kRootVSmall), scalar(1)), scalar(0));
+                });
+            if (ctx.nGhosts() > 0) {
+                ctx.fillGhosts(lambdaM.data());
+                ctx.fillGhosts(lambdaP.data());
+            }
+        }
+        {
+            const scalar* lm = lambdaM.data();
+            const scalar* lp = lambdaP.data();
+            const scalar* pcorr = a.phiCorr;
+            const scalar* phi = a.phi;
+            const int* kinds = a.kinds;
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (f < v.m.nInternalFaces) {
+                        const label o = v.m.owner[f], n = v.m.neighbour[f];
+                        lam[f] = minS(lam[f], pcorr[f] > 0 ? minS(lp[o], lm[n]) : minS(lm[o], lp[n]));
+                        return;
+                    }
+                    const int kind = kinds[f - v.m.nInternalFaces];
+                    if (kind == kSkip) return;
+                    if (kind == kWedge) {
+                        lam[f] = 0;
+                        return;
+                    }
+                    // Corrector form: outflow faces of non-coupled patches.
+                    if (corrector && phi[f] + pcorr[f] > kSmallSqr) {
+                        const label o = v.m.owner[f];
+                        lam[f] = minS(lam[f], pcorr[f] > 0 ? lp[o] : lm[o]);
+                    }
+                });
+        }
+    }
+}
+
+}  // namespace
+
+Controls readControls(const io::Dictionary& d, bool corrector) {
+    Controls c;
+    if (corrector) {
+        if (!d.found("nLimiterIter"))
+            throw std::runtime_error(d.sourceName() + ": nLimiterIter is required by the MULES corrector (MULESCorr)");
+        c.nLimiterIter = d.get<label>("nLimiterIter");
+    } else {
+        c.nLimiterIter = d.getOrDefault<label>("nLimiterIter", 3);
+    }
+    c.smoothLimiter = d.getOrDefault<scalar>("smoothLimiter", 0);
+    c.extremaCoeff = d.getOrDefault<scalar>("extremaCoeff", 0);
+    c.boundaryExtremaCoeff = d.getOrDefault<scalar>("boundaryExtremaCoeff", c.extremaCoeff);
+    return c;
+}
+
+void correct(volScalarField& psi, scalar rDeltaT, const surfaceScalarField& phi, surfaceScalarField& phiCorr,
+             scalar psiMax, scalar psiMin, const Controls& c, const scalar* rDeltaTc) {
+    const FvContext& ctx = psi.context();
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  nullptr,
+                  nullptr,
+                  phi.values().data(),
+                  phiCorr.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  rDeltaTc};
+    Array<scalar> lambda;
+    limiter(ctx, a, c, lambda);
+    const FvView v = ctx.view();
+    {
+        scalar* pc = phiCorr.values().data();
+        const scalar* lam = lambda.data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { pc[f] *= lam[f]; });
+    }
+    // psi = (psi rDeltaT - surfaceIntegrate(phiCorr)) / rDeltaT
+    {
+        scalar* p = psi.internal().data();
+        const scalar* pc = phiCorr.values().data();
+        const int* k = kinds.data();
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label cell) {
+                scalar s = 0;
+                for (label j = v.m.cellFaceOffsets[cell]; j < v.m.cellFaceOffsets[cell + 1]; ++j) {
+                    const label f = v.m.cellFaces[j];
+                    if (f < v.m.nInternalFaces) {
+                        s += v.m.owner[f] == cell ? pc[f] : -pc[f];
+                    } else if (k[f - v.m.nInternalFaces] != kSkip) {
+                        s += pc[f];
+                    }
+                }
+                s /= v.m.V[cell];
+                const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
+                p[cell] = (p[cell] * rdt - s) / rdt;
+            });
+    }
+    psi.correctBoundaryConditions();
+}
+
+void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
+                   surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c,
+                   const scalar* rDeltaTc) {
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    psi.correctBoundaryConditions();
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    const label nf = ctx.nFaces();
+    // Bounded flux: upwind on internal (and coupled) faces, the given flux
+    // on boundary faces; the correction is the rest.
+    Array<scalar> phiBD(nf);
+    {
+        scalar* bd = phiBD.data();
+        scalar* pp = phiPsi.values().data();
+        const scalar* ph = phi.values().data();
+        const scalar* pi = psi.internal().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                if (f < v.m.nInternalFaces) {
+                    bd[f] = ph[f] * (ph[f] >= 0 ? pi[v.m.owner[f]] : pi[v.m.neighbour[f]]);
+                } else {
+                    bd[f] = pp[f];
+                }
+                pp[f] -= bd[f];
+            });
+    }
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  psi0.data(),
+                  phiBD.data(),
+                  nullptr,
+                  phiPsi.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  rDeltaTc};
+    Array<scalar> lambda;
+    limiter(ctx, a, c, lambda);
+    {
+        scalar* pp = phiPsi.values().data();
+        const scalar* bd = phiBD.data();
+        const scalar* lam = lambda.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { pp[f] = bd[f] + lam[f] * pp[f]; });
+    }
+    // psi = (psi0 rDeltaT - surfaceIntegrate(phiPsi)) / rDeltaT
+    {
+        scalar* p = psi.internal().data();
+        const scalar* p0 = psi0.data();
+        const scalar* pp = phiPsi.values().data();
+        const int* k = kinds.data();
+        parallel_for(
+            ctx.nCells(), VELA_LAMBDA(label cell) {
+                scalar s = 0;
+                for (label j = v.m.cellFaceOffsets[cell]; j < v.m.cellFaceOffsets[cell + 1]; ++j) {
+                    const label f = v.m.cellFaces[j];
+                    if (f < v.m.nInternalFaces) {
+                        s += v.m.owner[f] == cell ? pp[f] : -pp[f];
+                    } else if (k[f - v.m.nInternalFaces] != kSkip) {
+                        s += pp[f];
+                    }
+                }
+                s /= v.m.V[cell];
+                const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
+                p[cell] = (p0[cell] * rdt - s) / rdt;
+            });
+    }
+    psi.correctBoundaryConditions();
+}
+
+}  // namespace vela::fv::mules

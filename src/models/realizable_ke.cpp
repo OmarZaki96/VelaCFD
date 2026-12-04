@@ -80,7 +80,7 @@ void RealizableKE::correct(bool finalIter) {
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     // magS and C1 (from the epsilon before the wall function), and G.
     Array<scalar> magS(nc), C1(nc), G(nc);
@@ -125,6 +125,8 @@ void RealizableKE::correct(bool finalIter) {
                 const scalar nuL = maxS(vc ? vc[c] : nu0, scalar(0));
                 spp[c] = C2 * ei[c] / (ki[c] + std::sqrt(nuL * ei[c]));
             });
+        rhoScale(su);
+        rhoScale(sp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
@@ -143,6 +145,9 @@ void RealizableKE::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = ei[c] / ki[c];
             });
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(G);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);

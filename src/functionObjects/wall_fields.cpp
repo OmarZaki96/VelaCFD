@@ -20,13 +20,13 @@ namespace vela::functionObjects {
 
 namespace {
 
-enum YPlusMode : int { kGeneric = 0, kNutk = 1, kNutU = 2 };
+enum YPlusMode : int { kGeneric = 0, kNutk = 1 };
 
 // yPlus on the faces [b0, b0+n) of one patch (boundary-face indices).
 // nub (generalised-Newtonian wall viscosity) overrides the constant nu when given.
 void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, scalar Cmu25, const scalar* y,
-                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* nutb, const scalar* ki,
-                const scalar* nub, scalar* out) {
+                const Vec3* Ui, const Vec3* Ub, const scalar* nuEffb, const scalar* ki, const scalar* nub,
+                scalar* out) {
     const label nInt = v.m.nInternalFaces;
     parallel_for(
         n, VELA_LAMBDA(label k) {
@@ -40,8 +40,7 @@ void yPlusPatch(const fv::FvView v, label b0, label n, int mode, scalar nu0, sca
                 yp = Cmu25 * y[b] * std::sqrt(kc) / nu;
             } else {
                 const scalar magGradU = mag(Ub[b] - Ui[c]) * v.m.deltaCoeffs[f];
-                const scalar nuW = mode == kNutU ? nutb[b] + nu : nuEffb[b];
-                yp = y[b] * std::sqrt(nuW * magGradU) / nu;
+                yp = y[b] * std::sqrt(nuEffb[b] * magGradU) / nu;
             }
             out[b] = yp;
         });
@@ -194,16 +193,19 @@ void WallFunctionObject::computeYPlus() {
     }
     const scalar Cmu25 = std::pow(scalar(0.09), scalar(0.25));
     const label nInt = ctx.nInternalFaces();
+    const auto* ev = dynamic_cast<const models::EddyViscosity*>(&host_.turbulence());
     for (label i : patches_) {
         int mode = kGeneric;
         if (nut) {
             const std::string& t = nut->patchField(i).type();
             if (t == "nutkWallFunction" && k) mode = kNutk;
-            if (t == "nutUBlendedWallFunction") mode = kNutU;
+            // u_tau iterated from the wall nut (nutWallFunction::yPlus()).
+            if ((t == "nutUBlendedWallFunction" || t == "nutUSpaldingWallFunction") && ev &&
+                ev->wallFunctionYPlus(i, yPlus_->boundary().data()))
+                continue;
         }
         yPlusPatch(ctx.view(), pl[i].start - nInt, pl[i].size, mode, nu, Cmu25, y_.data(), U.internal().data(),
-                   U.boundary().data(), nuEffB, nut ? nut->boundary().data() : nullptr,
-                   k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
+                   U.boundary().data(), nuEffB, k ? k->internal().data() : nullptr, nuB, yPlus_->boundary().data());
     }
 }
 

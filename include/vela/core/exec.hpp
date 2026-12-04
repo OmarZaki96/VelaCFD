@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -419,6 +420,30 @@ VELA_LAUNCH_INLINE T parallel_max(label n, F f, T init) {
 #endif
     });
 }
+
+// NS sums followed by 4 - NS maxima, for one parallel_sum instead of
+// several reductions (each a host wait). Each sum member is added in the
+// order parallel_sum adds a scalar and the maxima are exact, so the values
+// equal those of separate parallel_sum / parallel_max calls (with init
+// -max for the maxima).
+template <int NS>
+struct SumsMaxes {
+    scalar v[4];
+    VELA_HD SumsMaxes() {
+        for (int d = 0; d < 4; ++d) v[d] = d < NS ? scalar(0) : -std::numeric_limits<scalar>::max();
+    }
+    VELA_HD SumsMaxes operator+(const SumsMaxes& o) const {
+        SumsMaxes r;
+        for (int d = 0; d < 4; ++d) {
+            if (d < NS) {
+                r.v[d] = v[d] + o.v[d];
+            } else {
+                r.v[d] = v[d] < o.v[d] ? o.v[d] : v[d];
+            }
+        }
+        return r;
+    }
+};
 
 // Sum of f(i) for i in [0, n), written to backend memory *out without the
 // host waiting for it (no synchronisation; usable inside a CapturedGraph).

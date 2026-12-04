@@ -15,13 +15,14 @@
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/inter.hpp"
 #include "vela/solvers/rho_central.hpp"
 
 namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, rhoSimple, rhoPimple, rhoCentral };
+enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter, rhoCentral };
 
 struct Application {
     const char* name;
@@ -34,14 +35,14 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
-    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, kEpsilon, kOmegaSST)"},
-    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, kEpsilon, kOmegaSST)"},
+    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
+    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
+    {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
 const std::vector<std::pair<const char*, const char*>> planned = {
-    {"interFoam", "0.5"},
     {"buoyantSimpleFoam", "a later release"},
     {"buoyantPimpleFoam", "a later release"},
 };
@@ -123,6 +124,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str());
             case Kind::rhoPimple:
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
+            case Kind::inter:
+                return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
         }

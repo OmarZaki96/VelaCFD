@@ -136,6 +136,7 @@ public:
     const fv::volScalarField* rho() const override { return s_.densityField(); }
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
+    const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
 
 private:
     IncompressibleSolver& s_;
@@ -176,6 +177,9 @@ public:
     }
     bool compressible() const override { return s_.compressible_; }
     const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
+    const fv::volScalarField* rho() const override { return s_.densityField(); }
+    const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -190,11 +194,20 @@ private:
 };
 
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
-    : IncompressibleSolver(caseDir, log, algorithm, false) {}
+    : IncompressibleSolver(caseDir, log, algorithm, Setup{}) {}
 
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                                            bool compressible)
-    : compressible_(compressible), log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
+    : IncompressibleSolver(caseDir, log, algorithm, Setup{"p", false, compressible}) {}
+
+IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                                           const Setup& setup)
+    : setup_(setup),
+      compressible_(setup.compressible),
+      log_(log),
+      algorithm_(algorithm),
+      case_(caseDir),
+      schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
@@ -247,8 +260,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
-    log_ << "Reading field p\n\n";
-    pdata_ = case_.readField("p", t0.name);
+    log_ << "Reading field " << setup_.pressureName << "\n\n";
+    pdata_ = case_.readField(setup_.pressureName, t0.name);
     p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
     log_ << "Reading field U\n\n";
     Udata_ = case_.readField("U", t0.name);
@@ -311,10 +324,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
 
     io::TransportProperties tp;
-    if (compressible_) {
-        // The fluid properties come from thermophysicalProperties (read by
-        // the derived solver); the incompressible transport model is a
-        // placeholder that the compressible momentum equation does not use.
+    if (compressible_ || setup_.twoPhase) {
+        // The fluid properties come from thermophysicalProperties or from the
+        // phases (read by the derived solver); the single-phase transport
+        // model is a placeholder that the derived solver does not use.
         tp.model = "Newtonian";
     } else {
         tp = io::readTransportProperties(caseDir);
@@ -326,12 +339,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
     nu_ = static_cast<scalar>(tp.nu);
     nuIsField_ = tp.model != "Newtonian";
-    if (!compressible_) log_ << "Selecting incompressible transport model " << tp.model << "\n";
+    if (!compressible_ && !setup_.twoPhase) log_ << "Selecting incompressible transport model " << tp.model << "\n";
     transportProps_ = std::make_unique<io::TransportProperties>(tp);
     turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir));
     services_ = std::make_unique<SolverServices>(*this);
-    // Compressible solvers create the model once their density exists.
-    if (!compressible_) createTurbulence();
+    // Compressible solvers create the model once their density exists,
+    // two-phase ones once the mixture viscosity exists.
+    if (!compressible_ && !setup_.twoPhase) createTurbulence();
 
     // MRF zones and finite-volume options (createMRF.H, createFvOptions.H).
     optionsHost_ = std::make_unique<fv::OptionsHost>(
@@ -709,29 +723,75 @@ void IncompressibleSolver::storePrevIter() {
 }
 
 void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
+    // sum |phi| per cell, its sum, the volume and max(sum |phi| / V) in one
+    // reduction (same values as three separate ones).
     const fv::FvView v = ctx_->view();
     const scalar* phi = phi_->values().data();
-    Array<scalar> sumPhi(ctx_->nCells());
-    scalar* sp = sumPhi.data();
-    parallel_for(
+    const SumsMaxes<2> r = parallel_sum<SumsMaxes<2>>(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label f = v.m.cellFaces[k];
                 s += v.active(f) * absS(phi[f]);
             }
-            sp[c] = s;
+            SumsMaxes<2> t;
+            t.v[0] = s;
+            t.v[1] = v.m.V[c];
+            t.v[2] = s / v.m.V[c];
+            return t;
         });
-    const scalar* cs = sumPhi.data();
-    const scalar mx =
-        parallel::max(parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0)));
-    scalar sums[2] = {linalg::sum(sumPhi.cspan()),
-                      parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+    const scalar mx = parallel::max(r.v[2] > 0 ? r.v[2] : scalar(0));
+    scalar sums[2] = {r.v[0], r.v[1]};
     parallel::sum(sums, 2);
     const scalar sumS = sums[0], sumV = sums[1];
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
     meanCo = scalar(0.5) * (sumS / sumV) * dt;
+}
+
+void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
+    const fv::FvView v = ctx_->view();
+    const fv::volVectorField& U = *U_;
+    const scalar* ph = phiHbyA.values().data();
+    double massIn = 0, fixedOut = 0, adjOut = 0;
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+        const label s0 = pf.start();
+        const scalar in =
+            parallel_sum<scalar>(pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] < 0 ? -ph[s0 + k] : scalar(0); });
+        const scalar out =
+            parallel_sum<scalar>(pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
+        massIn += in;
+        (pf.fixesValue() ? fixedOut : adjOut) += out;
+    }
+    scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
+    parallel::sum(sums, 3);
+    massIn = sums[0];
+    fixedOut = sums[1];
+    adjOut = sums[2];
+    const double totalFlux =
+        kVSmall + parallel::sum(parallel_sum<scalar>(v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
+    if (adjOut > kVSmall && adjOut / totalFlux > 1e-15) {
+        const scalar massCorr = static_cast<scalar>((massIn - fixedOut) / adjOut);
+        scalar* pw = phiHbyA.values().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.isEmpty() || pf.coupled() || pf.fixesValue()) continue;
+            const label s0 = pf.start();
+            parallel_for(
+                pf.size(), VELA_LAMBDA(label k) {
+                    if (pw[s0 + k] > 0) pw[s0 + k] *= massCorr;
+                });
+        }
+    } else if (std::abs(massIn - fixedOut) / totalFlux > 1e-8) {
+        throw std::runtime_error(
+            "Continuity error cannot be removed by adjusting the outflow.\n"
+            "Please check the velocity boundary conditions and/or run potentialFoam to initialise the "
+            "outflow.\nTotal flux: " +
+            fmt("%g", totalFlux) + ", specified mass inflow: " + fmt("%g", massIn) +
+            ", specified mass outflow: " + fmt("%g", fixedOut) + ", adjustable mass outflow: " + fmt("%g", adjOut));
+    }
 }
 
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -859,48 +919,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
     // adjustPhi: make the boundary flux balance when p has no fixed level.
-    if (p.needReference()) {
-        const scalar* ph = phiHbyA.values().data();
-        double massIn = 0, fixedOut = 0, adjOut = 0;
-        for (label i = 0; i < U.nPatches(); ++i) {
-            const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
-            const label s0 = pf.start();
-            const scalar in = parallel_sum<scalar>(
-                pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] < 0 ? -ph[s0 + k] : scalar(0); });
-            const scalar out = parallel_sum<scalar>(
-                pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
-            massIn += in;
-            (pf.fixesValue() ? fixedOut : adjOut) += out;
-        }
-        scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
-        parallel::sum(sums, 3);
-        massIn = sums[0];
-        fixedOut = sums[1];
-        adjOut = sums[2];
-        const double totalFlux = kVSmall + parallel::sum(parallel_sum<scalar>(
-                                               v.m.nInternalFaces, VELA_LAMBDA(label f) { return absS(ph[f]); }));
-        if (adjOut > kVSmall && adjOut / totalFlux > 1e-15) {
-            const scalar massCorr = static_cast<scalar>((massIn - fixedOut) / adjOut);
-            scalar* pw = phiHbyA.values().data();
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (pf.isEmpty() || pf.coupled() || pf.fixesValue()) continue;
-                const label s0 = pf.start();
-                parallel_for(
-                    pf.size(), VELA_LAMBDA(label k) {
-                        if (pw[s0 + k] > 0) pw[s0 + k] *= massCorr;
-                    });
-            }
-        } else if (std::abs(massIn - fixedOut) / totalFlux > 1e-8) {
-            throw std::runtime_error(
-                "Continuity error cannot be removed by adjusting the outflow.\n"
-                "Please check the velocity boundary conditions and/or run potentialFoam to initialise the "
-                "outflow.\nTotal flux: " +
-                fmt("%g", totalFlux) + ", specified mass inflow: " + fmt("%g", massIn) +
-                ", specified mass outflow: " + fmt("%g", fixedOut) + ", adjustable mass outflow: " + fmt("%g", adjOut));
-        }
-    }
+    if (p.needReference()) adjustPhi(phiHbyA);
 
     // SIMPLEC: rAtU = 1/(1/rAU - H1), with the flux and HbyA corrections.
     std::unique_ptr<fv::volScalarField> rAtUField;
@@ -1003,11 +1022,15 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     {
         const auto contErr = fv::fvc::div(*phi_);
         const scalar* ce = contErr.internal().data();
-        scalar sums[3] = {parallel_sum<scalar>(
-                              nc, VELA_LAMBDA(label c) { return v.m.V[c]; }),
-                          parallel_sum<scalar>(
-                              nc, VELA_LAMBDA(label c) { return v.m.V[c] * absS(ce[c]); }),
-                          parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * ce[c]; })};
+        const SumsMaxes<3> r = parallel_sum<SumsMaxes<3>>(
+            nc, VELA_LAMBDA(label c) {
+                SumsMaxes<3> t;
+                t.v[0] = v.m.V[c];
+                t.v[1] = v.m.V[c] * absS(ce[c]);
+                t.v[2] = v.m.V[c] * ce[c];
+                return t;
+            });
+        scalar sums[3] = {r.v[0], r.v[1], r.v[2]};
         parallel::sum(sums, 3);
         const scalar sumV = sums[0], sumLocal = sums[1], global = sums[2];
         const scalar dt = static_cast<scalar>(time_->deltaT());
@@ -1058,6 +1081,7 @@ void IncompressibleSolver::writeFields() {
     for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
+    extraWriteData(data);
     if (functionObjects_) {
         for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
     }

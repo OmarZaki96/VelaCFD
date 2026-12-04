@@ -72,25 +72,47 @@ void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar
     }
 }
 
+// rho (nut + mu/rho) on the boundary faces (OpenFOAM's rho*nuEff of
+// devRhoReff, compressible nu = mu/rho); empty-patch faces hold rho = 0.
+void dynamicEffectiveViscosity(const fv::volScalarField& rho, const fv::volScalarField& mu,
+                               const fv::volScalarField* nut, scalar* out) {
+    const scalar* rb = rho.boundary().data();
+    const scalar* mb = mu.boundary().data();
+    const scalar* nb = nut ? nut->boundary().data() : nullptr;
+    parallel_for(
+        rho.boundary().size(), VELA_LAMBDA(label b) {
+            const scalar r = rb[b];
+            out[b] = r > 0 ? r * ((nb ? nb[b] : scalar(0)) + mb[b] / r) : scalar(0);
+        });
+}
+
 }  // namespace
 
 // ============================================================== Forces
 
 Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
     : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
-    if (host.compressible())
-        io::refuse("functionObjects", std::string(coeffs ? "forceCoeffs" : "forces") +
-                                          " in a compressible solver is not implemented yet (it needs the density "
-                                          "and dynamic viscosity fields)");
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     pName_ = dict.getOrDefault<std::string>("p", "p");
     UName_ = dict.getOrDefault<std::string>("U", "U");
-    const std::string rho = dict.getOrDefault<std::string>("rho", "rho");
-    if (rho != "rhoInf") {
-        throw std::runtime_error("function object " + name_ + ": rho " + rho +
-                                 ": the incompressible solvers have no density field; set \"rho rhoInf;\" and rhoInf");
+    rhoName_ = dict.getOrDefault<std::string>("rho", "rho");
+    if (host.compressible()) {
+        // OpenFOAM v1912 forces: the pressure is in Pa (no density
+        // scaling), the viscous stress is the compressible turbulence
+        // model's devRhoReff; rho/rhoInf only enter forceCoeffs'
+        // dynamic pressure, which always takes rhoInf.
+        if (!(host.rho() && host.mu()))
+            io::refuse("functionObjects", type() + " in this compressible solver: no density or viscosity field");
+        rhoField_ = true;
+        if (coeffs_ || rhoName_ == "rhoInf") rhoInf_ = dict.get<scalar>("rhoInf");
+    } else {
+        if (rhoName_ != "rhoInf") {
+            throw std::runtime_error("function object " + name_ + ": rho " + rhoName_ +
+                                     ": the incompressible solvers have no density field; set \"rho rhoInf;\" and "
+                                     "rhoInf");
+        }
+        rhoInf_ = dict.get<scalar>("rhoInf");
     }
-    rhoInf_ = dict.get<scalar>("rhoInf");
     pRef_ = dict.getOrDefault<scalar>("pRef", 0);
     if (dict.found("CofR")) {
         CofR_ = dict.get<Vec3>("CofR");
@@ -144,8 +166,10 @@ Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool co
     work_.resize(12 * faces_.size());
 
     host.log() << type() << " " << name_ << ":\n"
-               << "    rho: rhoInf\n"
-               << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
+               << "    rho: " << rhoName_ << "\n";
+    if (!rhoField_ || rhoName_ == "rhoInf")
+        host.log() << "    Freestream density (rhoInf) set to " << host.num(rhoInf_) << "\n";
+    if (rhoField_) muEffB_.resize(host.context().nBoundaryFaces());
     if (pRef_ != 0) host.log() << "    Reference pressure (pRef) set to " << host.num(pRef_) << "\n";
     host.log() << "    Not including porosity effects\n\n";
 }
@@ -157,10 +181,19 @@ void Forces::calculate() {
     if (!p) throw std::runtime_error("function object " + name_ + ": no pressure field " + pName_);
     const fv::volScalarField& nuEff = host_.turbulence().nuEff();
     const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    // Incompressible: rho = rhoInf scales the kinematic p and nuEff.
+    // Compressible: rho = 1 with p in Pa and rho*nuEff = rho (nut + mu/rho).
+    const scalar* visc = nuEff.boundary().data();
+    scalar rho = rhoInf_;
+    if (rhoField_) {
+        dynamicEffectiveViscosity(*host_.rho(), *host_.mu(), host_.findScalarField("nut"), muEffB_.data());
+        visc = muEffB_.data();
+        rho = 1;
+    }
     std::vector<scalar> s(12, scalar(0));
     if (faces_.size() > 0) {
-        integrateForces(host_.context().view(), faces_, p->boundary().data(), nuEff.boundary().data(),
-                        gradU.boundary().data(), rhoInf_, pRef_, CofR_, work_.data(), sums_.data());
+        integrateForces(host_.context().view(), faces_, p->boundary().data(), visc, gradU.boundary().data(), rho, pRef_,
+                        CofR_, work_.data(), sums_.data());
         s = sums_.toHost();
     }
     parallel::sum(s.data(), 12);  // whole patches in decomposed runs

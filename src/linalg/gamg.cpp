@@ -1824,10 +1824,8 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     ensureSize(e_, n);
 
     A.Amul(r_.span(), x);
-    const scalar nf = normFactor(A, x, b, r_.cspan(), e_.span());
-    A.residual(r_.span(), x, b);
-    scalar r0 = sumMag(r_.cspan());
-    globalSumInPlace(&r0);
+    scalar r0 = 0;
+    const scalar nf = normFactorResidual(A, x, b, r_.cspan(), e_.span(), r_.span(), true, r0);
     perf.initialResidual = r0 / nf;
     perf.finalResidual = perf.initialResidual;
 

@@ -187,6 +187,12 @@ void testPressureConditions() {
     p.correctBoundaryConditions();
     for (scalar v : s.patchValues(p, "xMin")) CHECK_NEAR(v, 10 - 2.5, vela::test::tol(1e-12, 1e-5));
     for (scalar v : s.patchValues(p, "xMax")) CHECK_NEAR(v, 10, vela::test::tol(1e-12, 1e-5));
+    // uniformTotalPressure: the same with p0 a Function1 of time (10 at t 0).
+    volScalarField pu(*s.c.ctx, "pu", std::vector<scalar>(s.c.mesh->nCells(), 0),
+                      s.specs<scalar>("xMin", "type uniformTotalPressure; p0 table ((0 10) (1 20));"));
+    for (scalar v : s.patchValues(pu, "xMin")) CHECK_NEAR(v, 10, vela::test::tol(1e-12, 1e-5));
+    pu.correctBoundaryConditions();
+    for (scalar v : s.patchValues(pu, "xMin")) CHECK_NEAR(v, 10 - 2.5, vela::test::tol(1e-12, 1e-5));
 
     // fixedMean: cell values 3 scaled to the mean 1.
     volScalarField q(*s.c.ctx, "q", std::vector<scalar>(s.c.mesh->nCells(), 3),

@@ -48,6 +48,7 @@ struct Components {
     const scalar* diag[maxComponents] = {};
     const int* active = nullptr;  // backend memory: component still iterating
     int n = 0;
+    int unused = 0;  // no padding bytes (see Word in exec.hpp)
 };
 
 struct Mags {
@@ -80,6 +81,38 @@ void updateHalos(const LduMatrix& A, const Components& C) {
     for (int d = 0; d < C.n; ++d) A.addressing().updateHalo(C.x[d], d);
 }
 
+// One colour of a Gauss-Seidel sweep over the colour-ordered (sliced
+// ELLPACK) coefficients, for N components. The components' active flags
+// are read once per row: read inside the loop they had to be reloaded
+// after every store through x, which may alias them.
+template <int N>
+void ellSweep(label n, label start, const label* cells, const Coloring& col, const scalar* ev, const LduMatrixView M,
+              const Components C) {
+    const label* es = col.ellStart.data();
+    const label* el = col.ellLen.data();
+    const label* ec = col.ellCols.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label p = start + i;
+            const label c = cells[p];
+            bool act[N];
+            for (int d = 0; d < N; ++d) act[d] = C.active[d] != 0;
+            scalar s[N] = {};
+            label q = es[p];
+            const label len = el[p];
+            for (label e = 0; e < len; ++e, q += Coloring::ellSlice) {
+                const scalar a = ev[q];
+                const label j = ec[q];
+                for (int d = 0; d < N; ++d) {
+                    if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                }
+            }
+            for (int d = 0; d < N; ++d) {
+                if (act[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+            }
+        });
+}
+
 void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool forward) {
     updateHalos(A, C);
     const Coloring& col = A.addressing().coloring();
@@ -91,26 +124,18 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
         const label start = col.hostOffsets[k];
         if (ev) {
             // Colour-ordered coefficients (same entries, same order).
-            const label* es = col.ellStart.data();
-            const label* el = col.ellLen.data();
-            const label* ec = col.ellCols.data();
-            parallel_for(
-                col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                    const label p = start + i;
-                    const label c = cells[p];
-                    scalar s[maxComponents] = {};
-                    label q = es[p];
-                    for (label e = 0; e < el[p]; ++e, q += Coloring::ellSlice) {
-                        const scalar a = ev[q];
-                        const label j = ec[q];
-                        for (int d = 0; d < C.n; ++d) {
-                            if (C.active[d]) s[d] += a * M.colValue(C.x[d], j, d);
-                        }
-                    }
-                    for (int d = 0; d < C.n; ++d) {
-                        if (C.active[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
-                    }
-                });
+            const label nk = col.hostOffsets[k + 1] - start;
+            switch (C.n) {
+                case 1:
+                    ellSweep<1>(nk, start, cells, col, ev, M, C);
+                    break;
+                case 2:
+                    ellSweep<2>(nk, start, cells, col, ev, M, C);
+                    break;
+                default:
+                    ellSweep<3>(nk, start, cells, col, ev, M, C);
+                    break;
+            }
             continue;
         }
         parallel_for(
@@ -206,18 +231,27 @@ struct ComponentStatus {
 };
 
 // sum |b_d - A_d x_d| for every active component, in one reduction whose
-// result goes to *out without waiting for the host.
-void residualMagsComponents(const LduMatrix& A, const Components& C, Mags* out) {
-    updateHalos(A, C);
-    const LduMatrixView M = A.view();
+// result goes to *out without waiting for the host. Instantiated per
+// component count with the active flags read once per row, so the row
+// sums stay in registers; the arithmetic is rowOffDiagProducts'.
+template <int N>
+void residualMags(const LduMatrixView M, const Components C, Mags* out) {
     parallel_sum_to_global<Mags>(
         M.addr.nCells,
         VELA_LAMBDA(label c) {
-            scalar s[maxComponents];
-            rowOffDiagProducts(M, C, c, s);
+            bool act[N];
+            for (int d = 0; d < N; ++d) act[d] = C.active[d] != 0;
+            scalar s[N] = {};
+            for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                const scalar a = M.rowCoeff(k);
+                const label j = M.addr.rowCols[k];
+                for (int d = 0; d < N; ++d) {
+                    if (act[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                }
+            }
             Mags m;
-            for (int d = 0; d < C.n; ++d) {
-                if (C.active[d]) {
+            for (int d = 0; d < N; ++d) {
+                if (act[d]) {
                     const scalar r = C.b[d][c] - C.diag[d][c] * C.x[d][c] - s[d];
                     m.v[d] = r < 0 ? -r : r;
                 }
@@ -225,6 +259,144 @@ void residualMagsComponents(const LduMatrix& A, const Components& C, Mags* out) 
             return m;
         },
         out);
+}
+
+void residualMagsComponents(const LduMatrix& A, const Components& C, Mags* out) {
+    updateHalos(A, C);
+    const LduMatrixView M = A.view();
+    switch (C.n) {
+        case 1:
+            residualMags<1>(M, C, out);
+            break;
+        case 2:
+            residualMags<2>(M, C, out);
+            break;
+        default:
+            residualMags<3>(M, C, out);
+            break;
+    }
+}
+
+// Colour-ordered copies of the component vectors (entry p is cell
+// Coloring::cells[p]) and per-cell residual magnitudes by cell. On these
+// the sweeps read and write consecutive memory: in cell order the rows of
+// one colour are scattered.
+struct PermBuffers {
+    scalar* x[maxComponents] = {};
+    scalar* b[maxComponents] = {};
+    scalar* diag[maxComponents] = {};
+    scalar* mag[maxComponents] = {};
+};
+
+void gatherComponents(label n, const label* cells, const Components C, const PermBuffers P) {
+    parallel_for(
+        n, VELA_LAMBDA(label p) {
+            const label c = cells[p];
+            for (int d = 0; d < C.n; ++d) {
+                P.x[d][p] = C.x[d][c];
+                P.b[d][p] = C.b[d][c];
+                P.diag[d][p] = C.diag[d][c];
+            }
+        });
+}
+
+void scatterComponents(label n, const label* cells, const PermBuffers P, const Components C) {
+    parallel_for(
+        n, VELA_LAMBDA(label p) {
+            const label c = cells[p];
+            for (int d = 0; d < C.n; ++d) C.x[d][c] = P.x[d][p];
+        });
+}
+
+// ellSweep on colour-ordered vectors (same entries, same arithmetic).
+template <int N>
+void ellSweepPermuted(label n, label start, const Coloring& col, const scalar* ev, const Components P) {
+    const label* es = col.ellStart.data();
+    const label* el = col.ellLen.data();
+    const label* ec = col.ellPosCols.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label p = start + i;
+            bool act[N];
+            for (int d = 0; d < N; ++d) act[d] = P.active[d] != 0;
+            scalar s[N] = {};
+            label q = es[p];
+            const label len = el[p];
+            for (label e = 0; e < len; ++e, q += Coloring::ellSlice) {
+                const scalar a = ev[q];
+                const label j = ec[q];
+                for (int d = 0; d < N; ++d) {
+                    if (act[d]) s[d] += a * P.x[d][j];
+                }
+            }
+            for (int d = 0; d < N; ++d) {
+                if (act[d]) P.x[d][p] = (P.b[d][p] - s[d]) / P.diag[d][p];
+            }
+        });
+}
+
+template <int N>
+void sweepPermuted(const Coloring& col, const scalar* ev, const Components& P, bool forward) {
+    for (label kk = 0; kk < col.nColors; ++kk) {
+        const label k = forward ? kk : col.nColors - 1 - kk;
+        const label start = col.hostOffsets[k];
+        ellSweepPermuted<N>(col.hostOffsets[k + 1] - start, start, col, ev, P);
+    }
+}
+
+// residualMags on colour-ordered vectors: the magnitudes are computed by
+// position and stored by cell, then summed in cell order, so the sums are
+// those of residualMags.
+template <int N>
+void residualMagsPermuted(const Coloring& col, const scalar* ev, const Components P, const PermBuffers B, Mags* out) {
+    const label n = static_cast<label>(col.cells.size());
+    const label* cells = col.cells.data();
+    const label* es = col.ellStart.data();
+    const label* el = col.ellLen.data();
+    const label* ec = col.ellPosCols.data();
+    parallel_for(
+        n, VELA_LAMBDA(label p) {
+            bool act[N];
+            for (int d = 0; d < N; ++d) act[d] = P.active[d] != 0;
+            scalar s[N] = {};
+            label q = es[p];
+            const label len = el[p];
+            for (label e = 0; e < len; ++e, q += Coloring::ellSlice) {
+                const scalar a = ev[q];
+                const label j = ec[q];
+                for (int d = 0; d < N; ++d) {
+                    if (act[d]) s[d] += a * P.x[d][j];
+                }
+            }
+            const label c = cells[p];
+            for (int d = 0; d < N; ++d) {
+                if (act[d]) {
+                    const scalar r = P.b[d][p] - P.diag[d][p] * P.x[d][p] - s[d];
+                    B.mag[d][c] = r < 0 ? -r : r;
+                }
+            }
+        });
+    parallel_sum_to_global<Mags>(
+        n,
+        VELA_LAMBDA(label c) {
+            Mags m;
+            for (int d = 0; d < N; ++d) {
+                if (P.active[d] != 0) m.v[d] = B.mag[d][c];
+            }
+            return m;
+        },
+        out);
+}
+
+// One iteration of gsIterate on colour-ordered vectors.
+template <int N>
+void iteratePermuted(const Coloring& col, const scalar* ev, const Components& P, const PermBuffers& B, label nSweeps,
+                     bool symmetric, Mags* out) {
+    for (label k = 0; k < nSweeps; ++k) {
+        sweepPermuted<N>(col, ev, P, true);
+        if (symmetric) sweepPermuted<N>(col, ev, P, false);
+    }
+    residualMagsPermuted<N>(col, ev, P, B, out);
 }
 
 // r = b - A x, returning sum |r| (one kernel instead of two).
@@ -312,20 +484,9 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
     Span<scalar> r = r_.span(), w = w_.span(), p = p_.span();
 
     A.Amul(w, cspan(x));
-    const scalar nf = normFactor(A, cspan(x), b, cspan(w), p);
-    {
-        scalar* pr = r.data();
-        const scalar* pb = b.data();
-        const scalar* pw = w.data();
-        perf.initialResidual = parallel_sum_global<scalar>(
-                                   n,
-                                   VELA_LAMBDA(label i) {
-                                       const scalar ri = pb[i] - pw[i];
-                                       pr[i] = ri;
-                                       return ri < 0 ? -ri : ri;
-                                   }) /
-                               nf;
-    }
+    scalar r0Sum = 0;
+    const scalar nf = normFactorResidual(A, cspan(x), b, cspan(w), p, r, false, r0Sum);
+    perf.initialResidual = r0Sum / nf;
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
@@ -407,20 +568,9 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                  z = z_.span(), t = t_.span();
 
     A.Amul(y, cspan(x));
-    const scalar nf = normFactor(A, cspan(x), b, cspan(y), p);
-    {
-        scalar* pr = r.data();
-        const scalar* pb = b.data();
-        const scalar* py = y.data();
-        perf.initialResidual = parallel_sum_global<scalar>(
-                                   n,
-                                   VELA_LAMBDA(label i) {
-                                       const scalar ri = pb[i] - py[i];
-                                       pr[i] = ri;
-                                       return ri < 0 ? -ri : ri;
-                                   }) /
-                               nf;
-    }
+    scalar r0Sum = 0;
+    const scalar nf = normFactorResidual(A, cspan(x), b, cspan(y), p, r, false, r0Sum);
+    perf.initialResidual = r0Sum / nf;
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
@@ -534,10 +684,10 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     }
 
     A.Amul(r, cspan(x));
-    const scalar nf = normFactor(A, cspan(x), b, cspan(r), tmp);
-    A.residual(r, cspan(x), b);
-    scalar r0 = sumMag(cspan(r));
-    globalSumInPlace(&r0);
+    scalar r0 = 0;
+    // r holds A x for the normalisation and is then overwritten by b - A x:
+    // each row reads only its own entry of r first.
+    const scalar nf = normFactorResidual(A, cspan(x), b, cspan(r), tmp, r, true, r0);
     perf.initialResidual = r0 / nf;
     perf.finalResidual = perf.initialResidual;
 
@@ -644,17 +794,58 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     }
     const detail::Convergence cv(controls_);
     const LduMatrixView M = A.view();
-    std::vector<const void*> key{
-        st, &A.addressing(), M.diag, M.upper, M.lower, A.sweepValues(), reinterpret_cast<const void*>(std::size_t(nc))};
+    const label n = A.nCells();
+    const Coloring& col = A.addressing().coloring();
+    const scalar* ev = A.sweepValues();
+    const bool permute = detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
+    PermBuffers B;
+    Components P = C;
+    if (permute) {
+        ensureSize(perm_, 4 * nc * n);
+        scalar* w = perm_.data();
+        for (int d = 0; d < nc; ++d) {
+            B.x[d] = w + (4 * d) * n;
+            B.b[d] = w + (4 * d + 1) * n;
+            B.diag[d] = w + (4 * d + 2) * n;
+            B.mag[d] = w + (4 * d + 3) * n;
+            P.x[d] = B.x[d];
+            P.b[d] = B.b[d];
+            P.diag[d] = B.diag[d];
+        }
+        gatherComponents(n, col.cells.data(), C, B);
+    }
+    std::vector<const void*> key{st,
+                                 &A.addressing(),
+                                 M.diag,
+                                 M.upper,
+                                 M.lower,
+                                 ev,
+                                 reinterpret_cast<const void*>(std::size_t(nc)),
+                                 permute ? perm_.data() : nullptr};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
-        for (label k = 0; k < nSweeps; ++k) {
-            gaussSeidelSweepComponents(A, C, true);
-            if (symmetric) gaussSeidelSweepComponents(A, C, false);
+        if (permute) {
+            switch (nc) {
+                case 1:
+                    iteratePermuted<1>(col, ev, P, B, nSweeps, symmetric, &st->sums);
+                    break;
+                case 2:
+                    iteratePermuted<2>(col, ev, P, B, nSweeps, symmetric, &st->sums);
+                    break;
+                default:
+                    iteratePermuted<3>(col, ev, P, B, nSweeps, symmetric, &st->sums);
+                    break;
+            }
+        } else {
+            for (label k = 0; k < nSweeps; ++k) {
+                gaussSeidelSweepComponents(A, C, true);
+                if (symmetric) gaussSeidelSweepComponents(A, C, false);
+            }
+            residualMagsComponents(A, C, &st->sums);
         }
-        residualMagsComponents(A, C, &st->sums);
         componentFinish(st, nc, nSweeps, cv, ctl);
     });
+    if (permute) scatterComponents(n, col.cells.data(), B, C);
     ComponentStatus s;
     mem::copyBackendToHost(&s, dev_->raw.data(), sizeof(ComponentStatus));
     for (int d = 0; d < nc; ++d) {

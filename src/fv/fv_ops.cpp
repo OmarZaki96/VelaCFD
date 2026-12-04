@@ -987,12 +987,32 @@ template <class T>
 FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     FvMatrix<T> M(psi);
     if (s.kind == DdtScheme::Kind::steadyState) return M;
+    const VolField<scalar>* rDeltaT = nullptr;
+    if (s.kind == DdtScheme::Kind::localEuler) {
+        // The per-cell reciprocal time step a solver with local time
+        // stepping registers (OpenFOAM's localEulerDdt "rDeltaT").
+        rDeltaT = psi.context().registry().scalarField("rDeltaT");
+        if (!rDeltaT)
+            io::refuse("localEuler", "ddt(" + psi.name() +
+                                         "): localEuler (local time stepping) is only implemented for interFoam "
+                                         "cases so far");
+    }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
     T* src = M.source().data();
     const T* o = psi.oldTime().data();
     const scalar rDt = scalar(1) / dt;
+    if (rDeltaT) {
+        const scalar* rd = rDeltaT->internal().data();
+        parallel_for(
+            v.m.nCells, VELA_LAMBDA(label i) {
+                const scalar Vr = rd[i] * v.m.V[i];
+                d[i] = Vr;
+                src[i] = Vr * o[i];
+            });
+        return M;
+    }
     if (s.kind == DdtScheme::Kind::CrankNicolson) {
         // D = coef*(psi - psi0)/dt - offCentre*ddt0.
         const auto& cn = crankNicolsonState(psi, s.psi, dt0);

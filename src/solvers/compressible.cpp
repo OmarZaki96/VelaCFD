@@ -18,6 +18,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
@@ -106,6 +107,28 @@ void patchMinMax(const scalar* vals, label b0, label n, scalar& mx, scalar& mn) 
     mn = minS(mn, -parallel_max<scalar>(n, VELA_LAMBDA(label k) { return -vals[b0 + k]; }, -kGreat));
 }
 
+// alphatJayatillekeWallFunction: thermal sublayer constant P(Pr/Prt)
+// (Jayatilleke 1969) and the thermal sublayer edge y+ (Newton iteration
+// on y+ = (ln(E y+)/kappa + P)/Prat from 11, at most 10 iterations, 0.01
+// tolerance).
+VELA_HD inline scalar jayatillekeP(scalar Prat) {
+    return scalar(9.24) * (std::pow(Prat, scalar(0.75)) - scalar(1)) *
+           (scalar(1) + scalar(0.28) * std::exp(scalar(-0.007) * Prat));
+}
+VELA_HD inline scalar jayatillekeYPlusTherm(scalar P, scalar Prat, scalar kappa, scalar E) {
+    constexpr scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+    scalar ypt = 11;
+    for (int i = 0; i < 10; ++i) {
+        const scalar f = ypt - (std::log(E * ypt) / kappa + P) / Prat;
+        const scalar df = scalar(1) - scalar(1) / (ypt * kappa * Prat);
+        const scalar yptNew = ypt - f / df;
+        if (yptNew < vSmall) return 0;
+        if (std::abs(yptNew - ypt) < scalar(0.01)) return yptNew;
+        ypt = yptNew;
+    }
+    return ypt;
+}
+
 }  // namespace
 
 // ============================================================== set-up
@@ -126,6 +149,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
              << tt.get<std::string>("energy") << "}\n\n";
     }
     ctx_->registry().add(thermo_->T());
+    ctx_->registry().add(thermo_->psi());  // totalPressure with psi
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     if (case_.hasField("rho", startTimeName_)) {
@@ -137,6 +161,21 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         rhoFromThermo();
     }
     ctx_->registry().add(*rho_);
+    // flowRateInletVelocity with massFlowRate: OpenFOAM evaluates it at
+    // construction with the density field (not the rhoInlet guess), which
+    // exists only now here.
+    {
+        fv::PatchUpdateArgs args;
+        args.internal = U_->internal().data();
+        args.boundary = U_->boundary().data();
+        for (label i = 0; i < U_->nPatches(); ++i) {
+            auto* fr = dynamic_cast<fv::FlowRateInletVelocityPatchField*>(&U_->patchField(i));
+            if (!fr || !fr->massFlow()) continue;
+            fr->update(args);
+            fr->clearUpdated();
+            fr->evaluate(U_->internal().data(), U_->boundary().data());  // this patch only
+        }
+    }
 
     // Mass flux phi = interpolate(rho*U) & Sf unless read from the case.
     if (!case_.hasField("phi", startTimeName_)) {
@@ -164,23 +203,6 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                                              term + ")");
         }
     }
-    for (label i = 0; i < U_->nPatches(); ++i) {
-        const fv::PatchField<Vec3>& pf = U_->patchField(i);
-        if (pf.type() == "flowRateInletVelocity" && pf.size() >= 0) {
-            const io::PatchFieldData* pd = Udata_.findPatch(ctx.patches()[i].name);
-            if (pd && pd->dict.found("massFlowRate"))
-                io::refuse("bc", "U patch " + ctx.patches()[i].name +
-                                     ": flowRateInletVelocity with massFlowRate in a compressible solver is not "
-                                     "implemented yet (it needs the density field)");
-        }
-    }
-    for (label i = 0; i < p_->nPatches(); ++i) {
-        const std::string t = p_->patchField(i).type();
-        if (t == "totalPressure" || t == "uniformTotalPressure")
-            io::refuse("bc", "p patch " + ctx.patches()[i].name + ": " + t +
-                                 " in a compressible solver is not implemented yet (it needs psi and gamma)");
-    }
-
     // pressureControl (rhoSimpleFoam: reference level required when p has
     // no fixed level; rhoPimpleFoam: never).
     const io::Dictionary& d = algorithmDict();
@@ -285,12 +307,28 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
                 const fv::PatchField<scalar>& pf = alphat_->patchField(i);
                 for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = prtw;
+            } else if (pd.type == "compressible::alphatJayatillekeWallFunction") {
+                if (ctx.patches()[i].type != "wall")
+                    throw std::runtime_error("alphat patch " + ctx.patches()[i].name +
+                                             ": compressible::alphatJayatillekeWallFunction needs a patch of type "
+                                             "wall, not " +
+                                             ctx.patches()[i].type);
+                JayatillekePatch jp{i, 0.85, 0.41, 9.8};
+                jp.Prt = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
+                jp.kappa = static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41));
+                jp.E = static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8));
+                jayatilleke_.push_back(jp);
             } else if (pd.type.find("alphat") != std::string::npos) {
                 io::refuse("bc", "alphat patch " + ctx.patches()[i].name + ": " + pd.type +
-                                     " is not implemented (compressible::alphatWallFunction is)");
+                                     " is not implemented (compressible::alphatWallFunction and "
+                                     "compressible::alphatJayatillekeWallFunction are)");
             }
         }
         alphatWallPrt_.assign(wallPrt);
+        if (!jayatilleke_.empty()) {
+            wallY_.assign(models::nearWallDistance(*polyMesh_, ctx.mesh().hostGeometry().cellCentres));
+            yPlusB_.resize(ctx.nBoundaryFaces());
+        }
         updateAlphat();
     }
     // Read now so that the unread-keyword scan sees them.
@@ -1141,11 +1179,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             thermo_->rho(trho);
             const scalar* r = rho_->internal().data();
             const scalar* t = trho.internal().data();
-            scalar sums[3] = {parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return r[c] * mv.V[c]; }),
-                              parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return absS(r[c] - t[c]) * mv.V[c]; }),
-                              parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (r[c] - t[c]) * mv.V[c]; })};
+            const SumsMaxes<3> q = parallel_sum<SumsMaxes<3>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<3> e;
+                    e.v[0] = r[c] * mv.V[c];
+                    e.v[1] = absS(r[c] - t[c]) * mv.V[c];
+                    e.v[2] = (r[c] - t[c]) * mv.V[c];
+                    return e;
+                });
+            scalar sums[3] = {q.v[0], q.v[1], q.v[2]};
             parallel::sum(sums, 3);
             const scalar sl = sums[1] / sums[0], gl = sums[2] / sums[0];
             cumulativeContErr_ += gl;
@@ -1155,11 +1197,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             // incompressible/continuityErrs.H on the mass flux.
             const auto contErr = fv::fvc::div(*phi_);
             const scalar* ce = contErr.internal().data();
-            scalar sums[3] = {parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return mv.V[c]; }),
-                              parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return mv.V[c] * absS(ce[c]); }),
-                              parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return mv.V[c] * ce[c]; })};
+            const SumsMaxes<3> q = parallel_sum<SumsMaxes<3>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<3> e;
+                    e.v[0] = mv.V[c];
+                    e.v[1] = mv.V[c] * absS(ce[c]);
+                    e.v[2] = mv.V[c] * ce[c];
+                    return e;
+                });
+            scalar sums[3] = {q.v[0], q.v[1], q.v[2]};
             parallel::sum(sums, 3);
             const scalar dt = static_cast<scalar>(time_->deltaT());
             const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
@@ -1272,22 +1318,23 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const scalar* phi = phi_->values().data();
     const scalar* r = rho_->internal().data();
-    Array<scalar> sumPhi(ctx_->nCells());
-    scalar* sp = sumPhi.data();
-    parallel_for(
+    // One reduction for the two sums and the maximum (same values).
+    const SumsMaxes<2> q = parallel_sum<SumsMaxes<2>>(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label f = v.m.cellFaces[k];
                 s += v.active(f) * absS(phi[f]);
             }
-            sp[c] = s / r[c];
+            const scalar sr = s / r[c];
+            SumsMaxes<2> e;
+            e.v[0] = sr;
+            e.v[1] = v.m.V[c];
+            e.v[2] = sr / v.m.V[c];
+            return e;
         });
-    const scalar* cs = sumPhi.data();
-    const scalar mx =
-        parallel::max(parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0)));
-    scalar sums[2] = {linalg::sum(sumPhi.cspan()),
-                      parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+    const scalar mx = parallel::max(q.v[2] > 0 ? q.v[2] : scalar(0));
+    scalar sums[2] = {q.v[0], q.v[1]};
     parallel::sum(sums, 2);
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
@@ -1309,15 +1356,82 @@ void CompressibleSolver::updateAlphat() {
     const scalar* tc = nut.internal().data();
     const scalar* tb = nut.boundary().data();
     const scalar* wp = alphatWallPrt_.data();
+    // Jayatilleke wall functions lag the heat flux on the previous wall
+    // alphat (OpenFOAM's fixedValue patch keeps it through the assignment).
+    Array<scalar> alphaEffPrevB;
+    if (!jayatilleke_.empty()) alphaEffPrevB = thermo_->alphaEff(*alphat_).boundary().clone();
     scalar* ac = alphat_->internal().data();
     scalar* ab = alphat_->boundary().data();
     // alphat = rho*nut/Prt; alphatWallFunction faces rho_w*nut_w/Prt_w.
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
+    for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp, alphaEffPrevB);
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat_.correctBoundaryConditions()).
     for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
+}
+
+void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB) {
+    const FvMeshView m = ctx_->mesh().view();
+    const Patch& p = ctx_->patches()[jp.patchi];
+    if (p.size == 0) return;
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const fv::volScalarField& nut = *turbulence_->findField("nut");
+    const scalar* rb = rho_->boundary().data();
+    const scalar* mub = thermo_->mu().boundary().data();
+    const scalar* alb = thermo_->alpha().boundary().data();
+    const scalar* hei = thermo_->he().internal().data();
+    const scalar* heb = thermo_->he().boundary().data();
+    const scalar* nutb = nut.boundary().data();
+    const Vec3* Ui = U_->internal().data();
+    const Vec3* Ub = U_->boundary().data();
+    const scalar* y = wallY_.data();
+    const scalar* aEff = alphaEffB.data();
+    scalar* yp = yPlusB_.data();
+    // y+ of the nut wall function on this patch, else from the wall shear.
+    const auto* ev = dynamic_cast<const models::EddyViscosity*>(turbulence_.get());
+    if (!ev || !ev->wallFunctionYPlus(jp.patchi, yp)) {
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label f = start + i, b = bstart + i;
+                const scalar nu = mub[b] / rb[b];
+                const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[m.owner[f]]));
+                yp[b] = y[b] * std::sqrt((nutb[b] + nu) * magGradU) / nu;
+            });
+    }
+    constexpr scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+    const scalar Prt = jp.Prt, kappa = jp.kappa, E = jp.E;
+    scalar* ab = alphat_->boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar yPlus = yp[b];
+            const scalar rhow = rb[b], muw = mub[b], alphaw = alb[b];
+            const scalar uTau = yPlus / y[b] * (muw / rhow);
+            const scalar magUp = mag(Ui[c] - Ub[b]);
+            // Heat flux with the previous wall alphat.
+            const scalar qDot = aEff[b] * (heb[b] - hei[c]) * m.deltaCoeffs[f];
+            const scalar Pr = muw / alphaw;  // molecular Prandtl number
+            const scalar Prat = Pr / Prt;
+            const scalar P = jayatillekeP(Prat);
+            const scalar yPlusTherm = jayatillekeYPlusTherm(P, Prat, kappa, E);
+            scalar alphaEff;
+            if (yPlus < yPlusTherm) {
+                const scalar A = qDot * rhow * uTau * y[b];
+                const scalar B = qDot * Pr * yPlus;
+                const scalar C = Pr * scalar(0.5) * rhow * uTau * magUp * magUp;
+                alphaEff = A / (B + C + vSmall);
+            } else {
+                const scalar A = qDot * rhow * uTau * y[b];
+                const scalar B = qDot * Prt * (scalar(1) / kappa * std::log(E * yPlus) + P);
+                const scalar magUc = uTau / kappa * std::log(E * yPlusTherm) - mag(Ub[b]);
+                const scalar C = scalar(0.5) * rhow * uTau * (Prt * magUp * magUp + (Pr - Prt) * magUc * magUc);
+                alphaEff = A / (B + C + vSmall);
+            }
+            const scalar at = alphaEff - alphaw;
+            ab[b] = at > 0 ? at : scalar(0);
+        });
 }
 
 void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
@@ -1446,14 +1560,12 @@ int RhoSimpleSolver::run() {
 RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "PIMPLE") {}
 
-void RhoPimpleSolver::setDeltaT(bool initial) {
+void RhoPimpleSolver::setDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
-    scalar mean = 0, co = 0;
-    courantNumberRho(mean, co);
     const double dt = time_->deltaT();
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
@@ -1505,13 +1617,13 @@ int RhoPimpleSolver::run() {
     scalar mean = 0, co = 0;
     courantNumberRho(mean, co);
     log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    setDeltaT(true);
+    setDeltaT(true, co);
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(false);
+        setDeltaT(false, co);
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());

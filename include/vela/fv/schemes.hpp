@@ -76,7 +76,7 @@ LaplacianScheme parseLaplacianScheme(const std::string& entry);
 
 // ----------------------------------------------------------------- ddt
 struct DdtScheme {
-    enum class Kind { steadyState, Euler, backward, CrankNicolson };
+    enum class Kind { steadyState, Euler, backward, CrankNicolson, localEuler };
     Kind kind = Kind::Euler;
     scalar psi = 0.9;  // CrankNicolson off-centering coefficient
 };
