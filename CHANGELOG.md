@@ -9,6 +9,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
+  (`docs/parallel.md`). Processor patches are coupled patches with ghost
+  cells filled by the halo exchange (OpenFOAM's processorFvPatch weights
+  and deltas); matrices carry processor halo columns; GAMG keeps processor
+  faces as interface entries on every coarse level (coarsened halo) and
+  solves its coarsest level over all processes. Each process uses its
+  share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
+- `cyclic` patches (translational, and the default transform when the
+  halves are parallel; rotational ones are refused for now), as ghost cells
+  shared by every fv operator, interface entries in the LDU solvers (Krylov,
+  smoothers, GAMG agglomeration across the coupling) and meshWave wall
+  distance across the coupling. Validated against OpenFOAM v1912 on a
+  periodic laminar channel and on a duct with cyclic sides (k-omega SST and
+  k-epsilon). Other coupled patch types are refused by name.
+- A halo hook (`linalg::HaloExchange`) for distributed matrices, called
+  before every row product.
+- fvOptions (`constant/fvOptions` or `system/fvOptions`) for the momentum
+  and turbulence equations: `scalar/vectorSemiImplicitSource`,
+  `scalar/vectorFixedValueConstraint`, `meanVelocityForce`, `limitVelocity`,
+  `velocityDampingConstraint`, `explicitPorositySource` (DarcyForchheimer,
+  fixedCoeff, powerLaw), `actuationDiskSource` and `rotorDisk`, with
+  `all`/`cellZone`/`cellSet`/`points` selections and time limits.
+- MRF zones (`constant/MRFProperties`) in simpleFoam and pimpleFoam cases.
+- `tests/fvOptions/openfoam_validation.sh`: every option and MRF against
+  OpenFOAM v1912, with a must-fail control per case
+  (`docs/fv-options.md`).
 - Generalised-Newtonian (strain-rate dependent) laminar viscosity:
   `transportModel` CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw and
   Casson, also used by yPlus, wallShearStress and scalarTransport.
@@ -39,10 +65,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   MPI build (`VELA_ENABLE_MPI`), `-parallel` reads `processor*/` meshes and
   fields and writes results back per processor, one GPU per process,
   deterministic global reductions (rank-ordered), and the processor-patch
-  halo exchange; PCG, PBiCGStab and smoothSolver reduce over all processes
+  halo exchange; PCG, PBiCGStab, smoothSolver and GAMG reduce over all processes
   (on identical blocks the distributed solve is bit-identical to the serial
-  one). Running a decomposed case still stops with `unsupported [parallel]`
-  until processor patches are coupled into the equations.
+  one).
 
 - `vela` command: runs the solver named by `application` in `controlDict`
   (simpleFoam, pimpleFoam, pisoFoam, icoFoam), with `-help` listing the
@@ -52,8 +77,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (often misspelt keywords, with a "did you mean" hint) are reported after
   setup and after the first iteration; `-notices all` lists everything and
   `-strict` stops on ignored or unread settings.
-- Named refusals (`unsupported [...]`, exit code 2) for active fvOptions,
-  fvModels or fvConstraints, MRF, dynamic meshes, decomposed-only cases,
+- Named refusals (`unsupported [...]`, exit code 2) for active
+  OpenFOAM.org fvModels or fvConstraints, dynamic meshes, decomposed-only cases,
   `-parallel` and unsupported applications.
 - Validation gates: every tight OpenFOAM comparison has a must-fail control
   (nu changed by 0.1% must fail the comparison), and a determinism gate
@@ -105,12 +130,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   algebraicPair` keeps the coefficient weights.
 - GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
   `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
-  coarser the level, as OpenFOAM). When they are not set, OpenFOAM's
-  defaults (1 and 4) apply only to the coarse levels that run fused in one
-  GPU kernel: on the other levels the extra sweeps cost more GPU time than
-  the V-cycles they save. With face-area agglomeration, the 1M-cell
-  pitzDaily case needs 468 pressure V-cycles over 30 iterations instead of
-  710 (OpenFOAM: 393; 342 with the multiplier set to 1 on all levels).
+  coarser the level, OpenFOAM's defaults 1 and 4).
+- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
+  instead of one per colour (about 6). With face-area agglomeration and the
+  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
+  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
+  restores multicolour sweeps.
+- GPU reductions combine their per-block partial sums in parallel (one
+  thread did it, ~200 us per million-cell sum): 11% faster per iteration
+  at 1M cells.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200

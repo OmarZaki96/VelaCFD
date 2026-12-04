@@ -27,14 +27,34 @@ struct LduMatrixViewT {
     // Off-diagonal coefficient of signed entry e.
     VELA_HD T offDiag(label e) const { return e >= 0 ? upper[e] : lower[~e]; }
 
-    // Coefficient of off-diagonal row entry k (column addr.rowCols[k]).
-    VELA_HD T rowCoeff(label k) const { return rowValues ? rowValues[k] : offDiag(addr.rowEntries[k]); }
+    // Coefficient of off-diagonal row entry k (column addr.rowCols[k]),
+    // including its weight.
+    VELA_HD T rowCoeff(label k) const {
+        if (rowValues) return rowValues[k];
+        const T a = offDiag(addr.rowEntries[k]);
+        return addr.rowWeights ? a * static_cast<T>(addr.rowWeights[k]) : a;
+    }
 
-    // Row-times-vector without the diagonal: sum_k a_ck x_k.
+    // Value of column j: x[j] for owned cells, the halo slot (component
+    // `component`) for halo columns.
+    VELA_HD T colValue(const T* x, label j, int component = 0) const {
+        return j < addr.nCells ? x[j] : static_cast<T>(addr.halo[component * addr.nHalo + j - addr.nCells]);
+    }
+
+    // Row-times-vector without the diagonal: sum_k a_ck x_k (halo columns
+    // read the halo, see LduAddressing::updateHalo).
     VELA_HD T rowOffDiagProduct(label c, const T* x) const {
         T s = 0;
-        if (rowValues) {
+        if (addr.halo) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += rowCoeff(k) * colValue(x, addr.rowCols[k]);
+            }
+        } else if (rowValues) {
             for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) s += rowValues[k] * x[addr.rowCols[k]];
+        } else if (addr.rowWeights) {
+            for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
+                s += offDiag(addr.rowEntries[k]) * static_cast<T>(addr.rowWeights[k]) * x[addr.rowCols[k]];
+            }
         } else {
             for (label k = addr.rowOffsets[c]; k < addr.rowOffsets[c + 1]; ++k) {
                 s += offDiag(addr.rowEntries[k]) * x[addr.rowCols[k]];
@@ -50,6 +70,12 @@ using LduMatrixView = LduMatrixViewT<scalar>;
 // backend memory (device memory in CUDA builds). A matrix is symmetric
 // until lower() is requested for writing, at which point a separate lower
 // array is created from upper (OpenFOAM semantics).
+//
+// With interface entries (coupled patches), upper and lower have
+// addressing().nCoeffs() entries: upper[nFaces + i] is the coefficient of
+// coupled face i in its own row; lower[nFaces + i] is the coefficient the
+// face's ghost row would have, which no row uses but negSumDiag() reads
+// (column-sum semantics, as for an internal face).
 class LduMatrix {
 public:
     LduMatrix() = default;

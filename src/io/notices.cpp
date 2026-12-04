@@ -306,23 +306,18 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
     po.caseDir = caseDir;
     const fs::path c(caseDir);
 
-    for (const char* f : {"constant/fvOptions", "system/fvOptions", "constant/fvModels", "system/fvModels",
-                          "constant/fvConstraints", "system/fvConstraints"}) {
+    // fvOptions and MRFProperties are read by the solvers. The OpenFOAM.org
+    // (v9+) fvModels/fvConstraints files use other type names and keywords.
+    for (const char* f : {"constant/fvModels", "system/fvModels", "constant/fvConstraints", "system/fvConstraints"}) {
         const fs::path p = c / f;
         if (!fs::exists(p)) continue;
         const auto names = activeEntries(p.string(), po);
         if (!names.empty()) {
-            refuse("fvOptions", std::string(f) + " defines " + join(names) +
-                                    "; sources, constraints and fvModels are not supported yet (planned for 0.3), "
-                                    "and running without them would give a different answer");
+            refuse("fvModels", std::string(f) + " defines " + join(names) +
+                                   "; OpenFOAM.org fvModels/fvConstraints files are not supported (VelaCFD reads "
+                                   "the OpenFOAM.com form, constant/fvOptions), and running without them would give "
+                                   "a different answer");
         }
-    }
-
-    if (const fs::path p = c / "constant" / "MRFProperties"; fs::exists(p)) {
-        const auto names = activeEntries(p.string(), po);
-        if (!names.empty())
-            refuse("MRF",
-                   "constant/MRFProperties defines " + join(names) + "; MRF is not supported yet (planned for 0.3)");
     }
 
     if (const fs::path p = c / "constant" / "dynamicMeshDict"; fs::exists(p)) {
@@ -349,12 +344,6 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
             refuse("parallel", "the case is decomposed into " + std::to_string(nProc) + " processor directories but " +
                                    std::to_string(parallel::nRanks()) +
                                    " processes were started; run with mpirun -np " + std::to_string(nProc));
-        // The MPI layer, decomposed reading and writing are in place; the
-        // coupling of the equations across processor patches comes with the
-        // coupled-patch (cyclic) machinery.
-        refuse("parallel",
-               "decomposed runs are not finished yet: processor patches are not coupled into the "
-               "equations. Run the reconstructed case on one GPU without -parallel");
     } else if (hasProcessors) {
         const bool hasMesh =
             fs::exists(c / "constant" / "polyMesh" / "faces") || fs::exists(c / "constant" / "polyMesh" / "faces.gz");

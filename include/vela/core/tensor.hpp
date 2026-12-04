@@ -63,6 +63,26 @@ VELA_HD inline Vec3 dot(const Tensor& t, const Vec3& v) {
             t.zx * v.x + t.zy * v.y + t.zz * v.z};
 }
 VELA_HD inline Tensor transpose(const Tensor& t) { return {t.xx, t.yx, t.zx, t.xy, t.yy, t.zy, t.xz, t.yz, t.zz}; }
+// Coordinate transform by the rotation tensor R (OpenFOAM transform()):
+// scalars are invariant, vectors become R v, tensors R T R^T.
+VELA_HD inline scalar transform(const Tensor&, scalar v) { return v; }
+VELA_HD inline Vec3 transform(const Tensor& R, const Vec3& v) { return dot(R, v); }
+VELA_HD inline Tensor transform(const Tensor& R, const Tensor& T) {
+    Tensor RT, out;
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            scalar s = 0;
+            for (int k = 0; k < 3; ++k) s += R[3 * i + k] * T[3 * k + j];
+            RT[3 * i + j] = s;
+        }
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) {
+            scalar s = 0;
+            for (int k = 0; k < 3; ++k) s += RT[3 * i + k] * R[3 * j + k];
+            out[3 * i + j] = s;
+        }
+    return out;
+}
 VELA_HD inline scalar tr(const Tensor& t) { return t.xx + t.yy + t.zz; }
 VELA_HD inline scalar magSqr(const Tensor& t) {
     scalar s = 0;

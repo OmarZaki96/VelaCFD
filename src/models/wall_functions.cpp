@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "vela/models/ras.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::models {
 
@@ -145,7 +147,8 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     return y;
 }
 
-WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls, bool withNormals) {
+WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls,
+                                  const Couplings* couplings, bool withNormals) {
     const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
     const auto& C = geom.cellCentres;
     const auto& Cf = geom.faceCentres;
@@ -179,7 +182,112 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             changedFaces.push_back(f);
         }
     }
-    for (label iter = 0; iter <= nC; ++iter) {
+    // Cyclic patches: partner patch and forward transform of each coupled
+    // patch (FaceCellWave::handleCyclicPatches).
+    struct CyclicPatch {
+        label patch, nbr;
+        const Tensor* R;  // neighbour -> this side, null for none
+    };
+    std::vector<CyclicPatch> cyclics;
+    if (couplings) {
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            const label g0 = couplings->patchGhostStart[pi];
+            const Patch& p = mesh.patches[pi];
+            if (g0 < 0 || p.size == 0) continue;
+            label nbr = -1;
+            for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+                if (mesh.patches[q].name == p.coupling.neighbourPatch) nbr = static_cast<label>(q);
+            if (nbr < 0) continue;
+            const label t = couplings->ghostTransform[g0];
+            cyclics.push_back({static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr});
+        }
+    }
+    // Hands the changed faces of each cyclic's neighbour patch over to the
+    // cyclic's own faces: the wall point leaves the domain relative to the
+    // neighbour face centre, is rotated, and enters relative to this face.
+    auto handleCyclics = [&]() {
+        for (const CyclicPatch& cy : cyclics) {
+            const Patch& p = mesh.patches[cy.patch];
+            const Patch& nb = mesh.patches[cy.nbr];
+            std::vector<std::pair<label, WallPoint>> sent;
+            for (label i = 0; i < nb.size; ++i) {
+                const label fn = nb.start + i;
+                if (!faceChanged[fn]) continue;
+                WallPoint w = faceInfo[fn];
+                Vec3 rel = w.origin - Cf[fn];
+                if (cy.R) rel = dot(*cy.R, rel);
+                w.origin = Cf[p.start + i] + rel;
+                sent.emplace_back(p.start + i, w);
+            }
+            for (const auto& [f, w] : sent) {
+                if (faceInfo[f].sameOrigin(w)) continue;
+                if (faceInfo[f].update(Cf[f], w) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+    };
+    // Processor patches (decomposed runs): the changed faces go to the
+    // neighbouring process, whose face i is the same face (FaceCellWave::
+    // handleProcPatches; wall points are absolute, no transform).
+    std::vector<parallel::ProcessorPatch> procs;
+    if (couplings && !couplings->patchNeighbProc.empty()) {
+        label slot = 0;
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            if (couplings->patchNeighbProc[pi] < 0) continue;
+            parallel::ProcessorPatch pp;
+            pp.patchi = static_cast<label>(pi);
+            pp.neighbProcNo = couplings->patchNeighbProc[pi];
+            pp.start = mesh.patches[pi].start;
+            pp.size = mesh.patches[pi].size;
+            pp.ghostStart = slot;
+            slot += pp.size;
+            procs.push_back(pp);
+        }
+    }
+    auto handleProcessors = [&]() {
+        if (procs.empty()) return;
+        std::vector<label> changed;
+        std::vector<Vec3> origin, dist, normal;
+        for (const auto& p : procs) {
+            for (label i = 0; i < p.size; ++i) {
+                const label f = p.start + i;
+                changed.push_back(faceChanged[f] ? 1 : 0);
+                origin.push_back(faceInfo[f].origin);
+                dist.push_back(Vec3{faceInfo[f].distSqr, 0, 0});
+                normal.push_back(faceInfo[f].normal);
+            }
+        }
+        const std::vector<label> rChanged = parallel::exchangeFaceLabels(procs, changed);
+        const std::vector<Vec3> rOrigin = parallel::exchangeFaceVectors(procs, origin);
+        const std::vector<Vec3> rDist = parallel::exchangeFaceVectors(procs, dist);
+        const std::vector<Vec3> rNormal =
+            withNormals ? parallel::exchangeFaceVectors(procs, normal) : std::vector<Vec3>(rDist.size());
+        for (const auto& p : procs) {
+            for (label i = 0; i < p.size; ++i) {
+                const std::size_t s = static_cast<std::size_t>(p.ghostStart + i);
+                if (!rChanged[s]) continue;
+                WallPoint w;
+                w.origin = rOrigin[s];
+                w.distSqr = rDist[s].x;
+                w.normal = rNormal[s];
+                const label f = p.start + i;
+                if (faceInfo[f].sameOrigin(w)) continue;
+                if (faceInfo[f].update(Cf[f], w) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+    };
+    // Decomposed runs stop when no process has changes left.
+    const bool distributed = !procs.empty() || parallel::nRanks() > 1;
+    auto anyLeft = [&](bool local) { return distributed ? parallel::any(local) : local; };
+    const label maxIter = distributed ? static_cast<label>(parallel::sum(static_cast<long long>(nC))) : nC;
+    handleCyclics();
+    handleProcessors();
+    for (label iter = 0; iter <= maxIter; ++iter) {
         for (label f : changedFaces) {
             const WallPoint& info = faceInfo[f];
             const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
@@ -193,7 +301,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             faceChanged[f] = 0;
         }
         changedFaces.clear();
-        if (changedCells.empty()) break;
+        if (!anyLeft(!changedCells.empty())) break;
         for (label c : changedCells) {
             const WallPoint& info = cellInfo[c];
             for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
@@ -207,7 +315,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             cellChanged[c] = 0;
         }
         changedCells.clear();
-        if (changedFaces.empty()) break;
+        handleCyclics();
+        handleProcessors();
+        if (!anyLeft(!changedFaces.empty())) break;
     }
 
     WallDistance d;

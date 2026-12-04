@@ -31,9 +31,10 @@ struct SolverControls {
     // Coarse level k (1 = first coarse level) runs
     // min(nPostSweeps + postSweepsLevelMultiplier * (k - 1), maxPostSweeps)
     // sweeps, and likewise for pre-sweeps when nPreSweeps > 0. A multiplier
-    // of -1 (not set) means OpenFOAM's default of 1, but only on the levels
-    // that run fused in one kernel (where sweeps are nearly free on a GPU);
-    // a value set in fvSolution applies to every level.
+    // of -1 (not set) means OpenFOAM's default of 1 on the levels where a
+    // sweep is one kernel (fused levels, and all coarse levels with
+    // block-local smoothing, the default); a value set in fvSolution applies
+    // to every level.
     label preSweepsLevelMultiplier = -1;
     label maxPreSweeps = 4;
     label postSweepsLevelMultiplier = -1;

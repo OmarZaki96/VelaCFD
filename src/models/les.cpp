@@ -57,10 +57,27 @@ const io::Dictionary& coeffsOf(const io::Dictionary& d, const std::string& type)
     return c ? *c : d;
 }
 
+// Face geometry in PolyMesh numbering (FvMesh puts the coupled faces after
+// the internal ones), for the delta functions that walk PolyMesh faces.
+MeshGeometry polyNumberedGeometry(const FvMesh& fvm, const PolyMesh& pm) {
+    const MeshGeometry& g = fvm.hostGeometry();
+    MeshGeometry pg;
+    pg.cellCentres = g.cellCentres;
+    pg.cellVolumes = g.cellVolumes;
+    pg.faceCentres.resize(static_cast<std::size_t>(pm.nFaces()));
+    pg.faceAreas.resize(pg.faceCentres.size());
+    for (label f = 0; f < pm.nFaces(); ++f) {
+        const label ff = f < pm.nInternalFaces() ? f : f + fvm.nGhosts();
+        pg.faceCentres[f] = g.faceCentres[ff];
+        pg.faceAreas[f] = g.faceAreas[ff];
+    }
+    return pg;
+}
+
 std::vector<scalar> geometricDelta(const ModelContext& mc, const io::Dictionary& dict, const std::string& model) {
     const std::string type = dict.get<std::string>("delta");
     const io::Dictionary& c = coeffsOf(dict, type);
-    const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
+    const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
     if (type == "cubeRootVol") return cubeRootVolDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 1));
     if (type == "maxDeltaxyz") return maxDeltaxyzDelta(mc.polyMesh, geom, coeff(c, "deltaCoeff", 2));
     io::refuse("LESdelta", model + ": delta " + type +
@@ -140,7 +157,7 @@ IDDESDeltaFields iddesDelta(const ModelContext& mc, const io::Dictionary& lesDic
     const std::string type = "IDDESDelta";
     const io::Dictionary& c = coeffsOf(lesDict, type);
     const scalar Cw = coeff(c, "Cw", scalar(0.15));
-    const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
+    const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
     IDDESDeltaFields out;
     // hmax: a delta named by `hmax`, by default maxDeltaxyz (deltaCoeff 2),
     // with its coefficients read from IDDESDeltaCoeffs.

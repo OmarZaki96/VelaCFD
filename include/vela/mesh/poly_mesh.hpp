@@ -10,13 +10,33 @@
 
 namespace vela {
 
+// Coupling settings of a cyclic or cyclicAMI patch (boundary-file entries
+// neighbourPatch, transform, separationVector, rotationAxis, ...).
+struct PatchCoupling {
+    std::string neighbourPatch;
+    // OpenFOAM transform type: "" / "unknown" / "coincidentFullMatch" /
+    // "noOrdering" (derived from the geometry), "translational",
+    // "rotational".
+    std::string transform;
+    Vec3 separation{};        // translational: separationVector
+    Vec3 rotationAxis{};      // rotational
+    Vec3 rotationCentre{};    // rotational
+    scalar rotationAngle{0};  // rotational, degrees (if hasRotationAngle)
+    bool hasSeparation{false};
+    bool hasRotationAngle{false};
+    // cyclicAMI options
+    scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
+    bool AMIRequireMatch{true};
+};
+
 // A boundary patch: a contiguous range of boundary faces, exactly as in
 // OpenFOAM's constant/polyMesh/boundary file.
 struct Patch {
     std::string name;
-    std::string type;  // "patch", "wall", "symmetryPlane", "empty", "cyclic", ...
-    label start{0};    // first face index (global face numbering)
-    label size{0};     // number of faces
+    std::string type;        // "patch", "wall", "symmetryPlane", "empty", "cyclic", ...
+    label start{0};          // first face index (global face numbering)
+    label size{0};           // number of faces
+    PatchCoupling coupling;  // cyclic / cyclicAMI only
 };
 
 // Host-side mesh topology in OpenFOAM polyMesh layout:

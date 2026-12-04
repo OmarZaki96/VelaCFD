@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/momentum_transport.hpp"
 
@@ -45,13 +46,18 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
 // (if correctWalls) exact distances for the cells that share a face or a
 // point with a wall.
 // Boundary values include OpenFOAM's +SMALL (so wall faces are not 0).
+// geom is in PolyMesh numbering (computeGeometry(mesh), not
+// FvMesh::hostGeometry, whose faces are renumbered when there are coupled
+// patches). With couplings (from buildCouplings), the wave crosses cyclic
+// patches like OpenFOAM's FaceCellWave, carrying the wall point through the
+// patch transform.
 struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
     std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
 };
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
-                                  bool withNormals = false);
+                                  const Couplings* couplings = nullptr, bool withNormals = false);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {

@@ -81,13 +81,17 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
 }
 
 void EddyViscosity::relax(fv::fvScalarMatrix& eqn, bool finalIter) const {
+    // fvOptions sources enter before relaxation, constraints after it.
+    svc_.addSources(eqn);
     const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", eqn.psi().name(), finalIter);
     if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+    svc_.constrain(eqn);
 }
 
 void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+    svc_.correctField(eqn.psi());
 }
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
@@ -190,7 +194,7 @@ void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vec
 
 void EddyViscosity::readNutWallFunctions(const std::string& model) {
     const auto& patches = nut_.context().patches();
-    const label nIn = polyMesh_.nInternalFaces();
+    const label nIn = nut_.context().nInternalFaces();  // fv numbering, like patches
     std::vector<scalar> blendN(static_cast<std::size_t>(polyMesh_.nBoundaryFaces()), 0);
     std::vector<label> maxIter(blendN.size(), 0);
     for (std::size_t i = 0; i < patches.size(); ++i) {
@@ -246,7 +250,7 @@ void EddyViscosity::nutWallFunctions(const fv::volScalarField& k) {
     scalar* nb = nut_.boundary().data();
     for (label pi : nutLowRePatches_) {
         const Patch& p = nut_.context().patches()[pi];
-        const label bstart = p.start - polyMesh_.nInternalFaces();
+        const label bstart = p.start - nut_.context().nInternalFaces();
         parallel_for(p.size, VELA_LAMBDA(label i) { nb[bstart + i] = 0; });
     }
 }
@@ -306,7 +310,22 @@ WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, 
         // nRequired: the wall normals are computed whenever a model needs them.
         wd->getOrDefault<bool>("nRequired", false);
     }
-    return meshWaveWallDistance(mc.polyMesh, mc.U.context().mesh().hostGeometry(), correctWalls, withNormals);
+    // The wave walks PolyMesh faces: face geometry back in PolyMesh
+    // numbering (FvMesh puts the coupled faces after the internal ones).
+    const FvMesh& fvm = mc.U.context().mesh();
+    const MeshGeometry& geom = fvm.hostGeometry();
+    const PolyMesh& pm = mc.polyMesh;
+    MeshGeometry pg;
+    pg.cellCentres = geom.cellCentres;
+    pg.cellVolumes = geom.cellVolumes;
+    pg.faceCentres.resize(static_cast<std::size_t>(pm.nFaces()));
+    pg.faceAreas.resize(pg.faceCentres.size());
+    for (label f = 0; f < pm.nFaces(); ++f) {
+        const label ff = f < pm.nInternalFaces() ? f : f + fvm.nGhosts();
+        pg.faceCentres[f] = geom.faceCentres[ff];
+        pg.faceAreas[f] = geom.faceAreas[ff];
+    }
+    return meshWaveWallDistance(pm, pg, correctWalls, &fvm.couplings(), withNormals);
 }
 
 void EddyViscosity::nutUBlendedWallFunction(label patchi) {

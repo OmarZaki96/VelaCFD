@@ -18,6 +18,8 @@
 
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/fv/mrf.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/models/momentum_transport.hpp"
@@ -84,6 +86,8 @@ public:
     const fv::FvContext& context() const { return *ctx_; }
     const RunTime& runTime() const { return *time_; }
     const models::IncompressibleMomentumTransport& turbulence() const { return *turbulence_; }
+    const fv::FvOptions& fvOptions() const { return *fvOptions_; }
+    const fv::MRFZoneList& mrf() const { return *mrf_; }
 
     // First initial residual of each field in the last iteration
     // (vector fields: largest component), as OpenFOAM's residual control.
@@ -165,6 +169,9 @@ protected:
     std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
     scalar nu_ = 0;
     bool nuIsField_ = false;  // generalised-Newtonian viscosity
+    std::unique_ptr<fv::OptionsHost> optionsHost_;
+    std::unique_ptr<fv::MRFZoneList> mrf_;
+    std::unique_ptr<fv::FvOptions> fvOptions_;
 
     // Old-time data for transient runs (boundary values of U and the flux,
     // which VolField's old-time storage does not keep).
