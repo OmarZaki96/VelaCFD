@@ -61,7 +61,8 @@ const scalar* IncompressibleMomentumTransport::nuFaces() const {
 
 fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorField& U) const {
     const fv::volScalarField& nuEff = this->nuEff();
-    auto gradU = fv::fvc::grad(U, schemes_.grad("grad(" + U.name() + ")"));
+    const auto gradUp = fv::fvc::gradShared(U, schemes_.grad("grad(" + U.name() + ")"));
+    const fv::volTensorField& gradU = *gradUp;
 
     // Stress tensor field nuEff*dev2(T(grad(U))) with boundary values.
     fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", Tensor{}, "calculated");

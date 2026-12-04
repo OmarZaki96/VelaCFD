@@ -101,6 +101,18 @@ struct Coloring {
     Array<label> offsets;            // device copy of hostOffsets
     Array<label> color;              // [nCells]
     Array<label> cells;              // [nCells], grouped by colour
+    // Off-diagonal row entries in colour order, sliced ELLPACK: the rows at
+    // positions p of `cells` are cut into slices of ellSlice consecutive
+    // positions of one colour, and entry e of position p is element
+    // ellStart[p] + e * ellSlice. Threads of a warp then read consecutive
+    // elements. ellSrc maps elements to the row entry (index into rowCols;
+    // -1 for padding), entries keep their row order.
+    static constexpr label ellSlice = 32;
+    label nEll = 0;
+    Array<label> ellStart;  // [nCells] by position
+    Array<label> ellLen;    // [nCells] by position: entries of the row
+    Array<label> ellCols;   // [nEll]
+    Array<label> ellSrc;    // [nEll]
 };
 
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise

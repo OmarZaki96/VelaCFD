@@ -5,6 +5,10 @@
 // Explicit finite-volume calculus (OpenFOAM fvc::). Every operator is a
 // face loop and/or an atomic-free cell gather on the device.
 
+#include <initializer_list>
+#include <memory>
+#include <vector>
+
 #include "vela/fv/schemes.hpp"
 #include "vela/fv/vol_field.hpp"
 
@@ -28,6 +32,40 @@ surfaceScalarField flux(const volVectorField& U);
 // replaced by the patch snGrad (OpenFOAM gaussGrad::correctBoundaryConditions).
 template <class T>
 VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& scheme = {});
+
+// Gradient reuse. While a GradReuse that lists a field is alive,
+// gradShared() of that field with the same scheme is computed once and
+// shared (OpenFOAM's convection, stress and non-orthogonal correction terms
+// of one equation each take grad(U)). The listed fields must not change
+// while it is alive. Scopes nest; fields not listed are always recomputed.
+class GradReuse {
+public:
+    explicit GradReuse(std::initializer_list<const void*> fields);
+    ~GradReuse();
+    GradReuse(const GradReuse&) = delete;
+    GradReuse& operator=(const GradReuse&) = delete;
+
+    // Implementation (used by gradShared).
+    struct Entry {
+        const void* field;
+        GradScheme scheme;
+        std::shared_ptr<const void> grad;
+    };
+    static GradReuse* innermost();
+    bool lists(const void* field) const;
+    std::shared_ptr<const void> find(const void* field, const GradScheme& s) const;
+    void add(const void* field, const GradScheme& s, std::shared_ptr<const void> g);
+    GradReuse* outer() const { return outer_; }
+
+private:
+    std::vector<const void*> fields_;
+    std::vector<Entry> entries_;
+    GradReuse* outer_;
+};
+
+// grad(vf, scheme), shared within a GradReuse that lists vf.
+template <class T>
+std::shared_ptr<const VolField<GradType<T>>> gradShared(const VolField<T>& vf, const GradScheme& scheme = {});
 
 // Surface-normal gradient on faces.
 template <class T>

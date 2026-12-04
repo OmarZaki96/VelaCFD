@@ -208,6 +208,37 @@ const Coloring& LduAddressing::coloring() const {
         col->offsets.assign(col->hostOffsets);
         col->color.assign(color);
         col->cells.assign(cells);
+        // Sliced ELLPACK copy of the row entries in colour order.
+        constexpr label S = Coloring::ellSlice;
+        std::vector<label> start(nCells_), len(nCells_);
+        label nEll = 0;
+        for (label k = 0; k < nColors; ++k) {
+            for (label p0 = col->hostOffsets[k]; p0 < col->hostOffsets[k + 1]; p0 += S) {
+                const label p1 = std::min(p0 + S, col->hostOffsets[k + 1]);
+                label width = 0;
+                for (label p = p0; p < p1; ++p) {
+                    const label c = cells[p];
+                    len[p] = hRowOffsets_[c + 1] - hRowOffsets_[c];
+                    start[p] = nEll + (p - p0);
+                    width = std::max(width, len[p]);
+                }
+                nEll += width * S;
+            }
+        }
+        std::vector<label> ellCols(nEll, 0), ellSrc(nEll, -1);
+        for (label p = 0; p < nCells_; ++p) {
+            const label c = cells[p];
+            for (label e = 0; e < len[p]; ++e) {
+                const label q = start[p] + e * S;
+                ellCols[q] = hRowCols_[hRowOffsets_[c] + e];
+                ellSrc[q] = hRowOffsets_[c] + e;
+            }
+        }
+        col->nEll = nEll;
+        col->ellStart.assign(start);
+        col->ellLen.assign(len);
+        col->ellCols.assign(ellCols);
+        col->ellSrc.assign(ellSrc);
         coloring_ = std::move(col);
     }
     return *coloring_;
