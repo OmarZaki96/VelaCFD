@@ -132,15 +132,24 @@ void faceSumKernel(const FvMeshView m, const scalar* a, scalar* out) {
 // Explicit update of a conserved cell value: solve(ddt(x) + div(flux) [- div(extra)])
 // with the diagonal solver, as OpenFOAM's Euler fvMatrix: diag = V/dt,
 // source = x0*V/dt - V*div(flux) [+ V*div(extra)].
+// + V*div(extra) for the energy (sigmaDotU); nothing for vectors.
+VELA_HD inline void addExtra(scalar& src, scalar V, const scalar* extra, label c) {
+    if (extra) src = src + V * (extra[c] / V);
+}
+VELA_HD inline void addExtra(Vec3&, scalar, const scalar*, label) {}
+
+// Largest value of a cell array on this rank (-1 when empty).
+scalar localMax(label n, const scalar* x) {
+    return parallel_max<scalar>(n, VELA_LAMBDA(label c) { return x[c]; }, scalar(-1));
+}
+
 template <class T>
 void explicitUpdateKernel(const FvMeshView m, scalar rDt, const T* x0, const T* sum, const scalar* sumExtra, T* x) {
     parallel_for(
         m.nCells, VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
             T src = rDt * x0[c] * V - V * (sum[c] / V);
-            if constexpr (std::is_same_v<T, scalar>) {
-                if (sumExtra) src = src + V * (sumExtra[c] / V);
-            }
+            addExtra(src, V, sumExtra, c);
             x[c] = src / (rDt * V);
         });
 }
@@ -264,8 +273,7 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
 
     // inviscid when the largest cell viscosity is zero (all ranks).
     {
-        const scalar* mu = thermo_->mu().internal().data();
-        const scalar mx = parallel_max<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return mu[c]; }, scalar(-1));
+        const scalar mx = localMax(ctx.nCells(), thermo_->mu().internal().data());
         inviscid_ = !(parallel::max(mx) > 0);
     }
     for (const char* term : {"ddt(rho)", "ddt(rhoU)", "ddt(rhoE)", "ddt(rho,U)", "ddt(rho,e)"}) {
