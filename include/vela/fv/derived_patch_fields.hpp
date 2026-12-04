@@ -23,7 +23,9 @@ namespace vela::fv {
 // Keywords: p0 (uniform or per face), U (default U), phi (default phi).
 class TotalPressurePatchField : public MixedPatchField<scalar> {
 public:
-    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    // uniform: uniformTotalPressure, p0 a Function1 of time.
+    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                            bool uniform = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
@@ -36,7 +38,9 @@ public:
 
 private:
     Array<scalar> p0_;
-    std::string UName_, phiName_, rhoName_ = "rho";
+    std::unique_ptr<Function1<scalar>> p0Fn_;  // uniformTotalPressure
+    std::string UName_, phiName_, rhoName_, psiName_;
+    scalar gamma_ = 1;
     bool density_ = false;
 };
 
@@ -106,21 +110,33 @@ private:
 };
 
 // flowRateInletVelocity: velocity normal to the patch giving the flow rate
-// volumetricFlowRate (or massFlowRate / rhoInlet), a Function1 of time.
+// volumetricFlowRate or massFlowRate, a Function1 of time; the density is
+// the registered rho field (compressible solvers) or else rhoInlet.
 // Uniform profile, or with extrapolateProfile the profile of the adjacent
 // cells (tangential part kept, reverse flow removed, normal part scaled or
 // offset to the flow rate).
 class FlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
-    bool updateOnConstruction() const override { return extrapolate_; }
+    bool updateOnConstruction() const override { return extrapolate_ && !deferred_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // A mass flow rate: a solver whose density field is registered after the
+    // velocity updates the condition again once it is.
+    bool massFlow() const { return mass_; }
 
     // Public for nvcc: the state used by the update kernels.
     std::unique_ptr<Function1<scalar>> flowRate_;
-    scalar rho_ = 1;  // 1 for volumetric flow rate, rhoInlet for mass flow rate
+    bool mass_ = false;  // massFlowRate (with a density)
+    std::string rhoName_ = "rho";
+    scalar rhoInlet_ = -1;  // constant density when no rho field is registered
+    bool deferred_ = false;
     bool extrapolate_ = false;
     scalar area_ = 0;
+
+private:
+    bool hasDensityField() const;        // mass flow rate with a registered density
+    const scalar* densityField() const;  // face density, null when none
+    scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
 // surfaceNormalFixedValue: U = refValue * n (outward normal, so negative

@@ -16,7 +16,16 @@ vela -case path/to/squareBend      # application rhoSimpleFoam
 velaRhoPimple -case path/to/cavity # direct entry point, same options
 ```
 
-Flow can be laminar or RAS with `kEpsilon` or `kOmegaSST` (OpenFOAM's
+`totalPressure` on the pressure takes OpenFOAM's compressible forms:
+`p0 - 0.5 rho |U|^2` by default, `p0/(1 + 0.5 psi |U|^2)` with `psi
+thermo:psi`, and the isentropic form with `gamma` above 1;
+`uniformTotalPressure` likewise, with `p0` a Function1 of time.
+
+Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
+`LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
+`kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras`) or LES (`Smagorinsky`,
+`WALE`, `kEqn` and the Spalart-Allmaras and k-omega SST DES, DDES and IDDES
+variants), in OpenFOAM's
 compressible forms: density-weighted transport equations, `nu = mu/rho`,
 `div(phi/interpolate(rho))` in the compressibility terms) with their wall
 functions (`nutkWallFunction`, `epsilonWallFunction`, `omegaWallFunction`,
@@ -24,8 +33,7 @@ functions (`nutkWallFunction`, `epsilonWallFunction`, `omegaWallFunction`,
 nut/Prt` (`Prt` from the model coefficients, default 1) is read from
 `0/alphat` with `compressible::alphatWallFunction` (its own `Prt`, default
 0.85) or `calculated` patches, and enters the energy equation through
-`alphaEff = CpByCpv (alpha + alphat)`. Other RAS models and LES with
-compressible flow are refused by name (`compressibleTurbulence`).
+`alphaEff = CpByCpv (alpha + alphat)`.
 
 Compressible cases need a double-precision build (the default): in single
 precision, pressure corrections are below the resolution of an absolute
@@ -41,12 +49,12 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | `mixture` | `pureMixture` |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
-| `equationOfState` | `perfectGas` |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`) and `incompressiblePerfectGas` (`pRef`) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (JANAF, polynomial or tabulated properties, liquids, other
-equations of state, mixtures) is refused with the name of the entry. The
+Anything else (JANAF, polynomial or tabulated properties, liquidProperties,
+other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
 iteration (relative tolerance 1e-4), on every cell and boundary face, in a
@@ -76,18 +84,16 @@ zones are supported with their density-weighted forms
 
 ## Not yet supported
 
-Refused by name until implemented: RAS models other than kEpsilon and
-kOmegaSST, LES, `alphatJayatillekeWallFunction`; time schemes other than
-Euler and backward; `flowRateInletVelocity` with `massFlowRate`; `totalPressure` and `uniformTotalPressure` for the
-compressible pressure; the `forces`, wall-field and `scalarTransport`
-function objects with compressible flow.
+Refused by name until implemented: `alphatJayatillekeWallFunction`; time
+schemes other than Euler and backward; the `forces`, wall-field and
+`scalarTransport` function objects with compressible flow.
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs eight cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 33 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
-the turbulent cases also compare k, epsilon or omega, nut and alphat):
+the turbulent cases also compare the model's fields, nut and alphat):
 
 | Case | Solver | Covers |
 |---|---|---|
@@ -97,8 +103,17 @@ the turbulent cases also compare k, epsilon or omega, nut and alphat):
 | sineWaveTransonic | rhoPimpleFoam | heRhoThermo, transonic pressure equation |
 | squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
+| squareBendTotalPressureRho, -Psi | rhoSimpleFoam | `totalPressure` inlet, p0 - 0.5 rho U^2 and the psi form with gamma 1.4 |
+| squareBendUniformTotalPressure | rhoSimpleFoam | `uniformTotalPressure` with a table p0(t), psi form |
+| squareBendMassFlowRate, -Extrapolated | rhoSimpleFoam | `flowRateInletVelocity` with `massFlowRate` and the density field (uniform and extrapolated profile) |
+| squareBendRhoConst, -IncompressiblePerfectGas | rhoSimpleFoam | equations of state without compressibility (water at 1 m/s) |
 | squareBendKEpsilon | rhoSimpleFoam | k-epsilon, wall functions, alphatWallFunction |
 | cavityKOmegaSST | rhoPimpleFoam | k-omega SST, omegaWallFunction, alphat (tutorial schemes, limitedLinear for k and omega) |
+| squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
+| squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
+| cavityKOmega, -KOmegaSSTSAS, -KOmegaSSTLM, -SpalartAllmaras | rhoPimpleFoam | the other RAS models |
+| cavitySmagorinsky, -WALE, -kEqn | rhoPimpleFoam | LES, cubeRootVol delta |
+| cavity{SpalartAllmaras,kOmegaSST}{DES,DDES,IDDES} | rhoPimpleFoam | DES variants (IDDESDelta for IDDES) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output

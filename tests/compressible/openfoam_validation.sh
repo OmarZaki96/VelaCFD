@@ -154,6 +154,53 @@ fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBend rhoSimpleFoam 20 U p T rho phi")
 
+# Equations of state without compressibility (heRhoThermo): squareBend with
+# water at constant density (rhoConst, const transport) at 1 m/s,
+# and with incompressiblePerfectGas.
+c="$WORK/squareBendRhoConst"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/equationOfState rhoConst
+thermo "$c" thermoType/transport const
+thermo "$c" mixture/specie/molWeight 18
+thermo "$c" mixture/equationOfState "{ rho 1000; }"
+thermo "$c" mixture/thermodynamics "{ Cp 4195; Hf 0; }"
+thermo "$c" mixture/transport "{ mu 1e-3; Pr 7; }"
+fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (1 0 0); }" "$c/0/U"
+cases+=("squareBendRhoConst rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendIncompressiblePerfectGas"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/equationOfState incompressiblePerfectGas
+thermo "$c" mixture/equationOfState "{ pRef 1.1e5; }"
+thermo "$c" mixture/thermodynamics "{ Cp 1005; Hf 0; }"
+cases+=("squareBendIncompressiblePerfectGas rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend driven by a total-pressure inlet: the density form
+# (p0 - 0.5 rho |U|^2) and the compressible psi form with gamma 1.4.
+for v in Rho:"" Psi:"psi thermo:psi; gamma 1.4;"; do
+    c="$WORK/squareBendTotalPressure${v%%:*}"
+    newCase "$WORK/squareBend" "$c"
+    fd -entry boundaryField/inlet -set "{ type pressureInletOutletVelocity; value uniform (0 0 0); }" "$c/0/U"
+    fd -entry boundaryField/inlet -set "{ type totalPressure; p0 uniform 110100; ${v#*:} value uniform 110000; }" "$c/0/p"
+    cases+=("squareBendTotalPressure${v%%:*} rhoSimpleFoam 20 U p T rho phi")
+done
+
+# uniformTotalPressure: p0 a Function1 of time (a ramp from the outlet
+# level), with the psi form.
+c="$WORK/squareBendUniformTotalPressure"
+newCase "$WORK/squareBend" "$c"
+fd -entry boundaryField/inlet -set "{ type pressureInletOutletVelocity; value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/inlet -set "{ type uniformTotalPressure; p0 table ((0 110000) (10 110100)); psi thermo:psi; gamma 1.4; value uniform 110000; }" "$c/0/p"
+cases+=("squareBendUniformTotalPressure rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend with the tutorial's mass flow rate inlet (the density field,
+# not the rhoInlet guess), uniform and with the extrapolated profile.
+for v in "":"" Extrapolated:"extrapolateProfile yes;"; do
+    c="$WORK/squareBendMassFlowRate${v%%:*}"
+    newCase "$WORK/squareBend" "$c"
+    fd -entry boundaryField/inlet -set "{ type flowRateInletVelocity; massFlowRate constant 0.02; rhoInlet 0.5; ${v#*:} }" "$c/0/U"
+    cases+=("squareBendMassFlowRate${v%%:*} rhoSimpleFoam 20 U p T rho phi")
+done
+
 # squareBend with hePsiThermo, const transport, the enthalpy and the
 # non-transonic SIMPLE corrector with p and rho relaxation.
 c="$WORK/squareBendH"
@@ -192,6 +239,119 @@ fd -entry endTime -set 0.1 "$c/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
 cases+=("cavityKOmegaSST rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+
+# The other RAS models with compressible flow: the epsilon models on the
+# k-epsilon squareBend, the omega models and Spalart-Allmaras on the
+# k-omega SST cavity.
+for m in RNGkEpsilon realizableKE LaunderSharmaKE; do
+    c="$WORK/squareBend$m"
+    newCase "$WORK/squareBendKEpsilon" "$c"
+    fd -entry RAS/RASModel -set "$m" "$c/constant/turbulenceProperties"
+    cases+=("squareBend$m rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+done
+# v2f and k-epsilon-phit-f start from 20 OpenFOAM k-epsilon iterations on
+# squareBend (a uniform start does not suit their elliptic relaxation).
+st="$WORK/squareBendKEpsilonStart"
+newCase "$WORK/squareBendKEpsilon" "$st"
+(cd "$st" && blockMesh > log.blockMesh 2>&1 && rhoSimpleFoam > log.rhoSimpleFoam 2>&1) ||
+    { echo "squareBendKEpsilonStart: rhoSimpleFoam failed"; tail "$st/log.rhoSimpleFoam"; exit 1; }
+startFrom() {  # new-case: case with the start case's last fields as 0/
+    newCase "$WORK/squareBendKEpsilon" "$1"
+    rm -rf "$1/0" && cp -r "$st/20" "$1/0" && rm -rf "$1/0/uniform" "$1/0/phi"
+}
+wallField() {  # case field object dimensions internal inlet wall
+    cat >"$1/0/$2" <<FIELD
+FoamFile { version 2.0; format ascii; class volScalarField; object $2; }
+dimensions $3;
+internalField uniform $4;
+boundaryField
+{
+    inlet { $5 }
+    outlet { type zeroGradient; }
+    "(?i).*walls" { $6 }
+}
+FIELD
+}
+c="$WORK/squareBendV2f"
+startFrom "$c"
+fd -entry RAS/RASModel -set v2f "$c/constant/turbulenceProperties"
+sed 's/object *k;/object      v2;/; s/kqRWallFunction/v2WallFunction/' "$c/0/k" >"$c/0/v2"
+wallField "$c" f "[0 0 -1 0 0 0 0]" 0 "type zeroGradient;" "type fWallFunction; value uniform 0;"
+fd -entry 'divSchemes/div(phi,v2)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
+sed -i 's/(U|e|k|epsilon)/(U|e|k|epsilon|v2|f)/' "$c/system/fvSolution"
+cases+=("squareBendV2f rhoSimpleFoam 20 U p T rho phi k epsilon v2 f nut alphat")
+c="$WORK/squareBendKEpsilonPhitF"
+startFrom "$c"
+fd -entry RAS/RASModel -set kEpsilonPhitF "$c/constant/turbulenceProperties"
+wallField "$c" phit "[0 0 0 0 0 0 0]" 0.66 "type fixedValue; value uniform 0.66;" "type fixedValue; value uniform 1e-10;"
+wallField "$c" f "[0 0 -1 0 0 0 0]" 1 "type zeroGradient;" "type fWallFunction; value uniform 0;"
+fd -entry 'divSchemes/div(phi,phit)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
+sed -i 's/(U|e|k|epsilon)/(U|e|k|epsilon|phit|f)/' "$c/system/fvSolution"
+cases+=("squareBendKEpsilonPhitF rhoSimpleFoam 20 U p T rho phi k epsilon phit f nut alphat")
+c="$WORK/cavityKOmegaSSTLM"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmegaSSTLM "$c/constant/turbulenceProperties"
+for q in ReThetat:160 gammaInt:1; do
+    sed "s/object *k;/object      ${q%%:*};/" "$c/0/k" >"$c/0/${q%%:*}"
+    fd -entry dimensions -set "[0 0 0 0 0 0 0]" "$c/0/${q%%:*}"
+    fd -entry internalField -set "uniform ${q##*:}" "$c/0/${q%%:*}"
+    for w in movingWall fixedWalls; do fd -entry "boundaryField/$w" -set "{ type zeroGradient; }" "$c/0/${q%%:*}"; done
+    fd -entry "divSchemes/div(phi,${q%%:*})" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+done
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|ReThetat|gammaInt)/g' "$c/system/fvSolution"
+cases+=("cavityKOmegaSSTLM rhoPimpleFoam 0.1 U p T rho phi k omega ReThetat gammaInt nut alphat")
+c="$WORK/cavityKOmega"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmega "$c/constant/turbulenceProperties"
+cases+=("cavityKOmega rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavityKOmegaSSTSAS"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmegaSSTSAS "$c/constant/turbulenceProperties"
+fd -entry RAS/kOmegaSSTSASCoeffs -set "{ delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+    "$c/constant/turbulenceProperties"
+cases+=("cavityKOmegaSSTSAS rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavitySpalartAllmaras"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set SpalartAllmaras "$c/constant/turbulenceProperties"
+sed 's/object *nut;/object      nuTilda;/' "$c/0/nut" >"$c/0/nuTilda"
+fd -entry internalField -set "uniform 1e-5" "$c/0/nuTilda"
+fd -entry boundaryField/movingWall -set "{ type fixedValue; value uniform 0; }" "$c/0/nuTilda"
+fd -entry boundaryField/fixedWalls -set "{ type fixedValue; value uniform 0; }" "$c/0/nuTilda"
+for w in movingWall fixedWalls; do
+    fd -entry "boundaryField/$w" -set "{ type nutUSpaldingWallFunction; value uniform 0; }" "$c/0/nut"
+done
+fd -entry 'divSchemes/div(phi,nuTilda)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|nuTilda)/g' "$c/system/fvSolution"
+cases+=("cavitySpalartAllmaras rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+
+# LES and DES models on the cavity (cube-root-volume delta).
+lesCase() {  # source-case name model
+    c="$WORK/$2"
+    newCase "$WORK/$1" "$c"
+    fd -entry simulationType -set LES "$c/constant/turbulenceProperties"
+    fd -entry RAS -remove "$c/constant/turbulenceProperties"
+    fd -entry LES -set "{ LESModel $3; turbulence on; printCoeffs on; delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+        "$c/constant/turbulenceProperties"
+    if [[ $3 == *IDDES ]]; then  # IDDESDelta needs the wall-normal directions
+        fd -entry LES/delta -set IDDESDelta "$c/constant/turbulenceProperties"
+        fd -entry LES/IDDESDeltaCoeffs -add "{ Cw 0.15; }" "$c/constant/turbulenceProperties"
+        fd -entry wallDist/nRequired -add yes "$c/system/fvSchemes"
+    fi
+}
+for m in Smagorinsky WALE kEqn; do
+    lesCase cavityKOmegaSST "cavity$m" "$m"
+    rm -f "$c/0/omega"
+    [ "$m" = kEqn ] && f="k nut alphat" || f="nut alphat"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi $f")
+done
+for m in kOmegaSSTDES kOmegaSSTDDES kOmegaSSTIDDES; do
+    lesCase cavityKOmegaSST "cavity$m" "$m"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+done
+for m in SpalartAllmarasDES SpalartAllmarasDDES SpalartAllmarasIDDES; do
+    lesCase cavitySpalartAllmaras "cavity$m" "$m"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+done
 
 # --- run and compare -----------------------------------------------------------
 fail=0

@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
+  the incompressible and compressible solvers; validated against OpenFOAM
+  v1912 on squareBend with a p0 ramp.
+- `flowRateInletVelocity` with `massFlowRate` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases: the flow rate is divided by the patch sum of the
+  density field (`rho` entry, default rho), with a uniform or extrapolated
+  profile; validated against OpenFOAM v1912 on squareBend (~2e-8).
+- Compressible solvers: `totalPressure` on the pressure (density, psi and
+  isentropic forms) and the `rhoConst` and `incompressiblePerfectGas`
+  equations of state with `heRhoThermo`, validated against OpenFOAM v1912.
+- All RAS and LES models with compressible flow (rhoSimpleFoam,
+  rhoPimpleFoam): RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f,
+  kEpsilonPhitF, kOmega, kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras,
+  Smagorinsky, WALE, kEqn and the Spalart-Allmaras and k-omega SST DES
+  variants, each validated against OpenFOAM v1912 with a must-fail control.
 - fvOptions in `interFoam` cases, applied to the momentum equation in the
   density-weighted form `fvOptions(rho, U)`. Porosity and momentum sources
   match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused
@@ -291,6 +306,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
+  model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,
+  0.22 for v2f and kEpsilonPhitF), instead of the condition's own entry.
+- kOmegaSSTLM uses the cell viscosity, not a constant one.
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
