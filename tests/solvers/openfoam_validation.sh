@@ -507,6 +507,39 @@ cases+=("pitzDailyLES_dynamicLagrangian_1 pisoFoam velaPimple 1e-05 U p phi nut 
 cases+=("pitzDailyLES_dynamicLagrangian_20 pisoFoam velaPimple 0.0002 U p phi")
 tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6
 
+# Reynolds-stress models: LRR (with the Gibson-Launder wall reflection) and
+# SSG on pitzDaily, from the k-epsilon non-uniform start with R = 2/3 k I
+# (reynolds_stress_start.py), and LRR transient with the pimpleFoam tutorial
+# settings. The steady cases use limitedLinear for R, which OpenFOAM limits
+# on tr(R). The transient case uses upwind for R, as the tutorial does for k
+# and epsilon: with limitedLinear and no relaxation the R matrix loses
+# diagonal dominance after a few steps, where OpenFOAM's sequential
+# Gauss-Seidel still converges but VelaCFD's multi-colour one diverges.
+rsSetup() {  # case model
+    fd -entry RAS/RASModel -set "$2" "$1/constant/turbulenceProperties"
+    fd -entry "divSchemes/div(phi,R)" -set "bounded Gauss limitedLinear 1" "$1/system/fvSchemes"
+    fd -entry "divSchemes/div(R)" -set "Gauss linear" "$1/system/fvSchemes"
+    fd -entry "divSchemes/div((nu*dev2(T(grad(U)))))" -set "Gauss linear" "$1/system/fvSchemes"
+    fd -entry wallDist -set "{ method meshWave; }" "$1/system/fvSchemes"
+    for s in R RFinal; do
+        fd -entry "solvers/$s" -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+            "$1/system/fvSolution"
+    done
+}
+for model in LRR SSG; do
+    c21="$WORK/pitzDaily$model"
+    newCase "$c4" "$c21"
+    python3 "$HERE/reynolds_stress_start.py" "$c21"
+    rsSetup "$c21" "$model"
+    cases+=("pitzDaily$model simpleFoam velaSimple 10 U p phi R epsilon nut k")
+done
+c21p="$WORK/pitzDailyLRRPimple"
+newCase "$c5" "$c21p"
+rm -rf "$c21p/0" && cp -r "$WORK/pitzDailyLRR/0" "$c21p/0"
+rsSetup "$c21p" LRR
+fd -entry "divSchemes/div(phi,R)" -set "Gauss upwind" "$c21p/system/fvSchemes"
+cases+=("pitzDailyLRRPimple pimpleFoam velaPimple 0.002 U p phi R epsilon nut k")
+
 # pitzDailyMapped (kEqn LES): the inlet recycles U and k from the cells 0.0495
 # downstream (mappedPatch, sampleMode nearestCell; mapped condition, U with
 # setAverage). From 20 OpenFOAM steps of the tutorial, so the sampled

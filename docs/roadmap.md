@@ -90,7 +90,7 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   duct cases and on the pipeCyclic tutorial with cyclic, matching and
   non-matching cyclicAMI sides). `cyclicACMI` is next.
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
-  Langtry-Menter (transition).
+  Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DDES and IDDES (Spalart-Allmaras
   and k-omega SST based), with `pimpleFoam`.
 - Generalised Newtonian viscosity models.

@@ -53,6 +53,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.
+- Reynolds-stress RAS models `LRR` (with wall reflection) and `SSG`: the
+  symmTensor R equation with anisotropic diffusivity, epsilonWallFunction,
+  kqRWallFunction and the wall shear stress, and the div(R) momentum term;
+  validated against OpenFOAM v1912 on steady and transient pitzDaily cases
+  (fields agree to about 1e-9). Limited convection schemes now apply to
+  symmTensor fields (limited on the trace, as OpenFOAM).
+
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -281,6 +288,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
+- GAMG: the coarsest-level inverse no longer writes past its workspace when
+  the matrix holds NaN (it now reports a zero pivot).
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,

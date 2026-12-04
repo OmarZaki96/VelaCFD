@@ -21,6 +21,13 @@ Vec3 fromDoubles<Vec3>(const double* v) {
     return {static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
 }
 
+template <>
+SymmTensor fromDoubles<SymmTensor>(const double* v) {
+    SymmTensor t;
+    for (int k = 0; k < 6; ++k) t[k] = static_cast<scalar>(v[k]);
+    return t;
+}
+
 template <class T>
 std::vector<T> toValues(const std::vector<double>& v) {
     constexpr int nc = FieldTraits<T>::nComponents;
@@ -147,7 +154,9 @@ template <class T>
 io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& dims, const std::string& patchType) {
     io::FieldData out;
     out.name = field.name();
-    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
+                    : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                                                       : "volVectorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
@@ -230,5 +239,9 @@ template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::DimensionSet&, const std::string&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::DimensionSet&, const std::string&);
+template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
+template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
+                                                const std::string&);
 
 }  // namespace vela::solvers

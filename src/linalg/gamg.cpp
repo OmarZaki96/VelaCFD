@@ -734,6 +734,9 @@ VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& 
             return (a.v > b.v || (a.v == b.v && a.i < b.i)) ? a : b;
         });
         const label p = best.i;
+        // No finite pivot (a NaN column): report a zero pivot instead of
+        // swapping with a row past the end.
+        if (p >= n) return 0;
         if (p != k) {
             ctx.forEach(w - k, [&](label jj) {
                 const label j = k + jj;

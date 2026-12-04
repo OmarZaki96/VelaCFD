@@ -557,7 +557,9 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     linalg::copy(diag0.span(), A_.diag());
 
     constexpr int nc = FieldTraits<T>::nComponents;
-    static const char* names[] = {"x", "y", "z"};
+    static const char* names3[] = {"x", "y", "z"};
+    static const char* names6[] = {"xx", "xy", "xz", "yy", "yz", "zz"};
+    const char* const* names = nc == 6 ? names6 : names3;
     if constexpr (nc == 1) {
         Array<scalar> x(n), b(n);
         componentSystem(v, diag0.data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
@@ -571,8 +573,14 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
         // All solved components at once: they share the off-diagonal
         // coefficients, so the solver can sweep them in the same kernels.
         std::vector<int> dirs;
+        // OpenFOAM validComponents: vectors skip the empty directions;
+        // symmTensors skip the components whose two directions differ in
+        // being solved (sqr(solutionD) < 0), e.g. xz and yz in x-y 2-D.
+        static const int symmI[] = {0, 0, 0, 1, 1, 2}, symmJ[] = {0, 1, 2, 1, 2, 2};
         for (int d = 0; d < nc; ++d) {
-            if (nc != 3 || ctx.solveDirection(d)) dirs.push_back(d);
+            if (nc == 3 && !ctx.solveDirection(d)) continue;
+            if (nc == 6 && ctx.solveDirection(symmI[d]) != ctx.solveDirection(symmJ[d])) continue;
+            dirs.push_back(d);
         }
         std::vector<Array<scalar>> xs, bs, ds;
         std::vector<Span<scalar>> xsp;
@@ -698,5 +706,6 @@ SurfaceField<T> FvMatrix<T>::flux() const {
 
 template class FvMatrix<scalar>;
 template class FvMatrix<Vec3>;
+template class FvMatrix<SymmTensor>;
 
 }  // namespace vela::fv
