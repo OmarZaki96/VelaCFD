@@ -87,7 +87,8 @@ SHIM=""
 for spec in ${MORE_CASES:-}; do
   k=${spec%%:*}; f=${spec#*:}
   case $k in
-    pimpleCo)
+    pimpleCo)  # pimpleCo:N@T runs to endTime T instead of stopping after 40 steps (clean exit, e.g. for VELA_PROFILE)
+      et_set=""; case $f in *@*) et_set=${f#*@}; f=${f%@*} ;; esac
       c="$OUT/pitzDailyPimpleCo_r$f"
       cp -r "$TUT/incompressible/pimpleFoam/RAS/pitzDaily" "$c"; chmod -R u+w "$c"
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
@@ -95,8 +96,10 @@ for spec in ${MORE_CASES:-}; do
       fd -entry deltaT -set "$(awk -v d="$dt" -v n="$f" 'BEGIN{printf "%.6g", d/n}')" "$c/system/controlDict"
       fd -entry adjustTimeStep -set yes "$c/system/controlDict" 2>/dev/null || fd -entry adjustTimeStep -add yes "$c/system/controlDict"
       fd -entry maxCo -set 5 "$c/system/controlDict" 2>/dev/null || fd -entry maxCo -add 5 "$c/system/controlDict"
-      common "$c" "$et"
-      refine "$c" "$f"; mesh "$c"; echo "pitzDailyPimpleCo_r$f transient 40" >> "$OUT/cases.txt.tmp" ;;
+      common "$c" "${et_set:-$et}"
+      refine "$c" "$f"; mesh "$c"
+      if [ -n "$et_set" ]; then echo "pitzDailyPimpleCo_r$f transient" >> "$OUT/cases.txt.tmp"
+      else echo "pitzDailyPimpleCo_r$f transient 40" >> "$OUT/cases.txt.tmp"; fi ;;
     squareBend|squareBendFV)  # FV: fixed inlet velocity (20 0 0) instead of the tutorial's massFlowRate
       c="$OUT/${k}_r$f"
       cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"; common "$c" 100
