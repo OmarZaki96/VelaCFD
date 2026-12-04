@@ -85,9 +85,34 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
     const Coloring& col = A.addressing().coloring();
     const LduMatrixView M = A.view();
     const label* cells = col.cells.data();
+    const scalar* ev = A.sweepValues();
     for (label kk = 0; kk < col.nColors; ++kk) {
         const label k = forward ? kk : col.nColors - 1 - kk;
         const label start = col.hostOffsets[k];
+        if (ev) {
+            // Colour-ordered coefficients (same entries, same order).
+            const label* es = col.ellStart.data();
+            const label* el = col.ellLen.data();
+            const label* ec = col.ellCols.data();
+            parallel_for(
+                col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                    const label p = start + i;
+                    const label c = cells[p];
+                    scalar s[maxComponents] = {};
+                    label q = es[p];
+                    for (label e = 0; e < el[p]; ++e, q += Coloring::ellSlice) {
+                        const scalar a = ev[q];
+                        const label j = ec[q];
+                        for (int d = 0; d < C.n; ++d) {
+                            if (C.active[d]) s[d] += a * M.colValue(C.x[d], j, d);
+                        }
+                    }
+                    for (int d = 0; d < C.n; ++d) {
+                        if (C.active[d]) C.x[d][c] = (C.b[d][c] - s[d]) / C.diag[d][c];
+                    }
+                });
+            continue;
+        }
         parallel_for(
             col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
                 const label c = cells[start + i];
@@ -510,8 +535,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
         any = any || s0.active[d];
     }
     if (!any) return;
-    A.cacheRowValues();
-    (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
+    A.cacheSweepValues();  // builds the colouring: not while the loop is recorded
     if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
     constexpr label words = (sizeof(ComponentStatus) + sizeof(scalar) - 1) / sizeof(scalar);
     if (dev_->raw.size() != words) dev_->raw = Array<scalar>(words);
@@ -528,8 +552,8 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     }
     const detail::Convergence cv(controls_);
     const LduMatrixView M = A.view();
-    std::vector<const void*> key{st,      &A.addressing(), M.diag,
-                                 M.upper, M.lower,         reinterpret_cast<const void*>(std::size_t(nc))};
+    std::vector<const void*> key{
+        st, &A.addressing(), M.diag, M.upper, M.lower, A.sweepValues(), reinterpret_cast<const void*>(std::size_t(nc))};
     for (int d = 0; d < nc; ++d) key.insert(key.end(), {C.x[d], C.b[d], C.diag[d]});
     dev_->loop.run(key, [&](const LoopControl& ctl) {
         for (label k = 0; k < nSweeps; ++k) {

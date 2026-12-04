@@ -218,6 +218,12 @@ struct CycleLevel {
     // otherwise one kernel per colour.
     bool blockLocal = false;
     const label* color = nullptr;  // colour of each cell
+    // Colour-ordered coefficients (LduMatrix::sweepValues; null if not
+    // cached or in single precision) and their layout (Coloring::ell*).
+    const V* ellValues = nullptr;
+    const label* ellStart = nullptr;
+    const label* ellLen = nullptr;
+    const label* ellCols = nullptr;
     bool postForward = true;
     // Restriction from the next finer level into this one (unused on the
     // finest level): coarse cell -> fine cells, fine cell -> coarse cell.
@@ -251,9 +257,26 @@ void gsSweep(const CycleLevel<V>& L, bool forward) {
     // Processor columns keep the values from the start of the sweep (as
     // OpenFOAM's interface updates per sweep).
     updateLevelHalo(L, px);
+    const V* ev = L.ellValues;
+    const label* es = L.ellStart;
+    const label* el = L.ellLen;
+    const label* ec = L.ellCols;
     for (label kk = 0; kk < L.nColors; ++kk) {
         const label k = forward ? kk : L.nColors - 1 - kk;
         const label start = L.hostColorOffsets[k];
+        if (ev) {
+            // Same entries in the same order as rowOffDiagProduct.
+            parallel_for(
+                L.hostColorOffsets[k + 1] - start, VELA_LAMBDA(label i) {
+                    const label p = start + i;
+                    const label c = cells[p];
+                    V s = 0;
+                    label q = es[p];
+                    for (label e = 0; e < el[p]; ++e, q += Coloring::ellSlice) s += ev[q] * M.colValue(px, ec[q]);
+                    px[c] = (pb[c] - s) / M.diag[c];
+                });
+            continue;
+        }
         parallel_for(
             L.hostColorOffsets[k + 1] - start, VELA_LAMBDA(label i) {
                 const label c = cells[start + i];
@@ -1090,8 +1113,8 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     if (fused.n > 0) galerkinUpdateFused(fused);
     // Row-ordered coefficients for the levels swept with separate kernels
     // (fused levels are small enough to stay in cache).
-    A.cacheRowValues();
-    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheRowValues();
+    A.cacheSweepValues();
+    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheSweepValues();
     updateCoarsest();
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
@@ -1294,8 +1317,12 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         d.colorOffsets = col.offsets.data();
         d.hostColorOffsets = col.hostOffsets.data();
         d.colorCells = col.cells.data();
+        d.ellStart = col.ellStart.data();
+        d.ellLen = col.ellLen.data();
+        d.ellCols = col.ellCols.data();
         if constexpr (std::is_same_v<V, scalar>) {
             d.M = A.view();
+            d.ellValues = A.sweepValues();
             d.x = lev.x.data();
             d.b = lev.b.data();
             d.r = lev.r.data();
@@ -1400,7 +1427,8 @@ std::vector<const void*> GAMGHierarchy::cycleKey() const {
                                  mixed_ ? coarseInvF_.data() : nullptr};
     for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
         const LduMatrixView v = matrix(l).view();
-        key.insert(key.end(), {&matrix(l).addressing(), v.diag, v.upper, v.lower, v.rowValues});
+        key.insert(key.end(),
+                   {&matrix(l).addressing(), v.diag, v.upper, v.lower, v.rowValues, matrix(l).sweepValues()});
         if (mixed_) {
             const Level& lev = *levels_[l];
             key.insert(key.end(), {lev.diagF.data(), lev.rowF.data(), lev.xf.data()});

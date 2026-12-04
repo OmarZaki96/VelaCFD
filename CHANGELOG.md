@@ -143,6 +143,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and non-orthogonal laplacian terms (three times before), and each
   turbulence transport equation shares grad(k), grad(epsilon), ... between
   convection and laplacian. Results are bit-identical.
+- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
+  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
+  so neighbouring threads read neighbouring memory. Same entries in the
+  same order: results are bit-identical.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.
