@@ -88,7 +88,8 @@ bool matchesAny(const std::vector<std::string>& pats, const std::string& name) {
 
 }  // namespace
 
-MRFZoneList::MRFZoneList(const OptionsHost& host) : host_(host) {
+MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
+    if (!read) return;
     const fs::path file = fs::path(host.dir("constant")) / "MRFProperties";
     if (!fs::exists(file)) {
         host_.log << "No MRF models present\n\n";
@@ -143,8 +144,8 @@ MRFZoneList::MRFZoneList(const OptionsHost& host) : host_(host) {
         for (label pi = 0; pi < static_cast<label>(pm.patches.size()); ++pi) {
             const Patch& p = pm.patches[pi];
             if (p.type == "empty") continue;
-            const bool coupled =
-                p.type == "cyclic" || p.type == "processor" || p.type == "cyclicAMI" || p.type == "processorCyclic";
+            const bool coupled = p.type == "cyclic" || p.type == "processor" || p.type == "cyclicAMI" ||
+                                 p.type == "cyclicACMI" || p.type == "processorCyclic";
             if (coupled) io::refuse("MRF", "coupled patch " + p.name + " next to an MRF zone is not supported yet");
             const bool exclude = matchesAny(nonRot, p.name);
             std::vector<label> local;

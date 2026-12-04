@@ -11,7 +11,10 @@
 #     supersonic inlet, inletOutlet outlet), Kurganov and Tadmor;
 #   - forwardStep with a viscosity (mu 5e-3), which adds the implicit
 #     viscous and conductive corrections of U and e;
-#   - obliqueShock.
+#   - obliqueShock;
+#   - turbulent forwardStep variants (RAS kOmegaSST, kEpsilon,
+#     SpalartAllmaras, LES kEqn) and one with fvOptions and MRFProperties
+#     (which rhoCentralFoam applies only to the model equations / ignores).
 # All runs use adjustTimeStep (maxCo 0.2), so the time steps are compared
 # too. forwardStep is chaotic over long times (round-off differences grow
 # from about t = 0.07), so it runs to t = 0.05. The viscous corrections are
@@ -99,6 +102,74 @@ fd -entry endTime -set 0.5 "$c/system/controlDict"
 fd -entry writeInterval -set 0.5 "$c/system/controlDict"
 cases+=("obliqueShock 0.5 U p T rho")
 control[obliqueShock]="1.001 Cp"
+
+# Turbulent forwardStep: mu 5e-4, the step a no-slip wall with wall
+# functions (compressible::alphatWallFunction), k and omega/epsilon/nuTilda
+# from a uniform inlet value, to t = 0.05. muEff = mu + rho*nut in the
+# momentum and stress work terms, alphaEff = CpByCpv*(alpha + alphat) in the
+# energy correction, turbulence->correct() with the mass flux at the end of
+# each step. Models: kOmegaSST, kEpsilon, SpalartAllmaras with
+# nutUSpaldingWallFunction, and LES kEqn.
+turbField() {  # case name dimensions value wall-entry
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object %s; }\ndimensions %s;\ninternalField uniform %s;\nboundaryField { inlet { type fixedValue; value uniform %s; } outlet { type inletOutlet; inletValue uniform %s; value uniform %s; } bottom { type symmetryPlane; } top { type symmetryPlane; } defaultFaces { type empty; } obstacle { %s } }\n' \
+        "$2" "$3" "$4" "$4" "$4" "$4" "$5" > "$1/0/$2"
+}
+calcField() {  # case name dimensions wall-type
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object %s; }\ndimensions %s;\ninternalField uniform 0;\nboundaryField { inlet { type calculated; value uniform 0; } outlet { type calculated; value uniform 0; } bottom { type symmetryPlane; } top { type symmetryPlane; } defaultFaces { type empty; } obstacle { type %s; value uniform 0; } }\n' \
+        "$2" "$3" "$4" > "$1/0/$2"
+}
+turbulentCase() {  # name simulationType model nut-wall-function field...
+    local c="$WORK/$1" f
+    newCase "$WORK/forwardStep" "$c"
+    python3 - "$c/system/blockMeshDict" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+s = re.sub(r"(obstacle\s*\{\s*type\s+)patch", r"\1wall", s)
+open(p, "w").write(s)
+PY
+    fd -entry mixture/transport/mu -set 5e-4 "$c/constant/thermophysicalProperties"
+    fd -entry boundaryField/obstacle -set '{ type noSlip; }' "$c/0/U"
+    for k in U e; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+            "$c/system/fvSolution"
+    done
+    fd -entry 'solvers/"(k|omega|epsilon|nuTilda)"' \
+        -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    calcField "$c" nut "[0 2 -1 0 0 0 0]" "$4"
+    calcField "$c" alphat "[1 -1 -1 0 0 0 0]" compressible::alphatWallFunction
+    for f in "${@:5}"; do
+        case $f in
+            k) turbField "$c" k "[0 2 -2 0 0 0 0]" 0.01 "type kqRWallFunction; value uniform 0.01;" ;;
+            omega) turbField "$c" omega "[0 0 -1 0 0 0 0]" 10 "type omegaWallFunction; value uniform 10;" ;;
+            epsilon) turbField "$c" epsilon "[0 2 -3 0 0 0 0]" 0.001 "type epsilonWallFunction; value uniform 0.001;" ;;
+            nuTilda) turbField "$c" nuTilda "[0 2 -1 0 0 0 0]" 0.003 "type fixedValue; value uniform 0;" ;;
+        esac
+        fd -entry "divSchemes/div(phi,$f)" -add "Gauss upwind" "$c/system/fvSchemes"
+    done
+    if [ "$2" = RAS ]; then
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType RAS;\nRAS { RASModel %s; turbulence on; printCoeffs on; }\n' \
+            "$3" > "$c/constant/turbulenceProperties"
+    else
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType LES;\nLES { LESModel %s; turbulence on; printCoeffs on; delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }\n' \
+            "$3" > "$c/constant/turbulenceProperties"
+    fi
+    fd -entry wallDist -add "{ method meshWave; }" "$c/system/fvSchemes"
+    cases+=("$1 0.05 U p T rho ${*:5} nut alphat")
+    control[$1]="1.001 mu"
+}
+turbulentCase forwardStepKOmegaSST RAS kOmegaSST nutkWallFunction k omega
+turbulentCase forwardStepKEpsilon RAS kEpsilon nutkWallFunction k epsilon
+turbulentCase forwardStepSpalartAllmaras RAS SpalartAllmaras nutUSpaldingWallFunction nuTilda
+turbulentCase forwardStepKEqn LES kEqn nutkWallFunction k
+# fvOptions act on the model equations only (a k source), not on U or e,
+# and MRFProperties is never read, as in OpenFOAM v1912's rhoCentralFoam.
+turbulentCase forwardStepFvOptions RAS kOmegaSST nutkWallFunction k omega
+c="$WORK/forwardStepFvOptions"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object fvOptions; }\nsrcU { type vectorSemiImplicitSource; selectionMode all; volumeMode absolute; injectionRateSuSp { U ((1 0 0) 0); } }\nsrcK { type scalarSemiImplicitSource; selectionMode all; volumeMode specific; injectionRateSuSp { k (0.5 0); e (1 0); } }\n' \
+    > "$c/constant/fvOptions"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }\nMRF1 { cellZone all; active yes; nonRotatingPatches (); origin (0 0 0); axis (0 0 1); omega 10; }\n' \
+    > "$c/constant/MRFProperties"
 
 # --- run and compare -----------------------------------------------------------
 fail=0

@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::parallel {
@@ -32,13 +33,19 @@ std::vector<char> splitAmiPatches(const PolyMesh& mesh) {
     std::vector<char> split(mesh.patches.size(), 0);
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
-        if (p.type != "cyclicAMI") continue;
+        if (p.type != "cyclicAMI" && p.type != "cyclicACMI") continue;
         const label ni = findPatch(mesh, p.coupling.neighbourPatch);
         const label nbSize = ni >= 0 ? mesh.patches[static_cast<std::size_t>(ni)].size : 0;
         const long long gp = parallel::sum(static_cast<long long>(p.size));
         const long long gn = parallel::sum(static_cast<long long>(nbSize));
         // Whole on one process: that process holds every face of both halves.
         const bool whole = parallel::any(gp + gn > 0 && p.size == gp && nbSize == gn);
+        if (!whole && p.type == "cyclicACMI") {
+            io::refuse("cyclicACMI", "patch " + p.name +
+                                         ": a cyclicACMI pair split between processors is not supported yet; keep "
+                                         "it on one processor (decomposeParDict: preservePatches (" +
+                                         p.name + " " + p.coupling.neighbourPatch + ");)");
+        }
         split[pi] = whole ? 0 : 1;
     }
     return split;

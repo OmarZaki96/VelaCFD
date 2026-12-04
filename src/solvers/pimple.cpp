@@ -100,6 +100,13 @@ int PimpleSolver::run() {
         if (time_->writeTime()) writeFields();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopRequested_) {  // runTimeControl: write this time and end
+            if (!time_->writeTime()) {
+                time_->forceWrite();
+                writeFields();
+            }
+            break;
+        }
         // Every keyword, function objects' included, has been read now.
         if (nIterations_ == 1) reportNotices(true);
     }

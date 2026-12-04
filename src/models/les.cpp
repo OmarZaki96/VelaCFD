@@ -402,7 +402,7 @@ void LESEddyViscosity::finishNut(const fv::volScalarField& k) {
             if (v.boundaryActive[b] != 0) nb[b] = 0;
         });
     nutWallFunctions(k);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

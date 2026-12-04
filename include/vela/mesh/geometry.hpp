@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include "vela/mesh/poly_mesh.hpp"
@@ -10,17 +11,29 @@ namespace vela {
 
 // Primitive geometric quantities of a polyhedral mesh.
 struct MeshGeometry {
-    std::vector<Vec3> faceCentres;   // Cf
-    std::vector<Vec3> faceAreas;     // Sf (area-weighted normal)
-    std::vector<Vec3> cellCentres;   // C
-    std::vector<scalar> cellVolumes; // V
+    std::vector<Vec3> faceCentres;    // Cf
+    std::vector<Vec3> faceAreas;      // Sf (area-weighted normal)
+    std::vector<Vec3> cellCentres;    // C
+    std::vector<scalar> cellVolumes;  // V
 };
 
 // Computes face and cell geometry with the same decomposition OpenFOAM uses
 // (face triangles around the vertex average; cell pyramids around the face
 // centre average), so results match OpenFOAM to round-off on the same mesh.
 // Runs once at start-up on the host; the result is then uploaded.
+// cyclicACMI patches: their faces share the area with the faces of their
+// nonOverlapPatch (same geometry) by the overlap fraction (mask) of each
+// face, as in OpenFOAM's cyclicACMIPolyPatch.
 MeshGeometry computeGeometry(const PolyMesh& mesh);
+
+// Centre and area vector of one face (computeGeometry's face part).
+void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);
+
+// The face-area factors of the cyclicACMI patches (mask, from the overlap
+// with the neighbour patch) and of their nonOverlapPatch faces (1 - mask),
+// from the unscaled face geometry; empty without cyclicACMI patches.
+// Implemented with the AMI weights (coupling.cpp).
+std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const MeshGeometry& faceGeometry);
 
 // Basic quality metrics, a subset of OpenFOAM's checkMesh.
 struct MeshQuality {
