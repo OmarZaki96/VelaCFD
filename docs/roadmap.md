@@ -126,8 +126,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   gravity, validated against OpenFOAM on damBreak (see multiphase.md).
 - Done: contact angle (`constantAlphaContactAngle`), turbulence in
   two-phase cases, local time stepping, and fvOptions.
-- Next: decomposed runs in two-phase cases, local time stepping with
-  turbulence, and MRF (needs a working reference: OpenFOAM v1912's
+- Done: local time stepping with turbulence.
+- Next: decomposed runs in two-phase cases, and MRF (needs a working reference: OpenFOAM v1912's
   interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
 - Mesh motion: solid-body and six-degree-of-freedom motion,

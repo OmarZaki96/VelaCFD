@@ -106,6 +106,9 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     initFields();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
+        rDeltaTField_ = std::make_unique<fv::volScalarField>(calcField(*ctx_, "rDeltaT"));
+        fillArray(rDeltaTField_->internal(), ctx_->nCells(), scalar(1));
+        ctx_->registry().add(*rDeltaTField_);
         startTimeIndex_ = time_->timeIndex();
         log_ << "Using LTS\n";
     }
@@ -138,10 +141,6 @@ void InterSolver::checkSupport() {
                                            "cases (CrankNicolson and backward are not implemented yet)");
     }
     if (lts_) {
-        if (turbulenceProps_->simulationType != "laminar" && turbulenceProps_->turbulence)
-            io::refuse("interFoamLTSTurbulence",
-                       "local time stepping (localEuler) with a turbulence model in "
-                       "interFoam cases is not implemented yet (laminar only)");
         if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
             io::refuse("interFoamLTSCoupled",
                        "local time stepping (localEuler) in interFoam cases is not "
@@ -1281,6 +1280,12 @@ void InterSolver::setRDeltaT() {
         scalar* rs = rSubDeltaT_.data();
         const scalar n = static_cast<scalar>(nAlphaSubCycles_);
         parallel_for(nc, VELA_LAMBDA(label c) { rs[c] *= n; });
+    }
+    // The registered copy that fvm::ddt's localEuler reads (turbulence).
+    {
+        scalar* o = rDeltaTField_->internal().data();
+        const scalar* r = rDeltaT_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c]; });
     }
 }
 

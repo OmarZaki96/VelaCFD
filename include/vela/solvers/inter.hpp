@@ -109,7 +109,7 @@ private:
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
-    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, mu_, gh_, K_;
+    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, mu_, gh_, K_, rDeltaTField_;
     std::unique_ptr<fv::surfaceScalarField> ghf_, rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
     Array<scalar> rho0_;  // rho at the start of the time step
     // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).

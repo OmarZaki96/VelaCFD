@@ -22,6 +22,7 @@
 #   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
+#   damBreakRASLTS       RAS damBreak with local time stepping
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -212,6 +213,21 @@ fd -entry wallDist -add '{ method meshWave; }' "$c/system/fvSchemes"
 sed -i 's/"(U|k|epsilon)\.\*"/"(U|k|omega).*"/' "$c/system/fvSolution"
 cases+=("damBreakKOmegaSST 0.1")
 extraFields[damBreakKOmegaSST]="k omega nut"
+
+# Local time stepping with kEpsilon: the turbulence equations take the
+# same per-cell time step. The codes agree to ~1e-9 over the first steps;
+# round-off then grows (to ~4e-7 after 30 steps), so the gate stops at 15.
+c="$WORK/damBreakRASLTS"
+tutorialCase ../RAS/damBreak/damBreak "$c" 15 1 no 15
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+for k in adjustTimeStep maxCo maxAlphaCo; do fd -entry $k -remove "$c/system/controlDict"; done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.005 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
+cases+=("damBreakRASLTS 15")
+extraFields[damBreakRASLTS]="k epsilon nut"
 
 # Contact angle: the tutorial as it is, for about 300 adjustable steps.
 c="$WORK/capillaryRise"

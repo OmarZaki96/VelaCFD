@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused
   in `interFoam` cases: OpenFOAM's own `interFoam` diverges on its MRF
   tutorial, so there is nothing to validate against yet.
+- Local time stepping with a turbulence model in `interFoam` cases: the
+  model's equations take the per-cell time step (`localEuler` in
+  `fvm::ddt`). Validated on the RAS damBreak tutorial (~4e-9).
 - Local time stepping (`localEuler`) in `interFoam` cases. The per-cell time
   step comes from the flow and interface Courant numbers, then is smoothed,
   spread, swept and damped as in OpenFOAM. Validated against OpenFOAM v1912

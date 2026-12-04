@@ -61,7 +61,8 @@ its source.
   swept (`nAlphaSweepIter`, 5), and damped (`rDeltaTDampingCoeff`), as in
   interFoam. All keywords go in the PIMPLE dictionary. The smoothing waves
   run on the host in OpenFOAM's visiting order, because their 1% tolerance
-  makes the result depend on that order.
+  makes the result depend on that order. Turbulence equations use the
+  same per-cell time step.
 - **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
@@ -83,8 +84,7 @@ its source.
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
 - `CrankNicolson` and `backward` for `ddt(alpha)` and `ddt(rho,U)`, and local
-  time stepping together with a turbulence model, a decomposed run or
-  coupled patches.
+  time stepping together with a decomposed run or coupled patches.
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.
@@ -107,6 +107,7 @@ variants of it, and the capillaryRise tutorial:
 | damBreakLTS | localEuler, maxCo 0.5, maxAlphaCo 0.2, maxDeltaT 0.01, damping 0.5, 30 steps | 30 | ~5e-8 |
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
+| damBreakRASLTS | RAS tutorial with localEuler (k and epsilon on the local time step), 15 steps | 15 | ~4e-9 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 
 The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`, plus
