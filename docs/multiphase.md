@@ -62,8 +62,14 @@ its source.
   second step, the alpha transport uses the off-centred flux
   `phiCN = cnCoeff phi + (1 - cnCoeff) phi.oldTime()` and the high-order
   flux the off-centred phase fraction, with `cnCoeff = 1/(1 + psi)`, as in
-  interFoam. The momentum equation must stay Euler, and alpha sub-cycling
-  is refused with it (as in OpenFOAM).
+  interFoam. Alpha sub-cycling is refused with it (as in OpenFOAM).
+- **Crank-Nicolson momentum** (`ddt(rho,U) CrankNicolson <psi>`, and
+  `ddt(U)` for the pressure equation's flux correction): the momentum
+  equation keeps the stored derivative of rho U, the flux correction the
+  off-centred history of U and phi (both as in the single-phase solvers).
+  With Crank-Nicolson alpha as well, the alpha flux is turned into its
+  end-of-step value, `(alphaPhi - (1 - cnCoeff) alphaPhi.oldTime())/cnCoeff`,
+  and the mass flux uses `phi` rather than `phiCN`, as interFoam does.
 - **Local time stepping** (`ddtSchemes { default localEuler; }`): each
   pseudo-time step sets a per-cell 1/deltaT from the flow Courant number
   (`maxCo`, default 0.9) and, near the interface, from the interface
@@ -101,8 +107,8 @@ its source.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
-- `CrankNicolson` for `ddt(rho,U)`, `backward`, and local
-  time stepping together with a decomposed run or coupled patches.
+- `backward`, and local time stepping together with a decomposed run or
+  coupled patches.
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.
@@ -121,6 +127,8 @@ variants of it, and the capillaryRise tutorial:
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
 | damBreakCN | ddt(alpha) CrankNicolson 0.9 (MULESCorr) | 0.05 | ~8e-8 |
 | damBreakCNExplicit | ddt(alpha) CrankNicolson 0.5, explicit MULES | 0.03 | ~4e-12 |
+| damBreakCNFull | default CrankNicolson 0.9 (alpha, momentum, flux correction) | 0.05 | ~1.2e-7 |
+| damBreakCNMomentum | ddt(rho,U) and ddt(U) CrankNicolson 0.7, Euler alpha | 0.05 | ~4e-8 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
 | damBreakPorosity | explicitPorositySource (DarcyForchheimer, rotated axes) on a cellZone | 0.05 | ~3e-8 |
 | damBreakSources | vectorSemiImplicitSource on a cellZone, limitVelocity | 0.05 | ~4e-8 |

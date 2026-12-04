@@ -113,6 +113,16 @@ private:
     std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, mu_, gh_, K_, rDeltaTField_;
     std::unique_ptr<fv::surfaceScalarField> ghf_, rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
     Array<scalar> rho0_;  // rho at the start of the time step
+    // Crank-Nicolson ddt(rho,U): rho at the start of the previous step and
+    // the stored derivative ddt0(rho,U) with this step's coefficients.
+    Array<scalar> rho00_;
+    Array<Vec3> ddt0RhoU_;
+    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
+    // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
+    Array<scalar> alphaPhi10Old_;
+    bool hasAlphaPhi10Old_ = false;
     // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).
     Array<scalar> alphaOld_, alphaStepOld_;
     // Crank-Nicolson ddt(alpha): off-centring coefficient (0 = Euler) and
