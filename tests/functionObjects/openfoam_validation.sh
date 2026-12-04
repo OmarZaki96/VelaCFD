@@ -187,6 +187,15 @@ setFunctions "$c" '
             lineOutside { type face; axis distance; start (0.15 -0.05 0); end (0.15 0.05 0); }
             cloud1 { type cloud; axis xyz; points ((0.02 0.001 0) (0.12 -0.005 0) (0.25 0.01 0)); }
         );
+    }
+    surf1
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U nut);
+        surfaces
+        (
+            wall { type patch; patches (lowerWall); interpolate false; }
+            ends { type patch; patches (inlet outlet); interpolate false; }
+        );
     }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
 echo "== pitzDaily volume fields of the function objects"

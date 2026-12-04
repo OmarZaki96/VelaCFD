@@ -240,7 +240,9 @@ void testFieldFunctions() {
                  "    vort { type vorticity; writeControl writeTime; }\n"
                  "    q { type Q; writeControl writeTime; }\n"
                  "    ln { type sets; writeControl writeTime; setFormat raw; interpolationScheme cell; fields (p U);\n"
-                 "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n");
+                 "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n"
+                 "    sf { type surfaces; writeControl writeTime; surfaceFormat raw; fields (p);\n"
+                 "        surfaces ( in { type patch; patches (inlet); } ); }\n");
     std::ostringstream log;
     solvers::SimpleSolver s(c, log);
     CHECK(s.run() == 0);
@@ -310,6 +312,17 @@ void testFieldFunctions() {
         CHECK(ll[0].find(" \t") != std::string::npos);
     }
     CHECK(io::fileExists(pp + "ln/" + t + "/l1_U.xy"));
+    // Inlet patch: p = 1 on every face.
+    const auto sr = lines(pp + "sf/" + t + "/p_in.raw");
+    CHECK(sr.size() > 2);
+    if (sr.size() > 2) {
+        CHECK(sr[0].rfind("# p  FACE_DATA ", 0) == 0);
+        CHECK(sr[1] == "# x  y  z  p");
+        double x = 1, y = 0, z = 0, pv = 0;
+        CHECK(std::sscanf(sr[2].c_str(), "%lf %lf %lf %lf", &x, &y, &z, &pv) == 4);
+        CHECK_NEAR(x, 0.0, 1e-9);
+        CHECK_NEAR(pv, 1.0, 1e-6);
+    }
     const auto up = io::readField(c + "/" + t + "/UPrime2Mean");
     CHECK(up.className == "volSymmTensorField" && up.nComponents == 6);
 }

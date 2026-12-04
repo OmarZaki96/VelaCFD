@@ -257,4 +257,24 @@ private:
     bool disabled_ = false;
 };
 
+// surfaces: patch values of fields on `type patch` surfaces, written in
+// OpenFOAM's raw format (<field>_<surface>.raw, face centres and values).
+class Surfaces : public FunctionObject {
+public:
+    Surfaces(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaces"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Surface {
+        std::string name;
+        Array<label> faces;  // boundary-face indices
+        std::vector<Vec3> centres;
+    };
+    std::vector<std::string> fields_;
+    std::vector<Surface> surfaces_;
+    bool disabled_ = false;
+};
+
 }  // namespace vela::functionObjects

@@ -45,6 +45,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
 | `sets` | `<set>_<fields>.xy` per write time | field values along lines and at point clouds (raw format) |
+| `surfaces` | `<field>_<surface>.raw` per write time | face values on patches (raw format) |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -183,6 +184,18 @@ are cell values (`interpolationScheme cell`); `cellPoint` and the other
 interpolation schemes are reported as approximated. Other set types and
 formats are reported as ignored and not written.
 
+## surfaces
+
+`fields`, `surfaceFormat raw` and `surfaces ( <name> { type patch;
+patches (...); } )`, written to
+`postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
+`FACE_DATA` header, then the face centre and the patch value of each face
+of the listed patches, in OpenFOAM's raw layout. Only `patch` surfaces are
+written. `cuttingPlane`, `isoSurface` and the other surface types, and
+formats other than `raw`, are reported as ignored. `interpolate true`
+needs point interpolation (cellPoint), which VelaCFD does not have yet, and
+is reported as approximated (face values are written instead).
+
 ## vorticity and Q
 
 Both use grad(U) with the case's `grad(U)` scheme and are written at write
@@ -213,6 +226,7 @@ and compares every output:
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
 | pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
+| pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this
 comparison:

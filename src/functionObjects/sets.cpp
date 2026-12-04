@@ -354,3 +354,144 @@ void Sets::write() {
 }
 
 }  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== surfaces
+
+Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string file = dict.sourceName();
+    const std::string scope = "functions/" + name_;
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    const std::string format = dict.get<std::string>("surfaceFormat");
+    if (format != "raw") {
+        io::notices().ignored(
+            file, scope + "/surfaceFormat",
+            "surfaces: surfaceFormat " + format + " is not implemented (raw is) and the surfaces are not written");
+        disabled_ = true;
+    }
+    dict.findEntry("interpolationScheme");  // patch surfaces use the patch values
+    const io::Entry* se = dict.findEntry("surfaces");
+    if (!se || !se->isStream()) throw std::runtime_error(dict.path() + ": surfaces ( <name> { ... } ... ) expected");
+    const std::string text = io::toString(se->stream());
+    const auto a = text.find('('), b = text.rfind(')');
+    if (a == std::string::npos || b == std::string::npos || b < a) {
+        throw std::runtime_error(dict.path() + ": surfaces ( <name> { ... } ... ) expected");
+    }
+    const io::Dictionary surfaces = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/surfaces");
+    const fv::FvContext& ctx = host.context();
+    const MeshGeometry& geo = ctx.mesh().hostGeometry();
+    for (const io::Entry* e : surfaces.entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.get<std::string>("type");
+        if (type != "patch") {
+            io::notices().ignored(
+                file, scope + "/surfaces/" + e->keyword(),
+                "surfaces: surface type " + type + " is not implemented (patch is) and is not written");
+            for (const io::Entry* x : d.entries()) x->markUsed();
+            continue;
+        }
+        if (d.getOrDefault<bool>("interpolate", false)) {
+            io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
+                                       "surfaces: face values are written (FACE_DATA), not values interpolated to "
+                                       "the points");
+        }
+        io::notices().ignored(d, "triangulate", "patch faces are written as they are");
+        Surface s;
+        s.name = e->keyword();
+        std::vector<label> faces;
+        for (label i : selectPatches(d.get<std::vector<std::string>>("patches"))) {
+            const auto& p = ctx.patches()[static_cast<std::size_t>(i)];
+            if (p.type == "empty" || p.type == "processor") continue;
+            for (label f = 0; f < p.size; ++f) {
+                faces.push_back(p.start - ctx.nInternalFaces() + f);
+                s.centres.push_back(geo.faceCentres[static_cast<std::size_t>(p.start + f)]);
+            }
+        }
+        s.faces.assign(faces);
+        surfaces_.push_back(std::move(s));
+    }
+}
+
+void Surfaces::write() {
+    if (disabled_) return;
+    const int P = host_.caseRef().control().writePrecision;
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
+    if (parallel::master()) fs::create_directories(dir);
+    if (log_) host_.log() << "surfaces " << name_ << " write:\n";
+    for (const auto& field : fields_) {
+        const fv::volScalarField* sfld = scalarField(field);
+        const fv::volVectorField* vfld = sfld ? nullptr : vectorField(field);
+        if (!sfld && !vfld) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + field,
+                                  "surfaces: field " + field + " not found");
+            continue;
+        }
+        const std::size_t nc = sfld ? 1 : 3;
+        for (const Surface& s : surfaces_) {
+            const label n = s.faces.size();
+            const std::size_t width = 3 + nc;
+            std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
+            for (label k = 0; k < n; ++k) {
+                double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                r[0] = s.centres[static_cast<std::size_t>(k)].x;
+                r[1] = s.centres[static_cast<std::size_t>(k)].y;
+                r[2] = s.centres[static_cast<std::size_t>(k)].z;
+            }
+            if (n > 0) {
+                if (sfld) {
+                    Array<scalar> out(n);
+                    gatherValues(n, s.faces.data(), sfld->boundary().data(), out.data());
+                    const auto h = out.toHost();
+                    for (label k = 0; k < n; ++k)
+                        rows[static_cast<std::size_t>(k) * width + 3] = h[static_cast<std::size_t>(k)];
+                } else {
+                    Array<Vec3> out(n);
+                    gatherValues(n, s.faces.data(), vfld->boundary().data(), out.data());
+                    const auto h = out.toHost();
+                    for (label k = 0; k < n; ++k) {
+                        double* r = rows.data() + static_cast<std::size_t>(k) * width + 3;
+                        r[0] = h[static_cast<std::size_t>(k)].x;
+                        r[1] = h[static_cast<std::size_t>(k)].y;
+                        r[2] = h[static_cast<std::size_t>(k)].z;
+                    }
+                }
+            }
+            // Processors' faces in processor order.
+            if (parallel::nRanks() > 1) {
+                const std::vector<long long> counts = parallel::allGather(static_cast<long long>(n));
+                long long total = 0, offset = 0;
+                for (int p = 0; p < parallel::nRanks(); ++p) {
+                    if (p < parallel::myRank()) offset += counts[static_cast<std::size_t>(p)];
+                    total += counts[static_cast<std::size_t>(p)];
+                }
+                std::vector<scalar> all(static_cast<std::size_t>(total) * width, scalar(0));
+                for (std::size_t i = 0; i < rows.size(); ++i) {
+                    all[static_cast<std::size_t>(offset) * width + i] = static_cast<scalar>(rows[i]);
+                }
+                parallel::sum(all.data(), static_cast<int>(all.size()));
+                rows.assign(all.begin(), all.end());
+            }
+            if (!parallel::master()) continue;
+            const fs::path path = dir / (field + "_" + s.name + ".raw");
+            std::ofstream os(path);
+            const std::size_t m = rows.size() / width;
+            os << "# " << field << "  FACE_DATA " << m << "\n# x  y  z  ";
+            if (nc == 1) {
+                os << field << "\n";
+            } else {
+                os << field << "_x  " << field << "_y  " << field << "_z\n";
+            }
+            for (std::size_t i = 0; i < m; ++i) {
+                for (std::size_t c = 0; c < width; ++c)
+                    os << fmtG(rows[i * width + c], P) << (c + 1 < width ? " " : "\n");
+            }
+            if (log_) host_.log() << "    writing " << path.string() << "\n";
+        }
+    }
+    if (log_) host_.log() << "\n";
+}
+
+}  // namespace vela::functionObjects
