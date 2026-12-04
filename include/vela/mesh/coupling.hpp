@@ -60,6 +60,9 @@ struct Couplings {
     // x -> R x + t taking the neighbour side's points onto this side (R the
     // patch's transform, identity if none); empty when there is no AMI.
     std::vector<Vec3> patchPointShift;
+    // Per donor, cyclicPeriodicAMI only: the period multiple added to the
+    // donor's points (its periodic image); empty without such patches.
+    std::vector<Vec3> donorPointShift;
 
     // Per mesh patch: the neighbouring process of a processor patch, -1
     // otherwise (empty when there are no processor patches).

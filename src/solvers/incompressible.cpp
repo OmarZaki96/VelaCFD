@@ -921,7 +921,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             for (std::size_t pi = 0; pi < polyMesh_->patches.size(); ++pi) {
                 const Patch& p = polyMesh_->patches[pi];
                 const label g0 = cp.patchGhostStart.empty() ? -1 : cp.patchGhostStart[pi];
-                if (g0 < 0 || p.type != "cyclicAMI") continue;
+                if (g0 < 0 || (p.type != "cyclicAMI" && p.type != "cyclicPeriodicAMI")) continue;
                 for (label i = 0; i < p.size; ++i) gm[static_cast<std::size_t>(g0 + i)] = 0;
                 any = any || p.size > 0;
             }

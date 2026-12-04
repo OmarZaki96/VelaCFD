@@ -145,7 +145,7 @@ MRFZoneList::MRFZoneList(const OptionsHost& host, bool read) : host_(host) {
             const Patch& p = pm.patches[pi];
             if (p.type == "empty") continue;
             const bool coupled = p.type == "cyclic" || p.type == "processor" || p.type == "cyclicAMI" ||
-                                 p.type == "cyclicACMI" || p.type == "processorCyclic";
+                                 p.type == "cyclicPeriodicAMI" || p.type == "cyclicACMI" || p.type == "processorCyclic";
             if (coupled) io::refuse("MRF", "coupled patch " + p.name + " next to an MRF zone is not supported yet");
             const bool exclude = matchesAny(nonRot, p.name);
             std::vector<label> local;

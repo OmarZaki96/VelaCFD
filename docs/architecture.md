@@ -131,7 +131,7 @@ GPU builds. A compile-time `#error` enforces this.
 
 ### Coupled patches (`vela/mesh/coupling.hpp`)
 
-Coupled patches (`cyclic`, `cyclicAMI`, `cyclicACMI` and, in decomposed runs, `processor`)
+Coupled patches (`cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and, in decomposed runs, `processor`)
 are ghost cells. Every face of a coupled patch gets
 one ghost, numbered after the owned cells (`nCells + g`, in patch order and
 patch face order), and `FvMesh` turns the face into an extra internal face
@@ -176,6 +176,14 @@ cell by the face weights (one minus the mask), as OpenFOAM's weighted
 Unlike `cyclicAMI`, ACMI faces keep the pressure equation's flux
 correction (OpenFOAM's `cyclicACMIFvPatch` is not a `cyclicAMIFvPatch`).
 An ACMI pair split between processors is refused (`preservePatches`).
+
+`cyclicPeriodicAMI` is a `cyclicAMI` whose neighbour patch is repeated by
+the translation of its `periodicPatch` (a translational `cyclic`): each
+face overlaps the neighbour faces and their images shifted by whole periods,
+both ways, so that sides offset along the period still cover each other
+(OpenFOAM's replicated AMI). A donor's image shift is kept in
+`Couplings::donorPointShift` for the wall distance. A rotational
+`periodicPatch` is refused.
 
 Rotational couplings rotate vectors: a vector equation is solved one
 component at a time like OpenFOAM's segregated solve, with the implicit
