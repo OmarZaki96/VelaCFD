@@ -127,7 +127,14 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
-    Array<label> sampleCells_;
+    void exchangeRemote(const T* internal, T* rv);
+
+    Array<label> sampleCells_;  // -1 for faces sampled on another rank
+    // Decomposed runs (PatchMapping send/receive lists).
+    std::vector<int> sendProcs_, recvProcs_;
+    std::vector<label> sendOffsets_, recvOffsets_;
+    Array<label> sendCells_, recvFaces_;
+    Array<T> sendBuf_, recvBuf_;
     bool setAverage_ = false;
     T average_{};
     scalar area_ = 0;

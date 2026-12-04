@@ -27,10 +27,13 @@ std::vector<Vec3> mappedSamplePoints(const Patch& p, const MeshGeometry& g);
 label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<std::vector<label>>& cellFaces,
                          const Vec3& x);
 
-// Fills Patch::mapping.sampleCells of every mapped patch. Faces whose sample
-// point lies outside this mesh get -1 (another processor of a decomposed
-// case may hold it). Refuses sampling modes other than nearestCell and
-// other sample regions (io::refuse).
-void resolveMappedPatches(PolyMesh& mesh, const std::string& region);
+// Fills Patch::mapping of every mapped patch: the sampled cell of each
+// face and, in decomposed runs, the lists of cells sampled for other ranks
+// (a point inside several ranks' cells goes to the sampling rank itself,
+// else to the lowest rank). Collective: every rank must call it. Returns
+// the name of a patch with a sample point in no rank's mesh, or "" when all
+// were found. Refuses sampling modes other than nearestCell and other
+// sample regions (io::refuse).
+std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region);
 
 }  // namespace vela

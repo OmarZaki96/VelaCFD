@@ -286,27 +286,11 @@ void Case::reloadSystem() {
 
 const PolyMesh& Case::readMesh(bool validate) {
     mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
-    resolveMappedPatches(mesh_, region_);
-    // Every sample point must lie in this mesh (decomposed cases: on this
-    // processor; sampling across processors is not supported yet).
-    bool missing = false;
-    std::string where;
-    for (const auto& p : mesh_.patches) {
-        for (label c : p.mapping.sampleCells) {
-            if (c < 0 && !missing) {
-                missing = true;
-                where = p.name;
-            }
-        }
-    }
-    if (parallel::any(missing)) {
-        if (parallel::active()) {
-            refuse("mapped", "a mapped patch" + (where.empty() ? std::string() : " (" + where + ")") +
-                                 " samples cells of another processor; keep the patch and its sampled cells on one "
-                                 "processor (decomposition method manual or simple along the mapping)");
-        }
-        throw ParseError("patch " + where + ": a sample point (face centre + offset) lies outside the mesh");
-    }
+    // Every sample point must lie in this mesh (decomposed cases: in some
+    // processor's part of it).
+    const std::string missing = resolveMappedPatches(mesh_, region_);
+    if (!missing.empty())
+        throw ParseError("patch " + missing + ": a sample point (face centre + offset) lies outside the mesh");
     patchSizes_.clear();
     for (const auto& p : mesh_.patches) patchSizes_.push_back(p.size);
     meshRead_ = true;

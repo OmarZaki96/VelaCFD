@@ -483,8 +483,18 @@ void FixedMeanPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 namespace {
 template <class T>
 void gatherKernel(label n, const label* cells, const T* internal, T* out) {
-    parallel_for(n, VELA_LAMBDA(label i) { out[i] = internal[cells[i]]; });
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            if (c >= 0) out[i] = internal[c];
+        });
 }
+template <class T>
+void scatterKernel(label n, const label* faces, const T* values, T* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[faces[i]] = values[i]; });
+}
+// Message tag of a mapped patch's exchange (above the processor halo tags).
+constexpr int kMappedTag = 20001;
 template <class T>
 scalar magOf(const T& v) {
     scalar s = 0;
@@ -525,15 +535,54 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         throw std::runtime_error("patch " + pn + ": mapped with setAverage needs average");
     }
     sampleCells_.assign(p.mapping.sampleCells);
+    const PatchMapping& m = p.mapping;
+    sendProcs_ = m.sendProcs;
+    sendOffsets_ = m.sendOffsets;
+    recvProcs_ = m.recvProcs;
+    recvOffsets_ = m.recvOffsets;
+    sendCells_.assign(m.sendCells);
+    recvFaces_.assign(m.recvFaces);
+    sendBuf_.resize(static_cast<label>(m.sendCells.size()));
+    recvBuf_.resize(static_cast<label>(m.recvFaces.size()));
     area_ = patchArea(ctx, patchi);
+}
+
+template <class T>
+void MappedPatchField<T>::exchangeRemote(const T* internal, T* rv) {
+    // Point to point only: ranks without sends or receives skip it.
+    if (sendProcs_.empty() && recvProcs_.empty()) return;
+    const label ns = sendCells_.size(), nr = recvFaces_.size();
+    if (ns > 0) gatherKernel(ns, sendCells_.data(), internal, sendBuf_.data());
+    const std::vector<T> send = sendBuf_.toHost();
+    std::vector<T> recv(static_cast<std::size_t>(nr));
+    const int tag = kMappedTag + static_cast<int>(this->patchi_);
+    {
+        parallel::Exchange ex;
+        for (std::size_t i = 0; i < recvProcs_.size(); ++i) {
+            const label a = recvOffsets_[i], b = recvOffsets_[i + 1];
+            ex.receive(recvProcs_[i], tag, recv.data() + a, sizeof(T) * static_cast<std::size_t>(b - a));
+        }
+        for (std::size_t i = 0; i < sendProcs_.size(); ++i) {
+            const label a = sendOffsets_[i], b = sendOffsets_[i + 1];
+            ex.send(sendProcs_[i], tag, send.data() + a, sizeof(T) * static_cast<std::size_t>(b - a));
+        }
+        ex.waitAll();
+    }
+    if (nr > 0) {
+        recvBuf_.assign(recv);
+        scatterKernel(nr, recvFaces_.data(), recvBuf_.data(), rv);
+    }
 }
 
 template <class T>
 void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     const label n = this->size_;
-    if (!args.internal || (n == 0 && !(setAverage_ && parallel::active()))) return;
+    if (!args.internal) return;
+    const T* internal = static_cast<const T*>(args.internal);
     T* rv = this->refValue().data();
-    if (n > 0) gatherKernel(n, sampleCells_.data(), static_cast<const T*>(args.internal), rv);
+    if (n > 0) gatherKernel(n, sampleCells_.data(), internal, rv);
+    exchangeRemote(internal, rv);  // before any early return: other ranks may wait on it
+    if (n == 0 && !(setAverage_ && parallel::active())) return;
     if (!setAverage_) return;
     // mappedPatchFieldBase::mappedField: scale to the target mean, or shift
     // when the current mean is far from it.

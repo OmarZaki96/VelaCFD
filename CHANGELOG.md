@@ -11,8 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `mappedPatch`/`mappedWall` patches with the `mapped` condition (recycling
   inlets: nearestCell sampling at the face centres plus the offset,
-  `setAverage`). Validated against OpenFOAM v1912 on pitzDailyMapped (kEqn
-  LES).
+  `setAverage`), also in decomposed runs where the sampled cells are on
+  another processor. Validated against OpenFOAM v1912 on pitzDailyMapped
+  (kEqn LES), serial and on 10 processors.
 - Decomposed runs with cyclics split between processors (`processorCyclic`
   patches of translational cyclics), including wall distance across them.
   Validated on the periodic channel and the cyclic ducts cut across their

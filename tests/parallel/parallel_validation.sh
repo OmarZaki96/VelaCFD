@@ -153,6 +153,23 @@ cases+=("channelCyclic pimpleFoam 0.1 2_1_2 4 U p phi")
 cases+=("ductCyclicKEpsilon simpleFoam 20 1_1_2 2 U p phi k epsilon nut")
 cases+=("ductCyclicKOmegaSST simpleFoam 20 2_1_2 4 U p phi k omega nut")
 
+# LES pitzDaily with a recycled inlet (mappedPatch, as in tests/solvers) from
+# 20 OpenFOAM pisoFoam steps, cut in x so that the inlet faces and the cells
+# they sample (0.0495 downstream) are on different processors (processor0
+# ends at x = -0.024, the samples are at -0.0205).
+c5s="$WORK/pitzDailyMappedStart"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDailyMapped" "$c5s"
+fd -entry functions -remove "$c5s/system/controlDict" || true
+tight "$c5s" p pFinal '"(U|k|B|nuTilda)"'
+fd -entry endTime -set 0.0002 "$c5s/system/controlDict"
+fd -entry writeInterval -set 20 "$c5s/system/controlDict"
+(cd "$c5s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
+    { echo "pitzDailyMappedStart: pisoFoam failed"; tail "$c5s/log.pisoFoam"; exit 1; }
+c5="$WORK/pitzDailyMapped"
+newCase "$c5s" "$c5"
+rm -rf "$c5/0" && cp -r "$c5s/0.0002" "$c5/0" && rm -rf "$c5/0/uniform"
+cases+=("pitzDailyMapped pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
