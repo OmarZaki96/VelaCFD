@@ -157,7 +157,9 @@ public:
         return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
                kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
     }
-    bool assignable() const override { return kind_ != Kind::fixedValue; }
+    // As OpenFOAM, a plain mixed condition is not assignable (inletOutlet and
+    // outletInlet are).
+    bool assignable() const override { return kind_ != Kind::fixedValue && kind_ != Kind::mixed; }
     bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
     // inletOutlet and outletInlet (and freestream) start from the file's
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces

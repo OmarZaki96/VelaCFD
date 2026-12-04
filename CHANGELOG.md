@@ -44,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   cached in `<case>/dynamicCode`, and validated against OpenFOAM v1912 by
   `tests/coded/openfoam_validation.sh` (`docs/coded.md`).
   `VELA_ALLOW_SYSTEM_OPERATIONS=0` refuses them.
+- `codedMixed` boundary conditions and the `scalarCodedSource` and
+  `vectorCodedSource` fvOptions (`codeAddSup`, `codeSetValue`/
+  `codeConstrain`, `codeCorrect`), compiled the same way.
 - Generalised-Newtonian (strain-rate dependent) laminar viscosity:
   `transportModel` CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw and
   Casson, also used by yPlus, wallShearStress and scalarTransport.
@@ -59,6 +62,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mixed` velocity conditions are no longer assignable in the pressure
+  equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
+  velocity now matches OpenFOAM to round-off instead of about 1%. This also
+  makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
+  validation), so it is no longer reported as approximated.
 - `bound()` no longer changes the values of fixedValue patches (OpenFOAM
   ignores the assignment there), and a field file without an entry for an
   empty patch gets an empty patch field, as in OpenFOAM.

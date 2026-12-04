@@ -118,7 +118,7 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/fvOptions/openfoam_validation.sh build "$RUNNER_TEMP/fvOptions"
-      - name: codedFixedValue validation against OpenFOAM
+      - name: Coded conditions and sources validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/coded/openfoam_validation.sh build "$RUNNER_TEMP/coded"
