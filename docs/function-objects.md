@@ -296,6 +296,40 @@ side; this is reported as approximated.
 Both use grad(U) with the case's `grad(U)` scheme and are written at write
 times.
 
+## CourantNo, enstrophy and pressure
+
+Fields written at write times, matching OpenFOAM v1912 to round-off:
+
+- `CourantNo`: `Co` = 0.5 sum over the cell's faces of |phi| / V * deltaT,
+  with `zeroGradient` patches.
+- `enstrophy`: 0.5 |curl U|^2 (grad(U) with the case's scheme).
+- `pressure` (incompressible: `rho rhoInf` is required): `mode static`
+  writes rhoInf p + pRef, `mode total` rhoInf (p + 0.5 |U|^2) + pRef,
+  `staticCoeff` and `totalCoeff` divide (that - pInf) by 0.5 rhoInf |UInf|^2.
+  Default names are `static(p)`, `total(p)`, `static(p)_coeff` and
+  `total(p)_coeff`, or `result`. Isentropic modes need a compressible
+  solver and are refused.
+
+## writeObjects
+
+Writes the listed `objects` at write times. A field already in the time
+directory (written by the solver or by an earlier function object) is left
+as it is; a field the run holds but does not write, such as `nuEff`, is
+written; anything else is reported as ignored.
+
+## Running function objects on existing results (-postProcess)
+
+`vela -postProcess` (or `velaSimple -postProcess`, ...) runs the
+controlDict function objects on the time directories of a case without
+solving, like OpenFOAM's `<solver> -postProcess`. Times are chosen with
+`-time` (comma-separated values and ranges `a:b`, `:b`, `a:`),
+`-latestTime` and `-noZero`; by default all times. Each time is a write
+time: `p`, `U`, `phi` (or the flux of U) and the turbulence fields are read
+from it, and the function objects run once. Tables keep one file across
+the times, as in OpenFOAM: under the controlDict start time, except probes,
+which start at the first processed time. Validated against
+`simpleFoam -postProcess` on pitzDaily.
+
 ## Validation
 
 `tests/functionObjects/openfoam_validation.sh` runs pitzDaily (simpleFoam,

@@ -50,6 +50,9 @@ public:
     virtual const std::string& timeName() const = 0;
     virtual long long timeIndex() const = 0;
     virtual const std::string& startTimeName() const = 0;
+    // Directory of postProcessing tables (OpenFOAM writeFile: the
+    // controlDict start time; the start time itself in a normal run).
+    virtual const std::string& fileStartTimeName() const { return startTimeName(); }
     virtual double startTime() const = 0;
     virtual bool writeTime() const = 0;
     virtual double deltaT() const = 0;

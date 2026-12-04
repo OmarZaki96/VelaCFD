@@ -236,6 +236,44 @@ private:
     std::string UName_, resultName_;
 };
 
+// Derived fields written at write times (OpenFOAM v1912 field function
+// objects):
+//  CourantNo  Co = 0.5 sum_f |phi| / V * deltaT (zeroGradient patches);
+//  enstrophy  0.5 |curl U|^2;
+//  pressure   static: rho p + pRef; total: rho (p + 0.5|U|^2) + pRef;
+//             staticCoeff / totalCoeff: (that - pInf) / (0.5 rhoInf |UInf|^2),
+//             with rho = rhoInf (incompressible solvers, `rho rhoInf`).
+class DerivedField : public FunctionObject {
+public:
+    enum class Kind { CourantNo, enstrophy, pressure };
+    DerivedField(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
+    std::string type() const override {
+        return kind_ == Kind::CourantNo ? "CourantNo" : kind_ == Kind::enstrophy ? "enstrophy" : "pressure";
+    }
+    void execute() override {}
+    void write() override;
+
+private:
+    Kind kind_;
+    std::string resultName_, phiName_, UName_, pName_;
+    bool total_ = false, coeff_ = false;
+    double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
+    Vec3 UInf_{};
+};
+
+// writeObjects: writes the listed fields at write times (those the solver
+// writes anyway, or those other function objects of this run made).
+class WriteObjects : public FunctionObject {
+public:
+    WriteObjects(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "writeObjects"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> objects_;
+};
+
 // A point of a cuttingPlane surface: on the edge between nodes a and b
 // (cell centre: cell index; mesh point p: -(p+1); centre of boundary face
 // b, counted from the first boundary face: -(nPoints+b+1)), at fraction t

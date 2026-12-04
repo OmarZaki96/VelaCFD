@@ -100,7 +100,10 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
     if (!parallel::master()) return;
-    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName / host.startTimeName();
+    // Probes (files without extension) start at the time they are made,
+    // other tables at the controlDict start time (the same in a normal run).
+    const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName /
+                         (extension.empty() ? host.startTimeName() : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
@@ -334,22 +337,10 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {
-    return {"Q",
-            "fieldAverage",
-            "fieldMinMax",
-            "forceCoeffs",
-            "forces",
-            "probes",
-            "residuals",
-            "scalarTransport",
-            "sets",
-            "solverInfo",
-            "streamLine",
-            "surfaceFieldValue",
-            "surfaces",
-            "vorticity",
-            "wallShearStress",
-            "yPlus"};
+    return {"CourantNo",       "Q",         "enstrophy",       "fieldAverage", "fieldMinMax",
+            "forceCoeffs",     "forces",    "pressure",        "probes",       "residuals",
+            "scalarTransport", "sets",      "solverInfo",      "streamLine",   "surfaceFieldValue",
+            "surfaces",        "vorticity", "wallShearStress", "writeObjects", "yPlus"};
 }
 
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
@@ -372,6 +363,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
+    if (type == "CourantNo") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::CourantNo);
+    if (type == "enstrophy") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::enstrophy);
+    if (type == "pressure") return std::make_unique<DerivedField>(host, name, dict, DerivedField::Kind::pressure);
+    if (type == "writeObjects") return std::make_unique<WriteObjects>(host, name, dict);
     return nullptr;
 }
 
