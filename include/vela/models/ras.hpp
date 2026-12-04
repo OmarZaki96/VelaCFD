@@ -528,6 +528,37 @@ private:
     Array<scalar> yCells_, yBoundary_;
 };
 
+// Nonlinear (quadratic and cubic) eddy-viscosity k-epsilon models of
+// OpenFOAM v1912's incompressible library: ShihQuadraticKE (Shih, Zhu &
+// Lumley 1993) and LienCubicKE (Lien, Chen & Leschziner 1996, with wall
+// damping). The anisotropic nonlinearStress adds fvc::div(nonlinearStress)
+// to the momentum equation and enters the production G.
+class NonlinearKEpsilon : public KEpsilon {
+public:
+    enum class Kind { ShihQuadratic, LienCubic };
+    NonlinearKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, Kind kind);
+    std::string type() const override { return kind_ == Kind::ShihQuadratic ? "ShihQuadraticKE" : "LienCubicKE"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+
+    // Public for nvcc (device lambdas).
+    // nut and nonlinearStress from grad(U) on cells and boundary faces,
+    // then the nut wall functions.
+    void correctNonlinearStress(const fv::volTensorField& gradU);
+    // G = (nut twoSymm(grad U) - nonlinearStress) && grad U on cells.
+    void production(const fv::volTensorField& gradU, Array<scalar>& G) const;
+    // Epsilon sources on cells (as LowReKEpsilon::epsilonSources).
+    void epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp, Array<scalar>& e) const;
+
+private:
+    Kind kind_;
+    scalar Cmu1_ = 1.25, Cmu2_ = 0.9, Cbeta_ = 1000.0, Cbeta1_ = 3.0, Cbeta2_ = 15.0, Cbeta3_ = -19.0;
+    scalar Cgamma1_ = 16.0, Cgamma2_ = 16.0, Cgamma4_ = -80.0, kappa_ = 0.41, Anu_ = 0.0198, AE_ = 0.00375;
+    fv::VolField<SymmTensor> nonlinearStress_;
+    Array<scalar> yCells_, yBoundary_;
+};
+
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM
 // SpalartAllmaras: transport of nuTilda, nut = nuTilda fv1.
 class SpalartAllmaras : public EddyViscosity {

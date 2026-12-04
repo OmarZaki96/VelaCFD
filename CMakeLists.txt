@@ -115,6 +115,7 @@ set(VELA_CUDA_SOURCES
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
   src/models/low_re_k_epsilon.cpp
+  src/models/nonlinear_k_epsilon.cpp
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp

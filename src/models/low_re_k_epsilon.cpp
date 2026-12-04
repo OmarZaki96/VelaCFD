@@ -129,7 +129,7 @@ void LowReKEpsilon::epsilonSources(const Array<scalar>& G, Array<scalar>& su, Ar
             if (lb) {
                 const scalar fMu = lamBremhorstFMu(k, nu, eps, yc[c]);
                 const scalar a = scalar(0.05) / (fMu + kSmall);
-                const scalar f1 = scalar(1) + a * a * a;
+                const scalar f1 = scalar(1) + a * (a * a);
                 const scalar f2 = scalar(1) - std::exp(-(Rt * Rt));
                 sup[c] = C1 * f1 * g[c] * eps / k;
                 spp[c] = C2 * f2 * eps / k;

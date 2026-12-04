@@ -317,6 +317,18 @@ for m in LamBremhorstKE LienLeschziner; do
     cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
 done
 
+# pitzDaily with the nonlinear eddy-viscosity k-epsilon models (the
+# nonlinear stress enters G and the momentum equation): ShihQuadraticKE from
+# the k-epsilon start (wall functions), LienCubicKE (wall-damped) from the
+# low-Re start.
+newCase "$c4" "$WORK/pitzDailyShihQuadraticKE"
+newCase "$c20l" "$WORK/pitzDailyLienCubicKE"
+for m in ShihQuadraticKE LienCubicKE; do
+    fd -entry RAS/RASModel -set $m "$WORK/pitzDaily$m/constant/turbulenceProperties"
+    fd -entry "divSchemes/div(nonlinearStress)" -set "Gauss linear" "$WORK/pitzDaily$m/system/fvSchemes"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
+
 # pitzDaily with v2-f (the tutorial's v2 and f fields with v2WallFunction
 # and fWallFunction): 3 OpenFOAM iterations with upwind k, epsilon and v2
 # give the non-uniform start, then 10 iterations with the tutorial schemes.

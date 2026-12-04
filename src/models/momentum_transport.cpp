@@ -193,6 +193,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "LienLeschziner") {
         return std::make_unique<LowReKEpsilon>(mc, props.coeffs, LowReKEpsilon::Kind::LienLeschziner);
     }
+    if (props.simulationType == "RAS" && props.model == "ShihQuadraticKE") {
+        return std::make_unique<NonlinearKEpsilon>(mc, props.coeffs, NonlinearKEpsilon::Kind::ShihQuadratic);
+    }
+    if (props.simulationType == "RAS" && props.model == "LienCubicKE") {
+        return std::make_unique<NonlinearKEpsilon>(mc, props.coeffs, NonlinearKEpsilon::Kind::LienCubic);
+    }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
     }
@@ -249,6 +255,8 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS LaunderSharmaKE",
             "RAS LamBremhorstKE",
             "RAS LienLeschziner",
+            "RAS ShihQuadraticKE",
+            "RAS LienCubicKE",
             "RAS v2f",
             "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",
