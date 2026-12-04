@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
+  function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
+  the walls).
+- `forces`, `forceCoeffs` and `scalarTransport` function objects in the
+  compressible solvers (pressure in Pa with the compressible viscous
+  stress; the scalar carried by the mass flux with `ddt(rho, s)` and
+  D = alphaD mu + alphaDt rho nut), validated against OpenFOAM v1912 on the
+  cavity, laminar and kOmegaSST (~1e-7).
+
 - `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
   the incompressible and compressible solvers; validated against OpenFOAM
   v1912 on squareBend with a p0 ramp.

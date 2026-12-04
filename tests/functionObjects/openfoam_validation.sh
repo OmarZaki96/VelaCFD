@@ -2,7 +2,8 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validates the function objects (forces, forceCoeffs, scalarTransport,
+# Validates the function objects (forces, forceCoeffs, scalarTransport (also
+# compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
 # vtk), streamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
@@ -605,6 +606,65 @@ if command -v rhoPimpleFoam >/dev/null; then
             python3 "$HERE/../solvers/compare_fields.py" "$v/0.02" "$c/0.02" 1e-9 Co Pe 'static(p)' 'total(p)' || fail=1
         else
             echo "  vela -postProcess -funcs failed"; tail "$v/log.funcs"; fail=1
+        fi
+    done
+    # forces, forceCoeffs and scalarTransport in a compressible run (p in
+    # Pa, viscous stress (mu + rho nut) dev(twoSymm(grad U)), the scalar
+    # carried by the mass flux with ddt(rho, s) and D = mu + mut), laminar
+    # and with kOmegaSST; the RAS walls use nutUSpaldingWallFunction and
+    # compressible::alphatJayatillekeWallFunction, with a cooled lid so
+    # that heat flows through walls on both sides of the thermal sublayer
+    # (yPlus there is nutUSpaldingWallFunction's iterated u_tau).
+    for kind in laminar ras; do
+        name="rhoCavityForces_$kind"
+        c="$WORK/$name"
+        newCase "$WORK/rhoCavity_$( [ $kind = ras ] && echo ras || echo h )" "$c"
+        rm -rf "$c"/0.0* "$c/postProcessing"
+        fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+        fd -entry boundaryField/movingWall -set '{ type fixedValue; value uniform 250; }' "$c/0/T"
+        if [ "$kind" = ras ]; then
+            for w in movingWall fixedWalls; do
+                fd -entry "boundaryField/$w" -set '{ type compressible::alphatJayatillekeWallFunction; Prt 0.85; value uniform 0; }' "$c/0/alphat"
+                fd -entry "boundaryField/$w" -set '{ type nutUSpaldingWallFunction; value uniform 0; }' "$c/0/nut"
+            done
+        fi
+        scalarField "$c/0/s" "movingWall { type fixedValue; value uniform 1; }" "fixedWalls { type zeroGradient; }" \
+            "frontAndBack { type empty; }"
+        fd -entry 'divSchemes/div(phi,s)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+        fd -entry 'solvers/s' -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' \
+            "$c/system/fvSolution"
+        setFunctions "$c" '
+    forces1 { type forces; libs ("libforces.so"); patches (movingWall fixedWalls); CofR (0.05 0.05 0); }
+    coeffs1
+    {
+        type forceCoeffs; libs ("libforces.so"); patches (fixedWalls); rho rho; rhoInf 1.2; pRef 1e5;
+        CofR (0.05 0.05 0); liftDir (0 1 0); dragDir (1 0 0); magUInf 30; lRef 0.1; Aref 0.001;
+    }
+    s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; alphaD 2; alphaDt 3; }
+    yp { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+        v="${c}_vela"
+        rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+        (cd "$c" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+            { echo "$name: rhoPimpleFoam failed"; tail "$c/log.rhoPimpleFoam"; exit 1; }
+        echo "== $name (vela -strict as rhoPimpleFoam): forces, forceCoeffs, scalarTransport"
+        if "$BUILD/vela" -strict -case "$v" > "$v/log.vela" 2>&1; then
+            python3 "$HERE/compare_postprocessing.py" "$v" "$c" 1e-6 --time 0.02 --patch-fields yPlus || fail=1
+            python3 "$HERE/../solvers/compare_fields.py" "$v/0.02" "$c/0.02" 1e-6 s T || fail=1
+            if [ "$kind" = ras ]; then
+                python3 "$HERE/compare_patch_values.py" "$v/0.02" "$c/0.02" 1e-6 alphat movingWall fixedWalls || fail=1
+            fi
+        else
+            echo "  vela failed"; tail "$v/log.vela"; fail=1
+        fi
+        # Must-fail control: mu x 1.001.
+        python3 "$HERE/../compressible/perturb_mu.py" "${v}_control" 1.001
+        if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+            python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-6 > "${v}_control/compare.txt" &&
+            python3 "$HERE/../solvers/compare_fields.py" "${v}_control/0.02" "$c/0.02" 1e-6 s >> "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in mu"
+            cat "${v}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
         fi
     done
 else

@@ -79,6 +79,12 @@ public:
     // The fluid's thermophysical state in compressible solvers (T, psi, mu,
     // alpha), or null.
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
+    // Compressible solvers: the density and dynamic viscosity fields, and
+    // fvm::ddt(rho, psi) added to a scalar equation (the solver's ddt
+    // scheme and old density levels).
+    virtual const fv::volScalarField* rho() const { return nullptr; }
+    virtual const fv::volScalarField* mu() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 
     // Fields made by function objects (vorticity, Q, CourantNo, fieldAverage
     // means, scalarTransport's field, ...), by name, for the function
