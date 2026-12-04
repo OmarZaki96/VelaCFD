@@ -57,6 +57,72 @@ bool intersectFace(const PolyMesh& mesh, const MeshGeometry& geo, label f, const
     return false;
 }
 
+// Cells cut by the plane through p0 with normal n: per cut cell, the
+// centre of the cut polygon (the points where the plane crosses the cell's
+// edges), computed like a face centre (triangles around the average point,
+// area weighted). Cells in ascending order.
+void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<label>& cells,
+              std::vector<Vec3>& centres) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<double> dist(sz(mesh.nPoints()));
+    for (label p = 0; p < mesh.nPoints(); ++p) dist[sz(p)] = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
+    struct Cut {
+        label cell, a, b;
+    };
+    std::vector<Cut> cuts;
+    for (label f = 0; f < mesh.nFaces(); ++f) {
+        const label m = mesh.faceSize(f);
+        const label* v = mesh.face(f);
+        for (label i = 0; i < m; ++i) {
+            const label a = std::min(v[i], v[(i + 1) % m]), b = std::max(v[i], v[(i + 1) % m]);
+            if ((dist[sz(a)] < 0) == (dist[sz(b)] < 0)) continue;
+            cuts.push_back({mesh.owner[sz(f)], a, b});
+            if (f < mesh.nInternalFaces()) cuts.push_back({mesh.neighbour[sz(f)], a, b});
+        }
+    }
+    std::sort(cuts.begin(), cuts.end(), [](const Cut& x, const Cut& y) {
+        return x.cell != y.cell ? x.cell < y.cell : (x.a != y.a ? x.a < y.a : x.b < y.b);
+    });
+    std::size_t i = 0;
+    while (i < cuts.size()) {
+        std::size_t j = i;
+        std::vector<Vec3> poly;
+        while (j < cuts.size() && cuts[j].cell == cuts[i].cell) {
+            if (j == i || cuts[j].a != cuts[j - 1].a || cuts[j].b != cuts[j - 1].b) {
+                const double da = dist[sz(cuts[j].a)], db = dist[sz(cuts[j].b)];
+                const Vec3 xa = mesh.points[sz(cuts[j].a)], xb = mesh.points[sz(cuts[j].b)];
+                poly.push_back(xa + static_cast<scalar>(da / (da - db)) * (xb - xa));
+            }
+            ++j;
+        }
+        if (poly.size() >= 3) {
+            Vec3 avg{};
+            for (const Vec3& x : poly) avg = avg + x;
+            avg = avg / static_cast<scalar>(poly.size());
+            // Order the points around the average (cut polygons are convex
+            // for convex cells).
+            const Vec3 u = poly[0] - avg, w = cross(n, u);
+            std::vector<std::pair<double, Vec3>> ordered;
+            for (const Vec3& x : poly) {
+                ordered.push_back(
+                    {std::atan2(static_cast<double>(dot(x - avg, w)), static_cast<double>(dot(x - avg, u))), x});
+            }
+            std::sort(ordered.begin(), ordered.end(), [](const auto& x, const auto& y) { return x.first < y.first; });
+            double area = 0;
+            Vec3 sum{};
+            for (std::size_t k = 0; k < ordered.size(); ++k) {
+                const Vec3 a = ordered[k].second, b = ordered[(k + 1) % ordered.size()].second;
+                const double ar = 0.5 * static_cast<double>(mag(cross(a - avg, b - avg)));
+                area += ar;
+                sum = sum + static_cast<scalar>(ar) * ((a + b + avg) / scalar(3));
+            }
+            cells.push_back(cuts[i].cell);
+            centres.push_back(area > 0 ? sum / static_cast<scalar>(area) : avg);
+        }
+        i = j;
+    }
+}
+
 std::string fmtG(double v, int precision) {
     char buf[64];
     std::snprintf(buf, sizeof(buf), "%.*g", precision, v);
@@ -428,10 +494,47 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
         if (!e->isDict()) continue;
         const io::Dictionary& d = e->dict();
         const std::string type = d.get<std::string>("type");
+        if (type == "plane" || type == "cuttingPlane") {
+            const std::string key = scope + "/surfaces/" + e->keyword();
+            const std::string planeType = d.get<std::string>("planeType");
+            if (planeType != "pointAndNormal") {
+                io::notices().ignored(file, key + "/planeType",
+                                      "surfaces: planeType " + planeType +
+                                          " is not implemented (pointAndNormal is) and the surface is not written");
+                for (const io::Entry* x : d.entries()) x->markUsed();
+                continue;
+            }
+            const io::Dictionary& pn = d.subDict("pointAndNormalDict");
+            Vec3 normal = pn.get<Vec3>("normal");
+            normal = normal / mag(normal);
+            Surface s;
+            s.name = e->keyword();
+            s.onCells = true;
+            std::vector<label> cells;
+            planeCut(host.polyMesh(), pn.get<Vec3>("point"), normal, cells, s.centres);
+            s.faces.assign(cells);
+            if (type == "cuttingPlane") {
+                io::notices().approximated(file, key,
+                                           "surfaces: cuttingPlane is written as the cell cut (type plane with "
+                                           "triangulate false: one polygon per cut cell), not OpenFOAM's cut of a "
+                                           "tetrahedral split of the cells");
+                d.findEntry("triangulate");
+            } else if (d.getOrDefault<bool>("triangulate", true)) {
+                io::notices().approximated(file, key + "/triangulate",
+                                           "surfaces: the cut polygons are written whole (as triangulate false)");
+            }
+            if (d.getOrDefault<bool>("interpolate", false)) {
+                io::notices().approximated(file, key + "/interpolate",
+                                           "surfaces: plane surfaces are written with the cell values at the polygon "
+                                           "centres (FACE_DATA)");
+            }
+            surfaces_.push_back(std::move(s));
+            continue;
+        }
         if (type != "patch") {
             io::notices().ignored(
                 file, scope + "/surfaces/" + e->keyword(),
-                "surfaces: surface type " + type + " is not implemented (patch is) and is not written");
+                "surfaces: surface type " + type + " is not implemented (patch, plane) and is not written");
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
@@ -530,13 +633,15 @@ void Surfaces::write() {
             if (n > 0 && !s.interpolate) {
                 if (sfld) {
                     Array<scalar> out(n);
-                    gatherValues(n, s.faces.data(), sfld->boundary().data(), out.data());
+                    gatherValues(n, s.faces.data(), (s.onCells ? sfld->internal() : sfld->boundary()).data(),
+                                 out.data());
                     const auto h = out.toHost();
                     for (label k = 0; k < n; ++k)
                         rows[static_cast<std::size_t>(k) * width + 3] = h[static_cast<std::size_t>(k)];
                 } else {
                     Array<Vec3> out(n);
-                    gatherValues(n, s.faces.data(), vfld->boundary().data(), out.data());
+                    gatherValues(n, s.faces.data(), (s.onCells ? vfld->internal() : vfld->boundary()).data(),
+                                 out.data());
                     const auto h = out.toHost();
                     for (label k = 0; k < n; ++k) {
                         double* r = rows.data() + static_cast<std::size_t>(k) * width + 3;
