@@ -934,7 +934,8 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                 }
                 if (v.size() != 6)
                     throw std::runtime_error(d.path() + ": bounds (xmin ymin zmin) (xmax ymax zmax) expected");
-                const Vec3 lo{v[0], v[1], v[2]}, hi{v[3], v[4], v[5]};
+                const auto sc = [&](std::size_t i) { return static_cast<scalar>(v[i]); };
+                const Vec3 lo{sc(0), sc(1), sc(2)}, hi{sc(3), sc(4), sc(5)};
                 const auto inside = [&](const Vec3& x) {
                     return x.x >= lo.x && x.x <= hi.x && x.y >= lo.y && x.y <= hi.y && x.z >= lo.z && x.z <= hi.z;
                 };
