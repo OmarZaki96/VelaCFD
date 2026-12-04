@@ -240,6 +240,9 @@ protected:
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
     virtual void reloadExtraFields(const std::string& /*t*/) {}
+    // Fields whose old-time level the solver keeps (U and the transported
+    // turbulence fields; compressible solvers add theirs).
+    virtual bool keepsOldTime(const std::string& name) const;
     // Compressible solvers: the density and laminar dynamic viscosity the
     // momentum transport models use, and fvm::ddt(rho, psi) for their
     // equations (models::TransportServices).
@@ -302,6 +305,10 @@ protected:
     // which VolField's old-time storage does not keep).
     Array<Vec3> UoldB_, UoldOldB_;
     Array<scalar> phiOld_, phiOldOld_;
+    // Per ghost: 0 on cyclicAMI faces, which get no ddtCorr
+    // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
+    Array<scalar> ddtCorrGhostMask_;
+    bool ddtCorrGhostMaskSet_ = false;
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
@@ -314,6 +321,8 @@ protected:
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> solverPerf_;
     std::string startTimeName_;
     std::string fileStartTimeName_;  // postProcessing/<name>/<this>/ for tables
+    bool postProcessing_ = false;    // -postProcess run
+    bool stopRequested_ = false;     // by a function object (runTimeControl)
     double startTimeValue_ = 0;
     std::unique_ptr<FunctionObjectHost> foHost_;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;

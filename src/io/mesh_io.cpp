@@ -96,6 +96,7 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     if (d.readIfPresent("rotationAngle", c.rotationAngle)) c.hasRotationAngle = true;
     d.readIfPresent("lowWeightCorrection", c.lowWeightCorrection);
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
+    d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
 }
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
@@ -167,7 +168,8 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             p.type = info.type;
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
-            if (info.type == "cyclic" || info.type == "cyclicAMI") readCoupling(d, p.coupling);
+            if (info.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI")
+                readCoupling(d, p.coupling);
             if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.mapping);
             patches->push_back(std::move(p));
         }

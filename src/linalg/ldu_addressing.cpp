@@ -91,6 +91,7 @@ void LduAddressing::build() {
     rowCols_.assign(hRowCols_);
     rowEntries_.assign(hRowEntries_);
     if (!hRowWeights_.empty()) rowWeights_.assign(hRowWeights_);
+    if (!hRowDiagShares_.empty()) rowDiagShares_.assign(hRowDiagShares_);
 }
 
 void LduAddressing::mergeInterfaceEntries() {
@@ -111,7 +112,8 @@ void LduAddressing::mergeInterfaceEntries() {
     for (scalar w : ifc.weight) weighted = weighted || w != scalar(1);
 
     std::vector<label> offs(nCells_ + 1, 0), cols, ents;
-    std::vector<scalar> wts;
+    std::vector<scalar> wts, shares;
+    const bool shared = !ifc.diagShare.empty();
     const label nnz = hRowOffsets_[nCells_] + nIfc;
     cols.reserve(nnz);
     ents.reserve(nnz);
@@ -127,12 +129,14 @@ void LduAddressing::mergeInterfaceEntries() {
                 cols.push_back(hRowCols_[k]);
                 ents.push_back(hRowEntries_[k]);
                 if (weighted) wts.push_back(1);
+                if (shared) shares.push_back(1);
                 ++k;
             } else {
                 const label i = extra[q++];
                 cols.push_back(ifc.col[i]);
                 ents.push_back(nFaces_ + ifc.coeff[i]);
                 if (weighted) wts.push_back(ifc.weight[i]);
+                if (shared) shares.push_back(ifc.diagShare[i]);
             }
         }
         offs[c + 1] = static_cast<label>(cols.size());
@@ -141,6 +145,7 @@ void LduAddressing::mergeInterfaceEntries() {
     hRowCols_ = std::move(cols);
     hRowEntries_ = std::move(ents);
     hRowWeights_ = std::move(wts);
+    hRowDiagShares_ = std::move(shares);
 
     for (label j : ifc.col) nHalo_ = std::max(nHalo_, j - nCells_ + 1);
     if (nHalo_ > 0) {
@@ -190,6 +195,7 @@ LduAddressingView LduAddressing::view() const {
     v.nFaces = nFaces_;
     v.nCoeffs = nCoeffs();
     v.rowWeights = rowWeights_.empty() ? nullptr : rowWeights_.data();
+    v.rowDiagShares = rowDiagShares_.empty() ? nullptr : rowDiagShares_.data();
     v.lowerAddr = lower_.data();
     v.upperAddr = upper_.data();
     v.rowOffsets = rowOffsets_.data();

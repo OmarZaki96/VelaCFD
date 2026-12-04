@@ -25,8 +25,9 @@ namespace vela::fv {
 
 class MRFZoneList {
 public:
-    // Reads constant/MRFProperties; empty when there is none.
-    explicit MRFZoneList(const OptionsHost& host);
+    // Reads constant/MRFProperties; empty when there is none, or when read
+    // is false (solvers without MRF support, such as rhoCentralFoam).
+    explicit MRFZoneList(const OptionsHost& host, bool read = true);
     ~MRFZoneList();
     bool empty() const { return zones_.empty(); }
 

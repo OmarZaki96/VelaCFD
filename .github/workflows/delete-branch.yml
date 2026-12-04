@@ -1,0 +1,38 @@
+# Maintainer tool: delete a stale branch that the web UI or API cannot remove.
+# Manual dispatch only (needs write access); refuses main and any branch that is
+# the head of an open pull request.
+name: Delete branch
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: "Branch to delete (never main)"
+        required: true
+
+permissions:
+  contents: write
+  pull-requests: read
+
+jobs:
+  delete:
+    if: github.actor == github.repository_owner
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Delete the branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BRANCH: ${{ inputs.branch }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          case "$BRANCH" in
+            ""|main|refs/*|*..*|*" "*) echo "::error::refusing to delete '$BRANCH'"; exit 1 ;;
+          esac
+          sha=$(gh api "repos/$REPO/git/ref/heads/$BRANCH" --jq .object.sha)
+          open=$(gh api "repos/$REPO/pulls?state=open&per_page=100" \
+                   --jq "[.[] | select(.head.ref == \"$BRANCH\")] | length")
+          if [ "$open" != 0 ]; then echo "::error::'$BRANCH' is the head of an open PR"; exit 1; fi
+          echo "Deleting $BRANCH at $sha (restore: git push origin $sha:refs/heads/$BRANCH)"
+          gh api -X DELETE "repos/$REPO/git/refs/heads/$BRANCH"

@@ -72,7 +72,7 @@ Tensor forwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const Patch
         isIdentity = false;
         const Vec3 axis = normalised(c.rotationAxis);
         if (mag(axis) == 0) throw std::runtime_error("patch " + p.name + ": rotational transform without rotationAxis");
-        if (p.type == "cyclicAMI" && c.hasRotationAngle) {
+        if (p.type != "cyclic" && c.hasRotationAngle) {
             // cyclicAMIPolyPatch: both signs of the angle are tried and the
             // one that makes the transformed areas cancel is kept.
             const scalar ang = c.rotationAngle * pi / 180;
@@ -97,7 +97,7 @@ Tensor forwardTransform(const PolyMesh& mesh, const MeshGeometry& g, const Patch
         const Tensor revT = mul(transpose(E1), E0);
         return transpose(revT);
     }
-    if (p.type == "cyclicAMI") return identity();  // collocated (OpenFOAM default)
+    if (p.type != "cyclic") return identity();  // AMI: collocated (OpenFOAM default)
 
     // cyclic with transform unknown/coincidentFullMatch/noOrdering: from the
     // face normals (coupledPolyPatch::calcTransformTensors). Opposed normals
@@ -327,24 +327,61 @@ Vec3 areaCentroid(const MeshGeometry& g, const Patch& p) {
 // delta of OpenFOAM's cyclicAMIFvPatch (the neighbour's quantities
 // AMI-interpolated). With lowWeightCorrection > 0, faces covered less than
 // that fraction use their own cell (OpenFOAM's default values).
+// The map of the neighbour side's points onto this side: x + shift for a
+// translation (or none), the rotation about the rotation centre otherwise.
+struct PointMap {
+    bool isIdentity = true;
+    Tensor R;
+    Vec3 shift{0, 0, 0}, centre{0, 0, 0};
+    Vec3 operator()(const Vec3& x) const { return isIdentity ? x + shift : centre + dot(R, x - centre); }
+    Vec3 pointShift() const { return isIdentity ? shift : centre - dot(R, centre); }
+};
+
+PointMap pointMap(const MeshGeometry& g, const Patch& p, const Patch& nb, const Tensor& R, bool isIdentity) {
+    const PatchCoupling& c = p.coupling;
+    PointMap m;
+    m.isIdentity = isIdentity;
+    m.R = R;
+    m.centre = c.rotationCentre;
+    if (c.transform == "translational") {
+        const Vec3 gap = areaCentroid(g, p) - areaCentroid(g, nb);
+        m.shift = gap;
+        if (c.hasSeparation) {
+            m.shift = mag(gap - c.separation) <= mag(gap + c.separation) ? c.separation : -c.separation;
+        }
+    }
+    return m;
+}
+
+// cyclicACMI (OpenFOAM cyclicACMIPolyPatch::tolerance_): the overlap
+// fraction is kept within [tol, 1 - tol].
+constexpr scalar acmiTolerance = 1e-10;
+scalar acmiMask(scalar coverage) { return std::min(1 - acmiTolerance, std::max(acmiTolerance, coverage)); }
+
+// A copy of the geometry with the face areas of two cyclicACMI patches
+// before their scaling by the overlap (the AMI is computed on those).
+MeshGeometry unscaledAcmiFaces(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb) {
+    MeshGeometry u = g;
+    Vec3 c;
+    for (const Patch* q : {&p, &nb})
+        for (label i = 0; i < q->size; ++i) faceCentreAndArea(mesh, q->start + i, c, u.faceAreas[q->start + i]);
+    return u;
+}
+
+// The cyclicACMI ghosts differ from the cyclicAMI ones (cyclicACMIFvPatch):
+// the weights are renormalised over the covered part (the overlap is in the
+// face areas instead), a face without overlap interpolates to zero (no
+// donor value; weight 1, so the ghost is never used), and the weight is 1
+// where the interpolated neighbour distance is below the tolerance.
 void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb, const Tensor& R,
                   bool isIdentity, label tIndex, Couplings& cp) {
     const PatchCoupling& c = p.coupling;
-    Vec3 shift{0, 0, 0};
-    if (c.transform == "translational") {
-        const Vec3 gap = areaCentroid(g, p) - areaCentroid(g, nb);
-        shift = gap;
-        if (c.hasSeparation) {
-            shift = mag(gap - c.separation) <= mag(gap + c.separation) ? c.separation : -c.separation;
-        }
-    }
-    const Vec3 centre = c.rotationCentre;
-    auto toThisSide = [&](const Vec3& x) { return isIdentity ? x + shift : centre + dot(R, x - centre); };
+    const bool acmi = p.type == "cyclicACMI";
+    const PointMap toThisSide = pointMap(g, p, nb, R, isIdentity);
     if (cp.patchPointShift.empty()) cp.patchPointShift.assign(mesh.patches.size(), Vec3{0, 0, 0});
-    cp.patchPointShift[static_cast<std::size_t>(&p - mesh.patches.data())] =
-        isIdentity ? shift : centre - dot(R, centre);
+    cp.patchPointShift[static_cast<std::size_t>(&p - mesh.patches.data())] = toThisSide.pointShift();
     const AmiWeights w = amiWeights(mesh, g, p, nb, toThisSide);
-    const scalar lwc = c.lowWeightCorrection;
+    const scalar lwc = acmi ? scalar(-1) : c.lowWeightCorrection;
     for (label i = 0; i < p.size; ++i) {
         const label f = p.start + i;
         const label o = mesh.owner[f];
@@ -352,6 +389,20 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
         const Vec3 d = g.faceCentres[f] - g.cellCentres[o];
         const label k0 = w.offsets[i], k1 = w.offsets[i + 1];
         const bool lowWeight = lwc > 0 && w.coverage[i] < lwc;
+        if (acmi && k0 == k1) {
+            // Uncovered: interpolates to zero (OpenFOAM's AMI with no weights).
+            cp.uncoveredGhosts.push_back(cp.nGhosts);
+            cp.donorCells.push_back(o);
+            cp.donorWeights.push_back(0);
+            cp.donorFaces.push_back(-1);
+            cp.weight.push_back(1);
+            cp.delta.push_back(d);
+            cp.ghostFace.push_back(f);
+            cp.ghostTransform.push_back(tIndex);
+            cp.donorOffsets.push_back(static_cast<label>(cp.donorCells.size()));
+            ++cp.nGhosts;
+            continue;
+        }
         if (k0 == k1 && !lowWeight) {
             throw std::runtime_error("cyclicAMI patch " + p.name + ": face " + std::to_string(i) +
                                      " does not overlap the neighbour patch " + nb.name +
@@ -380,7 +431,7 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
             }
         }
         const scalar di = dot(nf, d);
-        cp.weight.push_back(dni / (di + dni));
+        cp.weight.push_back(acmi && dni < acmiTolerance ? scalar(1) : dni / (di + dni));
         cp.delta.push_back(isIdentity ? d - dn : d - dot(R, dn));
         cp.ghostFace.push_back(f);
         cp.ghostTransform.push_back(tIndex);
@@ -400,7 +451,7 @@ bool Couplings::weighted() const {
     return false;
 }
 
-bool isCoupledPatchType(const std::string& t) { return t == "cyclic" || t == "cyclicAMI"; }
+bool isCoupledPatchType(const std::string& t) { return t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI"; }
 
 Tensor rotationAbout(const Vec3& axisIn, scalar angle) {
     const Vec3 a = normalised(axisIn);
@@ -421,6 +472,66 @@ Tensor rotationOnto(const Vec3& n1, const Vec3& n2) {
     return identity();
 }
 
+std::vector<std::pair<label, scalar>> acmiFaceScales(const PolyMesh& mesh, const MeshGeometry& g) {
+    std::vector<std::pair<label, scalar>> out;
+    auto findPatch = [&](const std::string& name) -> const Patch* {
+        for (const Patch& q : mesh.patches)
+            if (q.name == name) return &q;
+        return nullptr;
+    };
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "cyclicACMI") continue;
+        const Patch* nb = findPatch(p.coupling.neighbourPatch);
+        const Patch* no = findPatch(p.coupling.nonOverlapPatch);
+        if (!nb || nb->type != "cyclicACMI") {
+            throw std::runtime_error("cyclicACMI patch " + p.name + ": neighbourPatch '" + p.coupling.neighbourPatch +
+                                     "' is not a cyclicACMI patch");
+        }
+        if (!no || no->size != p.size) {
+            throw std::runtime_error("cyclicACMI patch " + p.name + ": nonOverlapPatch '" + p.coupling.nonOverlapPatch +
+                                     "' not found or of a different size");
+        }
+        bool isIdentity = true;
+        const Tensor R = forwardTransform(mesh, g, p, *nb, isIdentity);
+        const AmiWeights w = amiWeights(mesh, g, p, *nb, pointMap(g, p, *nb, R, isIdentity));
+        for (label i = 0; i < p.size; ++i) {
+            const scalar m = acmiMask(w.coverage[static_cast<std::size_t>(i)]);
+            out.emplace_back(p.start + i, m);
+            out.emplace_back(no->start + i, scalar(1) - m);
+        }
+    }
+    return out;
+}
+
+std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
+    std::vector<char> nonOverlap(mesh.patches.size(), 0);
+    bool any = false;
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "cyclicACMI") continue;
+        any = true;
+        for (std::size_t q = 0; q < mesh.patches.size(); ++q)
+            if (mesh.patches[q].name == p.coupling.nonOverlapPatch) nonOverlap[q] = 1;
+    }
+    if (!any) return {};
+    MeshGeometry g;
+    g.faceCentres.resize(static_cast<std::size_t>(mesh.nFaces()));
+    g.faceAreas.resize(g.faceCentres.size());
+    for (label f = 0; f < mesh.nFaces(); ++f) faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]);
+    const label nIn = mesh.nInternalFaces();
+    std::vector<scalar> w(static_cast<std::size_t>(mesh.nFaces() - nIn), scalar(1));
+    std::vector<char> isNonOverlapFace(w.size(), 0);
+    for (std::size_t q = 0; q < mesh.patches.size(); ++q) {
+        if (!nonOverlap[q]) continue;
+        const Patch& p = mesh.patches[q];
+        for (label i = 0; i < p.size; ++i) isNonOverlapFace[static_cast<std::size_t>(p.start + i - nIn)] = 1;
+    }
+    for (const auto& [f, s] : acmiFaceScales(mesh, g)) {
+        const std::size_t b = static_cast<std::size_t>(f - nIn);
+        if (isNonOverlapFace[b]) w[b] = s;
+    }
+    return w;
+}
+
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
@@ -436,11 +547,11 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
     };
 
     for (const Patch& p : mesh.patches) {
-        for (const char* t : {"cyclicACMI", "cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic",
-                              "nonConformalCyclic", "overset"}) {
+        for (const char* t :
+             {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic", "overset"}) {
             if (p.type == t) {
                 io::refuse(p.type, "patch " + p.name + " is of type " + p.type +
-                                       ", which is not supported yet (cyclic and cyclicAMI are)");
+                                       ", which is not supported yet (cyclic, cyclicAMI and cyclicACMI are)");
             }
         }
     }
@@ -459,13 +570,21 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
             throw std::runtime_error("patch " + p.name + ": neighbour patch " + nb.name + " is not a matching " +
                                      p.type + " patch");
         }
-        const bool ami = p.type == "cyclicAMI";
+        const bool ami = p.type != "cyclic";
+        // cyclicACMI: transform and weights from the face areas before their
+        // scaling by the overlap.
+        const MeshGeometry* ga = &g;
+        MeshGeometry unscaled;
+        if (p.type == "cyclicACMI") {
+            unscaled = unscaledAcmiFaces(mesh, g, p, nb);
+            ga = &unscaled;
+        }
         if (!ami && p.size != nb.size) {
             throw std::runtime_error("cyclic patch " + p.name + " has " + std::to_string(p.size) +
                                      " faces but its neighbour " + nb.name + " has " + std::to_string(nb.size));
         }
         bool isIdentity = true;
-        const Tensor R = forwardTransform(mesh, g, p, nb, isIdentity);
+        const Tensor R = forwardTransform(mesh, *ga, p, nb, isIdentity);
         label tIndex = -1;
         if (!isIdentity) {
             tIndex = static_cast<label>(cp.transforms.size());
@@ -474,7 +593,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
 
         cp.patchGhostStart[pi] = cp.nGhosts;
         if (ami) {
-            addAmiGhosts(mesh, g, p, nb, R, isIdentity, tIndex, cp);
+            addAmiGhosts(mesh, *ga, p, nb, R, isIdentity, tIndex, cp);
             continue;
         }
         for (label i = 0; i < p.size; ++i) {

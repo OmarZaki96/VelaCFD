@@ -51,6 +51,11 @@ struct Couplings {
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
 
+    // cyclicACMI faces without overlap: their ghost is zero (one donor,
+    // weight 0) but the matrix coefficient still goes on the owner's
+    // diagonal (OpenFOAM's coupled internalCoeffs).
+    std::vector<label> uncoveredGhosts;
+
     // Per mesh patch, cyclicAMI only: the translation t of the point map
     // x -> R x + t taking the neighbour side's points onto this side (R the
     // patch's transform, identity if none); empty when there is no AMI.
@@ -92,6 +97,11 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry);
 // The same, leaving out the patches with skip[patch] set (patchGhostStart
 // -1; split cyclicAMI pairs are added by parallel::addSplitAmiCouplings).
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<char>& skip);
+
+// Per boundary face: 1 - mask on the faces of the nonOverlapPatch of a
+// cyclicACMI (the fraction of the face not overlapped), 1 elsewhere; empty
+// without cyclicACMI patches.
+std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh);
 
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);

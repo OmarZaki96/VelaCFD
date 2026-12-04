@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
   on the mixture viscosity. Validated with kEpsilon against OpenFOAM v1912
   (depthCharge2DRAS and damBreak4phaseRAS, ~4e-9).
+- `cyclicACMI` patches (partly overlapping AMI pairs whose uncovered part
+  is a wall patch), with OpenFOAM v1912's area masks, weighted wall
+  functions on the non-overlap patch and decomposed runs that keep each
+  pair on one processor. Validated against OpenFOAM v1912 on
+  oscillatingInletACMI2D with a static mesh (laminar and k-epsilon, 20
+  steps, to 1e-9).
 - `multiphaseInterFoam` cases (laminar): any number of immiscible
   phases with VOF interfaces, explicit MULES with pairwise compression and
   `limitSum`, a surface tension for each pair (`sigmas`) and
@@ -101,6 +107,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against OpenFOAM v1912 (steady, transient and adaptive cases to 2e-12,
   identical time steps) with must-fail controls and a determinism gate.
   Fluid regions are refused until the buoyant solvers land.
+- `rhoCentralFoam` cases with turbulence (every RAS and LES model of the
+  compressible solvers: muEff = mu + rho*nut, alphaEff with alphat and its
+  wall functions, the model corrected at the end of each step), validated
+  against OpenFOAM v1912 on a turbulent forwardStep (kOmegaSST, kEpsilon,
+  SpalartAllmaras, LES kEqn; 1e-11..6e-8). As in OpenFOAM, fvOptions there
+  act only on the model equations and MRFProperties is not read.
 - `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
   `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
   function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
@@ -274,6 +286,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted.
 - `flowType`, `lambVector` and `PecletNo` function objects, validated against
   OpenFOAM v1912.
+- `ddt`, `ddt2`, `zeroGradient`, `surfaceInterpolate`, `flux`,
+  `patchProbes`, `continuityError`, `timeInfo` and `runTimeControl`
+  (stop on residuals, iterations, wall time or time step) function objects, validated against
+  OpenFOAM v1912 (timeInfo: the layout).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -443,6 +459,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Turbulence models overwrote `fixedValue` patches of `nut` with the model
+  value; they now keep their own values, as OpenFOAM (only `calculated`
+  and wall-function patches take the model value).
+- `pressureInletOutletVelocity` face values are updated with the new
+  inflow fraction before the momentum equation is assembled, as OpenFOAM
+  evaluates the patch in its `updateCoeffs()`.
+- The pressure-equation flux correction is zero on `cyclicAMI` faces, as
+  OpenFOAM's `ddtCouplingCoeff`.
 - `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
   patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
   them. Open-outlet cases with gravity and a compressible gas were off by
