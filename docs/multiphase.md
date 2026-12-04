@@ -37,6 +37,11 @@ its source.
   the corrected face fluxes. The `ddtCorr` flux correction is scaled with
   `rho rAU`. `p` is updated from `p_rgh`, and a closed domain is anchored with
   `pRefCell`/`pRefPoint` and `pRefValue`.
+- **Turbulence**: any incompressible model of the single-phase solvers
+  (RAS kEpsilon, kOmegaSST, ..., LES), solved as in interFoam with the
+  volumetric flux and the mixture's kinematic viscosity. The momentum
+  equation uses `rho*nuEff = rho (nut + nu)`, and the model is corrected
+  after the pressure correctors (`turbOnFinalIterOnly`).
 - **CorrectPhi** at start-up makes the initial flux divergence free.
 - **Time step control**: `adjustTimeStep` with both `maxCo` and `maxAlphaCo`.
   The alpha Courant number is taken over cells near the interface
@@ -57,7 +62,6 @@ its source.
 
 ## Refused (with an error, or with -strict)
 
-- Turbulence models: laminar only for now.
 - Dynamic contact-angle conditions (`dynamicAlphaContactAngle`,
   `timeVaryingAlphaContactAngle`), waves, mesh motion and adaptive refinement.
 - `MRF` and `fvOptions`.
@@ -79,9 +83,12 @@ variants of it, and the capillaryRise tutorial:
 | damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
+| damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
+| damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 
-The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`. Linear
+The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`, plus
+the turbulence fields in the RAS cases. Linear
 solvers run at a tolerance of 1e-13 with relTol 0, and the threshold is 2e-7
 of the largest reference value. Must-fail controls change the water
 viscosity by 0.1%, which gives differences of 3e-6 to 8e-6, and each one

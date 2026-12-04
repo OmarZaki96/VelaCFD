@@ -102,6 +102,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     checkSupport();
     readProperties();
     initFields();
+    createTurbulence();
     correctPhiInitial();
     reportNotices(false);
     mem::synchronize();
@@ -700,7 +701,8 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
-    // rho*nuEff (laminar: the mixture's nu).
+    // rho*nuEff with nuEff = nut + the mixture's current nu (laminar:
+    // no nut).
     {
         scalar* oi = rhoNu_->internal().data();
         scalar* ob = rhoNu_->boundary().data();
@@ -708,8 +710,11 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         const scalar* rb = rho_->boundary().data();
         const scalar* ni = nu_->internal().data();
         const scalar* nbv = nu_->boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * ni[i]; });
-        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * nbv[i]; });
+        const fv::volScalarField* nut = turbulence_->findField("nut");
+        const scalar* ti = nut ? nut->internal().data() : nullptr;
+        const scalar* tb = nut ? nut->boundary().data() : nullptr;
+        parallel_for(nc, VELA_LAMBDA(label i) { oi[i] = ri[i] * (ni[i] + (ti ? ti[i] : scalar(0))); });
+        parallel_for(nb, VELA_LAMBDA(label i) { ob[i] = rb[i] * (nbv[i] + (tb ? tb[i] : scalar(0))); });
         if (ctx.nGhosts() > 0) rhoNu_->updateGhosts();
     }
     const fv::DivScheme ds = schemes_.div("div(rhoPhi," + U.name() + ")");
@@ -1113,6 +1118,7 @@ void InterSolver::step() {
     const label nCorr = d->getOrDefault<label>("nCorrectors", 1);
     const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
+    const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
@@ -1133,6 +1139,11 @@ void InterSolver::step() {
             o.finalCorrector = corr == nCorr;
             correctPRgh(*UEqn, o);
             profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) {
+            turbulence_->correctViscosity();
+            turbulence_->correct(final);
+            profileMark("turbulence");
         }
     }
 }

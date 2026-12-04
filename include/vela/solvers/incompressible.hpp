@@ -164,7 +164,8 @@ protected:
         // The solved pressure field: p, or p_rgh (interFoam).
         std::string pressureName = "p";
         // transportProperties describes two phases (interFoam): the derived
-        // solver reads it and supplies the viscous stress; only laminar flow.
+        // solver reads it, supplies the viscous stress and the mixture
+        // viscosity, and creates the momentum transport model.
         bool twoPhase = false;
         // Compressible solvers (vela/solvers/compressible.hpp): no
         // transportProperties is read, the momentum transport is set up by the
@@ -187,6 +188,8 @@ protected:
     virtual const fv::volScalarField* densityField() const { return nullptr; }
     virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // Two-phase solvers: the mixture's laminar kinematic viscosity.
+    virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();

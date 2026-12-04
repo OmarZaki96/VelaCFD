@@ -124,8 +124,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Done: laminar `interFoam` cases with MULES and semi-implicit MULES, alpha
   sub-cycling, interface compression, surface tension and `p_rgh` with
   gravity, validated against OpenFOAM on damBreak (see multiphase.md).
-- Next: turbulence in two-phase cases, contact angle, local time stepping,
-  MRF/fvOptions, and decomposed runs.
+- Done: contact angle (`constantAlphaContactAngle`) and turbulence in
+  two-phase cases.
+- Next: local time stepping, MRF/fvOptions, and decomposed runs.
 - Waves: wave inlet conditions and wave makers.
 - Mesh motion: solid-body and six-degree-of-freedom motion,
   `displacementLaplacian`, adaptive mesh refinement, and ACMI patches.

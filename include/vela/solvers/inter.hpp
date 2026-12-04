@@ -11,7 +11,8 @@
 //    MULESCorr form: implicit upwind predictor + limited correction), with
 //    optional sub-cycles;
 //  * mixture rho = alpha1 rho1 + alpha2 rho2, viscosity from the phases'
-//    dynamic viscosities (laminar);
+//    dynamic viscosities, plus the eddy viscosity of an incompressible
+//    turbulence model run on the mixture viscosity;
 //  * surface tension sigma K grad(alpha) with K = -div(nHatf) (continuum
 //    surface force), gravity through p_rgh = p - rho g.h, both included in
 //    the face fluxes so that a still interface stays still;
@@ -82,6 +83,7 @@ public:
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
 
 private:
     void readProperties();

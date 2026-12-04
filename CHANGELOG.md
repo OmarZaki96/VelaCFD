@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Turbulence in `interFoam` cases: the incompressible RAS and LES models
+  run on the mixture viscosity. Validated against OpenFOAM v1912 on the RAS
+  damBreak tutorial with kEpsilon and with kOmegaSST (~1e-8 to 2e-8).
 - `constantAlphaContactAngle` walls in `interFoam` cases (with the `none`,
   `gradient`, `zeroGradient` and `alpha` limits), validated against OpenFOAM
   v1912 on the capillaryRise tutorial (~2e-12 after 275 steps, and ~1e-12

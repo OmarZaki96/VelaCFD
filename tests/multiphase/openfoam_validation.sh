@@ -13,6 +13,9 @@
 #   damBreakPimple       momentum predictor, 2 outer correctors, 2 alpha
 #                        sub-cycles, alphaApplyPrevCorr
 #   damBreakClosed       closed tank (p_rgh needs a reference level)
+#   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
+#                        functions), fixed time step
+#   damBreakKOmegaSST    the same with kOmegaSST
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -85,10 +88,10 @@ tutorialCase() {  # tutorial dst endTime deltaT adjustTimeStep writeInterval
     fi
     fd -entry writeInterval -set "$6" "$c/system/controlDict"
     fd -entry writePrecision -set 12 "$c/system/controlDict"
-    for k in "$alphaKey" '"pcorr.*"' p_rgh p_rghFinal U; do
+    for k in "$alphaKey" '"pcorr.*"' p_rgh p_rghFinal U '"(U|k|epsilon).*"'; do
         # Only entries the tutorial has (capillaryRise's explicit alpha
         # solution has no linear solver).
-        foamDictionary -entry "solvers/$k" "$c/system/fvSolution" > /dev/null 2>&1 || continue
+        foamDictionary -entry solvers -keywords "$c/system/fvSolution" 2> /dev/null | grep -qxF -- "$k" || continue
         fd -entry "solvers/$k/tolerance" -set 1e-13 "$c/system/fvSolution"
         fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
         fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
@@ -98,7 +101,7 @@ damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=()
+declare -A tolerance=() extraFields=()
 
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
@@ -134,6 +137,27 @@ fd -entry PIMPLE/pRefPoint -add '(0.51 0.51 0.0073)' "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -add 1e5 "$c/system/fvSolution"
 cases+=("damBreakClosed 0.03")
 
+# Turbulence (the incompressible model on the mixture's nu and phi). With
+# maxCo 1 the large steps amplify round-off; a fixed step keeps the
+# comparison at ~1e-8.
+c="$WORK/damBreakRAS"
+tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
+cases+=("damBreakRAS 0.1")
+extraFields[damBreakRAS]="k epsilon nut"
+
+c="$WORK/damBreakKOmegaSST"
+tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
+fd -entry RAS/RASModel -set kOmegaSST "$c/constant/turbulenceProperties"
+sed 's/epsilonWallFunction/omegaWallFunction/; s/object *epsilon;/object omega;/; s/\[0 2 -3 /[0 0 -1 /' \
+    "$c/0/epsilon" > "$c/0/omega"
+rm "$c/0/epsilon"
+fd -entry 'divSchemes/div(phi,omega)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,epsilon)' -remove "$c/system/fvSchemes"
+fd -entry wallDist -add '{ method meshWave; }' "$c/system/fvSchemes"
+sed -i 's/"(U|k|epsilon)\.\*"/"(U|k|omega).*"/' "$c/system/fvSolution"
+cases+=("damBreakKOmegaSST 0.1")
+extraFields[damBreakKOmegaSST]="k omega nut"
+
 # Contact angle: the tutorial as it is, for about 300 adjustable steps.
 c="$WORK/capillaryRise"
 tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
@@ -158,7 +182,7 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela (interFoam)" "$v/log.vela" || { echo "$name: vela did not run interFoam"; fail=1; }
     echo "== $name (t = $t)"
     tol=${tolerance[$name]:-2e-7}
-    python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.interFoam" || true)
     if [ "$a" = "$b" ]; then
@@ -169,7 +193,7 @@ for entry in "${cases[@]}"; do
     # Must-fail control: water viscosity x 1.001.
     python3 "$HERE/perturb_phase.py" "${v}_control" water nu 1.001 > /dev/null
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see nu.water x 1.001"
         cat "${v}_control/compare.txt"; fail=1
     else

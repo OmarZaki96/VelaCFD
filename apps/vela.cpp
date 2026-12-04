@@ -36,7 +36,7 @@ const std::vector<Application> applications = {
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, kEpsilon, kOmegaSST)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, kEpsilon, kOmegaSST)"},
-    {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar)"},
+    {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.

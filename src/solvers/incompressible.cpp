@@ -136,6 +136,7 @@ public:
     const fv::volScalarField* rho() const override { return s_.densityField(); }
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
+    const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
 
 private:
     IncompressibleSolver& s_;
@@ -337,13 +338,10 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (!compressible_ && !setup_.twoPhase) log_ << "Selecting incompressible transport model " << tp.model << "\n";
     transportProps_ = std::make_unique<io::TransportProperties>(tp);
     turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir));
-    if (setup_.twoPhase && turbulenceProps_->simulationType != "laminar" && turbulenceProps_->turbulence)
-        io::refuse("twoPhaseTurbulence", turbulenceProps_->file + ": " + turbulenceProps_->simulationType + " model " +
-                                             turbulenceProps_->model +
-                                             " in a two-phase (interFoam) case is not implemented yet (laminar only)");
     services_ = std::make_unique<SolverServices>(*this);
-    // Compressible solvers create the model once their density exists.
-    if (!compressible_) createTurbulence();
+    // Compressible solvers create the model once their density exists,
+    // two-phase ones once the mixture viscosity exists.
+    if (!compressible_ && !setup_.twoPhase) createTurbulence();
 
     // MRF zones and finite-volume options (createMRF.H, createFvOptions.H).
     optionsHost_ = std::make_unique<fv::OptionsHost>(
