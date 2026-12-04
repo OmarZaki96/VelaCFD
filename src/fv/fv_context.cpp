@@ -29,6 +29,7 @@ void computeCorrVecs(const FvMeshView m, Vec3* k) {
 }  // namespace
 
 FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
+    autoGraphHint(mesh.view().nCells);
     // LDU addressing from the device owner/neighbour lists: the polyMesh
     // internal faces are two-sided faces, the coupled faces one-sided
     // interface entries (coefficient index = face index) from the patch

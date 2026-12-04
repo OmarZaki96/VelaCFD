@@ -148,6 +148,7 @@ protected:
 template <class T>
 struct MixedEval {
     label start = 0, bstart = 0, size = 0;
+    label unused = 0;  // no padding bytes (see Word)
     const T* rv = nullptr;
     const T* rg = nullptr;
     const scalar* vf = nullptr;
