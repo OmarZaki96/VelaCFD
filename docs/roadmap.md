@@ -85,8 +85,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 
 - The 0.2 items listed above as moved.
-- `cyclic` patches (done: ghost-cell coupling, validated against OpenFOAM
-  v1912 on periodic channel and duct cases) and `cyclicAMI` patches.
+- `cyclic` and `cyclicAMI` patches (done: ghost-cell coupling, translational
+  and rotational, validated against OpenFOAM v1912 on periodic channel and
+  duct cases and on the pipeCyclic tutorial with cyclic, matching and
+  non-matching cyclicAMI sides). `cyclicACMI` is next.
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, DDES and IDDES (Spalart-Allmaras

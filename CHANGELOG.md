@@ -14,6 +14,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
   tutorial (fields agree to about 3e-10). Adds a `SymmTensor` type with
   OpenFOAM's summation order.
+- Rotational `cyclic` couplings: vector equations are solved per component
+  with the rotated coupling split into an implicit diagonal part and an
+  explicit cross-component source, as OpenFOAM does. Validated on the
+  pipeCyclic tutorial (swirling inflow, rotational cyclic sides).
+- `cyclicAMI` patches (translational and rotational): face-overlap weights
+  computed once on the host and AMI patch weights/deltas as in OpenFOAM
+  v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
+  part of one side refined, so the faces do not match.
 - Decomposed runs are faster: GAMG gathers the coarsest levels of all
   processes into one dense solve (one gather per V-cycle instead of an
   iterative solve over processes), matrix products overlap the halo
@@ -31,6 +39,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
   (scale-adaptive SST, with the LES delta from its coefficient dictionary),
   validated against OpenFOAM v1912 on pitzDaily.
+- `streamLine` function object (raw and vtk), with OpenFOAM v1912's
+  tracking steps, validated on the pitzDaily tutorial's streamlines.
 - RAS models `v2f` and `kEpsilonPhitF` with the `v2WallFunction` and
   `fWallFunction` wall conditions, validated against OpenFOAM v1912 on
   pitzDaily (fields agree to about 1e-7).
@@ -44,8 +54,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   faces as interface entries on every coarse level (coarsened halo) and
   solves its coarsest level over all processes. Each process uses its
   share of the node's cores for OpenMP unless `OMP_NUM_THREADS` is set.
-- `cyclic` patches (translational, and the default transform when the
-  halves are parallel; rotational ones are refused for now), as ghost cells
+- `cyclic` patches (translational, rotational, and the default transform
+  when the halves are parallel), as ghost cells
   shared by every fv operator, interface entries in the LDU solvers (Krylov,
   smoothers, GAMG agglomeration across the coupling) and meshWave wall
   distance across the coupling. Validated against OpenFOAM v1912 on a

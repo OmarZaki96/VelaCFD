@@ -209,17 +209,18 @@ for entry in "${cases[@]}"; do
     fi
     echo "  vs VelaCFD serial:"
     python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
-    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    # mpirun forwards stdout and stderr separately, so a notice (stderr) can
+    # land on the same line as a "Time =" line: match the entries anywhere.
+    steps() { grep -oE "(deltaT|(^|[^[:alpha:]])Time) = [-+.e0-9]+$" "$1" | sed -E 's/^[^dT]*//' || true; }
+    a=$(steps "$v/log.vela")
     # The reference run's log (OpenFOAM serial for the cases in serialRef).
     refLog="$ref/log.$ofSolver"
-    b=$(grep -E "^deltaT|^Time =" "$refLog" || true)
+    b=$(steps "$refLog")
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"
     else
         echo "  time steps: DIFFER (VelaCFD < > $(basename "$ref"))"
         diff <(echo "$a") <(echo "$b") | head -20 | sed 's/^/    /' || true
-        # "Time = " not at the start of a line: output of two processes interleaved.
-        grep -n "Time = " "$v/log.vela" | grep -v ":Time = " | head -5 || true
         fail=1
     fi
     # Must-fail control.

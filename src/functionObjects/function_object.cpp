@@ -344,6 +344,7 @@ std::vector<std::string> availableTypes() {
             "scalarTransport",
             "sets",
             "solverInfo",
+            "streamLine",
             "surfaceFieldValue",
             "surfaces",
             "vorticity",
@@ -363,6 +364,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
         return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallShearStress);
     }
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
+    if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
     if (type == "sets") return std::make_unique<Sets>(host, name, dict);
     if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
     if (type == "probes") return std::make_unique<Probes>(host, name, dict);
