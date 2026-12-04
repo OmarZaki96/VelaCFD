@@ -5,8 +5,11 @@
 // black-box, see docs/function-objects.md).
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <limits>
@@ -1183,3 +1186,497 @@ void StreamFunction::write() {
 }
 
 }  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== setFlow
+
+SetFlow::SetFlow(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const std::string mode = dict.get<std::string>("mode");
+    if (mode != "function") {
+        // v1912's rotation and vortex modes mix up the coordinates (rotation
+        // gives U = omega (-r_z e1 - r_x e2)), so they are not reproduced.
+        io::refuse("functionObjects", dict.path() + ": setFlow mode " + mode + " (only mode function)");
+    }
+    if (host.compressible()) io::refuse("functionObjects", dict.path() + ": setFlow in compressible solvers");
+    scale_ = fv::Function1<scalar>::New("scale", dict);
+    velocity_ = fv::Function1<Vec3>::New("velocity", dict);
+    hasReverse_ = dict.found("reverseTime");
+    if (hasReverse_) reverseTime_ = dict.get<double>("reverseTime");
+    if (log_) host.log() << name_ << ":\n    operating mode: " << mode << "\n\n";
+}
+
+void SetFlow::execute() {
+    const double t = host_.time();
+    const bool reverse = hasReverse_ && t > reverseTime_;
+    const scalar sign = reverse ? scalar(-1) : scalar(1);
+    const Vec3 v = velocity_->value(t);
+    const Vec3 Uc = (sign * scale_->value(t)) * v;
+    auto& U = const_cast<fv::volVectorField&>(host_.U());
+    U.internal().assign(std::vector<Vec3>(static_cast<std::size_t>(U.internal().size()), Uc));
+    const auto& pl = host_.context().patches();
+    for (std::size_t i = 0; i < pl.size(); ++i) {
+        fv::PatchField<Vec3>& pf = U.patchField(static_cast<label>(i));
+        if (pf.type() != "fixedValue") continue;
+        if (auto* m = dynamic_cast<fv::MixedPatchField<Vec3>*>(&pf))
+            m->refValue().assign(std::vector<Vec3>(static_cast<std::size_t>(pl[i].size), sign * v));
+    }
+    U.correctBoundaryConditions();
+    // phi = U.Sf on every face (walls included), 0 on empty patches.
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    auto& phi = const_cast<fv::surfaceScalarField&>(host_.phi());
+    std::vector<scalar> f = phi.values().toHost();
+    for (std::size_t k = 0; k < f.size(); ++k) f[k] = dot(Uc, geo.faceAreas[k]);
+    for (const auto& p : pl) {
+        if (p.type != "empty") continue;
+        for (label k = 0; k < p.size; ++k) f[static_cast<std::size_t>(p.start + k)] = 0;
+    }
+    phi.values().assign(f);
+    if (log_) {
+        host_.log() << name_ << ":\n    setting U and phi\n";
+        if (reverse) host_.log() << "    flow direction: reverse\n";
+        host_.log() << "\n";
+    }
+}
+
+void SetFlow::write() {
+    writeField(solvers::toFieldData(host_.U(), readStartField(host_.U().name())));
+    writeField(solvers::toFieldData(host_.phi(), dimensionsOf("phi")));
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== valueAverage
+
+ValueAverage::ValueAverage(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    source_ = dict.get<std::string>("functionObject");
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    window_ = dict.getOrDefault<double>("window", -1.0);
+    dict.getOrDefault<bool>("resetOnRestart", false);  // nothing is restarted from a state file
+    means_.resize(fields_.size());
+}
+
+void ValueAverage::execute() {
+    const double dt = host_.deltaT();
+    Dt_ += dt;
+    const double beta = window_ > 0 && Dt_ - dt >= window_ ? dt / window_ : dt / Dt_;
+    const auto it = host_.functionObjectsByName.find(source_);
+    const std::map<std::string, std::vector<double>>* results =
+        it != host_.functionObjectsByName.end() ? &it->second->namedResults() : nullptr;
+    std::vector<bool> found(fields_.size(), false);
+    for (std::size_t k = 0; k < fields_.size(); ++k) {
+        if (!results) continue;
+        const auto r = results->find(fields_[k]);
+        if (r == results->end()) continue;
+        std::vector<double>& m = means_[k];
+        if (m.size() != r->second.size()) m.assign(r->second.size(), 0.0);
+        // As v1912, vector results pass through text at writePrecision.
+        const int P = host_.caseRef().control().writePrecision;
+        for (std::size_t c = 0; c < m.size(); ++c) {
+            double v = r->second[c];
+            if (m.size() == 3) {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%.*g", P, v);
+                v = std::strtod(buf, nullptr);
+            }
+            m[c] = (1 - beta) * m[c] + beta * v;
+        }
+        found[k] = true;
+    }
+    std::ostream& log = host_.log();
+    if (log_) {
+        log << "valueAverage: " << name_ << " averages:\n";
+        for (std::size_t k = 0; k < fields_.size(); ++k) {
+            if (!found[k]) continue;
+            const std::vector<double>& m = means_[k];
+            log << "    " << fields_[k] << "Mean: ";
+            if (m.size() == 1)
+                log << host_.num(m[0]);
+            else
+                log << "(" << host_.num(m[0]) << " " << host_.num(m[1]) << " " << host_.num(m[2]) << ")";
+            log << "\n";
+        }
+        bool missing = false;
+        for (bool f : found) missing = missing || !f;
+        if (missing) {
+            log << "--> VelaCFD Warning: from function object " << source_ << ", unprocessed fields:\n";
+            for (std::size_t k = 0; k < fields_.size(); ++k)
+                if (!found[k]) log << "        " << fields_[k] << "\n";
+        }
+        log << "\n";
+    }
+    DatFile& f = file("valueAverage");
+    if (!headerWritten_) {
+        f.header("Value averages");
+        f.columns(fields_);
+        headerWritten_ = true;
+    }
+    f.os() << host_.timeName();
+    for (std::size_t k = 0; k < fields_.size(); ++k) {
+        const std::vector<double>& m = means_[k];
+        if (!found[k])
+            f.word("n/a");
+        else if (m.size() == 3)
+            f << Vec3(static_cast<scalar>(m[0]), static_cast<scalar>(m[1]), static_cast<scalar>(m[2]));
+        else
+            f << m[0];
+    }
+    f.endRow();
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== writeDictionary
+
+WriteDictionary::WriteDictionary(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const auto names = dict.get<std::vector<std::string>>("dictNames");
+    if (log_) {
+        host.log() << "writeDictionary " << name_ << ": monitoring dictionaries:\n";
+        for (const std::string& n : names) host.log() << "    " << n << "\n";
+        host.log() << "\n";
+    }
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== Curle
+
+Curle::Curle(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
+    patchIds_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    c0_ = dict.get<double>("c0");
+    result_ = dict.getOrDefault<std::string>("result", "Curle");
+    if (host.schemes().ddt("ddt(p)").kind == fv::DdtScheme::Kind::CrankNicolson)
+        io::refuse("functionObjects", dict.path() + ": Curle with the CrankNicolson ddt scheme");
+    const MeshGeometry& geo = host.context().mesh().hostGeometry();
+    const auto& pl = host.context().patches();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    scalar buf[4] = {0, 0, 0, 0};
+    for (label pi : patchIds_) {
+        for (label f = pl[sz(pi)].start; f < pl[sz(pi)].start + pl[sz(pi)].size; ++f) {
+            const scalar a = mag(geo.faceAreas[sz(f)]);
+            const Vec3& c = geo.faceCentres[sz(f)];
+            buf[0] += a * c.x;
+            buf[1] += a * c.y;
+            buf[2] += a * c.z;
+            buf[3] += a;
+        }
+    }
+    parallel::sum(buf, 4);
+    if (buf[3] > 0) x0_ = Vec3{buf[0] / buf[3], buf[1] / buf[3], buf[2] / buf[3]};
+    dims_ = dimensionsOf("p");
+    field_ = std::make_unique<fv::volScalarField>(host.context(), result_, scalar(0), "calculated");
+    // A solver that keeps p's old time: the start value is the first one.
+    if (!host.postProcessing() && host.keepsOldTime("p")) {
+        F0_ = force();
+        have0_ = true;
+    }
+    publish(*field_, &dims_);
+}
+
+Vec3 Curle::force() const {
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    const auto& pl = host_.context().patches();
+    const label nInt = host_.context().nInternalFaces();
+    const std::vector<scalar> pb = host_.p().boundaryToHost();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    scalar buf[3] = {0, 0, 0};
+    for (label pi : patchIds_) {
+        for (label f = pl[sz(pi)].start; f < pl[sz(pi)].start + pl[sz(pi)].size; ++f) {
+            const Vec3 F = pb[sz(f - nInt)] * geo.faceAreas[sz(f)];
+            buf[0] += F.x;
+            buf[1] += F.y;
+            buf[2] += F.z;
+        }
+    }
+    parallel::sum(buf, 3);
+    return Vec3{buf[0], buf[1], buf[2]};
+}
+
+void Curle::compute() {
+    Vec3 dFdt{};
+    const fv::DdtScheme s = host_.schemes().ddt("ddt(p)");
+    if (!host_.postProcessing() && s.kind != fv::DdtScheme::Kind::steadyState) {
+        const Vec3 F = force();
+        // First request of p's old times: copies of the current value.
+        if (!have0_) {
+            F0_ = F;
+            have0_ = true;
+        }
+        if (!have00_) {
+            F00_ = F0_;
+            have00_ = true;
+        }
+        const scalar rDt = scalar(1) / static_cast<scalar>(host_.deltaT());
+        if (s.kind == fv::DdtScheme::Kind::backward) {
+            const scalar dt = static_cast<scalar>(host_.deltaT());
+            const scalar dt0 = static_cast<scalar>(host_.deltaT0());
+            const scalar a = 1 + dt / (dt + dt0);
+            const scalar c = dt * dt / (dt0 * (dt + dt0));
+            const scalar b = a + c;
+            dFdt = rDt * (a * F - b * F0_ + c * F00_);
+        } else {
+            dFdt = rDt * (F - F0_);
+        }
+    }
+    const MeshGeometry& geo = host_.context().mesh().hostGeometry();
+    const label nInt = host_.context().nInternalFaces();
+    const scalar k = static_cast<scalar>(1.0 / (4.0 * M_PI * c0_));
+    auto value = [&](const Vec3& x) {
+        const Vec3 r = x - x0_;
+        const scalar r2 = dot(r, r);
+        return r2 > 0 ? k * dot(r, dFdt) / r2 : scalar(0);
+    };
+    std::vector<scalar> in(field_->internal().size()), bd(field_->boundary().size());
+    for (std::size_t c = 0; c < in.size(); ++c) in[c] = value(geo.cellCentres[c]);
+    for (std::size_t i = 0; i < bd.size(); ++i) bd[i] = value(geo.faceCentres[static_cast<std::size_t>(nInt) + i]);
+    field_->internal().assign(in);
+    field_->boundary().assign(bd);
+}
+
+void Curle::execute() { compute(); }
+
+void Curle::write() {
+    compute();
+    if (log_) host_.log() << "    functionObjects::Curle " << name_ << " writing field: " << result_ << "\n";
+    writeField(solvers::toFieldData(*field_, dims_, "calculated"));
+}
+
+void Curle::afterStep() {
+    if (host_.postProcessing() || !have0_) return;
+    F00_ = F0_;
+    F0_ = force();
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== randomise
+
+namespace {
+
+// POSIX drand48's 48-bit linear congruential generator, giving lrand48's
+// 31-bit values.
+class Rand48 {
+public:
+    explicit Rand48(std::uint32_t seed) : x_((static_cast<std::uint64_t>(seed) << 16) | 0x330Eu) {}
+    std::uint64_t next() {
+        x_ = (0x5DEECE66Dull * x_ + 0xBull) & ((1ull << 48) - 1);
+        return x_ >> 17;
+    }
+    // Uniform in [0, 1) with 53 bits from two draws, low part first.
+    double sample01() {
+        const double lo = static_cast<double>(next());
+        const double hi = static_cast<double>(next());
+        double u = (lo + hi * 2147483648.0) / 4611686018427387904.0;
+        if (u >= 1.0) u = std::nextafter(1.0, 0.0);
+        return u;
+    }
+
+private:
+    std::uint64_t x_;
+};
+
+}  // namespace
+
+Randomise::Randomise(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    field_ = dict.get<std::string>("field");
+    mag_ = dict.get<double>("magPerturbation");
+    result_ = field_ + "Random";  // v1912 ignores `result`
+}
+
+void Randomise::execute() {
+    Rand48 rng(1234567);
+    done_ = false;
+    if (const fv::volScalarField* x = scalarField(field_)) {
+        std::vector<scalar> c = x->internalToHost();
+        for (scalar& v : c) {
+            const double d = 2 * rng.sample01() - 1;
+            v = static_cast<scalar>(static_cast<double>(v) + mag_ * d / std::abs(d));
+        }
+        if (!s_) {
+            s_ = std::make_unique<fv::volScalarField>(host_.context(), result_, scalar(0), "calculated");
+            dims_ = dimensionsOf(field_);
+            publish(*s_, &dims_);
+        }
+        s_->internal().assign(c);
+        s_->boundary().assign(x->boundaryToHost());
+    } else if (const fv::volVectorField* x = vectorField(field_)) {
+        std::vector<Vec3> c = x->internalToHost();
+        for (Vec3& v : c) {
+            double d[3];
+            for (double& e : d) e = 2 * rng.sample01() - 1;
+            const double m = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+            v.x = static_cast<scalar>(static_cast<double>(v.x) + mag_ * (d[0] / m));
+            v.y = static_cast<scalar>(static_cast<double>(v.y) + mag_ * (d[1] / m));
+            v.z = static_cast<scalar>(static_cast<double>(v.z) + mag_ * (d[2] / m));
+        }
+        if (!v_) {
+            v_ = std::make_unique<fv::volVectorField>(host_.context(), result_, Vec3{}, "calculated");
+            dims_ = dimensionsOf(field_);
+            publish(*v_, &dims_);
+        }
+        v_->internal().assign(c);
+        v_->boundary().assign(x->boundaryToHost());
+    } else {
+        host_.log() << "--> FOAM Warning :     functionObjects::randomise " << name_ << " failed to execute.\n";
+        return;
+    }
+    done_ = true;
+}
+
+void Randomise::write() {
+    if (!done_) return;
+    if (log_) host_.log() << "    functionObjects::randomise " << name_ << " writing field: " << result_ << "\n";
+    if (s_) writeField(solvers::toFieldData(*s_, readStartField(field_)));
+    if (v_) writeField(solvers::toFieldData(*v_, readStartField(field_)));
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== columnAverage
+
+ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": columnAverage in parallel runs");
+    const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
+    const PolyMesh& mesh = host.polyMesh();
+    const auto& pl = host.context().patches();
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    std::vector<std::vector<label>> cellFaces(sz(mesh.nCells));
+    for (label f = 0; f < mesh.nFaces(); ++f) cellFaces[sz(mesh.owner[sz(f)])].push_back(f);
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) cellFaces[sz(mesh.neighbour[sz(f)])].push_back(f);
+    column_.assign(sz(mesh.nCells), -1);
+    const auto shares = [&](label a, label b) {
+        for (label i = 0; i < mesh.faceSize(a); ++i)
+            for (label j = 0; j < mesh.faceSize(b); ++j)
+                if (mesh.face(a)[i] == mesh.face(b)[j]) return true;
+        return false;
+    };
+    const auto notLayered = [&]() {
+        io::refuse("functionObjects", dict.path() + ": columnAverage on a mesh that is not layered from the patches");
+    };
+    label k = 0;
+    for (label id : ids) {
+        const Patch* pp = nullptr;
+        for (const Patch& q : mesh.patches)
+            if (q.name == pl[sz(id)].name) pp = &q;
+        if (!pp) continue;
+        for (label i = 0; i < pp->size; ++i, ++k) {
+            label f = pp->start + i;
+            label c = mesh.owner[sz(f)];
+            for (;;) {
+                if (column_[sz(c)] >= 0) notLayered();
+                column_[sz(c)] = k;
+                label opp = -1;
+                for (label g : cellFaces[sz(c)]) {
+                    if (g == f || shares(f, g)) continue;
+                    if (opp >= 0) notLayered();
+                    opp = g;
+                }
+                if (opp < 0) notLayered();
+                if (opp >= mesh.nInternalFaces()) break;
+                c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
+                f = opp;
+            }
+        }
+    }
+    count_.assign(sz(std::max<label>(k, 1)), 0.0);
+    for (label& c : column_) {
+        if (c < 0) c = 0;
+        count_[sz(c)] += 1;
+    }
+    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+        Item it;
+        it.field = f;
+        it.result = name_ + ":columnAverage(" + f + ")";
+        items_.push_back(std::move(it));
+    }
+}
+
+template <class T>
+void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, const io::FieldData& original) const {
+    const std::vector<T> x = src.internalToHost();
+    std::vector<T> b = src.boundaryToHost();
+    std::vector<std::array<double, 3>> sum(count_.size(), {0.0, 0.0, 0.0});
+    const auto comp = [](const T& v, int d) -> double {
+        if constexpr (std::is_same_v<T, Vec3>) {
+            return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z);
+        } else {
+            (void)d;
+            return static_cast<double>(v);
+        }
+    };
+    constexpr int nc = std::is_same_v<T, Vec3> ? 3 : 1;
+    for (std::size_t c = 0; c < x.size(); ++c)
+        for (int d = 0; d < nc; ++d) sum[static_cast<std::size_t>(column_[c])][static_cast<std::size_t>(d)] += comp(x[c], d);
+    std::vector<T> y(x.size());
+    for (std::size_t c = 0; c < x.size(); ++c) {
+        const std::size_t k = static_cast<std::size_t>(column_[c]);
+        if constexpr (std::is_same_v<T, Vec3>) {
+            y[c] = Vec3{static_cast<scalar>(sum[k][0] / count_[k]), static_cast<scalar>(sum[k][1] / count_[k]),
+                        static_cast<scalar>(sum[k][2] / count_[k])};
+        } else {
+            y[c] = static_cast<scalar>(sum[k][0] / count_[k]);
+        }
+    }
+    // zeroGradient patches follow the new cell values.
+    const PolyMesh& mesh = host_.polyMesh();
+    const auto& pl = host_.context().patches();
+    const label nInt = host_.context().nInternalFaces();
+    for (std::size_t i = 0; i < pl.size() && i < original.patches.size(); ++i) {
+        if (original.patches[i].type != "zeroGradient") continue;
+        for (const Patch& q : mesh.patches) {
+            if (q.name != pl[i].name) continue;
+            for (label j = 0; j < q.size && j < pl[i].size; ++j)
+                b[static_cast<std::size_t>(pl[i].start - nInt + j)] =
+                    y[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q.start + j)])];
+        }
+    }
+    out.internal().assign(y);
+    out.boundary().assign(b);
+}
+
+void ColumnAverage::execute() {
+    for (Item& it : items_) {
+        if (const fv::volScalarField* x = scalarField(it.field)) {
+            if (!it.s) {
+                it.original = readStartField(it.field);
+                it.s = std::make_unique<fv::volScalarField>(host_.context(), it.result, scalar(0), "calculated");
+                publish(*it.s, &it.original.dimensions);
+            }
+            average(*x, *it.s, it.original);
+        } else if (const fv::volVectorField* x = vectorField(it.field)) {
+            if (!it.v) {
+                it.original = readStartField(it.field);
+                it.v = std::make_unique<fv::volVectorField>(host_.context(), it.result, Vec3{}, "calculated");
+                publish(*it.v, &it.original.dimensions);
+            }
+            average(*x, *it.v, it.original);
+        } else {
+            throw std::runtime_error("function object " + name_ + ": field " + it.field + " not found");
+        }
+    }
+}
+
+void ColumnAverage::write() {
+    for (const Item& it : items_) {
+        if (it.s) writeField(solvers::toFieldData(*it.s, it.original));
+        if (it.v) writeField(solvers::toFieldData(*it.v, it.original));
+    }
+}
+
+}  // namespace vela::functionObjects
+

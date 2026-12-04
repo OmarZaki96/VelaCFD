@@ -563,6 +563,13 @@ for scheme in Euler backward; do
     zg { type zeroGradient; libs (\"libfieldFunctionObjects.so\"); fields (p U); writeControl writeTime; }
     si { type surfaceInterpolate; libs (\"libfieldFunctionObjects.so\"); fields ((p pf) (U Uf)); writeControl writeTime; }
     fl { type flux; libs (\"libfieldFunctionObjects.so\"); field U; writeControl writeTime; }
+    cu1 { type Curle; libs (\"libfieldFunctionObjects.so\"); patches (movingWall); c0 340; writeControl writeTime; }
+    cu2
+    {
+        type Curle; libs (\"libfieldFunctionObjects.so\"); patches (movingWall fixedWalls); c0 300; result C2;
+        executeControl timeStep; executeInterval 3;
+    }
+    et { type energyTransport; libs (\"libsolverFunctionObjects.so\"); field s; phases (); Cp 1000; kappa 0.5; rhoInf 2; Prt 0.85; }
     probesWall
     {
         type patchProbes; libs (\"libsampling.so\"); patches (movingWall fixedWalls); fields (p U);
@@ -590,12 +597,12 @@ for scheme in Euler backward; do
     }"
     rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
     (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityDdt_$scheme: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
-    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux, patchProbes"
+    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux, patchProbes, Curle, energyTransport"
     if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
         m=magSqr && [ "$mag" = true ] && m=mag
         for t in 0.01 0.02; do
             python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-9 'ddt(U)' 'ddt(p)' "$m(ddt(p))" \
-                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' || fail=1
+                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' Curle C2 s || fail=1
         done
         python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 --time 0.02 --patch-fields 'ddt(p)' "$m(ddt(p))" pf \
             || fail=1
@@ -670,7 +677,8 @@ fi
 # fieldCoordinateSystemTransform, processorField, removeRegisteredObject,
 # proudmanAcousticPower, fluxSummary (faceZone flip maps, directions),
 # surfaceDistance (two objects share one field), blendingFactor,
-# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary).
+# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary),
+# valueAverage (of fieldMinMax and surfaceFieldValue results, with a window).
 pm="$WORK/pitzDailyMod"
 newCase "$WORK/pitzDaily" "$pm"
 for t in 5 10; do mkdir -p "$pm/$t" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/$t/$f" "$pm/$t/"; done; done
@@ -699,17 +707,26 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     nw2 { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((k kN)); patches ("(upper|lower)Wall" outlet); distance 0.01; }
     sf { type streamFunction; libs ("libfieldFunctionObjects.so"); }
     vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p k); format ascii; interpolate yes; writeIds yes; }
-    vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p UNear); internal false; patches (inlet "(upper|lower)Wall"); }'
+    vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p UNear); internal false; patches (inlet "(upper|lower)Wall"); }
+    vavg1 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U)) bogus); window 1; }
+    mmv { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (p U); }
+    vavg2 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U))); }
+    svv { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation areaAverage; fields (p U); writeFields false; }
+    vavg3 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject svv; fields (areaAverage(outlet,p) areaAverage(outlet,U)); }
+    rnd1 { type randomise; libs ("libfieldFunctionObjects.so"); field U; magPerturbation 0.1; }
+    rnd2 { type randomise; libs ("libfieldFunctionObjects.so"); field k; magPerturbation 0.01; }
+    ca1 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (inlet); fields (p U); }
+    ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
-echo "== pitzDaily limitFields, reference, momentum (-postProcess)"
+echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage (-postProcess)"
 if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vela/log.vela" 2>&1; then
     python3 "$HERE/compare_postprocessing.py" "${pm}_vela" "$pm" 1e-9 --time 10 \
         --patch-fields p U k 'reference(p)' 'reference(U)' pr 'reference(k)' UL U:Transformed p:Transformed \
         processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN || fail=1
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
         'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
-        streamFunction || fail=1
+        streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
     for d in vtk1 vtk2; do
         echo "  vtkWrite $d:"
         python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
@@ -717,6 +734,23 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     done
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
+fi
+
+# --- pitzDaily -postProcess: setFlow (mode function; v1912 scales the cells
+# and the flux but not the fixedValue patches, and reverses after
+# reverseTime).
+c="$WORK/pitzDailySetFlow"
+newCase "$WORK/pitzDaily" "$c"
+mkdir -p "$c/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$c/10/"; done
+setFunctions "$c" '    sf { type setFlow; libs ("libfieldFunctionObjects.so"); mode function; scale table ((0 1) (20 0.2)); reverseTime 3; velocity (1 2 0.5); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam -postProcess -latestTime > log.postProcess 2>&1) || { echo "pitzDailySetFlow: failed"; exit 1; }
+echo "== pitzDaily setFlow (-postProcess)"
+if "$BUILD/vela" -strict -postProcess -latestTime -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-12 --time 10 --patch-fields U phi || fail=1
+    python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/10" "$c/10" 1e-12 U phi || fail=1
+else
+    echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
 # --- pitzDaily SpalartAllmarasDDES (pisoFoam LES tutorial, fixed inlet):

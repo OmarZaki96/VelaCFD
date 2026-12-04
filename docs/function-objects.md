@@ -54,6 +54,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 | `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
+| `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -645,6 +646,49 @@ the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
 the vertex order OpenFOAM uses; polyhedral cells, field name patterns, the
 legacy format and parallel runs are refused.
+
+## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
+
+- `setFlow` (`mode function`, `scale` (Function1 of time, default 1),
+  `velocity` (vector Function1 of time), `reverseTime`): sets U in the cells
+  to `sign * scale(t) * velocity(t)` and its fixedValue patches to
+  `sign * velocity(t)` (not scaled, as v1912), and the flux to U.Sf on
+  every face; `sign` is -1 after `reverseTime`. Writes U and phi. The
+  rotating and vortex modes are refused: v1912 computes them with a wrong
+  position vector. Incompressible solvers; validated with `-postProcess`.
+- `valueAverage` (`functionObject`, `fields`, `window`, default no window,
+  `resetOnRestart`): running time averages of the named results of another
+  function object (`max(p)`, `min(p)`, `max(mag(U))` of fieldMinMax,
+  `areaAverage(outlet,p)` of surfaceFieldValue, `volAverage(p)` of
+  volFieldValue, ...) in `valueAverage.dat`; a result that does not exist
+  is written `n/a`. With a window the weight of the new value is
+  dt/window once the window is full, else dt over the time averaged. Vector
+  results are rounded to `writePrecision` digits first, as v1912.
+- `writeDictionary` (`dictionaries`): logs the dictionaries it monitors;
+  nothing is written.
+- `Curle` (`patches`, `c0`, `result`, default `Curle`): the far-field
+  Curle acoustic pressure `r.dF/dt / (4 pi c0 |r|^2)`, with F the sum of
+  p Sf over the patches and r measured from their area-weighted centre,
+  as v1912 (it has no near-field term). dF/dt uses the ddt scheme (Euler
+  or backward) on old values of p that start when first asked for, so the
+  first value is zero, and it is zero with `-postProcess` and in steady
+  runs, as v1912.
+- `randomise` (`field`, `magPerturbation`): `<field>Random` (v1912 ignores
+  `result`), the field plus `magPerturbation` times a random unit
+  direction in each cell (a sign for scalars). The random numbers are
+  those of v1912 (a drand48 generator seeded 1234567 at every execution),
+  so the result is identical to OpenFOAM's.
+- `columnAverage` (`patches`, `fields`): `<name>:columnAverage(<field>)`,
+  the arithmetic mean over each column of cells extruded from a patch face
+  (found by walking to the opposite face of each cell up to the boundary).
+  Cells in no column count to the first column, as v1912. Needs a mesh
+  layered from the patches (else refused); serial runs only.
+- `energyTransport` (`field`, default T, `Cp`, `kappa`, `rhoInf`, `Prt`,
+  `phases ()`): solves `rhoCp (ddt(T) + div(phi, T)) - laplacian(kappa +
+  rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.
+  Single phase, incompressible, transient runs without relaxation of T;
+  steady or relaxed runs are refused (v1912's relaxed solve differs from
+  this form in a way not reproduced yet), as are phases and fvOptions.
 
 ## writeObjects
 

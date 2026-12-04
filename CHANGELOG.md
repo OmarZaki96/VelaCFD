@@ -318,6 +318,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`,
   `streamFunction` and `vtkWrite` function objects, validated against
   OpenFOAM v1912 (fluxSummary tables and vtkWrite files identical).
+- `setFlow` (function mode), `valueAverage`, `writeDictionary`, `Curle`,
+  `randomise`, `columnAverage` and `energyTransport` (transient, single
+  phase) function objects, validated against OpenFOAM v1912 (randomise
+  and columnAverage fields identical).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -495,6 +499,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
 - `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the

@@ -308,6 +308,11 @@ void FieldMinMax::write() {
         results.push_back(r);
     }
 
+    for (const Result& r : results) {
+        auto vals = [&](const Vec3& v) { return r.vector ? std::vector<double>{v.x, v.y, v.z} : std::vector<double>{v.x}; };
+        namedResults_["min(" + r.name + ")"] = vals(r.mn);
+        namedResults_["max(" + r.name + ")"] = vals(r.mx);
+    }
     std::ostream& log = host_.log();
     DatFile& file = this->file("fieldMinMax");
     if (!headerWritten_) {
@@ -1070,6 +1075,10 @@ void SurfaceFieldValue::write() {
     }
     results_.clear();
     for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.nc)});
+    for (const auto& o : outs) {
+        namedResults_[operation_ + "(" + region_.substr(region_.find(' ') + 1) + "," + o.field + ")"] =
+            std::vector<double>(o.v, o.v + o.nc);
+    }
     file.time(host_.timeName());
     for (const auto& o : outs) {
         if (o.nc == 1) {

@@ -11,6 +11,7 @@
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -76,6 +77,24 @@ private:
     std::unique_ptr<fv::volScalarField> s_;
     bool constantD_ = false;
     scalar D_ = 0, alphaD_ = 1, alphaDt_ = 1;
+    label nCorr_ = 0;
+};
+
+// energyTransport (single phase, incompressible): rhoCp (ddt(T) +
+// div(phi, T)) - laplacian(kappa + rhoCp nut/Prt, T) = 0 with rhoCp =
+// rhoInf Cp, solved like scalarTransport.
+class EnergyTransport : public FunctionObject {
+public:
+    EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "energyTransport"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    std::string fieldName_, phiName_, schemesField_;
+    io::FieldData data_;
+    std::unique_ptr<fv::volScalarField> s_;
+    scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
     label nCorr_ = 0;
 };
 
@@ -914,6 +933,122 @@ private:
     std::vector<std::int32_t> conn_, offsets_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<std::pair<std::string, std::string>> series_;  // time, file
+};
+
+// setFlow (mode function): U = scale(t) velocity(t) in the cells, phi its
+// flux on every face, fixedValue patches set to velocity(t) (unscaled, with
+// the reverse sign), as OpenFOAM v1912. Reversed after reverseTime.
+class SetFlow : public FunctionObject {
+public:
+    SetFlow(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setFlow"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::unique_ptr<fv::Function1<scalar>> scale_;
+    std::unique_ptr<fv::Function1<Vec3>> velocity_;
+    double reverseTime_ = -1;
+    bool hasReverse_ = false;
+};
+
+// valueAverage: running averages of another function object's results
+// (fieldMinMax, surfaceFieldValue, volFieldValue), as OpenFOAM v1912:
+// mean = (1 - b) mean + b value with b = dt/Dt (Dt the summed time steps),
+// or dt/window once Dt - dt reaches the window.
+class ValueAverage : public FunctionObject {
+public:
+    ValueAverage(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "valueAverage"; }
+    void execute() override;
+    void write() override {}
+
+private:
+    std::string source_;
+    std::vector<std::string> fields_;
+    std::vector<std::vector<double>> means_;
+    double window_ = -1, Dt_ = 0;
+    bool headerWritten_ = false;
+};
+
+// writeDictionary: lists the monitored dictionaries in the log.
+// Curle: the compact-source Curle acoustic analogy pressure
+// p'(x) = r.dF/dt / (4 pi c0 |r|^2), r = x - x0, with F = sum of p Sf over
+// the patches and x0 their area-weighted centre (OpenFOAM v1912: only the
+// far-field term). dF/dt uses the ddt scheme on the old-time levels that
+// p gets when first asked for, so the first value is zero.
+class Curle : public FunctionObject {
+public:
+    Curle(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "Curle"; }
+    void execute() override;
+    void write() override;
+    void afterStep() override;
+
+private:
+    Vec3 force() const;
+    void compute();
+    std::vector<label> patchIds_;
+    double c0_ = 0;
+    std::string result_;
+    Vec3 x0_{};
+    Vec3 F0_{}, F00_{};
+    bool have0_ = false, have00_ = false;
+    std::unique_ptr<fv::volScalarField> field_;
+    io::DimensionSet dims_;
+};
+
+// randomise: <field>Random = field + magPerturbation * a random unit
+// direction per cell (2u - 1 normalised, u uniform in [0, 1) from a fresh
+// drand48 generator seeded 1234567 at every execution, each u from two
+// 31-bit draws), as OpenFOAM v1912. Boundary values are copied.
+class Randomise : public FunctionObject {
+public:
+    Randomise(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "randomise"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, result_;
+    double mag_ = 0;
+    bool done_ = false;
+    io::DimensionSet dims_;
+    std::unique_ptr<fv::volScalarField> s_;
+    std::unique_ptr<fv::volVectorField> v_;
+};
+
+// columnAverage: the arithmetic mean of each field over the columns of
+// cells extruded from the patches' faces (walking to the face opposite the
+// one entered by until a boundary); cells in no column count to the first
+// one, as OpenFOAM v1912.
+class ColumnAverage : public FunctionObject {
+public:
+    ColumnAverage(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "columnAverage"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Item {
+        std::string field, result;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::FieldData original;
+    };
+    template <class T>
+    void average(const fv::VolField<T>& src, fv::VolField<T>& out, const io::FieldData& original) const;
+    std::vector<label> column_;
+    std::vector<double> count_;
+    std::vector<Item> items_;
+};
+
+class WriteDictionary : public FunctionObject {
+public:
+    WriteDictionary(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "writeDictionary"; }
+    void execute() override {}
+    void write() override {}
 };
 
 // surfaceDistance: the distance from cell and boundary face centres to the
