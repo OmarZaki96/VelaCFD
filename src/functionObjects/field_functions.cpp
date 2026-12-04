@@ -902,4 +902,35 @@ void VelocityGradientField::write() {
     }
 }
 
+// ============================================================== readFields
+
+ReadFields::ReadFields(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    const io::Case& c = host.caseRef();
+    const std::string& t = host.startTimeName();
+    fv::FieldRegistry& reg = host.context().registry();
+    for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
+        if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
+        const io::FieldData data = c.readField(f, t);
+        if (data.className == "volScalarField") {
+            scalars_.push_back(
+                std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));
+            reg.add(*scalars_.back());
+        } else if (data.className == "volVectorField") {
+            vectors_.push_back(std::make_unique<fv::volVectorField>(solvers::makeVolField<Vec3>(host.context(), data)));
+            reg.add(*vectors_.back());
+        } else {
+            io::refuse("functionObjects", "functions/" + name_ + ": readFields of " + data.className + " " + f +
+                                              " is not supported (volScalarField and volVectorField are)");
+        }
+        host.log() << "readFields " << name_ << ": reading " << data.className << " " << f << "\n";
+    }
+}
+
+ReadFields::~ReadFields() {
+    fv::FieldRegistry& reg = host_.context().registry();
+    for (const auto& f : scalars_) reg.remove(f->name());
+    for (const auto& f : vectors_) reg.remove(f->name());
+}
+
 }  // namespace vela::functionObjects

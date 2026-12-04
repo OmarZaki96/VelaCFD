@@ -17,7 +17,9 @@ equations of the RAS models:
    under-relaxed,
 2. constraints are applied to the relaxed equation,
 3. corrections are applied to the solved field (for `U`: after the momentum
-   predictor and after each pressure correction).
+   predictor and after each pressure correction). After a `meanVelocityForce`
+   correction the velocity boundary values are re-evaluated, as OpenFOAM
+   does.
 
 Options are not applied to the pressure equation (OpenFOAM does not either)
 or to `scalarTransport` function objects (refused there).
@@ -39,10 +41,14 @@ or to `scalarTransport` function objects (refused there).
 | `scalarSemiImplicitSource`, `vectorSemiImplicitSource` | keys of `injectionRateSuSp` | `field (Su Sp)`: adds `Su + Sp*psi` (implicit where `Sp > 0`), divided by the selection volume with `volumeMode absolute`, per unit volume with `specific` |
 | `scalarFixedValueConstraint`, `vectorFixedValueConstraint` | keys of `fieldValues` | fixes the field to the value in the selected cells |
 | `meanVelocityForce` | `fields (U)` | uniform pressure gradient along `Ubar` that drives the volume-averaged velocity to `|Ubar|` (`relaxation`, default 1); reads and writes `<time>/uniform/<name>Properties` (`gradient`) and logs `Pressure gradient source: ...` |
+| `patchMeanVelocityForce` | `fields (U)` | as `meanVelocityForce`, with the velocity averaged over the faces of `patch` (area-weighted) |
 | `limitVelocity` | `U` (keyword `U`) | scales the velocity down to `max` in the selected cells (and on non-fixed boundary faces with `selectionMode all`) |
 | `velocityDampingConstraint` | `UNames` or `U` | adds `V^(2/3) (|U| - UMax)` to the diagonal where `|U| > UMax`; logs the number of damped cells |
 | `explicitPorositySource` | `UNames` / `U` | porosity with `selectionMode cellZone` and `type DarcyForchheimer` (`d`, `f`), `fixedCoeff` (`alpha`, `beta`) or `powerLaw` (`C0`, `C1`) in `<model>Coeffs`, with an optional `coordinateSystem` (cartesian, `axes` rotation from two of `e1`, `e2`, `e3`); negative resistances become `-value * max component` |
 | `actuationDiskSource` | `fields` | thrust `2 A (n.U_up)^2 a (1 - a)`, `a = 1 - Cp/Ct`, along the disk normal `diskDir`, `U_up` the velocity in the cell containing `upstreamPoint`, shared among the disk cells by volume |
+| `radialActuationDiskSource` | `fields` | thrust `2 A a (1 - a)` with the radial distribution `coeffs (c0 c1 c2)`: cell share `(V_c/V) (c0 + c1 r^2 + c2 r^4) / (c0 + c1 R^2/2 + c2 R^4/3)`, `r` the distance from the mean of the disk cell centres and `R` its largest value; as in OpenFOAM v1912 the force is `-|U_up| (n_x U_x, n_y U_y, n_z U_z)` times that, `U_up` the upstream velocity |
+| `buoyancyForce` | `fields (U)` | adds the gravity of `constant/g` to every cell |
+| `acousticDampingSource` | `fields (U)` | adds `-w f (U - URef)` (`frequency f`, `w` default 20); in the selected cells the rate is blended by a cosine ramp from 0 within `radius1` of `origin` to 1 beyond `radius2`, and every other cell takes the full rate (as OpenFOAM v1912). `URef` names a field loaded by a `readFields` function object |
 | `rotorDisk` | `fields` | blade-element rotor: `nBlades`, `rpm`, `tipEffect`, `inletFlowType` (`local`, `fixed` with `inletVelocity`, `surfaceNormal` with `inletNormalVelocity`), `geometryMode` (`specified`: `origin`, `axis`, `refDirection`; `auto`: from the zone, oriented by `pointAbove`), `flapCoeffs`, `trimModel fixedTrim`, blade sections `blade { data ((profile (radius twist chord)) ...) }`, profiles `lookup` (`data ((AOA Cd Cl) ...)`, degrees) and `series` (`CdCoeffs`, `ClCoeffs`); writes the force per unit volume as `<name>:rotorForce` and logs the angle-of-attack range and effective drag and lift |
 | `scalarCodedSource`, `vectorCodedSource` | `fields` | C++ in `codeAddSup`, `codeSetValue` (or `codeConstrain`) and `codeCorrect`, compiled at run time ([coded.md](coded.md)) |
 

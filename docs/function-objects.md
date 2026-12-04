@@ -44,6 +44,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
+| `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,

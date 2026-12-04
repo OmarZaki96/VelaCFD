@@ -334,8 +334,19 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {
-    return {"Q",         "fieldAverage",    "fieldMinMax", "forceCoeffs",       "forces",    "probes",
-            "residuals", "scalarTransport", "solverInfo",  "surfaceFieldValue", "vorticity", "wallShearStress",
+    return {"Q",
+            "fieldAverage",
+            "fieldMinMax",
+            "forceCoeffs",
+            "forces",
+            "probes",
+            "readFields",
+            "residuals",
+            "scalarTransport",
+            "solverInfo",
+            "surfaceFieldValue",
+            "vorticity",
+            "wallShearStress",
             "yPlus"};
 }
 
@@ -355,6 +366,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     return nullptr;
 }

@@ -326,6 +326,13 @@ void meanVelocitySums(const FvView v, const CellSelection& sel, const Vec3* U, c
         });
 }
 
+// Area-weighted sums over patch faces [start, start + n) of flowDir.U_b.
+void patchMeanVelocitySums(const FvView v, label start, label n, const Vec3* Ub, Vec3 dir, scalar& sumU, scalar& sumA) {
+    const label b0 = start - v.m.nInternalFaces;
+    sumU = parallel_sum_global<scalar>(n, VELA_LAMBDA(label k) { return dot(dir, Ub[b0 + k]) * v.m.magSf[start + k]; });
+    sumA = parallel_sum_global<scalar>(n, VELA_LAMBDA(label k) { return v.m.magSf[start + k]; });
+}
+
 void meanVelocityCorrectKernel(const CellSelection& sel, Vec3* U, const scalar* rAU, Vec3 dir, scalar dGradP) {
     const label* cells = sel.dev.data();
     parallel_for(
@@ -492,6 +499,14 @@ public:
             throw std::runtime_error(coeffs().path() + "/fields: meanVelocityForce applies to one field");
         setFieldNames(std::move(names));
         Ubar_ = coeffs().get<Vec3>("Ubar");
+        if (type_ == "patchMeanVelocityForce") {
+            // The mean velocity is taken over a patch (area-weighted).
+            const std::string pn = coeffs().get<std::string>("patch");
+            const auto& ps = host.ctx.patches();
+            for (std::size_t i = 0; i < ps.size(); ++i)
+                if (ps[i].name == pn) patchi_ = static_cast<label>(i);
+            if (patchi_ < 0) throw std::runtime_error(coeffs().path() + "/patch: cannot find patch " + pn);
+        }
         coeffs().readIfPresent("relaxation", relaxation_);
         flowDir_ = Ubar_ / mag(Ubar_);
         const fs::path props = fs::path(host.caseDir) / host.startTime / "uniform" / (name_ + "Properties");
@@ -517,10 +532,17 @@ public:
         if (!haveRAU_) return;
         scalar sumU = 0, sumR = 0;
         meanVelocitySums(host_.ctx.view(), sel_, U.internal().data(), rAU_.data(), flowDir_, sumU, sumR);
-        const scalar magUbarAve = sumU / sel_.V;
+        scalar magUbarAve = sumU / sel_.V;
+        if (patchi_ >= 0) {
+            const auto& pt = host_.ctx.patches()[patchi_];
+            scalar sumA = 0;
+            patchMeanVelocitySums(host_.ctx.view(), pt.start, pt.size, U.boundary().data(), flowDir_, sumU, sumA);
+            magUbarAve = sumU / sumA;
+        }
         const scalar rAUave = sumR / sel_.V;
         dGradP_ = relaxation_ * (mag(Ubar_) - magUbarAve) / rAUave;
         meanVelocityCorrectKernel(sel_, U.internal().data(), rAU_.data(), flowDir_, dGradP_);
+        U.correctBoundaryConditions();  // as OpenFOAM: boundary values follow the corrected cells
         const scalar gradP = gradP0_ + dGradP_;
         host_.log << "Pressure gradient source: uncorrected Ubar = " << fmtNum(host_, magUbarAve)
                   << ", pressure gradient = " << fmtNum(host_, gradP) << "\n";
@@ -541,6 +563,7 @@ private:
     CellSelection sel_;
     Vec3 Ubar_, flowDir_;
     scalar relaxation_ = 1, gradP0_ = 0, dGradP_ = 0;
+    label patchi_ = -1;  // patchMeanVelocityForce
     Array<scalar> rAU_;
     bool haveRAU_ = false;
 };
@@ -550,12 +573,22 @@ private:
 // ============================================================== list
 
 std::vector<std::string> supportedFvOptionTypes() {
-    return {"scalarSemiImplicitSource",   "vectorSemiImplicitSource",
-            "scalarFixedValueConstraint", "vectorFixedValueConstraint",
-            "meanVelocityForce",          "limitVelocity",
-            "velocityDampingConstraint",  "explicitPorositySource",
-            "actuationDiskSource",        "rotorDisk",
-            "scalarCodedSource",          "vectorCodedSource"};
+    return {"scalarSemiImplicitSource",
+            "vectorSemiImplicitSource",
+            "scalarFixedValueConstraint",
+            "vectorFixedValueConstraint",
+            "meanVelocityForce",
+            "patchMeanVelocityForce",
+            "limitVelocity",
+            "velocityDampingConstraint",
+            "explicitPorositySource",
+            "actuationDiskSource",
+            "radialActuationDiskSource",
+            "rotorDisk",
+            "buoyancyForce",
+            "acousticDampingSource",
+            "scalarCodedSource",
+            "vectorCodedSource"};
 }
 
 FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
@@ -594,7 +627,7 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
             o = std::make_unique<LimitVelocity>(n, type, d, host_);
         } else if (type == "velocityDampingConstraint") {
             o = std::make_unique<VelocityDampingConstraint>(n, type, d, host_);
-        } else if (type == "meanVelocityForce") {
+        } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
         } else {
             o = makeSourceOption(n, type, d, host_);

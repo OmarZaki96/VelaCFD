@@ -15,6 +15,10 @@
 #                 negative-resistance rule) and actuationDiskSource
 #   meanVelocity  meanVelocityForce in pimpleFoam (outer and PISO correctors),
 #                 including its uniform/<name>Properties gradient and a restart
+#   patchMeanVelocity  patchMeanVelocityForce (mean over the outlet patch)
+#   buoyancy      buoyancyForce with constant/g
+#   radialDisk    radialActuationDiskSource (tilted disk, strong radial terms)
+#   acousticDamping  acousticDampingSource on a cellZone, URef from readFields
 #   rotorDisk     rotorDisk: lookup and series profiles, flap and fixedTrim,
 #                 specified geometry, local inflow, the written force field
 #   rotorDiskAuto rotorDisk: automatic geometry, surface-normal inflow
@@ -46,6 +50,17 @@ done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== OpenFOAM: $(command -v simpleFoam), tutorials: $TUT, work dir: $WORK"
 
+# The Ubuntu v1912 package aborts on controlDict function objects
+# (dictionary::digest); see tests/functionObjects/openfoam_validation.sh.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 fd() { foamDictionary "$@" >/dev/null; }
 H='FoamFile { version 2.0; format ascii; class dictionary; object dict; }'
 
@@ -214,6 +229,51 @@ momentumSource { type meanVelocityForce; active yes;
 EOF
 cases+=("meanVelocity|0.05|constant/fvOptions|s/Ubar (1.1 0.05 0)/Ubar (1.1011 0.05 0)/|U p phi")
 
+# patchMeanVelocityForce: the same with the mean velocity over the outlet.
+c2="$WORK/patchMeanVelocity"
+rm -rf "$c2" && cp -r "$c" "$c2"
+cat > "$c2/constant/fvOptions" <<EOF
+$H
+momentumSource { type patchMeanVelocityForce;
+    patchMeanVelocityForceCoeffs { selectionMode all; fields (U); Ubar (1.1 0 0); patch outlet; relaxation 0.8; } }
+EOF
+cases+=("patchMeanVelocity|0.05|constant/fvOptions|s/Ubar (1.1 0 0)/Ubar (1.1011 0 0)/|U p phi")
+
+# --- buoyancyForce and radialActuationDiskSource ---------------------------------------
+c="$WORK/buoyancy"
+channel "$c" 24 8 8 1 0.25 0.25
+printf '%s\ndimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0.5);\n' \
+    "${H/class dictionary; object dict/class uniformDimensionedVectorField; object g}" > "$c/constant/g"
+printf '%s\nbuoy { type buoyancyForce; fields (U); }\n' "$H" > "$c/constant/fvOptions"
+cases+=("buoyancy|5|constant/g|s/-9.81/-9.82/|U p phi")
+
+c="$WORK/radialDisk"
+channel "$c" 24 8 8 1 0.25 0.25
+topo "$c" "$diskSet"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+disk { type radialActuationDiskSource; selectionMode cellSet; cellSet diskSet; fields (U);
+    diskDir (1 0.1 0); Cp 0.386; Ct 0.58; diskArea 0.05; upstreamPoint (0.4 0.1 0.1); coeffs (0.1 40 300); }
+EOF
+cases+=("radialDisk|5|constant/fvOptions|s/coeffs (0.1 40 300)/coeffs (0.1 40 300.3)/|U p phi")
+
+# --- acousticDampingSource (URef loaded by a readFields function object) ------------------
+c="$WORK/acousticDamping"
+channel "$c" 24 8 8 1 0.25 0.25
+topo "$c" '{ name dampSet; type cellSet; action new; source boxToCell; sourceInfo { box (0.25 0 0) (1 0.25 0.25); } }' \
+    '{ name dampZone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set dampSet; } }'
+sed 's/object U;/object URef;/; s/internalField uniform (1 0 0)/internalField uniform (0.7 0.2 0.1)/' \
+    "$c/0/U" > "$c/0/URef"
+cat >> "$c/system/controlDict" <<'EOF'
+functions { readURef { type readFields; libs ("libfieldFunctionObjects.so"); fields (URef); } }
+EOF
+cat > "$c/constant/fvOptions" <<EOF
+$H
+damping { type acousticDampingSource; selectionMode cellZone; cellZone dampZone; fields (U);
+    frequency 2; w 15; URef URef; origin (0.2 0.1 0.1); radius1 0.2; radius2 0.6; }
+EOF
+cases+=("acousticDamping|5|constant/fvOptions|s/radius2 0.6/radius2 0.6006/|U p phi")
+
 # --- rotor disk ----------------------------------------------------------------------
 rotorBox() {  # dir
     local d=$1
@@ -328,7 +388,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1

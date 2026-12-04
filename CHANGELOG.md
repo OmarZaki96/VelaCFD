@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvOptions `patchMeanVelocityForce`, `radialActuationDiskSource`,
+  `buoyancyForce` and `acousticDampingSource`, and the `readFields`
+  function object (volume scalar and vector fields, e.g. the `URef` of
+  acoustic damping), each validated against OpenFOAM v1912 with a must-fail
+  control.
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).
@@ -55,6 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `meanVelocityForce` re-evaluates the velocity boundary values after its
+  correction, as OpenFOAM does; this matters when the selection touches a
+  boundary.
 - `mixed` velocity conditions are no longer assignable in the pressure
   equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
   velocity now matches OpenFOAM to round-off instead of about 1%. This also
