@@ -50,6 +50,7 @@ public:
     fv::surfaceScalarField pRghFaceForce() const override;
     void alphaCourantNumber(scalar& mean, scalar& max) const override;
     void logPhaseFractions(const Array<scalar>& sumAlpha);
+    void initMultiphaseFields();
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -71,7 +72,6 @@ private:
         std::vector<std::map<std::pair<std::string, std::string>, ThetaProps>> theta;
     };
     void readMultiphase();
-    void initMultiphaseFields();
     scalar sigma(label i, label j) const;
 
     std::vector<Phase> phases_;
