@@ -27,10 +27,17 @@ public:
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
+    // Pressure in Pa (variable-density solvers such as interFoam):
+    // p0 - 0.5 rho |U|^2 on inflow, rho from the field named by the
+    // condition's `rho` entry (default rho). OpenFOAM selects this form
+    // from the field's dimensions; the solver calls it for such fields.
+    void useDensity();
+    const std::string& rhoName() const { return rhoName_; }
 
 private:
     Array<scalar> p0_;
-    std::string UName_, phiName_;
+    std::string UName_, phiName_, rhoName_ = "rho";
+    bool density_ = false;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
@@ -41,6 +48,9 @@ class PressureInletOutletVelocityPatchField : public PatchField<Vec3> {
 public:
     PressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     std::string type() const override { return "pressureInletOutletVelocity"; }
+    // As OpenFOAM's directionMixed base: counts as fixing the value (flux
+    // correction coupling, pressure reference decisions).
+    bool fixesValue() const override { return true; }
     bool initialValueFromFile() const override { return false; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;

@@ -93,6 +93,15 @@ void totalPressureKernel(label n, const scalar* p0, const scalar* phi, const Vec
     parallel_for(n, VELA_LAMBDA(label i) { rv[i] = p0[i] - (phi[i] < 0 ? scalar(0.5) * magSqr(Ub[i]) : scalar(0)); });
 }
 
+// p0 - 0.5 rho (1 - pos0(phi)) |U|^2 (pressure in Pa).
+void totalPressureRhoKernel(label n, const scalar* p0, const scalar* phi, const Vec3* Ub, const scalar* rho,
+                            scalar* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            rv[i] = p0[i] - scalar(0.5) * rho[i] * (scalar(1) - (phi[i] >= 0 ? scalar(1) : scalar(0))) * magSqr(Ub[i]);
+        });
+}
+
 void inflowIndicatorKernel(label n, const scalar* phi, scalar* w) {
     parallel_for(n, VELA_LAMBDA(label i) { w[i] = phi[i] < 0 ? scalar(1) : scalar(0); });
 }
@@ -225,10 +234,18 @@ TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label pat
     toDevice(p0_, readPatchValues<scalar>(*spec.dict, "p0", size_), size_);
     UName_ = word(*spec.dict, "U", "U");
     phiName_ = word(*spec.dict, "phi", "phi");
+    rhoName_ = word(*spec.dict, "rho", "rho");
 }
+
+void TotalPressurePatchField::useDensity() { density_ = true; }
 
 void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
+    if (density_) {
+        totalPressureRhoKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_),
+                               patchValues(rhoName_), refValue().data());
+        return;
+    }
     totalPressureKernel(size_, p0_.data(), patchFlux(args, phiName_), patchVectorValues(UName_), refValue().data());
 }
 

@@ -117,6 +117,9 @@ public:
     std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
+    // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
+    // the boundary fluxes balance (pressure without a fixed level).
+    void adjustPhi(fv::surfaceScalarField& phiHbyA);
     // One pressure correction (pEqn.H of simpleFoam / pimpleFoam).
     void correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
 
@@ -156,8 +159,24 @@ public:
     std::string num(double x) const;
 
 protected:
+    // Set-up variants for solvers built on this class.
+    struct Setup {
+        // The solved pressure field: p, or p_rgh (interFoam).
+        std::string pressureName = "p";
+        // transportProperties describes two phases (interFoam): the derived
+        // solver reads it and supplies the viscous stress; only laminar flow.
+        bool twoPhase = false;
+    };
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         const Setup& setup);
+    // Further scalar fields for function objects and boundary conditions.
+    virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Further fields written at write times.
+    virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
+
     class SolverServices;
     class FunctionObjectHost;
+    Setup setup_;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;

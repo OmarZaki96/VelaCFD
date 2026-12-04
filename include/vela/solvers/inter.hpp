@@ -1,0 +1,113 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Two incompressible, isothermal, immiscible fluids with a volume-of-fluid
+// interface (OpenFOAM interFoam), on a static mesh:
+//
+//  * phase fraction alpha.<phase1> transported with the volumetric flux
+//    plus an interface compression flux cAlpha |phi/|Sf|| nHatf alpha
+//    (1 - alpha), kept bounded by MULES (explicit, or the semi-implicit
+//    MULESCorr form: implicit upwind predictor + limited correction), with
+//    optional sub-cycles;
+//  * mixture rho = alpha1 rho1 + alpha2 rho2, viscosity from the phases'
+//    dynamic viscosities (laminar);
+//  * surface tension sigma K grad(alpha) with K = -div(nHatf) (continuum
+//    surface force), gravity through p_rgh = p - rho g.h, both included in
+//    the face fluxes so that a still interface stays still;
+//  * PISO/PIMPLE pressure-velocity coupling on p_rgh.
+//
+// Every field stays on the device; see docs/multiphase.md for the mapping to
+// OpenFOAM and the settings that are refused.
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/mules.hpp"
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+class InterSolver : public IncompressibleSolver {
+public:
+    InterSolver(const std::string& caseDir, std::ostream& log);
+    ~InterSolver() override;
+
+    int run() override;
+    // One time step (all outer and pressure correctors), after the time
+    // increment.
+    void step();
+
+    // Access for tests.
+    const fv::volScalarField& alpha1() const { return *alpha1_; }
+    const fv::volScalarField& rho() const { return *rho_; }
+    // Static pressure p = p_rgh + rho g.h (p() is p_rgh).
+    const fv::volScalarField& pStatic() const { return *pStatic_; }
+    const fv::surfaceScalarField& rhoPhi() const { return *rhoPhi_; }
+    // Interface curvature.
+    const fv::volScalarField& K() const { return *K_; }
+    scalar phaseVolume() const;  // sum(alpha1 V)
+
+    // Building blocks. Public because nvcc does not allow device lambdas in
+    // private or protected member functions.
+
+    // alphaEqnSubCycle.H: the phase-fraction equation (with sub-cycles),
+    // then rho and the mixture properties.
+    void solveAlpha(bool finalIter);
+    // One alphaEqn.H with time step dt; returns the mass flux of the step.
+    void alphaEqn(scalar dt, bool finalIter);
+    // Viscosity (nu, rho*nu) and interface normal / curvature from alpha1.
+    void correctMixture();
+    void correctInterface();
+    void updateRho();
+    // Surface tension minus gravity face force (per unit area):
+    // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
+    fv::surfaceScalarField faceForce() const;
+    std::unique_ptr<fv::fvVectorMatrix> assembleUEqn(bool finalIter);
+    void solveUEqn(fv::fvVectorMatrix& UEqn, bool finalIter);
+    void correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // p = p_rgh + rho gh (with the reference level), p_rgh from p.
+    void updatePressure(bool setReferenceLevel);
+    // CorrectPhi at start-up: makes phi divergence free with pcorr.
+    void correctPhiInitial();
+    void alphaCourantNumber(scalar& mean, scalar& max) const;
+    void setDeltaT(bool initial);
+    scalar cellValue(const fv::volScalarField& f, label cell) const;
+    void logPhaseFraction();
+    void continuityErrors();
+    // Fields of the start-up (createFields.H, createAlphaFluxes.H).
+    void initFields();
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    void readProperties();
+    void checkSupport();
+
+    // Phases.
+    std::string phase1_, phase2_;
+    scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
+    Vec3 g_{};
+    scalar hRef_ = 0;
+
+    // Alpha controls (fvSolution/solvers/alpha.<phase1>).
+    label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
+    bool MULESCorr_ = false, alphaApplyPrevCorr_ = false;
+    scalar cAlpha_ = 0, icAlpha_ = 0, scAlpha_ = 0;
+    fv::mules::Controls mulesControls_;
+    scalar deltaN_ = 0;
+
+    io::FieldData alpha1data_;
+    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, gh_, K_;
+    std::unique_ptr<fv::surfaceScalarField> ghf_, rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
+    Array<scalar> rho0_;  // rho at the start of the time step
+    // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).
+    Array<scalar> alphaOld_, alphaStepOld_;
+    bool hasAlphaPhiCorr0_ = false;
+    bool restartAlphaPhi_ = false;
+};
+
+}  // namespace vela::solvers

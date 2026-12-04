@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Two-phase volume-of-fluid flow: `interFoam` cases run with `vela`
+  (laminar). Alpha transport with interface compression, kept bounded by
+  MULES (explicit, or semi-implicit with `MULESCorr`), with alpha
+  sub-cycling. Also mixture properties, surface tension (continuum surface
+  force) and `p_rgh` with gravity under PISO/PIMPLE, plus `maxAlphaCo`
+  time-step control. Validated against OpenFOAM v1912 on damBreak and four
+  variants, with must-fail and determinism gates (docs/multiphase.md).
+  `totalPressure` now uses `rho` in cases where pressure is in Pa.
 - Decomposed runs are faster: GAMG gathers its coarse levels onto every
   process once they are small (processor agglomeration,
   `VELA_GAMG_AGGLOMERATE_CELLS`), matrix products overlap the halo

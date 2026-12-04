@@ -9,6 +9,7 @@ only scalar residuals and diagnostics are copied to the host.
 |---|---|---|---|
 | `velaSimple` | `simpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`) | `SIMPLE` |
 | `velaPimple` | `pimpleFoam`, `pisoFoam` | transient PIMPLE; PISO with `nOuterCorrectors 1` | `PIMPLE` (or `PISO`) |
+| `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
