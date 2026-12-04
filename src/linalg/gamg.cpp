@@ -775,7 +775,7 @@ VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& 
 // Coarsest levels up to this size are eliminated in shared memory: the
 // elimination is a long chain of dependent steps, each waiting for global
 // memory otherwise. Same operations in the same order either way.
-constexpr label maxSharedInverse = 40;
+[[maybe_unused]] constexpr label maxSharedInverse = 40;
 
 void invertOnDevice(const DeviceInverse& Dg) {
     single_block(VELA_LAMBDA(const BlockContext& ctx) {
