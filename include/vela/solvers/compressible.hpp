@@ -173,6 +173,7 @@ protected:
     std::unique_ptr<thermo::FluidThermo> thermo_;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
+    bool writePhi_ = true;  // rhoCentralFoam does not write phi
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
     TimeLevels<scalar> rho0_, K0_, he0_, p0_;
