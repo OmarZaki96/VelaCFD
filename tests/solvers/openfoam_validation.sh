@@ -527,6 +527,13 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol dynamicKEqn
     case $model in kEqn | dynamicKEqn) fields="$fields k" ;; esac
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
 done
+# dynamicKEqn with the laplace test filter (laplaceCoeffs widthCoeff 24; with
+# 2 OpenFOAM itself blows up within 4 steps on this mesh).
+cs="$WORK/pitzDailyLES_dynamicKEqn_laplace"
+newCase "$WORK/pitzDailyLES_dynamicKEqn_cubeRootVol" "$cs"
+fd -entry LES/dynamicKEqnCoeffs/filter -set laplace "$cs/constant/turbulenceProperties"
+fd -entry LES/dynamicKEqnCoeffs/laplaceCoeffs -add "{ widthCoeff 24; }" "$cs/constant/turbulenceProperties"
+cases+=("pitzDailyLES_dynamicKEqn_laplace pisoFoam velaPimple 0.0002 U p phi nut k")
 
 # dynamicLagrangian on the same set-up: flm and fmm start uniform (zero
 # gradient on all patches) on the kEqn start, 20 OpenFOAM steps with the
@@ -559,6 +566,11 @@ for steps in 1 20; do
     fd -entry endTime -set "$t" "$cs/system/controlDict"
     fd -entry writeInterval -set "$steps" "$cs/system/controlDict"
 done
+# The laplace test filter, one step from the same start.
+cs="$WORK/pitzDailyLES_dynamicLagrangian_laplace"
+newCase "$WORK/pitzDailyLES_dynamicLagrangian_1" "$cs"
+fd -entry LES/dynamicLagrangianCoeffs -set "{ filter laplace; widthCoeff 24; theta 1.5; }" "$cs/constant/turbulenceProperties"
+cases+=("pitzDailyLES_dynamicLagrangian_laplace pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
 cases+=("pitzDailyLES_dynamicLagrangian_1 pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
 cases+=("pitzDailyLES_dynamicLagrangian_20 pisoFoam velaPimple 0.0002 U p phi")
 tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6

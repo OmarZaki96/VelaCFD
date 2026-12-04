@@ -437,9 +437,16 @@ upwind for R there.
   from the resolved field (Kim and Menon): KK = (filter(|U|^2) -
   |filter(U)|^2)/2, Ck from LL = dev(filter(UU) - filter(U)filter(U)) and
   MM = -2 delta sqrt(KK) filter(D), Ce from the filtered dissipation, both
-  clipped at 0. `filter simple` (the face-area weighted mean of the face
-  values over the cell's faces) is the only test filter so far; `laplace`
-  and `anisotropic` are refused, as are meshes with coupled patches. The
+  clipped at 0. The test filter is `filter simple` (the face-area weighted
+  mean of the face values over the cell's faces) or `filter laplace` (f +
+  laplacian(V^(2/3)/widthCoeff, f), with `widthCoeff` in `laplaceCoeffs` or
+  the model's coefficients; the coefficient is zero on boundary faces).
+  `anisotropic` is refused (in OpenFOAM v1912 its coefficient is infinite
+  in the empty direction of 2D meshes), as are meshes with coupled patches.
+  The outer filtering of Ck and Ce is always simple, as in OpenFOAM. The
+  laplace filter is an explicit diffusion step, so a small widthCoeff can
+  make it unstable (OpenFOAM's pitzDaily LES blows up within 4 steps with
+  widthCoeff 2). The
   filters run as cell gathers on the device; their boundary values follow
   OpenFOAM's (see the source for the rule), which matters next to walls and
   inlets.
@@ -678,6 +685,7 @@ in solver iteration paths do not hide discretisation differences:
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
+| pitzDaily LES, pisoFoam | laplace test filter (widthCoeff 24): dynamicKEqn 20 steps, dynamicLagrangian 1 step | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |
 | pitzDaily, simpleFoam, LRR and SSG | R = 2/3 k I from the k-epsilon non-uniform start, limitedLinear for R, LRR with wall reflection, and LRR with couplingFactor 0.5; 10 iterations | fields agree to about 1e-9 |
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |

@@ -7,7 +7,11 @@
 // interpolation form w (P - N) + N.
 #include "vela/models/les_filter.hpp"
 
+#include <cmath>
+#include <stdexcept>
+
 #include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela::models {
@@ -79,16 +83,66 @@ Array<T> boundaryFromCells(const fv::FvContext& ctx, const T* cells) {
     return out;
 }
 
-void checkLESFilter(const io::Dictionary& coeffs, const std::string& model) {
+LESFilter::LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, const io::Dictionary& coeffs,
+                     const std::string& model)
+    : kind_(Kind::Simple), ctx_(ctx), schemes_(schemes), simple_(ctx, model) {
     const auto filter = coeffs.get<std::string>("filter");
-    if (filter != "simple") {
-        io::refuse("LESfilter", model + ": LES filter '" + filter + "' is not supported yet (only simple)");
+    if (filter == "simple") return;
+    if (filter != "laplace") {
+        io::refuse("LESfilter", model + ": LES filter '" + filter +
+                                    "' is not supported (simple and laplace are; OpenFOAM v1912's "
+                                    "anisotropic coefficient is infinite in the empty direction of 2D meshes)");
     }
+    kind_ = Kind::Laplace;
+    // widthCoeff from laplaceCoeffs, or from the model's coefficients.
+    const io::Dictionary* sub = coeffs.findDict("laplaceCoeffs");
+    const double w = (sub ? *sub : coeffs).get<double>("widthCoeff");
+    coeff_ = std::make_unique<fv::volScalarField>(ctx, "laplaceFilterCoeff", scalar(0), "calculated");
+    const fv::FvView v = ctx.view();
+    const scalar rw = static_cast<scalar>(w);
+    scalar* ci = coeff_->internal().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) { ci[c] = std::pow(v.m.V[c], scalar(2.0 / 3.0)) / rw; });
+}
+
+template <class T>
+CellBoundary<T> LESFilter::operator()(const T* cells, const T* boundary, const std::string& name) const {
+    CellBoundary<T> out;
+    const fv::FvView v = ctx_.view();
+    if (kind_ == Kind::Simple) {
+        out.cells = simple_(cells, boundary);
+        out.boundary = boundaryFromCells(ctx_, out.cells.data());
+        return out;
+    }
+    // f + fvc::laplacian(coeff, f): the laplacian's boundary is extrapolated
+    // (owner cell), the sum keeps f's boundary values plus it.
+    fv::VolField<T> f(ctx_, name, typename fv::VolField<T>::Unset{}, "calculated");
+    {
+        T* fi = f.internal().data();
+        T* fb = f.boundary().data();
+        parallel_for(v.m.nCells, VELA_LAMBDA(label c) { fi[c] = cells[c]; });
+        parallel_for(v.nBoundaryFaces, VELA_LAMBDA(label b) { fb[b] = boundary[b]; });
+    }
+    const auto lap = fv::fvc::laplacian(*coeff_, f, schemes_.laplacian("laplacian(laplaceFilterCoeff," + name + ")"),
+                                        schemes_.grad("grad(" + name + ")"));
+    out.cells.resize(v.m.nCells);
+    out.boundary.resize(v.nBoundaryFaces);
+    const T* li = lap.internal().data();
+    T* oc = out.cells.data();
+    T* ob = out.boundary.data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { oc[c] = cells[c] + li[c]; });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) { ob[b] = boundary[b] + li[v.m.owner[v.m.nInternalFaces + b]]; });
+    return out;
 }
 
 template Array<scalar> SimpleFilter::operator()(const scalar*, const scalar*) const;
 template Array<Vec3> SimpleFilter::operator()(const Vec3*, const Vec3*) const;
 template Array<SymmTensor> SimpleFilter::operator()(const SymmTensor*, const SymmTensor*) const;
+template CellBoundary<scalar> LESFilter::operator()(const scalar*, const scalar*, const std::string&) const;
+template CellBoundary<Vec3> LESFilter::operator()(const Vec3*, const Vec3*, const std::string&) const;
+template CellBoundary<SymmTensor> LESFilter::operator()(const SymmTensor*, const SymmTensor*,
+                                                        const std::string&) const;
 template Array<scalar> boundaryFromCells(const fv::FvContext&, const scalar*);
 template Array<Vec3> boundaryFromCells(const fv::FvContext&, const Vec3*);
 template Array<SymmTensor> boundaryFromCells(const fv::FvContext&, const SymmTensor*);

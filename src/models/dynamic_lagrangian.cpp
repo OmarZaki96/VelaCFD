@@ -38,11 +38,10 @@ DynamicLagrangian::DynamicLagrangian(const ModelContext& mc, const io::Turbulenc
       flm_(readModelField(mc, "flm", flmData_)),
       fmm_(readModelField(mc, "fmm", fmmData_)),
       k_(mc.U.context(), "k", scalar(0), "calculated"),
-      simpleFilter_(mc.U.context(), "dynamicLagrangian") {
+      filter_(mc.U.context(), schemes_, props.coeffs, "dynamicLagrangian") {
     mc.U.context().registry().add(flm_);
     mc.U.context().registry().add(fmm_);
     theta_ = coeff(props.coeffs, "theta", theta_);
-    checkLESFilter(props.coeffs, "dynamicLagrangian");
 }
 
 void DynamicLagrangian::correctNut(const fv::volTensorField& gradU) {
@@ -102,8 +101,11 @@ void DynamicLagrangian::correct(bool finalIter) {
 
     // filter(U), with extrapolated boundary values, and dev(symm(grad)) of it.
     fv::volVectorField Uf(ctx, "Uf", fv::volVectorField::Unset{}, "calculated");
-    Uf.internal() = simpleFilter_(ui, ub);
-    Uf.boundary() = boundaryFromCells(ctx, Uf.internal().data());
+    {
+        CellBoundary<Vec3> f = filter_(ui, ub, U_.name());
+        Uf.internal() = std::move(f.cells);
+        Uf.boundary() = std::move(f.boundary);
+    }
     const auto gradUf = fv::fvc::grad(Uf, schemes_.grad("grad(" + Uf.name() + ")"));
 
     // filter(sqr(U)) and filter(|S| S), S = dev(symm(grad U)).
@@ -128,8 +130,8 @@ void DynamicLagrangian::correct(bool finalIter) {
                 sb[b] = magS(S) * S;
             });
     }
-    const Array<SymmTensor> fuu = simpleFilter_(uu.data(), uub.data());
-    const Array<SymmTensor> fss = simpleFilter_(ss.data(), ssb.data());
+    const Array<SymmTensor> fuu = filter_(uu.data(), uub.data(), "sqr(" + U_.name() + ")").cells;
+    const Array<SymmTensor> fss = filter_(ss.data(), ssb.data(), "(mag(S)*S)").cells;
 
     // invT, L && M and M && M (cells).
     Array<scalar> invT(nc), LM(nc), MM(nc);
