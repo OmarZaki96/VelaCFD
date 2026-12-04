@@ -16,6 +16,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
+| `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
+| `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -363,6 +365,40 @@ Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
 other low-Re models, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
+
+## Basic solvers: scalarTransportFoam and potentialFoam
+
+`vela` runs these two OpenFOAM v1912 `basic` applications from the case's
+`application` entry (or `-solver`):
+
+- **scalarTransportFoam** reads `T`, `U` (and `phi` if present) and `DT`
+  from `constant/transportProperties`, then each time step solves
+  `ddt(T) + div(phi,T) - laplacian(DT,T) = fvOptions` with
+  `SIMPLE/nNonOrthogonalCorrectors` correctors, `relaxationFactors`
+  (equations `T`) and `residualControl`. `U` and `phi` stay frozen.
+- **potentialFoam** sets `U` to zero (patches that fix the value keep it),
+  solves `laplacian(1, Phi) = div(phi)` with `potentialFlow/
+  nNonOrthogonalCorrectors` correctors, corrects `phi`, reconstructs `U`
+  and writes it at the start time. Options as OpenFOAM: `-writephi`,
+  `-writePhi`, `-writep` (the approximate Euler pressure from the
+  flow-direction-filtered `div(div(phi,U))`), `-initialiseUBCs`,
+  `-withFunctionObjects` and `-pName`. `Phi` and `p` are read when the
+  files exist; otherwise they are created with OpenFOAM's default types
+  (`Phi` fixed where `p` is fixed, `p` fixed where `U` is not). MRF zones
+  are refused.
+
+Validation (tests/solvers/openfoam_validation.sh): the scalarTransportFoam
+pitzDaily tutorial, plain and with a non-orthogonal corrector and
+relaxation, matches v1912 to 4e-11 after 2 ms. potentialFoam matches `Phi`
+and `phi` to 1e-13 on the pitzDaily tutorial and `U`, `Phi` and `phi` on a
+Cartesian backward step. The Debian v1912 build evaluates a symmetric
+tensor times a vector wrongly in every odd cell when the result reuses the
+vector's storage: it uses the already-updated x component to compute y.
+That spoils its reconstructed `U` on skewed cells (up to 1e6 m/s on the
+pitzDaily mesh) and its `-writep` pressure (4.5% on the step), so those
+two fields are checked by tests/solvers/potential_check.py: an independent
+rebuild that reproduces OpenFOAM to 1e-14 when it repeats the defect and
+Vela to 4e-10 when it does not. Vela computes the intended values.
 
 ## Validation
 

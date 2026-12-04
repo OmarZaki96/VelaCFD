@@ -13,6 +13,7 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/basic.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -43,7 +44,9 @@ enum class Kind {
     buoyantSimple,
     buoyantPimple,
     chtSimple,
-    cht
+    cht,
+    scalarTransport,
+    potential
 };
 
 struct Application {
@@ -57,6 +60,10 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
+    {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
+    {"potentialFoam", Kind::potential,
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
+     "-pName)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -146,6 +153,11 @@ int main(int argc, char** argv) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
+        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential) {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
+                      << " is a potentialFoam option\n";
+            return 1;
+        }
         const std::string label = "vela (" + app + ")";
         apps::printBanner(std::cout, label.c_str(), o.caseDir);
         switch (a.kind) {
@@ -179,6 +191,20 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
             case Kind::cht:
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
+            case Kind::scalarTransport:
+                return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::potential: {
+                auto& po = solvers::PotentialSolver::options();
+                for (const auto& f : o.appFlags) {
+                    po.writep = po.writep || f == "writep";
+                    po.writephi = po.writephi || f == "writephi";
+                    po.writePhi = po.writePhi || f == "writePhi";
+                    po.initialiseUBCs = po.initialiseUBCs || f == "initialiseUBCs";
+                    po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
+                }
+                if (!o.pName.empty()) po.pName = o.pName;
+                return apps::runSolver<solvers::PotentialSolver>(o, label.c_str());
+            }
         }
     }
     std::string when;

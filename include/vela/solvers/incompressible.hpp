@@ -234,6 +234,12 @@ protected:
         // written to) the region's directories, and the multi-region solver
         // drives the time loop (no function objects).
         std::string region = {};
+        // Solvers of a given velocity field (scalarTransportFoam, potentialFoam,
+        // laplacianFoam): no pressure field (p() is an unwritten zero
+        // placeholder), no transportProperties viscosity and no momentum
+        // transport model are read; U is read only if `readU`.
+        bool passive = false;
+        bool readU = true;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);

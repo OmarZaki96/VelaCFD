@@ -15,6 +15,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a static, offset inlet block (k-epsilon, 20 steps, to 1e-9).
 - Local time stepping now also refuses `cyclicACMI` and
   `cyclicPeriodicAMI` patches (as it does `cyclic` and `cyclicAMI`).
+- `scalarTransportFoam` and `potentialFoam` (with `-writephi`, `-writePhi`,
+  `-writep`, `-initialiseUBCs`, `-withFunctionObjects` and `-pName`) run
+  through `vela`, validated against v1912. The Debian v1912 build gets the
+  reconstructed potential-flow `U` on skewed cells and the `-writep`
+  pressure wrong (an aliasing defect in its symmetric-tensor product); an
+  independent check (tests/solvers/potential_check.py) covers those fields.
 - `cyclicACMI` patches (partly overlapping AMI pairs whose uncovered part
   is a wall patch), with OpenFOAM v1912's area masks, weighted wall
   functions on the non-overlap patch and decomposed runs that keep each

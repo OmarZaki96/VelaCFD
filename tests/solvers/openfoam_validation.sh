@@ -555,6 +555,21 @@ for des in SpalartAllmarasDES:SA SpalartAllmarasDDES:SA SpalartAllmarasIDDES:SA 
     fi
 done
 
+# scalarTransportFoam pitzDaily tutorial (linearUpwind T in the tutorial's
+# velocity field), 20 steps; the must-fail control changes DT.
+cst="$WORK/scalarTransportPitzDaily"
+newCase "$TUT/basic/scalarTransportFoam/pitzDaily" "$cst"
+tight "$cst" T
+fd -entry endTime -set 0.002 "$cst/system/controlDict"
+fd -entry writeInterval -set 20 "$cst/system/controlDict"
+cases+=("scalarTransportPitzDaily scalarTransportFoam vela 0.002 T U phi")
+# The same with a non-orthogonal corrector and relaxation of the T equation.
+cst2="$WORK/scalarTransportPitzDailyRelaxed"
+newCase "$cst" "$cst2"
+fd -entry SIMPLE/nNonOrthogonalCorrectors -set 1 "$cst2/system/fvSolution"
+fd -entry relaxationFactors -add "{ equations { T 0.9; } }" "$cst2/system/fvSolution"
+cases+=("scalarTransportPitzDailyRelaxed scalarTransportFoam vela 0.002 T U phi")
+
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
 # throughout). The k, omega, gammaInt and ReThetat solvers run to 1e-15:
@@ -892,6 +907,77 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# potentialFoam: one solve at the start time, run with the same options in
+# both codes and compared at time 0. The must-fail control scales the inlet
+# velocity by 1.001. The Debian v1912 build computes symmTensor & vector
+# wrongly in odd cells when the result reuses the vector's storage (see
+# potential_check.py), which breaks its reconstructed U on skewed cells and
+# its -writep pressure wherever the flow is not along an axis. Those fields
+# are checked by potential_check.py instead: an independent rebuild that
+# reproduces OpenFOAM with the defect and Vela without it. The pitzDaily
+# tutorial mesh compares Phi and phi with OpenFOAM and checks U that way;
+# the Cartesian backward step compares U, Phi and phi and checks p.
+potentialGate() {  # name source-case "options" "independently checked fields" fields...
+    local name=$1 src=$2 opts=$3 checked=$4; shift 4
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    local c="$WORK/$name" v="$WORK/${name}_vela" k
+    newCase "$src" "$c"
+    [ -d "$c/0.orig" ] && { rm -rf "$c/0"; cp -r "$c/0.orig" "$c/0"; }
+    for k in Phi p; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    [ -f "$c/constant/polyMesh/owner" ] || (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    for k in "$v" "${v}_control"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    fd -entry boundaryField/inlet/value -set "uniform (10.01 0 0)" "${v}_control/0/U"
+    # shellcheck disable=SC2086
+    (cd "$c" && potentialFoam $opts > log.potentialFoam 2>&1) || { echo "$name: potentialFoam failed"; tail "$c/log.potentialFoam"; exit 1; }
+    for k in "$v" "${v}_control"; do
+        # shellcheck disable=SC2086
+        "$BUILD/vela" -strict -case "$k" $opts > "$k/log.vela" 2>&1 || { echo "$name: vela failed"; tail "$k/log.vela"; fail=1; return; }
+    done
+    grep -q "^VelaCFD .* vela (potentialFoam)" "$v/log.vela" || { echo "$name: vela did not run potentialFoam"; fail=1; }
+    echo "== $name (vela as potentialFoam $opts)"
+    python3 "$HERE/compare_fields.py" "$v/0" "$c/0" 1e-8 "$@" || fail=1
+    # shellcheck disable=SC2086
+    for k in $checked; do python3 "$HERE/potential_check.py" "$k" "$c" "$v" 1e-8 || fail=1; done
+    if python3 "$HERE/compare_fields.py" "${v}_control/0" "$c/0" 1e-8 "$@" > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the inlet x 1.001"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+}
+potentialGate potentialPitzDaily "$TUT/basic/potentialFoam/pitzDaily" "-writePhi -writephi" U Phi phi
+potentialStep="$WORK/potentialStepSource"
+rm -rf "$potentialStep"; cp -r "$TUT/basic/potentialFoam/pitzDaily" "$potentialStep"; chmod -R u+w "$potentialStep"
+cat > "$potentialStep/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.001;
+vertices
+(
+    (-20 0 -0.5) (0 0 -0.5) (0 25 -0.5) (-20 25 -0.5)
+    (0 -25 -0.5) (200 -25 -0.5) (200 0 -0.5) (200 25 -0.5)
+    (-20 0 0.5) (0 0 0.5) (0 25 0.5) (-20 25 0.5)
+    (0 -25 0.5) (200 -25 0.5) (200 0 0.5) (200 25 0.5)
+);
+blocks
+(
+    hex (0 1 2 3 8 9 10 11) (12 15 1) simpleGrading (1 1 1)
+    hex (4 5 6 1 12 13 14 9) (80 15 1) simpleGrading (3 1 1)
+    hex (1 6 7 2 9 14 15 10) (80 15 1) simpleGrading (3 1 1)
+);
+boundary
+(
+    inlet { type patch; faces ((0 8 11 3)); }
+    outlet { type patch; faces ((5 6 14 13) (6 7 15 14)); }
+    upperWall { type wall; faces ((3 11 10 2) (2 10 15 7)); }
+    lowerWall { type wall; faces ((0 1 9 8) (1 4 12 9) (4 5 13 12)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 1 6 5) (1 2 7 6) (8 9 10 11) (12 13 14 9) (9 14 15 10)); }
+);
+EOF
+potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
