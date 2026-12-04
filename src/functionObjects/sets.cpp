@@ -1009,9 +1009,10 @@ std::vector<T> gatherInOrder(const std::vector<T>& mine, std::size_t width, std:
         if (p < parallel::myRank()) before += counts[static_cast<std::size_t>(p)];
         total += counts[static_cast<std::size_t>(p)];
     }
-    std::vector<double> all(static_cast<std::size_t>(total) * width, 0.0);
+    // Summed in the solver precision (exact for indices below 2^24 in single).
+    std::vector<scalar> all(static_cast<std::size_t>(total) * width, scalar(0));
     for (std::size_t i = 0; i < mine.size(); ++i) {
-        all[static_cast<std::size_t>(before) * width + i] = static_cast<double>(mine[i]);
+        all[static_cast<std::size_t>(before) * width + i] = static_cast<scalar>(mine[i]);
     }
     parallel::sum(all.data(), static_cast<int>(all.size()));
     if (offset) *offset = static_cast<std::size_t>(before);
