@@ -460,9 +460,12 @@ void Probes::write() {
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
         if (!headerWritten_[f]) {
+            // Locations with no more digits than the scalar type holds (single
+            // precision would otherwise print 0.52 as 0.51999998).
+            const int Pl = std::min(P, std::numeric_limits<scalar>::digits10);
             for (std::size_t k = 0; k < n; ++k) {
-                os << "# Probe " << k << " (" << fmtG(points_[k].x, P) << " " << fmtG(points_[k].y, P) << " "
-                   << fmtG(points_[k].z, P) << ")";
+                os << "# Probe " << k << " (" << fmtG(points_[k].x, Pl) << " " << fmtG(points_[k].y, Pl) << " "
+                   << fmtG(points_[k].z, Pl) << ")";
                 if (!found_[k]) os << "  # Not Found";
                 os << "\n";
             }
