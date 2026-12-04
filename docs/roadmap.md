@@ -68,8 +68,7 @@ Boundary conditions and schemes:
   `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet`.
 - `vanAlbada` and the `V` (vector-limited) forms of the limited schemes;
-  `CrankNicolson` time stepping (its pressure flux correction is
-  approximated).
+  `CrankNicolson` time stepping.
 
 Function objects (`functions` in `controlDict`, written to `postProcessing/`
 in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,

@@ -77,19 +77,17 @@ fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; t
 tight "$c" p pFinal U UFinal
 cases+=("cavity pimpleFoam velaPimple 0.5 U p phi")
 
-# Same cavity with CrankNicolson 0.9. The ddt term matches OpenFOAM exactly,
-# but the ddtCorr flux term is an approximation (reported as such), so this
-# case has a looser tolerance (2e-3) and its control changes nu by 1%.
+# Same cavity with CrankNicolson 0.9: the ddt terms and the ddtCorr flux
+# correction (with its off-centred history, advanced every corrector) match
+# OpenFOAM.
 cCN="$WORK/cavityCrankNicolson"
 newCase "$c" "$cCN"
 fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCN/system/fvSchemes"
-# Compared at t = 0.05 (10 steps), while the flow still develops: by t = 0.5
-# it is nearly steady and the ddtCorr difference is no longer visible.
+# Compared at t = 0.05 (10 steps), while the flow still develops and the
+# Crank-Nicolson history terms are large.
 fd -entry endTime -set 0.05 "$cCN/system/controlDict"
 fd -entry writeInterval -set 10 "$cCN/system/controlDict"
 cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
-tolerance[cavityCrankNicolson]=2e-3
-controlNu[cavityCrankNicolson]=1.01
 
 # Same cavity with backward ddt, PIMPLE outer correctors, SIMPLEC,
 # relaxation, linearUpwind and an adjustable time step.

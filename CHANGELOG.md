@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Crank-Nicolson off-centring of the alpha equation in `interFoam` cases
+  (`ddt(alpha) CrankNicolson <psi>`, with an Euler momentum equation),
+  validated against OpenFOAM v1912 on damBreak (~8e-8, and ~4e-12 with
+  explicit MULES).
+- Crank-Nicolson momentum in `interFoam` cases (`ddt(rho,U)` and the
+  `ddt(U)` flux correction), with the end-of-step alpha flux when alpha is
+  Crank-Nicolson too. Two new damBreak gates against OpenFOAM v1912:
+  default `CrankNicolson 0.9` (~1.2e-7) and Crank-Nicolson momentum with
+  Euler alpha (~4e-8).
+- The GPU test workflow can rent from RunPod (`provider: runpod`).
 - Density-based solver `velaRhoCentral`: `vela` runs `rhoCentralFoam`
   cases (Kurganov and Tadmor central schemes, inviscid or laminar with the
   viscous and conductive corrections, adjustable time step, decomposed
@@ -337,6 +347,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The pressure flux correction (`ddtCorr`) under `CrankNicolson` time
+  stepping now matches OpenFOAM: its off-centred history of U and phi is
+  advanced on every pressure corrector, as OpenFOAM does. The cavity gate is
+  back to the 1e-6 tolerance (fields agree to ~1e-12) and the approximation
+  notice is gone.
 - `flowRateInletVelocity` with `massFlowRate` in compressible cases no
   longer replaces the stored `value` at start-up (OpenFOAM keeps it until
   the first update).
