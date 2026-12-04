@@ -44,6 +44,9 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
+| `mag`, `components`, `grad`, `div`, `Lambda2`, ... | fields | [field operations](#field-operations) |
+| `turbulenceFields` | `turbulenceProperties:<field>` fields | k, epsilon, omega, nuTilda, nut, nuEff, R, devReff, L, I |
+| `volFieldValue` | `volFieldValue.dat` | sums, averages, integrals, min/max and CoV over all cells |
 | `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
@@ -342,6 +345,48 @@ Fields written at write times, matching OpenFOAM v1912 to round-off:
   Default names are `static(p)`, `total(p)`, `static(p)_coeff` and
   `total(p)_coeff`, or `result`. Isentropic modes need a compressible
   solver and are refused.
+
+## Field operations
+
+Each computes a field at execute times, which the function objects after
+it can sample, and writes it at write times, with OpenFOAM v1912's names,
+dimensions and patch types:
+
+| Type | Result | Notes |
+|---|---|---|
+| `mag`, `magSqr` | `mag(<field>)`, `magSqr(<field>)` | `field` scalar or vector |
+| `components` | `<field>x`, `<field>y`, `<field>z` | `field` a vector field |
+| `add`, `subtract` | `add(<a>,<b>,...)`, `subtract(...)` | `fields` of one type; `result` renames |
+| `grad` | `grad(<field>)` | vector (of a scalar) or tensor (of a vector), `extrapolatedCalculated` patches |
+| `div` | `div(phi)` | of the flux; patch values from the owner cells |
+| `Lambda2` | `Lambda2` | minus the middle eigenvalue of S&S + W&W, S and W the symmetric and skew parts of grad U |
+| `writeCellCentres` | `C`, `Cx`, `Cy`, `Cz` | face centres on patches |
+| `writeCellVolumes` | `V` | 0 on patches |
+| `turbulenceFields` | `turbulenceProperties:<f>` | see below |
+
+`turbulenceFields` writes any of `k`, `epsilon`, `omega`, `nuTilda`, `nut`,
+`nuEff`, `R`, `devReff`, `L` and `I` of the RAS model. The model's own fields
+keep their boundary types; for k-epsilon models omega = epsilon/(Cmu k) and
+nuTilda = k/omega take epsilon's, `R` = 2/3 k I - nut dev(twoSymm(grad U))
+takes k's, and `devReff` = -nuEff dev(twoSymm(grad U)), `L` = Cmu^0.75
+k^1.5/epsilon and `I` = sqrt(2k/3)/max(|U|, sqrt(2k/3)) are `calculated`
+(Cmu = 0.09), all as OpenFOAM v1912. For k-omega models epsilon = Cmu k
+omega keeps omega's boundary types (approximated).
+
+`Lambda2` is computed exactly. The Ubuntu OpenFOAM v1912 package's own
+`Lambda2` differs from the exact value in part of the cells of 2D cases
+(its eigenvalue solver), so the validation compares VelaCFD's field with
+the eigenvalues of OpenFOAM's `grad(U)` instead.
+
+## volFieldValue
+
+`regionType all` (other region types stop the run), `fields`, `operation`
+(`sum`, `sumMag`, `average`, `volAverage`, `volIntegrate`, `min`, `max`
+(component by component for vectors), `CoV`, `weightedSum`,
+`weightedAverage`, `weightedVolAverage`, `weightedVolIntegrate` with
+`weightField`, `none`) and `scaleFactor`, written to `volFieldValue.dat`
+in OpenFOAM v1912's layout. `writeFields true` is reported as ignored (the
+fields are the fields themselves).
 
 ## writeObjects
 

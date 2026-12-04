@@ -856,9 +856,12 @@ void FieldAverage::execute() {
         // From the first execute the means are fields of the run for the
         // function objects after this one (OpenFOAM makes them then).
         if (it.count == 0) {
-            if (it.vMean) publish(*it.vMean);
-            if (it.sMean) publish(*it.sMean);
-            if (it.sPrime2) publish(*it.sPrime2);
+            const io::DimensionSet d = dimensionsOf(it.field);
+            io::DimensionSet d2 = d;
+            for (double& e : d2.exponents) e *= 2;
+            if (it.vMean) publish(*it.vMean, &d);
+            if (it.sMean) publish(*it.sMean, &d);
+            if (it.sPrime2) publish(*it.sPrime2, &d2);
         }
         ++it.count;
         it.totalTime += dt;

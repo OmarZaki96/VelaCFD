@@ -76,6 +76,7 @@ public:
     // FunctionObject::publish, emptied with the function-object list.
     std::map<std::string, const fv::volScalarField*> functionObjectScalars;
     std::map<std::string, const fv::volVectorField*> functionObjectVectors;
+    std::map<std::string, io::DimensionSet> functionObjectDimensions;
 
     // Linear solver for a field (fvSolution/solvers) and solver-line logging
     // (also recorded for solverInfo/residuals).
@@ -166,8 +167,15 @@ protected:
     DatFile& file(const std::string& fileName, const std::string& extension = ".dat", const std::string& timeDir = "");
     // Makes a field this object computes (and keeps) visible to the function
     // objects that run after it. A solver field of the same name wins.
-    void publish(const fv::volScalarField& f) const;
-    void publish(const fv::volVectorField& f) const;
+    void publish(const fv::volScalarField& f, const io::DimensionSet* dims = nullptr) const;
+    void publish(const fv::volVectorField& f, const io::DimensionSet* dims = nullptr) const;
+    // Dimensions of a field by name: published ones, the start-time field
+    // file's, then those of the usual solver fields (dimensionless if none).
+    io::DimensionSet dimensionsOf(const std::string& name) const;
+    // A field file of the start time, read for its header and boundary
+    // types only (its entries count as read, so -strict does not report
+    // the ones the solver itself does not use).
+    io::FieldData readStartField(const std::string& name) const;
     // A field by name (null if there is none): the scalar fields of
     // findScalarField, U, then the fields function objects published.
     const fv::volScalarField* scalarField(const std::string& name) const;
