@@ -45,8 +45,16 @@ struct Couplings {
     std::vector<label> donorOffsets;
     std::vector<label> donorCells;
     std::vector<scalar> donorWeights;
+    // The neighbour patch face of each donor (polyMesh face index), -1 for
+    // an AMI face below lowWeightCorrection (its own cell).
+    std::vector<label> donorFaces;
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+
+    // Per mesh patch, cyclicAMI only: the translation t of the point map
+    // x -> R x + t taking the neighbour side's points onto this side (R the
+    // patch's transform, identity if none); empty when there is no AMI.
+    std::vector<Vec3> patchPointShift;
 
     // Per mesh patch: the neighbouring process of a processor patch, -1
     // otherwise (empty when there are no processor patches).

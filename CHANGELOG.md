@@ -117,6 +117,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Wall distance across `cyclicAMI` patches paired faces by index, which
+  reads the wrong faces (or past the patch) when the two halves differ;
+  each face now takes the nearest wall point of the faces it overlaps,
+  moved as a periodic image (a deliberate difference from OpenFOAM v1912,
+  see docs/solvers.md).
 - Binary field files from decomposePar with a patch that has no faces on a
   processor (`value nonuniform 0;`, the bare size of an empty list) are
   read instead of failing with "unexpected end of entry".

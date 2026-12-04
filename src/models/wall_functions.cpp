@@ -195,6 +195,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     struct CyclicPatch {
         label patch, nbr;
         const Tensor* R;  // neighbour -> this side, null for none
+        label ghostStart;
+        bool ami;
     };
     std::vector<CyclicPatch> cyclics;
     if (couplings) {
@@ -207,7 +209,8 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 if (mesh.patches[q].name == p.coupling.neighbourPatch) nbr = static_cast<label>(q);
             if (nbr < 0) continue;
             const label t = couplings->ghostTransform[g0];
-            cyclics.push_back({static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr});
+            cyclics.push_back(
+                {static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr, g0, p.type == "cyclicAMI"});
         }
     }
     // Hands the changed faces of each cyclic's neighbour patch over to the
@@ -215,6 +218,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     // neighbour face centre, is rotated, and enters relative to this face.
     auto handleCyclics = [&]() {
         for (const CyclicPatch& cy : cyclics) {
+            if (cy.ami) continue;
             const Patch& p = mesh.patches[cy.patch];
             const Patch& nb = mesh.patches[cy.nbr];
             std::vector<std::pair<label, WallPoint>> sent;
@@ -228,6 +232,45 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 sent.emplace_back(p.start + i, w);
             }
             for (const auto& [f, w] : sent) {
+                if (faceInfo[f].sameOrigin(w)) continue;
+                if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+        }
+        // cyclicAMI: each face takes the nearest of the wall points of the
+        // neighbour faces it overlaps, moved to this side as points (R x +
+        // t, the periodic image). OpenFOAM v1912 (handleAMICyclicPatches)
+        // moves them relative to the face centres instead, which is only
+        // exact for one-to-one faces, and compares candidates against the
+        // neighbour patch's face of the same index on one half; its wall
+        // distance next to an AMI can be far from the true distance (see
+        // docs/numerics.md), so it is not reproduced. Faces below
+        // lowWeightCorrection take their own cell's point.
+        for (const CyclicPatch& cy : cyclics) {
+            if (!cy.ami) continue;
+            const Patch& p = mesh.patches[cy.patch];
+            const Vec3 t = couplings->patchPointShift[static_cast<std::size_t>(cy.patch)];
+            std::vector<std::pair<label, WallPoint>> received;
+            for (label i = 0; i < p.size; ++i) {
+                const label g = cy.ghostStart + i;
+                const label k0 = couplings->donorOffsets[g], k1 = couplings->donorOffsets[g + 1];
+                const label f = p.start + i;
+                WallPoint x;
+                if (k1 - k0 == 1 && couplings->donorFaces[k0] < 0) {
+                    x = cellInfo[mesh.owner[f]];
+                } else {
+                    for (label k = k0; k < k1; ++k) {
+                        WallPoint y = faceInfo[couplings->donorFaces[k]];
+                        if (!y.valid()) continue;
+                        y.origin = (cy.R ? dot(*cy.R, y.origin) : y.origin) + t;
+                        x.update(Cf[f], y, yPlusCutOff);
+                    }
+                }
+                if (x.valid()) received.emplace_back(f, x);
+            }
+            for (const auto& [f, w] : received) {
                 if (faceInfo[f].sameOrigin(w)) continue;
                 if (faceInfo[f].update(Cf[f], w, yPlusCutOff) && !faceChanged[f]) {
                     faceChanged[f] = 1;
