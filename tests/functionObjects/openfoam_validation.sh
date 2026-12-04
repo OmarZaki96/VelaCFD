@@ -4,7 +4,7 @@
 #
 # Validates the function objects (forces, forceCoeffs, scalarTransport,
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
-# surfaceFieldValue, fieldAverage, vorticity, Q) against a real OpenFOAM
+# surfaceFieldValue, fieldAverage, vorticity, Q, sets) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
 # tolerances, and the postProcessing/ files, the scalar field and the yPlus
@@ -174,7 +174,20 @@ setFunctions "$c" '
     sfvNormal { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation areaNormalIntegrate; fields (U); writeFields false; }
     sfvMax { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name lowerWall; operation max; fields (p nut); writeFields false; }
     vorticity1 { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
-    Q1 { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+    Q1 { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    sets1
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cell; setFormat raw; fields (p U k);
+        sets
+        (
+            lineUniform { type uniform; axis distance; start (0.01 -0.02 0); end (0.01 0.02 0); nPoints 7; }
+            lineFace { type face; axis xyz; start (0.1 -0.02 0); end (0.1 0.02 0); }
+            lineMid { type midPoint; axis y; start (0.2 -0.02 0); end (0.2 0.02 0); }
+            lineBoth { type midPointAndFace; axis x; start (-0.01 0.01 0); end (0.05 0.01 0); }
+            lineOutside { type face; axis distance; start (0.15 -0.05 0); end (0.15 0.05 0); }
+            cloud1 { type cloud; axis xyz; points ((0.02 0.001 0) (0.12 -0.005 0) (0.25 0.01 0)); }
+        );
+    }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
 echo "== pitzDaily volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q || fail=1

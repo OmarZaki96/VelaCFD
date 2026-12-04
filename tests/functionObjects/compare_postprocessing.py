@@ -5,7 +5,7 @@
 # Compare the function-object output of a VelaCFD run with OpenFOAM's:
 #   compare_postprocessing.py <velaCase> <openfoamCase> <rtol> [--time T --patch-fields F...]
 #
-# Every postProcessing/<name>/<start>/<file>.dat (and probes file) of the OpenFOAM case must
+# Every postProcessing/<name>/<start>/<file>.dat (and probes and sets file) of the OpenFOAM case must
 # exist in the VelaCFD case with identical header lines ("# ..."), the same
 # rows (time, words such as patch and solver names, true/false) and numbers
 # within rtol times the largest magnitude in the reference row. In
@@ -124,10 +124,22 @@ def read_min_max(path):
     return headers, rows
 
 
+def read_set(path):
+    """sets raw files: coordinate and value columns, all compared as
+    numbers (no header)."""
+    rows = []
+    for i, line in enumerate(open(path)):
+        if line.strip():
+            rows.append((str(i), [("num", float(x)) for x in line.split()]))
+    return [], rows
+
+
 def compare_dat(vela, ref, rtol, name):
     if name.endswith("solverInfo.dat"):
         return compare_solver_info(vela, ref, name)
     reader = read_dat if name.endswith(".dat") else read_probes
+    if name.endswith(".xy"):
+        reader = read_set
     if name.endswith("fieldMinMax.dat"):
         reader = read_min_max
     hv, rv = reader(vela)
@@ -242,7 +254,7 @@ def main():
             i += 1
     ok = True
     # Tables (*.dat) and probes files (one per field, no extension).
-    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix == ".dat" or "probes" in f.parts[-3]))
+    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy") or "probes" in f.parts[-3]))
     if not files:
         print("  no reference postProcessing files")
         return 1

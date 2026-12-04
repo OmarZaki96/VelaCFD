@@ -114,6 +114,10 @@ private:
     bool headerWritten_ = false;
 };
 
+// The cell of each point on this processor: -1 if another processor holds
+// it, -2 if no processor does (outside the mesh). See field_functions.cpp.
+std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points);
+
 // fieldMinMax: minimum and maximum of each field over the cells and the
 // boundary faces (not empty or processor patches), with their locations
 // (cell or face centres). `mode magnitude` (default) reports mag() of
@@ -224,6 +228,33 @@ public:
 private:
     bool Q_;
     std::string UName_, resultName_;
+};
+
+// sets: cell values of fields at the points of line sets (uniform, face,
+// midPoint, midPointAndFace) and point clouds, written in OpenFOAM's raw
+// format, one file for the scalar fields and one for the vector fields of
+// each set.
+class Sets : public FunctionObject {
+public:
+    Sets(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sets"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Set {
+        std::string name, type, axis;
+        Vec3 start{};
+        bool cumulative = false;   // distance along the points (cloud)
+        std::vector<double> keys;  // order along the set
+        std::vector<Vec3> points;
+        std::vector<label> cells;
+        std::vector<int> priority;
+        Array<label> deviceCells;
+    };
+    std::vector<std::string> fields_;
+    std::vector<Set> sets_;
+    bool disabled_ = false;
 };
 
 }  // namespace vela::functionObjects

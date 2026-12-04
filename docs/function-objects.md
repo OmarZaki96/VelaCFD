@@ -44,6 +44,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
+| `sets` | `<set>_<fields>.xy` per write time | field values along lines and at point clouds (raw format) |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -166,6 +167,22 @@ Averaging starts with the run: a restarted run does not continue the
 averages of an earlier one (reported as approximated), and `window`
 averages stop the run with `unsupported [fieldAverageWindow]`.
 
+## sets
+
+`fields`, `setFormat raw`, `interpolationScheme` and `sets ( <name> {
+type ...; axis ...; ... } )`, written to
+`postProcessing/<name>/<time>/<set>_<scalar fields>.xy` and
+`<set>_<vector fields>.xy` at write times, in OpenFOAM's raw layout. Set
+types: `uniform` (`start`, `end`, `nPoints`), `face` (where the line
+crosses faces), `midPoint` (the middle of each cell the line crosses),
+`midPointAndFace` and `cloud` (`points`); `axis` is `x`, `y`, `z`, `xyz` or
+`distance`. As in OpenFOAM v1912, a line set starts at the first face after
+`start` and, when `end` is inside the mesh, finishes the cell that holds
+it, and a uniform point on a face takes the cell the line enters. Values
+are cell values (`interpolationScheme cell`); `cellPoint` and the other
+interpolation schemes are reported as approximated. Other set types and
+formats are reported as ignored and not written.
+
 ## vorticity and Q
 
 Both use grad(U) with the case's `grad(U)` scheme and are written at write
@@ -195,6 +212,7 @@ and compares every output:
 | cavity | probes | 9.6e-12 |
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
+| pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this
 comparison:

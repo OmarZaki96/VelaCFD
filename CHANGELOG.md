@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sets` function object: field values along lines (`uniform`, `face`,
+  `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
+  format, validated against OpenFOAM v1912.
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).

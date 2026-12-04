@@ -350,6 +350,50 @@ void FieldMinMax::write() {
     if (log_) log << "\n";
 }
 
+// ============================================================== point location
+
+std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) {
+    // The cell holding each point: every face plane of the cell has the point
+    // on its inner side or on the plane (cells are taken as convex). A point
+    // on a face shared by two cells goes to the lower cell index, as in
+    // OpenFOAM v1912.
+    const PolyMesh& mesh = host.polyMesh();
+    const MeshGeometry& geo = host.context().mesh().hostGeometry();
+    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
+    std::vector<char> outside(static_cast<std::size_t>(nCells));
+    std::vector<label> cells(points.size(), -1);
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        const Vec3 x = points[k];
+        std::fill(outside.begin(), outside.end(), 0);
+        for (label f = 0; f < nFaces; ++f) {
+            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
+            const scalar tol = scalar(1e-12) * mag(Sf);
+            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
+            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
+            if (f < nInt && -d > tol) {
+                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
+            }
+        }
+        for (label c = 0; c < nCells; ++c) {
+            if (!outside[static_cast<std::size_t>(c)]) {
+                cells[k] = c;
+                break;
+            }
+        }
+    }
+    // A point on a processor boundary is kept by the lowest processor.
+    for (std::size_t k = 0; k < points.size(); ++k) {
+        const scalar mine = cells[k] >= 0 ? static_cast<scalar>(parallel::myRank()) : kBig;
+        const scalar o = parallel::min(mine);
+        if (o == kBig) {
+            cells[k] = -2;
+        } else if (o != mine) {
+            cells[k] = -1;
+        }
+    }
+    return cells;
+}
+
 // ============================================================== probes
 
 Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
@@ -372,44 +416,10 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
-    // The cell holding each point: every face plane of the cell has the point
-    // on its inner side or on the plane (cells are taken as convex). A point
-    // on a face shared by two cells goes to the lower cell index, as in
-    // OpenFOAM v1912.
-    const PolyMesh& mesh = host.polyMesh();
-    const MeshGeometry& geo = host.context().mesh().hostGeometry();
-    const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
-    std::vector<char> outside(static_cast<std::size_t>(nCells));
-    cells_.assign(points_.size(), -1);
-    for (std::size_t k = 0; k < points_.size(); ++k) {
-        const Vec3 x = points_[k];
-        std::fill(outside.begin(), outside.end(), 0);
-        for (label f = 0; f < nFaces; ++f) {
-            const Vec3 Sf = geo.faceAreas[static_cast<std::size_t>(f)];
-            const scalar tol = scalar(1e-12) * mag(Sf);
-            const scalar d = dot(x - geo.faceCentres[static_cast<std::size_t>(f)], Sf);
-            if (d > tol) outside[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])] = 1;
-            if (f < nInt && -d > tol)
-                outside[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])] = 1;
-        }
-        for (label c = 0; c < nCells; ++c) {
-            if (!outside[static_cast<std::size_t>(c)]) {
-                cells_[k] = c;
-                break;
-            }
-        }
-    }
-    // A point on a processor boundary is kept by the lowest processor.
+    cells_ = findCells(host, points_);
     found_.assign(points_.size(), false);
-    std::vector<scalar> owner(points_.size());
-    for (std::size_t k = 0; k < points_.size(); ++k) {
-        owner[k] = cells_[k] >= 0 ? static_cast<scalar>(parallel::myRank()) : kBig;
-    }
-    for (std::size_t k = 0; k < points_.size(); ++k) {
-        const scalar o = parallel::min(owner[k]);
-        found_[k] = o < kBig;
-        if (o != owner[k]) cells_[k] = -1;
-    }
+    for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
+    for (label& c : cells_) c = std::max<label>(c, -1);
     deviceCells_.assign(cells_);
     if (log_) {
         host.log() << "probes " << name_ << ":\n";

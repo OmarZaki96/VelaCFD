@@ -112,6 +112,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/sets.cpp
   src/parallel/processor_patches.cpp
 )
 

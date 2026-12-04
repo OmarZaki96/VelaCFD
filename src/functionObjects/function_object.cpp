@@ -335,7 +335,7 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 
 std::vector<std::string> availableTypes() {
     return {"Q",         "fieldAverage",    "fieldMinMax", "forceCoeffs",       "forces",    "probes",
-            "residuals", "scalarTransport", "solverInfo",  "surfaceFieldValue", "vorticity", "wallShearStress",
+            "residuals", "scalarTransport", "sets", "solverInfo",  "surfaceFieldValue", "vorticity", "wallShearStress",
             "yPlus"};
 }
 
@@ -350,6 +350,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "wallShearStress") {
         return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallShearStress);
     }
+    if (type == "sets") return std::make_unique<Sets>(host, name, dict);
     if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
     if (type == "probes") return std::make_unique<Probes>(host, name, dict);
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);

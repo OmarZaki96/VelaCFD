@@ -238,7 +238,9 @@ void testFieldFunctions() {
                  "    avg { type fieldAverage; writeControl writeTime;\n"
                  "        fields ( p { mean on; prime2Mean on; base iteration; } U { mean on; prime2Mean on; } ); }\n"
                  "    vort { type vorticity; writeControl writeTime; }\n"
-                 "    q { type Q; writeControl writeTime; }\n");
+                 "    q { type Q; writeControl writeTime; }\n"
+                 "    ln { type sets; writeControl writeTime; setFormat raw; interpolationScheme cell; fields (p U);\n"
+                 "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n");
     std::ostringstream log;
     solvers::SimpleSolver s(c, log);
     CHECK(s.run() == 0);
@@ -297,6 +299,17 @@ void testFieldFunctions() {
     for (const char* f : {"pMean", "pPrime2Mean", "UMean", "UPrime2Mean", "vorticity", "Q"}) {
         CHECK(io::fileExists(c + "/" + t + "/" + f));
     }
+    // Line along the channel: the 10 cell midpoints, p from 0.95 to 0.05.
+    const auto ll = lines(pp + "ln/" + t + "/l1_p.xy");
+    CHECK(ll.size() == 10);
+    if (ll.size() == 10) {
+        double x = 0, pv = 0;
+        CHECK(std::sscanf(ll[0].c_str(), "%lf %lf", &x, &pv) == 2);
+        CHECK_NEAR(x, 0.05, 1e-6);
+        CHECK_NEAR(pv, 0.95, 1e-3);
+        CHECK(ll[0].find(" \t") != std::string::npos);
+    }
+    CHECK(io::fileExists(pp + "ln/" + t + "/l1_U.xy"));
     const auto up = io::readField(c + "/" + t + "/UPrime2Mean");
     CHECK(up.className == "volSymmTensorField" && up.nComponents == 6);
 }
