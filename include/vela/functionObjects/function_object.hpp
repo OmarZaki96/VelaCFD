@@ -99,7 +99,10 @@ private:
 // scientific notation with the controlDict writePrecision.
 class DatFile {
 public:
-    DatFile(const Host& host, const std::string& foName, const std::string& fileName);
+    // `extension` is ".dat" for tables; probes write one file per field
+    // with no extension.
+    DatFile(const Host& host, const std::string& foName, const std::string& fileName,
+            const std::string& extension = ".dat");
     std::ostream& os() { return os_; }
     int precision() const { return precision_; }
     int width() const { return precision_ + 8; }
@@ -107,6 +110,7 @@ public:
     void header(const std::string& text);                            // "# Force"
     void headerValue(const std::string& key, const std::string& v);  // "# CofR        : (...)"
     void columns(const std::vector<std::string>& names);             // "# Time  <tab>name ..."
+    void columnsUnpadded(const std::vector<std::string>& names);     // "# Time  <tab>name<tab>name"
     void time(const std::string& timeName);                          // row start
     DatFile& operator<<(double v);                                   // "\t1.000000e+00"
     DatFile& operator<<(const Vec3& v);                              // "\t(x y z)"
@@ -145,8 +149,12 @@ protected:
     std::vector<label> wallPatches() const;
     // Writes a cell field into the current time directory.
     void writeField(const io::FieldData& data) const;
-    // Opens postProcessing/<name>/<startTime>/<file>.dat on first use.
-    DatFile& file(const std::string& fileName);
+    // Opens postProcessing/<name>/<startTime>/<file><extension> on first use.
+    DatFile& file(const std::string& fileName, const std::string& extension = ".dat");
+    // A field of the solver by name (null if there is none): the scalar
+    // fields of findScalarField, and U.
+    const fv::volScalarField* scalarField(const std::string& name) const;
+    const fv::volVectorField* vectorField(const std::string& name) const;
 
     Host& host_;
     std::string name_;
