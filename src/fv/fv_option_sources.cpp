@@ -107,6 +107,11 @@ public:
         if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
             options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
         k_.mu = host.nu;
+        if (model == "DarcyForchheimer" && !(host.nu > 0)) {
+            // A generalised-Newtonian fluid has no constant nu (OpenFOAM uses the nu field).
+            io::refuse("explicitPorositySource",
+                       "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
+        }
         if (model == "DarcyForchheimer") {
             const Vec3 d = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "d"), mc->path() + "/d");
             const Vec3 f = adjustNegativeResistance(options_detail::readDimensionedVector(*mc, "f"), mc->path() + "/f");

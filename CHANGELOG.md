@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.
+- RAS models `RNGkEpsilon` and `kOmega` (Wilcox 1998), validated against
+  OpenFOAM v1912 on pitzDaily (fields agree to about 1e-8 and 5e-8).
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).
@@ -53,11 +55,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `codedMixed` boundary conditions and the `scalarCodedSource` and
   `vectorCodedSource` fvOptions (`codeAddSup`, `codeSetValue`/
   `codeConstrain`, `codeCorrect`), compiled the same way.
+- Generalised-Newtonian (strain-rate dependent) laminar viscosity:
+  `transportModel` CrossPowerLaw, BirdCarreau, HerschelBulkley, powerLaw and
+  Casson, with the laminar, RAS (except kOmegaSSTLM) and LES models; also
+  used by yPlus, wallShearStress and scalarTransport.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
   kOmegaSSTDES/DDES. Wall functions nutUSpaldingWallFunction and
   nutLowReWallFunction.
+- More turbulence models, also validated against OpenFOAM v1912: RAS
+  kOmegaSSTLM (gamma-ReThetat transition, T3A), LES SpalartAllmarasIDDES and
+  kOmegaSSTIDDES with the IDDESDelta filter width (the wall distance now
+  also carries the nearest wall's normal).
+- LES filter widths vanDriest (recomputed from the flow every
+  `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
+  OpenFOAM v1912.
 
 ### Fixed
 
@@ -73,6 +86,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   previous iteration (as OpenFOAM does) instead of re-evaluating them, so
   `freestreamPressure` (whose blend moves with the velocity) now matches
   OpenFOAM and is no longer reported as approximated.
+- `bound()` no longer changes the values of fixedValue patches (OpenFOAM
+  ignores the assignment there), and a field file without an entry for an
+  empty patch gets an empty patch field, as in OpenFOAM.
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
@@ -163,6 +179,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenFOAM, where they have no faces. Results are unchanged; on the CPU
   backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
   unset value is read.
+- The momentum equation computes grad(U) once for its convection, stress
+  and non-orthogonal laplacian terms (three times before), and each
+  turbulence transport equation shares grad(k), grad(epsilon), ... between
+  convection and laplacian. Results are bit-identical.
+- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
+  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
+  so neighbouring threads read neighbouring memory. Same entries in the
+  same order: results are bit-identical.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.

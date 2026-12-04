@@ -20,6 +20,7 @@
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
+#include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -127,6 +128,7 @@ public:
     bool transient() const override { return s_.algorithm_ != "SIMPLE"; }
     double deltaT() const override { return s_.time_->deltaT(); }
     double deltaT0() const override { return s_.time_->deltaT0(); }
+    long long timeIndex() const override { return s_.time_->timeIndex(); }
     void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
@@ -159,6 +161,7 @@ public:
     const fv::surfaceScalarField& phi() const override { return *s_.phi_; }
     const models::IncompressibleMomentumTransport& turbulence() const override { return *s_.turbulence_; }
     scalar nu() const override { return s_.nu_; }
+    bool nuIsField() const override { return s_.nuIsField_; }
     const fv::volScalarField* findScalarField(const std::string& name) const override {
         if (name == s_.p_->name()) return s_.p_.get();
         return s_.turbulence_->findField(name);
@@ -285,16 +288,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
 
     const io::TransportProperties tp = io::readTransportProperties(caseDir);
-    if (tp.model != "Newtonian") {
-        throw std::runtime_error("transport model " + tp.model + " is not implemented (only Newtonian)");
+    if (tp.model != "Newtonian" && !models::ViscosityModel::isGeneralisedNewtonian(tp.model)) {
+        io::refuse("transportModel", "transport model " + tp.model +
+                                         " is not implemented (Newtonian, CrossPowerLaw, BirdCarreau, "
+                                         "HerschelBulkley, powerLaw, Casson)");
     }
     nu_ = static_cast<scalar>(tp.nu);
-    log_ << "Selecting incompressible transport model Newtonian\n";
+    nuIsField_ = tp.model != "Newtonian";
+    log_ << "Selecting incompressible transport model " << tp.model << "\n";
     const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     services_ = std::make_unique<SolverServices>(*this);
-    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm};
+    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm, &tp};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -494,14 +500,19 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
-    if (transient) {
-        M = std::make_unique<fv::fvVectorMatrix>(
-            fv::fvm::ddt(U, time_->deltaT(), schemes_.ddt("ddt(" + U.name() + ")"), time_->deltaT0()));
-        *M += fv::fvm::div(*phi_, U, ds, dg);
-    } else {
-        M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
+    {
+        // U is fixed while the convection, stress and laplacian terms are
+        // assembled: they share grad(U).
+        const fv::fvc::GradReuse reuse({&U});
+        if (transient) {
+            M = std::make_unique<fv::fvVectorMatrix>(
+                fv::fvm::ddt(U, time_->deltaT(), schemes_.ddt("ddt(" + U.name() + ")"), time_->deltaT0()));
+            *M += fv::fvm::div(*phi_, U, ds, dg);
+        } else {
+            M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
+        }
+        *M += turbulence_->divDevReff(U);
     }
-    *M += turbulence_->divDevReff(U);
     if (!mrf_->empty()) mrf_->addCoriolis(*M);
     fvOptions_->addSup(*M);
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient && finalIter);

@@ -7,7 +7,8 @@
 #   perturb_nu.py <case> <factor>    nu *= factor
 #   perturb_nu.py <case> ulp         nu = next double above nu
 # Handles "nu 1e-05;", "nu [0 2 -1 0 0 0 0] 1e-05;" and "nu nu [..] 1e-05;"
-# in constant/transportProperties or constant/physicalProperties.
+# in constant/transportProperties or constant/physicalProperties. Cases with
+# a generalised-Newtonian transportModel have no nu: their nu0 is perturbed.
 import math
 import os
 import re
@@ -25,6 +26,12 @@ def main():
     with open(path) as f:
         text = f.read()
     m = re.search(r"^(\s*nu\b[^;]*?)([-+0-9.eE]+)(\s*;)", text, re.M)
+    if not m:
+        model = re.search(r"^\s*transportModel\s+(\w+)\s*;", text, re.M)
+        if model and model.group(1) != "Newtonian":
+            coeffs = re.search(model.group(1) + r"Coeffs\s*\{", text)
+            start = coeffs.end() if coeffs else 0
+            m = re.compile(r"^(\s*nu0\b[^;]*?)([-+0-9.eE]+)(\s*;)", re.M).search(text, start)
     if not m:
         sys.exit(f"{path}: no nu entry")
     nu = float(m.group(2))
