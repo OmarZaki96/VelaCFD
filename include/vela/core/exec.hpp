@@ -64,8 +64,8 @@ inline cudaStream_t& currentStream() {
 inline constexpr int maxReduceBlocks = 1024;
 
 // Device buffer for the partial results and pinned host buffer for their
-// copy, allocated once per process (enough for 32-byte values).
-inline constexpr int maxReduceBytes = 32;
+// copy, allocated once per process (enough for 48-byte values).
+inline constexpr int maxReduceBytes = 48;
 inline void* reduceDeviceBuffer() {
     static void* p = [] {
         void* q = nullptr;
