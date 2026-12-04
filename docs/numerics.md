@@ -147,8 +147,13 @@ These change iteration counts slightly but not the converged solution:
    hex meshes) and sweeps one colour at a time in parallel.
 2. **GAMG.** Agglomeration follows OpenFOAM's pairwise matching (one pass
    per level, about 2x coarsening, alternating the cell order between
-   levels). Faces are weighted by their area (`agglomerator faceAreaPair`,
-   the default, as in OpenFOAM) or by matrix-coefficient magnitude
+   levels). Faces are weighted as OpenFOAM's `faceAreaPair` (the default)
+   weighs them, |Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|: the square root of the
+   area, with a slight preference by direction that breaks ties between
+   faces of equal area (without it the face order decides, and on uniform
+   block meshes the aggregates come out shaped differently from
+   OpenFOAM's; the squareBend tutorial's loosely solved epsilon went
+   negative and the run stopped). Or by matrix-coefficient magnitude
    (`agglomerator algebraicPair`); on the pitzDaily cases face areas need
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs

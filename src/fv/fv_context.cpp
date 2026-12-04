@@ -69,11 +69,21 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         } else {
             ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n, std::move(ifc));
         }
-        // GAMG faceAreaPair weights: the polyMesh internal faces, then the
-        // coupled faces (indexed like the coefficients).
+        // GAMG faceAreaPair weights of the internal faces, as OpenFOAM
+        // defines them: |Sf/sqrt|Sf| * (1, 1.01, 1.02)|, i.e. the square
+        // root of the area with a slight preference by direction (z, then
+        // y, then x) that decides between faces of equal area. Without it
+        // the face order decides, and on uniform block meshes the
+        // aggregates come out shaped differently from OpenFOAM's (worse
+        // coarse corrections; squareBend's epsilon went negative).
         const auto& Sf = mesh.hostGeometry().faceAreas;
         std::vector<scalar> a(v.nInternalFaces);
-        for (label f = 0; f < v.nInternalFaces; ++f) a[f] = mag(Sf[f]);
+        for (label f = 0; f < v.nInternalFaces; ++f) {
+            const Vec3 s = Sf[f];
+            const scalar m = mag(s);
+            const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
+            a[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
+        }
         ldu_->setFaceAreas(std::move(a));
     }
 

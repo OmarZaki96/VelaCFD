@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The v1912 squareBend tutorial's function objects run as written:
+  `surfaces` accepts the dictionary form `surfaces { <name> { ... } }` and
+  `surfaceFormat none`, keeps `plane` and `cuttingPlane` surfaces with
+  `store true` and trims planes with `bounds`; `surfaceFieldValue` takes
+  `regionType functionObjectSurface`, the `uniformity` and
+  `weightedUniformity` operations and vector weight fields (|w|, w & Sf);
+  new `derivedFields` (rhoU, pTotal) and `pressure` `mode isentropic`.
+  Validated against OpenFOAM v1912 to 1.3e-11. Entries named `_<name>`
+  (templates for `${_<name>}`) are not reported as unread.
 - Density-based solver `velaRhoCentral`: `vela` runs `rhoCentralFoam`
   cases (Kurganov and Tadmor central schemes, inviscid or laminar with the
   viscous and conductive corrections, adjustable time step, decomposed
@@ -336,6 +345,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at 1M cells.
 
 ### Fixed
+
+- GAMG `faceAreaPair` agglomeration weighs faces as OpenFOAM does
+  (|Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|, which breaks ties between faces of
+  equal area by direction). With plain face areas the aggregates on
+  uniform block meshes differed from OpenFOAM's: the v1912 squareBend
+  tutorial with its own fvSolution (GAMG, relTol 0.1) drove epsilon
+  negative at iteration 3 and stopped at iteration 4. It now converges
+  (153 iterations, no bounding).
+- `plane` surfaces cut the cells OpenFOAM v1912 cuts when the plane runs
+  along cell faces or through mesh points (one polygon per face, from the
+  lower-numbered cell), not the cells on one side only.
 
 - `flowRateInletVelocity` with `massFlowRate` in compressible cases no
   longer replaces the stored `value` at start-up (OpenFOAM keeps it until
