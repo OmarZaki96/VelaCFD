@@ -228,7 +228,9 @@ int main(int argc, char** argv) {
     setenv("VELA_GAMG_FUSE_CELLS", "0", 1);
     parallel::init(argc, argv, true);
     mem::selectDevice(parallel::localRank());  // one GPU per rank
-    const bool sp = test::tol(1, 0) == 0;      // single precision: looser tolerances
+    const std::string ex = parallel::initDeviceComm();
+    if (parallel::master() && !ex.empty()) std::printf("%s\n", ex.c_str());
+    const bool sp = test::tol(1, 0) == 0;  // single precision: looser tolerances
     std::vector<std::pair<SolverControls, scalar>> cases = {
         {controls("PCG", "DIC"), 0},
         {controls("PCG", "none"), 0},
