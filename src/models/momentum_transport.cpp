@@ -151,6 +151,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "LES" && props.model == "dynamicKEqn") {
         return std::make_unique<DynamicKEqn>(mc, props);
     }
+    if (props.simulationType == "LES" && props.model == "dynamicLagrangian") {
+        return std::make_unique<DynamicLagrangian>(mc, props);
+    }
     if (props.simulationType == "LES" && (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES" ||
                                           props.model == "SpalartAllmarasIDDES")) {
         return std::make_unique<SpalartAllmarasDES>(mc, props, desMode(props.model));
@@ -182,6 +185,7 @@ std::vector<std::string> availableMomentumTransportModels() {
             "LES WALE",
             "LES kEqn",
             "LES dynamicKEqn",
+            "LES dynamicLagrangian",
             "LES SpalartAllmarasDES",
             "LES SpalartAllmarasDDES",
             "LES SpalartAllmarasIDDES",

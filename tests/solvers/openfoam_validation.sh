@@ -427,6 +427,41 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol dynamicKEqn
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
 done
 
+# dynamicLagrangian on the same set-up: flm and fmm start uniform (zero
+# gradient on all patches) on the kEqn start, 20 OpenFOAM steps with the
+# model give its non-uniform start, and the comparison runs 20 more steps.
+c="$WORK/pitzDailyLESLagrangianStart"
+newCase "$c22s" "$c"
+rm -rf "$c/0" && cp -r "$c22s/0.0002" "$c/0" && rm -rf "$c/0/uniform" "$c/0/k"
+for f in flm:1e-6 fmm:1e-4; do
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object %s; }\n' "${f%%:*}" > "$c/0/${f%%:*}"
+    printf 'dimensions [0 4 -4 0 0 0 0];\ninternalField uniform %s;\n' "${f##*:}" >> "$c/0/${f%%:*}"
+    printf 'boundaryField { ".*" { type zeroGradient; } frontAndBack { type empty; } }\n' >> "$c/0/${f%%:*}"
+done
+fd -entry LES/LESModel -set dynamicLagrangian "$c/constant/turbulenceProperties"
+fd -entry LES/dynamicLagrangianCoeffs -add "{ filter simple; theta 1.5; }" "$c/constant/turbulenceProperties"
+fd -entry "divSchemes/div(phi,flm)" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(phi,fmm)" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry 'solvers/"(flm|fmm)"' -add "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+    "$c/system/fvSolution"
+(cd "$c" && pisoFoam > log.pisoFoam 2>&1) ||
+    { echo "pitzDailyLESLagrangianStart: pisoFoam failed"; tail "$c/log.pisoFoam"; exit 1; }
+# flm is bounded at 0, and where it is nearly 0 the relaxation rate
+# (flm fmm)^(1/8) amplifies round-off in flm (1e-11 after one step) to 1e-5
+# in fmm after two. So all fields are compared after one step, and U, p and
+# phi after 20 steps (tolerance 5e-6).
+for steps in 1 20; do
+    cs="$WORK/pitzDailyLES_dynamicLagrangian_$steps"
+    newCase "$c" "$cs"
+    rm -rf "$cs/0" && cp -r "$c/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
+    t=$(python3 -c "print('%g' % ($steps * 1e-5))")
+    fd -entry endTime -set "$t" "$cs/system/controlDict"
+    fd -entry writeInterval -set "$steps" "$cs/system/controlDict"
+done
+cases+=("pitzDailyLES_dynamicLagrangian_1 pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
+cases+=("pitzDailyLES_dynamicLagrangian_20 pisoFoam velaPimple 0.0002 U p phi")
+tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6
+
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
 # DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega
 # SST DES/DDES/IDDES (k and omega wall functions; IDDESDelta for IDDES). Each family gets its own 20-step

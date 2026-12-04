@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
   tutorial (fields agree to about 3e-10). Adds a `SymmTensor` type with
   OpenFOAM's summation order.
+- LES model `dynamicLagrangian` (Lagrangian-averaged dynamic Smagorinsky,
+  with transported flm and fmm), validated against OpenFOAM v1912 on the
+  pisoFoam LES pitzDaily case.
 - Decomposed runs are faster: GAMG gathers the coarsest levels of all
   processes into one dense solve (one gather per V-cycle instead of an
   iterative solve over processes), matrix products overlap the halo

@@ -115,6 +115,7 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
+dynamicLagrangian,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
 overrides the coefficients. The model's fields are read from the start time
@@ -246,6 +247,11 @@ in OpenFOAM; use `nutUSpaldingWallFunction` or `nutLowReWallFunction`.
   filters run as cell gathers on the device; their boundary values follow
   OpenFOAM's (see the source for the rule), which matters next to walls and
   inlets.
+- `dynamicLagrangian` (Meneveau, Lund and Cabot): flm and fmm, read from the
+  start time, are Lagrangian averages of L && M and M && M, transported by
+  ddt + div(phi) with relaxation rate (flm fmm)^(1/8)/(theta delta), theta
+  1.5; flm is bounded at 0. nut = flm/fmm delta^2 |dev(symm(grad U))|.
+  Same filter support as dynamicKEqn.
 
 The filter width `delta` is a property of the mesh, computed once on the
 host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
@@ -383,6 +389,7 @@ in solver iteration paths do not hide discretisation differences:
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
+| pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |

@@ -110,6 +110,7 @@ set(VELA_CUDA_SOURCES
   src/models/les.cpp
   src/models/les_filter.cpp
   src/models/dynamic_k_eqn.cpp
+  src/models/dynamic_lagrangian.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
   src/models/viscosity.cpp

@@ -179,4 +179,40 @@ private:
     SimpleFilter simpleFilter_;
 };
 
+// Lagrangian-averaged dynamic Smagorinsky model (Meneveau, Lund & Cabot
+// 1996), OpenFOAM dynamicLagrangian: flm and fmm, the Lagrangian averages of
+// L && M and M && M, are transported with the flow and relax over the time
+// scale theta delta (flm fmm)^(-1/8); nut = flm/fmm delta^2 |dev(symm(grad U))|.
+class DynamicLagrangian : public LESEddyViscosity {
+public:
+    DynamicLagrangian(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "dynamicLagrangian"; }
+    void correct(bool finalIter) override;
+    void correctNut() override;
+    void storeOldTimes() override {
+        flm_.storeOldTime();
+        fmm_.storeOldTime();
+    }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "flm") return &flm_;
+        if (name == "fmm") return &fmm_;
+        if (name == "k") return &k_;
+        return LESEddyViscosity::findField(name);
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+    // Public for nvcc. nut (and the subgrid k of the wall functions) from
+    // flm, fmm and grad(U).
+    void correctNut(const fv::volTensorField& gradU);
+    // ddt(psi) + div(phi, psi) == invT src - invT psi, relaxed and solved.
+    void solveAveraged(fv::volScalarField& psi, const Array<scalar>& invT, const Array<scalar>& src, bool finalIter);
+
+private:
+    scalar theta_ = 1.5;
+    io::FieldData flmData_, fmmData_;
+    fv::volScalarField flm_, fmm_;
+    fv::volScalarField k_;  // subgrid k (cells), for wall functions
+    SimpleFilter simpleFilter_;
+};
+
 }  // namespace vela::models
