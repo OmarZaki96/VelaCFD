@@ -278,19 +278,15 @@ void MixedPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
 }
 
 // ------------------------------------------------------------ empty
+// Empty faces take no part in the discretisation: every kernel skips them
+// or multiplies them by FvView::boundaryActive = 0, so their values and
+// coefficients are never set (in a 2D case they are about half of all
+// faces). VELA_POISON_ALLOC=1 on the CPU backend checks that none is read.
 template <class T>
-void EmptyPatchField<T>::evaluate(const T* internal, T* boundary) const {
-    const FvMeshView m = this->ctx_.mesh().view();
-    const label start = this->start_;
-    T* b = boundary + this->bstart_;
-    parallel_for(this->size_, VELA_LAMBDA(label i) { b[i] = internal[m.owner[start + i]]; });
-}
+void EmptyPatchField<T>::evaluate(const T*, T*) const {}
 
 template <class T>
-void EmptyPatchField<T>::valueInternalCoeffs(T* out) const {
-    T* o = out + this->bstart_;
-    parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = FieldTraits<T>::uniform(0); });
-}
+void EmptyPatchField<T>::valueInternalCoeffs(T*) const {}
 template <class T>
 void EmptyPatchField<T>::valueBoundaryCoeffs(const T*, const T*, T* out) const {
     valueInternalCoeffs(out);

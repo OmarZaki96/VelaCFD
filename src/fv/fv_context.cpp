@@ -84,6 +84,8 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         }
     }
     boundaryActive_.assign(act);
+    nActiveBoundaryFaces_ = static_cast<label>(act.size());
+    while (nActiveBoundaryFaces_ > 0 && act[nActiveBoundaryFaces_ - 1] == 0) --nActiveBoundaryFaces_;
 
     // Empty directions: the dominant normal component of empty faces.
     {
@@ -120,6 +122,8 @@ FvView FvContext::view() const {
     v.m = mesh_.view();
     v.nBoundaryFaces = nBoundaryFaces();
     v.boundaryActive = boundaryActive_.data();
+    v.nActiveBoundaryFaces = nActiveBoundaryFaces_;
+    v.nActiveFaces = v.m.nInternalFaces + nActiveBoundaryFaces_;
     v.corrVecs = corrVecs_.data();
     v.lsInvDd = lsInvDd_.empty() ? nullptr : lsInvDd_.data();
     return v;
