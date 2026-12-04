@@ -107,6 +107,20 @@ private:
     bool setupGatheredCoarsest();
     void solveGatheredCoarsest();
 
+    // Decomposed runs, processor agglomeration: once the level has at most
+    // VELA_GAMG_AGGLOMERATE_CELLS cells over all processes (default 32768),
+    // its matrix is gathered onto every process and the rest of the V-cycle
+    // runs there as a serial hierarchy (inner_), every process repeating the
+    // same work: one gather per V-cycle instead of several halo exchanges
+    // and reductions per coarse level.
+    bool agglomerated_ = false;
+    std::vector<scalar> aggFaceAreas_;  // face-area weights of the gathered level's own faces
+    struct Agglomerated;
+    std::unique_ptr<Agglomerated> agg_;
+    bool cycleSymmetric_ = false;
+    void setupAgglomerated();
+    void solveAgglomerated();
+
     // Device sums of the correction scaling factor, two per level.
     Array<scalar> scaleSums_;
     // Recorded V-cycles: [0] scaled (solver), [1] symmetric (preconditioner).
