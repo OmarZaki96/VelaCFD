@@ -44,6 +44,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
+| `sets` | `<set>_<fields>.xy` per write time | field values along lines and at point clouds (raw format) |
+| `surfaces` | `<field>_<surface>.raw` per write time | face values on patches (raw format) |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -139,8 +141,10 @@ OpenFOAM writes them in the order of its internal hash table, so the rows
 
 `fields` and `probeLocations`. Each point is assigned the cell that holds
 it, a point on a shared face going to the lower cell index as in OpenFOAM;
-values are cell values (OpenFOAM's default `interpolationScheme cell`;
-other schemes are reported as approximated). The files
+values are cell values (OpenFOAM's default `interpolationScheme cell`) or,
+with `interpolationScheme cellPoint`, interpolated as described under
+[cellPoint interpolation](#cellpoint-interpolation); other schemes are
+reported as approximated. The files
 `postProcessing/<name>/<startTime>/<field>` have OpenFOAM's layout, and
 points outside the mesh are marked `# Not Found` and written as -1e+300.
 
@@ -165,6 +169,51 @@ the GPU each time the function object executes, weighted by the time step
 Averaging starts with the run: a restarted run does not continue the
 averages of an earlier one (reported as approximated), and `window`
 averages stop the run with `unsupported [fieldAverageWindow]`.
+
+## sets
+
+`fields`, `setFormat raw`, `interpolationScheme` and `sets ( <name> {
+type ...; axis ...; ... } )`, written to
+`postProcessing/<name>/<time>/<set>_<scalar fields>.xy` and
+`<set>_<vector fields>.xy` at write times, in OpenFOAM's raw layout. Set
+types: `uniform` (`start`, `end`, `nPoints`), `face` (where the line
+crosses faces), `midPoint` (the middle of each cell the line crosses),
+`midPointAndFace` and `cloud` (`points`); `axis` is `x`, `y`, `z`, `xyz` or
+`distance`. As in OpenFOAM v1912, a line set starts at the first face after
+`start` and, when `end` is inside the mesh, finishes the cell that holds
+it, and a uniform point on a face takes the cell the line enters. Values
+are cell values (`interpolationScheme cell`) or `cellPoint` values; the
+other interpolation schemes are reported as approximated. Other set types and
+formats are reported as ignored and not written.
+
+## surfaces
+
+`fields`, `surfaceFormat raw` and `surfaces ( <name> { type patch;
+patches (...); } )`, written to
+`postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
+`FACE_DATA` header, then the face centre and the patch value of each face
+of the listed patches, in OpenFOAM's raw layout. With `interpolate true`
+the file has `POINT_DATA`: the patch points, in the order the faces first
+use them, with their cellPoint point values. Only `patch` surfaces are
+written. `cuttingPlane`, `isoSurface` and the other surface types, and
+formats other than `raw`, are reported as ignored.
+
+## cellPoint interpolation
+
+As in OpenFOAM v1912 (matched by comparing sampled values, to round-off):
+
+- The value at a mesh point is the average of the values of the cells
+  around it, weighted by 1/distance from the point to each cell centre.
+  Points on a patch that is not empty and not coupled instead average the
+  patch values of the patch faces around them, weighted by 1/distance to
+  the face centres.
+- Inside a cell, the value is linear on tetrahedra made of the cell centre
+  and the triangles of a fan from the first vertex of each face: the cell
+  value at the centre, the point values at the vertices.
+
+In parallel runs, and next to cyclic patches, point values on the coupled
+boundary only use the cells on this side; this is reported as
+approximated.
 
 ## vorticity and Q
 
@@ -195,6 +244,9 @@ and compares every output:
 | cavity | probes | 9.6e-12 |
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
+| pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
+| pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
+| pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this
 comparison:

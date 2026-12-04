@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `sets` function object: field values along lines (`uniform`, `face`,
+  `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
+  format, validated against OpenFOAM v1912.
+- `surfaces` function object: patch face values in OpenFOAM's raw format
+  (`patch` surfaces only for now), validated against OpenFOAM v1912.
+- `cellPoint` interpolation for `sets`, `probes` and `surfaces`
+  (`interpolate true` patch surfaces with point values), matching OpenFOAM
+  v1912's cell-to-point and in-cell interpolation.
 - RAS models `RNGkEpsilon` and `kOmega` (Wilcox 1998), validated against
   OpenFOAM v1912 on pitzDaily (fields agree to about 1e-8 and 5e-8).
 - RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
