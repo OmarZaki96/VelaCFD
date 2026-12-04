@@ -22,6 +22,7 @@
 // OpenFOAM and the settings that are refused.
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -109,7 +110,7 @@ private:
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
-    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, gh_, K_;
+    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, mu_, gh_, K_, rDeltaTField_;
     std::unique_ptr<fv::surfaceScalarField> ghf_, rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
     Array<scalar> rho0_;  // rho at the start of the time step
     // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).
@@ -119,6 +120,8 @@ private:
     // the alpha sub-cycles).
     bool lts_ = false;
     Array<scalar> rDeltaT_, rSubDeltaT_;
+    // Time seen by the interface correction inside alpha sub-cycles.
+    std::optional<double> interfaceTime_;
     long long startTimeIndex_ = 0;
     // The per-cell 1/deltaT of the alpha equation, or null without LTS.
     const scalar* alphaRDeltaT() const;

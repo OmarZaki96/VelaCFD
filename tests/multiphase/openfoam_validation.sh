@@ -13,14 +13,22 @@
 #   damBreakPimple       momentum predictor, 2 outer correctors, 2 alpha
 #                        sub-cycles, alphaApplyPrevCorr
 #   damBreakClosed       closed tank (p_rgh needs a reference level)
+#   damBreakPorosity     explicitPorositySource (DarcyForchheimer, rotated
+#                        axes) on a cellZone: fvOptions(rho, U)
+#   damBreakSources      vectorSemiImplicitSource on a cellZone and
+#                        limitVelocity
 #   damBreakLTS          local time stepping (localEuler): rDeltaT from
 #                        maxCo/maxAlphaCo, smoothed, spread, swept and damped
 #   damBreakRAS          RAS damBreak tutorial (kEpsilon with wall
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
+#   damBreakRASLTS       RAS damBreak with local time stepping
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
+#   capillaryRiseTimeVarying, capillaryRiseDynamic
+#                        timeVaryingAlphaContactAngle and
+#                        dynamicAlphaContactAngle walls
 # Each case is generated from its tutorial (blockMesh + setFields), the
 # linear-solver tolerances are tightened (1e-13, relTol 0) so that the
 # comparison checks the discretisation and the algorithm rather than solver
@@ -139,6 +147,41 @@ fd -entry PIMPLE/pRefPoint -add '(0.51 0.51 0.0073)' "$c/system/fvSolution"
 fd -entry PIMPLE/pRefValue -add 1e5 "$c/system/fvSolution"
 cases+=("damBreakClosed 0.03")
 
+# fvOptions(rho, U): a cellZone around the lower part of the water column
+# and the interface.
+foamHeader() {  # class object
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\n' "$1" "$2"
+}
+zone() {  # case-dir
+    { foamHeader dictionary topoSetDict
+      printf 'actions (\n'
+      printf ' { name zoneSet; type cellSet; action new; source boxToCell; sourceInfo { box (0 0.03 -1) (0.25 0.2 1); } }\n'
+      printf ' { name zone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set zoneSet; } }\n'
+      printf ');\n'; } > "$1/system/topoSetDict"
+    (cd "$1" && topoSet > log.topoSet 2>&1) || { echo "$1: topoSet failed"; exit 1; }
+}
+# Porosity (DarcyForchheimer: rho-weighted, with the mixture's rho*nu).
+c="$WORK/damBreakPorosity"
+damBreak "$c" 0.05 0.001 no 0.05
+zone "$c"
+{ foamHeader dictionary fvOptions
+  printf '%s\n' 'porosity1 { type explicitPorositySource; explicitPorositySourceCoeffs {' \
+    '  selectionMode cellZone; cellZone zone; type DarcyForchheimer;' \
+    '  DarcyForchheimerCoeffs { d (2e5 5e5 1e5); f (20 50 10);' \
+    '    coordinateSystem { type cartesian; origin (0 0 0); coordinateRotation { type axesRotation; e1 (1 1 0); e2 (-1 1 0); } } } } }'
+} > "$c/constant/fvOptions"
+cases+=("damBreakPorosity 0.05")
+# Explicit and implicit momentum sources (unweighted) and a velocity limit.
+c="$WORK/damBreakSources"
+damBreak "$c" 0.05 0.001 no 0.05
+zone "$c"
+{ foamHeader dictionary fvOptions
+  printf '%s\n' 'src1 { type vectorSemiImplicitSource; selectionMode cellZone; cellZone zone; volumeMode specific;' \
+    '  injectionRateSuSp { U ((2 0.5 0) -1.5); } }' \
+    'limitU { type limitVelocity; selectionMode all; max 0.6; }'
+} > "$c/system/fvOptions"
+cases+=("damBreakSources 0.05")
+
 # Local time stepping: 30 pseudo-time steps of the tutorial with localEuler.
 # A cap of 0.01 s on the local step keeps the comparison out of the range
 # where large steps amplify the pressure solution's round-off.
@@ -174,10 +217,44 @@ sed -i 's/"(U|k|epsilon)\.\*"/"(U|k|omega).*"/' "$c/system/fvSolution"
 cases+=("damBreakKOmegaSST 0.1")
 extraFields[damBreakKOmegaSST]="k omega nut"
 
+# Local time stepping with kEpsilon: the turbulence equations take the
+# same per-cell time step. The codes agree to ~1e-9 over the first steps;
+# round-off then grows (to ~4e-7 after 30 steps), so the gate stops at 15.
+c="$WORK/damBreakRASLTS"
+tutorialCase ../RAS/damBreak/damBreak "$c" 15 1 no 15
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+for k in adjustTimeStep maxCo maxAlphaCo; do fd -entry $k -remove "$c/system/controlDict"; done
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry PIMPLE/maxCo -add 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxAlphaCo -add 0.2 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -add 0.005 "$c/system/fvSolution"
+fd -entry PIMPLE/rDeltaTDampingCoeff -add 0.5 "$c/system/fvSolution"
+cases+=("damBreakRASLTS 15")
+extraFields[damBreakRASLTS]="k epsilon nut"
+
 # Contact angle: the tutorial as it is, for about 300 adjustable steps.
 c="$WORK/capillaryRise"
 tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
 cases+=("capillaryRise 0.003")
+# The same with the angle varying in time (45 to 60 degrees over the run)
+# and with the velocity-dependent dynamic angle.
+c="$WORK/capillaryRiseTimeVarying"
+tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
+fd -entry boundaryField/walls -set \
+    '{ type timeVaryingAlphaContactAngle; t0 0.0005; thetaT0 45; te 0.0025; thetaTe 60; limit gradient; value uniform 0; }' \
+    "$c/0/alpha.water"
+cases+=("capillaryRiseTimeVarying 0.003")
+# The dynamic angle is decided by round-off where alpha is uniform: there the
+# phase-fraction gradient is ~1e-12, its direction is noise, and the angle
+# changes by (thetaA - thetaR) tanh(u/uTheta) with the sign of that noise.
+# The codes agree to round-off for 160 steps; after one differing bit the
+# runs separate (to ~1e-4), so the gate stops at 0.0009 (~140 steps).
+c="$WORK/capillaryRiseDynamic"
+tutorialCase capillaryRise "$c" 0.0009 1e-5 yes 0.0009
+fd -entry boundaryField/walls -set \
+    '{ type dynamicAlphaContactAngle; theta0 45; uTheta 0.1; thetaA 70; thetaR 20; limit gradient; value uniform 0; }' \
+    "$c/0/alpha.water"
+cases+=("capillaryRiseDynamic 0.0009")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
