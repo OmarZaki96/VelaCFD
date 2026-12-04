@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <ostream>
 #include <sstream>
@@ -427,6 +428,12 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
+    // Files of fields made by other function objects start at the time they
+    // are first written (as OpenFOAM v1912, which opens a probe file when
+    // it first finds the field).
+    for (const auto& f : fields_) {
+        if (!scalarField(f) && !vectorField(f)) laterFields_.insert(f);
+    }
     cells_ = findCells(host, points_);
     found_.assign(points_.size(), false);
     for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
@@ -492,7 +499,7 @@ void Probes::write() {
             }
         }
         if (parallel::nRanks() > 1) parallel::sum(vals.data(), static_cast<int>(vals.size()));
-        DatFile& file = this->file(f, "");
+        DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
         if (!headerWritten_[f]) {
@@ -846,6 +853,13 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
 void FieldAverage::execute() {
     const double dt = host_.deltaT();
     for (auto& it : items_) {
+        // From the first execute the means are fields of the run for the
+        // function objects after this one (OpenFOAM makes them then).
+        if (it.count == 0) {
+            if (it.vMean) publish(*it.vMean);
+            if (it.sMean) publish(*it.sMean);
+            if (it.sPrime2) publish(*it.sPrime2);
+        }
         ++it.count;
         it.totalTime += dt;
         // Weights of the old average and the new value.
@@ -920,22 +934,193 @@ VelocityGradientField::VelocityGradientField(Host& host, std::string name, const
     }
 }
 
-void VelocityGradientField::write() {
+void VelocityGradientField::execute() {
     const fv::volVectorField& U = host_.U();
     const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+    if (Q_) {
+        if (!q_) {
+            q_ = std::make_unique<fv::volScalarField>(host_.context(), resultName_, scalar(0), "calculated");
+            publish(*q_);
+        }
+        curlOrQ(G.internal().size(), G.internal().data(), nullptr, q_->internal().data());
+        curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q_->boundary().data());
+    } else {
+        if (!curl_) {
+            curl_ = std::make_unique<fv::volVectorField>(host_.context(), resultName_, Vec3{}, "calculated");
+            publish(*curl_);
+        }
+        curlOrQ(G.internal().size(), G.internal().data(), curl_->internal().data(), nullptr);
+        curlOrQ(G.boundary().size(), G.boundary().data(), curl_->boundary().data(), nullptr);
+    }
+}
+
+void VelocityGradientField::write() {
+    if (!q_ && !curl_) execute();
     if (log_)
         host_.log() << (Q_ ? "Q " : "vorticity ") << name_ << " write:\n    writing field " << resultName_ << "\n\n";
     if (Q_) {
-        fv::volScalarField q(host_.context(), resultName_, scalar(0), "calculated");
-        curlOrQ(G.internal().size(), G.internal().data(), nullptr, q.internal().data());
-        curlOrQ(G.boundary().size(), G.boundary().data(), nullptr, q.boundary().data());
-        writeField(solvers::toFieldData(q, solvers::dimensions(0, 0, -2)));
+        writeField(solvers::toFieldData(*q_, solvers::dimensions(0, 0, -2)));
     } else {
-        fv::volVectorField c(host_.context(), resultName_, Vec3{}, "calculated");
+        writeField(solvers::toFieldData(*curl_, solvers::dimensions(0, 0, -1)));
+    }
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+namespace {
+
+void courant(const FvMeshView m, const scalar* phi, scalar deltaT, scalar* Co) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label i = m.cellFaceOffsets[c]; i < m.cellFaceOffsets[c + 1]; ++i) {
+                const scalar f = phi[m.cellFaces[i]];
+                s += f < 0 ? -f : f;
+            }
+            Co[c] = scalar(0.5) * s / m.V[c] * deltaT;
+        });
+}
+
+void halfMagSqr(label n, const Vec3* v, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = scalar(0.5) * magSqr(v[i]); });
+}
+
+// out = a * (p + b * 0.5|U|^2) + c
+void pressureKernel(label n, const scalar* p, const Vec3* U, scalar a, scalar b, scalar c, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = a * (p[i] + b * scalar(0.5) * magSqr(U[i])) + c; });
+}
+
+}  // namespace
+
+DerivedField::DerivedField(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
+    : FunctionObject(host, std::move(name), dict), kind_(kind) {
+    UName_ = dict.getOrDefault<std::string>("U", host.U().name());
+    if (kind == Kind::CourantNo) {
+        phiName_ = dict.getOrDefault<std::string>("phi", "phi");
+        resultName_ = dict.getOrDefault<std::string>("result", "Co");
+        io::notices().ignored(dict, "rho", "CourantNo: volumetric flux (incompressible solver), rho not used");
+        if (phiName_ != "phi") throw std::runtime_error(dict.path() + ": phi " + phiName_ + " is not a flux here");
+    } else if (kind == Kind::enstrophy) {
+        resultName_ = dict.getOrDefault<std::string>("result", "enstrophy");
+        if (dict.found("field")) UName_ = dict.get<std::string>("field");
+    } else {
+        pName_ = dict.getOrDefault<std::string>("p", "p");
+        const std::string mode = dict.getOrDefault<std::string>("mode", "static");
+        static const char* modes[] = {"static", "total", "staticCoeff", "totalCoeff"};
+        if (std::find(std::begin(modes), std::end(modes), mode) == std::end(modes)) {
+            throw std::runtime_error(dict.path() + ": mode " + mode +
+                                     " (static, total, staticCoeff or totalCoeff; "
+                                     "isentropic modes need a compressible solver)");
+        }
+        total_ = mode.rfind("total", 0) == 0;
+        coeff_ = mode.find("Coeff") != std::string::npos;
+        const std::string rho = dict.getOrDefault<std::string>("rho", "rhoInf");
+        if (rho != "rhoInf") {
+            throw std::runtime_error(dict.path() + ": rho " + rho + " (incompressible solvers need rho rhoInf)");
+        }
+        rhoInf_ = dict.get<double>("rhoInf");
+        pRef_ = dict.getOrDefault<double>("pRef", 0.0);
+        if (coeff_) {
+            pInf_ = dict.get<double>("pInf");
+            UInf_ = dict.get<Vec3>("UInf");
+        }
+        const std::string def = std::string(total_ ? "total(" : "static(") + pName_ + ")" + (coeff_ ? "_coeff" : "");
+        resultName_ = dict.getOrDefault<std::string>("result", def);
+        io::notices().ignored(dict, "hydroStaticMode", "pressure: no hydrostatic contribution (incompressible)");
+        io::notices().ignored(dict, "calcTotal", "pressure: use mode total");
+        io::notices().ignored(dict, "calcCoeff", "pressure: use mode staticCoeff/totalCoeff");
+    }
+    if (UName_ != host.U().name()) throw std::runtime_error(dict.path() + ": " + UName_ + " is not the velocity here");
+}
+
+void DerivedField::execute() {
+    const fv::volVectorField& U = host_.U();
+    if (!result_) {
+        result_ = std::make_unique<fv::volScalarField>(host_.context(), resultName_, scalar(0),
+                                                       kind_ == Kind::CourantNo ? "zeroGradient" : "calculated");
+        publish(*result_);
+    }
+    fv::volScalarField& out = *result_;
+    if (kind_ == Kind::CourantNo) {
+        courant(host_.context().mesh().view(), host_.phi().values().data(), static_cast<scalar>(host_.deltaT()),
+                out.internal().data());
+        out.correctBoundaryConditions();
+        return;
+    }
+    if (kind_ == Kind::enstrophy) {
+        const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+        fv::volVectorField c(host_.context(), "curl", Vec3{}, "calculated");
         curlOrQ(G.internal().size(), G.internal().data(), c.internal().data(), nullptr);
         curlOrQ(G.boundary().size(), G.boundary().data(), c.boundary().data(), nullptr);
-        writeField(solvers::toFieldData(c, solvers::dimensions(0, 0, -1)));
+        halfMagSqr(c.internal().size(), c.internal().data(), out.internal().data());
+        halfMagSqr(c.boundary().size(), c.boundary().data(), out.boundary().data());
+        return;
     }
+    const fv::volScalarField* p = host_.findScalarField(pName_);
+    if (!p) throw std::runtime_error("function object " + name_ + ": pressure field " + pName_ + " not found");
+    double a = rhoInf_, c = pRef_;
+    if (coeff_) {
+        const double pDyn = 0.5 * rhoInf_ * static_cast<double>(magSqr(UInf_));
+        a /= pDyn;
+        c = (pRef_ - pInf_) / pDyn;
+    }
+    const scalar b = total_ ? scalar(1) : scalar(0);
+    pressureKernel(out.internal().size(), p->internal().data(), U.internal().data(), static_cast<scalar>(a), b,
+                   static_cast<scalar>(c), out.internal().data());
+    pressureKernel(out.boundary().size(), p->boundary().data(), U.boundary().data(), static_cast<scalar>(a), b,
+                   static_cast<scalar>(c), out.boundary().data());
+}
+
+void DerivedField::write() {
+    if (!result_) execute();
+    if (log_) host_.log() << type() << " " << name_ << " write:\n    writing field " << resultName_ << "\n\n";
+    if (kind_ == Kind::CourantNo) {
+        writeField(solvers::toFieldData(*result_, solvers::dimensions(0, 0, 0), "zeroGradient"));
+    } else if (kind_ == Kind::enstrophy) {
+        writeField(solvers::toFieldData(*result_, solvers::dimensions(0, 0, -2)));
+    } else {
+        writeField(
+            solvers::toFieldData(*result_, coeff_ ? solvers::dimensions(0, 0, 0) : solvers::dimensions(1, -1, -2)));
+    }
+}
+
+WriteObjects::WriteObjects(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    objects_ = dict.get<std::vector<std::string>>("objects");
+    const std::string opt = dict.getOrDefault<std::string>("writeOption", "anyWrite");
+    if (opt != "anyWrite" && opt != "autoWrite") {
+        io::notices().approximated(dict.sourceName(), "functions/" + name_ + "/writeOption",
+                                   "writeObjects: writeOption " + opt + " is written as anyWrite");
+    }
+}
+
+void WriteObjects::write() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::path(host_.caseRef().dataDir()) / host_.timeName();
+    if (log_) host_.log() << "writeObjects " << name_ << " write:\n";
+    for (const std::string& o : objects_) {
+        if (log_) host_.log() << "    writing object " << o << "\n";
+        if (fs::exists(dir / o)) continue;  // written by the solver or another function object
+        if (const fv::volScalarField* f = host_.findScalarField(o)) {
+            // Dimensions of the fields a run can hold but not write.
+            io::DimensionSet dims = solvers::dimensions(0, 0, 0);
+            if (o == "nut" || o == "nuEff" || o == "nuTilda" || o == "nu")
+                dims = solvers::dimensions(0, 2, -1);
+            else if (o == "p" || o == "k")
+                dims = solvers::dimensions(0, 2, -2);
+            else if (o == "epsilon")
+                dims = solvers::dimensions(0, 2, -3);
+            else if (o == "omega")
+                dims = solvers::dimensions(0, 0, -1);
+            writeField(solvers::toFieldData(*f, dims));
+        } else {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/objects/" + o,
+                                  "writeObjects: " + o + " is not a field of this run");
+        }
+    }
+    if (log_) host_.log() << "\n";
 }
 
 }  // namespace vela::functionObjects

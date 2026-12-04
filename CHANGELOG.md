@@ -48,6 +48,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validated against OpenFOAM v1912 on pitzDaily.
 - `streamLine` function object (raw and vtk), with OpenFOAM v1912's
   tracking steps, validated on the pitzDaily tutorial's streamlines.
+- Function objects `CourantNo`, `enstrophy`, `pressure` (static, total and
+  their coefficients) and `writeObjects`, validated against OpenFOAM v1912.
+- `vela -postProcess` runs the function objects on existing time
+  directories (`-time`, `-latestTime`, `-noZero`) without solving, with
+  OpenFOAM's file layout.
+- VTK output for `sets` (`setFormat vtk`, legacy POLYDATA) and `surfaces`
+  (`surfaceFormat vtk`, XML `.vtp`, binary or ascii) in OpenFOAM v1912's
+  layout, for ParaView.
+- Function objects can sample the fields other function objects make
+  (`vorticity`, `Q`, `CourantNo`, `pressure`, `fieldAverage` means, ...),
+  as in OpenFOAM: for example `surfaces` or `probes` of `vorticity`.
 - `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
   of the mesh, exact with `regularise false`, and on planes along mesh
   lines with the default), with point values for `interpolate true`; `plane`

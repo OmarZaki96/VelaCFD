@@ -151,6 +151,9 @@ public:
     const std::string& timeName() const override { return s_.time_->timeName(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
     const std::string& startTimeName() const override { return s_.startTimeName_; }
+    const std::string& fileStartTimeName() const override {
+        return s_.fileStartTimeName_.empty() ? s_.startTimeName_ : s_.fileStartTimeName_;
+    }
     double startTime() const override { return s_.startTimeValue_; }
     bool writeTime() const override { return s_.time_->writeTime(); }
     double deltaT() const override { return s_.time_->deltaT(); }
@@ -432,6 +435,60 @@ void IncompressibleSolver::executeFunctionObjects() {
     if (!functionObjects_ || functionObjects_->empty()) return;
     functionObjects_->execute();
     profileMark("function objects");
+}
+
+int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
+    // Tables go to postProcessing/<name>/<controlDict start time>/ as in
+    // OpenFOAM's -postProcess (probes: the first processed time).
+    const io::ControlDict& control = case_.control();
+    const std::vector<io::TimeDir> all = io::listTimes(case_.dataDir());
+    if (control.startFrom == "latestTime" && !all.empty()) {
+        fileStartTimeName_ = all.back().name;
+    } else if (control.startFrom == "firstTime" && !all.empty()) {
+        fileStartTimeName_ = all.front().name;
+    } else {
+        fileStartTimeName_ = io::timeName(control.startTime, control);
+    }
+    startFunctionObjects();
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        const std::string& t = times[i];
+        if (i > 0) {
+            double value = 0;
+            for (const auto& td : all)
+                if (td.name == t) value = td.value;
+            time_->setTime(value, t);
+            ctx_->registry().setTime(value);
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), t);
+            log_ << "Reading fields of time " << t << "\n";
+            auto load = [&](auto& field, const std::string& name) {
+                using Field = std::remove_reference_t<decltype(field)>;
+                using T = std::remove_reference_t<decltype(field.internalToHost()[0])>;
+                (void)sizeof(Field);
+                const auto tmp = makeVolField<std::remove_const_t<T>>(*ctx_, case_.readField(name, t));
+                field.internal().assign(tmp.internalToHost());
+                field.boundary().assign(tmp.boundaryToHost());
+            };
+            load(*p_, p_->name());
+            load(*U_, U_->name());
+            if (case_.hasField("phi", t)) {
+                const fv::surfaceScalarField f = makeSurfaceField(*ctx_, case_.readField("phi", t));
+                phi_->values().assign(f.toHost());
+            } else {
+                const fv::surfaceScalarField f = fv::fvc::flux(*U_);
+                phi_->values().assign(f.toHost());
+            }
+            for (const char* name : {"nut", "k", "epsilon", "omega", "nuTilda", "f", "v2", "kl", "kt"}) {
+                const fv::volScalarField* f = turbulence_->findField(name);
+                if (f && case_.hasField(name, t)) load(const_cast<fv::volScalarField&>(*f), name);
+            }
+        }
+        log_ << "\nTime = " << t << "\n\n" << std::flush;
+        time_->forceWrite();
+        if (functionObjects_ && !functionObjects_->empty()) functionObjects_->execute();
+    }
+    endFunctionObjects();
+    reportNotices(false);  // nothing is solved: fvSolution is not read
+    return 0;
 }
 
 void IncompressibleSolver::endFunctionObjects() {

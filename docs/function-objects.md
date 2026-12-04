@@ -44,8 +44,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
 | `vorticity` | `vorticity` field | curl U |
 | `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
-| `sets` | `<set>_<fields>.xy` per write time | field values along lines and at point clouds (raw format) |
-| `surfaces` | `<field>_<surface>.raw` per write time | values on patches and plane cuts (raw format) |
+| `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
+| `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -56,6 +56,16 @@ Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 columns padded to `writePrecision + 8` characters, as OpenFOAM. If a table
 already exists (a rerun from the same start time), the new one is written
 as `<file>_<time>.dat`.
+
+Fields that function objects make (`vorticity`, `Q`, `enstrophy`,
+`CourantNo`, `pressure` results, `fieldAverage` means and variances,
+`scalarTransport`'s field) can be sampled by the function objects listed
+after them (`probes`, `fieldMinMax`, `sets`, `surfaces`,
+`surfaceFieldValue`, `streamLine`), as in OpenFOAM: they are computed each
+time the maker executes, and written at its write times. As in OpenFOAM
+v1912, a probe file of such a field starts in the time directory where the
+field is first found (the first time step), not the start time. A field of
+the solver with the same name takes precedence.
 
 A function object type that VelaCFD does not implement is skipped and
 reported as an `ignored` notice (an error with `-strict`); keywords of the
@@ -173,7 +183,7 @@ averages stop the run with `unsupported [fieldAverageWindow]`.
 
 ## sets
 
-`fields`, `setFormat raw`, `interpolationScheme` and `sets ( <name> {
+`fields`, `setFormat` (`raw` or `vtk`), `interpolationScheme` and `sets ( <name> {
 type ...; axis ...; ... } )`, written to
 `postProcessing/<name>/<time>/<set>_<scalar fields>.xy` and
 `<set>_<vector fields>.xy` at write times, in OpenFOAM's raw layout. Set
@@ -187,9 +197,14 @@ are cell values (`interpolationScheme cell`) or `cellPoint` values; the
 other interpolation schemes are reported as approximated. Other set types and
 formats are reported as ignored and not written.
 
+With `setFormat vtk` each set is written as legacy VTK POLYDATA files with
+the same names (`<set>_<scalar fields>.vtk`, `<set>_<vector fields>.vtk`):
+the sample points (through single precision, as OpenFOAM v1912) and one
+`FIELD attributes` array per field, as OpenFOAM v1912 writes them.
+
 ## surfaces
 
-`fields`, `surfaceFormat raw` and `surfaces ( <name> { type patch;
+`fields`, `surfaceFormat` (`raw` or `vtk`) and `surfaces ( <name> { type patch;
 patches (...); } )`, written to
 `postProcessing/<name>/<time>/<field>_<surface>.raw` at write times: a
 `FACE_DATA` header, then the face centre and the patch value of each face
@@ -232,8 +247,26 @@ approximated. The two agree when nothing is snapped, as for planes along
 straight mesh lines (the x = const plane of pitzDaily). `bounds`, `zone`
 and `mergeTol` are reported as ignored. In parallel runs, processor faces
 are cut like boundary faces (approximated). `isoSurface`, the other surface
-types and plane types, and formats other than `raw`, are reported as
-ignored.
+types and plane types, and formats other than `raw` and `vtk`, are reported
+as ignored.
+
+With `surfaceFormat vtk` each surface is written to
+`postProcessing/<name>/<time>/<surface>.vtp`, an XML PolyData file as
+OpenFOAM v1912 writes it: the time value, the points (patch points in order
+of first use, plane cut points in the order above, cuttingPlane points by
+distance), the polygons (patch faces, plane polygons, cuttingPlane
+triangles), and the fields as `CellData` (or `PointData` with `interpolate
+true`), scalar fields first, each group by name. Values are single
+precision. The data are base64 binary by default, or text with
+`formatOptions { vtk { format ascii; } }`. Differences from OpenFOAM
+v1912: its binary connectivity array declares four times its real size
+(VelaCFD writes the true size, so readers that trust the header work); a
+plane polygon may start at a different vertex (same points, same
+anticlockwise order about the normal); with `triangulate true` plane
+polygons are written whole (approximated); `legacy true` is reported as
+approximated (the XML file is written); parallel runs write each
+processor's part in turn, repeating points on processor boundaries
+(approximated).
 
 ## streamLine
 
@@ -296,6 +329,40 @@ side; this is reported as approximated.
 Both use grad(U) with the case's `grad(U)` scheme and are written at write
 times.
 
+## CourantNo, enstrophy and pressure
+
+Fields written at write times, matching OpenFOAM v1912 to round-off:
+
+- `CourantNo`: `Co` = 0.5 sum over the cell's faces of |phi| / V * deltaT,
+  with `zeroGradient` patches.
+- `enstrophy`: 0.5 |curl U|^2 (grad(U) with the case's scheme).
+- `pressure` (incompressible: `rho rhoInf` is required): `mode static`
+  writes rhoInf p + pRef, `mode total` rhoInf (p + 0.5 |U|^2) + pRef,
+  `staticCoeff` and `totalCoeff` divide (that - pInf) by 0.5 rhoInf |UInf|^2.
+  Default names are `static(p)`, `total(p)`, `static(p)_coeff` and
+  `total(p)_coeff`, or `result`. Isentropic modes need a compressible
+  solver and are refused.
+
+## writeObjects
+
+Writes the listed `objects` at write times. A field already in the time
+directory (written by the solver or by an earlier function object) is left
+as it is; a field the run holds but does not write, such as `nuEff`, is
+written; anything else is reported as ignored.
+
+## Running function objects on existing results (-postProcess)
+
+`vela -postProcess` (or `velaSimple -postProcess`, ...) runs the
+controlDict function objects on the time directories of a case without
+solving, like OpenFOAM's `<solver> -postProcess`. Times are chosen with
+`-time` (comma-separated values and ranges `a:b`, `:b`, `a:`),
+`-latestTime` and `-noZero`; by default all times. Each time is a write
+time: `p`, `U`, `phi` (or the flux of U) and the turbulence fields are read
+from it, and the function objects run once. Tables keep one file across
+the times, as in OpenFOAM: under the controlDict start time, except probes,
+which start at the first processed time. Validated against
+`simpleFoam -postProcess` on pitzDaily.
+
 ## Validation
 
 `tests/functionObjects/openfoam_validation.sh` runs pitzDaily (simpleFoam,
@@ -323,6 +390,7 @@ and compares every output:
 | pitzDaily | sets (uniform, face, midPoint, midPointAndFace, cloud; lines starting inside and outside the mesh) | 1.2e-10 |
 | pitzDaily | surfaces (patch, one and two patches, p U nut) | 1.7e-09 |
 | pitzDaily | surfaces: plane (axis-aligned and slanted, triangulate false) | 7.9e-11 |
+| pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 
