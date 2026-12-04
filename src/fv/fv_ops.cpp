@@ -51,7 +51,7 @@ VELA_HD inline void scaleGradCmpt(Tensor& g, int j, scalar s) {
 template <class T>
 void interpLinear(const FvView v, const T* vi, const T* vb, T* out) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
                 out[f] = w * (vi[v.m.owner[f]] - vi[v.m.neighbour[f]]) + vi[v.m.neighbour[f]];
@@ -168,7 +168,7 @@ void cellLimitKernel(const FvView v, const T* vi, const T* vb, scalar k, GradTyp
 template <class T>
 void gradBoundaryKernel(const FvView v, const T* vi, const T* vb, const GradType<T>* g, GradType<T>* gb) {
     parallel_for(
-        v.nBoundaryFaces, VELA_LAMBDA(label bf) {
+        v.nActiveBoundaryFaces, VELA_LAMBDA(label bf) {
             const label f = v.m.nInternalFaces + bf;
             const label c = v.m.owner[f];
             const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
@@ -219,7 +219,7 @@ VELA_HD inline scalar tvdRV(scalar flux, const Vec3& pP, const Vec3& pN, const T
 void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const Vec3* g, Interp kind, scalar k,
                       scalar* w) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
                 w[f] = 1;
                 return;
@@ -234,7 +234,7 @@ void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const
 void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const Tensor* g, Interp kind, scalar k,
                       scalar* w) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
                 w[f] = 1;
                 return;
@@ -249,7 +249,7 @@ void tvdWeightsVector(const FvView v, const scalar* phi, const Vec3* vi, const T
 void simpleWeights(const FvView v, const scalar* phi, scalar linearFrac, scalar* w) {
     // w = a*linear + (1-a)*upwind
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
                 w[f] = 1;
                 return;
@@ -261,7 +261,7 @@ void simpleWeights(const FvView v, const scalar* phi, scalar linearFrac, scalar*
 template <class T>
 void linearUpwindCorr(const FvView v, const scalar* phi, const GradType<T>* g, scalar factor, T* corr) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
                 corr[f] = FieldTraits<T>::uniform(0);
                 return;
@@ -275,7 +275,7 @@ void linearUpwindCorr(const FvView v, const scalar* phi, const GradType<T>* g, s
 // the linear-interpolation correction and scaled down where it exceeds it.
 void linearUpwindVCorr(const FvView v, const scalar* phi, const Vec3* vi, const Tensor* g, Vec3* corr) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
                 corr[f] = Vec3{0, 0, 0};
                 return;
@@ -366,7 +366,7 @@ Array<scalar> gammaMagSfUniform(const FvContext& ctx, scalar gamma) {
     const FvView v = ctx.view();
     Array<scalar> out(ctx.nFaces());
     scalar* o = out.data();
-    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { o[f] = gamma * v.m.magSf[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { o[f] = gamma * v.m.magSf[f]; });
     return out;
 }
 
@@ -375,7 +375,7 @@ Array<scalar> gammaMagSfFace(const surfaceScalarField& g) {
     Array<scalar> out(g.context().nFaces());
     scalar* o = out.data();
     const scalar* pg = g.values().data();
-    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { o[f] = pg[f] * v.m.magSf[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { o[f] = pg[f] * v.m.magSf[f]; });
     return out;
 }
 
@@ -398,7 +398,7 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
     const bool limited = s.kind == SnGradScheme::Kind::limited;
     const scalar lc = s.limitCoeff;
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
                 c[f] = FieldTraits<T>::uniform(0);
                 return;
@@ -443,7 +443,7 @@ template <class T>
 void convFluxKernel(const FvView v, const scalar* phi, const scalar* w, const T* corr, const T* vi, const T* vb,
                     T* out) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f < v.m.nInternalFaces) {
                 T val = w[f] * vi[v.m.owner[f]] + (scalar(1) - w[f]) * vi[v.m.neighbour[f]];
                 if (corr) val += corr[f];
@@ -457,7 +457,7 @@ void convFluxKernel(const FvView v, const scalar* phi, const scalar* w, const T*
 template <class T>
 void snGradKernel(const FvView v, const T* vi, const T* vb, const T* corr, bool orthogonal, T* out) {
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f < v.m.nInternalFaces) {
                 const scalar dc = orthogonal ? v.m.deltaCoeffs[f] : v.m.nonOrthDeltaCoeffs[f];
                 T s = dc * (vi[v.m.neighbour[f]] - vi[v.m.owner[f]]);
@@ -515,7 +515,7 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
     overrideSnGrad(vf, sn.data());
     T* ps = sn.data();
     const scalar* pg = gms.data();
-    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ps[f] = pg[f] * ps[f]; });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { ps[f] = pg[f] * ps[f]; });
     auto out = derivedField<T>(ctx, "laplacian(" + vf.name() + ")");
     surfaceSumKernel(v, sn.data(), 1, true, false, out.internal().data());
     out.correctBoundaryConditions();
@@ -551,7 +551,7 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
         const T* pgbc = gbc.data();
         const scalar* pg = gms.data();
         parallel_for(
-            v.nBoundaryFaces, VELA_LAMBDA(label bf) {
+            v.nActiveBoundaryFaces, VELA_LAMBDA(label bf) {
                 const scalar g = v.boundaryActive[bf] * pg[v.m.nInternalFaces + bf];
                 ic[bf] = g * pgic[bf];
                 bc[bf] = -g * pgbc[bf];
@@ -564,7 +564,7 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
         T* pf = ffc.data();
         const T* pc = corr->data();
         const scalar* pg = gms.data();
-        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { pf[f] = pg[f] * pc[f]; });
+        parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = pg[f] * pc[f]; });
         // source -= V * div(faceFluxCorrection)
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
@@ -599,7 +599,7 @@ SurfaceField<T> interpolate(const surfaceScalarField& phi, const VolField<T>& vf
     const T* vi = vf.internal().data();
     const T* vb = vf.boundary().data();
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f < v.m.nInternalFaces) {
                 T val = pw[f] * vi[v.m.owner[f]] + (scalar(1) - pw[f]) * vi[v.m.neighbour[f]];
                 if (pc) val += pc[f];
@@ -619,7 +619,7 @@ surfaceScalarField flux(const volVectorField& U) {
     surfaceScalarField phi(ctx, "phi");
     scalar* p = phi.values().data();
     const Vec3* u = Uf.values().data();
-    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { p[f] = v.active(f) * dot(u[f], v.m.Sf[f]); });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { p[f] = v.active(f) * dot(u[f], v.m.Sf[f]); });
     return phi;
 }
 
@@ -685,7 +685,7 @@ volScalarField div(const surfaceVectorField& ssf) {
     Array<scalar> fl(ctx.nFaces());
     scalar* pf = fl.data();
     const Vec3* ps = ssf.values().data();
-    parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { pf[f] = dot(v.m.Sf[f], ps[f]); });
+    parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = dot(v.m.Sf[f], ps[f]); });
     auto out = derivedField<scalar>(ctx, "div(" + ssf.name() + ")");
     surfaceSumKernel(v, fl.data(), 1, true, false, out.internal().data());
     out.correctBoundaryConditions();
@@ -701,7 +701,7 @@ volVectorField div(const volTensorField& vf) {
     const Tensor* vi = vf.internal().data();
     const Tensor* vb = vf.boundary().data();
     parallel_for(
-        v.m.nFaces, VELA_LAMBDA(label f) {
+        v.nActiveFaces, VELA_LAMBDA(label f) {
             Tensor tf;
             if (f < v.m.nInternalFaces) {
                 const scalar w = v.m.weights[f];
@@ -824,7 +824,7 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
         const T* pvbc = vbc.data();
         const scalar* pphi = phi.boundaryData();
         parallel_for(
-            v.nBoundaryFaces, VELA_LAMBDA(label bf) {
+            v.nActiveBoundaryFaces, VELA_LAMBDA(label bf) {
                 const scalar pf = v.boundaryActive[bf] * pphi[bf];
                 ic[bf] = pf * pvic[bf];
                 bc[bf] = -pf * pvbc[bf];
@@ -836,7 +836,7 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
         T* pf = ffc.data();
         const T* pc = corr->data();
         const scalar* pphi = phi.values().data();
-        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { pf[f] = pphi[f] * pc[f]; });
+        parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = pphi[f] * pc[f]; });
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
 

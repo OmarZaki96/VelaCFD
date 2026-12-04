@@ -3,7 +3,9 @@
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
 # Validates the function objects (forces, forceCoeffs, scalarTransport,
-# solverInfo, yPlus, wallShearStress) against a real OpenFOAM installation:
+# solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
+# surfaceFieldValue, fieldAverage, vorticity, Q) against a real OpenFOAM
+# installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
 # tolerances, and the postProcessing/ files, the scalar field and the yPlus
 # and wallShearStress fields are compared.
@@ -160,8 +162,22 @@ setFunctions "$c" '
     s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 1e-4; }
     info { type solverInfo; libs ("libutilityFunctionObjects.so"); fields (p U k epsilon); }
     yPlus1 { type yPlus; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
-    wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+    wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    minMax1 { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (U p k); }
+    minMax2 { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (U p); mode component; location false; }
+    minMax3 { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (U nut); mode component; }
+    probes1 { type probes; libs ("libsampling.so"); fields (p U k); probeLocations ((0.01 0 0) (0.1 0.01 0) (0.2 -0.01 0) (5 5 5)); }
+    sfvSum { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation sum; fields (phi k); writeFields false; }
+    sfvArea { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name inlet; operation areaAverage; fields (p U); writeFields false; }
+    sfvWeighted { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation weightedAverage; weightField phi; fields (U k); writeFields false; scaleFactor 2; }
+    sfvCoV { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation CoV; fields (k U); writeFields false; }
+    sfvNormal { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation areaNormalIntegrate; fields (U); writeFields false; }
+    sfvMax { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name lowerWall; operation max; fields (p nut); writeFields false; }
+    vorticity1 { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    Q1 { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
+echo "== pitzDaily volume fields of the function objects"
+python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q || fail=1
 
 # --- lid-driven cavity, pimpleFoam (PISO, 2 correctors) --------------------
 c="$WORK/cavity"
@@ -192,8 +208,17 @@ setFunctions "$c" '
     }
     s1 { type scalarTransport; libs ("libsolverFunctionObjects.so"); field s; D 1e-3; }
     info { type solverInfo; libs ("libutilityFunctionObjects.so"); fields (U p); }
-    wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); patches (movingWall); }'
+    wss1 { type wallShearStress; libs ("libfieldFunctionObjects.so"); patches (movingWall); }
+    probes1 { type probes; libs ("libsampling.so"); fields (p U); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }
+    average1
+    {
+        type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime;
+        fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } );
+    }
+    sfvMovingWall { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name movingWall; operation areaIntegrate; fields (p); writeFields false; }'
 run cavity pimpleFoam velaPimple 0.1 wallShearStress
+echo "== cavity volume fields of the function objects"
+python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean || fail=1
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

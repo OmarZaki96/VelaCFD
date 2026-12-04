@@ -114,4 +114,116 @@ private:
     bool headerWritten_ = false;
 };
 
+// fieldMinMax: minimum and maximum of each field over the cells and the
+// boundary faces (not empty or processor patches), with their locations
+// (cell or face centres). `mode magnitude` (default) reports mag() of
+// vectors; `mode component` reports the vector itself, chosen as OpenFOAM
+// v1912 does (the first value whose every component is below, or above,
+// the current one). The scan for scalars and magnitudes runs on the device.
+class FieldMinMax : public FunctionObject {
+public:
+    FieldMinMax(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldMinMax"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    bool component_ = false, location_ = true;
+    Array<int> skipFace_;  // per boundary face: 1 on empty and processor patches
+    bool headerWritten_ = false;
+};
+
+// probes: the cell value of each field at fixed points (the cell containing
+// the point, as OpenFOAM's default `cell` interpolation), one file per field
+// in OpenFOAM's probes layout. Points outside the mesh are written as
+// -1e+300 and marked "# Not Found".
+class Probes : public FunctionObject {
+public:
+    Probes(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "probes"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    template <class T>
+    std::vector<T> sample(const fv::VolField<T>& f) const;
+
+    std::vector<std::string> fields_;
+    std::vector<Vec3> points_;
+    std::vector<label> cells_;  // -1 where this processor does not hold the point
+    std::vector<bool> found_;   // on any processor
+    Array<label> deviceCells_;
+    std::map<std::string, bool> headerWritten_;
+};
+
+// surfaceFieldValue on a patch: sum, sumMag, average, areaAverage,
+// areaIntegrate, min, max, CoV, weightedSum, weightedAverage,
+// weightedAreaAverage, weightedAreaIntegrate, areaNormalAverage,
+// areaNormalIntegrate and none, of volume fields (patch values) or of phi,
+// times scaleFactor. Writes surfaceFieldValue.dat.
+class SurfaceFieldValue : public FunctionObject {
+public:
+    SurfaceFieldValue(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaceFieldValue"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    // Patch values of a field: 1 or 3 components per face, or empty if the
+    // field does not exist.
+    std::vector<double> patchValues(const std::string& field, int& nComponents) const;
+
+    bool disabled_ = false;
+    label patch_ = -1;
+    std::string operation_, weightField_;
+    std::vector<std::string> fields_;
+    double scaleFactor_ = 1;
+    std::vector<double> magSf_, Sf_;  // this processor's patch faces
+    long long nFaces_ = 0;
+    double area_ = 0;
+    Array<label> deviceFaces_;  // boundary-face indices of the patch
+    bool headerWritten_ = false;
+};
+
+// fieldAverage: running time (or iteration) averages of fields (<field>Mean)
+// and, for prime2Mean, the variance (<field>Prime2Mean: a scalar, or a
+// symmTensor for vectors), updated on the device every time it executes
+// and written at write times. Averaging starts at the first execution of
+// the run (stored averages of an earlier run are not read; a notice says so
+// on restarts).
+class FieldAverage : public FunctionObject {
+public:
+    FieldAverage(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldAverage"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Item {
+        std::string field;
+        bool mean = true, prime2Mean = false, timeBase = true;
+        bool vector = false;
+        std::unique_ptr<fv::volScalarField> sMean, sPrime2;
+        std::unique_ptr<fv::volVectorField> vMean, vPrime2Diag, vPrime2Off;  // symmTensor as xx yy zz / xy xz yz
+        long long count = 0;
+        double totalTime = 0;
+    };
+    std::vector<Item> items_;
+};
+
+// vorticity (curl U) and Q (0.5 (tr(G)^2 - tr(G & G)), G = grad U), written
+// at write times; the gradient uses the case's grad(U) scheme.
+class VelocityGradientField : public FunctionObject {
+public:
+    VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q);
+    std::string type() const override { return Q_ ? "Q" : "vorticity"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    bool Q_;
+    std::string UName_, resultName_;
+};
+
 }  // namespace vela::functionObjects
