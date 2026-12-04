@@ -84,9 +84,8 @@ OpenFOAM v1912 unless noted:
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
   and `freestreamPressure` blend between fixed value and zero gradient by the
-  direction of the face velocity. `freestreamVelocity` matches OpenFOAM
-  (airFoil2D validation case); `freestreamPressure`'s iteration history
-  still differs slightly, so it is reported as `approximated`.
+  direction of the face velocity. Both match OpenFOAM (airFoil2D
+  validation case).
 - `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLength
   DissipationRateInlet`, `turbulentMixingLengthFrequencyInlet` (inletOutlet
   with the inflow value from U, k and `Cmu`).

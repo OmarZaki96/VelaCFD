@@ -69,6 +69,9 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args = {});
     // Face values from the current coefficients only (no update).
     void evaluateBoundaries();
+    // Coupled patch values only, from the current cells (after a direct
+    // change of internal and boundary values, as in field relaxation).
+    void evaluateCoupled();
     // Ghost values only (no boundary update). Const: the ghost values are a
     // cache of the owned values.
     void updateGhosts() const;
