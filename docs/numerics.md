@@ -86,8 +86,17 @@ OpenFOAM v1912 unless noted:
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
   nonuniform or normal), optionally scaled or shifted to `average`
-  (`setAverage`). The sampled cells are found once at start-up. Checked on
-  the pitzDailyMapped LES tutorial. Other sample modes, regions, fields and
+  (`setAverage`). With `sampleMode nearestPatchFace` each face takes the
+  boundary value of the `samplePatch` face nearest to its sample point
+  (distance to the face polygon), so points past the patch take its edge
+  faces. The samples are found once at start-up. Checked on the
+  pitzDailyMapped LES tutorial, with nearestCell and with the inlet sampling
+  the outlet faces (serial and on 10 processors). As in OpenFOAM, the
+  momentum corrector assigns `HbyA - rAU grad(p)` to the boundary values of
+  U's assignable patches (`inletOutlet` keeps its inlet value where the flux
+  enters, `pressureInletOutletVelocity` its tangential value) before they
+  are re-evaluated in patch order, which a patch sampling a later patch can
+  see. Other sample modes, regions, fields and
   interpolation schemes are refused (`[mappedSampleMode]`,
   `[mappedSampleRegion]`, `[mappedFieldName]`,
   `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
