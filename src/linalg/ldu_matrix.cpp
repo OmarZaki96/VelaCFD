@@ -13,6 +13,8 @@ LduMatrix::LduMatrix(const LduAddressing& addr) : addr_(&addr), diag_(addr.nCell
     setZero();
 }
 
+LduMatrix::LduMatrix(const LduAddressing& addr, Unset) : addr_(&addr), diag_(addr.nCells()), upper_(addr.nCoeffs()) {}
+
 LduMatrix LduMatrix::clone() const {
     LduMatrix m;
     m.addr_ = addr_;

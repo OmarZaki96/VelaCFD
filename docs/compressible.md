@@ -70,14 +70,15 @@ momentum with `ddt(rho,U)`, energy with the kinetic energy terms, pressure
 corrector with `psi*ddt(p)`, the compressible `ddtCorr`, the transonic
 form, `pressureControl` and `rhoMin`/`rhoMax`, `SIMPLErho`, `nOuterCorrectors`,
 `nCorrectors`, `consistent`, Euler and backward time schemes, fixed and
-adjustable time steps (compressible Courant number).
+adjustable time steps (compressible Courant number). fvOptions and MRF
+zones are supported with their density-weighted forms
+([fv-options.md](fv-options.md)).
 
 ## Not yet supported
 
 Refused by name until implemented: RAS models other than kEpsilon and
-kOmegaSST, LES, `alphatJayatillekeWallFunction`; MRF and fvOptions with compressible
-flow; time schemes other than Euler and backward; `flowRateInletVelocity`
-with `massFlowRate`; `totalPressure` and `uniformTotalPressure` for the
+kOmegaSST, LES, `alphatJayatillekeWallFunction`; time schemes other than
+Euler and backward; `flowRateInletVelocity` with `massFlowRate`; `totalPressure` and `uniformTotalPressure` for the
 compressible pressure; the `forces`, wall-field and `scalarTransport`
 function objects with compressible flow.
 

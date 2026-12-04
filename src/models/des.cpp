@@ -180,7 +180,7 @@ void SpalartAllmarasDES::correct(bool finalIter) {
         parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + (vf ? vf[b] : nu0)) * rs; });
     }
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
-    eqn += fv::fvm::Sp(sp, nuTilda_);
+    eqn.addSp(sp);
     eqn.addSource(su, 1);
     relax(eqn, finalIter);
     solve(eqn, finalIter);

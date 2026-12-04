@@ -727,9 +727,7 @@ FreestreamPressurePatchField::FreestreamPressurePatchField(const FvContext& ctx,
                               "freestreamPressure") {
     UName_ = word(*spec.dict, "U", "U");
     supersonic_ = spec.dict->getOrDefault<bool>("supersonic", false);
-    io::notices().approximated(*spec.dict, "freestreamValue",
-                               "freestreamPressure blends by the face velocity direction; this blend does not yet "
-                               "reproduce OpenFOAM's iteration history (same type of condition, different path)");
+    if (const io::Entry* e = spec.dict->findEntry("freestreamValue")) e->markUsed();
 }
 
 void FreestreamPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {

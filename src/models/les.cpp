@@ -501,8 +501,8 @@ void KEqn::correct(bool finalIter) {
     }
     const auto D = diffusivity("DkEff", 1);
     fv::fvScalarMatrix eqn = transportMatrix(k_, D);
-    eqn += fv::fvm::SuSp(susp, k_);
-    eqn += fv::fvm::Sp(sp, k_);
+    eqn.addSuSp(susp);
+    eqn.addSp(sp);
     eqn.addSource(G, 1);
     relax(eqn, finalIter);
     solve(eqn, finalIter);

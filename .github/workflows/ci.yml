@@ -16,6 +16,9 @@ jobs:
   cpu:
     name: CPU backend (${{ matrix.compiler }}, ${{ matrix.precision }})
     runs-on: ubuntu-24.04
+    # A hung runner once held a PR for four hours; a normal run takes
+    # well under this.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
