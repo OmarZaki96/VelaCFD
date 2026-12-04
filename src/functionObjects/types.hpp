@@ -220,7 +220,9 @@ private:
         std::unique_ptr<fv::volVectorField> vMean, vPrime2Diag, vPrime2Off;  // symmTensor as xx yy zz / xy xz yz
         long long count = 0;
         double totalTime = 0;
+        bool resolved = false, missing = false;  // field found / not found at the first execute
     };
+    bool resolve(Item& it);
     std::vector<Item> items_;
 };
 

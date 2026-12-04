@@ -468,13 +468,15 @@ setFunctions "$c" '
         fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } );
     }
     Co1 { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    vortC { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    avgFO { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( vorticity { mean on; prime2Mean on; base time; } Co { mean on; prime2Mean off; base iteration; } ); }
     probesFO { type probes; libs ("libsampling.so"); fields (Co UMean pMean pPrime2Mean s); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }
     minMaxFO { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (UMean pMean s); }
     sfvMovingWall { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name movingWall; operation areaIntegrate; fields (p); writeFields false; }'
 run cavity pimpleFoam velaPimple 0.1 wallShearStress
 echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
-    Co || fail=1
+    Co vorticityMean vorticityPrime2Mean CoMean || fail=1
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"
