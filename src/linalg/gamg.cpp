@@ -1236,10 +1236,18 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     }
     if (N > maxDenseCoarsest) return false;  // same decision on every process
 
-    // Global index of the cell behind each halo slot: the halo exchange of
-    // the global indices of the own cells (exact in floating point).
+    // The cells behind each halo slot in global numbering: from the halo
+    // exchange's slot donors (interpolated AMI slots have several), else
+    // the halo exchange of the global indices of the own cells (exact in
+    // floating point).
+    std::vector<std::vector<std::pair<long long, scalar>>> slotDonors;
+    if (ad.nHalo() > 0 && ad.haloExchange()) {
+        std::vector<long long> gid(static_cast<std::size_t>(n));
+        for (label c = 0; c < n; ++c) gid[c] = offset + c;
+        slotDonors = ad.haloExchange()->slotDonors(gid);
+    }
     std::vector<scalar> haloIdx;
-    if (ad.nHalo() > 0) {
+    if (ad.nHalo() > 0 && slotDonors.empty()) {
         std::vector<scalar> gi(static_cast<std::size_t>(n));
         for (label c = 0; c < n; ++c) gi[c] = static_cast<scalar>(offset + c);
         Array<scalar> g(gi);
@@ -1266,8 +1274,14 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
                 const label e = ad.hostRowEntries()[k];
                 if (e < ad.nFaces()) continue;
                 const label j = ad.hostRowCols()[k];
+                const scalar v = up[e] * (rw.empty() ? scalar(1) : rw[k]);
+                if (j >= n && !slotDonors.empty()) {
+                    for (const auto& [g, w] : slotDonors.at(static_cast<std::size_t>(j - n)))
+                        add(offset + c, static_cast<label>(g), v * w);
+                    continue;
+                }
                 const label col = j < n ? offset + j : static_cast<label>(std::llround(haloIdx[j - n]));
-                add(offset + c, col, up[e] * (rw.empty() ? scalar(1) : rw[k]));
+                add(offset + c, col, v);
             }
         }
     }

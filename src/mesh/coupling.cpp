@@ -421,7 +421,9 @@ Tensor rotationOnto(const Vec3& n1, const Vec3& n2) {
     return identity();
 }
 
-Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
+Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
+
+Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
     Couplings cp;
     const label np = static_cast<label>(mesh.patches.size());
     cp.patchGhostStart.assign(np, -1);
@@ -446,6 +448,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) {
     for (label pi = 0; pi < np; ++pi) {
         const Patch& p = mesh.patches[pi];
         if (!isCoupledPatchType(p.type)) continue;
+        if (static_cast<std::size_t>(pi) < skip.size() && skip[pi]) continue;
         const label ni = findPatch(p.coupling.neighbourPatch);
         if (ni < 0) {
             throw std::runtime_error("patch " + p.name + " (" + p.type + "): neighbourPatch '" +

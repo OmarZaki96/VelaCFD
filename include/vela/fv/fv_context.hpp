@@ -14,6 +14,7 @@
 
 namespace vela::parallel {
 class ProcessorHalo;
+class AmiHalo;
 }
 
 namespace vela::fv {
@@ -120,6 +121,9 @@ public:
     // ghost ghostOffset), used by fillGhosts and by the matrices' row
     // products (LduAddressing halo).
     void setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset);
+    // Decomposed runs with cyclicAMI patches split between processes: the
+    // halo of their ghosts (call after setProcessorHalo, if any).
+    void setAmiHalo(std::shared_ptr<const parallel::AmiHalo> halo);
     label nFaces() const { return mesh_.nFaces(); }
     label nInternalFaces() const { return mesh_.nInternalFaces(); }
     label nBoundaryFaces() const { return mesh_.nFaces() - mesh_.nInternalFaces(); }
@@ -142,6 +146,8 @@ private:
     std::unique_ptr<linalg::LduAddressing> ldu_;
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
+    std::shared_ptr<const parallel::AmiHalo> amiHalo_;
+    void setLduHalo();
     Array<scalar> boundaryActive_;
     label nActiveBoundaryFaces_ = 0;
     Array<Vec3> corrVecs_;
