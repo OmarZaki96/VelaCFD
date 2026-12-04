@@ -12,8 +12,6 @@ import re
 import struct
 import sys
 
-import numpy as np
-
 ARRAY = re.compile(r"(<DataArray [^>]*>)\n(.*?)(\s*</DataArray>)", re.S)
 
 
@@ -46,43 +44,54 @@ def parse(path):
                       key=lambda k: before.rfind("<" + k + ">"))
         body = m.group(2)
         if fmt == "ascii":
-            v = np.array(body.split(), dtype=float)
+            v = [float(x) for x in body.split()]
         else:
             raw = base64.b64decode(body.strip())
             n = struct.unpack("<Q", raw[:8])[0]
-            dt = {"Float32": "<f4", "Float64": "<f8", "Int32": "<i4", "Int64": "<i8", "UInt8": "u1"}[t]
-            v = np.frombuffer(raw[8:8 + n], dtype=dt).astype(float)
-        arrays[(section, name)] = v.reshape(-1, nc) if nc > 1 else v
+            code = {"Float32": "f", "Float64": "d", "Int32": "i", "Int64": "q", "UInt8": "B"}[t]
+            size = struct.calcsize(code)
+            v = [float(x) for x in struct.unpack("<%d%s" % (n // size, code), raw[8:8 + n])]
+        arrays[(section, name)] = (v, nc)
     skeleton.append(s[pos:])
     return "".join(skeleton), arrays
 
 
 def cells(a, key):
-    con = a[(key, "connectivity")].astype(int)
-    off = a[(key, "offsets")].astype(int)
-    start = np.concatenate([[0], off[:-1]])
+    con = [int(x) for x in a[(key, "connectivity")][0]]
+    off = [int(x) for x in a[(key, "offsets")][0]]
+    start = [0] + off[:-1]
     return [con[s:e] for s, e in zip(start, off)]
 
 
+def sub(a, b):
+    return [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+
+
 def tet(a, b, c, d):
-    return np.dot(np.cross(b - a, c - a), d - a) / 6
+    u, v, w = sub(b, a), sub(c, a), sub(d, a)
+    x = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]]
+    return (x[0] * w[0] + x[1] * w[1] + x[2] * w[2]) / 6
+
+
+def mean(pts):
+    return [sum(q[i] for q in pts) / len(pts) for i in range(3)]
 
 
 def volume(P, t, c):
-    p = P[c]
+    p = [P[i] for i in c]
     if t == 10:
         return tet(*p)
     if t == 14:
         return tet(p[0], p[1], p[2], p[4]) + tet(p[0], p[2], p[3], p[4])
     if t == 13:  # wedge: (0 1 2) points away from (3 4 5)
-        m = p.mean(0)
+        m = mean(p)
         faces = [[0, 1, 2], [3, 5, 4], [0, 3, 4, 1], [1, 4, 5, 2], [2, 5, 3, 0]]
     else:  # hexahedron
-        m = p.mean(0)
+        m = mean(p)
         faces = [[0, 3, 2, 1], [4, 5, 6, 7], [0, 1, 5, 4], [1, 2, 6, 5], [2, 3, 7, 6], [3, 0, 4, 7]]
     v = 0
     for f in faces:  # outward faces, split about their mean
-        fc = p[f].mean(0)
+        fc = mean([p[i] for i in f])
         for i in range(len(f)):
             v += tet(m, fc, p[f[i]], p[f[(i + 1) % len(f)]])
     return v
@@ -119,30 +128,31 @@ def main():
             continue
         worst = 0.0
         for key, r in ar.items():
-            v = av[key]
             if key[1] == "connectivity":
                 continue
-            if v.shape != r.shape:
-                print(f"  {rel}: {key[1]} shape {v.shape} vs {r.shape}  FAILED")
+            if key not in av or len(av[key][0]) != len(r[0]) or av[key][1] != r[1]:
+                print(f"  {rel}: {key[1]} size differs  FAILED")
                 ok = False
                 continue
+            v, r = av[key][0], r[0]
             if key[0] in ("Points", "Cells", "Polys") or key[1] in ("cellID", "patchID", "TimeValue"):
-                if not np.array_equal(v, r):
+                if v != r:
                     print(f"  {rel}: {key[1]} differs  FAILED")
                     ok = False
-            else:
-                scale = max(np.abs(r).max(), 1e-30)
-                worst = max(worst, np.abs(v - r).max() / scale)
+            elif r:
+                scale = max(max(abs(x) for x in r), 1e-30)
+                worst = max(worst, max(abs(x - y) for x, y in zip(v, r)) / scale)
         for kind in ("Cells", "Polys"):
             if (kind, "connectivity") not in ar:
                 continue
             cv, cr = cells(av, kind), cells(ar, kind)
             if kind == "Polys":
-                same = all(np.array_equal(x, y) for x, y in zip(cv, cr))
+                same = cv == cr
             else:
                 same = all(sorted(x) == sorted(y) for x, y in zip(cv, cr))
-                P = av[("Points", "Points")].astype(float)
-                types = av[("Cells", "types")].astype(int)
+                flat = av[("Points", "Points")][0]
+                P = [flat[i:i + 3] for i in range(0, len(flat), 3)]
+                types = [int(x) for x in av[("Cells", "types")][0]]
                 bad = sum(volume(P, t, c) <= 0 for t, c in zip(types, cv))
                 if bad:
                     print(f"  {rel}: {bad} cells with non-positive volume  FAILED")
