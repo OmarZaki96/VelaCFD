@@ -410,8 +410,8 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
             cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
             if (cellPoint_->coupledPoints()) {
                 io::notices().approximated(file, scope + "/interpolationScheme",
-                                           "probes: cellPoint point values next to cyclic or processor patches use "
-                                           "the cells of this side only");
+                                           "probes: cellPoint point values next to cyclic patches use the cells of "
+                                           "this side only");
             }
         } else if (s != "cell") {
             io::notices().approximated(file, scope + "/interpolationScheme",
