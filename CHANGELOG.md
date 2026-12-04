@@ -139,12 +139,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenFOAM, where they have no faces. Results are unchanged; on the CPU
   backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
   unset value is read.
-- smoothSolver's Gauss-Seidel smoothers sweep block-locally as well: one
-  kernel per (symmetric) sweep of all velocity components instead of one per
-  colour and direction, with the rows of each 512-cell block read once.
-  Blocks are coupled Jacobi-style, so a solve can take one more sweep.
-  `VELA_SMOOTH_BLOCK_GS=0` restores multicolour sweeps; decomposed runs
-  keep them.
 - The momentum equation computes grad(U) once for its convection, stress
   and non-orthogonal laplacian terms (three times before), and each
   turbulence transport equation shares grad(k), grad(epsilon), ... between
