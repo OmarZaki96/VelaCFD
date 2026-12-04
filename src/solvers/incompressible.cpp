@@ -494,14 +494,19 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     const fv::DivScheme ds = schemes_.div("div(phi," + U.name() + ")");
     const fv::GradScheme dg = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + U.name() + ")" : ds.interp.gradName);
     std::unique_ptr<fv::fvVectorMatrix> M;
-    if (transient) {
-        M = std::make_unique<fv::fvVectorMatrix>(
-            fv::fvm::ddt(U, time_->deltaT(), schemes_.ddt("ddt(" + U.name() + ")"), time_->deltaT0()));
-        *M += fv::fvm::div(*phi_, U, ds, dg);
-    } else {
-        M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
+    {
+        // U is fixed while the convection, stress and laplacian terms are
+        // assembled: they share grad(U).
+        const fv::fvc::GradReuse reuse({&U});
+        if (transient) {
+            M = std::make_unique<fv::fvVectorMatrix>(
+                fv::fvm::ddt(U, time_->deltaT(), schemes_.ddt("ddt(" + U.name() + ")"), time_->deltaT0()));
+            *M += fv::fvm::div(*phi_, U, ds, dg);
+        } else {
+            M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
+        }
+        *M += turbulence_->divDevReff(U);
     }
-    *M += turbulence_->divDevReff(U);
     if (!mrf_->empty()) mrf_->addCoriolis(*M);
     fvOptions_->addSup(*M);
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient && finalIter);

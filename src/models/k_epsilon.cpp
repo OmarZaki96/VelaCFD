@@ -58,6 +58,9 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
     const std::string n = psi.name();
     const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
     const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
+    // psi is fixed while its matrix is assembled: convection and the
+    // non-orthogonal laplacian correction share grad(psi).
+    const fv::fvc::GradReuse reuse({&psi});
     fv::fvScalarMatrix M = fv::fvm::div(phi_, psi, ds, gs);
     if (svc_.transient()) {
         M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
