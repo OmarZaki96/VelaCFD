@@ -313,6 +313,38 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
     const V* pb = L.b;
     parallel_blocks((n + B - 1) / B, VELA_LAMBDA(const BlockContext& ctx, label j) {
         const label lo = j * B, hi = lo + B < n ? lo + B : n;
+#if defined(__CUDA_ARCH__)
+        // The block's own cells in shared memory; each thread keeps its
+        // cell's row bounds, colour, source and diagonal in registers.
+        __shared__ V xs[B];
+        const label i = ctx.thread();
+        const label c = lo + i;
+        const bool mine = c < hi;
+        label myColor = -1, e0 = 0, e1 = 0;
+        V bc = 0, dc = 1;
+        if (mine) {
+            xs[i] = xIn[c];
+            myColor = color[c];
+            e0 = M.addr.rowOffsets[c];
+            e1 = M.addr.rowOffsets[c + 1];
+            bc = pb[c];
+            dc = M.diag[c];
+        }
+        ctx.sync();
+        for (label kk = 0; kk < nColors; ++kk) {
+            const label k = forward ? kk : nColors - 1 - kk;
+            if (myColor == k) {
+                V s = 0;
+                for (label e = e0; e < e1; ++e) {
+                    const label col = M.addr.rowCols[e];
+                    s += M.rowCoeff(e) * (col >= lo && col < hi ? xs[col - lo] : xIn[col]);
+                }
+                xs[i] = (bc - s) / dc;
+            }
+            ctx.sync();
+        }
+        if (mine) xOut[c] = xs[i];
+#else
         ctx.forEach(hi - lo, [&](label i) { xOut[lo + i] = xIn[lo + i]; });
         for (label kk = 0; kk < nColors; ++kk) {
             const label k = forward ? kk : nColors - 1 - kk;
@@ -327,6 +359,7 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
                 xOut[c] = (pb[c] - s) / M.diag[c];
             });
         }
+#endif
     });
 }
 
@@ -601,6 +634,19 @@ struct FusedShared {
     scalar* scratch = nullptr;  // CPU backend: stands in for shared memory
 };
 
+// a * b rounded on its own (never fused into a following add).
+VELA_HD inline scalar mulRn(scalar a, scalar b) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (std::is_same_v<scalar, double>) {
+        return __dmul_rn(a, b);
+    } else {
+        return __fmul_rn(a, b);
+    }
+#else
+    return a * b;
+#endif
+}
+
 // Off-diagonal product of the row at colour position p, entries in row
 // order (as rowOffDiagProduct).
 VELA_HD inline scalar ellRowProduct(const FusedLevel& a, label p, const scalar* x) {
@@ -667,7 +713,10 @@ VELA_HD inline void fusedCycleShared(const BlockContext& ctx, const FusedShared&
             const scalar* rr = add ? a.r : a.b;
             Dot2 part;
             for (label i = ctx.thread(); i < n; i += ctx.nThreads()) {
-                const scalar At = a.diag[i] * T[i] + ellRowProduct(a, a.position[i], T);
+                // diag * t is rounded on its own, then added (as the
+                // compiled fusedCycle does: its product has several
+                // branches, so the multiply is not fused with the add).
+                const scalar At = mulRn(a.diag[i], T[i]) + ellRowProduct(a, a.position[i], T);
                 Q[i] = At;
                 part = part + Dot2{T[i] * rr[i], T[i] * At};
             }
@@ -2022,7 +2071,12 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
     }
     FusedShared FS;
     if constexpr (std::is_same_v<V, scalar>) {
-        if (coarseDenseN_ > 0 && sharedFusedCycle() && !levels_[fuseStart_]->fusedEll.empty()) {
+        // Cycles with pre-smoothing (symmetric ones, or nPreSweeps > 0) are
+        // left to the old kernel: the rounding of its residual has not been
+        // matched.
+        bool noPre = true;
+        for (label l = fuseStart_; l < L; ++l) noPre = noPre && S.lv[l].nPre == 0;
+        if (coarseDenseN_ > 0 && noPre && sharedFusedCycle() && !levels_[fuseStart_]->fusedEll.empty()) {
             label off = 0;
             for (label l = fuseStart_; l < nL; ++l) {
                 const CycleLevel<V>& d = S.lv[l];
