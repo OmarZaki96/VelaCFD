@@ -290,6 +290,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The pressure flux correction (`ddtCorr`) under `CrankNicolson` time
+  stepping now matches OpenFOAM: its off-centred history of U and phi is
+  advanced on every pressure corrector, as OpenFOAM does. The cavity gate is
+  back to the 1e-6 tolerance (fields agree to ~1e-12) and the approximation
+  notice is gone.
+
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
