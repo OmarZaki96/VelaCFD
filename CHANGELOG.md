@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - fvOptions `patchMeanVelocityForce`, `radialActuationDiskSource`,
-  `buoyancyForce` and `acousticDampingSource`, and the `readFields`
+  `buoyancyForce`, `acousticDampingSource` and
+  `tabulatedAccelerationSource`, and the `readFields`
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.

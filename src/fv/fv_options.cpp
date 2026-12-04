@@ -587,6 +587,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "rotorDisk",
             "buoyancyForce",
             "acousticDampingSource",
+            "tabulatedAccelerationSource",
             "scalarCodedSource",
             "vectorCodedSource"};
 }
@@ -639,6 +640,16 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
                                         ", which VelaCFD does not implement (supported: " + list + ")");
         }
         options_.push_back(std::move(o));
+    }
+    bool accel = false, gravity = false;
+    for (const auto& o : options_) {
+        accel = accel || o->type() == "tabulatedAccelerationSource";
+        gravity = gravity || o->type() == "buoyancyForce";
+    }
+    if (accel && gravity) {
+        io::refuse("fvOptions", file +
+                                    ": tabulatedAccelerationSource with buoyancyForce is not supported (OpenFOAM "
+                                    "then moves gravity, which needs the buoyant solvers' hRef)");
     }
     host_.log << "\n";
 }

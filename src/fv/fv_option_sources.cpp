@@ -8,11 +8,17 @@
 // Written from the OpenFOAM v1912 user documentation and checked against its
 // solvers (tests/fvOptions).
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <map>
 #include <numeric>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -361,6 +367,148 @@ private:
     CellSelection sel_, all_;
     std::string URefName_;
     Array<scalar> coef_;
+};
+
+// ============================================================== tabulated acceleration
+
+// tabulatedAccelerationSource: the momentum source of a frame in solid-body
+// motion, read from timeDataFileName and interpolated linearly in time
+// (spline, see MotionTable::at).
+// Solid-body motion of the frame from a table of time against
+// (acceleration, angular velocity, angular acceleration).
+struct MotionTable {
+    std::vector<double> t;
+    std::vector<std::array<Vec3, 3>> v;
+    // Catmull-Rom spline in each interval's local parameter, the missing
+    // neighbour at either end extrapolated linearly (as OpenFOAM v1912
+    // interpolates this table); clamped outside the table.
+    std::array<Vec3, 3> at(double time) const {
+        const std::size_t n = t.size();
+        if (n == 1 || time <= t.front()) return v.front();
+        if (time >= t.back()) return v.back();
+        const std::size_t i = static_cast<std::size_t>(std::upper_bound(t.begin(), t.end(), time) - t.begin()) - 1;
+        const scalar s = static_cast<scalar>((time - t[i]) / (t[i + 1] - t[i]));
+        std::array<Vec3, 3> r;
+        for (int k = 0; k < 3; ++k) {
+            const Vec3 y1 = v[i][k], y2 = v[i + 1][k];
+            const Vec3 y0 = i > 0 ? v[i - 1][k] : scalar(2) * y1 - y2;
+            const Vec3 y3 = i + 2 < n ? v[i + 2][k] : scalar(2) * y2 - y1;
+            r[k] = scalar(0.5) *
+                   (scalar(2) * y1 + (y2 - y0) * s + (scalar(2) * y0 - scalar(5) * y1 + scalar(4) * y2 - y3) * (s * s) +
+                    (scalar(3) * y1 - y0 - scalar(3) * y2 + y3) * (s * s * s));
+        }
+        return r;
+    }
+};
+
+std::string expandCasePath(std::string p, const std::string& caseDir) {
+    for (const char* var : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+        const std::size_t i = p.find(var);
+        if (i != std::string::npos) p.replace(i, std::strlen(var), caseDir);
+    }
+    for (const char* var : {"<constant>", "<system>"}) {
+        const std::size_t i = p.find(var);
+        if (i != std::string::npos)
+            p.replace(i, std::strlen(var), caseDir + "/" + std::string(var + 1, std::strlen(var) - 2));
+    }
+    if (!p.empty() && p[0] != '/') p = caseDir + "/" + p;
+    return p;
+}
+
+// ((t ((ax ay az) (wx wy wz) (dwx dwy dwz))) ...): ten numbers per row,
+// optionally after a FoamFile header.
+MotionTable readMotionTable(const std::string& path, const std::string& where) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error(where + ": cannot open " + path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    std::string text = ss.str();
+    if (const std::size_t h = text.find("FoamFile"); h != std::string::npos) {
+        const std::size_t close = text.find('}', h);
+        if (close != std::string::npos) text.erase(0, close + 1);
+    }
+    std::vector<double> nums;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        if (text.compare(i, 2, "//") == 0) {
+            i = text.find('\n', i);
+            if (i == std::string::npos) break;
+            continue;
+        }
+        if (text.compare(i, 2, "/*") == 0) {
+            i = text.find("*/", i);
+            if (i == std::string::npos) break;
+            i += 2;
+            continue;
+        }
+        const char c = text[i];
+        if (std::isdigit(static_cast<unsigned char>(c)) || c == '-' || c == '+' || c == '.') {
+            char* end = nullptr;
+            const double x = std::strtod(text.c_str() + i, &end);
+            if (end == text.c_str() + i) throw std::runtime_error(where + ": bad number in " + path);
+            nums.push_back(x);
+            i = static_cast<std::size_t>(end - text.c_str());
+            continue;
+        }
+        if (!std::isspace(static_cast<unsigned char>(c)) && c != '(' && c != ')')
+            throw std::runtime_error(where + ": unexpected '" + std::string(1, c) + "' in " + path);
+        ++i;
+    }
+    if (nums.empty() || nums.size() % 10 != 0)
+        throw std::runtime_error(where + ": " + path + " must hold rows (t ((ax ay az) (wx wy wz) (dwx dwy dwz)))");
+    MotionTable m;
+    for (std::size_t r = 0; r < nums.size(); r += 10) {
+        m.t.push_back(nums[r]);
+        std::array<Vec3, 3> row;
+        for (int k = 0; k < 3; ++k)
+            row[k] = Vec3{static_cast<scalar>(nums[r + 1 + 3 * k]), static_cast<scalar>(nums[r + 2 + 3 * k]),
+                          static_cast<scalar>(nums[r + 3 + 3 * k])};
+        m.v.push_back(row);
+        if (m.t.size() > 1 && m.t.back() <= m.t[m.t.size() - 2])
+            throw std::runtime_error(where + ": times in " + path + " must increase");
+    }
+    return m;
+}
+
+// Frame acceleration as a body force: -(a + dW x r + W x (W x r) + 2 W x U)
+// with r the cell centre (about the global origin, as OpenFOAM v1912).
+void frameAccelerationKernel(fvVectorMatrix& eqn, const CellSelection& sel, Vec3 a, Vec3 W, Vec3 dW) {
+    const FvView v = eqn.context().view();
+    const label* cells = sel.dev.data();
+    Vec3* src = eqn.source().data();
+    const Vec3* U = eqn.psi().internal().data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const Vec3 r = v.m.C[c];
+            src[c] -= v.m.V[c] * (a + cross(dW, r) + cross(W, cross(W, r)) + scalar(2) * cross(W, U[c]));
+        });
+}
+
+class TabulatedAccelerationSource final : public FvOption {
+public:
+    TabulatedAccelerationSource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        const io::Dictionary& cd = coeffs();
+        sel_.read(cd, host_);
+        auto names = cd.get<std::vector<std::string>>("fields");
+        setFieldNames(std::move(names));
+        const std::string file =
+            expandCasePath(cd.get<std::string>("timeDataFileName"), fs::absolute(host.caseDir).string());
+        table_ = readMotionTable(file, cd.path());
+    }
+    void addSup(fvVectorMatrix& eqn, label) override {
+        const auto m = table_.at(host_.time());
+        host_.log << "Time = " << host_.num(host_.time()) << " accelerations: ((" << host_.num(m[0].x) << " "
+                  << host_.num(m[0].y) << " " << host_.num(m[0].z) << ") (" << host_.num(m[1].x) << " "
+                  << host_.num(m[1].y) << " " << host_.num(m[1].z) << ") (" << host_.num(m[2].x) << " "
+                  << host_.num(m[2].y) << " " << host_.num(m[2].z) << "))\n";
+        frameAccelerationKernel(eqn, sel_, m[0], m[1], m[2]);
+    }
+
+private:
+    CellSelection sel_;
+    MotionTable table_;
 };
 
 // ============================================================== rotor disk
@@ -796,6 +944,8 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
     if (type == "rotorDisk") return std::make_unique<RotorDisk>(name, type, dict, host);
     if (type == "radialActuationDiskSource") return std::make_unique<RadialActuationDiskSource>(name, type, dict, host);
     if (type == "acousticDampingSource") return std::make_unique<AcousticDampingSource>(name, type, dict, host);
+    if (type == "tabulatedAccelerationSource")
+        return std::make_unique<TabulatedAccelerationSource>(name, type, dict, host);
     if (type == "buoyancyForce") return std::make_unique<BuoyancyForce>(name, type, dict, host);
     return makeCodedSourceOption(name, type, dict, host);
 }

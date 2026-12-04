@@ -19,6 +19,7 @@
 #   buoyancy      buoyancyForce with constant/g
 #   radialDisk    radialActuationDiskSource (tilted disk, strong radial terms)
 #   acousticDamping  acousticDampingSource on a cellZone, URef from readFields
+#   tabulatedAcceleration  tabulatedAccelerationSource (all three motion terms)
 #   rotorDisk     rotorDisk: lookup and series profiles, flap and fixedTrim,
 #                 specified geometry, local inflow, the written force field
 #   rotorDiskAuto rotorDisk: automatic geometry, surface-normal inflow
@@ -273,6 +274,24 @@ damping { type acousticDampingSource; selectionMode cellZone; cellZone dampZone;
     frequency 2; w 15; URef URef; origin (0.2 0.1 0.1); radius1 0.2; radius2 0.6; }
 EOF
 cases+=("acousticDamping|5|constant/fvOptions|s/radius2 0.6/radius2 0.6006/|U p phi")
+
+# --- tabulatedAccelerationSource (linear acceleration, rotation, angular acceleration) ---
+c="$WORK/tabulatedAcceleration"
+channel "$c" 24 8 8 1 0.25 0.25
+cat > "$c/constant/acceleration.dat" <<'EOF'
+// time ((acceleration) (angular velocity) (angular acceleration))
+(
+    (0  ((0.5 0.2 0) (0 0 0.3) (0 0 0.1)))
+    (2  ((0.9 0 0.1) (0.05 0 0.4) (0 0.02 0.15)))
+    (10 ((1.5 -0.2 0.1) (0.1 0 0.6) (0 0.05 0.2)))
+)
+EOF
+cat > "$c/constant/fvOptions" <<EOF
+$H
+acceleration { type tabulatedAccelerationSource; selectionMode all; fields (U);
+    timeDataFileName "\$FOAM_CASE/constant/acceleration.dat"; }
+EOF
+cases+=("tabulatedAcceleration|5|constant/acceleration.dat|s/(0.05 0 0.4)/(0.05 0 0.4004)/|U p phi")
 
 # --- rotor disk ----------------------------------------------------------------------
 rotorBox() {  # dir
