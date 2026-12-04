@@ -94,6 +94,11 @@ public:
     // ddt(psi) + div(phi, psi) - laplacian(D, psi) with the case schemes
     // (ddt only for transient runs).
     fv::fvScalarMatrix transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const;
+    // Compressible models (OpenFOAM's alpha*rho weighting): a *= rho per
+    // cell (nothing when incompressible), and divU = div(phi) or, with a
+    // mass flux, div(phi/interpolate(rho)).
+    void rhoScale(Array<scalar>& a) const;
+    fv::volScalarField divU() const;
     // Equation relaxation and solution with the "<name>[Final]" settings.
     void relax(fv::fvScalarMatrix& eqn, bool finalIter) const;
     void solve(fv::fvScalarMatrix& eqn, bool finalIter);

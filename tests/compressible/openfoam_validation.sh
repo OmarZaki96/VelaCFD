@@ -17,7 +17,9 @@
 #     Sutherland, sensible internal energy, transonic, consistent,
 #     pMinFactor/pMaxFactor) with a fixed inlet velocity, and a variant with
 #     hePsiThermo, sensible enthalpy, the non-transonic SIMPLE corrector and
-#     field relaxation of p and rho.
+#     field relaxation of p and rho;
+#   - turbulent flow: squareBend with its k-epsilon model and the compressible
+#     cavity tutorial with k-omega SST (wall functions, alphat).
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -168,6 +170,28 @@ fd -entry relaxationFactors/equations/U -set 0.7 "$c/system/fvSolution"
 fd -entry relaxationFactors/fields -set "{ p 0.3; rho 0.05; }" "$c/system/fvSolution"
 fd -entry SIMPLE -set "{ nNonOrthogonalCorrectors 0; pMinFactor 0.1; pMaxFactor 2; }" "$c/system/fvSolution"
 cases+=("squareBendH rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend with its RAS model (k-epsilon, nutkWallFunction,
+# epsilonWallFunction, compressible::alphatWallFunction), coarsened.
+c="$WORK/squareBendKEpsilon"
+newCase "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"
+fd -entry functions -remove "$c/system/controlDict"
+sed -i 's/( 20 20 20)/(5 5 5)/; s/(200 20 20)/(40 5 5)/; s/( 30 20 20)/(8 5 5)/g' "$c/system/blockMeshDict"
+fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
+fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+tight "$c" p '"(U|e|k|epsilon)"'
+cases+=("squareBendKEpsilon rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+
+# The compressible cavity tutorial with its RAS model (k-omega SST,
+# omegaWallFunction), with the tutorial's limitedLinear for k and omega.
+c="$WORK/cavityKOmegaSST"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/cavity" "$c"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
+cases+=("cavityKOmegaSST rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
