@@ -221,6 +221,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                haloOffset);
     }
     ctx_->registry().setTime(t0.value);
+    ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
     log_ << "Reading field p\n\n";
     pdata_ = case_.readField("p", t0.name);

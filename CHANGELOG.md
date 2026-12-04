@@ -39,6 +39,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/fvOptions/openfoam_validation.sh`: every option and MRF against
   OpenFOAM v1912, with a must-fail control per case
   (`docs/fv-options.md`).
+- `codedFixedValue` boundary conditions (scalar and vector): the `code`,
+  `codeInclude` and `localCode` entries are compiled at run time with the
+  system C++ compiler against VelaCFD's subset of the OpenFOAM interface,
+  cached in `<case>/dynamicCode`, and validated against OpenFOAM v1912 by
+  `tests/coded/openfoam_validation.sh` (`docs/coded.md`).
+  `VELA_ALLOW_SYSTEM_OPERATIONS=0` refuses them.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
