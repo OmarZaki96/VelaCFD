@@ -389,4 +389,118 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
     psi.correctBoundaryConditions();
 }
 
+void limitCorr(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phi,
+               surfaceScalarField& phiPsi, scalar psiMax, scalar psiMin, const Controls& c) {
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    psi.updateGhosts();
+    const Array<int> kinds = boundaryKinds(psi);
+    const label nf = ctx.nFaces();
+    Array<scalar> phiBD(nf);
+    {
+        scalar* bd = phiBD.data();
+        scalar* pp = phiPsi.values().data();
+        const scalar* ph = phi.values().data();
+        const scalar* pi = psi.internal().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) {
+                if (f < v.m.nInternalFaces) {
+                    bd[f] = ph[f] * (ph[f] >= 0 ? pi[v.m.owner[f]] : pi[v.m.neighbour[f]]);
+                } else {
+                    bd[f] = pp[f];
+                }
+                pp[f] -= bd[f];
+            });
+    }
+    LimiterArgs a{psi.internal().data(),
+                  psi.boundary().data(),
+                  psi0.data(),
+                  phiBD.data(),
+                  nullptr,
+                  phiPsi.values().data(),
+                  kinds.data(),
+                  rDeltaT,
+                  psiMax,
+                  psiMin,
+                  nullptr,
+                  nullptr,
+                  nullptr};
+    Array<scalar> lambda;
+    limiter(ctx, a, c, lambda);
+    scalar* pp = phiPsi.values().data();
+    const scalar* lam = lambda.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { pp[f] *= lam[f]; });
+}
+
+namespace {
+constexpr int kMaxPhases = 16;
+struct CorrPtrs {
+    scalar* p[kMaxPhases];
+    int n;
+};
+}  // namespace
+
+void limitSum(const std::vector<surfaceScalarField*>& phiCorrs) {
+    if (phiCorrs.empty()) return;
+    if (phiCorrs.size() > static_cast<std::size_t>(kMaxPhases))
+        throw std::runtime_error("MULES limitSum: at most 16 phases are supported");
+    CorrPtrs c{};
+    c.n = static_cast<int>(phiCorrs.size());
+    for (int i = 0; i < c.n; ++i) c.p[i] = phiCorrs[i]->values().data();
+    // Boundary corrections are zero except on coupled faces, so the same
+    // rule applies to every face.
+#ifdef VELA_SINGLE_PRECISION
+    const scalar vSmall = 1e-37f;  // OpenFOAM VSMALL (float)
+#else
+    const scalar vSmall = 1e-300;  // OpenFOAM VSMALL (double)
+#endif
+    parallel_for(
+        phiCorrs[0]->context().nFaces(), VELA_LAMBDA(label f) {
+            scalar sumPos = 0, sumNeg = 0;
+            for (int i = 0; i < c.n; ++i) {
+                const scalar x = c.p[i][f];
+                if (x > 0) {
+                    sumPos += x;
+                } else {
+                    sumNeg += x;
+                }
+            }
+            const scalar sum = sumPos + sumNeg;
+            if (sum > 0 && sumPos > vSmall) {
+                const scalar lambda = -sumNeg / sumPos;
+                for (int i = 0; i < c.n; ++i)
+                    if (c.p[i][f] > 0) c.p[i][f] *= lambda;
+            } else if (sum < 0 && sumNeg < -vSmall) {
+                const scalar lambda = -sumPos / sumNeg;
+                for (int i = 0; i < c.n; ++i)
+                    if (c.p[i][f] < 0) c.p[i][f] *= lambda;
+            }
+        });
+}
+
+void explicitUpdate(volScalarField& psi, const Array<scalar>& psi0, scalar rDeltaT, const surfaceScalarField& phiPsi) {
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    const Array<int> kinds = boundaryKinds(psi);
+    scalar* p = psi.internal().data();
+    const scalar* p0 = psi0.data();
+    const scalar* pp = phiPsi.values().data();
+    const int* k = kinds.data();
+    parallel_for(
+        ctx.nCells(), VELA_LAMBDA(label cell) {
+            scalar s = 0;
+            for (label j = v.m.cellFaceOffsets[cell]; j < v.m.cellFaceOffsets[cell + 1]; ++j) {
+                const label f = v.m.cellFaces[j];
+                if (f < v.m.nInternalFaces) {
+                    s += v.m.owner[f] == cell ? pp[f] : -pp[f];
+                } else if (k[f - v.m.nInternalFaces] != kSkip) {
+                    s += pp[f];
+                }
+            }
+            s /= v.m.V[cell];
+            p[cell] = (p0[cell] * rDeltaT - s) / rDeltaT;
+        });
+    psi.correctBoundaryConditions();
+}
+
 }  // namespace vela::fv::mules
