@@ -142,6 +142,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp

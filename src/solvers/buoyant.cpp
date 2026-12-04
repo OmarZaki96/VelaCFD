@@ -408,6 +408,7 @@ int BuoyantSimpleSolver::run() {
             writeFieldsRho();
         }
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
@@ -489,6 +490,7 @@ int BuoyantPimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

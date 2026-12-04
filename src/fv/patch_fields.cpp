@@ -553,7 +553,8 @@ void setRegionCouplingActive(bool active) { regionCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
-           t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic";
+           t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
+           t == "processorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -756,8 +757,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
-            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
+            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
+            t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
+            t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {

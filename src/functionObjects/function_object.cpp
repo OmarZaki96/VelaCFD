@@ -402,10 +402,12 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 
 std::vector<std::string> availableTypes() {
     std::vector<std::string> t = {"CourantNo",
+                                  "DESModelRegions",
                                   "Lambda2",
                                   "MachNo",
                                   "PecletNo",
                                   "Q",
+                                  "abort",
                                   "add",
                                   "components",
                                   "continuityError",
@@ -415,22 +417,34 @@ std::vector<std::string> availableTypes() {
                                   "div",
                                   "enstrophy",
                                   "fieldAverage",
+                                  "fieldCoordinateSystemTransform",
+                                  "fieldExtents",
                                   "fieldMinMax",
+                                  "fieldValueDelta",
                                   "flux",
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
                                   "grad",
+                                  "heatTransferCoeff",
+                                  "histogram",
                                   "lambVector",
+                                  "limitFields",
                                   "patchProbes",
                                   "mag",
                                   "magSqr",
+                                  "momentum",
                                   "pressure",
                                   "probes",
+                                  "processorField",
+                                  "proudmanAcousticPower",
                                   "readFields",
+                                  "removeRegisteredObject",
+                                  "reference",
                                   "residuals",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "setTimeStep",
                                   "sets",
                                   "solverInfo",
                                   "streamLine",
@@ -438,6 +452,7 @@ std::vector<std::string> availableTypes() {
                                   "surfaceFieldValue",
                                   "surfaceInterpolate",
                                   "surfaces",
+                                  "timeActivatedFileUpdate",
                                   "timeInfo",
                                   "turbulenceFields",
                                   "volFieldValue",
@@ -456,6 +471,22 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
                                        const io::Dictionary& dict) {
     if (type == "patchProbes") return std::make_unique<Probes>(host, name, dict, true);
     if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
+    if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
+    if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
+    if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
+    if (type == "reference") return std::make_unique<Reference>(host, name, dict);
+    if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
+    if (type == "abort") return std::make_unique<Abort>(host, name, dict);
+    if (type == "setTimeStep") return std::make_unique<SetTimeStep>(host, name, dict);
+    if (type == "fieldCoordinateSystemTransform")
+        return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
+    if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
+    if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
+    if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
+    if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
+    if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
+    if (type == "removeRegisteredObject") return std::make_unique<RemoveRegisteredObject>(host, name, dict);
+    if (type == "fieldValueDelta") return std::make_unique<FieldValueDelta>(host, name, dict);
     if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
     if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);

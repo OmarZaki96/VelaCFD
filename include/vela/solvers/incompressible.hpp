@@ -10,6 +10,7 @@
 // are copied to the host inside the iteration loop.
 
 #include <chrono>
+#include <functional>
 #include <iosfwd>
 #include <map>
 #include <memory>
@@ -50,6 +51,8 @@ public:
     void increment();
     bool writeTime() const { return writeTime_; }
     void setDeltaT(double dt, bool adjustToWrite = true);
+    // Replaces every deltaT the solver sets by f(time) (setTimeStep).
+    void setDeltaTFunction(std::function<double(double)> f) { dtFunction_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
@@ -70,6 +73,7 @@ private:
     long long writeTimeIndex_ = 0;
     bool writeTime_ = false;
     std::string name_;
+    std::function<double(double)> dtFunction_;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -191,6 +195,10 @@ public:
     void startFunctionObjects();
     void executeFunctionObjects();
     void endFunctionObjects();
+    // After executeFunctionObjects(): true when a function object ended the
+    // run (runTimeControl, abort). `done`: the fields were written as the
+    // last ones already (converged steady run); `write` writes the fields.
+    bool stopAfterFunctionObjects(bool done, const std::function<void()>& write);
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
     // A fluid region of a multi-region case: the multi-region solver sets
@@ -319,7 +327,9 @@ protected:
     std::string startTimeName_;
     std::string fileStartTimeName_;  // postProcessing/<name>/<this>/ for tables
     bool postProcessing_ = false;    // -postProcess run
-    bool stopRequested_ = false;     // by a function object (runTimeControl)
+    bool stopRequested_ = false;     // by a function object (runTimeControl, abort)
+    int stopAt_ = 0;                 // functionObjects::Host::StopAt
+    long long stopIndex_ = 0;        // time index of the request
     double startTimeValue_ = 0;
     std::unique_ptr<FunctionObjectHost> foHost_;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;
