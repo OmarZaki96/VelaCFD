@@ -194,7 +194,16 @@ These change iteration counts slightly but not the converged solution:
    whole loop is one CUDA graph with a conditional while node; with older
    CUDA, the CPU backend or `VELA_PROFILE=3` the host runs the same body and
    reads a flag after each iteration. Arithmetic and reduction order are
-   those of the host loops, so logs are identical.
+   those of the host loops, so logs are identical. PCG on systems of at
+   most 2560 cells (without coupled or processor patches) runs the whole
+   solve as one single-block kernel instead: the preconditioned residual
+   and the direction stay in shared memory in colour order, the matrix is
+   read in its colour-ordered ELL layout, and the sums are taken in
+   exactly the order of the multi-kernel reductions, with each multiply-add
+   rounded as the multi-kernel kernels round it, so the results are the
+   same bit for bit (about 10 µs per iteration instead of 13-56 µs on an
+   A100). `VELA_PCG_FUSE_CELLS` sets the size limit (0 turns it off; off on
+   the CPU backend, where the OpenMP reduction order differs).
 5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 
