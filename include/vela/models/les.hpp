@@ -215,4 +215,34 @@ private:
     SimpleFilter simpleFilter_;
 };
 
+// DeardorffDiffStress (OpenFOAM v1912): the subgrid stress R from its own
+// transport equation (Deardorff 1973) with k = tr(R)/2, epsilon = Ce
+// k^1.5/delta, diffusivity nu I + Cs (k/epsilon) R, return to isotropy Cm
+// sqrt(k)/delta and production P + 4/5 k D; nut = Ck sqrt(k) delta.
+class DeardorffDiffStress : public ReynoldsStress {
+public:
+    DeardorffDiffStress(const ModelContext& mc, const io::TurbulenceProperties& props);
+    ~DeardorffDiffStress() override;
+    std::string type() const override { return "DeardorffDiffStress"; }
+    void validate() override { correctNut(); }
+    void correct(bool finalIter) override;
+    void storeOldTimes() override { R_.storeOldTime(); }
+    std::vector<io::FieldData> writeData() const override;
+
+    // Public for nvcc. nut = Ck sqrt(k) delta, then the nut boundary
+    // conditions; updates nuEff.
+    void correctNut();
+    // epsilon = Ce k^1.5/delta on cells and boundary faces (OpenFOAM's delta
+    // is SMALL on boundary faces).
+    void updateEpsilon();
+    // Implicit coefficient and explicit source of the R equation.
+    void stressSources(const Array<Tensor>& gradU, Array<scalar>& sp, Array<SymmTensor>& su) const;
+
+private:
+    scalar Ck_ = 0.094, Cm_ = 4.13, Ce_ = 1.05, Cs_ = 0.25;
+    Array<scalar> delta_;
+    std::unique_ptr<VanDriestDelta> vanDriest_;
+    fv::volScalarField eps_;  // Ce k^1.5/delta (not solved)
+};
+
 }  // namespace vela::models

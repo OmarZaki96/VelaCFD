@@ -515,12 +515,12 @@ tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6
 # and epsilon: with limitedLinear and no relaxation the R matrix loses
 # diagonal dominance after a few steps, where OpenFOAM's sequential
 # Gauss-Seidel still converges but VelaCFD's multi-colour one diverges.
-rsSetup() {  # case model
-    fd -entry RAS/RASModel -set "$2" "$1/constant/turbulenceProperties"
+rsSetup() {  # case model [RAS|LES]
+    fd -entry "${3:-RAS}/${3:-RAS}Model" -set "$2" "$1/constant/turbulenceProperties"
     fd -entry "divSchemes/div(phi,R)" -set "bounded Gauss limitedLinear 1" "$1/system/fvSchemes"
     fd -entry "divSchemes/div(R)" -set "Gauss linear" "$1/system/fvSchemes"
     fd -entry "divSchemes/div((nu*dev2(T(grad(U)))))" -set "Gauss linear" "$1/system/fvSchemes"
-    fd -entry wallDist -set "{ method meshWave; }" "$1/system/fvSchemes"
+    [ "${3:-RAS}" = RAS ] && fd -entry wallDist -set "{ method meshWave; }" "$1/system/fvSchemes"
     for s in R RFinal; do
         fd -entry "solvers/$s" -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
             "$1/system/fvSolution"
@@ -533,12 +533,34 @@ for model in LRR SSG; do
     rsSetup "$c21" "$model"
     cases+=("pitzDaily$model simpleFoam velaSimple 10 U p phi R epsilon nut k")
 done
+# LRR with couplingFactor 0.5 (part of nut grad(U) moves into div(devRhoReff)).
+c21c="$WORK/pitzDailyLRRCoupled"
+newCase "$WORK/pitzDailyLRR" "$c21c"
+fd -entry RAS/LRRCoeffs -add "{ couplingFactor 0.5; }" "$c21c/constant/turbulenceProperties"
+fd -entry "divSchemes/div(devRhoReff)" -set "Gauss linear" "$c21c/system/fvSchemes"
+fd -entry "divSchemes/div(R)" -remove "$c21c/system/fvSchemes"
+cases+=("pitzDailyLRRCoupled simpleFoam velaSimple 10 U p phi R epsilon nut k")
 c21p="$WORK/pitzDailyLRRPimple"
 newCase "$c5" "$c21p"
 rm -rf "$c21p/0" && cp -r "$WORK/pitzDailyLRR/0" "$c21p/0"
 rsSetup "$c21p" LRR
 fd -entry "divSchemes/div(phi,R)" -set "Gauss upwind" "$c21p/system/fvSchemes"
 cases+=("pitzDailyLRRPimple pimpleFoam velaPimple 0.002 U p phi R epsilon nut k")
+
+# DeardorffDiffStress (LES Reynolds-stress model) on the kEqn LES start with
+# R = 2/3 k I (R = 0 on the walls, inletOutlet outlet), limitedLinear for R,
+# cubeRootVol and vanDriest deltas; 20 steps.
+for delta in cubeRootVol vanDriest; do
+    n=pitzDailyLES_DeardorffDiffStress_$delta
+    cs="$WORK/$n"
+    newCase "$c22s" "$cs"
+    rm -rf "$cs/0" && cp -r "$c22s/0.0002" "$cs/0" && rm -rf "$cs/0/uniform" "$cs"/0/*_0
+    python3 "$HERE/reynolds_stress_start.py" "$cs" 2e-5 fixedValue inletOutlet
+    rsSetup "$cs" DeardorffDiffStress LES
+    fd -entry "divSchemes/div(phi,R)" -set "Gauss limitedLinear 1" "$cs/system/fvSchemes"
+    fd -entry LES/delta -set "$delta" "$cs/constant/turbulenceProperties"
+    cases+=("$n pisoFoam velaPimple 0.0002 U p phi R nut")
+done
 
 # pitzDailyMapped (kEqn LES): the inlet recycles U and k from the cells 0.0495
 # downstream (mappedPatch, sampleMode nearestCell; mapped condition, U with

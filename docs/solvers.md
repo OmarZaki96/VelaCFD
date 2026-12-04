@@ -118,7 +118,7 @@ kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega
 kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, or the Reynolds-stress models
 LRR and SSG; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
-dynamicLagrangian,
+dynamicLagrangian, DeardorffDiffStress,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
 overrides the coefficients. The model's fields are read from the start time
@@ -246,7 +246,8 @@ Cmu k^2/epsilon with the nut wall functions, and R on walls is set to
 -2 nut_w dev(symm(n snGrad U)). The momentum equation gets laplacian(nut, U)
 + div(R) - div(nu dev2(T(grad U))) explicitly and -laplacian(nuEff, U)
 implicitly; `divSchemes` `div(R)` and `div((nu*dev2(T(grad(U)))))` must be
-`Gauss linear`. `couplingFactor` > 0 is refused. LRR coefficients Cmu 0.09,
+`Gauss linear`. A `couplingFactor` cf (0 to 1) moves cf nut grad U from the
+explicit laplacian into the divergence term (`div(devRhoReff)`). LRR coefficients Cmu 0.09,
 C1 1.8, C2 0.6, Ceps1 1.44, Ceps2 1.92, Cs 0.25, Ceps 0.15, kappa 0.41,
 Cref1 0.5, Cref2 0.3; SSG Cmu 0.09, C1 3.4, C1s 1.8, C2 4.2, C3 0.8, C3s
 1.3, C4 1.25, C5 0.4, Ceps1 1.44, Ceps2 1.92, Cs 0.25, Ceps 0.15.
@@ -282,6 +283,13 @@ upwind for R there.
   ddt + div(phi) with relaxation rate (flm fmm)^(1/8)/(theta delta), theta
   1.5; flm is bounded at 0. nut = flm/fmm delta^2 |dev(symm(grad U))|.
   Same filter support as dynamicKEqn.
+- `DeardorffDiffStress` (Reynolds-stress LES, `src/models/reynolds_stress.cpp`):
+  the subgrid stress R (read from the start time) is transported with
+  diffusivity nu I + Cs (k/epsilon) R, return to isotropy Cm sqrt(k)/delta,
+  production P + 4/5 k symm(grad U) and dissipation (2/3)(1 - Cm/Ce) epsilon
+  I, with k = tr(R)/2 and epsilon = Ce k^1.5/delta; nut = Ck sqrt(k) delta.
+  The momentum stress term is that of LRR and SSG. Coefficients Ck 0.094,
+  Cm 4.13, Ce 1.05, Cs 0.25.
 
 The filter width `delta` is a property of the mesh, computed once on the
 host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
@@ -432,8 +440,9 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |
-| pitzDaily, simpleFoam, LRR and SSG | R = 2/3 k I from the k-epsilon non-uniform start, limitedLinear for R, LRR with wall reflection; 10 iterations | fields agree to about 1e-9 |
+| pitzDaily, simpleFoam, LRR and SSG | R = 2/3 k I from the k-epsilon non-uniform start, limitedLinear for R, LRR with wall reflection, and LRR with couplingFactor 0.5; 10 iterations | fields agree to about 1e-9 |
 | pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
+| pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |

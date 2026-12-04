@@ -488,7 +488,8 @@ protected:
 // from <time>/nut) is kept for the wall functions and the implicit part of
 // the momentum diffusion, and the momentum stress term is
 //   laplacian(nut, U) + div(R) - div(nu dev2(T(grad(U)))) - laplacian(nuEff, U)
-// with the first three terms explicit (couplingFactor 0, the default).
+// with the first three terms explicit; a couplingFactor cf (0 to 1) moves
+// cf nut grad(U) from the laplacian into the divergence term.
 class ReynoldsStress : public EddyViscosity {
 public:
     ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
@@ -514,12 +515,17 @@ public:
     void solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter);
     // ddt(R) + div(phi, R) - laplacian(D, R) with the case schemes.
     fv::FvMatrix<SymmTensor> transportMatrixR(const fv::VolField<SymmTensor>& D);
+    // (C (k/epsilon)) R + nu I on cells and boundary faces (OpenFOAM's DREff,
+    // DepsilonEff and the DeardorffDiffStress diffusivity).
+    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C,
+                                               const fv::volScalarField& epsilon) const;
 
 protected:
     io::FieldData RData_;
     fv::VolField<SymmTensor> R_;
     fv::volScalarField k_;
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar couplingFactor_ = 0;
     std::vector<label> wallPatches_;  // patches of type wall
 };
 
@@ -543,8 +549,6 @@ public:
     // Public for nvcc (device lambdas).
     // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
     void correctNut();
-    // (C (k/epsilon)) R + nu I on cells and boundary faces (DREff, DepsilonEff).
-    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C) const;
     // The production tensor P = -twoSymm(R & grad(U)) and G = |tr(P)|/2.
     void production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const;
     // ddt(epsilon) + div(phi, epsilon) - laplacian(D, epsilon).
