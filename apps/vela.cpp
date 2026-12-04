@@ -13,6 +13,7 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
@@ -22,7 +23,7 @@ namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter, rhoCentral };
+enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter, rhoCentral, chtSimple, cht };
 
 struct Application {
     const char* name;
@@ -39,6 +40,8 @@ const std::vector<Application> applications = {
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
+    {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -128,6 +131,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
+            case Kind::chtSimple:
+                return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
+            case Kind::cht:
+                return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
         }
     }
     std::string when;

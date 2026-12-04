@@ -520,6 +520,11 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 }
 
 // ---------------------------------------------------------- factory
+namespace {
+bool regionCoupling = false;
+}
+void setRegionCouplingActive(bool active) { regionCoupling = active; }
+
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
            t == "cyclicAMI" || t == "processor" || t == "processorCyclic";
@@ -559,6 +564,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestream",
             "freestreamVelocity",
             "freestreamPressure",
+            "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -671,6 +677,20 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
+    if (t == coupledTemperatureType()) {
+        if (!regionCoupling)
+            io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
+                                                 " couples the regions of a multi-region case "
+                                                 "(chtMultiRegionSimpleFoam, chtMultiRegionFoam)");
+        // As OpenFOAM's constructor without refValue: the value, zero
+        // gradient, value fraction 1; the solver sets the coefficients.
+        if (spec.refValue.empty()) {
+            spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
+            spec.refGradient = {FieldTraits<T>::uniform(0)};
+            spec.valueFraction = {scalar(1)};
+        }
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
     if (t == "freestream") {
         // inletOutlet towards freestreamValue.
         if (spec.dict && spec.dict->found("freestreamBC")) {
