@@ -10,8 +10,8 @@
 set -uo pipefail
 export DEBIAN_FRONTEND=noninteractive
 out=/tmp/multi-out; mkdir -p "$out"
-apt-get update -qq && apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi3t64 >/dev/null ||
-    apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi-dev >/dev/null
+apt-get update -qq && apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi3t64 python3 >/dev/null ||
+    apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi-dev python3 >/dev/null
 mkdir -p /opt/vm && tar -C /opt/vm -xzf /tmp/vela-multi.tgz
 nvidia-smi --query-gpu=index,name,driver_version,memory.total --format=csv | tee "$out/gpus.csv"
 ngpu=$(nvidia-smi -L | wc -l)

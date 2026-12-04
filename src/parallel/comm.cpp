@@ -88,7 +88,11 @@ bool init(int& argc, char**& argv, bool requested) {
     s.cudaAware = detectCudaAware();
     s.active = true;
     // Linear-solver reductions in the core layer go through this hook.
-    if (s.size > 1) dist::sumHook() = [](scalar* v, int n) { sum(v, n); };
+    if (s.size > 1) {
+        dist::sumHook() = [](scalar* v, int n) { sum(v, n); };
+        dist::gatherHook() = [](const std::vector<scalar>& v, std::vector<int>* c) { return allGatherv(v, c); };
+        dist::rankHook() = [] { return myRank(); };
+    }
     return true;
 #else
     (void)argc;
@@ -190,6 +194,25 @@ std::vector<long long> allGather(long long local) {
     }
 #endif
     return {local};
+}
+
+std::vector<scalar> allGatherv(const std::vector<scalar>& local, std::vector<int>* counts) {
+#ifdef VELA_ENABLE_MPI
+    if (state().size > 1) {
+        const int n = static_cast<int>(local.size());
+        std::vector<int> cnt;
+        gatherAll(&n, 1, cnt, MPI_INT);
+        std::vector<int> displ(cnt.size(), 0);
+        for (std::size_t r = 1; r < cnt.size(); ++r) displ[r] = displ[r - 1] + cnt[r - 1];
+        std::vector<scalar> all(static_cast<std::size_t>(displ.back() + cnt.back()));
+        MPI_Allgatherv(local.data(), n, scalarType(), all.data(), cnt.data(), displ.data(), scalarType(),
+                       MPI_COMM_WORLD);
+        if (counts) *counts = cnt;
+        return all;
+    }
+#endif
+    if (counts) *counts = {static_cast<int>(local.size())};
+    return local;
 }
 
 void barrier() {

@@ -1105,9 +1105,15 @@ void GAMGHierarchy::updateCoarsest() {
     const label L = static_cast<label>(levels_.size()) - 1;
     const LduMatrix& A = matrix(L);
     const label n = A.nCells();
-    // Decomposed runs: the coarsest level is solved over all processes
-    // (iteratively, with its processor coupling) instead of each process
-    // inverting its own block.
+    // Decomposed runs: the coarsest levels of all processes are gathered
+    // into one dense matrix that every process inverts (one gather per
+    // V-cycle); if that is too large, solved iteratively over all
+    // processes, with the processor coupling.
+    gatherN_ = 0;
+    if (dist::active() && setupGatheredCoarsest()) {
+        coarseDenseN_ = 0;
+        return;
+    }
     if (n > maxDenseCoarsest || dist::active()) {
         coarseDenseN_ = 0;
         if (!coarseSolver_) {
@@ -1189,6 +1195,109 @@ void GAMGHierarchy::updateCoarsest() {
     }
     coarseInv_.assign(invS);
     coarseDenseN_ = n;
+}
+
+bool GAMGHierarchy::setupGatheredCoarsest() {
+    if (!dist::gatherHook()) return false;
+    const label L = static_cast<label>(levels_.size()) - 1;
+    const LduMatrix& A = matrix(L);
+    const LduAddressing& ad = A.addressing();
+    const label n = A.nCells();
+    std::vector<int> counts;
+    dist::gatherHook()(std::vector<scalar>(static_cast<std::size_t>(n)), &counts);
+    label N = 0, offset = 0;
+    const int me = dist::rank();
+    for (std::size_t r = 0; r < counts.size(); ++r) {
+        if (static_cast<int>(r) < me) offset += counts[r];
+        N += counts[r];
+    }
+    if (N > maxDenseCoarsest) return false;  // same decision on every process
+
+    // Global index of the cell behind each halo slot: the halo exchange of
+    // the global indices of the own cells (exact in floating point).
+    std::vector<scalar> haloIdx;
+    if (ad.nHalo() > 0) {
+        std::vector<scalar> gi(static_cast<std::size_t>(n));
+        for (label c = 0; c < n; ++c) gi[c] = static_cast<scalar>(offset + c);
+        Array<scalar> g(gi);
+        ad.updateHalo(g.data());
+        haloIdx.resize(static_cast<std::size_t>(ad.nHalo()));
+        mem::copyBackendToHost(haloIdx.data(), ad.view().halo, sizeof(scalar) * haloIdx.size());
+    }
+    std::vector<scalar> diag(n), up(ad.nCoeffs()), lo(ad.nFaces());
+    if (n > 0) mem::copyBackendToHost(diag.data(), A.diag().data(), sizeof(scalar) * n);
+    if (ad.nCoeffs() > 0) mem::copyBackendToHost(up.data(), A.upper().data(), sizeof(scalar) * ad.nCoeffs());
+    if (ad.nFaces() > 0) mem::copyBackendToHost(lo.data(), A.lower().data(), sizeof(scalar) * ad.nFaces());
+    // Entries (row, column, value) in global numbering.
+    std::vector<scalar> t;
+    auto add = [&](label r, label c, scalar v) { t.insert(t.end(), {scalar(r), scalar(c), v}); };
+    for (label c = 0; c < n; ++c) add(offset + c, offset + c, diag[c]);
+    for (label f = 0; f < ad.nFaces(); ++f) {
+        add(offset + ad.hostLower()[f], offset + ad.hostUpper()[f], up[f]);
+        add(offset + ad.hostUpper()[f], offset + ad.hostLower()[f], lo[f]);
+    }
+    if (ad.hasInterfaces()) {
+        const auto& rw = ad.hostRowWeights();
+        for (label c = 0; c < n; ++c) {
+            for (label k = ad.hostRowOffsets()[c]; k < ad.hostRowOffsets()[c + 1]; ++k) {
+                const label e = ad.hostRowEntries()[k];
+                if (e < ad.nFaces()) continue;
+                const label j = ad.hostRowCols()[k];
+                const label col = j < n ? offset + j : static_cast<label>(std::llround(haloIdx[j - n]));
+                add(offset + c, col, up[e] * (rw.empty() ? scalar(1) : rw[k]));
+            }
+        }
+    }
+    const std::vector<scalar> all = dist::gatherHook()(t, nullptr);
+    std::vector<double> dense(static_cast<std::size_t>(N) * N, 0), inv;
+    double maxDiag = 0;
+    for (std::size_t i = 0; i + 2 < all.size(); i += 3) {
+        const label r = static_cast<label>(std::llround(all[i])), c = static_cast<label>(std::llround(all[i + 1]));
+        dense[static_cast<std::size_t>(r) * N + c] += all[i + 2];
+        if (r == c) maxDiag = std::max(maxDiag, std::abs(static_cast<double>(all[i + 2])));
+    }
+    std::vector<double> work = dense;
+    const double minPivot = invertDense(N, work, inv);
+    if (minPivot < 1e-10 * maxDiag) {
+        // Singular (pressure with only Neumann conditions): rank-one shift,
+        // as for the single-process dense coarsest level.
+        const double shift = maxDiag / N;
+        work = dense;
+        for (auto& v : work) v += shift;
+        invertDense(N, work, inv);
+    }
+    std::vector<scalar> rows(static_cast<std::size_t>(n) * N);
+    for (label i = 0; i < n; ++i)
+        for (label j = 0; j < N; ++j)
+            rows[static_cast<std::size_t>(i) * N + j] =
+                static_cast<scalar>(inv[static_cast<std::size_t>(offset + i) * N + j]);
+    gatherInv_.assign(rows);
+    ensureSize(gatherB_, N);
+    gatherN_ = N;
+    return true;
+}
+
+namespace {
+void gatheredMatVec(label n, label N, const scalar* inv, const scalar* b, scalar* x) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            scalar s = 0;
+            const scalar* row = inv + static_cast<std::size_t>(i) * N;
+            for (label j = 0; j < N; ++j) s += row[j] * b[j];
+            x[i] = s;
+        });
+}
+}  // namespace
+
+void GAMGHierarchy::solveGatheredCoarsest() {
+    const label L = static_cast<label>(levels_.size()) - 1;
+    Level& lev = *levels_[L];
+    const label n = nCells(L);
+    std::vector<scalar> b(static_cast<std::size_t>(n));
+    if (n > 0) mem::copyBackendToHost(b.data(), lev.b.data(), sizeof(scalar) * n);
+    const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
+    mem::copyHostToBackend(gatherB_.data(), all.data(), sizeof(scalar) * all.size());
+    gatheredMatVec(n, gatherN_, gatherInv_.data(), gatherB_.data(), lev.x.data());
 }
 
 void GAMGHierarchy::levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const {
@@ -1335,11 +1444,14 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
     } else {
         // Only scalar cycles have an iterative coarsest level (mixed
         // precision needs the dense inverse).
-        S.coarseSolve = [this, L] {
-            Level& lev = *levels_[L];
-            fill(lev.x.span(), 0);
-            coarseSolver_->solve(matrix(L), lev.x.span(), lev.b.cspan());
-        };
+        if (gatherN_ > 0) {
+            S.coarseSolve = [this] { solveGatheredCoarsest(); };
+        } else
+            S.coarseSolve = [this, L] {
+                Level& lev = *levels_[L];
+                fill(lev.x.span(), 0);
+                coarseSolver_->solve(matrix(L), lev.x.span(), lev.b.cspan());
+            };
     }
     runCycle(S, 0);
 }

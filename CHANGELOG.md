@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Decomposed runs are faster: GAMG gathers the coarsest levels of all
+  processes into one dense solve (one gather per V-cycle instead of an
+  iterative solve over processes), matrix products overlap the halo
+  exchange with computation, and staged halo buffers are pinned.
 - Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
   (`docs/parallel.md`). Processor patches are coupled patches with ghost
   cells filled by the halo exchange (OpenFOAM's processorFvPatch weights

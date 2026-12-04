@@ -57,6 +57,9 @@ void max(scalar* values, int n);
 void barrier();
 // Values of every rank, in rank order.
 std::vector<long long> allGather(long long local);
+// Every rank's values concatenated in rank order (counts may differ);
+// counts, if given, receives each rank's count.
+std::vector<scalar> allGatherv(const std::vector<scalar>& local, std::vector<int>* counts = nullptr);
 // Broadcast from rank 0.
 void broadcast(std::string& s);
 void broadcast(scalar* values, int n);

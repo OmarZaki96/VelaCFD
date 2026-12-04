@@ -24,6 +24,10 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes);
 void copyBackendToHost(void* dst, const void* src, std::size_t bytes);
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes);
 void synchronize();
+// Page-locked host memory (plain host memory on the CPU backend): faster
+// host<->device copies, e.g. for staged halo exchanges.
+void* allocatePinned(std::size_t bytes);
+void deallocatePinned(void* ptr) noexcept;
 const char* backendName();
 // Makes GPU (localRank % number of GPUs) current for this process, before
 // any allocation; decomposed runs start one process per GPU. Returns the

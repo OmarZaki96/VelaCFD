@@ -85,12 +85,49 @@ void LduMatrix::negSumDiag() {
         });
 }
 
+// Row products of a matrix with halo columns (decomposed runs): the halo
+// exchange of x is posted, the rows without halo columns are computed while
+// it is in flight, then the rows that read the halo. Each row is computed
+// exactly as in one pass, so the results do not change.
+namespace {
+template <class F>
+void rowsOverlapped(const LduAddressing& a, const scalar* x, F f) {
+    if (a.nHalo() == 0) {
+        parallel_for(a.nCells(), f);
+        return;
+    }
+    a.startHalo(x);
+    const Span<const label> in = a.interiorRows(), out = a.haloRows();
+    const label* pin = in.data();
+    const label* pout = out.data();
+    if (in.size() > 0) parallel_for(static_cast<label>(in.size()), VELA_LAMBDA(label i) { f(pin[i]); });
+    a.finishHalo();
+    if (out.size() > 0) parallel_for(static_cast<label>(out.size()), VELA_LAMBDA(label i) { f(pout[i]); });
+}
+
+struct AmulRow {
+    LduMatrixView A;
+    scalar* y;
+    const scalar* x;
+    VELA_HD void operator()(label c) const { y[c] = A.diag[c] * x[c] + A.rowOffDiagProduct(c, x); }
+};
+struct ResidualRow {
+    LduMatrixView A;
+    scalar* r;
+    const scalar* x;
+    const scalar* b;
+    VELA_HD void operator()(label c) const { r[c] = b[c] - A.diag[c] * x[c] - A.rowOffDiagProduct(c, x); }
+};
+struct HRow {
+    LduMatrixView A;
+    scalar* h;
+    const scalar* x;
+    VELA_HD void operator()(label c) const { h[c] = -A.rowOffDiagProduct(c, x); }
+};
+}  // namespace
+
 void LduMatrix::Amul(Span<scalar> y, Span<const scalar> x) const {
-    const LduMatrixView A = view();
-    scalar* py = y.data();
-    const scalar* px = x.data();
-    addr_->updateHalo(px);
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { py[c] = A.diag[c] * px[c] + A.rowOffDiagProduct(c, px); });
+    rowsOverlapped(*addr_, x.data(), AmulRow{view(), y.data(), x.data()});
 }
 
 void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
@@ -107,13 +144,7 @@ void LduMatrix::Tmul(Span<scalar> y, Span<const scalar> x) const {
 }
 
 void LduMatrix::residual(Span<scalar> r, Span<const scalar> x, Span<const scalar> b) const {
-    const LduMatrixView A = view();
-    scalar* pr = r.data();
-    const scalar* px = x.data();
-    const scalar* pb = b.data();
-    addr_->updateHalo(px);
-    parallel_for(
-        A.addr.nCells, VELA_LAMBDA(label c) { pr[c] = pb[c] - A.diag[c] * px[c] - A.rowOffDiagProduct(c, px); });
+    rowsOverlapped(*addr_, x.data(), ResidualRow{view(), r.data(), x.data(), b.data()});
 }
 
 void LduMatrix::sumA(Span<scalar> s) const {
@@ -128,11 +159,7 @@ void LduMatrix::sumA(Span<scalar> s) const {
 }
 
 void LduMatrix::H(Span<scalar> h, Span<const scalar> x) const {
-    const LduMatrixView A = view();
-    scalar* ph = h.data();
-    const scalar* px = x.data();
-    addr_->updateHalo(px);
-    parallel_for(A.addr.nCells, VELA_LAMBDA(label c) { ph[c] = -A.rowOffDiagProduct(c, px); });
+    rowsOverlapped(*addr_, x.data(), HRow{view(), h.data(), x.data()});
 }
 
 }  // namespace vela::linalg

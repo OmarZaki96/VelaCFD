@@ -274,6 +274,28 @@ int selectDevice(int localRank) {
 #endif
 }
 
+void* allocatePinned(std::size_t bytes) {
+    if (bytes == 0) return nullptr;
+#if defined(VELA_ENABLE_CUDA)
+    void* p = nullptr;
+    VELA_CUDA_CHECK(cudaMallocHost(&p, bytes));
+    return p;
+#else
+    void* p = std::malloc(bytes);
+    if (!p) throw std::bad_alloc();
+    return p;
+#endif
+}
+
+void deallocatePinned(void* ptr) noexcept {
+    if (!ptr) return;
+#if defined(VELA_ENABLE_CUDA)
+    cudaFreeHost(ptr);
+#else
+    std::free(ptr);
+#endif
+}
+
 void shareHostThreads(int processesOnNode) {
 #if defined(_OPENMP)
     if (processesOnNode <= 1 || std::getenv("OMP_NUM_THREADS")) return;
