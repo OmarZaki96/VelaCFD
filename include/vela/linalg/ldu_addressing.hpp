@@ -81,6 +81,10 @@ class HaloExchange {
 public:
     virtual ~HaloExchange() = default;
     virtual void update(const scalar* x, scalar* halo) const = 0;
+    // Split form of update for overlapping the exchange with work that does
+    // not read the halo (default: the whole update in start()).
+    virtual void start(const scalar* x, scalar* halo) const { update(x, halo); }
+    virtual void finish() const {}
     // The exchange of an agglomerated (GAMG coarse) level with the same halo
     // slots: slot values come from coarse cell agg[c] of the fine cell c
     // that fed them (agg: fine cell -> coarse cell, nCoarse coarse cells).
@@ -151,6 +155,14 @@ public:
     // there are halo columns but no exchange was set.
     static constexpr int maxHaloComponents = 3;
     void updateHalo(const scalar* x, int component = 0) const;
+    // Split form: startHalo posts the exchange of component 0, finishHalo
+    // completes it. Rows that read no halo column (interiorRows) can be
+    // computed in between, the others (haloRows) after finishHalo.
+    void startHalo(const scalar* x) const;
+    void finishHalo() const;
+    // Rows without / with halo columns (device arrays; empty without halo).
+    Span<const label> interiorRows() const { return interiorRows_.cspan(); }
+    Span<const label> haloRows() const { return haloRows_.cspan(); }
     const InterfaceAddressing& interfaces() const { return interfaces_; }
 
     LduAddressingView view() const;
@@ -188,6 +200,7 @@ private:
     Array<scalar> rowWeights_;
     label nHalo_ = 0;
     mutable Array<scalar> halo_;  // [maxHaloComponents * nHalo]
+    Array<label> interiorRows_, haloRows_;
     std::shared_ptr<const HaloExchange> haloExchange_;
     mutable std::unique_ptr<Coloring> coloring_;
 };

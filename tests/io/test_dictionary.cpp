@@ -7,6 +7,7 @@
 
 #include "io_test_util.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 
 using namespace vela;
 using namespace vela::io;
@@ -211,6 +212,20 @@ boundaryField
     CHECK(throwsParseError([&] { readDictionary(tmp / "case/system/missingInclude", po); }, "nope"));
 }
 
+// Empty nonuniform lists: "0()" in ASCII files, the bare size in binary ones
+// (decomposePar writes "value nonuniform 0;" for a patch with no faces on a
+// processor).
+static void testEmptyNonuniformLists() {
+    for (const char* text : {"nonuniform 0()", "nonuniform List<scalar> 0()", "nonuniform 0"}) {
+        const TokenList toks = tokenize(text);
+        TokenStream ts(toks, text);
+        bool uniform = true;
+        std::vector<double> v{1.0};
+        readFieldValue(ts, 1, uniform, v);
+        CHECK(!uniform && v.empty() && ts.eof());
+    }
+}
+
 static void testWriteRoundTrip() {
     const Dictionary d = parseDictionary(R"X(
 solvers
@@ -249,6 +264,7 @@ static void run() {
     testVariables();
     testDirectives();
     testWriteRoundTrip();
+    testEmptyNonuniformLists();
 }
 
 VELA_TEST_MAIN(run)

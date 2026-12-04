@@ -19,6 +19,7 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
@@ -102,6 +103,15 @@ public:
         updateBytes(x, sizeof(T), reinterpret_cast<unsigned char*>(ghosts));
     }
 
+    // Split form of updateInto: start() posts the exchange and returns, so
+    // that work not reading the ghosts can run meanwhile; finish() waits
+    // and makes the ghost values available. One exchange in flight at a time.
+    template <class T>
+    void startInto(const T* x, T* ghosts) const {
+        startBytes(x, sizeof(T), reinterpret_cast<unsigned char*>(ghosts));
+    }
+    void finish() const;
+
     // The halo of an agglomerated (coarse) level: the same slots, each
     // filled from the coarse cell agg[faceCell] (agg: fine cell -> coarse
     // cell, nCoarse coarse cells).
@@ -109,13 +119,33 @@ public:
 
 private:
     void updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const;
+    void startBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const;
 
     std::vector<ProcessorPatch> patches_;
     std::vector<label> hostFaceCells_;
     Array<label> faceCells_;
     label nCells_ = 0, nGhosts_ = 0;
     mutable Array<unsigned char> sendDevice_;
-    mutable std::vector<unsigned char> sendHost_, recvHost_;
+    // Staging buffers (pinned, read and written by kernels directly) when
+    // MPI cannot read device memory.
+    struct Pinned {
+        unsigned char* p = nullptr;
+        std::size_t n = 0;
+        ~Pinned() { mem::deallocatePinned(p); }
+        unsigned char* reserve(std::size_t bytes) {
+            if (bytes > n) {
+                mem::deallocatePinned(p);
+                p = static_cast<unsigned char*>(mem::allocatePinned(bytes));
+                n = bytes;
+            }
+            return p;
+        }
+    };
+    mutable Pinned sendHost_, recvHost_;
+    mutable std::unique_ptr<Exchange> pending_;
+    mutable unsigned char* pendingGhosts_ = nullptr;  // staged receive destination
+    mutable std::size_t pendingBytes_ = 0;
+    mutable bool pendingZeroCopy_ = false;  // receive buffer read by a kernel
 };
 
 // Halo exchange of matrices whose halo columns are processor ghosts
