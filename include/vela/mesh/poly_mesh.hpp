@@ -41,7 +41,16 @@ struct PatchMapping {
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};
-    std::vector<label> sampleCells;  // one per face
+    std::vector<label> sampleCells;  // one per face; -1 if sampled on another rank
+    // Decomposed runs: the cells this rank samples for other ranks and the
+    // faces whose value comes from another rank, CSR by rank (the send and
+    // receive lists of a rank pair are in the same order).
+    std::vector<int> sendProcs;
+    std::vector<label> sendOffsets;  // sendProcs.size()+1 entries (or empty)
+    std::vector<label> sendCells;
+    std::vector<int> recvProcs;
+    std::vector<label> recvOffsets;  // recvProcs.size()+1 entries (or empty)
+    std::vector<label> recvFaces;    // patch-local face indices
 };
 
 // A boundary patch: a contiguous range of boundary faces, exactly as in

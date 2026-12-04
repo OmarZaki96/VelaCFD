@@ -88,8 +88,11 @@ OpenFOAM v1912 unless noted:
   the pitzDailyMapped LES tutorial. Other sample modes, regions, fields and
   interpolation schemes are refused (`[mappedSampleMode]`,
   `[mappedSampleRegion]`, `[mappedFieldName]`,
-  `[mappedInterpolationScheme]`), as is sampling cells of another
-  processor in decomposed runs (`[mapped]`).
+  `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
+  cell of another processor: the sample points are shared once at
+  start-up, and the sampled values are sent each time the condition is
+  updated (checked on pitzDailyMapped cut between the inlet and the sampled
+  cells).
 - `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
   in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
