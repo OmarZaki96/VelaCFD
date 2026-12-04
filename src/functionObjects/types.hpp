@@ -276,7 +276,8 @@ public:
 private:
     struct Surface {
         std::string name;
-        Array<label> faces;  // boundary-face indices
+        Array<label> faces;    // boundary-face indices, or cells (onCells)
+        bool onCells = false;  // plane: one face per cut cell
         std::vector<Vec3> centres;
         bool interpolate = false;   // point values (POINT_DATA)
         std::vector<label> points;  // mesh points, in order of first use by the faces
