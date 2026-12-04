@@ -106,6 +106,15 @@ public:
     // functions (OpenFOAM EddyDiffusivity::correctNut).
     void correctTurbulence(bool finalIter);
     void updateAlphat();
+    // A compressible::alphatJayatillekeWallFunction patch and its coefficients.
+    struct JayatillekePatch {
+        label patchi;
+        scalar Prt, kappa, E;
+    };
+    // compressible::alphatJayatillekeWallFunction on its patches: alphat_w
+    // from the thermal law of the wall, with the heat flux lagged on the
+    // previous wall alphat (alphaEffB = CpByCpv (alpha + alphat_old) on the faces).
+    void alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB);
     // fvm::ddt(rho, psi) of a model equation (Euler or backward).
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
     const fv::volScalarField* densityField() const override { return rho_.get(); }
@@ -144,6 +153,10 @@ protected:
     std::unique_ptr<fv::volScalarField> alphat_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
+    // compressible::alphatJayatillekeWallFunction patches and their
+    // coefficients; near-wall distance of the boundary faces.
+    std::vector<JayatillekePatch> jayatilleke_;
+    Array<scalar> wallY_, yPlusB_;
 };
 
 class RhoSimpleSolver : public CompressibleSolver {

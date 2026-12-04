@@ -19,7 +19,8 @@
 #     hePsiThermo, sensible enthalpy, the non-transonic SIMPLE corrector and
 #     field relaxation of p and rho;
 #   - turbulent flow: squareBend with its k-epsilon model and the compressible
-#     cavity tutorial with k-omega SST (wall functions, alphat).
+#     cavity tutorial with k-omega SST (wall functions, alphat), also with
+#     heated walls and compressible::alphatJayatillekeWallFunction.
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -323,6 +324,26 @@ done
 fd -entry 'divSchemes/div(phi,nuTilda)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|nuTilda)/g' "$c/system/fvSolution"
 cases+=("cavitySpalartAllmaras rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+
+# compressible::alphatJayatillekeWallFunction: the k-omega SST cavity with
+# a 30 m/s lid (wall y+ 4..15), side walls at 350 K and the lid at 250 K,
+# so that heat flows through walls on both sides of the thermal sublayer
+# edge; nutkWallFunction on the side walls, nutUSpaldingWallFunction on
+# the lid (y+ from its iterated u_tau).
+c="$WORK/cavityJayatilleke"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry boundaryField/movingWall/value -set 'uniform (30 0 0)' "$c/0/U"
+fd -entry boundaryField/fixedWalls -set '{ type fixedValue; value uniform 350; }' "$c/0/T"
+fd -entry boundaryField/movingWall -set '{ type fixedValue; value uniform 250; }' "$c/0/T"
+fd -entry boundaryField/movingWall -set '{ type nutUSpaldingWallFunction; value uniform 0; }' "$c/0/nut"
+for w in movingWall fixedWalls; do
+    fd -entry "boundaryField/$w" -set '{ type compressible::alphatJayatillekeWallFunction; Prt 0.85; value uniform 0; }' \
+        "$c/0/alphat"
+done
+fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("cavityJayatilleke rhoPimpleFoam 0.02 U p T rho phi k omega nut alphat")
 
 # LES and DES models on the cavity (cube-root-volume delta).
 lesCase() {  # source-case name model

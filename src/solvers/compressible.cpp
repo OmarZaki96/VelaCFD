@@ -107,6 +107,28 @@ void patchMinMax(const scalar* vals, label b0, label n, scalar& mx, scalar& mn) 
     mn = minS(mn, -parallel_max<scalar>(n, VELA_LAMBDA(label k) { return -vals[b0 + k]; }, -kGreat));
 }
 
+// alphatJayatillekeWallFunction: thermal sublayer constant P(Pr/Prt)
+// (Jayatilleke 1969) and the thermal sublayer edge y+ (Newton iteration
+// on y+ = (ln(E y+)/kappa + P)/Prat from 11, at most 10 iterations, 0.01
+// tolerance).
+VELA_HD inline scalar jayatillekeP(scalar Prat) {
+    return scalar(9.24) * (std::pow(Prat, scalar(0.75)) - scalar(1)) *
+           (scalar(1) + scalar(0.28) * std::exp(scalar(-0.007) * Prat));
+}
+VELA_HD inline scalar jayatillekeYPlusTherm(scalar P, scalar Prat, scalar kappa, scalar E) {
+    constexpr scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+    scalar ypt = 11;
+    for (int i = 0; i < 10; ++i) {
+        const scalar f = ypt - (std::log(E * ypt) / kappa + P) / Prat;
+        const scalar df = scalar(1) - scalar(1) / (ypt * kappa * Prat);
+        const scalar yptNew = ypt - f / df;
+        if (yptNew < vSmall) return 0;
+        if (std::abs(yptNew - ypt) < scalar(0.01)) return yptNew;
+        ypt = yptNew;
+    }
+    return ypt;
+}
+
 }  // namespace
 
 // ============================================================== set-up
@@ -285,12 +307,28 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 const scalar prtw = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
                 const fv::PatchField<scalar>& pf = alphat_->patchField(i);
                 for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = prtw;
+            } else if (pd.type == "compressible::alphatJayatillekeWallFunction") {
+                if (ctx.patches()[i].type != "wall")
+                    throw std::runtime_error("alphat patch " + ctx.patches()[i].name +
+                                             ": compressible::alphatJayatillekeWallFunction needs a patch of type "
+                                             "wall, not " +
+                                             ctx.patches()[i].type);
+                JayatillekePatch jp{i, 0.85, 0.41, 9.8};
+                jp.Prt = static_cast<scalar>(pd.dict.getOrDefault<double>("Prt", 0.85));
+                jp.kappa = static_cast<scalar>(pd.dict.getOrDefault<double>("kappa", 0.41));
+                jp.E = static_cast<scalar>(pd.dict.getOrDefault<double>("E", 9.8));
+                jayatilleke_.push_back(jp);
             } else if (pd.type.find("alphat") != std::string::npos) {
                 io::refuse("bc", "alphat patch " + ctx.patches()[i].name + ": " + pd.type +
-                                     " is not implemented (compressible::alphatWallFunction is)");
+                                     " is not implemented (compressible::alphatWallFunction and "
+                                     "compressible::alphatJayatillekeWallFunction are)");
             }
         }
         alphatWallPrt_.assign(wallPrt);
+        if (!jayatilleke_.empty()) {
+            wallY_.assign(models::nearWallDistance(*polyMesh_, ctx.mesh().hostGeometry().cellCentres));
+            yPlusB_.resize(ctx.nBoundaryFaces());
+        }
         updateAlphat();
     }
     // Read now so that the unread-keyword scan sees them.
@@ -1309,15 +1347,82 @@ void CompressibleSolver::updateAlphat() {
     const scalar* tc = nut.internal().data();
     const scalar* tb = nut.boundary().data();
     const scalar* wp = alphatWallPrt_.data();
+    // Jayatilleke wall functions lag the heat flux on the previous wall
+    // alphat (OpenFOAM's fixedValue patch keeps it through the assignment).
+    Array<scalar> alphaEffPrevB;
+    if (!jayatilleke_.empty()) alphaEffPrevB = thermo_->alphaEff(*alphat_).boundary().clone();
     scalar* ac = alphat_->internal().data();
     scalar* ab = alphat_->boundary().data();
     // alphat = rho*nut/Prt; alphatWallFunction faces rho_w*nut_w/Prt_w.
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = rc[c] * tc[c] / Prt; });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = rb[b] * tb[b] / (wp[b] > 0 ? wp[b] : Prt); });
+    for (const JayatillekePatch& jp : jayatilleke_) alphatJayatillekeWallFunction(jp, alphaEffPrevB);
     // Calculated and wall-function patches keep these values; the others
     // are evaluated (alphat_.correctBoundaryConditions()).
     for (label i = 0; i < alphat_->nPatches(); ++i) models::EddyViscosity::fixPatchValues(*alphat_, i);
     alphat_->correctBoundaryConditions();
+}
+
+void CompressibleSolver::alphatJayatillekeWallFunction(const JayatillekePatch& jp, const Array<scalar>& alphaEffB) {
+    const FvMeshView m = ctx_->mesh().view();
+    const Patch& p = ctx_->patches()[jp.patchi];
+    if (p.size == 0) return;
+    const label start = p.start, bstart = p.start - m.nInternalFaces;
+    const fv::volScalarField& nut = *turbulence_->findField("nut");
+    const scalar* rb = rho_->boundary().data();
+    const scalar* mub = thermo_->mu().boundary().data();
+    const scalar* alb = thermo_->alpha().boundary().data();
+    const scalar* hei = thermo_->he().internal().data();
+    const scalar* heb = thermo_->he().boundary().data();
+    const scalar* nutb = nut.boundary().data();
+    const Vec3* Ui = U_->internal().data();
+    const Vec3* Ub = U_->boundary().data();
+    const scalar* y = wallY_.data();
+    const scalar* aEff = alphaEffB.data();
+    scalar* yp = yPlusB_.data();
+    // y+ of the nut wall function on this patch, else from the wall shear.
+    const auto* ev = dynamic_cast<const models::EddyViscosity*>(turbulence_.get());
+    if (!ev || !ev->wallFunctionYPlus(jp.patchi, yp)) {
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label f = start + i, b = bstart + i;
+                const scalar nu = mub[b] / rb[b];
+                const scalar magGradU = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[m.owner[f]]));
+                yp[b] = y[b] * std::sqrt((nutb[b] + nu) * magGradU) / nu;
+            });
+    }
+    constexpr scalar vSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+    const scalar Prt = jp.Prt, kappa = jp.kappa, E = jp.E;
+    scalar* ab = alphat_->boundary().data();
+    parallel_for(
+        p.size, VELA_LAMBDA(label i) {
+            const label f = start + i, b = bstart + i, c = m.owner[f];
+            const scalar yPlus = yp[b];
+            const scalar rhow = rb[b], muw = mub[b], alphaw = alb[b];
+            const scalar uTau = yPlus / y[b] * (muw / rhow);
+            const scalar magUp = mag(Ui[c] - Ub[b]);
+            // Heat flux with the previous wall alphat.
+            const scalar qDot = aEff[b] * (heb[b] - hei[c]) * m.deltaCoeffs[f];
+            const scalar Pr = muw / alphaw;  // molecular Prandtl number
+            const scalar Prat = Pr / Prt;
+            const scalar P = jayatillekeP(Prat);
+            const scalar yPlusTherm = jayatillekeYPlusTherm(P, Prat, kappa, E);
+            scalar alphaEff;
+            if (yPlus < yPlusTherm) {
+                const scalar A = qDot * rhow * uTau * y[b];
+                const scalar B = qDot * Pr * yPlus;
+                const scalar C = Pr * scalar(0.5) * rhow * uTau * magUp * magUp;
+                alphaEff = A / (B + C + vSmall);
+            } else {
+                const scalar A = qDot * rhow * uTau * y[b];
+                const scalar B = qDot * Prt * (scalar(1) / kappa * std::log(E * yPlus) + P);
+                const scalar magUc = uTau / kappa * std::log(E * yPlusTherm) - mag(Ub[b]);
+                const scalar C = scalar(0.5) * rhow * uTau * (Prt * magUp * magUp + (Pr - Prt) * magUc * magUc);
+                alphaEff = A / (B + C + vSmall);
+            }
+            const scalar at = alphaEff - alphaw;
+            ab[b] = at > 0 ? at : scalar(0);
+        });
 }
 
 void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {

@@ -32,7 +32,10 @@ functions (`nutkWallFunction`, `epsilonWallFunction`, `omegaWallFunction`,
 `kqRWallFunction`, ...). The turbulent thermal diffusivity `alphat = rho
 nut/Prt` (`Prt` from the model coefficients, default 1) is read from
 `0/alphat` with `compressible::alphatWallFunction` (its own `Prt`, default
-0.85) or `calculated` patches, and enters the energy equation through
+0.85), `compressible::alphatJayatillekeWallFunction` (thermal law of the
+wall; `Prt` 0.85, `kappa` 0.41, `E` 9.8; y+ from the nut wall function, the
+heat flux lagged on the previous wall alphat, as OpenFOAM v1912) or
+`calculated` patches, and enters the energy equation through
 `alphaEff = CpByCpv (alpha + alphat)`.
 
 Compressible cases need a double-precision build (the default): in single
@@ -109,6 +112,7 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | squareBendRhoConst, -IncompressiblePerfectGas | rhoSimpleFoam | equations of state without compressibility (water at 1 m/s) |
 | squareBendKEpsilon | rhoSimpleFoam | k-epsilon, wall functions, alphatWallFunction |
 | cavityKOmegaSST | rhoPimpleFoam | k-omega SST, omegaWallFunction, alphat (tutorial schemes, limitedLinear for k and omega) |
+| cavityJayatilleke | rhoPimpleFoam | `compressible::alphatJayatillekeWallFunction` on heated and cooled walls (30 m/s lid, y+ 4..15), nutUSpaldingWallFunction lid |
 | squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
 | squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
 | cavityKOmega, -KOmegaSSTSAS, -KOmegaSSTLM, -SpalartAllmaras | rhoPimpleFoam | the other RAS models |

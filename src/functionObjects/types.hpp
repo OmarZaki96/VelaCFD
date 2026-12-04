@@ -44,6 +44,10 @@ private:
     std::vector<label> patches_;
     std::string pName_, UName_;
     scalar rhoInf_ = 1, pRef_ = 0;
+    std::string rhoName_ = "rho";
+    // Compressible: p in Pa, viscous stress from mu + rho nut.
+    bool rhoField_ = false;
+    Array<scalar> muEffB_;
     Vec3 CofR_{};
     scalar magUInf_ = 1, lRef_ = 1, Aref_ = 1;
     Vec3 dragDir_{}, liftDir_{}, sideDir_{};
