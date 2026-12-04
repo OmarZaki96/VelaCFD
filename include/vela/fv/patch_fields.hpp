@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <string>
+#include <typeinfo>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -104,6 +105,10 @@ public:
     virtual bool updateOnConstruction() const { return false; }
     // Compute face values from the internal field.
     virtual void evaluate(const T* internal, T* boundary) const = 0;
+    // True if evaluate() is exactly MixedPatchField's and updateCoeffs()
+    // reads no boundary values of this field: VolField then evaluates runs
+    // of such patches in one kernel (evaluateMixedBatch).
+    virtual bool batchableEvaluate() const { return false; }
 
     // Face-normal gradient. The default is (face value - cell value) *
     // deltaCoeffs, which fvc operators use directly; conditions for which
@@ -136,6 +141,23 @@ protected:
     label patchi_, start_, size_, bstart_;
     bool updated_ = false;
 };
+
+// Parameters of one MixedPatchField evaluation (null arrays take the
+// uniform values).
+template <class T>
+struct MixedEval {
+    label start = 0, bstart = 0, size = 0;
+    const T* rv = nullptr;
+    const T* rg = nullptr;
+    const scalar* vf = nullptr;
+    T rv0{}, rg0{};
+    scalar vf0 = 0;
+};
+constexpr int maxMixedBatch = 8;
+// Evaluates n <= maxMixedBatch mixed patches with one kernel, with the
+// arithmetic of MixedPatchField::evaluate.
+template <class T>
+void evaluateMixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, const T* internal, T* boundary);
 
 // Mixed Robin-type condition with per-face refValue, refGrad and
 // valueFraction (OpenFOAM mixedFvPatchField). fixedValue, zeroGradient,
@@ -171,6 +193,10 @@ public:
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     void gradientInternalCoeffs(T* out) const override;
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    // Only the plain class (derived conditions override evaluate or read
+    // other data in updateCoeffs).
+    bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
+    MixedEval<T> evalParams() const;
 
     // Device arrays of the patch parameters (size = patch size).
     Array<T>& refValue() { return (materialise(), refValue_); }

@@ -188,6 +188,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - smoothSolver computes the normalisation factors and initial residuals of
   all components with two reductions (host waits) instead of three per
   component. Same values.
+- Boundary evaluation launches one kernel for each run of up to 8 plain
+  mixed-type patches (fixedValue, zeroGradient, calculated, inletOutlet,
+  ...) instead of one per patch. Bit-identical.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.

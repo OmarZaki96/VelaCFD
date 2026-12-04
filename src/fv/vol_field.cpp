@@ -101,11 +101,28 @@ void VolField<T>::correctBoundaryConditions() {
     PatchUpdateArgs args;
     args.internal = internal_.data();
     args.boundary = boundary_.data();
+    // Runs of plain mixed patches are evaluated in one kernel; any other
+    // patch first flushes the run, so the order of reads and writes is
+    // that of the patch-by-patch loop.
+    MixedEval<T> run[maxMixedBatch];
+    int nRun = 0;
+    const auto flush = [&] {
+        if (nRun > 0) evaluateMixedBatch(*ctx_, run, nRun, internal_.data(), boundary_.data());
+        nRun = 0;
+    };
     for (auto& p : patches_) {
-        p->update(args);
-        p->evaluate(internal_.data(), boundary_.data());
+        if (p->batchableEvaluate()) {
+            p->update(args);
+            run[nRun++] = static_cast<const MixedPatchField<T>&>(*p).evalParams();
+            if (nRun == maxMixedBatch) flush();
+        } else {
+            flush();
+            p->update(args);
+            p->evaluate(internal_.data(), boundary_.data());
+        }
         p->clearUpdated();
     }
+    flush();
 }
 
 template <class T>

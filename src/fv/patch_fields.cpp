@@ -257,6 +257,54 @@ void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
 }
 
 template <class T>
+MixedEval<T> MixedPatchField<T>::evalParams() const {
+    MixedEval<T> e;
+    e.start = this->start_;
+    e.bstart = this->bstart_;
+    e.size = this->size_;
+    e.rv = refValue_.data();
+    e.rg = refGrad_.data();
+    e.vf = valueFraction_.data();
+    e.rv0 = rv0_;
+    e.rg0 = rg0_;
+    e.vf0 = vf0_;
+    return e;
+}
+
+template <class T>
+struct MixedBatch {
+    MixedEval<T> p[maxMixedBatch];
+    label end[maxMixedBatch] = {};  // running face count
+    int n = 0;
+};
+
+template <class T>
+void evaluateMixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, const T* internal, T* boundary) {
+    MixedBatch<T> B;
+    label total = 0;
+    for (int k = 0; k < n; ++k) {
+        B.p[k] = patches[k];
+        total += patches[k].size;
+        B.end[k] = total;
+    }
+    B.n = n;
+    if (total == 0) return;
+    const FvMeshView m = ctx.mesh().view();
+    parallel_for(
+        total, VELA_LAMBDA(label j) {
+            int k = 0;
+            while (j >= B.end[k]) ++k;
+            const MixedEval<T>& e = B.p[k];
+            const label i = j - (k > 0 ? B.end[k - 1] : 0);
+            const label f = e.start + i;
+            const scalar w = e.vf ? e.vf[i] : e.vf0;
+            const T iF = internal[m.owner[f]];
+            boundary[e.bstart + i] =
+                w * (e.rv ? e.rv[i] : e.rv0) + (scalar(1) - w) * (iF + (e.rg ? e.rg[i] : e.rg0) / m.deltaCoeffs[f]);
+        });
+}
+
+template <class T>
 void MixedPatchField<T>::valueInternalCoeffs(T* out) const {
     T* o = out + this->bstart_;
     const scalar* vf = valueFraction_.data();
@@ -633,12 +681,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                              ". Supported types:" + list);
 }
 
-#define VELA_INSTANTIATE_PATCH(T)         \
-    template class PatchField<T>;         \
-    template class MixedPatchField<T>;    \
-    template class EmptyPatchField<T>;    \
-    template class SymmetryPatchField<T>; \
-    template class CoupledPatchField<T>;  \
+#define VELA_INSTANTIATE_PATCH(T)                                                                  \
+    template class PatchField<T>;                                                                  \
+    template class MixedPatchField<T>;                                                             \
+    template void evaluateMixedBatch<T>(const FvContext&, const MixedEval<T>*, int, const T*, T*); \
+    template class EmptyPatchField<T>;                                                             \
+    template class SymmetryPatchField<T>;                                                          \
+    template class CoupledPatchField<T>;                                                           \
     template std::unique_ptr<PatchField<T>> makePatchField<T>(const FvContext&, label, const PatchFieldSpec<T>&);
 VELA_INSTANTIATE_PATCH(scalar)
 VELA_INSTANTIATE_PATCH(Vec3)
