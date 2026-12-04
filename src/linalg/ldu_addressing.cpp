@@ -145,6 +145,14 @@ void LduAddressing::mergeInterfaceEntries() {
     for (label j : ifc.col) nHalo_ = std::max(nHalo_, j - nCells_ + 1);
     if (nHalo_ > 0) {
         halo_.assign(std::vector<scalar>(maxHaloComponents * nHalo_, scalar(0)));
+        std::vector<label> in, out;
+        for (label c = 0; c < nCells_; ++c) {
+            bool h = false;
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) h = h || hRowCols_[k] >= nCells_;
+            (h ? out : in).push_back(c);
+        }
+        if (!in.empty()) interiorRows_.assign(in);
+        if (!out.empty()) haloRows_.assign(out);
     }
 }
 
@@ -157,6 +165,18 @@ void LduAddressing::updateHalo(const scalar* x, int component) const {
         throw std::out_of_range("LduAddressing::updateHalo: component out of range");
     }
     haloExchange_->update(x, halo_.data() + component * nHalo_);
+}
+
+void LduAddressing::startHalo(const scalar* x) const {
+    if (nHalo_ == 0) return;
+    if (!haloExchange_) {
+        throw std::logic_error("LduAddressing: matrix has halo columns but no halo exchange was set");
+    }
+    haloExchange_->start(x, halo_.data());
+}
+
+void LduAddressing::finishHalo() const {
+    if (nHalo_ > 0 && haloExchange_) haloExchange_->finish();
 }
 
 LduAddressing LduAddressing::fromMesh(const PolyMesh& mesh) {

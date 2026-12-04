@@ -3,6 +3,7 @@
 #include "vela/parallel/processor_patches.hpp"
 
 #include <cstdint>
+#include <cstdlib>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -43,6 +44,11 @@ void packKernel(label nWords, int wordsPerCell, const label* faceCells, const st
             const label w = i - slot * wordsPerCell;
             send[i] = x[static_cast<std::size_t>(faceCells[slot]) * wordsPerCell + w];
         });
+}
+
+void copyWordsKernel(label nWords, const std::uint32_t* from, std::uint32_t* to) {
+    parallel_for(
+        nWords, VELA_LAMBDA(label i) { to[i] = from[i]; });
 }
 
 }  // namespace
@@ -181,42 +187,91 @@ std::shared_ptr<const ProcessorHalo> ProcessorHalo::coarsened(const std::vector<
 ProcessorHalo::~ProcessorHalo() = default;
 
 void ProcessorHalo::updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const {
+    startBytes(x, bytesPerCell, ghosts);
+    finish();
+}
+
+// Without CUDA-aware MPI the face values are staged in pinned host memory,
+// which kernels read and write directly (unified addressing): the pack
+// kernel writes the send buffer and an unpack kernel reads the receive
+// buffer, so an exchange costs one device synchronisation and no
+// cudaMemcpy. VELA_HALO_ZERO_COPY=0 stages with copies instead.
+static bool zeroCopyStaging() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_HALO_ZERO_COPY");
+        return !(e && std::string(e) == "0");
+    }();
+    return on;
+}
+
+void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const {
+    if (pending_) throw std::logic_error("ProcessorHalo: an exchange is already in flight");
     if (nGhosts_ == 0 && patches_.empty()) return;
     if (bytesPerCell % 4 != 0) throw std::logic_error("ProcessorHalo: cell values must be whole 32-bit words");
     const int wpc = static_cast<int>(bytesPerCell / 4);
     const std::size_t bytes = static_cast<std::size_t>(nGhosts_) * bytesPerCell;
-    if (static_cast<std::size_t>(sendDevice_.size()) < bytes)
-        sendDevice_ = Array<unsigned char>(static_cast<label>(bytes));
-    if (nGhosts_ > 0) {
-        packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
-                   reinterpret_cast<std::uint32_t*>(sendDevice_.data()));
-    }
-
     const bool direct = cudaAware() || std::string(mem::backendName()) == "cpu";
-    const unsigned char* send = sendDevice_.data();
+    const bool zeroCopy = !direct && zeroCopyStaging();
+
+    const unsigned char* send = nullptr;
     unsigned char* recv = ghosts;
-    if (direct) {
+    if (zeroCopy) {
+        send = sendHost_.reserve(bytes);
+        recv = recvHost_.reserve(bytes);
+        if (nGhosts_ > 0) {
+            packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
+                       reinterpret_cast<std::uint32_t*>(sendHost_.p));
+        }
+        // The pack kernel has written the send buffer, and the previous
+        // exchange's unpack kernel has read the receive buffer.
         mem::synchronize();
     } else {
-        sendHost_.resize(bytes);
-        recvHost_.resize(bytes);
-        if (bytes > 0) mem::copyBackendToHost(sendHost_.data(), sendDevice_.data(), bytes);
-        send = sendHost_.data();
-        recv = recvHost_.data();
+        if (static_cast<std::size_t>(sendDevice_.size()) < bytes)
+            sendDevice_ = Array<unsigned char>(static_cast<label>(bytes));
+        if (nGhosts_ > 0) {
+            packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
+                       reinterpret_cast<std::uint32_t*>(sendDevice_.data()));
+        }
+        send = sendDevice_.data();
+        if (direct) {
+            mem::synchronize();
+        } else {
+            send = sendHost_.reserve(bytes);
+            recv = recvHost_.reserve(bytes);
+            if (bytes > 0) mem::copyBackendToHost(sendHost_.p, sendDevice_.data(), bytes);
+        }
     }
-    Exchange ex;
+    ++execCounters().haloExchanges;
+    pending_ = std::make_unique<Exchange>();
     for (const auto& p : patches_) {
         if (p.size == 0) continue;
         const std::size_t off = static_cast<std::size_t>(p.ghostStart) * bytesPerCell;
-        ex.receive(p.neighbProcNo, kHaloTag, recv + off, static_cast<std::size_t>(p.size) * bytesPerCell);
+        pending_->receive(p.neighbProcNo, kHaloTag, recv + off, static_cast<std::size_t>(p.size) * bytesPerCell);
     }
     for (const auto& p : patches_) {
         if (p.size == 0) continue;
         const std::size_t off = static_cast<std::size_t>(p.ghostStart) * bytesPerCell;
-        ex.send(p.neighbProcNo, kHaloTag, send + off, static_cast<std::size_t>(p.size) * bytesPerCell);
+        pending_->send(p.neighbProcNo, kHaloTag, send + off, static_cast<std::size_t>(p.size) * bytesPerCell);
     }
-    ex.waitAll();
-    if (!direct && bytes > 0) mem::copyHostToBackend(ghosts, recvHost_.data(), bytes);
+    pendingGhosts_ = direct ? nullptr : ghosts;
+    pendingBytes_ = bytes;
+    pendingZeroCopy_ = zeroCopy;
+}
+
+void ProcessorHalo::finish() const {
+    if (!pending_) return;
+    pending_->waitAll();
+    pending_.reset();
+    if (pendingGhosts_ && pendingBytes_ > 0) {
+        if (pendingZeroCopy_) {
+            copyWordsKernel(static_cast<label>(pendingBytes_ / 4), reinterpret_cast<const std::uint32_t*>(recvHost_.p),
+                            reinterpret_cast<std::uint32_t*>(pendingGhosts_));
+        } else {
+            mem::copyHostToBackend(pendingGhosts_, recvHost_.p, pendingBytes_);
+        }
+    }
+    pendingGhosts_ = nullptr;
+    pendingBytes_ = 0;
 }
 
 namespace {
@@ -225,6 +280,8 @@ class ProcessorLduHalo final : public linalg::HaloExchange {
 public:
     ProcessorLduHalo(std::shared_ptr<const ProcessorHalo> h, label off) : halo_(std::move(h)), offset_(off) {}
     void update(const scalar* x, scalar* halo) const override { halo_->updateInto(x, halo + offset_); }
+    void start(const scalar* x, scalar* halo) const override { halo_->startInto(x, halo + offset_); }
+    void finish() const override { halo_->finish(); }
     std::shared_ptr<const linalg::HaloExchange> coarsened(const std::vector<label>& agg, label nCoarse) const override {
         return std::make_shared<const ProcessorLduHalo>(halo_->coarsened(agg, nCoarse), offset_);
     }

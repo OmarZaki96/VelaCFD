@@ -6,6 +6,8 @@
 // decomposed runs (vela/parallel/comm.hpp sets it at start-up when more than
 // one process runs). Null in serial runs.
 
+#include <vector>
+
 #include "vela/core/config.hpp"
 
 namespace vela::dist {
@@ -18,6 +20,23 @@ inline SumHook& sumHook() {
     static SumHook h = nullptr;
     return h;
 }
+
+// Concatenates every process's values in rank order (variable counts per
+// process); counts receives each process's count.
+using GatherHook = std::vector<scalar> (*)(const std::vector<scalar>& local, std::vector<int>* counts);
+
+inline GatherHook& gatherHook() {
+    static GatherHook h = nullptr;
+    return h;
+}
+
+// This process's rank (0 in serial runs).
+using RankHook = int (*)();
+inline RankHook& rankHook() {
+    static RankHook h = nullptr;
+    return h;
+}
+inline int rank() { return rankHook() ? rankHook()() : 0; }
 
 // True while the run is decomposed over several processes: solver loops
 // then reduce globally and are not recorded as CUDA graphs (a reduction

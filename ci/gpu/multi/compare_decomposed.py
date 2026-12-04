@@ -6,6 +6,8 @@ mapped back with decomposePar's cellProcAddressing) with a serial run of the
 same case, without OpenFOAM's reconstructPar (internal fields, ASCII).
 
     compare_decomposed.py <decomposed-case> <serial-case> <rel-tol> <field>...
+
+COMPARE_TIME=<time> compares that time instead of the latest.
 """
 import glob
 import os
@@ -38,8 +40,8 @@ def main():
     dec, ser, tol = sys.argv[1], sys.argv[2], float(sys.argv[3])
     fields = sys.argv[4:]
     procs = sorted(glob.glob(os.path.join(dec, "processor*")), key=lambda p: int(p.split("processor")[-1]))
-    t = latest(procs[0])
-    ts = latest(ser)
+    t = os.environ.get("COMPARE_TIME") or latest(procs[0])
+    ts = os.environ.get("COMPARE_TIME") or latest(ser)
     ok = True
     for f in fields:
         ref = read_list(os.path.join(ser, ts, f), "internalField")
