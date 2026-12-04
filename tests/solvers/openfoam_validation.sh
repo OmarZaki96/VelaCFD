@@ -806,6 +806,22 @@ fd -entry writeInterval -set 10 "$cpor/system/controlDict"
 fd -entry writeFormat -set ascii "$cpor/system/controlDict"
 fd -entry writePrecision -set 15 "$cpor/system/controlDict"
 cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
+# The pisoFoam LES tutorial's own SpalartAllmarasDDES set-up from t = 0
+# (nuTilda 0 everywhere, zeroGradient nut walls, fixed inlet), as the
+# function-object checks use it. With the tutorial's loose tolerances the run
+# differs from OpenFOAM by 8e-4 in U, laminar or DDES alike (multicolour
+# Gauss-Seidel and Vela's GAMG, see docs/numerics.md); tightened, it matches.
+c25s="$WORK/pitzDailyLES_SADDES_tutorial"
+newCase "$TUT/incompressible/pisoFoam/LES/pitzDaily" "$c25s"
+fd -entry functions -remove "$c25s/system/controlDict" || true
+bc "$c25s" U inlet "type fixedValue; value uniform (10 0 0);"
+fd -entry LES/LESModel -set SpalartAllmarasDDES "$c25s/constant/turbulenceProperties"
+tight "$c25s" p pFinal '"(U|k|B|nuTilda|s)"'
+fd -entry "divSchemes/div(phi,nuTilda)" -add "Gauss limitedLinear 1" "$c25s/system/fvSchemes"
+fd -entry wallDist -add "{ method meshWave; }" "$c25s/system/fvSchemes"
+fd -entry endTime -set 0.0002 "$c25s/system/controlDict"
+fd -entry writeInterval -set 20 "$c25s/system/controlDict"
+cases+=("pitzDailyLES_SADDES_tutorial pisoFoam velaPimple 0.0002 U p phi nut nuTilda")
 
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
