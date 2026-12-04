@@ -107,6 +107,19 @@ fd -entry writeInterval -set 0.1 "$c2/system/controlDict"
 fd -entry endTime -set 0.3 "$c2/system/controlDict"
 cases+=("cavityPimple pimpleFoam velaPimple 0.3 U p phi")
 
+# airFoil2D (Spalart-Allmaras) with freestreamVelocity on the far field.
+# The pressure uses plain conditions (freestreamPressure is approximated).
+# renumberMesh puts the tutorial mesh's faces in upper-triangular order.
+c2a="$WORK/airFoil2D"
+newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
+(cd "$c2a" && renumberMesh -overwrite > log.renumberMesh 2>&1) || { echo "airFoil2D: renumberMesh failed"; exit 1; }
+fd -entry endTime -set 10 "$c2a/system/controlDict"
+fd -entry writeInterval -set 10 "$c2a/system/controlDict"
+tight "$c2a" p U nuTilda
+bc "$c2a" p inlet "type zeroGradient;"
+bc "$c2a" p outlet "type fixedValue; value uniform 0;"
+cases+=("airFoil2D simpleFoam velaSimple 10 U p phi nuTilda")
+
 # pitzDaily, laminar at nu = 1e-3 (steady), tutorial schemes and SIMPLEC.
 c3="$WORK/pitzDailyLaminar"
 newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c3"
@@ -752,7 +765,9 @@ for entry in "${cases[@]}"; do
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     # Generated cases may bring their own (refined) mesh.
-    [ -f "$c/constant/polyMesh/owner" ] || (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    if [ -f "$c/system/blockMeshDict" ] && [ ! -f "$c/constant/polyMesh/owner" ]; then
+        (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"

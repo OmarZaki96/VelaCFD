@@ -17,6 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed once on the host and AMI patch weights/deltas as in OpenFOAM
   v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
   part of one side refined, so the faces do not match.
+- Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
+  `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
+  validated against OpenFOAM v1912 (`docs/function-objects.md`).
 - Decomposed runs: `mpirun -np <n> vela -parallel` runs decomposePar cases
   (`docs/parallel.md`). Processor patches are coupled patches with ghost
   cells filled by the halo exchange (OpenFOAM's processorFvPatch weights
@@ -43,6 +46,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tests/fvOptions/openfoam_validation.sh`: every option and MRF against
   OpenFOAM v1912, with a must-fail control per case
   (`docs/fv-options.md`).
+- `codedFixedValue` boundary conditions (scalar and vector): the `code`,
+  `codeInclude` and `localCode` entries are compiled at run time with the
+  system C++ compiler against VelaCFD's subset of the OpenFOAM interface,
+  cached in `<case>/dynamicCode`, and validated against OpenFOAM v1912 by
+  `tests/coded/openfoam_validation.sh` (`docs/coded.md`).
+  `VELA_ALLOW_SYSTEM_OPERATIONS=0` refuses them.
+- `codedMixed` boundary conditions and the `scalarCodedSource` and
+  `vectorCodedSource` fvOptions (`codeAddSup`, `codeSetValue`/
+  `codeConstrain`, `codeCorrect`), compiled the same way.
 - Turbulence models (validated against OpenFOAM v1912): RAS realizableKE and
   SpalartAllmaras; LES Smagorinsky, WALE and kEqn with the cubeRootVol,
   maxDeltaxyz and Prandtl filter widths; DES SpalartAllmarasDES/DDES and
@@ -51,6 +63,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `mixed` velocity conditions are no longer assignable in the pressure
+  equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
+  velocity now matches OpenFOAM to round-off instead of about 1%. This also
+  makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
+  validation), so it is no longer reported as approximated.
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
@@ -128,12 +145,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   algebraicPair` keeps the coefficient weights.
 - GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
   `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
-  coarser the level, as OpenFOAM). When they are not set, OpenFOAM's
-  defaults (1 and 4) apply only to the coarse levels that run fused in one
-  GPU kernel: on the other levels the extra sweeps cost more GPU time than
-  the V-cycles they save. With face-area agglomeration, the 1M-cell
-  pitzDaily case needs 468 pressure V-cycles over 30 iterations instead of
-  710 (OpenFOAM: 393; 342 with the multiplier set to 1 on all levels).
+  coarser the level, OpenFOAM's defaults 1 and 4).
+- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
+  instead of one per colour (about 6). With face-area agglomeration and the
+  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
+  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
+  restores multicolour sweeps.
+- Faces of `empty` patches (about half of all faces in a 2D case) are no
+  longer evaluated: empty patch conditions set no values or coefficients,
+  and face loops stop before a trailing empty patch (the usual blockMesh
+  layout). Patch function objects (forces, ...) skip empty patches, as
+  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
+  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
+  unset value is read.
+- GPU reductions combine their per-block partial sums in parallel (one
+  thread did it, ~200 us per million-cell sum): 11% faster per iteration
+  at 1M cells.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200

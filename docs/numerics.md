@@ -80,10 +80,13 @@ OpenFOAM v1912 unless noted:
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; the compressible `psi` form is refused).
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
+- `codedFixedValue` and `codedMixed`: values (or mixed parameters) from C++
+  in the case, compiled at run time ([coded.md](coded.md)).
 - `freestream` (inletOutlet with `freestreamValue`). `freestreamVelocity`
   and `freestreamPressure` blend between fixed value and zero gradient by the
-  direction of the face velocity; their iteration history does not match
-  OpenFOAM yet, so they are reported as `approximated`.
+  direction of the face velocity. `freestreamVelocity` matches OpenFOAM
+  (airFoil2D validation case); `freestreamPressure`'s iteration history
+  still differs slightly, so it is reported as `approximated`.
 - `turbulentIntensityKineticEnergyInlet`, `turbulentMixingLength
   DissipationRateInlet`, `turbulentMixingLengthFrequencyInlet` (inletOutlet
   with the inflow value from U, k and `Cmu`).
@@ -135,11 +138,16 @@ These change iteration counts slightly but not the converged solution:
    15-30% fewer V-cycles. The agglomeration is computed once from the first
    matrix and reused. Coarse level k runs
    `min(nPostSweeps + postSweepsLevelMultiplier*(k-1), maxPostSweeps)`
-   smoothing sweeps. OpenFOAM's defaults (2, 1 and 4) apply when the
-   multiplier is not set, but only on the fused levels; elsewhere the
-   multiplier defaults to 0, because each extra multicolour sweep on a
-   mid-sized level is several small kernels and costs more than the
-   V-cycles it saves (A100, 1M cells: 39.4 vs 37.1 ms per iteration). The V-cycle
+   smoothing sweeps (OpenFOAM's defaults: 2, 1 and 4). Coarse levels that
+   are not fused are smoothed block-locally: one kernel per sweep, in which
+   each thread block runs the colours of its own 512 cells with block
+   barriers and reads neighbours in other blocks from the previous sweep
+   (Jacobi coupling between blocks, as between processors in a parallel
+   OpenFOAM run; deterministic). A multicolour sweep would be one kernel
+   per colour (about 6 on coarse levels). On an A100 this needs 13% fewer
+   V-cycles at 1M cells and is 6% faster per SIMPLE iteration;
+   `VELA_GAMG_BLOCK_GS=0` restores multicolour sweeps, where the multiplier
+   then only applies on fused levels. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

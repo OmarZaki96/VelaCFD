@@ -138,6 +138,10 @@ scalar readDimensionedScalar(const io::Dictionary& dict, const std::string& key)
 void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Vec3& e2, Vec3& e3);
 }  // namespace options_detail
 
+// scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
+std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
+                                                const io::Dictionary& dict, const OptionsHost& host);
+
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);
 

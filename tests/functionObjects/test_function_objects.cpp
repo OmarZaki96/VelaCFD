@@ -223,6 +223,84 @@ void testChannel() {
     if (dp64) CHECK(log.str().find("SIMPLE solution converged in") != std::string::npos);
 }
 
+// fieldMinMax, probes, surfaceFieldValue, fieldAverage, vorticity and Q on
+// the same channel (pressure 1 at the inlet, 0 at the outlet).
+void testFieldFunctions() {
+    TempDir dir("foFields");
+    const std::string c = dir.str();
+    writeChannel(c,
+                 "    mm { type fieldMinMax; fields (p U); }\n"
+                 "    pr { type probes; fields (p U); probeLocations ((0.52 0.0525 0.005) (5 5 5)); }\n"
+                 "    out { type surfaceFieldValue; regionType patch; name outlet; operation sum; fields (phi);\n"
+                 "        writeFields false; }\n"
+                 "    in { type surfaceFieldValue; regionType patch; name inlet; operation areaAverage; fields (p U);\n"
+                 "        writeFields false; }\n"
+                 "    avg { type fieldAverage; writeControl writeTime;\n"
+                 "        fields ( p { mean on; prime2Mean on; base iteration; } U { mean on; prime2Mean on; } ); }\n"
+                 "    vort { type vorticity; writeControl writeTime; }\n"
+                 "    q { type Q; writeControl writeTime; }\n");
+    std::ostringstream log;
+    solvers::SimpleSolver s(c, log);
+    CHECK(s.run() == 0);
+    if (vela::test::failures() || std::getenv("VELA_TEST_LOG")) std::fprintf(stderr, "%s\n", log.str().c_str());
+    for (const auto& n : io::notices().list()) {
+        if (n.key.rfind("functions/", 0) == 0 && n.kind != io::NoticeKind::defaulted) {
+            std::fprintf(stderr, "notice: %s %s\n", n.key.c_str(), n.message.c_str());
+            CHECK(false);
+        }
+    }
+    const std::string t = s.runTime().timeName();
+    const std::string pp = c + "/postProcessing/";
+
+    // p: 0 at the outlet, 1 at the inlet (boundary values count).
+    const auto mm = lines(pp + "mm/0/fieldMinMax.dat");
+    CHECK(mm.size() > 3);
+    if (mm.size() > 3) {
+        CHECK(mm[0] == "# Field minima and maxima");
+        CHECK(mm[1] == "# " + pad("Time", 14) + "\t" + pad("field", 16) + "\t" + pad("min", 16) + "\t" +
+                           pad("location(min)", 16) + "\t" + pad("max", 16) + "\t" + pad("location(max)", 16));
+        CHECK(mm[2].rfind(pad("1", 16) + "\t" + pad("mag(U)", 16) + "\t", 0) == 0);
+        CHECK(mm[3].rfind(pad("1", 16) + "\t" + pad("p", 16) + "\t", 0) == 0);
+    }
+    const auto pm = lastRow(pp + "mm/0/fieldMinMax.dat");
+    CHECK(pm.size() == 9);
+    if (pm.size() == 9) {
+        CHECK_NEAR(pm[1], 0, 1e-12);
+        CHECK_NEAR(pm[2], 1, 1e-12);  // outlet face centre x
+        CHECK_NEAR(pm[5], 1, 1e-12);
+        CHECK_NEAR(pm[6], 0, 1e-12);  // inlet face centre x
+    }
+
+    // Probe in the cell centred at x = 0.55: p = 0.45; the other point is
+    // outside the mesh.
+    const auto pl = lines(pp + "pr/0/p");
+    CHECK(pl.size() > 4);
+    if (pl.size() > 4) {
+        CHECK(pl[0] == "# Probe 0 (0.52 0.0525 0.005)");
+        CHECK(pl[1] == "# Probe 1 (5 5 5)  # Not Found");
+        CHECK(pl[2] == "#" + std::string(9, ' ') + "Probe" + std::string(15, ' ') + "0" + std::string(15, ' ') + "1");
+        CHECK(pl[3] == "#" + std::string(10, ' ') + "Time");
+        double t0 = 0, p0 = 0, p1 = 0;
+        CHECK(std::sscanf(pl.back().c_str(), "%lf %lf %lf", &t0, &p0, &p1) == 3);
+        CHECK_NEAR(p0, 0.45, 1e-3);
+        CHECK(p1 == -1e300);
+    }
+    // The flow in equals the flow out; the inlet pressure is 1.
+    const auto fo = lastRow(pp + "out/0/surfaceFieldValue.dat");
+    const auto fi = lastRow(pp + "in/0/surfaceFieldValue.dat");
+    CHECK(fo.size() == 2 && fi.size() == 5);
+    if (fi.size() == 5) CHECK_NEAR(fi[1], 1, 1e-12);
+    if (fo.size() == 2) CHECK(fo[1] > 0);
+    const auto sl = lines(pp + "out/0/surfaceFieldValue.dat");
+    CHECK(sl.size() > 4 && sl[0] == "# Region type : patch outlet" && sl[1] == "# " + pad("Faces", 14) + ": 20" &&
+          sl[4] == "# " + pad("Time", 14) + "\tsum(phi)");
+    for (const char* f : {"pMean", "pPrime2Mean", "UMean", "UPrime2Mean", "vorticity", "Q"}) {
+        CHECK(io::fileExists(c + "/" + t + "/" + f));
+    }
+    const auto up = io::readField(c + "/" + t + "/UPrime2Mean");
+    CHECK(up.className == "volSymmTensorField" && up.nComponents == 6);
+}
+
 void testBadInput() {
     TempDir dir("foBad");
     const std::string c = dir.str();
@@ -265,6 +343,8 @@ void testBadInput() {
 
 int main() {
     testChannel();
+    io::notices().clear();
+    testFieldFunctions();
     testBadInput();
     return vela::test::failures() == 0 ? 0 : 1;
 }

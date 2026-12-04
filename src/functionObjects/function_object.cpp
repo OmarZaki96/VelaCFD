@@ -96,7 +96,7 @@ bool TimeControl::check(const Host& host) {
 
 // ============================================================== DatFile
 
-DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName)
+DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension)
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
     if (!parallel::master()) return;
@@ -105,8 +105,8 @@ DatFile::DatFile(const Host& host, const std::string& foName, const std::string&
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
     // Like OpenFOAM, keep an existing file and write <file>_<time>.dat.
-    fs::path path = dir / (fileName + ".dat");
-    if (fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + ".dat");
+    fs::path path = dir / (fileName + extension);
+    if (fs::exists(path)) path = dir / (fileName + "_" + host.timeName() + extension);
     os_.open(path);
     if (!os_) throw std::runtime_error("cannot open " + path.string() + " for writing");
 }
@@ -128,6 +128,12 @@ void DatFile::headerValue(const std::string& key, const std::string& v) {
 void DatFile::columns(const std::vector<std::string>& names) {
     os_ << "# " << padded("Time", static_cast<std::size_t>(width() - 2));
     for (const auto& n : names) os_ << "\t" << padded(n, static_cast<std::size_t>(width()));
+    os_ << "\n";
+}
+
+void DatFile::columnsUnpadded(const std::vector<std::string>& names) {
+    os_ << "# " << padded("Time", static_cast<std::size_t>(width() - 2));
+    for (const auto& n : names) os_ << "\t" << n;
     os_ << "\n";
 }
 
@@ -187,8 +193,9 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
         if (!any) throw std::runtime_error("function object " + name_ + ": no patch matches \"" + n + "\"");
     }
     std::vector<label> out;
+    // Empty patches have no faces in OpenFOAM (and no values here).
     for (std::size_t i = 0; i < sel.size(); ++i) {
-        if (sel[i]) out.push_back(static_cast<label>(i));
+        if (sel[i] && patches[i].type != "empty") out.push_back(static_cast<label>(i));
     }
     return out;
 }
@@ -210,13 +217,21 @@ void FunctionObject::writeField(const io::FieldData& data) const {
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
 }
 
-DatFile& FunctionObject::file(const std::string& fileName) {
-    auto it = files_.find(fileName);
+DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension) {
+    auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
-    auto f = std::make_unique<DatFile>(host_, name_, fileName);
+    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension);
     auto& ref = *f;
-    files_.emplace(fileName, std::move(f));
+    files_.emplace(fileName + extension, std::move(f));
     return ref;
+}
+
+const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
+    return host_.findScalarField(name);
+}
+
+const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
+    return name == host_.U().name() ? &host_.U() : nullptr;
 }
 
 // ============================================================== FunctionObjectList
@@ -319,7 +334,9 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {
-    return {"forceCoeffs", "forces", "residuals", "scalarTransport", "solverInfo", "wallShearStress", "yPlus"};
+    return {"Q",         "fieldAverage",    "fieldMinMax", "forceCoeffs",       "forces",    "probes",
+            "residuals", "scalarTransport", "solverInfo",  "surfaceFieldValue", "vorticity", "wallShearStress",
+            "yPlus"};
 }
 
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
@@ -333,6 +350,12 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "wallShearStress") {
         return std::make_unique<WallFunctionObject>(host, name, dict, WallFunctionObject::Kind::wallShearStress);
     }
+    if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
+    if (type == "probes") return std::make_unique<Probes>(host, name, dict);
+    if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
+    if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
+    if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     return nullptr;
 }
 

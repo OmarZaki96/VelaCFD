@@ -5,7 +5,7 @@
 # Compare the function-object output of a VelaCFD run with OpenFOAM's:
 #   compare_postprocessing.py <velaCase> <openfoamCase> <rtol> [--time T --patch-fields F...]
 #
-# Every postProcessing/<name>/<start>/<file>.dat of the OpenFOAM case must
+# Every postProcessing/<name>/<start>/<file>.dat (and probes file) of the OpenFOAM case must
 # exist in the VelaCFD case with identical header lines ("# ..."), the same
 # rows (time, words such as patch and solver names, true/false) and numbers
 # within rtol times the largest magnitude in the reference row. In
@@ -85,11 +85,53 @@ def compare_solver_info(vela, ref, name):
     return ok
 
 
+def read_probes(path):
+    """probes files: '#' header lines, then whitespace-separated rows (vectors
+    in parentheses)."""
+    headers, rows = [], []
+    for line in open(path):
+        if line.startswith("#"):
+            headers.append(line.rstrip())
+        elif line.strip():
+            parts = line.replace("(", " ").replace(")", " ").split()
+            rows.append((parts[0], [("num", float(x)) for x in parts[1:]]))
+    return headers, rows
+
+
+def read_min_max(path):
+    """fieldMinMax.dat with its rows in a canonical order: OpenFOAM orders
+    the fields by its hash table, VelaCFD by name. Rows with a field word
+    (location true) are sorted by (time, field); without locations the
+    min/max column pairs are sorted by field name."""
+    lines = [l.rstrip("\n") for l in open(path)]
+    headers = [l.rstrip() for l in lines if l.startswith("#")]
+    data = [l for l in lines if l.strip() and not l.startswith("#")]
+    cols = [c.strip() for c in headers[-1].split("\t")[1:]]
+    if cols[:1] == ["field"]:
+        rows = [parse_row(l) for l in data]
+        first = {}
+        for t, _ in rows:
+            first.setdefault(t, len(first))
+        return headers, sorted(rows, key=lambda r: (first[r[0]], r[1][0][1]))
+    pairs = sorted(range(0, len(cols), 2), key=lambda i: cols[i])
+    headers = headers[:-1] + ["\t".join(cols[i] + "\t" + cols[i + 1] for i in pairs)]
+    rows = []
+    for l in data:
+        parts = l.split("\t")
+        cells = parts[1:]
+        line = parts[0] + "".join("\t" + cells[i] + "\t" + cells[i + 1] for i in pairs)
+        rows.append(parse_row(line))
+    return headers, rows
+
+
 def compare_dat(vela, ref, rtol, name):
     if name.endswith("solverInfo.dat"):
         return compare_solver_info(vela, ref, name)
-    hv, rv = read_dat(vela)
-    hr, rr = read_dat(ref)
+    reader = read_dat if name.endswith(".dat") else read_probes
+    if name.endswith("fieldMinMax.dat"):
+        reader = read_min_max
+    hv, rv = reader(vela)
+    hr, rr = reader(ref)
     # Numbers of wallShearStress.dat are checked through the field (see the
     # note at the top); here only the layout, times and patch names.
     numbers = not name.endswith("wallShearStress.dat")
@@ -109,12 +151,18 @@ def compare_dat(vela, ref, rtol, name):
             print(f"  {name}: row {tr}: layout differs (vela time {tv})")
             return False
         nums_ref = [v for k, v in ir if k == "num"]
-        scale = max([abs(v) for v in nums_ref] + [1e-300])
+        # Probes outside the mesh are written as -1e+300: compared exactly,
+        # and left out of the scale.
+        scale = max([abs(v) for v in nums_ref if abs(v) < 1e299] + [1e-300])
         for (kv, a), (kr, b) in zip(iv, ir):
             if kv != kr:
                 print(f"  {name}: row {tr}: {a!r} vs {b!r}")
                 ok = False
             elif kr == "word":
+                if a != b:
+                    print(f"  {name}: row {tr}: {a} vs {b}")
+                    ok = False
+            elif numbers and abs(b) >= 1e299:
                 if a != b:
                     print(f"  {name}: row {tr}: {a} vs {b}")
                     ok = False
@@ -193,7 +241,8 @@ def main():
         else:
             i += 1
     ok = True
-    files = sorted((ref / "postProcessing").rglob("*.dat"))
+    # Tables (*.dat) and probes files (one per field, no extension).
+    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix == ".dat" or "probes" in f.parts[-3]))
     if not files:
         print("  no reference postProcessing files")
         return 1

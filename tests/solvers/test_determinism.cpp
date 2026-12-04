@@ -53,7 +53,8 @@ Result runCavity(const std::string& c, double nu) {
               header("dictionary", "system", "fvSolution") +
                   "solvers\n{\n    \"p|pFinal\" { solver GAMG; smoother GaussSeidel; tolerance " + tol +
                   "; relTol 0.01; }\n"
-                  "    \"U|UFinal\" { solver smoothSolver; smoother symGaussSeidel; tolerance " + tol +
+                  "    \"U|UFinal\" { solver smoothSolver; smoother symGaussSeidel; tolerance " +
+                  tol +
                   "; relTol 0.1; }\n}\n"
                   "PIMPLE { nOuterCorrectors 2; nCorrectors 2; consistent yes; pRefCell 0; pRefValue 0; }\n"
                   "relaxationFactors { equations { U 0.9; } fields { p 0.9; } }\n");
@@ -74,7 +75,10 @@ Result runCavity(const std::string& c, double nu) {
     std::ostringstream log;
     solvers::PimpleSolver s(c, log);
     CHECK(s.run() == 0);
-    return {s.U().internalToHost(), s.p().internalToHost(), s.phi().toHost()};
+    // Faces of the empty patch (last here) are never set, so not compared.
+    std::vector<scalar> phi = s.phi().toHost();
+    phi.resize(static_cast<std::size_t>(s.phi().context().view().nActiveFaces));
+    return {s.U().internalToHost(), s.p().internalToHost(), phi};
 }
 
 template <class T>

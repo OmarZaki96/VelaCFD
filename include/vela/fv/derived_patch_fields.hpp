@@ -11,6 +11,7 @@
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "vela/fv/function1.hpp"
 #include "vela/fv/patch_fields.hpp"
@@ -183,6 +184,30 @@ public:
 
 private:
     Tensor faceT_, cellT_;
+};
+
+// codedFixedValue and codedMixed: a fixed value, or the refValue, refGrad
+// and valueFraction of a mixed condition, set by C++ code in the case
+// (`code`, optionally `codeInclude` and `localCode`), compiled at run time
+// with the system C++ compiler against VelaCFD's subset of the OpenFOAM
+// interface (docs/coded.md). The code runs on the host at every update
+// with the patch geometry, the time and the adjacent cell values; what it
+// sets is copied to the device.
+template <class T>
+class CodedPatchField : public MixedPatchField<T> {
+public:
+    CodedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool mixed);
+    // codedFixedValue starts from `value`; codedMixed, like mixed, from its
+    // refValue, refGradient and valueFraction entries.
+    bool initialValueFromFile() const override { return !mixed_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool mixed_;
+    void* entry_ = nullptr;  // coded::EntryFunction
+    std::string name_, fieldName_;
+    std::vector<double> Cf_, Sf_, magSf_, deltaCoeffs_, internal_, values_, refValue_, refGrad_, valueFraction_;
+    Array<T> cellValues_;
 };
 
 // Reads a per-face entry ("uniform X" or "nonuniform List<T> N(...)") of a

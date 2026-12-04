@@ -25,8 +25,9 @@ The function objects run after every completed time step, after the
 solver's own field write, which is when OpenFOAM runs them. In a SIMPLE run
 that converges, the convergence write comes first, so `writeTime`
 function objects also write at the converged iteration. Evaluation stays on
-the GPU; only the reduced numbers (force sums, minima, maxima) are copied
-to the host.
+the GPU; only reduced numbers (force sums, minima, maxima), probe and patch
+values, and fields at write times are copied to the host (`fieldMinMax` in
+`component` mode copies the vector field).
 
 | Type | Output | Notes |
 |---|---|---|
@@ -37,6 +38,12 @@ to the host.
 | `residuals` | `residuals.dat` | initial residual per field component (OpenFOAM.org layout) |
 | `yPlus` | `yPlus` field, `yPlus.dat` | min, max and mean y+ per wall patch |
 | `wallShearStress` | `wallShearStress` field, `wallShearStress.dat` | min and max per patch |
+| `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
+| `probes` | one file per field | cell value at each point |
+| `surfaceFieldValue` | `surfaceFieldValue.dat` | sums, averages, integrals, min/max and CoV over a patch |
+| `fieldAverage` | `<field>Mean`, `<field>Prime2Mean` fields | running time or iteration averages and variances |
+| `vorticity` | `vorticity` field | curl U |
+| `Q` | `Q` field | 0.5 (tr(G)^2 - tr(G & G)), G = grad U |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,
@@ -116,6 +123,54 @@ patch.
 on the wall patches, or on `patches` when given; `wallShearStress.dat`
 holds the component-wise minimum and maximum per patch.
 
+## fieldMinMax
+
+`fields`, `mode magnitude` (default: vectors as `mag(U)`) or `component`,
+and `location` (default `true`). Values are taken over the cells and the
+boundary faces (except `empty` and processor patches); locations are cell
+or face centres. Scalars and magnitudes are scanned on the GPU. In
+`component` mode a vector is reported the way OpenFOAM v1912 does: the
+first vector whose every component is below (or above) the current choice,
+cells first and then each patch. VelaCFD writes the fields in name order;
+OpenFOAM writes them in the order of its internal hash table, so the rows
+(or the column pairs with `location false`) can come in a different order.
+
+## probes
+
+`fields` and `probeLocations`. Each point is assigned the cell that holds
+it, a point on a shared face going to the lower cell index as in OpenFOAM;
+values are cell values (OpenFOAM's default `interpolationScheme cell`;
+other schemes are reported as approximated). The files
+`postProcessing/<name>/<startTime>/<field>` have OpenFOAM's layout, and
+points outside the mesh are marked `# Not Found` and written as -1e+300.
+
+## surfaceFieldValue
+
+`regionType patch` with `name`, `operation`, `fields` (volume fields or
+`phi`), `weightField` for the weighted operations, and `scaleFactor`.
+Operations: `none`, `sum`, `sumMag`, `average`, `areaAverage`,
+`areaIntegrate`, `min`, `max`, `CoV`, `weightedSum`, `weightedAverage`,
+`weightedAreaAverage`, `weightedAreaIntegrate`, `areaNormalAverage`,
+`areaNormalIntegrate`. Vectors are treated per component, except the
+area-normal operations, which use U & Sf. Other region types (`faceZone`,
+`sampledSurface`) and operations are reported as ignored and not run;
+`writeFields` (surface files) is ignored.
+
+## fieldAverage
+
+`fields ( U { mean on; prime2Mean on; base time; } ... )`. The mean and,
+with `prime2Mean`, the variance (a symmTensor for vectors) are updated on
+the GPU each time the function object executes, weighted by the time step
+(`base time`) or equally (`base iteration`), and written at write times.
+Averaging starts with the run: a restarted run does not continue the
+averages of an earlier one (reported as approximated), and `window`
+averages stop the run with `unsupported [fieldAverageWindow]`.
+
+## vorticity and Q
+
+Both use grad(U) with the case's `grad(U)` scheme and are written at write
+times.
+
 ## Validation
 
 `tests/functionObjects/openfoam_validation.sh` runs pitzDaily (simpleFoam,
@@ -133,6 +188,13 @@ and compares every output:
 | cavity | force.dat, moment.dat, coefficient.dat | 1.6e-10 |
 | cavity | scalarTransport field (Euler) | 3.1e-12 |
 | cavity | solverInfo initial residuals | 9e-4 (first step Uy, round-off noise in both codes; later steps about 1e-6) |
+| pitzDaily | fieldMinMax (magnitude, component, with and without locations) | 3.3e-11 |
+| pitzDaily | probes (p, U, k, with a point outside the mesh) | 4.5e-11 |
+| pitzDaily | surfaceFieldValue (sum, areaAverage, weightedAverage with scaleFactor, CoV, areaNormalIntegrate, max) | 6.4e-11 |
+| pitzDaily | vorticity, Q | 1.6e-11 |
+| cavity | probes | 9.6e-12 |
+| cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
+| cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this
 comparison:

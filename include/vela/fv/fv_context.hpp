@@ -25,6 +25,12 @@ struct FvView {
     // 1 for boundary faces that take part in the discretisation, 0 for
     // faces of "empty" patches (2D/1D cases), which OpenFOAM drops.
     const scalar* boundaryActive{nullptr};  // [nBoundaryFaces]
+    // Faces before the trailing run of empty-patch faces (all of them when
+    // the last patch is not empty). Face loops whose results are only read
+    // on non-empty faces stop here; in a 2D case with the empty patch last
+    // (the usual blockMesh layout) that is most of the boundary.
+    label nActiveFaces{0};
+    label nActiveBoundaryFaces{0};
     // Non-orthogonal correction vectors k = n - d * nonOrthDeltaCoeff
     // (zero on boundary faces, as OpenFOAM for non-coupled patches).
     const Vec3* corrVecs{nullptr};  // [nFaces]
@@ -56,6 +62,17 @@ class FieldRegistry {
 public:
     void setTime(double t) { time_ = t; }
     double time() const { return time_; }
+    // Time step data for conditions that expose it (codedFixedValue).
+    void setTimeStep(double deltaT, double deltaT0, long long index, std::string name) {
+        deltaT_ = deltaT;
+        deltaT0_ = deltaT0;
+        timeIndex_ = index;
+        timeName_ = std::move(name);
+    }
+    double deltaT() const { return deltaT_; }
+    double deltaT0() const { return deltaT0_; }
+    long long timeIndex() const { return timeIndex_; }
+    const std::string& timeName() const { return timeName_; }
 
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
@@ -68,7 +85,9 @@ public:
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
 
 private:
-    double time_ = 0;
+    double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
+    long long timeIndex_ = 0;
+    std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
@@ -124,6 +143,7 @@ private:
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
     Array<scalar> boundaryActive_;
+    label nActiveBoundaryFaces_ = 0;
     Array<Vec3> corrVecs_;
     mutable Array<scalar> lsInvDd_;
     bool solveDir_[3] = {true, true, true};
