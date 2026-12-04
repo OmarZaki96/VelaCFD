@@ -136,13 +136,28 @@ def read_set(path):
 
 def read_raw(path):
     """surfaces raw files: '#' header lines compared exactly, then one row
-    per face of coordinates and values, compared as numbers."""
+    per face of coordinates and values, compared as numbers. POINT_DATA
+    rows that follow each other at the same distance from the origin
+    (cuttingPlane numbers its points by distance; OpenFOAM orders exact ties
+    such as mirror images by round-off) are put in coordinate order."""
     headers, rows = [], []
     for i, line in enumerate(open(path)):
         if line.startswith("#"):
             headers.append(line.rstrip("\n"))
         elif line.strip():
             rows.append((str(i), [("num", float(x)) for x in line.split()]))
+    if any("POINT_DATA" in h for h in headers):
+        def mag(r):
+            return sum(v * v for _, v in r[1][:3]) ** 0.5
+        out, i = [], 0
+        while i < len(rows):
+            j = i + 1
+            while j < len(rows) and abs(mag(rows[j]) - mag(rows[i])) <= 1e-12 * max(mag(rows[i]), 1e-300):
+                j += 1
+            group = sorted(rows[i:j], key=lambda r: [v for _, v in r[1][:3]])
+            out += [(rows[i + k][0], g[1]) for k, g in enumerate(group)]
+            i = j
+        rows = out
     return headers, rows
 
 

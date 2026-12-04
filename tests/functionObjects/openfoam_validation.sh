@@ -216,6 +216,20 @@ setFunctions "$c" '
             slanted { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } triangulate false; }
         );
     }
+    surf4
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        surfaces
+        (
+            cutX { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; }
+            cutXPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+            cutSlanted { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
+            cutSlantedPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; regularise false; }
+            planeXPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+            planeSlantedPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
+            cutY { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.003 0); normal (0.1 1 0); } interpolate false; regularise false; }
+        );
+    }
     sets2
     {
         type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat raw; fields (p U);
