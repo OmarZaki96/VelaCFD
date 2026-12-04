@@ -52,6 +52,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
+| `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
 `writeControl`/`writeInterval` (`timeStep`, `writeTime`, `runTime`,

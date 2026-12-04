@@ -405,6 +405,7 @@ std::vector<std::string> availableTypes() {
                                   "magSqr",
                                   "pressure",
                                   "probes",
+                                  "readFields",
                                   "residuals",
                                   "scalarTransport",
                                   "sets",
@@ -447,6 +448,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "surfaceFieldValue") return std::make_unique<SurfaceFieldValue>(host, name, dict);
     if (type == "fieldAverage") return std::make_unique<FieldAverage>(host, name, dict);
     if (type == "vorticity") return std::make_unique<VelocityGradientField>(host, name, dict, false);
+    if (type == "readFields") return std::make_unique<ReadFields>(host, name, dict);
     if (type == "Q") return std::make_unique<VelocityGradientField>(host, name, dict, true);
     using FO = FieldOperation::Kind;
     if (type == "mag") return std::make_unique<FieldOperation>(host, name, dict, FO::mag);

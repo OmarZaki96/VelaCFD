@@ -218,7 +218,7 @@ protected:
     Array<Vec3> UoldB_, UoldOldB_;
     Array<scalar> phiOld_, phiOldOld_;
     label nOldPhi_ = 0;
-    Array<scalar> pPrevIter_;
+    Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
     label pRefCell_ = -1;
     scalar pRefValue_ = 0;

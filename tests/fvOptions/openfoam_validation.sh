@@ -15,12 +15,25 @@
 #                 negative-resistance rule) and actuationDiskSource
 #   meanVelocity  meanVelocityForce in pimpleFoam (outer and PISO correctors),
 #                 including its uniform/<name>Properties gradient and a restart
+#   patchMeanVelocity  patchMeanVelocityForce (mean over the outlet patch)
+#   buoyancy      buoyancyForce with constant/g
+#   radialDisk    radialActuationDiskSource (tilted disk, strong radial terms)
+#   acousticDamping  acousticDampingSource on a cellZone, URef from readFields
+#   tabulatedAcceleration  tabulatedAccelerationSource (all three motion terms)
 #   rotorDisk     rotorDisk: lookup and series profiles, flap and fixedTrim,
 #                 specified geometry, local inflow, the written force field
 #   rotorDiskAuto rotorDisk: automatic geometry, surface-normal inflow
 #   mrfSimple     mixerVessel2D (simpleFoam, k-epsilon, MRF)
 #   mrfPimple     mixerVessel2D as pimpleFoam (backward, 2 outer correctors)
 #                 with omega a table of time and a non-rotating patch
+#   rhoSources    rhoSimpleFoam: actuation disk, buoyancy, enthalpy source,
+#                 power-law porosity (density-weighted forms)
+#   rhoPimpleSources  rhoPimpleFoam: tabulated acceleration, DarcyForchheimer
+#   rhoRotorDisk  rhoSimpleFoam with a rotor disk
+#   rhoMrfSimple  rhoSimpleFoam with an MRF zone and rotating walls
+#   rhoMrfPimple  rhoPimpleFoam with an MRF zone, non-rotating walls and
+#                 fixedFluxPressure
+#   rhoMixer      rhoPimpleFoam/RAS/mixerVessel2D (MRF, porosity, k-epsilon)
 #
 # Must-fail control: each case runs again with one parameter of its option
 # changed by 0.1%, and that comparison must FAIL.
@@ -46,6 +59,17 @@ done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== OpenFOAM: $(command -v simpleFoam), tutorials: $TUT, work dir: $WORK"
 
+# The Ubuntu v1912 package aborts on controlDict function objects
+# (dictionary::digest); see tests/functionObjects/openfoam_validation.sh.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 fd() { foamDictionary "$@" >/dev/null; }
 H='FoamFile { version 2.0; format ascii; class dictionary; object dict; }'
 
@@ -214,6 +238,69 @@ momentumSource { type meanVelocityForce; active yes;
 EOF
 cases+=("meanVelocity|0.05|constant/fvOptions|s/Ubar (1.1 0.05 0)/Ubar (1.1011 0.05 0)/|U p phi")
 
+# patchMeanVelocityForce: the same with the mean velocity over the outlet.
+c2="$WORK/patchMeanVelocity"
+rm -rf "$c2" && cp -r "$c" "$c2"
+cat > "$c2/constant/fvOptions" <<EOF
+$H
+momentumSource { type patchMeanVelocityForce;
+    patchMeanVelocityForceCoeffs { selectionMode all; fields (U); Ubar (1.1 0 0); patch outlet; relaxation 0.8; } }
+EOF
+cases+=("patchMeanVelocity|0.05|constant/fvOptions|s/Ubar (1.1 0 0)/Ubar (1.1011 0 0)/|U p phi")
+
+# --- buoyancyForce and radialActuationDiskSource ---------------------------------------
+c="$WORK/buoyancy"
+channel "$c" 24 8 8 1 0.25 0.25
+printf '%s\ndimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0.5);\n' \
+    "${H/class dictionary; object dict/class uniformDimensionedVectorField; object g}" > "$c/constant/g"
+printf '%s\nbuoy { type buoyancyForce; fields (U); }\n' "$H" > "$c/constant/fvOptions"
+cases+=("buoyancy|5|constant/g|s/-9.81/-9.82/|U p phi")
+
+c="$WORK/radialDisk"
+channel "$c" 24 8 8 1 0.25 0.25
+topo "$c" "$diskSet"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+disk { type radialActuationDiskSource; selectionMode cellSet; cellSet diskSet; fields (U);
+    diskDir (1 0.1 0); Cp 0.386; Ct 0.58; diskArea 0.05; upstreamPoint (0.4 0.1 0.1); coeffs (0.1 40 300); }
+EOF
+cases+=("radialDisk|5|constant/fvOptions|s/coeffs (0.1 40 300)/coeffs (0.1 40 300.3)/|U p phi")
+
+# --- acousticDampingSource (URef loaded by a readFields function object) ------------------
+c="$WORK/acousticDamping"
+channel "$c" 24 8 8 1 0.25 0.25
+topo "$c" '{ name dampSet; type cellSet; action new; source boxToCell; sourceInfo { box (0.25 0 0) (1 0.25 0.25); } }' \
+    '{ name dampZone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set dampSet; } }'
+sed 's/object U;/object URef;/; s/internalField uniform (1 0 0)/internalField uniform (0.7 0.2 0.1)/' \
+    "$c/0/U" > "$c/0/URef"
+cat >> "$c/system/controlDict" <<'EOF'
+functions { readURef { type readFields; libs ("libfieldFunctionObjects.so"); fields (URef); } }
+EOF
+cat > "$c/constant/fvOptions" <<EOF
+$H
+damping { type acousticDampingSource; selectionMode cellZone; cellZone dampZone; fields (U);
+    frequency 2; w 15; URef URef; origin (0.2 0.1 0.1); radius1 0.2; radius2 0.6; }
+EOF
+cases+=("acousticDamping|5|constant/fvOptions|s/radius2 0.6/radius2 0.6006/|U p phi")
+
+# --- tabulatedAccelerationSource (linear acceleration, rotation, angular acceleration) ---
+c="$WORK/tabulatedAcceleration"
+channel "$c" 24 8 8 1 0.25 0.25
+cat > "$c/constant/acceleration.dat" <<'EOF'
+// time ((acceleration) (angular velocity) (angular acceleration))
+(
+    (0  ((0.5 0.2 0) (0 0 0.3) (0 0 0.1)))
+    (2  ((0.9 0 0.1) (0.05 0 0.4) (0 0.02 0.15)))
+    (10 ((1.5 -0.2 0.1) (0.1 0 0.6) (0 0.05 0.2)))
+)
+EOF
+cat > "$c/constant/fvOptions" <<EOF
+$H
+acceleration { type tabulatedAccelerationSource; selectionMode all; fields (U);
+    timeDataFileName "\$FOAM_CASE/constant/acceleration.dat"; }
+EOF
+cases+=("tabulatedAcceleration|5|constant/acceleration.dat|s/(0.05 0 0.4)/(0.05 0 0.4004)/|U p phi")
+
 # --- rotor disk ----------------------------------------------------------------------
 rotorBox() {  # dir
     local d=$1
@@ -312,6 +399,153 @@ sed -i 's/omega *104.72;/omega table ((0 50) (0.01 150));/; s/nonRotatingPatches
     "$c/constant/MRFProperties"
 cases+=("mrfPimple|0.0025|constant/MRFProperties|s/(0.01 150)/(0.01 150.15)/|U p phi")
 
+# --- compressible solvers (rhoSimpleFoam, rhoPimpleFoam) ------------------------------
+# The channel as a laminar heRhoThermo case (perfect gas, sensible enthalpy,
+# a heated wall); the options get their density-weighted forms.
+rhoChannel() {  # dir [rhoPimpleFoam]
+    channel "$1" 24 8 8 1 0.25 0.25
+    toRho "$@"
+}
+toRho() {  # dir [rhoPimpleFoam]: an incompressible case of channel() made compressible
+    local d=$1
+    fd -entry application -set rhoSimpleFoam "$d/system/controlDict"
+    cat > "$d/system/fvSchemes" <<EOF
+$H
+ddtSchemes { default steadyState; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear;
+             div(phi,h) bounded Gauss upwind; div(phi,K) bounded Gauss upwind; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF
+    cat > "$d/system/fvSolution" <<EOF
+$H
+solvers {
+ p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+ "(U|h)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }
+}
+SIMPLE { nNonOrthogonalCorrectors 0; consistent no; transonic no; }
+relaxationFactors { fields { p 0.3; rho 1; } equations { U 0.7; h 0.7; } }
+EOF
+    cat > "$d/constant/thermophysicalProperties" <<EOF
+$H
+thermoType { type heRhoThermo; mixture pureMixture; transport const; thermo hConst; equationOfState perfectGas;
+             specie specie; energy sensibleEnthalpy; }
+mixture { specie { molWeight 28.9; } thermodynamics { Cp 1005; Hf 0; } transport { mu 1.8e-3; Pr 0.7; } }
+EOF
+    rm -f "$d/constant/transportProperties"
+    sed -i 's/\[0 2 -2 0 0 0 0\]; internalField uniform 0;/[1 -1 -2 0 0 0 0]; internalField uniform 1e5;/; s/uniform 0; }/uniform 1e5; }/' "$d/0/p"
+    cat > "$d/0/T" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0]; internalField uniform 300;
+boundaryField { inlet { type fixedValue; value uniform 300; } outlet { type zeroGradient; } walls { type fixedValue; value uniform 350; } }
+EOF
+    if [ "${2:-}" = rhoPimpleFoam ]; then
+        fd -entry application -set rhoPimpleFoam "$d/system/controlDict"
+        fd -entry endTime -set 0.05 "$d/system/controlDict"
+        fd -entry deltaT -set 0.01 "$d/system/controlDict"
+        sed -i 's/default steadyState/default Euler/; s/bounded Gauss/Gauss/g' "$d/system/fvSchemes"
+        cat > "$d/system/fvSolution" <<EOF
+$H
+solvers {
+ "(p|pFinal)" { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+ "(rho|rhoFinal)" { solver diagonal; }
+ "(U|h)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF
+    fi
+}
+
+# Steady: actuation disk (upstream-cell density), buoyancy, an enthalpy
+# source and a power-law porosity, each weighted by rho.
+c="$WORK/rhoSources"
+rhoChannel "$c"
+topo "$c" "$boxZone" "$zoneFromSet" "$diskSet"
+printf '%s\ndimensions [0 1 -2 0 0 0 0]; value (0 -9.81 0.5);\n' \
+    'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }' > "$c/constant/g"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+disk { type actuationDiskSource; selectionMode cellSet; cellSet diskSet; fields (U); diskDir (1 0.1 0);
+       Cp 0.386; Ct 0.58; diskArea 0.05; upstreamPoint (0.4 0.1 0.1); }
+buoy { type buoyancyForce; fields (U); }
+heat { type scalarSemiImplicitSource; selectionMode cellZone; cellZone zone; volumeMode absolute;
+       injectionRateSuSp { h (50 -0.01); } }
+poro { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode cellZone; cellZone zone;
+       type powerLaw; powerLawCoeffs { C0 100; C1 1.5; coordinateSystem { origin (0 0 0);
+       rotation { type none; } } } } }
+EOF
+cases+=("rhoSources|5|constant/fvOptions|s/Ct 0.58;/Ct 0.58058;/|U p T rho phi")
+
+# Transient: frame acceleration from a table and a Darcy-Forchheimer
+# porosity (laminar viscosity field and rho).
+c="$WORK/rhoPimpleSources"
+rhoChannel "$c" rhoPimpleFoam
+topo "$c" "$boxZone" "$zoneFromSet" "$diskSet"
+echo '((0 ((0.5 0.2 0) (0 0 3) (0 0 1))) (10 ((1.5 -0.2 0.1) (1 0 6) (0 0.5 2))))' > "$c/constant/acc.dat"
+cat > "$c/constant/fvOptions" <<EOF
+$H
+acc { type tabulatedAccelerationSource; selectionMode all; fields (U);
+      timeDataFileName "\$FOAM_CASE/constant/acc.dat"; }
+poro { type explicitPorositySource; explicitPorositySourceCoeffs { selectionMode cellZone; cellZone zone;
+       type DarcyForchheimer; d (5e4 1e5 1e5); f (10 20 20); coordinateSystem { origin (0 0 0);
+       rotation { type axes; e1 (1 0 0); e2 (0 1 0); } } } }
+EOF
+cases+=("rhoPimpleSources|0.05|constant/fvOptions|s/d (5e4 1e5 1e5)/d (5.005e4 1e5 1e5)/|U p T rho phi")
+
+# Rotor disk in rhoSimpleFoam (dynamic pressure with the cell density).
+c="$WORK/rhoRotorDisk"
+rotorBox "$c"
+toRho "$c"
+rotorOptions "    geometryMode specified; origin (0 0 0); axis (0 1 0); inletFlowType local;" > "$c/constant/fvOptions"
+cases+=("rhoRotorDisk|5|constant/fvOptions|s/rpm 100/rpm 100.1/|U p T rho phi disk:rotorForce")
+
+# MRF in rhoSimpleFoam: rotating walls inside the zone (rho-weighted
+# Coriolis term and relative mass flux).
+mrfChannel() {  # dir nonRotatingPatches
+    topo "$1" "$boxZone" "$zoneFromSet"
+    cat > "$1/constant/MRFProperties" <<EOF
+$H
+MRF1 { cellZone zone; active yes; nonRotatingPatches ($2); origin (0.4 0.125 0.125); axis (1 0 0); omega 20; }
+EOF
+}
+c="$WORK/rhoMrfSimple"
+rhoChannel "$c"
+mrfChannel "$c" ""
+cases+=("rhoMrfSimple|5|constant/MRFProperties|s/omega 20;/omega 20.02;/|U p T rho phi")
+
+# MRF in rhoPimpleFoam: non-rotating walls with fixedFluxPressure (the
+# boundary flux relative to the frame) and the zero-filtered ddtCorr.
+c="$WORK/rhoMrfPimple"
+rhoChannel "$c" rhoPimpleFoam
+mrfChannel "$c" "walls"
+sed -i 's/walls { type zeroGradient; }/walls { type fixedFluxPressure; value uniform 1e5; }/' "$c/0/p"
+cases+=("rhoMrfPimple|0.05|constant/MRFProperties|s/omega 20;/omega 20.02;/|U p T rho phi")
+
+# The rhoPimpleFoam/RAS/mixerVessel2D tutorial: MRF rotor at 1047 rad/s,
+# DarcyForchheimer stator, k-epsilon with wall functions, hePsiThermo, pMin/
+# pMax. Fixed time step; upwind for h, k and epsilon because limitedLinear
+# on their uniform initial fields depends on the sign of round-off.
+c="$WORK/rhoMixer"
+rm -rf "$c" && cp -r "$TUT/compressible/rhoPimpleFoam/RAS/mixerVessel2D" "$c" && chmod -R u+w "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+cat > "$c/system/fvSolution" <<EOF
+$H
+solvers {
+ "(rho|rhoFinal)" { solver diagonal; }
+ "(p|pFinal)" { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+ "(U|h|k|epsilon)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; momentumPredictor yes; pMax 120000; pMin 80000; }
+EOF
+for e in "adjustTimeStep no" "endTime 2e-4" "deltaT 2e-5" "writeControl timeStep" "writeInterval 10" \
+    "writePrecision 12" "runTimeModifiable false"; do
+    fd -entry "${e%% *}" -set "${e#* }" "$c/system/controlDict"
+done
+for k in h k epsilon; do fd -entry "divSchemes/div(phi,$k)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+cases+=("rhoMixer|0.0002|constant/MRFProperties|s/1047.2/1048.2/|U p T rho phi k epsilon nut alphat")
+
 # --- run and compare -----------------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
@@ -328,7 +562,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     echo "== $name ($app, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-6 $fields || fail=1

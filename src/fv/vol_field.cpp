@@ -90,6 +90,14 @@ void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
 }
 
 template <class T>
+void VolField<T>::evaluateCoupled() {
+    ctx_->fillGhosts(internal_.data());
+    for (auto& p : patches_) {
+        if (p->coupled()) p->evaluate(internal_.data(), boundary_.data());
+    }
+}
+
+template <class T>
 void VolField<T>::evaluateBoundaries() {
     ctx_->fillGhosts(internal_.data());
     T* b = boundary_.data();

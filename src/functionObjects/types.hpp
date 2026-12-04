@@ -517,4 +517,21 @@ private:
     bool disabled_ = false;
 };
 
+// readFields: loads fields from the start time directory and registers
+// them so that other parts of the run can look them up by name (for example
+// the URef field of acousticDampingSource). Volume scalar and vector fields;
+// a field without a file is skipped, as in OpenFOAM. The fields are not
+// written.
+class ReadFields : public FunctionObject {
+public:
+    ReadFields(Host& host, std::string name, const io::Dictionary& dict);
+    ~ReadFields() override;
+    std::string type() const override { return "readFields"; }
+    void execute() override {}
+
+private:
+    std::vector<std::unique_ptr<fv::volScalarField>> scalars_;
+    std::vector<std::unique_ptr<fv::volVectorField>> vectors_;
+};
+
 }  // namespace vela::functionObjects

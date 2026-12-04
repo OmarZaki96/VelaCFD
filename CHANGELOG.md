@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvOptions and MRF in `rhoSimpleFoam` and `rhoPimpleFoam` cases: options
+  act on the momentum, energy and turbulence equations with OpenFOAM's
+  density-weighted forms, MRF zones add `rho Omega x U` and make the mass
+  flux relative with the face density; the option fields (`rotorForce`) and
+  states (`meanVelocityForce`) are written. Validated against OpenFOAM
+  v1912 on six cases, including the `rhoPimpleFoam/RAS/mixerVessel2D`
+  tutorial, each with a must-fail control. Coordinate systems accept
+  `rotation { type none; }`.
+- fvOptions `patchMeanVelocityForce`, `radialActuationDiskSource`,
+  `buoyancyForce`, `acousticDampingSource` and
+  `tabulatedAccelerationSource`, and the `readFields`
+  function object (volume scalar and vector fields, e.g. the `URef` of
+  acoustic damping), each validated against OpenFOAM v1912 with a must-fail
+  control.
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -221,6 +235,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `meanVelocityForce` re-evaluates the velocity boundary values after its
+  correction, as OpenFOAM does; this matters when the selection touches a
+  boundary.
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,
@@ -236,6 +253,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   velocity now matches OpenFOAM to round-off instead of about 1%. This also
   makes `freestreamVelocity` match OpenFOAM (airFoil2D, added to the solver
   validation), so it is no longer reported as approximated.
+- Field relaxation of the pressure blends its boundary values with the
+  previous iteration (as OpenFOAM does) instead of re-evaluating them, so
+  `freestreamPressure` (whose blend moves with the velocity) now matches
+  OpenFOAM and is no longer reported as approximated.
 - `bound()` no longer changes the values of fixedValue patches (OpenFOAM
   ignores the assignment there), and a field file without an entry for an
   empty patch gets an empty patch field, as in OpenFOAM.

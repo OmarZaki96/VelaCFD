@@ -35,7 +35,8 @@ struct MRFZoneList::Zone {
 
 namespace {
 
-void coriolisKernel(fvVectorMatrix& eqn, const Array<label>& cellsA, Vec3 Om) {
+// src -= V*rho*(Omega x U); rho is per cell, or 1 when null.
+void coriolisKernel(fvVectorMatrix& eqn, const Array<label>& cellsA, Vec3 Om, const scalar* rho = nullptr) {
     const FvView v = eqn.context().view();
     const label* cells = cellsA.data();
     Vec3* src = eqn.source().data();
@@ -43,13 +44,15 @@ void coriolisKernel(fvVectorMatrix& eqn, const Array<label>& cellsA, Vec3 Om) {
     parallel_for(
         cellsA.size(), VELA_LAMBDA(label i) {
             const label c = cells[i];
-            src[c] -= v.m.V[c] * cross(Om, U[c]);
+            const scalar r = rho ? rho[c] : scalar(1);
+            src[c] -= (v.m.V[c] * r) * cross(Om, U[c]);
         });
 }
 
-// phi[f - offset] -= (Omega x (Cf - origin)).Sf, or = 0 with `zero`.
+// phi[f - offset] -= rhof[f]*(Omega x (Cf - origin)).Sf (rhof = 1 when null),
+// or = 0 with `zero`.
 void relativeKernel(const FvMeshView m, scalar* phi, label offset, const Array<label>& facesA, Vec3 Om, Vec3 o,
-                    bool zero) {
+                    bool zero, const scalar* rhof = nullptr) {
     const label* faces = facesA.data();
     parallel_for(
         facesA.size(), VELA_LAMBDA(label i) {
@@ -57,7 +60,8 @@ void relativeKernel(const FvMeshView m, scalar* phi, label offset, const Array<l
             if (zero) {
                 phi[f - offset] = 0;
             } else {
-                phi[f - offset] -= dot(cross(Om, m.Cf[f] - o), m.Sf[f]);
+                const scalar r = rhof ? rhof[f] : scalar(1);
+                phi[f - offset] -= r * dot(cross(Om, m.Cf[f] - o), m.Sf[f]);
             }
         });
 }
@@ -200,6 +204,25 @@ void MRFZoneList::makeRelative(surfaceScalarField& phi) const {
         relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
         relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true);
         relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
+    }
+}
+
+void MRFZoneList::addCoriolis(const volScalarField& rho, fvVectorMatrix& UEqn) const {
+    const double t = host_.time();
+    const scalar* r = rho.internal().data();
+    for (const auto& z : zones_) coriolisKernel(UEqn, z->cells, z->Omega(t), r);
+}
+
+void MRFZoneList::makeRelative(const surfaceScalarField& rhof, surfaceScalarField& phi) const {
+    const double t = host_.time();
+    const FvMeshView m = host_.ctx.view().m;
+    scalar* p = phi.values().data();
+    const scalar* r = rhof.values().data();
+    for (const auto& z : zones_) {
+        const Vec3 Om = z->Omega(t);
+        relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false, r);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true, r);
+        relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false, r);
     }
 }
 
