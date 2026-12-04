@@ -32,10 +32,13 @@ runOne() {
   local code=$1 name=$2 variant=$3; shift 3
   [ "$code" = vela ] && [ -n "$VELA_TAG" ] && variant="${variant:+$variant-}$VELA_TAG"
   local src=/opt/vela/cases/$name w=/tmp/cmp-run/$name tag="$name.$code${variant:+.$variant}"
-  local log="$OUT/logs/$tag.log" kind; kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
-  local cmd
+  local log="$OUT/logs/$tag.log" kind maxsteps
+  kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
+  maxsteps=$(awk -v n="$name" '$1==n{print $3}' /opt/vela/cases/cases.txt)  # stop after N steps (optional)
+  local cmd app
+  case $kind in transient) app=velaPimple ;; rhosimple) app=velaRhoSimple ;; inter) app=velaInter ;; *) app=velaSimple ;; esac
   case $code in
-    vela) [ "$kind" = transient ] && cmd="$VELA_BIN/velaPimple -case $w" || cmd="$VELA_BIN/velaSimple -case $w" ;;
+    vela) cmd="$VELA_BIN/$app -case $w" ;;
     brae) cmd="/opt/brae/bin/brae -case $w" ;;  # run with libcuda preloaded (see below)
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
@@ -47,9 +50,17 @@ runOne() {
   local t0=$EPOCHREALTIME
   # Both codes flush their log after every iteration, so each line is timestamped as
   # it is printed. stdin is /dev/null so a solver can't read the case list below.
+  rm -f /tmp/cmp-stopped; local nsteps=0
   env "$@" timeout "${CASE_TIMEOUT:-1200}" $cmd < /dev/null 2>&1 |
-    while IFS= read -r l; do printf '%s %s\n' "$EPOCHREALTIME" "$l"; done > "$log"
+    while IFS= read -r l; do
+      printf '%s %s\n' "$EPOCHREALTIME" "$l"
+      # With a step cap (adjustable time steps), stop the solver after N ExecutionTime lines.
+      if [ -n "$maxsteps" ] && [[ $l == ExecutionTime* ]] && [ $((++nsteps)) -eq "$maxsteps" ]; then
+        touch /tmp/cmp-stopped; pkill -TERM -f -- "-case $w" || true
+      fi
+    done > "$log"
   local rc=${PIPESTATUS[0]}
+  [ -e /tmp/cmp-stopped ] && rc=0
   local t1=$EPOCHREALTIME
   kill $mpid 2>/dev/null; wait $mpid 2>/dev/null
   local peak; peak=$(sort -n "$OUT/logs/$tag.mem" | tail -1)
@@ -61,7 +72,7 @@ times, res, exe, ncells, err = [], {}, None, "", ""
 for line in open(log, errors="replace"):
     ts, _, text = line.rstrip("\n").partition(" ")
     if re.match(r"^Time = ", text): times.append(float(ts))
-    m = re.search(r"Solving for (\w+), Initial residual = ([0-9.eE+-]+)", text)
+    m = re.search(r"Solving for ([\w.]+), Initial residual = ([0-9.eE+-]+)", text)
     if m: res[m.group(1)] = m.group(2)
     m = re.match(r"^ExecutionTime = ([0-9.eE+-]+)", text)
     if m: exe = float(m.group(1))
@@ -74,14 +85,15 @@ status = "ok" if rc == "0" else ("timeout" if rc == "124" else f"exit {rc}")
 row = [name, code, variant, kind, str(len(times)), f"{med:.5f}", f"{t1 - t0:.2f}", f"{startup:.2f}",
        f"{exe:.2f}" if exe is not None else "-", str(int(peak) - int(base)),
        res.get("p", "-"), res.get("Ux", "-"), res.get("Uy", "-"), res.get("k", "-"), res.get("epsilon", "-"),
-       status + (f" ({err})" if err and rc != "0" else "")]
+       status + (f" ({err})" if err and rc != "0" else ""),
+       " ".join(f"{k}={v}" for k, v in res.items()) or "-"]
 print("\t".join(row))
 PY
   tail -n 1 "$OUT/summary.tsv"
 }
 
 command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
-printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\n' > "$OUT/summary.tsv"
+printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\tall_last_initial_residuals\n' > "$OUT/summary.tsv"
 # The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
 # library, and it lacks some symbols brae binds directly (e.g. cuLaunchKernel_ptsz,
 # the per-thread-default-stream variants). VelaCFD is unaffected: its static CUDA
@@ -99,7 +111,7 @@ makeCudaShim() {
   command -v nm >/dev/null || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils >/dev/null 2>&1
   local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
   nm -D --defined-only "$lib" | awk '{print $3}' | sed 's/@.*//' | sort -u > /tmp/cu-have.txt
-  nm -D --undefined-only /opt/brae/bin/brae /opt/brae/bin/brae_pimpleFoam | awk '{print $2}' |
+  nm -D --undefined-only /opt/brae/bin/brae* | awk '{print $2}' |
     sed 's/@.*//' | grep -E '^cu[A-Z]' | sort -u | comm -23 - /tmp/cu-have.txt > /tmp/cu-missing.txt
   echo "libcuda: $lib ($(wc -l < /tmp/cu-have.txt) symbols); missing for brae: $(tr '\n' ' ' < /tmp/cu-missing.txt)"
   [ -s /tmp/cu-missing.txt ] || return 0
@@ -178,15 +190,17 @@ for cv in ${CASE_VARIANTS:-}; do
     echo "WARNING: could not apply variant $v to $name"; rm -rf "$dst"; continue
   fi
   echo "-- $name-$v p solver:"; perl -0ne 'print $1 if /(\n\s*"?p"?\s*\n\s*\{.*?\n\s*\})/s' "$f"; echo
-  echo "$name-$v $(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
+  echo "$name-$v $(awk -v n="$name" '$1==n{print $2, $3}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
 done
-while read -r name kind; do
+while read -r name kind _; do
   [ -n "$name" ] || continue
   [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
   case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
   case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
   has brae || continue
-  runOne brae "$name" "" $BRAE_ENV
+  # brae's pimpleFoam sweeps U/k/epsilon Gauss-Seidel on one CPU thread unless told not to.
+  if [ "$kind" = transient ]; then runOne brae "$name" "" $BRAE_ENV BRAE_GS_HOST_SMOOTHER=0
+  else runOne brae "$name" "" $BRAE_ENV; fi
   if [ "$kind" = steady ] && [ "$name" = pitzDailyLaminar_r9 ]; then
     runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
     runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1

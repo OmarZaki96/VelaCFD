@@ -75,5 +75,52 @@ for f in $TRANSIENT; do
   common "$c" "$(awk -v d="$ndt" 'BEGIN{printf "%.6g", 40*d}')"
   refine "$c" "$f"; mesh "$c"; echo "pitzDailyPimple_r$f transient" >> "$OUT/cases.txt.tmp"
 done
+# MORE_CASES (env): "kind:N ..." extra cases, N = refinement factor.
+#   pimpleCo:N    pimpleFoam RAS pitzDaily with the tutorial's adjustTimeStep (maxCo 5),
+#                 deltaT / N, stopped after 40 steps (cases.txt column 3)
+#   squareBend:N  rhoSimpleFoam squareBend (kEpsilon), every block refined N x N x N, 100 iterations
+#   damBreak:N    interFoam laminar damBreak, refined N x N, fixed deltaT 0.001/N, 40 steps
+hexRefine() {  # case dir, factor, 2 or 3 (refined directions): "hex (...) [zone] (a b c)"
+  [ "$2" = 1 ] || perl -0pi -e "s/(hex\s*\([^)]*\)\s*(?:\w+\s*)?)\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/\$1.'('.(\$2*$2).' '.(\$3*$2).' '.(\$4*($3==3?$2:1)).')'/ge" "$1/system/blockMeshDict"
+}
+SHIM=""
+for spec in ${MORE_CASES:-}; do
+  k=${spec%%:*}; f=${spec#*:}
+  case $k in
+    pimpleCo)
+      c="$OUT/pitzDailyPimpleCo_r$f"
+      cp -r "$TUT/incompressible/pimpleFoam/RAS/pitzDaily" "$c"; chmod -R u+w "$c"
+      dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
+      et=$(foamDictionary -entry endTime -value "$c/system/controlDict")
+      fd -entry deltaT -set "$(awk -v d="$dt" -v n="$f" 'BEGIN{printf "%.6g", d/n}')" "$c/system/controlDict"
+      fd -entry adjustTimeStep -set yes "$c/system/controlDict" 2>/dev/null || fd -entry adjustTimeStep -add yes "$c/system/controlDict"
+      fd -entry maxCo -set 5 "$c/system/controlDict" 2>/dev/null || fd -entry maxCo -add 5 "$c/system/controlDict"
+      common "$c" "$et"
+      refine "$c" "$f"; mesh "$c"; echo "pitzDailyPimpleCo_r$f transient 40" >> "$OUT/cases.txt.tmp" ;;
+    squareBend)
+      c="$OUT/squareBend_r$f"
+      cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"; common "$c" 100
+      hexRefine "$c" "$f" 3; mesh "$c"; echo "squareBend_r$f rhosimple" >> "$OUT/cases.txt.tmp" ;;
+    damBreak)
+      c="$OUT/damBreak_r$f"
+      cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"; chmod -R u+w "$c"
+      sed -i '/#sinclude/d' "$c/system/controlDict"
+      ndt=$(awk -v n="$f" 'BEGIN{printf "%.6g", 0.001/n}')
+      fd -entry deltaT -set "$ndt" "$c/system/controlDict"
+      fd -entry adjustTimeStep -set no "$c/system/controlDict"
+      common "$c" "$(awk -v d="$ndt" 'BEGIN{printf "%.6g", 40*d}')"
+      fd -entry writeControl -set timeStep "$c/system/controlDict"
+      hexRefine "$c" "$f" 2; mesh "$c"
+      if [ -z "$SHIM" ]; then  # Ubuntu's v1912 aborts in dictionary::digest(); stub it out.
+        printf '%s\n' '#include <string.h>' \
+          'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' > /tmp/digest.c
+        cc -shared -fPIC -O2 -o /tmp/libdigest.so /tmp/digest.c && SHIM=/tmp/libdigest.so
+      fi
+      rm -f "$c/0/alpha.water"; cp "$c/0/alpha.water.orig" "$c/0/alpha.water"
+      (cd "$c" && LD_PRELOAD="$SHIM" setFields > log.setFields 2>&1) || { tail "$c/log.setFields"; exit 1; }
+      echo "damBreak_r$f inter" >> "$OUT/cases.txt.tmp" ;;
+    *) echo "unknown MORE_CASES entry $spec"; exit 1 ;;
+  esac
+done
 mv "$OUT/cases.txt.tmp" "$OUT/cases.txt"
 echo "Prepared cases:"; cat "$OUT/cases.txt"; du -sh "$OUT"
