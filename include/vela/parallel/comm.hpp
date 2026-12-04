@@ -13,8 +13,8 @@
 // library's reduction tree and are identical on every rank and run to run.
 
 #include <cstddef>
-#include <string>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "vela/core/config.hpp"

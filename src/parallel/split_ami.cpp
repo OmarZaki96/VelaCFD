@@ -199,7 +199,8 @@ AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const Mesh
                             d.push_back({rank, cell, pc.donorWeights[k]});
                             info.donorFaces.push_back(pc.donorFaces[k]);
                             if (rank != me) {
-                                auto [it, added] = recvSeen[rank].emplace(cell, static_cast<label>(recvFrom[rank].size()));
+                                auto [it, added] =
+                                    recvSeen[rank].emplace(cell, static_cast<label>(recvFrom[rank].size()));
                                 if (added) recvFrom[rank].push_back(cell);
                             }
                         }

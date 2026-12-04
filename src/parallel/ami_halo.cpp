@@ -68,24 +68,31 @@ AmiHalo::AmiHalo(AmiHaloPlan plan, label nCells) : plan_(std::move(plan)), nCell
     weights_.assign(p.weights);
     localCells_.assign(p.localCells);
     sendCells_.assign(p.sendCells);
+    sendDev_.resize(static_cast<label>(sizeof(Tensor) * p.sendCells.size()));
+    recvDev_.resize(static_cast<label>(sizeof(Tensor) * static_cast<std::size_t>(p.recvOffsets.back())));
 }
 
 template <class T>
 void AmiHalo::updateInto(const T* x, T* ghosts) const {
+    static_assert(sizeof(T) <= sizeof(Tensor), "AmiHalo: cell type larger than a tensor");
     const AmiHaloPlan& p = plan_;
     const label ns = static_cast<label>(p.sendCells.size());
+    const label nr = p.recvOffsets.back();
+    // Device buffers are sized at construction (for the largest cell type),
+    // so nothing is allocated here.
+    T* sendDev = reinterpret_cast<T*>(sendDev_.data());
+    T* recvDev = reinterpret_cast<T*>(recvDev_.data());
     std::vector<T> send(static_cast<std::size_t>(ns));
     if (ns > 0) {
-        Array<T> buf(ns);
-        gatherKernel(ns, sendCells_.data(), x, buf.data());
-        send = buf.toHost();
+        gatherKernel(ns, sendCells_.data(), x, sendDev);
+        mem::copyBackendToHost(send.data(), sendDev, sizeof(T) * static_cast<std::size_t>(ns));
     }
     const std::vector<T> recv = amiExchange(p, send);
     const label nSlots = static_cast<label>(p.slots.size());
     if (nSlots == 0) return;
-    Array<T> r(recv);
+    if (nr > 0) mem::copyHostToBackend(recvDev, recv.data(), sizeof(T) * static_cast<std::size_t>(nr));
     combineKernel(nSlots, slots_.data(), slotOffsets_.data(), donors_.data(), weights_.data(), localCells_.data(),
-                  static_cast<label>(p.localCells.size()), x, r.data(), ghosts);
+                  static_cast<label>(p.localCells.size()), x, recvDev, ghosts);
 }
 
 std::shared_ptr<const AmiHalo> AmiHalo::coarsened(const std::vector<label>& agg, label nCoarse) const {
@@ -172,7 +179,8 @@ private:
 
 }  // namespace
 
-std::shared_ptr<const linalg::HaloExchange> combineHalos(std::vector<std::shared_ptr<const linalg::HaloExchange>> parts) {
+std::shared_ptr<const linalg::HaloExchange> combineHalos(
+    std::vector<std::shared_ptr<const linalg::HaloExchange>> parts) {
     if (parts.size() == 1) return parts[0];
     return std::make_shared<const CombinedHalo>(std::move(parts));
 }

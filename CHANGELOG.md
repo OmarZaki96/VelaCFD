@@ -31,8 +31,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Decomposed runs with cyclics split between processors (`processorCyclic`
   patches of translational cyclics), including wall distance across them.
   Validated on the periodic channel and the cyclic ducts cut across their
-  cyclics. Rotational ones, and `cyclicAMI` patches split between
-  processors, are refused.
+  cyclics. Rotational ones are refused.
+- Decomposed runs with `cyclicAMI` pairs split between processors: the
+  overlap weights come from both halves gathered on every process, and the
+  ghosts are filled by a weighted halo exchange (GAMG coarsening and the
+  gathered coarsest solve included). The refined pipeCyclic AMI on 2 and
+  3 processors and its k-omega SST variant on 4 match the serial runs to
+  1e-11.
 - Rotational `cyclic` couplings: vector equations are solved per component
   with the rotated coupling split into an implicit diagonal part and an
   explicit cross-component source, as OpenFOAM does. Validated on the

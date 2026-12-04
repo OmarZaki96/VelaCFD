@@ -15,7 +15,7 @@
 namespace vela::parallel {
 class ProcessorHalo;
 class AmiHalo;
-}
+}  // namespace vela::parallel
 
 namespace vela::fv {
 

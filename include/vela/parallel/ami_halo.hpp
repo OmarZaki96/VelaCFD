@@ -70,11 +70,13 @@ private:
     label nCells_ = 0;
     Array<label> slots_, slotOffsets_, donors_, localCells_, sendCells_;
     Array<scalar> weights_;
+    mutable Array<unsigned char> sendDev_, recvDev_;  // staging, sized for Tensor values
 };
 
 // linalg::HaloExchange over several halos run one after the other (fixed
 // order on every process).
-std::shared_ptr<const linalg::HaloExchange> combineHalos(std::vector<std::shared_ptr<const linalg::HaloExchange>> parts);
+std::shared_ptr<const linalg::HaloExchange> combineHalos(
+    std::vector<std::shared_ptr<const linalg::HaloExchange>> parts);
 
 // The HaloExchange of an AMI halo (its slots index the matrix halo).
 std::shared_ptr<const linalg::HaloExchange> makeLduHalo(std::shared_ptr<const AmiHalo> halo);
