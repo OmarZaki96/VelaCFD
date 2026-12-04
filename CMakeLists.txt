@@ -101,6 +101,8 @@ set(VELA_CUDA_SOURCES
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp
+  src/models/launder_sharma_ke.cpp
+  src/models/k_omega_sst_sas.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
   src/models/des.cpp

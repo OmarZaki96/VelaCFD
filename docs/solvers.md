@@ -112,7 +112,8 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, kOmega, kOmegaSST, kOmegaSSTLM or SpalartAllmaras; or
+kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, kOmega, kOmegaSST,
+kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
@@ -163,12 +164,30 @@ max(eta/(5 + eta), 0.43), and destruction C2 epsilon^2/(k + sqrt(nu
 epsilon)), and the k equation of kEpsilon. Coefficients A0 4, C2 1.9, sigmak
 1, sigmaEps 1.2. It uses the k-epsilon wall functions.
 
+**LaunderSharmaKE** (`src/models/launder_sharma_ke.cpp`) follows OpenFOAM
+v1912 `LaunderSharmaKE`, a low-Reynolds k-epsilon for walls with k and
+epsilon fixed at (near) zero and nutLowReWallFunction: nut = Cmu fMu
+k^2/epsilon with fMu = exp(-3.4/(1 + Ret/50)^2), Ret = k^2/(nu epsilon); the
+epsilon destruction is damped by f2 = 1 - 0.3 exp(-min(Ret^2, 50)) and gains
+the source E = 2 nu nut |grad grad U|^2 (the sum over the components of U,
+OpenFOAM `fvc::magSqrGradGrad`); the k destruction gains D = 2 nu |grad
+sqrt(k)|^2. kEpsilon coefficients.
+
 **RNGkEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
 `RNGkEpsilon`: the kEpsilon equations with the epsilon production
 (C1 - R) GbyNu Cmu k, GbyNu = grad U && dev(twoSymm(grad U)), R =
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
+`kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =
+min(max(zeta2 kappa S2 (L/Lvk)^2 - (2C/sigmaPhi) k max(|grad omega|^2/omega^2,
+|grad k|^2/k^2), 0), omega/(0.1 deltaT)) with L = sqrt(k)/(betaStar^0.25
+omega) and Lvk = max(kappa sqrt(S2)/|laplacian(U)|, Cs sqrt(kappa zeta2/(beta/
+betaStar - gamma)) delta). The LES delta is set in `kOmegaSSTSASCoeffs`
+(`delta` and `<delta>Coeffs`). Coefficients Cs 0.11, kappa 0.41, zeta2 3.51,
+sigmaPhi 2/3, C 2.
 
 **kOmega** (`src/models/k_omega_sst.cpp`) follows OpenFOAM v1912 `kOmega`
 (Wilcox 1998): nut = k/omega, the omega equation with production gamma
@@ -315,6 +334,8 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
 | pitzDaily, simpleFoam, realizableKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 2e-8 |
 | pitzDaily, simpleFoam, kOmega | tutorial schemes, 6 iterations from the k-omega SST non-uniform start (later the limitedLinear limiter at a flat omega extremum amplifies round-off) | fields agree to about 5e-8 |
+| pitzDaily, simpleFoam, LaunderSharmaKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start with low-Re wall conditions | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, kOmegaSSTSAS | tutorial schemes, cubeRootVol delta, 10 iterations from the k-omega SST non-uniform start | fields agree to about 3e-8 (the SAS source changes k by 11% against kOmegaSST) |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |

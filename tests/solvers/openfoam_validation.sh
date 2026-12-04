@@ -185,6 +185,15 @@ fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
 
+# pitzDaily with k-omega SST SAS (cubeRootVol delta), from the k-omega SST
+# non-uniform start.
+c7a="$WORK/pitzDailyKOmegaSSTSAS"
+newCase "$c7" "$c7a"
+fd -entry RAS/RASModel -set kOmegaSSTSAS "$c7a/constant/turbulenceProperties"
+fd -entry RAS/kOmegaSSTSASCoeffs -set "{ delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+    "$c7a/constant/turbulenceProperties"
+cases+=("pitzDailyKOmegaSSTSAS simpleFoam velaSimple 10 U p phi k omega nut")
+
 # pitzDaily with Wilcox k-omega, from the k-omega SST non-uniform start.
 # 6 iterations: from the 7th, the limitedLinear limiter of omega at the
 # centre of the inlet channel (a flat extremum) amplifies round-off in both
@@ -242,6 +251,19 @@ c20="$WORK/pitzDailyRealizableKE"
 newCase "$c4" "$c20"
 fd -entry RAS/RASModel -set realizableKE "$c20/constant/turbulenceProperties"
 cases+=("pitzDailyRealizableKE simpleFoam velaSimple 10 U p phi k epsilon nut")
+
+# pitzDaily with Launder-Sharma low-Reynolds k-epsilon, from the k-epsilon
+# non-uniform start with the low-Re wall conditions (k 1e-10, epsilon 1e-8,
+# nutLowReWallFunction).
+c20l="$WORK/pitzDailyLaunderSharmaKE"
+newCase "$c4" "$c20l"
+fd -entry RAS/RASModel -set LaunderSharmaKE "$c20l/constant/turbulenceProperties"
+for w in upperWall lowerWall; do
+    fd -entry "boundaryField/$w" -set "{ type fixedValue; value uniform 1e-10; }" "$c20l/0/k"
+    fd -entry "boundaryField/$w" -set "{ type fixedValue; value uniform 1e-08; }" "$c20l/0/epsilon"
+    fd -entry "boundaryField/$w" -set "{ type nutLowReWallFunction; value uniform 0; }" "$c20l/0/nut"
+done
+cases+=("pitzDailyLaunderSharmaKE simpleFoam velaSimple 10 U p phi k epsilon nut")
 
 # pitzDaily with RNG k-epsilon, from the k-epsilon non-uniform start.
 c20r="$WORK/pitzDailyRNGkEpsilon"
