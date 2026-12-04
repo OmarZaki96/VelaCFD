@@ -127,6 +127,10 @@ struct Coloring {
     Array<label> ellLen;    // [nCells] by position: entries of the row
     Array<label> ellCols;   // [nEll]
     Array<label> ellSrc;    // [nEll]
+    // Cells renumbered by position (colour-ordered vectors): position of
+    // each cell, and ellCols as positions (halo columns, >= nCells, kept).
+    Array<label> position;    // [nCells]
+    Array<label> ellPosCols;  // [nEll]
 };
 
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise
