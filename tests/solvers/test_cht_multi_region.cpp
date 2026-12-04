@@ -170,13 +170,15 @@ void testJouleHeatingBar() {
     const std::vector<scalar> T = s.T(0).internalToHost();
     const double dx = L / nx;
     const double q = sigma * (dV / L) * (dV / L);
-    const double out = kappa * A * 2 / dx * ((T.front() - 300) + (T.back() - 300));
+    const double out =
+        kappa * A * 2 / dx * ((static_cast<double>(T.front()) - 300) + (static_cast<double>(T.back()) - 300));
     const double err = std::abs(out - q * L * A) / (q * L * A);
     // Symmetric profile with its maximum near q L^2 / (8 kappa) above 300 K.
     double sym = 0;
     for (label i = 0; i < nx; ++i)
-        sym = std::max(sym, std::abs(T[static_cast<std::size_t>(i)] - T[static_cast<std::size_t>(nx - 1 - i)]));
-    const double rise = *std::max_element(T.begin(), T.end()) - 300;
+        sym = std::max(sym, static_cast<double>(
+                                std::abs(T[static_cast<std::size_t>(i)] - T[static_cast<std::size_t>(nx - 1 - i)])));
+    const double rise = static_cast<double>(*std::max_element(T.begin(), T.end())) - 300;
     std::printf("  Joule heating: heat balance error %.3g, asymmetry %.3g K, rise %.4g K (exact %.4g)\n", err, sym,
                 rise, q * L * L / (8 * kappa));
     CHECK(err < vela::test::tol(1e-9, 1e-3));
