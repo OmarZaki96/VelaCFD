@@ -169,6 +169,25 @@ public:
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
+    label nVcycles_ = 2;
+    const LduMatrix* A_ = nullptr;
+    mutable Array<scalar> res_;  // finest-level residual between V-cycles
+};
+
+// "solver GAMG" with krylovAcceleration: PCG preconditioned by GAMG for
+// symmetric matrices, plain GAMG otherwise.
+class GAMGKrylovSolver final : public LinearSolver {
+public:
+    explicit GAMGKrylovSolver(const SolverControls& c);
+    ~GAMGKrylovSolver() override;
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override;
+
+private:
+    LinearSolver& pick(const LduMatrix& A);
+    std::unique_ptr<LinearSolver> pcg_, gamg_;
 };
 
 }  // namespace vela::linalg

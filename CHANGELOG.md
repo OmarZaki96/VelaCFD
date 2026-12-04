@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `krylovAcceleration yes;` (or `VELA_KRYLOV_ACCELERATION=1`), an opt-in
+  VelaCFD extension for GAMG solver entries: symmetric matrices are solved
+  with PCG preconditioned by GAMG, which needs several times fewer
+  V-cycles where the multicolour smoother converges slowly. Off by
+  default; results then match OpenFOAM's GAMG as before.
 - `interPhaseChangeFoam` cases: a liquid and its vapour with a VOF
   interface and cavitation mass transfer (`Kunz`, `Merkle`,
   `SchnerrSauer`) in the phase fraction and `p_rgh` equations, following
@@ -339,6 +344,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- An explicit `preconditioner GAMG` now applies `nVcycles` V-cycles
+  (default 2, as in OpenFOAM) instead of one, and reads its GAMG settings
+  from the `preconditioner` sub-dictionary as OpenFOAM does.
 - The single-kernel PCG for small systems copies all its per-cell data
   (residual, diagonals, colour order and row layout) into shared memory
   where the GPU allows it (opt-in shared memory, e.g. up to ~2900 cells on

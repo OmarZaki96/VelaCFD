@@ -190,6 +190,19 @@ These change iteration counts slightly but not the converged solution:
    precision, so the answer still meets the tolerance; iteration counts
    are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
    default and ignored in single-precision builds.
+   `krylovAcceleration yes;` in a GAMG solver entry (or
+   `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
+   extension that solves symmetric matrices with PCG preconditioned by
+   GAMG instead of with GAMG alone (asymmetric matrices keep GAMG). The CG
+   iteration around the V-cycles cuts their number several-fold when the
+   multicolour smoother converges slowly (pitzDaily r3 transient with
+   `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
+   V-cycle each). The answer meets the same tolerances but does not follow
+   OpenFOAM's iteration path, so it is off by default and reported as a
+   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   `preconditioner GAMG` the GAMG settings may sit in the
+   `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
+   OpenFOAM.
 3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer

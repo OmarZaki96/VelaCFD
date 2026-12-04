@@ -2043,11 +2043,53 @@ std::vector<SolverPerformance> GAMGSolver::solveComponents(LduMatrix& A, const s
     return perfs;
 }
 
-GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c) : amg_(std::make_unique<GAMGHierarchy>(c)) {}
+GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c)
+    : amg_(std::make_unique<GAMGHierarchy>(c)), nVcycles_(c.nVcycles) {}
 GAMGPreconditioner::~GAMGPreconditioner() = default;
 
-void GAMGPreconditioner::update(const LduMatrix& A) { amg_->update(A); }
+void GAMGPreconditioner::update(const LduMatrix& A) {
+    amg_->update(A);
+    A_ = &A;
+}
 
-void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { amg_->vcycle(w, r, true); }
+// nVcycles V-cycles on A w = r from w = 0: after the first, each cycle
+// corrects w with the cycle applied to the residual r - A w.
+void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
+    amg_->vcycle(w, r, true);
+    if (nVcycles_ < 2) return;
+    ensureSize(res_, w.size());
+    for (label cycle = 1; cycle < nVcycles_; ++cycle) {
+        A_->residual(res_.span(), cspan(w), r);
+        amg_->vcycle(w, res_.cspan(), true, true);
+    }
+}
+
+GAMGKrylovSolver::GAMGKrylovSolver(const SolverControls& c) : LinearSolver(c) {}
+GAMGKrylovSolver::~GAMGKrylovSolver() = default;
+
+LinearSolver& GAMGKrylovSolver::pick(const LduMatrix& A) {
+    if (A.symmetric()) {
+        if (!pcg_) {
+            SolverControls c = controls_;
+            c.solver = "PCG";
+            c.preconditioner = "GAMG";
+            pcg_ = std::make_unique<PCG>(c);
+        }
+        return *pcg_;
+    }
+    if (!gamg_) gamg_ = std::make_unique<GAMGSolver>(controls_);
+    return *gamg_;
+}
+
+SolverPerformance GAMGKrylovSolver::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    return pick(A).solve(A, x, b);
+}
+
+std::vector<SolverPerformance> GAMGKrylovSolver::solveComponents(LduMatrix& A,
+                                                                 const std::vector<Span<const scalar>>& diags,
+                                                                 const std::vector<Span<scalar>>& xs,
+                                                                 const std::vector<Span<const scalar>>& bs) {
+    return pick(A).solveComponents(A, diags, xs, bs);
+}
 
 }  // namespace vela::linalg
