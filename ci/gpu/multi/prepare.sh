@@ -14,9 +14,10 @@
 # The tolerance (1e-10) is one the pressure solve reaches: an unreachable one
 # ends every solve at maxIter with a slightly different residual in each run.
 #   pitzDaily800k: the tutorial's own solver settings on a mesh refined
-#   three times (~782k cells, ~391k per GPU), 30 iterations, for timing
+#   three times (~782k cells, ~391k per GPU), 100 iterations, for timing
 #   only: large enough that the GPUs are busy rather than waiting on latency,
 #   small enough to ship (four refinements, 3.1M cells, is ~450 MB packed).
+#   Written in binary; the gated case stays ASCII for compare_decomposed.py.
 # run.sh runs each case with one GPU per processor and on one GPU, and
 # compares the fields where the case has a GATE file.
 #   prepare.sh <out-dir>
@@ -30,7 +31,7 @@ TUT=/usr/share/doc/openfoam-examples/examples
 
 fd() { foamDictionary "$@" >/dev/null; }
 
-# newCase <name> <refinements> <iterations> <writeInterval>
+# newCase <name> <refinements> <iterations> <writeInterval> [writeFormat]
 newCase() {
     c="$OUT/$1"
     cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$c"
@@ -39,7 +40,7 @@ newCase() {
     fd -entry endTime -set "$3" "$c/system/controlDict"
     fd -entry writeInterval -set "$4" "$c/system/controlDict"
     fd -entry writePrecision -set 12 "$c/system/controlDict"
-    fd -entry writeFormat -set binary "$c/system/controlDict"   # ~3x smaller to ship
+    fd -entry writeFormat -set "${5:-ascii}" "$c/system/controlDict"
     fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution" || true
     cat > "$c/system/decomposeParDict" <<'DICT'
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
@@ -65,6 +66,6 @@ touch "$c/GATE"
 (cd "$c" && decomposePar > log.decomposePar)
 echo "prepared $c"
 
-newCase pitzDaily800k 3 30 30
+newCase pitzDaily800k 3 100 100 binary   # binary: ~3x smaller to ship
 (cd "$c" && decomposePar > log.decomposePar)
 echo "prepared $c"
