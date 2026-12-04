@@ -79,7 +79,8 @@ in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
 Moved to 0.3: CUDA graphs over the whole SIMPLE/PIMPLE loop, the GAMG
 hierarchy cache with a prepare-only option, fewer bytes per cell in the
 momentum smoother, and the function objects `probes`, `fieldAverage`,
-`surfaceFieldValue` and `fieldMinMax`.
+`surfaceFieldValue` and `fieldMinMax` (these four, with `vorticity` and
+`Q`, are now done).
 
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 

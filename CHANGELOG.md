@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
+  `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
+  validated against OpenFOAM v1912 (`docs/function-objects.md`).
+
 ## [0.2.0] - 2026-12-03
 
 ### Added
