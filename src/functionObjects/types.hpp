@@ -158,8 +158,10 @@ private:
 // -1e+300 and marked "# Not Found".
 class Probes : public FunctionObject {
 public:
-    Probes(Host& host, std::string name, const io::Dictionary& dict);
-    std::string type() const override { return "probes"; }
+    // patch: patchProbes (the nearest point on the `patches`, sampled with
+    // that face's boundary value).
+    Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch = false);
+    std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
     void execute() override {}
     void write() override;
 
@@ -169,7 +171,9 @@ private:
 
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
+    bool patch_ = false;
     std::vector<label> cells_;  // -1 where this processor does not hold the point
+    std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;

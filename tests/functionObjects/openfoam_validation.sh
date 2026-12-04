@@ -543,7 +543,7 @@ echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
     Co vorticityMean vorticityPrime2Mean CoMean || fail=1
 
-# --- cavity: ddt, ddt2, zeroGradient, surfaceInterpolate, flux -------------
+# --- cavity: ddt, ddt2, zeroGradient, surfaceInterpolate, flux, patchProbes
 # Euler, and backward with ddt2's mag option. p has no old time in
 # pimpleFoam: OpenFOAM makes it on the first request, so ddt(p) is zero at
 # the first step.
@@ -560,10 +560,15 @@ for scheme in Euler backward; do
     ddt2p { type ddt2; libs (\"libfieldFunctionObjects.so\"); fields (p U); mag $mag; writeControl writeTime; }
     zg { type zeroGradient; libs (\"libfieldFunctionObjects.so\"); fields (p U); writeControl writeTime; }
     si { type surfaceInterpolate; libs (\"libfieldFunctionObjects.so\"); fields ((p pf) (U Uf)); writeControl writeTime; }
-    fl { type flux; libs (\"libfieldFunctionObjects.so\"); field U; writeControl writeTime; }"
+    fl { type flux; libs (\"libfieldFunctionObjects.so\"); field U; writeControl writeTime; }
+    probesWall
+    {
+        type patchProbes; libs (\"libsampling.so\"); patches (movingWall fixedWalls); fields (p U);
+        probeLocations ((0.05 0.2 0.005) (-1 0.05 0.003) (0.0333 0.1 0.005));
+    }"
     rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
     (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityDdt_$scheme: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
-    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux"
+    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux, patchProbes"
     if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
         m=magSqr && [ "$mag" = true ] && m=mag
         for t in 0.01 0.02; do

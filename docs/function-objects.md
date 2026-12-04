@@ -206,6 +206,12 @@ area-normal operations, which use U & Sf. Other region types, other
 sampled surfaces and operations are reported as ignored and not run;
 `writeFields` (surface files) is ignored.
 
+## patchProbes
+
+`patches` and `probeLocations`: each location moves to the nearest point
+of those patches' faces (written in the file headers) and the face's
+boundary value is sampled, in the probes layout.
+
 ## fieldAverage
 
 `fields ( U { mean on; prime2Mean on; base time; } ... )`. The mean and,
@@ -513,7 +519,7 @@ and compares every output:
 | pitzDaily | force.dat, moment.dat, coefficient.dat | 1.4e-10 |
 | pitzDaily | yPlus.dat and the yPlus field | 1.1e-10 |
 | pitzDaily | wallShearStress field | 2.1e-11 |
-| cavity (Euler, backward) | ddt, ddt2 (magSqr, mag), zeroGradient, surfaceInterpolate, flux | 7.7e-11 |
+| cavity (Euler, backward) | ddt, ddt2 (magSqr, mag), zeroGradient, surfaceInterpolate, flux, patchProbes | 7.7e-11 |
 | pitzDaily (-postProcess, phi = interpolate(U) & Sf) | continuityError | identical |
 | compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
 | compressible cavity (laminar h and e, kOmegaSST) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
