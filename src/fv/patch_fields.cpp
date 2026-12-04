@@ -553,7 +553,8 @@ void setRegionCouplingActive(bool active) { regionCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
-           t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic";
+           t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
+           t == "processorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {

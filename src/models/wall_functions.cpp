@@ -259,9 +259,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             const Patch& p = mesh.patches[cy.patch];
             const Vec3 t = couplings->patchPointShift[static_cast<std::size_t>(cy.patch)];
             std::vector<std::pair<label, WallPoint>> received;
-            auto take = [&](label f, WallPoint y, WallPoint& x) {
+            auto take = [&](label f, WallPoint y, WallPoint& x, Vec3 image = Vec3{0, 0, 0}) {
                 if (!y.valid()) return;
-                y.origin = (cy.R ? dot(*cy.R, y.origin) : y.origin) + t;
+                y.origin = (cy.R ? dot(*cy.R, y.origin) : y.origin) + t + image;
                 x.update(Cf[f], y, yPlusCutOff);
             };
             const Couplings::SplitAmi* sp = nullptr;
@@ -297,7 +297,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 if (k1 - k0 == 1 && couplings->donorFaces[k0] < 0) {
                     x = cellInfo[mesh.owner[f]];
                 } else {
-                    for (label k = k0; k < k1; ++k) take(f, faceInfo[couplings->donorFaces[k]], x);
+                    const auto& ps = couplings->donorPointShift;
+                    for (label k = k0; k < k1; ++k)
+                        take(f, faceInfo[couplings->donorFaces[k]], x,
+                             static_cast<std::size_t>(k) < ps.size() ? ps[static_cast<std::size_t>(k)] : Vec3{0, 0, 0});
                 }
                 if (x.valid()) received.emplace_back(f, x);
             }

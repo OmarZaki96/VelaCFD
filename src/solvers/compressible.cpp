@@ -1965,13 +1965,7 @@ int RhoSimpleSolver::run() {
             writeFieldsRho();
         }
         executeFunctionObjects();
-        if (stopRequested_) {  // runTimeControl: write this time and end
-            if (!time_->writeTime() && !done) {
-                time_->forceWrite();
-                writeFieldsRho();
-            }
-            break;
-        }
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
@@ -2071,13 +2065,7 @@ int RhoPimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         executeFunctionObjects();
-        if (stopRequested_) {  // runTimeControl: write this time and end
-            if (!time_->writeTime()) {
-                time_->forceWrite();
-                writeFieldsRho();
-            }
-            break;
-        }
+        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

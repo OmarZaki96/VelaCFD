@@ -89,7 +89,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   duct cases and on the pipeCyclic tutorial with cyclic, matching and
   non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
   oscillatingInletACMI2D tutorial with a static mesh, laminar and
-  k-epsilon).
+  k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
+  oscillatingInletPeriodicAMI2D with the inlet block offset).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
 - LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
