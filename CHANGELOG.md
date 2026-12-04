@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Crank-Nicolson off-centring of the alpha equation in `interFoam` cases
+  (`ddt(alpha) CrankNicolson <psi>`, with an Euler momentum equation),
+  validated against OpenFOAM v1912 on damBreak (~8e-8, and ~4e-12 with
+  explicit MULES). `CrankNicolson` for `ddt(rho,U)` is still refused.
+- The GPU test workflow can rent from RunPod (`provider: runpod`).
 - fvOptions in `interFoam` cases, applied to the momentum equation in the
   density-weighted form `fvOptions(rho, U)`. Porosity and momentum sources
   match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused

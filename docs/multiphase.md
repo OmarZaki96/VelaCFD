@@ -58,6 +58,12 @@ its source.
   `theta0 + (thetaA - thetaR) tanh(u/uTheta)`, with `u` the velocity of the
   wall cell along the wall, resolved along the interface normal projected
   onto the wall.
+- **Crank-Nicolson alpha** (`ddt(alpha) CrankNicolson <psi>`): from the
+  second step, the alpha transport uses the off-centred flux
+  `phiCN = cnCoeff phi + (1 - cnCoeff) phi.oldTime()` and the high-order
+  flux the off-centred phase fraction, with `cnCoeff = 1/(1 + psi)`, as in
+  interFoam. The momentum equation must stay Euler, and alpha sub-cycling
+  is refused with it (as in OpenFOAM).
 - **Local time stepping** (`ddtSchemes { default localEuler; }`): each
   pseudo-time step sets a per-cell 1/deltaT from the flow Courant number
   (`maxCo`, default 0.9) and, near the interface, from the interface
@@ -95,7 +101,7 @@ its source.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
-- `CrankNicolson` and `backward` for `ddt(alpha)` and `ddt(rho,U)`, and local
+- `CrankNicolson` for `ddt(rho,U)`, `backward`, and local
   time stepping together with a decomposed run or coupled patches.
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
@@ -113,6 +119,8 @@ variants of it, and the capillaryRise tutorial:
 | damBreakAdjustable | maxCo/maxAlphaCo time step; identical deltaT sequence | 0.1 | ~1e-8 |
 | damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
+| damBreakCN | ddt(alpha) CrankNicolson 0.9 (MULESCorr) | 0.05 | ~8e-8 |
+| damBreakCNExplicit | ddt(alpha) CrankNicolson 0.5, explicit MULES | 0.03 | ~4e-12 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
 | damBreakPorosity | explicitPorositySource (DarcyForchheimer, rotated axes) on a cellZone | 0.05 | ~3e-8 |
 | damBreakSources | vectorSemiImplicitSource on a cellZone, limitVelocity | 0.05 | ~4e-8 |

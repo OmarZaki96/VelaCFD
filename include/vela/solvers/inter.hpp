@@ -115,6 +115,10 @@ private:
     Array<scalar> rho0_;  // rho at the start of the time step
     // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).
     Array<scalar> alphaOld_, alphaStepOld_;
+    // Crank-Nicolson ddt(alpha): off-centring coefficient (0 = Euler) and
+    // the old boundary values of alpha1.
+    scalar alphaOcCoeff_ = 0;
+    Array<scalar> alphaOldB_;
     bool hasAlphaPhiCorr0_ = false;
     // Local time stepping: 1/deltaT per cell (and times nAlphaSubCycles for
     // the alpha sub-cycles).

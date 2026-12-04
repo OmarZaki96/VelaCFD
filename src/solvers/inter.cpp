@@ -105,12 +105,12 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     checkSupport();
     readProperties();
     initFields();
+    startTimeIndex_ = time_->timeIndex();
     if (lts_) {
         fillArray(rDeltaT_, ctx_->nCells(), scalar(1));
         rDeltaTField_ = std::make_unique<fv::volScalarField>(calcField(*ctx_, "rDeltaT"));
         fillArray(rDeltaTField_->internal(), ctx_->nCells(), scalar(1));
         ctx_->registry().add(*rDeltaTField_);
-        startTimeIndex_ = time_->timeIndex();
         log_ << "Using LTS\n";
     }
     createTurbulence();
@@ -136,10 +136,14 @@ void InterSolver::checkSupport() {
     const fv::DdtScheme::Kind want = lts_ ? fv::DdtScheme::Kind::localEuler : fv::DdtScheme::Kind::Euler;
     for (const char* term : {"ddt(alpha)", "ddt(rho,U)"}) {
         const fv::DdtScheme s = schemes_.ddt(term);
+        // Crank-Nicolson off-centring of the alpha equation (the momentum
+        // equation stays Euler).
+        if (!lts_ && std::string(term) == "ddt(alpha)" && s.kind == fv::DdtScheme::Kind::CrankNicolson) continue;
         if (s.kind != want)
             io::refuse("interFoamDdt", fs.sourceName() + ": ddtSchemes " + term +
                                            " must be Euler (or localEuler with a localEuler default) in interFoam "
-                                           "cases (CrankNicolson and backward are not implemented yet)");
+                                           "cases (CrankNicolson is implemented for ddt(alpha) only; backward is not "
+                                           "implemented)");
     }
     if (lts_) {
         if (parallel::nRanks() > 1 || ctx_->nGhosts() > 0)
@@ -223,6 +227,10 @@ void InterSolver::readProperties() {
     const io::Dictionary& ad = io::solverDict(case_.fvSolution(), alphaName);
     nAlphaCorr_ = ad.get<label>("nAlphaCorr");
     nAlphaSubCycles_ = ad.get<label>("nAlphaSubCycles");
+    if (nAlphaSubCycles_ > 1 && schemes_.ddt("ddt(alpha)").kind == fv::DdtScheme::Kind::CrankNicolson)
+        throw std::runtime_error(case_.fvSolution().sourceName() + ": " + alphaName +
+                                 ": sub-cycling (nAlphaSubCycles > 1) is not supported with the "
+                                 "CrankNicolson ddt scheme");
     MULESCorr_ = ad.getOrDefault<bool>("MULESCorr", false);
     alphaApplyPrevCorr_ = ad.getOrDefault<bool>("alphaApplyPrevCorr", false);
     icAlpha_ = ad.getOrDefault<scalar>("icAlpha", 0);
@@ -589,12 +597,26 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         }
     }
 
+    // Crank-Nicolson: the transport uses the off-centred flux
+    // phiCN = cnCoeff phi + (1 - cnCoeff) phi.oldTime() and the high-order
+    // flux the off-centred alpha; the time derivative stays Euler.
+    const scalar oc = alphaOcCoeff_, cnCoeff = scalar(1) / (scalar(1) + oc);
+    std::unique_ptr<fv::surfaceScalarField> phiCNp;
+    if (oc > 0) {
+        phiCNp = std::make_unique<fv::surfaceScalarField>(ctx, "phiCN", scalar(0));
+        scalar* o = phiCNp->values().data();
+        const scalar* ph = phi.values().data();
+        const scalar* p0 = phiOld_.data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = cnCoeff * ph[f] + (scalar(1) - cnCoeff) * p0[f]; });
+    }
+    const fv::surfaceScalarField& phiCN = phiCNp ? *phiCNp : phi;
+
     const std::string solveName = finalIter ? aName + "Final" : aName;
     if (MULESCorr_) {
-        // Implicit upwind predictor: ddt(alpha1) + div(phi, alpha1) = 0.
+        // Implicit upwind predictor: ddt(alpha1) + div(phiCN, alpha1) = 0.
         fv::DivScheme upwind;
         upwind.interp.kind = fv::Interp::upwind;
-        fv::fvScalarMatrix eqn = fv::fvm::div(phi, alpha1, upwind);
+        fv::fvScalarMatrix eqn = fv::fvm::div(phiCN, alpha1, upwind);
         {
             scalar* D = eqn.ldu().diag().data();
             scalar* S = eqn.source().data();
@@ -652,11 +674,26 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? -(p[f] * a[f]) : scalar(0); });
         }
         const auto a1r = fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1);
-        const auto a1f = fv::fvc::interpolate(phi, alpha1, alphaScheme.interp, gradA1);
+        std::unique_ptr<fv::volScalarField> alphaCN;
+        if (oc > 0) {
+            // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
+            alphaCN = std::make_unique<fv::volScalarField>(calcField(ctx, "alphaCN"));
+            const scalar w = cnCoeff;
+            scalar* oi = alphaCN->internal().data();
+            scalar* ob = alphaCN->boundary().data();
+            const scalar* ai = alpha1.internal().data();
+            const scalar* ab = alpha1.boundary().data();
+            const scalar* a0 = alphaOld_.data();
+            const scalar* a0b = alphaOldB_.data();
+            parallel_for(nc, VELA_LAMBDA(label c) { oi[c] = w * ai[c] + (scalar(1) - w) * a0[c]; });
+            parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = w * ab[b] + (scalar(1) - w) * a0b[b]; });
+            if (ctx.nGhosts() > 0) alphaCN->updateGhosts();
+        }
+        const auto a1f = fv::fvc::interpolate(phiCN, alphaCN ? *alphaCN : alpha1, alphaScheme.interp, gradA1);
         fv::surfaceScalarField alphaPhiUn(ctx, "alphaPhiUn");
         {
             scalar* o = alphaPhiUn.values().data();
-            const scalar* ph = phi.values().data();
+            const scalar* ph = phiCN.values().data();
             const scalar* af = a1f.values().data();
             const scalar* m2 = mflux2.values().data();
             const scalar* ar = a1r.values().data();
@@ -694,7 +731,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         } else {
             alphaPhi10_->values() = std::move(alphaPhiUn.values());
             log_ << "MULES: Solving for " << aName << "\n";
-            fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phi, *alphaPhi10_, 1, 0, mulesControls_, alphaRDeltaT());
+            fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, 1, 0, mulesControls_,
+                                     alphaRDeltaT());
         }
         oneMinus(*alpha2_, alpha1);
         correctMixture();
@@ -709,11 +747,12 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         hasAlphaPhiCorr0_ = false;
     }
 
-    // rhoPhi = alphaPhi10 (rho1 - rho2) + phi rho2.
+    // rhoPhi = alphaPhi10 (rho1 - rho2) + phiCN rho2 (the momentum
+    // equation is Euler).
     {
         scalar* o = rhoPhi_->values().data();
         const scalar* ap = alphaPhi10_->values().data();
-        const scalar* ph = phi.values().data();
+        const scalar* ph = phiCN.values().data();
         const scalar dr = rho1_ - rho2_, r2 = rho2_;
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ap[f] * dr + ph[f] * r2 : scalar(0); });
     }
@@ -1322,6 +1361,16 @@ void InterSolver::step() {
     storeOldTimes();
     alphaOld_ = alpha1_->internal().clone();
     if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
+    alphaOldB_ = alpha1_->boundary().clone();
+    {
+        // Crank-Nicolson ddt(alpha) off-centres from the second step (or
+        // from the first one on a restart with the alpha flux).
+        const fv::DdtScheme s = schemes_.ddt("ddt(alpha)");
+        alphaOcCoeff_ = s.kind == fv::DdtScheme::Kind::CrankNicolson &&
+                                (restartAlphaPhi_ || time_->timeIndex() > startTimeIndex_ + 1)
+                            ? s.psi
+                            : scalar(0);
+    }
     rho0_ = rho_->internal().clone();
     const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
     static const io::Dictionary empty;
