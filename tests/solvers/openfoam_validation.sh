@@ -308,6 +308,15 @@ for w in upperWall lowerWall; do
 done
 cases+=("pitzDailyLaunderSharmaKE simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# pitzDaily with the wall-damped low-Reynolds k-epsilon models of
+# OpenFOAM's incompressible library (wall distance in fMu, f1, f2 and the
+# LienLeschziner extra source), from the same low-Re start.
+for m in LamBremhorstKE LienLeschziner; do
+    newCase "$c20l" "$WORK/pitzDaily$m"
+    fd -entry RAS/RASModel -set $m "$WORK/pitzDaily$m/constant/turbulenceProperties"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
+done
+
 # pitzDaily with v2-f (the tutorial's v2 and f fields with v2WallFunction
 # and fWallFunction): 3 OpenFOAM iterations with upwind k, epsilon and v2
 # give the non-uniform start, then 10 iterations with the tutorial schemes.

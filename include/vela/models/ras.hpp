@@ -501,6 +501,33 @@ public:
     void magSqrGradGradU(Array<scalar>& out) const;
 };
 
+// Low-Reynolds k-epsilon models of OpenFOAM v1912's incompressible library
+// with wall-distance damping: LamBremhorstKE (Lam & Bremhorst 1981) and
+// LienLeschziner (Lien & Leschziner 1993). Production is
+// nut (twoSymm(grad U) && grad U) (no dev, no div(U) terms), as in
+// OpenFOAM's incompressible-only models.
+class LowReKEpsilon : public KEpsilon {
+public:
+    enum class Kind { LamBremhorst, LienLeschziner };
+    LowReKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, Kind kind);
+    std::string type() const override { return kind_ == Kind::LamBremhorst ? "LamBremhorstKE" : "LienLeschziner"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
+    // wall functions.
+    void correctNutLowRe();
+    // Epsilon sources on cells from G: explicit su, implicit sp, and the
+    // LienLeschziner extra source E (added separately, as OpenFOAM does).
+    void epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp, Array<scalar>& e) const;
+
+private:
+    Kind kind_;
+    scalar kappa_ = 0.41, Anu_ = 0.016, Aeps_ = 0.263, AE_ = 0.00222;
+    Array<scalar> yCells_, yBoundary_;
+};
+
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM
 // SpalartAllmaras: transport of nuTilda, nut = nuTilda fv1.
 class SpalartAllmaras : public EddyViscosity {

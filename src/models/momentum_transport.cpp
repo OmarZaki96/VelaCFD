@@ -187,6 +187,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "LaunderSharmaKE") {
         return std::make_unique<LaunderSharmaKE>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "LamBremhorstKE") {
+        return std::make_unique<LowReKEpsilon>(mc, props.coeffs, LowReKEpsilon::Kind::LamBremhorst);
+    }
+    if (props.simulationType == "RAS" && props.model == "LienLeschziner") {
+        return std::make_unique<LowReKEpsilon>(mc, props.coeffs, LowReKEpsilon::Kind::LienLeschziner);
+    }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
     }
@@ -241,6 +247,8 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS kOmegaSSTSAS",
             "RAS realizableKE",
             "RAS LaunderSharmaKE",
+            "RAS LamBremhorstKE",
+            "RAS LienLeschziner",
             "RAS v2f",
             "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",
