@@ -441,8 +441,8 @@ void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb) {
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_,
-        transportProps_.get()};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),     nu_, schemes_, *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get()};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
