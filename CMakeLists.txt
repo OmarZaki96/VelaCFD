@@ -119,10 +119,13 @@ set(VELA_CUDA_SOURCES
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
+  src/solvers/compressible.cpp
+  src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
   src/functionObjects/wall_fields.cpp
   src/functionObjects/field_functions.cpp
+  src/functionObjects/field_operations.cpp
   src/functionObjects/sets.cpp
   src/parallel/processor_patches.cpp
   src/parallel/ami_halo.cpp
@@ -201,7 +204,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple)
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
     install(TARGETS ${_app} RUNTIME DESTINATION bin)

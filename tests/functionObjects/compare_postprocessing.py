@@ -176,6 +176,63 @@ def read_vtk(path):
     return [], rows
 
 
+def read_vtp(path):
+    """XML PolyData (surfaces surfaceFormat vtk): the tag lines are compared
+    exactly (so ascii and binary must agree), then one row per point and per
+    polygon, and one per data array. As in read_raw, points that follow each other
+    at the same distance from the origin are put in coordinate order (the
+    polygons and point data follow them), and every polygon starts at its
+    smallest point index."""
+    import base64
+    import struct
+    text = open(path).read()
+    headers = [ln.strip() for ln in text.splitlines() if ln.strip().startswith("<")]
+    arrays = []
+    pattern = r"<DataArray type='(\w+)' Name='([^']+)'([^>]*)format='(\w+)'>(.*?)</DataArray>"
+    for m in re.finditer(pattern, text, re.S):
+        typ, name, attrs, fmt, body = m.groups()
+        nc = re.search(r"NumberOfComponents='(\d+)'", attrs)
+        nc = int(nc.group(1)) if nc else 1
+        if fmt == "binary":
+            # The 8-byte size header is not used: OpenFOAM v1912 writes 4 times
+            # the size for connectivity.
+            raw = base64.b64decode(body.strip())[8:]
+            code = {"Float32": "f", "Float64": "d", "Int32": "i", "Int64": "q"}[typ]
+            vals = list(struct.unpack("<" + code * (len(raw) // struct.calcsize(code)), raw))
+        else:
+            vals = [float(x) if typ.startswith("Float") else int(x) for x in body.split()]
+        arrays.append((name, nc, [vals[i:i + nc] for i in range(0, len(vals), nc)]))
+    data = {name: tuples for name, _, tuples in arrays}
+    pts = data.get("Points", [])
+    mag = [sum(v * v for v in p) ** 0.5 for p in pts]
+    order, i = [], 0
+    while i < len(pts):
+        j = i + 1
+        while j < len(pts) and abs(mag[j] - mag[i]) <= 1e-12 * max(mag[i], 1e-300):
+            j += 1
+        order += sorted(range(i, j), key=lambda k: pts[k])
+        i = j
+    new_index = {old: new for new, old in enumerate(order)}
+    point_data = "<PointData>" in headers
+    rows = [(f"point {k}", [("num", v) for v in pts[o]]) for k, o in enumerate(order)]
+    conn = [c[0] for c in data.get("connectivity", [])]
+    start = 0
+    for k, end in enumerate(c[0] for c in data.get("offsets", [])):
+        poly = [new_index[v] for v in conn[start:end]]
+        m = poly.index(min(poly)) if poly else 0
+        rows.append((f"poly {k}", [("word", str(v)) for v in poly[m:] + poly[:m]]))
+        start = end
+    for name, _, tuples in arrays:
+        if name in ("Points", "connectivity", "offsets"):
+            continue
+        if point_data and len(tuples) == len(pts) and name != "TimeValue":
+            tuples = [tuples[o] for o in order]
+        # One row per array: values are compared with the array's scale (a
+        # cellPoint value on a wall is 0 or round-off).
+        rows.append((name, [("num", float(v)) for t in tuples for v in t]))
+    return headers, rows
+
+
 def compare_dat(vela, ref, rtol, name):
     if name.endswith("solverInfo.dat"):
         return compare_solver_info(vela, ref, name)
@@ -186,6 +243,8 @@ def compare_dat(vela, ref, rtol, name):
         reader = read_raw
     if name.endswith(".vtk"):
         reader = read_vtk
+    if name.endswith(".vtp"):
+        reader = read_vtp
     if name.endswith("fieldMinMax.dat"):
         reader = read_min_max
     hv, rv = reader(vela)
@@ -300,7 +359,7 @@ def main():
             i += 1
     ok = True
     # Tables (*.dat) and probes files (one per field, no extension).
-    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw", ".vtk") or "probes" in f.parts[-3]))
+    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw", ".vtk", ".vtp") or "probes" in f.parts[-3]))
     if not files:
         print("  no reference postProcessing files")
         return 1

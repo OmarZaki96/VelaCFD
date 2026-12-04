@@ -152,6 +152,9 @@ public:
     const std::string& timeName() const override { return s_.time_->timeName(); }
     long long timeIndex() const override { return s_.time_->timeIndex(); }
     const std::string& startTimeName() const override { return s_.startTimeName_; }
+    const std::string& fileStartTimeName() const override {
+        return s_.fileStartTimeName_.empty() ? s_.startTimeName_ : s_.fileStartTimeName_;
+    }
     double startTime() const override { return s_.startTimeValue_; }
     bool writeTime() const override { return s_.time_->writeTime(); }
     double deltaT() const override { return s_.time_->deltaT(); }
@@ -165,8 +168,10 @@ public:
     bool nuIsField() const override { return s_.nuIsField_; }
     const fv::volScalarField* findScalarField(const std::string& name) const override {
         if (name == s_.p_->name()) return s_.p_.get();
+        if (const fv::volScalarField* f = s_.findExtraScalarField(name)) return f;
         return s_.turbulence_->findField(name);
     }
+    bool compressible() const override { return s_.compressible_; }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -181,7 +186,11 @@ private:
 };
 
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
-    : log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
+    : IncompressibleSolver(caseDir, log, algorithm, false) {}
+
+IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                                           bool compressible)
+    : compressible_(compressible), log_(log), algorithm_(algorithm), case_(caseDir), schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
@@ -255,7 +264,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
     // Pressure reference (OpenFOAM setRefCell).
     const io::Dictionary& fvSol = case_.fvSolution();
-    if (p_->needReference()) {
+    // Transient compressible runs never need a reference level (the
+    // pressure equation has a time derivative).
+    if (p_->needReference() && !(compressible_ && algorithm_ != "SIMPLE")) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         if (ad->found("pRefCell")) {
@@ -295,7 +306,15 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         pRefValue_ = ad->get<scalar>("pRefValue");
     }
 
-    const io::TransportProperties tp = io::readTransportProperties(caseDir);
+    io::TransportProperties tp;
+    if (compressible_) {
+        // The fluid properties come from thermophysicalProperties (read by
+        // the derived solver); the incompressible transport model is a
+        // placeholder that the compressible momentum equation does not use.
+        tp.model = "Newtonian";
+    } else {
+        tp = io::readTransportProperties(caseDir);
+    }
     if (tp.model != "Newtonian" && !models::ViscosityModel::isGeneralisedNewtonian(tp.model)) {
         io::refuse("transportModel", "transport model " + tp.model +
                                          " is not implemented (Newtonian, CrossPowerLaw, BirdCarreau, "
@@ -303,8 +322,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
     nu_ = static_cast<scalar>(tp.nu);
     nuIsField_ = tp.model != "Newtonian";
-    log_ << "Selecting incompressible transport model " << tp.model << "\n";
+    if (!compressible_) log_ << "Selecting incompressible transport model " << tp.model << "\n";
     const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
+    if (compressible_ && turb.simulationType != "laminar" && turb.turbulence)
+        io::refuse("compressibleTurbulence", turb.file + ": " + turb.simulationType + " model " + turb.model +
+                                                 " in a compressible solver is not implemented yet (laminar only; "
+                                                 "compressible RAS models are next on the 0.4 roadmap)");
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     services_ = std::make_unique<SolverServices>(*this);
@@ -324,7 +347,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // The deviatoric stress divergence is always discretised with Gauss
     // linear (div((nuEff*dev2(T(grad(U))))) in OpenFOAM's tutorials).
     if (const io::Dictionary* ds = case_.fvSchemes().findDict("divSchemes")) {
-        for (const char* k : {"div((nuEff*dev2(T(grad(U)))))", "div((nuEff*dev(T(grad(U)))))"}) {
+        for (const char* k :
+             {"div((nuEff*dev2(T(grad(U)))))", "div((nuEff*dev(T(grad(U)))))", "div(((rho*nuEff)*dev2(T(grad(U)))))"}) {
             if (const io::Entry* e = ds->findEntry(k, false, false)) {
                 if (!e->isStream() || io::toString(e->stream()) != "Gauss linear")
                     io::notices().approximated(ds->sourceName(), std::string("divSchemes/") + k,
@@ -426,6 +450,60 @@ void IncompressibleSolver::executeFunctionObjects() {
     if (!functionObjects_ || functionObjects_->empty()) return;
     functionObjects_->execute();
     profileMark("function objects");
+}
+
+int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
+    // Tables go to postProcessing/<name>/<controlDict start time>/ as in
+    // OpenFOAM's -postProcess (probes: the first processed time).
+    const io::ControlDict& control = case_.control();
+    const std::vector<io::TimeDir> all = io::listTimes(case_.dataDir());
+    if (control.startFrom == "latestTime" && !all.empty()) {
+        fileStartTimeName_ = all.back().name;
+    } else if (control.startFrom == "firstTime" && !all.empty()) {
+        fileStartTimeName_ = all.front().name;
+    } else {
+        fileStartTimeName_ = io::timeName(control.startTime, control);
+    }
+    startFunctionObjects();
+    for (std::size_t i = 0; i < times.size(); ++i) {
+        const std::string& t = times[i];
+        if (i > 0) {
+            double value = 0;
+            for (const auto& td : all)
+                if (td.name == t) value = td.value;
+            time_->setTime(value, t);
+            ctx_->registry().setTime(value);
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), t);
+            log_ << "Reading fields of time " << t << "\n";
+            auto load = [&](auto& field, const std::string& name) {
+                using Field = std::remove_reference_t<decltype(field)>;
+                using T = std::remove_reference_t<decltype(field.internalToHost()[0])>;
+                (void)sizeof(Field);
+                const auto tmp = makeVolField<std::remove_const_t<T>>(*ctx_, case_.readField(name, t));
+                field.internal().assign(tmp.internalToHost());
+                field.boundary().assign(tmp.boundaryToHost());
+            };
+            load(*p_, p_->name());
+            load(*U_, U_->name());
+            if (case_.hasField("phi", t)) {
+                const fv::surfaceScalarField f = makeSurfaceField(*ctx_, case_.readField("phi", t));
+                phi_->values().assign(f.toHost());
+            } else {
+                const fv::surfaceScalarField f = fv::fvc::flux(*U_);
+                phi_->values().assign(f.toHost());
+            }
+            for (const char* name : {"nut", "k", "epsilon", "omega", "nuTilda", "f", "v2", "kl", "kt"}) {
+                const fv::volScalarField* f = turbulence_->findField(name);
+                if (f && case_.hasField(name, t)) load(const_cast<fv::volScalarField&>(*f), name);
+            }
+        }
+        log_ << "\nTime = " << t << "\n\n" << std::flush;
+        time_->forceWrite();
+        if (functionObjects_ && !functionObjects_->empty()) functionObjects_->execute();
+    }
+    endFunctionObjects();
+    reportNotices(false);  // nothing is solved: fvSolution is not read
+    return 0;
 }
 
 void IncompressibleSolver::endFunctionObjects() {

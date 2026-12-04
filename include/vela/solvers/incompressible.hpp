@@ -48,6 +48,12 @@ public:
     void setDeltaT(double dt, bool adjustToWrite = true);
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
+    // Jump to an existing time (post-processing).
+    void setTime(double t, const std::string& name) {
+        t_ = t;
+        name_ = name;
+        ++index_;
+    }
     double endTime() const { return control_.endTime; }
     const io::ControlDict& control() const { return control_; }
 
@@ -78,6 +84,10 @@ public:
 
     // Runs the time / iteration loop to the end. Returns 0 on success.
     virtual int run() = 0;
+    // Runs the controlDict function objects on the fields of each of the
+    // given time directories (the first is the start time the solver was
+    // built at), as write times, without solving (OpenFOAM's -postProcess).
+    int postProcess(const std::vector<std::string>& times);
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
@@ -146,8 +156,19 @@ public:
     std::string num(double x) const;
 
 protected:
+    // Compressible solvers (vela/solvers/compressible.hpp) build on this
+    // set-up: with `compressible`, no transportProperties is read, the
+    // momentum transport is set up by the derived solver, and transient runs
+    // need no pressure reference (OpenFOAM pressureControl).
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         bool compressible);
+    // Compressible solvers: further scalar fields for function objects and
+    // boundary conditions (T, rho, ...).
+    virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+
     class SolverServices;
     class FunctionObjectHost;
+    bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;
@@ -188,6 +209,7 @@ protected:
     std::map<std::string, scalar> residuals_;
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> solverPerf_;
     std::string startTimeName_;
+    std::string fileStartTimeName_;  // postProcessing/<name>/<this>/ for tables
     double startTimeValue_ = 0;
     std::unique_ptr<FunctionObjectHost> foHost_;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;

@@ -110,6 +110,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/solvers/openfoam_validation.sh build "$RUNNER_TEMP/validation"
+      - name: Compressible solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/openfoam_validation.sh build "$RUNNER_TEMP/compressible"
       - name: Function object validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

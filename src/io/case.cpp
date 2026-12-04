@@ -146,9 +146,23 @@ std::vector<TimeDir> listTimes(const std::string& caseDir) {
     return times;
 }
 
+namespace {
+std::string& startTimeOverride() {
+    static std::string name;
+    return name;
+}
+}  // namespace
+
+void setStartTimeOverride(const std::string& name) { startTimeOverride() = name; }
+
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     const auto times = listTimes(caseDir);
     if (times.empty()) throw ParseError(caseDir + ": no time directories found");
+    if (!startTimeOverride().empty()) {
+        for (const auto& t : times)
+            if (t.name == startTimeOverride()) return t;
+        throw ParseError(caseDir + ": no time directory " + startTimeOverride());
+    }
     if (c.startFrom == "firstTime") return times.front();
     if (c.startFrom == "latestTime") return times.back();
     if (c.startFrom != "startTime") throw ParseError(caseDir + ": unknown startFrom '" + c.startFrom + "'");

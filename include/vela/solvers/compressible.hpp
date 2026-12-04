@@ -1,0 +1,149 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Pressure-based compressible solvers reading OpenFOAM cases:
+//   RhoSimpleSolver  steady SIMPLE / SIMPLEC     (rhoSimpleFoam equivalent)
+//   RhoPimpleSolver  transient PISO / PIMPLE     (rhoPimpleFoam equivalent)
+// with the energy equation in sensible enthalpy or internal energy, the
+// thermophysical models of vela/thermo/fluid_thermo.hpp, the transonic
+// formulation and OpenFOAM's pressure limits (pressureControl). phi is the
+// mass flux. They share the case set-up, time control, logging and
+// function objects of the incompressible solvers.
+
+#include <memory>
+#include <string>
+
+#include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
+
+namespace vela::solvers {
+
+// Old-time levels of a field as OpenFOAM keeps them: the old level is
+// created by its first use (a copy of the field then), shifted at each new
+// time step, and the old-old level is created by its first use (a copy of
+// the old level), then shifted too.
+template <class T>
+struct TimeLevels {
+    Array<T> c0, b0, c00, b00;  // cells and boundary faces
+    bool has0 = false, has00 = false;
+    // First use of the old level: copy the current values.
+    void ensure0(const Array<T>& c, const Array<T>& b) {
+        if (has0) return;
+        c0 = c.clone();
+        b0 = b.clone();
+        has0 = true;
+    }
+    void ensure00() {
+        if (has00) return;
+        c00 = c0.clone();
+        b00 = b0.clone();
+        has00 = true;
+    }
+    // New time step (the field as it is now becomes the old level).
+    void advance(const Array<T>& c, const Array<T>& b) {
+        if (!has0) return;
+        if (has00) {
+            c00 = std::move(c0);
+            b00 = std::move(b0);
+        }
+        c0 = c.clone();
+        b0 = b.clone();
+    }
+};
+
+// Coefficients of the Euler / backward time derivative of the current step:
+// ddt(x) = rDt*(c*x - c0*x0 + c00*x00). Euler: c = c0 = 1, c00 = 0.
+struct DdtCoeffs {
+    scalar rDt = 0, c = 1, c0 = 1, c00 = 0;
+    bool backward = false;
+};
+
+class CompressibleSolver : public IncompressibleSolver {
+public:
+    CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
+    ~CompressibleSolver() override;
+
+    thermo::FluidThermo& thermo() { return *thermo_; }
+    const thermo::FluidThermo& thermo() const { return *thermo_; }
+    const fv::volScalarField& rho() const { return *rho_; }
+    const fv::volScalarField& T() const { return thermo_->T(); }
+
+    // Algorithm building blocks. Public because nvcc does not allow device
+    // lambdas inside private or protected member functions.
+
+    DdtCoeffs ddtCoeffs() const;
+    // rho = thermo.rho() (cells and boundary faces).
+    void rhoFromThermo();
+    // K = 0.5 |U|^2 (cells and boundary faces).
+    void updateK();
+    // ddt(rho, U) + div(phi, U) + divDevRhoReff(U), relaxed.
+    std::unique_ptr<fv::fvVectorMatrix> assembleMomentumRho(bool finalIter);
+    // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
+    // by thermo.correct().
+    void solveEnergy(bool finalIter);
+    // Pressure corrector (pEqn.H / pcEqn.H).
+    void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
+    void solveContinuity();
+    // - div((rho*nuEff)*dev2(T(grad(U)))) - laplacian(rho*nuEff, U) with
+    // nuEff = mu/rho (laminar).
+    fv::fvVectorMatrix divDevRhoReff();
+    // OpenFOAM adjustPhi on the mass flux; returns p.needReference().
+    bool adjustMassFlux(fv::surfaceScalarField& phiHbyA);
+    // OpenFOAM pressureControl::limit; returns true if limits are set.
+    bool limitPressure();
+    // Explicit relaxation of a field towards its previous iterate, cells
+    // and boundary faces (OpenFOAM GeometricField::relax).
+    static void relaxField(fv::volScalarField& f, const Array<scalar>& prevC, const Array<scalar>& prevB, scalar alpha);
+    // Start of a time step / SIMPLE iteration: old-time levels and the
+    // previous iterates of the relaxed fields.
+    void storeOldTimesRho();
+    void storePrevIterRho();
+    void courantNumberRho(scalar& mean, scalar& max) const;
+    void writeFieldsRho();
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    const io::Dictionary& algorithmDict() const;
+
+    bool transient_ = false;
+    std::unique_ptr<thermo::FluidThermo> thermo_;
+    io::FieldData rhoData_;
+    bool rhoFromFile_ = false;
+    std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
+    // Old-time levels (transient runs).
+    TimeLevels<scalar> rho0_, K0_, he0_, p0_;
+    TimeLevels<Vec3> U0_;
+    Array<scalar> phi0_, phi00_;
+    bool hasPhi0_ = false, hasPhi00_ = false;
+    // Previous iterates (field relaxation).
+    Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
+    // pressureControl.
+    bool limitMaxP_ = false, limitMinP_ = false;
+    scalar pMax_ = 0, pMin_ = 0;
+    // PIMPLE rhoMin / rhoMax (heRhoThermo density clipping).
+    scalar rhoMin_ = 0, rhoMax_ = 0;
+    scalar initialMass_ = 0;
+    bool transonic_ = false;
+};
+
+class RhoSimpleSolver : public CompressibleSolver {
+public:
+    RhoSimpleSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void iterate();
+    bool converged() const;
+};
+
+class RhoPimpleSolver : public CompressibleSolver {
+public:
+    RhoPimpleSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void step();
+
+private:
+    void setDeltaT(bool initial);
+};
+
+}  // namespace vela::solvers

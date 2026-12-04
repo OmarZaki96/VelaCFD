@@ -10,6 +10,8 @@ namespace vela {
 
 namespace {
 constexpr scalar vSmall = std::numeric_limits<scalar>::min() * 1e3;
+// OpenFOAM ROOTVSMALL (1e-150 in double; 1e-18 in single).
+constexpr scalar rootVSmall = sizeof(scalar) == 8 ? scalar(1e-150) : scalar(1e-18);
 constexpr scalar pi = 3.14159265358979323846;
 }  // namespace
 
@@ -22,40 +24,45 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     g.cellCentres.assign(nC, Vec3{});
     g.cellVolumes.assign(nC, 0);
 
-    // Faces: triangles fanned around the vertex average (OpenFOAM
-    // primitiveMeshFaceCentresAndAreas). Triangles are exact.
+    // Faces: triangles fanned around the vertex average, each weighted by
+    // its area, and exact for triangles (OpenFOAM
+    // primitiveMeshFaceCentresAndAreas). The operations and their order
+    // follow OpenFOAM v1912 so that the geometry agrees to the last bit
+    // (checked against its writeCellCentres/writeCellVolumes output):
+    // gradients of nearly uniform fields are differences of these values,
+    // and their round-off decides the TVD limiters where the field is flat.
     for (label f = 0; f < nF; ++f) {
         const label n = mesh.faceSize(f);
         const label* v = mesh.face(f);
         if (n == 3) {
             const Vec3 &a = mesh.points[v[0]], &b = mesh.points[v[1]], &c = mesh.points[v[2]];
-            g.faceCentres[f] = (a + b + c) / scalar(3);
+            g.faceCentres[f] = (scalar(1) / scalar(3)) * (a + b + c);
             g.faceAreas[f] = scalar(0.5) * cross(b - a, c - a);
             continue;
         }
-        Vec3 est{};
-        for (label k = 0; k < n; ++k) est += mesh.points[v[k]];
+        Vec3 est = mesh.points[v[0]];
+        for (label k = 1; k < n; ++k) est += mesh.points[v[k]];
         est /= scalar(n);
 
-        Vec3 sumN{}, sumNc{};
+        Vec3 sumN{}, sumAc{};
         scalar sumA = 0;
-        // Reference normal for orienting triangle areas.
-        for (label k = 0; k < n; ++k) {
-            const Vec3& p = mesh.points[v[k]];
-            const Vec3& q = mesh.points[v[(k + 1) % n]];
-            sumN += cross(q - p, est - p);
-        }
         for (label k = 0; k < n; ++k) {
             const Vec3& p = mesh.points[v[k]];
             const Vec3& q = mesh.points[v[(k + 1) % n]];
             const Vec3 c = p + q + est;
             const Vec3 nTri = cross(q - p, est - p);
-            const scalar a = dot(nTri, sumN);  // signed, weighted by orientation
+            const scalar a = mag(nTri);
+            sumN += nTri;
             sumA += a;
-            sumNc += a * c;
+            sumAc += a * c;
         }
-        g.faceAreas[f] = scalar(0.5) * sumN;
-        g.faceCentres[f] = (std::abs(sumA) < vSmall) ? est : sumNc / (scalar(3) * sumA);
+        if (sumA < rootVSmall) {
+            g.faceCentres[f] = est;
+            g.faceAreas[f] = Vec3{};
+        } else {
+            g.faceCentres[f] = ((scalar(1) / scalar(3)) * sumAc) / sumA;
+            g.faceAreas[f] = scalar(0.5) * sumN;
+        }
     }
 
     // Cells: pyramids from each face to the face-centre average
@@ -91,7 +98,7 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
         } else {
             g.cellCentres[c] = cEst[c];
         }
-        g.cellVolumes[c] /= scalar(3);
+        g.cellVolumes[c] *= scalar(1) / scalar(3);
     }
     return g;
 }
