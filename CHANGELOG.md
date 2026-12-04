@@ -96,6 +96,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   against OpenFOAM v1912 (steady, transient and adaptive cases to 2e-12,
   identical time steps) with must-fail controls and a determinism gate.
   Fluid regions are refused until the buoyant solvers land.
+- `rhoCentralFoam` cases with turbulence (every RAS and LES model of the
+  compressible solvers: muEff = mu + rho*nut, alphaEff with alphat and its
+  wall functions, the model corrected at the end of each step), validated
+  against OpenFOAM v1912 on a turbulent forwardStep (kOmegaSST, kEpsilon,
+  SpalartAllmaras, LES kEqn; 1e-11..6e-8). As in OpenFOAM, fvOptions there
+  act only on the model equations and MRFProperties is not read.
 - `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
   `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
   function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on

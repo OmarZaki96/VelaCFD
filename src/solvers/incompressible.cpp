@@ -354,7 +354,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         fv::OptionsHost{*ctx_, pm, case_.meshExtras(), caseDir, t0.name, log_, [this] { return time_->value(); },
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
     optionsHost_->region = setup.region;
-    mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_);
+    // rhoCentralFoam creates no MRF zones (OpenFOAM v1912 never reads
+    // MRFProperties there).
+    mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_, algorithm_ != "central");
     fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
 
     // The deviatoric stress divergence is always discretised with Gauss
