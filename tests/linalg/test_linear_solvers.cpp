@@ -368,8 +368,39 @@ void testSolveComponents() {
     }
 }
 
+// krylovAcceleration: PCG preconditioned by GAMG on symmetric matrices
+// (fewer iterations than GAMG alone), GAMG on asymmetric ones.
+void testKrylovAcceleration() {
+    std::printf("GAMG with krylovAcceleration:\n");
+    auto p = makeProblem(20, true, 0, 10);
+    label itGamg = 0;
+    for (label nV : {0, 1, 2}) {
+        SolverControls c;
+        c.solver = "GAMG";
+        c.smoother = "GaussSeidel";
+        c.tolerance = test::tol(1e-10, 1e-5);
+        c.krylovAcceleration = nV > 0;
+        c.nVcycles = std::max<label>(nV, 1);
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged);
+        CHECK(perf.solverName == (nV > 0 ? "GAMGPCG" : "GAMG"));
+        if (nV == 0) itGamg = perf.nIterations;
+        if (nV == 1) CHECK(perf.nIterations < itGamg);
+    }
+    auto q = makeProblem(16, true, 0.6);
+    SolverControls c;
+    c.solver = "GAMG";
+    c.tolerance = test::tol(1e-10, 1e-5);
+    c.krylovAcceleration = true;
+    SolverPerformance perf;
+    CHECK(solveAndCheck(*q, c, false, perf) < test::tol(1e-6, 2e-2));
+    CHECK(perf.converged && perf.solverName == "GAMG");
+}
+
 void run() {
     testSymmetric();
+    testKrylovAcceleration();
     testRelTolAndMaxIter();
     testSingularNeumann();
     testAsymmetric();
