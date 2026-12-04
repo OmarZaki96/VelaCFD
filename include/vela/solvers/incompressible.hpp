@@ -134,7 +134,7 @@ public:
 
     void storeOldTimes();
     // Crank-Nicolson history of the pressure equation's flux correction
-    // (once per step).
+    // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
     void storePrevIter();
     void courantNumber(scalar& mean, scalar& max) const;

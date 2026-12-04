@@ -105,6 +105,13 @@ behaviour). Not supported: `porosity`, `directForceDensity`, force bins
 (`binData` with `nBin` > 1); they stop the run with an error. `writeFields
 yes` is reported as ignored.
 
+In the compressible solvers (rhoSimpleFoam, rhoPimpleFoam) the pressure is
+in Pa and the viscous stress is the compressible model's devRhoReff, as in
+OpenFOAM v1912: the pressure force is (p - pRef) Sf and the viscous force
+Sf & (-rho (nut + mu/rho) dev(twoSymm(grad(U)))). `rho` may name the
+density field or `rhoInf`; `forceCoeffs` always takes `rhoInf` for the
+dynamic pressure 0.5 rhoInf magUInf^2, so it needs `rhoInf` either way.
+
 ## scalarTransport
 
 Solves ddt(s) + div(phi, s) - laplacian(D, s) = 0 after each time step
@@ -117,6 +124,11 @@ from the previous time step, as in OpenFOAM. Schemes are
 `ddt(<schemesField>)`; the solver is `fvSolution/solvers/<schemesField>`,
 and `relaxationFactors/equations/<schemesField>` relaxes the equation.
 `resetOnStartUp` is honoured. `fvOptions` sources are not supported yet.
+
+In the compressible solvers phi is the mass flux and the equation is
+ddt(rho, s) + div(phi, s) - laplacian(D, s) = 0 with D = `alphaD` mu +
+`alphaDt` rho nut (OpenFOAM's mu + mut); the time scheme is
+`ddt(rho,<field>)`.
 
 ## solverInfo and residuals
 
@@ -132,8 +144,9 @@ so read the columns by name.
 
 `yPlus` works on all wall patches. Where `nut` has a wall function it uses
 that function's y+: Cmu^0.25 y sqrt(k)/nu for `nutkWallFunction`, y
-u_tau/nu with u_tau = sqrt((nut_w + nu) |snGrad(U)|) for
-`nutUBlendedWallFunction`; elsewhere (laminar runs, other nut conditions)
+u_tau/nu with u_tau iterated from sqrt((nut_w + nu) |snGrad(U)|) by the
+wall function's own law for `nutUBlendedWallFunction` and
+`nutUSpaldingWallFunction`; elsewhere (laminar runs, other nut conditions)
 y sqrt(nuEff |snGrad(U)|)/nu. y is the near-wall distance used by the wall
 functions. `yPlus.dat` holds the minimum, maximum and arithmetic mean per
 patch.
@@ -490,6 +503,7 @@ and compares every output:
 | pitzDaily | wallShearStress field | 2.1e-11 |
 | compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
 | compressible cavity (laminar h and e, kOmegaSST) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
+| compressible cavity, laminar and kOmegaSST (heated walls, nutUSpaldingWallFunction, alphatJayatillekeWallFunction) | forces, forceCoeffs (rho field, pRef), scalarTransport (mass flux, alphaD/alphaDt), yPlus, alphat on the walls | 1.0e-07 |
 | pitzDaily | scalarTransport field (limitedLinear) | 9.7e-10 |
 | pitzDaily | solverInfo initial residuals | 3.3e-10 |
 | cavity | force.dat, moment.dat, coefficient.dat | 1.6e-10 |

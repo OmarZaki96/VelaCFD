@@ -662,7 +662,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "epsilonWallFunction" ||
         t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
-        t == "compressible::alphatWallFunction") {
+        t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);

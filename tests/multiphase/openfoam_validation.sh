@@ -13,6 +13,10 @@
 #   damBreakPimple       momentum predictor, 2 outer correctors, 2 alpha
 #                        sub-cycles, alphaApplyPrevCorr
 #   damBreakClosed       closed tank (p_rgh needs a reference level)
+#   damBreakCN, damBreakCNExplicit
+#                        Crank-Nicolson ddt(alpha) (MULESCorr and explicit)
+#   damBreakCNFull       Crank-Nicolson for every ddt term (default)
+#   damBreakCNMomentum   Crank-Nicolson ddt(rho,U) and ddt(U), Euler alpha
 #   damBreakPorosity     explicitPorositySource (DarcyForchheimer, rotated
 #                        axes) on a cellZone: fvOptions(rho, U)
 #   damBreakSources      vectorSemiImplicitSource on a cellZone and
@@ -136,6 +140,32 @@ fd -entry "solvers/$alphaKey/alphaApplyPrevCorr" -add yes "$c/system/fvSolution"
 fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }' \
     "$c/system/fvSolution"
 cases+=("damBreakPimple 0.03")
+
+# Crank-Nicolson off-centring of the alpha equation (ddt(alpha)
+# CrankNicolson 0.9; the momentum equation stays Euler), semi-implicit and
+# explicit MULES.
+c="$WORK/damBreakCN"
+damBreak "$c" 0.05 0.001 no 0.05
+fd -entry 'ddtSchemes/ddt(alpha)' -add 'CrankNicolson 0.9' "$c/system/fvSchemes"
+cases+=("damBreakCN 0.05")
+c="$WORK/damBreakCNExplicit"
+damBreak "$c" 0.03 0.001 no 0.03
+fd -entry 'ddtSchemes/ddt(alpha)' -add 'CrankNicolson 0.5' "$c/system/fvSchemes"
+fd -entry "solvers/$alphaKey/MULESCorr" -set no "$c/system/fvSolution"
+fd -entry "solvers/$alphaKey/nAlphaSubCycles" -set 1 "$c/system/fvSolution"
+cases+=("damBreakCNExplicit 0.03")
+# Crank-Nicolson everywhere (default CrankNicolson 0.9): alpha, the
+# momentum ddt(rho,U), the pressure flux correction ddt(U) and the
+# end-of-step alpha flux. And Crank-Nicolson momentum alone.
+c="$WORK/damBreakCNFull"
+damBreak "$c" 0.05 0.001 no 0.05
+fd -entry 'ddtSchemes/default' -set 'CrankNicolson 0.9' "$c/system/fvSchemes"
+cases+=("damBreakCNFull 0.05")
+c="$WORK/damBreakCNMomentum"
+damBreak "$c" 0.05 0.001 no 0.05
+fd -entry 'ddtSchemes/ddt(rho,U)' -add 'CrankNicolson 0.7' "$c/system/fvSchemes"
+fd -entry 'ddtSchemes/ddt(U)' -add 'CrankNicolson 0.7' "$c/system/fvSchemes"
+cases+=("damBreakCNMomentum 0.05")
 
 # Closed tank: the atmosphere becomes a wall, so p_rgh has no fixed level.
 c="$WORK/damBreakClosed"

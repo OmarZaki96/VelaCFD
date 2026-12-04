@@ -177,6 +177,9 @@ public:
     }
     bool compressible() const override { return s_.compressible_; }
     const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
+    const fv::volScalarField* rho() const override { return s_.densityField(); }
+    const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -375,10 +378,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             }
         }
     }
-    // Face interpolation of cell fields (rAU, HbyA, ...) is always linear.
+    // Face interpolation of cell fields (rAU, HbyA, ...) is always linear;
+    // the density-based solver reads its reconstruct(...) schemes itself.
     if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
         for (const io::Entry* e : is->entries()) {
             e->markUsed();
+            if (algorithm_ == "central" && e->keyword().rfind("reconstruct(", 0) == 0) continue;
             if (!e->isStream() || io::toString(e->stream()) != "linear")
                 io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
                                            "face interpolation is always linear");
@@ -667,38 +672,44 @@ static void zeroedArray(Array<T>& a, label n) {
 }
 
 void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
-    // The flux correction keeps its own Crank-Nicolson history of U and phi
-    // (OpenFOAM writes it as ddtCorrDdt0(U) and ddtCorrDdt0(phi)), updated
-    // once per step:
-    //   c(U)   = (1 - psi) a (U0 - U00)/dt0     + psi^2 c(U),   a = 1 after the first step, else 1 + psi
-    //   c(phi) = (1 - psi) (1 + psi) (phi0 - phi00)/dt0 + psi^2 c(phi), from the third step on.
+    // The flux correction keeps its own Crank-Nicolson time derivatives of
+    // U and phi (OpenFOAM's ddtCorrDdt0(U) and ddtCorrDdt0(phi)). They start
+    // at zero in the first step and, from the second step on, are advanced
+    // on every call (every pressure corrector), not once per step:
+    //   D = c0 (X0 - X00)/dt0 - psi D,   c0 = 1 in the second step, else 1 + psi.
+    // In the second step phi's old-old level is a copy of its old level, so
+    // D(phi) stays zero until the third step; U's old-old level is the
+    // initial field.
     const fv::volVectorField& U = *U_;
-    if (cnCorrIndex_ == U.timeIndex()) return;
-    ++cnCorrSteps_;
-    cnCorrIndex_ = U.timeIndex();
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces(), nf = ctx_->nFaces();
-    if (cnCorrSteps_ == 1 || dt0 <= 0) {
-        zeroedArray(cnCorrU_, nc);
-        zeroedArray(cnCorrUB_, nb);
-        zeroedArray(cnCorrPhi_, nf);
-        return;
+    if (cnCorrIndex_ != U.timeIndex()) {
+        ++cnCorrSteps_;
+        cnCorrIndex_ = U.timeIndex();
+        if (cnCorrSteps_ == 1) {
+            zeroedArray(cnCorrU_, nc);
+            zeroedArray(cnCorrUB_, nb);
+            zeroedArray(cnCorrPhi_, nf);
+        }
     }
-    const scalar a = cnCorrSteps_ == 2 ? scalar(1) : 1 + psi;
-    const scalar cu = (1 - psi) * a / dt0, cp = (1 - psi) * (1 + psi) / dt0, keep = psi * psi;
+    if (cnCorrSteps_ == 1) return;
+    const scalar c = dt0 > 0 ? (cnCorrSteps_ == 2 ? scalar(1) : 1 + psi) / dt0 : scalar(0);
+    const scalar keep = -psi;
     {
         Vec3* d = cnCorrU_.data();
         const Vec3* o = U.oldTime().data();
         const Vec3* oo = U.oldOldTime().data();
-        parallel_for(nc, VELA_LAMBDA(label i) { d[i] = cu * (o[i] - oo[i]) + keep * d[i]; });
+        parallel_for(nc, VELA_LAMBDA(label i) { d[i] = c * (o[i] - oo[i]) + keep * d[i]; });
         Vec3* db = cnCorrUB_.data();
         const Vec3* ob = U.oldTimeBoundary().data();
         const Vec3* oob = U.oldOldTimeBoundary().data();
-        parallel_for(nb, VELA_LAMBDA(label i) { db[i] = cu * (ob[i] - oob[i]) + keep * db[i]; });
+        parallel_for(nb, VELA_LAMBDA(label i) { db[i] = c * (ob[i] - oob[i]) + keep * db[i]; });
     }
-    if (cnCorrSteps_ >= 3 && nOldPhi_ >= 2) {
+    {
+        const bool real = cnCorrSteps_ >= 3 && nOldPhi_ >= 2;
+        const scalar cp = real ? c : scalar(0);
         scalar* d = cnCorrPhi_.data();
         const scalar* o = phiOld_.data();
-        const scalar* oo = phiOldOld_.data();
+        const scalar* oo = real ? phiOldOld_.data() : o;
         parallel_for(nf, VELA_LAMBDA(label f) { d[f] = cp * (o[f] - oo[f]) + keep * d[f]; });
     }
 }
@@ -849,10 +860,6 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         const Vec3* d0b = nullptr;
         const scalar* pd0 = nullptr;
         if (cn) {
-            io::notices().approximated(case_.fvSchemes().sourceName(), "ddtSchemes (CrankNicolson)",
-                                       "the pressure equation's flux correction (ddtCorr) under Crank-Nicolson is "
-                                       "VelaCFD's own form; transient fields differ from OpenFOAM's by about 1e-4 "
-                                       "(relative) on the cavity, the ddt terms themselves are identical");
             advanceDdtCorrCrankNicolson(ddtU.psi, dt0);
             cnCoef = cnCorrSteps_ == 1 ? scalar(1) : 1 + ddtU.psi;
             cnOff = cnCorrSteps_ == 1 ? scalar(0) : ddtU.psi;

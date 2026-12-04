@@ -68,8 +68,7 @@ Boundary conditions and schemes:
   `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet`.
 - `vanAlbada` and the `V` (vector-limited) forms of the limited schemes;
-  `CrankNicolson` time stepping (its pressure flux correction is
-  approximated).
+  `CrankNicolson` time stepping.
 
 Function objects (`functions` in `controlDict`, written to `postProcessing/`
 in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
@@ -135,8 +134,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 ## 0.6: high-speed compressible flow
 
-- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes), JANAF
-  thermodynamics, local time stepping.
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): laminar and
+  inviscid done; next turbulence, fvOptions, wedge and `waveTransmissive`
+  patches, JANAF thermodynamics, local time stepping.
 
 ## Later
 

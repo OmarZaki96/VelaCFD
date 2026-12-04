@@ -13,7 +13,7 @@
 #   3. The reconstructed VelaCFD fields must match OpenFOAM's parallel run and
 #      VelaCFD's serial run (tight linear-solver tolerances, 1e-6 relative).
 #      (pitzDailyKEpsilon: OpenFOAM's serial run, see the case below.)
-#   4. Must-fail control: nu changed by 0.1% in the VelaCFD copy must FAIL
+#   4. Must-fail control: nu (compressible: mu) changed by 0.1% in the VelaCFD copy must FAIL
 #      the comparison with OpenFOAM.
 # A determinism gate runs one decomposed case twice with binary output and
 # requires identical bytes in every processor directory; its control changes
@@ -217,6 +217,21 @@ c9="$WORK/pipeCyclicRotationalSST"
 pipeCase "$c9" cyclic "" sst
 cases+=("pipeCyclicRotationalSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 
+# Density-based solver: the rhoCentralFoam forwardStep tutorial with a
+# viscosity (directed interpolation and the implicit viscous corrections
+# across processor boundaries), to t = 0.05 (see
+# tests/compressible/rho_central_validation.sh).
+c6="$WORK/forwardStepViscous"
+newCase "$TUT/compressible/rhoCentralFoam/forwardStep" "$c6"
+fd -entry mixture/transport/mu -set 5e-3 "$c6/constant/thermophysicalProperties"
+for k in U e; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$c6/system/fvSolution"
+done
+fd -entry writePrecision -set 12 "$c6/system/controlDict"
+fd -entry endTime -set 0.05 "$c6/system/controlDict"
+fd -entry writeInterval -set 0.05 "$c6/system/controlDict"
+cases+=("forwardStepViscous rhoCentralFoam 0.05 2_2_1 4 U p T rho")
 # Two-phase (interFoam) cases: the laminar damBreak cut through the water
 # column and the interface, its RAS variant (kEpsilon, wall functions), and
 # capillaryRise, whose contact-angle walls and interface are split between
@@ -368,12 +383,14 @@ for entry in "${cases[@]}"; do
     # Must-fail control.
     if [ "$ofSolver" = interFoam ]; then
         python3 "$HERE/../multiphase/perturb_phase.py" "$vc" water nu 1.001 > /dev/null
+    elif [ -f "$vc/constant/thermophysicalProperties" ]; then
+        python3 "$HERE/../compressible/perturb_mu.py" "$vc" 1.001
     else
         python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
     fi
     if velaParallel "$vc" "$n" && reconstruct "$vc"; then
         if python3 "$SOLVERS/compare_fields.py" "$vc/$t" "$ref/$t" 1e-6 $fields > "$vc/compare.txt"; then
-            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in nu"
+            echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the viscosity"
             cat "$vc/compare.txt"; fail=1
         else
             echo "  must-fail control: detected (as required)"

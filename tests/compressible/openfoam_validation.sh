@@ -19,7 +19,10 @@
 #     hePsiThermo, sensible enthalpy, the non-transonic SIMPLE corrector and
 #     field relaxation of p and rho;
 #   - turbulent flow: squareBend with its k-epsilon model and the compressible
-#     cavity tutorial with k-omega SST (wall functions, alphat).
+#     cavity tutorial with k-omega SST (wall functions, alphat), also with
+#     heated walls and compressible::alphatJayatillekeWallFunction;
+#   - Crank-Nicolson time derivatives on the cavities, and local time
+#     stepping (localEuler) on the angledDuctLTS tutorial.
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -323,6 +326,68 @@ done
 fd -entry 'divSchemes/div(phi,nuTilda)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|nuTilda)/g' "$c/system/fvSolution"
 cases+=("cavitySpalartAllmaras rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+
+# compressible::alphatJayatillekeWallFunction: the k-omega SST cavity with
+# a 30 m/s lid (wall y+ 4..15), side walls at 350 K and the lid at 250 K,
+# so that heat flows through walls on both sides of the thermal sublayer
+# edge; nutkWallFunction on the side walls, nutUSpaldingWallFunction on
+# the lid (y+ from its iterated u_tau).
+c="$WORK/cavityJayatilleke"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry boundaryField/movingWall/value -set 'uniform (30 0 0)' "$c/0/U"
+fd -entry boundaryField/fixedWalls -set '{ type fixedValue; value uniform 350; }' "$c/0/T"
+fd -entry boundaryField/movingWall -set '{ type fixedValue; value uniform 250; }' "$c/0/T"
+fd -entry boundaryField/movingWall -set '{ type nutUSpaldingWallFunction; value uniform 0; }' "$c/0/nut"
+for w in movingWall fixedWalls; do
+    fd -entry "boundaryField/$w" -set '{ type compressible::alphatJayatillekeWallFunction; Prt 0.85; value uniform 0; }' \
+        "$c/0/alphat"
+done
+fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("cavityJayatilleke rhoPimpleFoam 0.02 U p T rho phi k omega nut alphat")
+
+# Crank-Nicolson time derivatives (CrankNicolson 0.9 for every term) on
+# the k-omega SST cavity, and CrankNicolson 0.7 on the internal-energy
+# cavity with three outer correctors and the consistent corrector.
+c="$WORK/cavityCrankNicolson"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+cases+=("cavityCrankNicolson rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavityECrankNicolson"
+newCase "$WORK/cavityE" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.7" "$c/system/fvSchemes"
+cases+=("cavityECrankNicolson rhoPimpleFoam 0.05 U p T rho phi")
+
+# Local time stepping (ddt localEuler, rDeltaT from maxCo with smoothing and
+# damping): the angledDuctLTS tutorial (k-epsilon, explicit porosity), 20
+# iterations, with its fluxCorrectedVelocity outlet replaced by inletOutlet
+# (its stored value, which OpenFOAM keeps until the first update, set to the
+# value VelaCFD starts from), and a transonic variant with rDeltaT damping
+# and maxDeltaT active.
+c="$WORK/ductLTS"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/angledDuctLTS" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+fd -entry boundaryField/outlet -set '{ type inletOutlet; inletValue uniform (0 0 0); value uniform (47.8 0 0); }' "$c/0/U"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+tight "$c" p pFinal '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'
+for k in '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'; do
+    fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+    fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+    fd -entry "solvers/$k/smoother" -remove "$c/system/fvSolution" || true
+done
+cases+=("ductLTS rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
+c="$WORK/ductLTSTransonic"
+newCase "$WORK/ductLTS" "$c"
+for k in p pFinal; do
+    fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+    fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+done
+fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
 
 # LES and DES models on the cavity (cube-root-volume delta).
 lesCase() {  # source-case name model
