@@ -3,11 +3,13 @@
 #include "vela/parallel/comm.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <stdexcept>
 
 #include "vela/core/distributed.hpp"
+#include "vela/core/memory.hpp"
 
 #ifdef VELA_ENABLE_MPI
 #define OMPI_SKIP_MPICXX 1
@@ -21,6 +23,20 @@
 namespace vela::parallel {
 
 namespace {
+
+// Charges the wall time of an MPI call to execCounters().mpiSeconds.
+class MpiTimer {
+public:
+    MpiTimer() : t0_(std::chrono::steady_clock::now()) {}
+    ~MpiTimer() {
+        execCounters().mpiSeconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
+    }
+    MpiTimer(const MpiTimer&) = delete;
+    MpiTimer& operator=(const MpiTimer&) = delete;
+
+private:
+    std::chrono::steady_clock::time_point t0_;
+};
 
 struct State {
     bool active = false;
@@ -53,6 +69,8 @@ bool detectCudaAware() {
 template <class T>
 void gatherAll(const T* local, int n, std::vector<T>& all, MPI_Datatype type) {
     all.resize(static_cast<std::size_t>(n) * static_cast<std::size_t>(state().size));
+    ++execCounters().mpiCollectives;
+    MpiTimer timer;
     MPI_Allgather(local, n, type, all.data(), n, type, MPI_COMM_WORLD);
 }
 #endif
@@ -176,6 +194,8 @@ long long sum(long long local) {
 #ifdef VELA_ENABLE_MPI
     if (state().size <= 1) return local;
     long long out = 0;
+    ++execCounters().mpiCollectives;
+    MpiTimer timer;
     MPI_Allreduce(&local, &out, 1, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);  // integers: exact
     return out;
 #else
@@ -205,6 +225,8 @@ std::vector<scalar> allGatherv(const std::vector<scalar>& local, std::vector<int
         std::vector<int> displ(cnt.size(), 0);
         for (std::size_t r = 1; r < cnt.size(); ++r) displ[r] = displ[r - 1] + cnt[r - 1];
         std::vector<scalar> all(static_cast<std::size_t>(displ.back() + cnt.back()));
+        ++execCounters().mpiCollectives;
+        MpiTimer timer;
         MPI_Allgatherv(local.data(), n, scalarType(), all.data(), cnt.data(), displ.data(), scalarType(),
                        MPI_COMM_WORLD);
         if (counts) *counts = cnt;
@@ -286,6 +308,7 @@ void Exchange::waitAll() {
     std::vector<MPI_Request> reqs;
     reqs.reserve(requests_.size());
     for (void* r : requests_) reqs.push_back(*static_cast<MPI_Request*>(r));
+    MpiTimer timer;
     MPI_Waitall(static_cast<int>(reqs.size()), reqs.data(), MPI_STATUSES_IGNORE);
     for (void* r : requests_) delete static_cast<MPI_Request*>(r);
 #endif

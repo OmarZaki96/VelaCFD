@@ -203,6 +203,8 @@ protected:
         double seconds = 0;
         long long kernels = 0, graphs = 0, hostReductions = 0;
         long long copiesIn = 0, copiesOut = 0, bytesIn = 0, bytesOut = 0, allocations = 0;
+        long long mpiCollectives = 0, haloExchanges = 0;
+        double mpiSeconds = 0;
     };
     std::vector<Phase> phases_;
     // Counter values at the last profile mark.

@@ -36,9 +36,9 @@ for c in /opt/vm/cases/*/; do
     [ "$np" -gt 0 ] || continue
     echo "== $name: $np processes" | tee -a "$out/summary.txt"
     s=/tmp/serial-$name; rm -rf "$s"; cp -r "$c" "$s"; rm -rf "$s"/processor*
-    (cd "$c" && timeout 1800 $MPIRUN -np "$np" /opt/vm/bin/vela -parallel > "$out/$name.parallel.log" 2>&1) ||
+    (cd "$c" && timeout 1800 $MPIRUN -np "$np" -x VELA_PROFILE=1 /opt/vm/bin/vela -parallel > "$out/$name.parallel.log" 2>&1) ||
         { echo "  parallel run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel.log"; fail=1; continue; }
-    (cd "$s" && timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
+    (cd "$s" && VELA_PROFILE=1 timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
         { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
     if command -v python3 >/dev/null; then
         python3 /tmp/compare_decomposed.py "$c" "$s" 1e-6 U p k epsilon nut 2>&1 | tee -a "$out/summary.txt" ||
@@ -48,6 +48,9 @@ for c in /opt/vm/cases/*/; do
     fi
     grep -h "^Timing\|ExecutionTime" "$out/$name.parallel.log" | tail -2 | sed 's/^/  parallel: /' | tee -a "$out/summary.txt"
     grep -h "^Timing\|ExecutionTime" "$out/$name.serial.log" | tail -2 | sed 's/^/  serial  : /' | tee -a "$out/summary.txt"
+    # Per-phase profile (VELA_PROFILE=1: time, kernels, copies, MPI calls per iteration).
+    sed -n '/^Profile/,/^$/p' "$out/$name.parallel.log" | sed 's/^/  parallel /' | tee -a "$out/summary.txt"
+    sed -n '/^Profile/,/^$/p' "$out/$name.serial.log" | sed 's/^/  serial   /' | tee -a "$out/summary.txt"
     tar -C "$c" -czf "$out/$name-processors.tgz" $(cd "$c" && ls -d processor*) 2>/dev/null || true
 done
 echo "exit $fail" | tee -a "$out/summary.txt"

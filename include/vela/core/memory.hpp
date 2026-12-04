@@ -50,8 +50,12 @@ TransferCounters& transferCounters();
 // Counts of work submitted from the host (for VELA_PROFILE): kernel
 // launches, CUDA graph launches, and reductions the host waits for.
 // Launches recorded into a graph are not counted; the graph launch is.
+// Decomposed runs also count MPI collectives (global reductions, gathers),
+// processor halo exchanges, and the wall time spent inside MPI calls.
 struct ExecCounters {
     long long kernels = 0, graphs = 0, hostReductions = 0;
+    long long mpiCollectives = 0, haloExchanges = 0;
+    double mpiSeconds = 0;
 };
 inline ExecCounters& execCounters() {
     static ExecCounters c;

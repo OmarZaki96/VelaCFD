@@ -208,6 +208,7 @@ void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned
         recv = recvHost_.reserve(bytes);
         if (bytes > 0) mem::copyBackendToHost(sendHost_.p, sendDevice_.data(), bytes);
     }
+    ++execCounters().haloExchanges;
     pending_ = std::make_unique<Exchange>();
     for (const auto& p : patches_) {
         if (p.size == 0) continue;
