@@ -102,15 +102,21 @@ private:
 // written as a field plus min/max per patch in wallShearStress.dat.
 class WallFunctionObject : public FunctionObject {
 public:
-    enum class Kind { yPlus, wallShearStress };
+    enum class Kind { yPlus, wallShearStress, wallHeatFlux };
     WallFunctionObject(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
-    std::string type() const override { return kind_ == Kind::yPlus ? "yPlus" : "wallShearStress"; }
+    std::string type() const override {
+        return kind_ == Kind::yPlus ? "yPlus" : kind_ == Kind::wallShearStress ? "wallShearStress" : "wallHeatFlux";
+    }
     void execute() override;
     void write() override;
 
 private:
     void computeYPlus();
     void computeWallShearStress();
+    void computeWallHeatFlux();
+    // Compressible solvers: the wall kinematic viscosity mu/rho and the
+    // effective dynamic viscosity mu + rho nut, per boundary face.
+    void wallViscosities(std::vector<scalar>& nuW, std::vector<scalar>& muEff) const;
 
     Kind kind_;
     std::vector<label> patches_;
@@ -118,6 +124,7 @@ private:
     std::vector<std::string> nutPatchType_;  // per patch
     std::unique_ptr<fv::volScalarField> yPlus_;
     std::unique_ptr<fv::volVectorField> tau_;
+    std::unique_ptr<fv::volScalarField> q_;  // wallHeatFlux
     bool headerWritten_ = false;
 };
 
@@ -273,6 +280,7 @@ private:
     std::string resultName_, phiName_, UName_, pName_;
     bool total_ = false, coeff_ = false;
     double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
+    bool rhoField_ = false;  // compressible: the dynamic pressure takes the field rho
     Vec3 UInf_{};
 };
 
@@ -287,6 +295,7 @@ private:
 //  Lambda2           minus the middle eigenvalue of S&S + W&W of grad U
 //  flowType          (|symm grad U| - |skew grad U|) / (|symm grad U| + |skew grad U|)
 //  lambVector        (curl U) ^ U
+//  MachNo            Ma = |U| / sqrt(gamma / psi) (compressible solvers)
 //  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
 //  writeCellVolumes  V (0 on patches)
 class FieldOperation : public FunctionObject {
@@ -303,7 +312,8 @@ public:
         cellCentres,
         cellVolumes,
         flowType,
-        lambVector
+        lambVector,
+        MachNo
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -355,7 +365,8 @@ private:
 // volAverage, volIntegrate, min, max (component-wise), CoV and the weighted
 // forms of volume fields over all cells. Writes volFieldValue.dat.
 // PecletNo: the face Peclet number |phi| / (|Sf| nuEff_f deltaCoeff), with
-// nuEff linearly interpolated (surfaceScalarField "Pe").
+// nuEff linearly interpolated (surfaceScalarField "Pe"); compressible
+// solvers: the mass flux over muEff = mu + rho nut.
 class PecletNo : public FunctionObject {
 public:
     PecletNo(Host& host, std::string name, const io::Dictionary& dict);

@@ -311,6 +311,25 @@ DdtCoeffs CompressibleSolver::ddtCoeffs() const {
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
 
+void CompressibleSolver::reloadExtraFields(const std::string& t) {
+    // T of time t, then he, psi, mu, alpha from it (as at the start of a
+    // run); rho read if stored, else from the thermo; K from U.
+    fv::volScalarField& T = thermo_->T();
+    const auto Tt = makeVolField<scalar>(*ctx_, case_.readField(T.name(), t));
+    T.internal().assign(Tt.internalToHost());
+    T.boundary().assign(Tt.boundaryToHost());
+    thermo_->initEnergy();
+    thermo_->calculate(false);
+    if (case_.hasField("rho", t)) {
+        const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", t));
+        rho_->internal().assign(r.internalToHost());
+        rho_->boundary().assign(r.boundaryToHost());
+    } else {
+        rhoFromThermo();
+    }
+    if (K_) updateK();
+}
+
 void CompressibleSolver::updateK() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
     const Vec3* uc = U_->internal().data();

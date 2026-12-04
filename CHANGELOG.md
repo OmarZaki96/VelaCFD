@@ -76,6 +76,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
   (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
   validated against OpenFOAM v1912 serial and decomposed.
+- Function objects in the compressible solvers: `MachNo`, `wallHeatFlux`,
+  and `yPlus` and `wallShearStress` (in Pa), validated against OpenFOAM
+  v1912 on a laminar rhoPimpleFoam cavity with heated walls. `-postProcess`
+  of compressible cases now reads T and rho at every time. `CourantNo`,
+  `PecletNo` and `pressure` use the mass flux and rho there (they were
+  computed as if incompressible), and `-func totalPressureCompressible` is
+  accepted.
 - `flowType`, `lambVector` and `PecletNo` function objects, validated against
   OpenFOAM v1912.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on

@@ -38,6 +38,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `residuals` | `residuals.dat` | initial residual per field component (OpenFOAM.org layout) |
 | `yPlus` | `yPlus` field, `yPlus.dat` | min, max and mean y+ per wall patch |
 | `wallShearStress` | `wallShearStress` field, `wallShearStress.dat` | min and max per patch |
+| `wallHeatFlux` | `wallHeatFlux` field, `wallHeatFlux.dat` | min, max and integral per wall patch (compressible solvers) |
+| `MachNo` | `Ma` field | compressible solvers |
 | `fieldMinMax` | `fieldMinMax.dat` | min and max of each field with their locations |
 | `probes` | one file per field | cell value at each point |
 | `surfaceFieldValue` | `surfaceFieldValue.dat` | sums, averages, integrals, min/max and CoV over a patch |
@@ -138,6 +140,20 @@ patch.
 `wallShearStress` is -(Sf/|Sf|) & devReff = nuEff (n & dev(twoSymm(grad(U))))
 on the wall patches, or on `patches` when given; `wallShearStress.dat`
 holds the component-wise minimum and maximum per patch.
+
+In compressible solvers (rhoSimpleFoam, rhoPimpleFoam) nu is the wall's
+mu/rho and nuEff = mu/rho + nut, and `wallShearStress` is in Pa: (mu + rho
+nut) (n & dev(twoSymm(grad(U)))), as OpenFOAM v1912.
+
+## wallHeatFlux and MachNo (compressible solvers)
+
+`wallHeatFlux` writes the field `wallHeatFlux` (W/m², positive into the
+fluid) = alphaEff snGrad(he) on the wall patches (or `patches`), alphaEff
+the energy variable's diffusivity (alpha = kappa/Cp for the enthalpy,
+Cp/Cv alpha for the internal energy), and `wallHeatFlux.dat` with the
+minimum, maximum and integral (W) per patch. There is no radiation model,
+so `qr` is ignored with a notice. `MachNo` writes `Ma` = |U| / sqrt(gamma
+/ psi) on cells and patches. Both need a compressible solver.
 
 ## fieldMinMax
 
@@ -365,6 +381,12 @@ Fields written at write times, matching OpenFOAM v1912 to round-off:
   `total(p)_coeff`, or `result`. Isentropic modes need a compressible
   solver and are refused.
 
+In the compressible solvers (mass flux phi): `CourantNo` divides |phi| by
+rho; `pressure` writes p itself for `mode static` and p + 0.5 rho |U|^2 for
+`mode total` with `rho rho` (the density field; `rho rhoInf` uses rhoInf);
+`PecletNo` uses mu/rho + nut interpolated to the faces, times rho
+interpolated.
+
 ## Field operations
 
 Each computes a field at execute times, which the function objects after
@@ -446,6 +468,7 @@ these shorthands, matched to OpenFOAM v1912's results:
 | `cellMin(<fields>)`, `cellMax(<fields>)` | volFieldValue `min` / `max` (default fields `U p`) |
 | `minMaxMagnitude(<fields>)`, `minMaxComponents(<fields>)` | fieldMinMax (default fields `U p`) |
 | `staticPressure`, `totalPressureIncompressible` | pressure `static(p)` / `total(p)`, `rhoInf 1.2` unless given |
+| `totalPressureCompressible` | pressure `total(p)` with `rho rho` |
 | `R` | turbulenceFields `R` |
 
 `#includeFunc` in controlDict (OpenFOAM Foundation dialect; OpenFOAM v1912
@@ -463,6 +486,8 @@ and compares every output:
 | pitzDaily | force.dat, moment.dat, coefficient.dat | 1.4e-10 |
 | pitzDaily | yPlus.dat and the yPlus field | 1.1e-10 |
 | pitzDaily | wallShearStress field | 2.1e-11 |
+| compressible cavity (laminar, h and e) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
+| compressible cavity (laminar, h and e) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
 | pitzDaily | scalarTransport field (limitedLinear) | 9.7e-10 |
 | pitzDaily | solverInfo initial residuals | 3.3e-10 |
 | cavity | force.dat, moment.dat, coefficient.dat | 1.6e-10 |
