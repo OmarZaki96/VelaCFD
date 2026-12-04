@@ -193,12 +193,18 @@ public:
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
 
-    // Face area magnitudes of a mesh's internal faces (host), used by GAMG
-    // as agglomeration weights (OpenFOAM's faceAreaPair): nFaces two-sided
-    // faces, then (optionally) one per interface coefficient. Empty for
-    // matrices without a mesh.
-    void setFaceAreas(std::vector<scalar> magSf) { hFaceAreas_ = std::move(magSf); }
-    const std::vector<scalar>& hostFaceAreas() const { return hFaceAreas_; }
+    // Face-area agglomeration weights of a mesh's internal faces (host),
+    // used by GAMG faceAreaPair: OpenFOAM's directional weights and,
+    // optionally, the plain area magnitudes (faceAreaWeights magnitude):
+    // nFaces two-sided faces, then (optionally) one per interface
+    // coefficient. Empty for matrices without a mesh.
+    void setFaceAreas(std::vector<scalar> weights, std::vector<scalar> magSf = {}) {
+        hFaceAreas_ = std::move(weights);
+        hFaceMagSf_ = std::move(magSf);
+    }
+    const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
+    }
 
 private:
     void build();
@@ -210,6 +216,7 @@ private:
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
     std::vector<scalar> hRowWeights_;
     std::vector<scalar> hFaceAreas_;
+    std::vector<scalar> hFaceMagSf_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
     Array<scalar> rowWeights_;
     label nHalo_ = 0;

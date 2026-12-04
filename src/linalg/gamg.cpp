@@ -790,6 +790,16 @@ bool blockLocalSmoothing() {
     return on && !dist::active();
 }
 
+// faceAreaPair weights: faceAreaWeights magnitude in fvSolution, or
+// VELA_GAMG_FACE_WEIGHTS=magnitude for every GAMG solve (benchmarks).
+bool magnitudeFaceWeights(const SolverControls& c) {
+    static const bool env = [] {
+        const char* e = std::getenv("VELA_GAMG_FACE_WEIGHTS");
+        return e && std::string(e) == "magnitude";
+    }();
+    return env || c.faceAreaWeights == "magnitude";
+}
+
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
 // Decomposed runs do not fuse: the correction scaling of every level is
 // summed over all processes, which a single thread block cannot do.
@@ -895,7 +905,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     // faceAreaPair: geometric weights where the matrix comes from a mesh.
     // On the pitzDaily cases they need 15-30% fewer V-cycles than the
     // coefficient magnitudes (algebraicPair).
-    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas();
+    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas(magnitudeFaceWeights(controls_));
     const bool areaWeights =
         controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
     if (areaWeights) weight.assign(areas.begin(), areas.begin() + fineAddr_->nFaces());

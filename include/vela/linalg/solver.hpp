@@ -45,6 +45,9 @@ struct SolverControls {
     // faceAreaPair: pair across the largest faces (mesh face areas);
     // algebraicPair: pair across the largest matrix coefficients.
     std::string agglomerator = "faceAreaPair";
+    // VelaCFD extension: faceAreaPair face weights, "directional"
+    // (OpenFOAM's |Sf/sqrt|Sf| * (1, 1.01, 1.02)|) or "magnitude" (|Sf|).
+    std::string faceAreaWeights = "directional";
     // VelaCFD extension: run GAMG V-cycles in single precision (the outer
     // iteration, residuals and convergence test stay in double).
     bool mixedPrecision = false;

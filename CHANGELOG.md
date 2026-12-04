@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The v1912 squareBend tutorial's function objects run as written:
+  `surfaces` accepts the dictionary form `surfaces { <name> { ... } }` and
+  `surfaceFormat none`, keeps `plane` and `cuttingPlane` surfaces with
+  `store true` and trims planes with `bounds`; `surfaceFieldValue` takes
+  `regionType functionObjectSurface`, the `uniformity` and
+  `weightedUniformity` operations and vector weight fields (|w|, w & Sf);
+  new `derivedFields` (rhoU, pTotal) and `pressure` `mode isentropic`.
+  Validated against OpenFOAM v1912 to 1.3e-11. Entries named `_<name>`
+  (templates for `${_<name>}`) are not reported as unread.
 - Crank-Nicolson off-centring of the alpha equation in `interFoam` cases
   (`ddt(alpha) CrankNicolson <psi>`, with an Euler momentum equation),
   validated against OpenFOAM v1912 on damBreak (~8e-8, and ~4e-12 with
@@ -363,6 +372,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- GAMG `faceAreaPair` agglomeration weighs faces as OpenFOAM does
+  (|Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|, which breaks ties between faces of
+  equal area by direction). With plain face areas the aggregates on
+  uniform block meshes differed from OpenFOAM's: the v1912 squareBend
+  tutorial with its own fvSolution (GAMG, relTol 0.1) drove epsilon
+  negative at iteration 3 and stopped at iteration 4. It now converges
+  (153 iterations, no bounding). The plain areas stay available as
+  `faceAreaWeights magnitude` (fewer V-cycles on some meshes).
+- `plane` surfaces cut the cells OpenFOAM v1912 cuts when the plane runs
+  along cell faces or through mesh points (one polygon per face, from the
+  lower-numbered cell), not the cells on one side only.
 - The pressure flux correction (`ddtCorr`) under `CrankNicolson` time
   stepping now matches OpenFOAM: its off-centred history of U and phi is
   advanced on every pressure corrector, as OpenFOAM does. The cavity gate is
