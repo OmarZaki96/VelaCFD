@@ -17,6 +17,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   agglomerated coarse levels on the device, so nothing waits for the host
   and solver loops run as CUDA graphs as in serial runs. The log says
   which path is used (`Exchanges:`).
+- `cyclicACMI` patches (partly overlapping AMI pairs whose uncovered part
+  is a wall patch), with OpenFOAM v1912's area masks, weighted wall
+  functions on the non-overlap patch and decomposed runs that keep each
+  pair on one processor. Validated against OpenFOAM v1912 on
+  oscillatingInletACMI2D with a static mesh (laminar and k-epsilon, 20
+  steps, to 1e-9).
 - `multiphaseInterFoam` cases (laminar): any number of immiscible
   phases with VOF interfaces, explicit MULES with pairwise compression and
   `limitSum`, a surface tension for each pair (`sigmas`) and
@@ -283,6 +289,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   accepted.
 - `flowType`, `lambVector` and `PecletNo` function objects, validated against
   OpenFOAM v1912.
+- `ddt`, `ddt2`, `zeroGradient`, `surfaceInterpolate`, `flux`,
+  `patchProbes`, `continuityError`, `timeInfo` and `runTimeControl`
+  (stop on residuals, iterations, wall time or time step) function objects, validated against
+  OpenFOAM v1912 (timeInfo: the layout).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -452,6 +462,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Turbulence models overwrote `fixedValue` patches of `nut` with the model
+  value; they now keep their own values, as OpenFOAM (only `calculated`
+  and wall-function patches take the model value).
+- `pressureInletOutletVelocity` face values are updated with the new
+  inflow fraction before the momentum equation is assembled, as OpenFOAM
+  evaluates the patch in its `updateCoeffs()`.
+- The pressure-equation flux correction is zero on `cyclicAMI` faces, as
+  OpenFOAM's `ddtCouplingCoeff`.
 - `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
   patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
   them. Open-outlet cases with gravity and a compressible gas were off by
