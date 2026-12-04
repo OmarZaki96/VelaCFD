@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a static, offset inlet block (k-epsilon, 20 steps, to 1e-9).
 - Local time stepping now also refuses `cyclicACMI` and
   `cyclicPeriodicAMI` patches (as it does `cyclic` and `cyclicAMI`).
+- `porousSimpleFoam` with pressure-explicit porosity zones
+  (`constant/porosityProperties`), validated against v1912 on the
+  angledDuct tutorial.
 - `nonNewtonianIcoFoam` (any `transportModel` viscosity), validated against
   v1912 on the offsetCylinder tutorial. `icoFoam` now runs its own
   momentum equation (`-laplacian(nu, U)` without pimpleFoam's

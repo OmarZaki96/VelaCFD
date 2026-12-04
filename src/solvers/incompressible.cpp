@@ -699,6 +699,7 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
     fvOptions_->addSup(*M);
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
+    addMomentumResistance(*M);
     fvOptions_->constrain(*M);
     return M;
 }

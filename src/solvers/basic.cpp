@@ -455,3 +455,47 @@ fv::fvVectorMatrix NonNewtonianIcoSolver::momentumStress(fv::volVectorField& U) 
 }
 
 }  // namespace vela::solvers
+
+namespace vela::solvers {
+
+PorousSimpleSolver::PorousSimpleSolver(const std::string& caseDir, std::ostream& log) : SimpleSolver(caseDir, log) {
+    porous_ = true;
+    const std::string file = case_.constantDir() + "/porosityProperties";
+    if (!io::fileExists(file)) return;  // OpenFOAM: no zones
+    io::ParseOptions po;
+    po.caseDir = case_.dir();
+    const io::Dictionary pd = io::readDictionary(file, po);
+    for (const io::Entry* e : pd.entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& zd = e->dict();
+        // Each zone is an explicitPorositySource on its cellZone (the same
+        // DarcyForchheimer, fixedCoeff and powerLaw models and coordinate
+        // systems), applied after the momentum relaxation.
+        io::Dictionary coeffs(zd);
+        coeffs.setText("selectionMode", "cellZone");
+        auto d = std::make_unique<io::Dictionary>();
+        d->setText("active", zd.getOrDefault<bool>("active", true) ? "true" : "false");
+        d->set("explicitPorositySourceCoeffs", std::move(coeffs));
+        log_ << "Porosity region " << e->keyword() << ":\n";
+        zones_.push_back(fv::makeSourceOption(e->keyword(), "explicitPorositySource", *d, *optionsHost_));
+        zoneDicts_.push_back(std::move(d));
+    }
+    const io::Dictionary* simple = case_.fvSolution().findDict("SIMPLE");
+    bool active = false;
+    for (const auto& z : zones_) active = active || z->isActive();
+    if (active) {
+        if (simple && simple->getOrDefault<label>("nUCorrectors", 0) > 0)
+            io::refuse("fvSolution", "SIMPLE/nUCorrectors: porousSimpleFoam's pressure-implicit porosity is not "
+                                     "implemented yet (the pressure-explicit treatment is)");
+        log_ << "Using pressure explicit porosity\n";
+    }
+}
+
+PorousSimpleSolver::~PorousSimpleSolver() = default;
+
+void PorousSimpleSolver::addMomentumResistance(fv::fvVectorMatrix& UEqn) {
+    for (const auto& z : zones_)
+        if (z->isActive()) z->addSup(UEqn, 0);
+}
+
+}  // namespace vela::solvers

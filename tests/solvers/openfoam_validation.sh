@@ -597,6 +597,27 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object transport
     > "$cico/constant/transportProperties"
 cases+=("offsetCylinderIco icoFoam vela 0.025 U p phi")
 
+# porousSimpleFoam angledDuct tutorial (explicit porosity: a DarcyForchheimer
+# zone rotated by 45 degrees, k-epsilon, flowRateInletVelocity), 10
+# iterations with tight solvers.
+cpor="$WORK/angledDuctPorous"
+rm -rf "$cpor" && mkdir -p "$cpor"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/explicit/system" "$cpor/"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/0.orig" "$cpor/0"
+cp -r "$TUT/incompressible/porousSimpleFoam/angledDuct/common/constant" "$cpor/constant"
+chmod -R u+w "$cpor"
+rm -f "$cpor/system/blockMeshDict.m4"
+m4 "$TUT/incompressible/porousSimpleFoam/angledDuct/common/blockMeshDict.m4" > "$cpor/system/blockMeshDict"
+fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cpor/system/fvSolution"
+for k in U '"(k|epsilon)"'; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" "$cpor/system/fvSolution"
+done
+fd -entry endTime -set 10 "$cpor/system/controlDict"
+fd -entry writeInterval -set 10 "$cpor/system/controlDict"
+fd -entry writeFormat -set ascii "$cpor/system/controlDict"
+fd -entry writePrecision -set 15 "$cpor/system/controlDict"
+cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
+
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
 # throughout). The k, omega, gammaInt and ReThetat solvers run to 1e-15:

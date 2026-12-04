@@ -16,6 +16,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
+| `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
@@ -367,6 +368,20 @@ Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
 other low-Re models, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
+
+## porousSimpleFoam
+
+simpleFoam with the porosity zones of `constant/porosityProperties` (each a
+sub-dictionary with `type` DarcyForchheimer, fixedCoeff or powerLaw,
+`cellZone`, the model coefficients and an optional `coordinateSystem`, as
+`explicitPorositySource` reads them, see [fv-options.md](fv-options.md)).
+As OpenFOAM v1912, the resistance is added to the momentum matrix after its
+relaxation, the momentum predictor is always solved and SIMPLEC
+(`consistent`) is not used. The pressure-implicit treatment
+(`SIMPLE/nUCorrectors` > 0, a tensor rAU) is refused for now.
+
+Validation: the angledDuct tutorial (explicit; a DarcyForchheimer zone at
+45 degrees, k-epsilon) matches v1912 to 5e-10 after 10 iterations.
 
 ## nonNewtonianIcoFoam
 

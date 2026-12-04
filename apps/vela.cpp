@@ -34,6 +34,7 @@ enum class Kind {
     interPhaseChange,
     multiphaseInter,
     simple,
+    porousSimple,
     pimple,
     nonNewtonianIco,
     ico,
@@ -59,6 +60,7 @@ struct Application {
 
 const std::vector<Application> applications = {
     {"simpleFoam", Kind::simple, "steady incompressible, SIMPLE/SIMPLEC"},
+    {"porousSimpleFoam", Kind::porousSimple, "steady incompressible, SIMPLE, porosity zones (pressure-explicit)"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
@@ -169,6 +171,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
             case Kind::pimple:
                 return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+            case Kind::porousSimple:
+                return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str());
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
