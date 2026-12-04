@@ -211,6 +211,15 @@ struct MaxOp {
 #endif
 
 namespace detail {
+// The current stream as an opaque handle (null on the CPU backend).
+inline void* streamHandle() {
+#if defined(VELA_ENABLE_CUDA)
+    return currentStream();
+#else
+    return nullptr;
+#endif
+}
+
 inline bool capturing() {
 #if defined(VELA_ENABLE_CUDA)
     return currentStream() != nullptr;
@@ -372,13 +381,21 @@ T parallel_sum_global(label n, F f) {
     return r;
 }
 
-// The device-resident result is read back, summed over the processes and
-// written back, so with several processes this waits for the device.
+// With device-resident exchanges (dist::deviceResident) the sum over the
+// processes is queued on the device too; otherwise the device-resident
+// result is read back, summed over the processes and written back, which
+// waits for the device.
 template <class T, class F>
 void parallel_sum_to_global(label n, F f, T* out) {
     parallel_sum_to<T>(n, f, out);
     if (!dist::active()) return;
 #if defined(VELA_ENABLE_CUDA)
+    if (dist::deviceResident()) {
+        static_assert(sizeof(T) % sizeof(scalar) == 0, "global sums need scalar components");
+        dist::deviceHooks()->sum(reinterpret_cast<scalar*>(out), static_cast<int>(sizeof(T) / sizeof(scalar)),
+                                 detail::streamHandle());
+        return;
+    }
     T v;
     mem::copyBackendToHost(&v, out, sizeof(T));
     globalSumInPlace(&v);
@@ -524,7 +541,7 @@ public:
 #if defined(VELA_ENABLE_CUDA)
         // Inside another recording (a DeviceLoop body) the launches simply
         // become part of that graph.
-        if (prof::graphsDisabled() || dist::active() || detail::capturing()) {
+        if (prof::graphsDisabled() || dist::hostBound() || detail::capturing()) {
             record();
             return;
         }
@@ -638,7 +655,7 @@ public:
     void run(const std::vector<const void*>& key, F&& body) {
         if (flag_.size() == 0) flag_ = Array<int>(1);
 #if defined(VELA_CONDITIONAL_GRAPHS)
-        if (!prof::graphsDisabled() && !dist::active() && !detail::capturing() && supported()) {
+        if (!prof::graphsDisabled() && !dist::hostBound() && !detail::capturing() && supported()) {
             if (!exec_ || key != key_) {
                 key_.clear();
                 if (!build(body)) {
@@ -659,8 +676,15 @@ public:
         LoopControl ctl;
         ctl.flag = flag_.data();
         int more = 1;
+        // Without conditional nodes each iteration is still one recorded
+        // graph (one launch and one read of the switch per iteration).
+        const bool graph = !prof::graphsDisabled() && !dist::hostBound() && !detail::capturing();
         do {
-            body(ctl);
+            if (graph) {
+                bodyGraph_.run(key, [&] { body(static_cast<const LoopControl&>(ctl)); });
+            } else {
+                body(static_cast<const LoopControl&>(ctl));
+            }
             mem::copyBackendToHost(&more, flag_.data(), sizeof(int));
         } while (more != 0);
     }
@@ -671,11 +695,13 @@ public:
         exec_ = nullptr;
 #endif
         key_.clear();
+        bodyGraph_.reset();
     }
 
 private:
     Array<int> flag_;
     std::vector<const void*> key_;
+    CapturedGraph bodyGraph_;  // body of the host-driven loop
 #if defined(VELA_CONDITIONAL_GRAPHS)
     cudaGraphExec_t exec_ = nullptr;
 

@@ -41,6 +41,13 @@ jobs:
             -DCMAKE_CUDA_ARCHITECTURES="80;86;89" -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           grep -q "VELA_ENABLE_MPI" /opt/vela/build/CMakeCache.txt
           cmake --build /opt/vela/build -j2 --target vela_cli test_processor_halo test_distributed_solvers
+      - name: Fetch NCCL (loaded by vela at run time)
+        run: |
+          # A build for this CUDA version, so it runs on the pod's driver.
+          v=$(apt-cache madison libnccl2 | awk '{print $3}' | grep "cuda${CUDA_VERSION%.*}" | head -1)
+          echo "libnccl2 $v"
+          apt-get install -y -qq --no-install-recommends "libnccl2=$v"
+          mkdir -p /opt/vela/nccl && cp -a /usr/lib/x86_64-linux-gnu/libnccl.so.2* /opt/vela/nccl/
       - name: Prepare decomposed cases
         run: |
           apt-get install -y -qq --no-install-recommends \
@@ -49,11 +56,12 @@ jobs:
           bash ci/gpu/multi/prepare.sh /opt/vela/cases
       - name: Package
         run: |
-          p=/opt/vela/pkg; mkdir -p $p/bin $p/tests
+          p=/opt/vela/pkg; mkdir -p $p/bin $p/tests $p/lib
+          cp -a /opt/vela/nccl/. $p/lib/
           cp /opt/vela/build/vela $p/bin/
           cp /opt/vela/build/tests/test_processor_halo /opt/vela/build/tests/test_distributed_solvers $p/tests/
           mv /opt/vela/cases $p/cases
-          tar -C $p -czf vela-multi.tgz bin tests cases && ls -la vela-multi.tgz
+          tar -C $p -czf vela-multi.tgz bin tests lib cases && ls -la vela-multi.tgz
       - uses: actions/upload-artifact@v4
         with: { name: vela-multi, path: vela-multi.tgz, retention-days: 1, compression-level: 0 }
 

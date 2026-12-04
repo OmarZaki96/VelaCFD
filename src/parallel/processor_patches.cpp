@@ -213,6 +213,19 @@ ProcessorHalo::ProcessorHalo(std::vector<ProcessorPatch> patches, const std::vec
         throw std::logic_error("ProcessorHalo: one face cell per processor face expected");
     hostFaceCells_ = faceCells;
     faceCells_.assign(faceCells);
+    // Send buffer for the largest cell type (a tensor), allocated now: the
+    // first exchange of a coarse level may happen while a graph records.
+    if (deviceComm() && nGhosts_ > 0) sendDevice_ = Array<unsigned char>(nGhosts_ * label(9 * sizeof(scalar)));
+    // NCCL matches the messages between two processes in the order they are
+    // posted (it has no tags): post them by neighbour, then by coupling tag,
+    // which both sides of every pair of patches agree on.
+    for (std::size_t i = 0; i < patches_.size(); ++i) {
+        if (patches_[i].size > 0) deviceOrder_.push_back(i);
+    }
+    std::stable_sort(deviceOrder_.begin(), deviceOrder_.end(), [this](std::size_t a, std::size_t b) {
+        const ProcessorPatch &pa = patches_[a], &pb = patches_[b];
+        return pa.neighbProcNo != pb.neighbProcNo ? pa.neighbProcNo < pb.neighbProcNo : pa.tag < pb.tag;
+    });
 }
 
 std::shared_ptr<const ProcessorHalo> ProcessorHalo::coarsened(const std::vector<label>& agg, label nCoarse) const {
@@ -241,12 +254,82 @@ static bool zeroCopyStaging() {
     return on;
 }
 
+#if defined(VELA_ENABLE_CUDA)
+namespace {
+// Side stream and events of the overlapped device exchanges (one exchange
+// in flight at a time, as with MPI).
+struct Side {
+    cudaStream_t stream = nullptr;
+    cudaEvent_t packed = nullptr, done = nullptr;
+};
+Side& side() {
+    static Side s = [] {
+        Side q;
+        VELA_CUDA_CHECK(cudaStreamCreateWithFlags(&q.stream, cudaStreamNonBlocking));
+        VELA_CUDA_CHECK(cudaEventCreateWithFlags(&q.packed, cudaEventDisableTiming));
+        VELA_CUDA_CHECK(cudaEventCreateWithFlags(&q.done, cudaEventDisableTiming));
+        return q;
+    }();
+    return s;
+}
+// VELA_HALO_OVERLAP=0 queues device exchanges on the current stream.
+bool overlapStreams() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_HALO_OVERLAP");
+        return !(e && std::string(e) == "0");
+    }();
+    return on;
+}
+}  // namespace
+#endif
+
 void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const {
-    if (pending_) throw std::logic_error("ProcessorHalo: an exchange is already in flight");
+    if (pending_ || joinPending_) throw std::logic_error("ProcessorHalo: an exchange is already in flight");
     if (nGhosts_ == 0 && patches_.empty()) return;
     if (bytesPerCell % 4 != 0) throw std::logic_error("ProcessorHalo: cell values must be whole 32-bit words");
     const int wpc = static_cast<int>(bytesPerCell / 4);
     const std::size_t bytes = static_cast<std::size_t>(nGhosts_) * bytesPerCell;
+    if (deviceComm()) {
+        // GPU to GPU through NCCL, queued on the current stream: the pack
+        // kernel, the grouped sends and receives (straight into the ghost
+        // slots), and whatever reads the ghosts next run in stream order,
+        // so nothing waits for the host and finish() has nothing to do.
+        if (static_cast<std::size_t>(sendDevice_.size()) < bytes) {
+            if (detail::capturing()) throw std::logic_error("ProcessorHalo: buffer grown while recording a graph");
+            sendDevice_ = Array<unsigned char>(static_cast<label>(bytes));
+        }
+        if (nGhosts_ > 0) {
+            packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
+                       reinterpret_cast<std::uint32_t*>(sendDevice_.data()));
+        }
+        ++execCounters().haloExchanges;
+        std::vector<DeviceTransfer> t;
+        t.reserve(2 * deviceOrder_.size());
+        for (const std::size_t i : deviceOrder_) {
+            const ProcessorPatch& p = patches_[i];
+            const std::size_t off = static_cast<std::size_t>(p.ghostStart) * bytesPerCell;
+            const std::size_t n = static_cast<std::size_t>(p.size) * bytesPerCell;
+            t.push_back({p.neighbProcNo, false, ghosts + off, n});
+            t.push_back({p.neighbProcNo, true, sendDevice_.data() + off, n});
+        }
+#if defined(VELA_ENABLE_CUDA)
+        // The exchange runs on a side stream, forked after the pack kernel
+        // and joined in finish(), so that work queued in between (the rows
+        // that read no ghost) overlaps it. Recorded graphs get the same
+        // fork and join.
+        if (overlapStreams()) {
+            Side& sd = side();
+            VELA_CUDA_CHECK(cudaEventRecord(sd.packed, detail::currentStream()));
+            VELA_CUDA_CHECK(cudaStreamWaitEvent(sd.stream, sd.packed, 0));
+            deviceExchangeOn(t, sd.stream);
+            VELA_CUDA_CHECK(cudaEventRecord(sd.done, sd.stream));
+            joinPending_ = true;
+            return;
+        }
+#endif
+        deviceExchange(t);
+        return;
+    }
     const bool direct = cudaAware() || std::string(mem::backendName()) == "cpu";
     const bool zeroCopy = !direct && zeroCopyStaging();
 
@@ -298,6 +381,12 @@ void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned
 }
 
 void ProcessorHalo::finish() const {
+#if defined(VELA_ENABLE_CUDA)
+    if (joinPending_) {
+        VELA_CUDA_CHECK(cudaStreamWaitEvent(detail::currentStream(), side().done, 0));
+        joinPending_ = false;
+    }
+#endif
     if (!pending_) return;
     pending_->waitAll();
     pending_.reset();

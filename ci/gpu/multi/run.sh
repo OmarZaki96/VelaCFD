@@ -13,20 +13,27 @@ out=/tmp/multi-out; mkdir -p "$out"
 apt-get update -qq && apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi3t64 python3 >/dev/null ||
     apt-get install -y -qq --no-install-recommends openmpi-bin libopenmpi-dev python3 >/dev/null
 mkdir -p /opt/vm && tar -C /opt/vm -xzf /tmp/vela-multi.tgz
+# NCCL (shipped in the package, loaded by vela at run time).
+export LD_LIBRARY_PATH=/opt/vm/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 nvidia-smi --query-gpu=index,name,driver_version,memory.total --format=csv | tee "$out/gpus.csv"
 ngpu=$(nvidia-smi -L | wc -l)
-MPIRUN="mpirun --allow-run-as-root --oversubscribe --bind-to none"
+MPIRUN="mpirun --allow-run-as-root --oversubscribe --bind-to none -x LD_LIBRARY_PATH"
 ompi_info --parsable --all 2>/dev/null | grep -i "mpi_built_with_cuda_support:value" | tee "$out/cuda-aware.txt"
 
 fail=0
 echo "== multi-rank tests on $ngpu GPUs" | tee -a "$out/summary.txt"
+# Each test with NCCL (device-resident exchanges) and with MPI through the host.
 for t in /opt/vm/tests/*; do
     n=$(basename "$t")
-    if timeout 600 $MPIRUN -np 2 "$t" > "$out/$n.log" 2>&1; then
-        echo "  $n (2 ranks): passed" | tee -a "$out/summary.txt"
-    else
-        echo "  $n (2 ranks): FAILED" | tee -a "$out/summary.txt"; tail -20 "$out/$n.log"; fail=1
-    fi
+    for mode in nccl mpi; do
+        nccl=1; [ $mode = mpi ] && nccl=0
+        if timeout 600 $MPIRUN -np 2 -x VELA_NCCL=$nccl "$t" > "$out/$n.$mode.log" 2>&1; then
+            echo "  $n (2 ranks, $mode): passed" | tee -a "$out/summary.txt"
+        else
+            echo "  $n (2 ranks, $mode): FAILED" | tee -a "$out/summary.txt"; tail -20 "$out/$n.$mode.log"; fail=1
+        fi
+        grep -h "^Exchanges" "$out/$n.$mode.log" | sed 's/^/    /' | tee -a "$out/summary.txt"
+    done
 done
 
 for c in /opt/vm/cases/*/; do
@@ -38,6 +45,15 @@ for c in /opt/vm/cases/*/; do
     s=/tmp/serial-$name; rm -rf "$s"; cp -r "$c" "$s"; rm -rf "$s"/processor*
     (cd "$c" && timeout 1800 $MPIRUN -np "$np" -x VELA_PROFILE=1 /opt/vm/bin/vela -parallel > "$out/$name.parallel.log" 2>&1) ||
         { echo "  parallel run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel.log"; fail=1; continue; }
+    grep -h "^Exchanges" "$out/$name.parallel.log" | sed 's/^/  /' | tee -a "$out/summary.txt"
+    # The same decomposed run with MPI through host memory, for comparison
+    # (timing cases only: the gated case compares the NCCL run's fields).
+    if [ ! -f "$c/GATE" ]; then
+        m=/tmp/mpi-$name; rm -rf "$m"; cp -r "$c" "$m"
+        (cd "$m" && timeout 1800 $MPIRUN -np "$np" -x VELA_PROFILE=1 -x VELA_NCCL=0 /opt/vm/bin/vela -parallel > "$out/$name.parallel-mpi.log" 2>&1) ||
+            { echo "  parallel (MPI) run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel-mpi.log"; fail=1; }
+        rm -rf "$m"
+    fi
     (cd "$s" && VELA_PROFILE=1 timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
         { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
     if [ ! -f "$c/GATE" ]; then
@@ -55,6 +71,7 @@ for c in /opt/vm/cases/*/; do
         echo "  (no python3 on the pod: fields not compared)" | tee -a "$out/summary.txt"
     fi
     grep -h "^Timing\|ExecutionTime" "$out/$name.parallel.log" | tail -2 | sed 's/^/  parallel: /' | tee -a "$out/summary.txt"
+    [ -f "$out/$name.parallel-mpi.log" ] && grep -h "^Timing\|ExecutionTime" "$out/$name.parallel-mpi.log" | tail -2 | sed 's/^/  par.mpi : /' | tee -a "$out/summary.txt"
     grep -h "^Timing\|ExecutionTime" "$out/$name.serial.log" | tail -2 | sed 's/^/  serial  : /' | tee -a "$out/summary.txt"
     # Per-phase profile (VELA_PROFILE=1: time, kernels, copies, MPI calls per iteration).
     sed -n '/^Profile/,/^$/p' "$out/$name.parallel.log" | sed 's/^/  parallel /' | tee -a "$out/summary.txt"
