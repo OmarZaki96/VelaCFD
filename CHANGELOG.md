@@ -120,12 +120,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   algebraicPair` keeps the coefficient weights.
 - GAMG reads `postSweepsLevelMultiplier`, `maxPostSweeps`,
   `preSweepsLevelMultiplier` and `maxPreSweeps` (more smoothing sweeps the
-  coarser the level, as OpenFOAM). When they are not set, OpenFOAM's
-  defaults (1 and 4) apply only to the coarse levels that run fused in one
-  GPU kernel: on the other levels the extra sweeps cost more GPU time than
-  the V-cycles they save. With face-area agglomeration, the 1M-cell
-  pitzDaily case needs 468 pressure V-cycles over 30 iterations instead of
-  710 (OpenFOAM: 393; 342 with the multiplier set to 1 on all levels).
+  coarser the level, OpenFOAM's defaults 1 and 4).
+- GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
+  instead of one per colour (about 6). With face-area agglomeration and the
+  level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
+  30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
+  restores multicolour sweeps.
+- GPU reductions combine their per-block partial sums in parallel (one
+  thread did it, ~200 us per million-cell sum): 11% faster per iteration
+  at 1M cells.
 - Temporary fields of `fvc` operators (gradients, divergences, Laplacians)
   are no longer filled and evaluated before the operator overwrites them,
   and zero-gradient patch parameters are only stored when used: about 200
