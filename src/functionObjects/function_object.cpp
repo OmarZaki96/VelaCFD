@@ -96,14 +96,17 @@ bool TimeControl::check(const Host& host) {
 
 // ============================================================== DatFile
 
-DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension)
+DatFile::DatFile(const Host& host, const std::string& foName, const std::string& fileName, const std::string& extension,
+                 const std::string& timeDir)
     : precision_(std::max(1, host.caseRef().control().writePrecision)) {
     // Decomposed runs: processor 0 writes the (globally reduced) tables.
     if (!parallel::master()) return;
     // Probes (files without extension) start at the time they are made,
     // other tables at the controlDict start time (the same in a normal run).
     const fs::path dir = fs::path(host.caseRef().dir()) / "postProcessing" / foName /
-                         (extension.empty() ? host.startTimeName() : host.fileStartTimeName());
+                         (!timeDir.empty()    ? timeDir
+                          : extension.empty() ? host.startTimeName()
+                                              : host.fileStartTimeName());
     std::error_code ec;
     fs::create_directories(dir, ec);
     if (ec) throw std::runtime_error("cannot create " + dir.string() + ": " + ec.message());
@@ -220,22 +223,30 @@ void FunctionObject::writeField(const io::FieldData& data) const {
     io::writeField((dir / data.name).string(), data, host_.timeName(), c.control().writeOptions());
 }
 
-DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension) {
+DatFile& FunctionObject::file(const std::string& fileName, const std::string& extension, const std::string& timeDir) {
     auto it = files_.find(fileName + extension);
     if (it != files_.end()) return *it->second;
-    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension);
+    auto f = std::make_unique<DatFile>(host_, name_, fileName, extension, timeDir);
     auto& ref = *f;
     files_.emplace(fileName + extension, std::move(f));
     return ref;
 }
 
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
-    return host_.findScalarField(name);
+    if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
+    const auto it = host_.functionObjectScalars.find(name);
+    return it == host_.functionObjectScalars.end() ? nullptr : it->second;
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
-    return name == host_.U().name() ? &host_.U() : nullptr;
+    if (name == host_.U().name()) return &host_.U();
+    const auto it = host_.functionObjectVectors.find(name);
+    return it == host_.functionObjectVectors.end() ? nullptr : it->second;
 }
+
+void FunctionObject::publish(const fv::volScalarField& f) const { host_.functionObjectScalars[f.name()] = &f; }
+
+void FunctionObject::publish(const fv::volVectorField& f) const { host_.functionObjectVectors[f.name()] = &f; }
 
 // ============================================================== FunctionObjectList
 
@@ -307,7 +318,10 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
     }
 }
 
-FunctionObjectList::~FunctionObjectList() = default;
+FunctionObjectList::~FunctionObjectList() {
+    host_.functionObjectScalars.clear();
+    host_.functionObjectVectors.clear();
+}
 
 void FunctionObjectList::execute() {
     const double t = host_.time();

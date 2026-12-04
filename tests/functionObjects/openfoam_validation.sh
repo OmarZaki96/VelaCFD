@@ -183,6 +183,20 @@ setFunctions "$c" '
     pCoeff { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode staticCoeff; rho rhoInf; rhoInf 1.2; UInf (10 0 0); pInf 0; result Cp; }
     pTotCoeff { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode totalCoeff; rho rhoInf; rhoInf 1; UInf (10 0 0); pInf 1; }
     wo { type writeObjects; libs ("libutilityFunctionObjects.so"); writeControl writeTime; objects (enstrophy); }
+    surfFO
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (vorticity Q Cp);
+        surfaces
+        (
+            wallFO { type patch; patches (lowerWall); interpolate false; }
+            cutFO { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+        );
+    }
+    setsFO
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; setFormat raw; interpolationScheme cell; fields (enstrophy pStatic vorticity);
+        sets ( lineFO { type face; axis xyz; start (0.1 -0.02 0); end (0.1 0.02 0); } );
+    }
     sets1
     {
         type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cell; setFormat raw; fields (p U k);
@@ -430,6 +444,8 @@ setFunctions "$c" '
         fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } );
     }
     Co1 { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    probesFO { type probes; libs ("libsampling.so"); fields (Co UMean pMean pPrime2Mean s); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }
+    minMaxFO { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (UMean pMean s); }
     sfvMovingWall { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name movingWall; operation areaIntegrate; fields (p); writeFields false; }'
 run cavity pimpleFoam velaPimple 0.1 wallShearStress
 echo "== cavity volume fields of the function objects"

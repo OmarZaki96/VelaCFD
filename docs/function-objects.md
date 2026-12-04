@@ -57,6 +57,16 @@ columns padded to `writePrecision + 8` characters, as OpenFOAM. If a table
 already exists (a rerun from the same start time), the new one is written
 as `<file>_<time>.dat`.
 
+Fields that function objects make (`vorticity`, `Q`, `enstrophy`,
+`CourantNo`, `pressure` results, `fieldAverage` means and variances,
+`scalarTransport`'s field) can be sampled by the function objects listed
+after them (`probes`, `fieldMinMax`, `sets`, `surfaces`,
+`surfaceFieldValue`, `streamLine`), as in OpenFOAM: they are computed each
+time the maker executes, and written at its write times. As in OpenFOAM
+v1912, a probe file of such a field starts in the time directory where the
+field is first found (the first time step), not the start time. A field of
+the solver with the same name takes precedence.
+
 A function object type that VelaCFD does not implement is skipped and
 reported as an `ignored` notice (an error with `-strict`); keywords of the
 implemented ones that VelaCFD does not know are reported as `unread`, like

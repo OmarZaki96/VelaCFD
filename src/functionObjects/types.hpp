@@ -6,6 +6,7 @@
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
 #include <memory>
+#include <set>
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
@@ -165,6 +166,7 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
+    std::set<std::string> laterFields_;  // made by other function objects
 };
 
 // surfaceFieldValue on a patch: sum, sumMag, average, areaAverage,
@@ -228,15 +230,18 @@ class VelocityGradientField : public FunctionObject {
 public:
     VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q);
     std::string type() const override { return Q_ ? "Q" : "vorticity"; }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     bool Q_;
     std::string UName_, resultName_;
+    std::unique_ptr<fv::volScalarField> q_;  // computed at execute, published
+    std::unique_ptr<fv::volVectorField> curl_;
 };
 
-// Derived fields written at write times (OpenFOAM v1912 field function
+// Derived fields, computed at execute times (for the function objects
+// after them) and written at write times (OpenFOAM v1912 field function
 // objects):
 //  CourantNo  Co = 0.5 sum_f |phi| / V * deltaT (zeroGradient patches);
 //  enstrophy  0.5 |curl U|^2;
@@ -250,11 +255,12 @@ public:
     std::string type() const override {
         return kind_ == Kind::CourantNo ? "CourantNo" : kind_ == Kind::enstrophy ? "enstrophy" : "pressure";
     }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     Kind kind_;
+    std::unique_ptr<fv::volScalarField> result_;  // computed at execute, published
     std::string resultName_, phiName_, UName_, pName_;
     bool total_ = false, coeff_ = false;
     double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
