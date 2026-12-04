@@ -326,6 +326,9 @@ void readFieldValue(TokenStream& ts, int nComp, bool& uniform, std::vector<doubl
         // Generic list: "N(...)", "(...)" or "N{v}"
         long long count = -1;
         if (ts.peek().isLabel()) count = static_cast<long long>(ts.next().labelValue);
+        // Binary files write an empty list as the bare size: "nonuniform 0;"
+        // (a patch with no faces on this processor after decomposePar).
+        if (count == 0 && (ts.eof() || (!ts.peek().isPunct('(') && !ts.peek().isPunct('{')))) return;
         const Token& open = ts.next();
         if (open.isPunct('{') && count >= 0) {
             std::vector<double> one;

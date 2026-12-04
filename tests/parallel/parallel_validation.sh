@@ -210,12 +210,17 @@ for entry in "${cases[@]}"; do
     echo "  vs VelaCFD serial:"
     python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
-    b=$(grep -E "^deltaT|^Time =" "$of/log.$ofSolver" || true)
+    # The reference run's log (OpenFOAM serial for the cases in serialRef).
+    refLog="$ref/log.$ofSolver"
+    b=$(grep -E "^deltaT|^Time =" "$refLog" || true)
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"
     else
-        echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head -20 || true
-        grep -n "Time = " "$v/log.vela" | grep -v ":Time = " | head -5 || true; fail=1
+        echo "  time steps: DIFFER (VelaCFD < > $(basename "$ref"))"
+        diff <(echo "$a") <(echo "$b") | head -20 | sed 's/^/    /' || true
+        # "Time = " not at the start of a line: output of two processes interleaved.
+        grep -n "Time = " "$v/log.vela" | grep -v ":Time = " | head -5 || true
+        fail=1
     fi
     # Must-fail control.
     python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
