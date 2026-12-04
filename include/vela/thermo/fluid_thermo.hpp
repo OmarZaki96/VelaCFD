@@ -181,6 +181,8 @@ public:
     // Effective thermal diffusivity of the energy variable for a laminar
     // flow (OpenFOAM thermo.alphahe() = CpByCpv*alpha), cells and faces.
     fv::volScalarField alphahe() const;
+    // Turbulent flow: CpByCpv*(alpha + alphat) (OpenFOAM thermo.alphaEff).
+    fv::volScalarField alphaEff(const fv::volScalarField& alphat) const;
 
     // Cp and Cpv on cells (for diagnostics and models).
     Array<scalar> CpCells() const;

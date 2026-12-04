@@ -132,6 +132,9 @@ public:
     void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    const fv::volScalarField* rho() const override { return s_.densityField(); }
+    const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
 
 private:
     IncompressibleSolver& s_;
@@ -329,19 +332,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     nu_ = static_cast<scalar>(tp.nu);
     nuIsField_ = tp.model != "Newtonian";
     if (!compressible_) log_ << "Selecting incompressible transport model " << tp.model << "\n";
-    const io::TurbulenceProperties turb = io::readTurbulenceProperties(caseDir);
-    if (compressible_ && turb.simulationType != "laminar" && turb.turbulence)
-        io::refuse("compressibleTurbulence", turb.file + ": " + turb.simulationType + " model " + turb.model +
-                                                 " in a compressible solver is not implemented yet (laminar only; "
-                                                 "compressible RAS models are next on the 0.4 roadmap)");
-    log_ << "Selecting momentum transport model type "
-         << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
+    transportProps_ = std::make_unique<io::TransportProperties>(tp);
+    turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir));
     services_ = std::make_unique<SolverServices>(*this);
-    const models::ModelContext mc{*U_, *phi_, nu_, schemes_, *services_, case_, t0.name, pm, &tp};
-    turbulence_ = models::makeMomentumTransport(turb, mc);
-    log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
-         << turbulence_->type() << "\n\n";
-    turbulence_->validate();
+    // Compressible solvers create the model once their density exists.
+    if (!compressible_) createTurbulence();
 
     // MRF zones and finite-volume options (createMRF.H, createFvOptions.H).
     optionsHost_ = std::make_unique<fv::OptionsHost>(
@@ -395,6 +390,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 }
 
 IncompressibleSolver::~IncompressibleSolver() = default;
+
+void IncompressibleSolver::createTurbulence() {
+    const io::TurbulenceProperties& turb = *turbulenceProps_;
+    log_ << "Selecting momentum transport model type "
+         << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
+    const models::ModelContext mc{
+        *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+    turbulence_ = models::makeMomentumTransport(turb, mc);
+    log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
+         << turbulence_->type() << "\n\n";
+    turbulence_->validate();
+}
 
 void IncompressibleSolver::reportNotices(bool scanUnread) {
     if (scanUnread) {

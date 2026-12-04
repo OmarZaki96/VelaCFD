@@ -16,6 +16,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transonic formulation, SIMPLEC and OpenFOAM's pressure limits, validated
   against OpenFOAM v1912 on six cases with must-fail and determinism gates
   (`docs/compressible.md`).
+- Compressible RAS: `kEpsilon` and `kOmegaSST` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases (density-weighted equations, `nu = mu/rho`), with
+  `alphat` and `compressible::alphatWallFunction` in the energy equation,
+  validated against OpenFOAM v1912 on squareBend (k-epsilon) and the
+  compressible cavity (k-omega SST).
 - Dictionary keywords with OpenFOAM's case-insensitive `(?i)` regular
   expression prefix.
 - Decomposed runs are faster: GAMG gathers its coarse levels onto every
