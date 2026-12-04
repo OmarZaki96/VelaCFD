@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Density-based solver `velaRhoCentral`: `vela` runs `rhoCentralFoam`
+  cases (Kurganov and Tadmor central schemes, inviscid or laminar with the
+  viscous and conductive corrections, adjustable time step, decomposed
+  runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
+  (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
+  with must-fail controls and a determinism gate.
 - Energy fvOptions for `rhoSimpleFoam`/`rhoPimpleFoam`: `limitTemperature`,
   `fixedTemperatureConstraint`, `buoyancyEnergy` and `viscousDissipation`, validated against
   OpenFOAM v1912 with must-fail controls.

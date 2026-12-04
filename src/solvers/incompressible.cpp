@@ -364,10 +364,12 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             }
         }
     }
-    // Face interpolation of cell fields (rAU, HbyA, ...) is always linear.
+    // Face interpolation of cell fields (rAU, HbyA, ...) is always linear;
+    // the density-based solver reads its reconstruct(...) schemes itself.
     if (const io::Dictionary* is = case_.fvSchemes().findDict("interpolationSchemes")) {
         for (const io::Entry* e : is->entries()) {
             e->markUsed();
+            if (algorithm_ == "central" && e->keyword().rfind("reconstruct(", 0) == 0) continue;
             if (!e->isStream() || io::toString(e->stream()) != "linear")
                 io::notices().approximated(is->sourceName(), "interpolationSchemes/" + e->keyword(),
                                            "face interpolation is always linear");

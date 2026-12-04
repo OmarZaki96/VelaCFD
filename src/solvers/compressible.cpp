@@ -1355,7 +1355,7 @@ void CompressibleSolver::writeFieldsRho() {
     data.push_back(toFieldData(*p_, pdata_));
     data.push_back(thermo_->TwriteData());
     data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
-    data.push_back(toFieldData(*phi_, dimensions(1, 0, -1)));
+    if (writePhi_) data.push_back(toFieldData(*phi_, dimensions(1, 0, -1)));
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     // Option fields (rotorDisk force per unit volume: [kg/m^2/s^2] here).

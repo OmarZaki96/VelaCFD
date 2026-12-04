@@ -1,4 +1,4 @@
-# Compressible solvers: rhoSimpleFoam and rhoPimpleFoam
+# Compressible solvers: rhoSimpleFoam, rhoPimpleFoam and rhoCentralFoam
 
 `vela` runs `rhoSimpleFoam` and `rhoPimpleFoam` cases with the pressure-based
 compressible solvers `velaRhoSimple` and `velaRhoPimple`. They follow
@@ -10,6 +10,7 @@ linear solvers are converged tightly. `phi` is the mass flux.
 |---|---|---|---|
 | `velaRhoSimple` | `rhoSimpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`), transonic | `SIMPLE` |
 | `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
+| `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
 
 ```bash
 vela -case path/to/squareBend      # application rhoSimpleFoam
@@ -103,3 +104,63 @@ the turbulent cases also compare k, epsilon or omega, nut and alphat):
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output
 (identical bytes) and once with As changed by one ULP (different bytes).
+
+## rhoCentralFoam: density-based central schemes
+
+`velaRhoCentral` (and `vela` with `application rhoCentralFoam`) runs the
+density-based solver for high-speed flow with shocks: the semi-discrete
+central schemes of Kurganov and Tadmor in the form of Greenshields et al.
+(Int. J. Numer. Meth. Fluids 63, 2010), step by step as OpenFOAM v1912:
+
+- face states of rho, rhoU, rhoE, U, 1/psi and e by directed interpolation
+  to the owner and neighbour sides with the `reconstruct(rho)`,
+  `reconstruct(U)` and `reconstruct(T)` interpolation schemes (vanLeer,
+  vanAlbada, Minmod, linear, ...);
+- the local wave speeds and the flux weights of `fluxScheme Kurganov`
+  (default) or `Tadmor` in `system/fvSchemes`;
+- explicit Euler updates of rho, rhoU and rhoE (logged as OpenFOAM's
+  `diagonal` solver lines), then U and e from the conserved variables,
+  p = rho/psi;
+- with a viscosity (any cell with mu > 0), the implicit viscous correction
+  of U (`laplacian(muEff,U)` and `div(tauMC)`), the viscous work
+  `sigmaDotU` in the energy update and the implicit conduction correction
+  of e, solved with the `U` and `e` entries of `fvSolution`;
+- the Courant number of the central scheme (`maxCo`, `adjustTimeStep`,
+  `maxDeltaT`), computed from the wave speeds of the previous step as in
+  OpenFOAM.
+
+It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
+transport, `hConst` or `eConst`), laminar flow and the
+Euler time scheme. Decomposed runs (`-parallel`) are supported. Fields
+written: U, p, T and rho (OpenFOAM writes no flux). The Gauss-Seidel
+smoother is multicoloured in VelaCFD, so with the tutorials' loose `U`
+tolerance (`relTol 0.01`) viscous runs agree with OpenFOAM to the solver
+tolerance rather than to round-off.
+
+Refused by name until implemented: turbulence, fvOptions and MRF, other
+time schemes, `heRhoThermo` and the enthalpy.
+
+### Validation
+
+`tests/compressible/rho_central_validation.sh` runs the rhoCentralFoam
+tutorials with OpenFOAM v1912 and `vela -strict` and compares U, p, T and
+rho (at most 1e-6 of the largest value; in practice 1e-14 to 5e-11) and
+every time step of the adjustable time stepping:
+
+| Case | Covers |
+|---|---|
+| shockTube (to t = 0.007) | Kurganov, vanLeer, setFields initial state |
+| forwardStep (to t = 0.05) | Mach 3, slip and symmetryPlane, inletOutlet |
+| forwardStepTadmor | `fluxScheme Tadmor` |
+| forwardStepViscous | mu 5e-3: viscous U and e corrections, sigmaDotU |
+| obliqueShock (to t = 0.5) | oblique shock reflection |
+
+forwardStep is chaotic over long times (OpenFOAM's own round-off grows to
+5e-4 by t = 0.5), so the gate stops at t = 0.05. Each comparison has a
+must-fail control (Cp, or mu in the viscous case, x 1.001 must fail), and a
+determinism gate runs forwardStep twice with binary output (identical
+bytes) and once with Cp changed by one ULP (different bytes). The
+decomposed viscous forwardStep (4 processes) is in
+`tests/parallel/parallel_validation.sh`, and `test_rho_central` (ctest, any
+device) runs Sod's shock tube: mass conservation, the shock position of the
+exact solution, and determinism.
