@@ -594,6 +594,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
+            "alphaContactAngle (multiphaseInterFoam)",
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
             "turbulentMixingLengthFrequencyInlet",
@@ -738,6 +739,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        // multiphaseInterFoam's alphaContactAngle: zero gradient for the
+        // phase fraction; the angles (thetaProperties) turn the interface
+        // normal in the solver.
+        if (t == "alphaContactAngle") {
+            if (spec.dict) (void)spec.dict->findEntry("thetaProperties");
+            return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, "alphaContactAngle");
+        }
         if (t == "turbulentIntensityKineticEnergyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
         if (t == "turbulentMixingLengthDissipationRateInlet")
@@ -747,7 +755,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
+            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
             t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");
     }
