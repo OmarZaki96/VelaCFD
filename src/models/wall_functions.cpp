@@ -329,24 +329,31 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             procs.push_back(pp);
         }
     }
-    // Wall points from across a processorCyclic face move with the
-    // translation of the cyclic: own face centre - neighbour's face centre
-    // (zero for plain processor faces).
-    std::vector<Vec3> procShift;
+    // Wall points from across a processorCyclic face move as for an
+    // in-process cyclic: they leave relative to the neighbour's face centre,
+    // are rotated, and enter relative to the own face centre (plain
+    // processor faces: unchanged).
+    std::vector<Vec3> rcf;
+    std::vector<const Tensor*> procR(procs.size(), nullptr);
     if (!procs.empty()) {
         std::vector<Vec3> cf;
         for (const auto& p : procs)
             for (label i = 0; i < p.size; ++i) cf.push_back(Cf[p.start + i]);
-        const std::vector<Vec3> rcf = parallel::exchangeFaceVectors(procs, cf);
-        procShift.assign(cf.size(), Vec3{});
-        for (const auto& p : procs) {
-            if (p.tag == 0) continue;
-            for (label i = 0; i < p.size; ++i) {
-                const std::size_t s = static_cast<std::size_t>(p.ghostStart + i);
-                procShift[s] = cf[s] - rcf[s];
-            }
+        rcf = parallel::exchangeFaceVectors(procs, cf);
+        for (std::size_t q = 0; q < procs.size(); ++q) {
+            const auto& p = procs[q];
+            if (p.size == 0) continue;
+            const label t = couplings->ghostTransform[couplings->patchGhostStart[p.patchi]];
+            if (t >= 0) procR[q] = &couplings->transforms[t];
         }
     }
+    auto fromNeighbour = [&](std::size_t q, label i, const Vec3& origin) {
+        const auto& p = procs[q];
+        if (p.tag == 0) return origin;
+        const std::size_t s = static_cast<std::size_t>(p.ghostStart + i);
+        if (!procR[q]) return origin + (Cf[p.start + i] - rcf[s]);
+        return Cf[p.start + i] + dot(*procR[q], origin - rcf[s]);
+    };
     auto handleProcessors = [&]() {
         if (procs.empty()) return;
         std::vector<label> changed;
@@ -365,12 +372,13 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
         const std::vector<Vec3> rDist = parallel::exchangeFaceVectors(procs, dist);
         const std::vector<Vec3> rNormal =
             withNormals ? parallel::exchangeFaceVectors(procs, normal) : std::vector<Vec3>(rDist.size());
-        for (const auto& p : procs) {
+        for (std::size_t q = 0; q < procs.size(); ++q) {
+            const auto& p = procs[q];
             for (label i = 0; i < p.size; ++i) {
                 const std::size_t s = static_cast<std::size_t>(p.ghostStart + i);
                 if (!rChanged[s]) continue;
                 WallPoint w;
-                w.origin = rOrigin[s] + procShift[s];
+                w.origin = fromNeighbour(q, i, rOrigin[s]);
                 w.distSqr = rDist[s].x;
                 w.data = rDist[s].y;
                 w.normal = rNormal[s];

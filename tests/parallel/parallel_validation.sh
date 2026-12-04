@@ -183,6 +183,18 @@ c7="$WORK/pipeCyclicAMISST"
 pipeCase "$c7" cyclicAMI "" sst
 cases+=("pipeCyclicAMISST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 
+# The pipeCyclic sector with its sides as a rotational cyclic, cut so that
+# the two sides are on different processors (processorCyclic patches that
+# rotate vectors and wall points); the k-omega SST variant carries the wall
+# distance across them.
+c8="$WORK/pipeCyclicRotational"
+pipeCase "$c8" cyclic
+cases+=("pipeCyclicRotational simpleFoam 10 2_2_1 4 U p phi k epsilon nut")
+cases+=("pipeCyclicRotational simpleFoam 10 1_2_1 2 U p phi k epsilon nut")
+c9="$WORK/pipeCyclicRotationalSST"
+pipeCase "$c9" cyclic "" sst
+cases+=("pipeCyclicRotationalSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
@@ -198,13 +210,20 @@ cases+=("pipeCyclicAMISST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 # k-omega SST duct (1e-4 in k). Its k-epsilon duct does match, so that case
 # is compared with OpenFOAM's decomposed run. Its refined AMI pipe split
 # along the pipe (1_1_3) differs from its serial run by up to 3e-4
-# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined "
+# (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11. With
+# the rotational cyclic pipe split between processors its k-omega SST run
+# differs by 1e-4 (k) and its k-epsilon run on 4 processors by 2e-9.
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe
 # is compared with VelaCFD's serial run (OpenFOAM's printed for information).
-velaRef=" pipeCyclicAMISST "
+# So is the k-omega SST rotational pipe: its first iteration agrees with
+# OpenFOAM's serial run to round-off (4e-11 in nut, in the cells next to the
+# axis), but this case amplifies round-off strongly (OpenFOAM's own
+# decomposed run differs from its serial one by 1e-4), so after 10
+# iterations the two serial runs are 1e-6 apart.
+velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

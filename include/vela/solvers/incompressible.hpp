@@ -28,6 +28,10 @@ namespace vela::functionObjects {
 class FunctionObjectList;
 }
 
+namespace vela::thermo {
+class FluidThermo;
+}  // namespace vela::thermo
+
 namespace vela::solvers {
 
 // OpenFOAM's Time: current time, step and write control.
@@ -165,6 +169,10 @@ protected:
     // Compressible solvers: further scalar fields for function objects and
     // boundary conditions (T, rho, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
+    // -postProcess: reads the solver's other fields of time `t` (after p, U,
+    // phi and the turbulence fields).
+    virtual void reloadExtraFields(const std::string& /*t*/) {}
     // Compressible solvers: the density and laminar dynamic viscosity the
     // momentum transport models use, and fvm::ddt(rho, psi) for their
     // equations (models::TransportServices).

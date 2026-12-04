@@ -310,6 +310,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
     if (thermo_ && name == thermo_->T().name()) return &thermo_->T();
     if (thermo_ && name == thermo_->he().name()) return &thermo_->he();
     if (name == "K" && K_) return K_.get();
+    if (alphat_ && name == alphat_->name()) return alphat_.get();
     return nullptr;
 }
 
@@ -330,6 +331,35 @@ DdtCoeffs CompressibleSolver::ddtCoeffs(const std::string& term) const {
 }
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
+
+void CompressibleSolver::reloadExtraFields(const std::string& t) {
+    // T of time t, then he, psi, mu, alpha from it (as at the start of a
+    // run); rho read if stored, else from the thermo; K from U.
+    fv::volScalarField& T = thermo_->T();
+    const auto Tt = makeVolField<scalar>(*ctx_, case_.readField(T.name(), t));
+    T.internal().assign(Tt.internalToHost());
+    T.boundary().assign(Tt.boundaryToHost());
+    thermo_->initEnergy();
+    thermo_->calculate(false);
+    if (case_.hasField("rho", t)) {
+        const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", t));
+        rho_->internal().assign(r.internalToHost());
+        rho_->boundary().assign(r.boundaryToHost());
+    } else {
+        rhoFromThermo();
+    }
+    if (K_) updateK();
+    // alphat as stored (wall-function values included), else from the model.
+    if (alphat_) {
+        if (case_.hasField(alphat_->name(), t)) {
+            const auto a = makeVolField<scalar>(*ctx_, case_.readField(alphat_->name(), t));
+            alphat_->internal().assign(a.internalToHost());
+            alphat_->boundary().assign(a.boundaryToHost());
+        } else {
+            updateAlphat();
+        }
+    }
+}
 
 void CompressibleSolver::updateK() {
     const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
