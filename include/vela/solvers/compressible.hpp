@@ -118,6 +118,9 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // Momentum resistance added after the momentum equation's relaxation
+    // (rhoPorousSimpleFoam's porosity zones).
+    virtual void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) {}
     // Further explicit sources of the energy equation (right-hand side),
     // added after the diffusion term: the buoyant solvers' rho (U.g).
     virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
@@ -254,8 +257,35 @@ class RhoSimpleSolver : public CompressibleSolver {
 public:
     RhoSimpleSolver(const std::string& caseDir, std::ostream& log);
     int run() override;
-    void iterate();
+    virtual void iterate();
     bool converged() const;
+};
+
+// rhoPorousSimpleFoam: rhoSimpleFoam with the porosity zones of
+// constant/porosityProperties added to the relaxed momentum equation
+// (pressure-explicit porosity, nUCorrectors 0) and its own pressure
+// equation: phiHbyA = flux(rho HbyA), laplacian(rho rAU, p) == div(phiHbyA),
+// no flux constraint on fixedFluxPressure, p relaxed before the velocity
+// correction, rho relaxed always.
+class RhoPorousSimpleSolver : public RhoSimpleSolver {
+public:
+    RhoPorousSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~RhoPorousSimpleSolver() override;
+    void iterate() override;
+    void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+    // pEqn.H of rhoPorousSimpleFoam (public for nvcc device lambdas).
+    void correctPressurePorous(fv::fvVectorMatrix& UEqn, label nNonOrthCorr);
+    // Pressure-implicit porosity: U = trTU & (H - grad p), nUCorr times.
+    void correctVelocityImplicit(fv::fvVectorMatrix& UEqn);
+
+private:
+    bool implicit_ = false;  // pressure-implicit porosity (nUCorrectors > 0)
+    label nUCorr_ = 0;
+    Array<Tensor> TU_;                          // I*A + resistance, per cell
+    std::unique_ptr<fv::volTensorField> trTU_;  // inv(TU) (boundary: inv(I*A))
+    std::unique_ptr<fv::OptionsHost> porosityHost_;
+    io::Dictionary porosityDict_;
+    std::vector<std::unique_ptr<fv::FvOption>> zones_;
 };
 
 class RhoPimpleSolver : public CompressibleSolver {

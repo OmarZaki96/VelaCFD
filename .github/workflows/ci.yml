@@ -125,6 +125,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/sonic_validation.sh build "$RUNNER_TEMP/sonic"
+      - name: Porous-media solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/porous_validation.sh build "$RUNNER_TEMP/porous"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

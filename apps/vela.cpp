@@ -39,6 +39,7 @@ enum class Kind {
     inter,
     rhoCentral,
     sonic,
+    rhoPorousSimple,
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
@@ -67,6 +68,8 @@ const std::vector<Application> applications = {
      "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar)"},
+    {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
+     "steady compressible, SIMPLE, with porosity zones (pressure-explicit; laminar, RAS, LES)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
@@ -175,6 +178,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
             case Kind::buoyantPimple:
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
+            case Kind::rhoPorousSimple:
+                return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
             case Kind::rhoCentral:

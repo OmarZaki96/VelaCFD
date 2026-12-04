@@ -23,6 +23,12 @@ template <class T>
 FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
                       const GradScheme& gradScheme = {});
 
+// laplacian(gamma, psi) with a tensor diffusivity (OpenFOAM's generic Gauss
+// laplacian): the face-normal part of Sf & gamma is implicit, the rest
+// explicit through interpolate(grad(psi.component(0))) with cmptGradScheme.
+fvScalarMatrix laplacian(const volTensorField& gamma, volScalarField& psi, const LaplacianScheme& scheme,
+                         const GradScheme& gradScheme, const GradScheme& cmptGradScheme);
+
 // div(phi, psi): Gauss convection. Weights from the interpolation scheme
 // are implicit; explicit parts (linearUpwind/LUST gradient corrections)
 // go to the source. "bounded" subtracts fvm::Sp(fvc::div(phi), psi).

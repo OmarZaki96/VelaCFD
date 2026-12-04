@@ -1,4 +1,4 @@
-# Compressible solvers: rhoSimpleFoam, rhoPimpleFoam, sonicFoam and rhoCentralFoam
+# Compressible solvers: rhoSimpleFoam, rhoPorousSimpleFoam, rhoPimpleFoam, sonicFoam and rhoCentralFoam
 
 `vela` runs `rhoSimpleFoam` and `rhoPimpleFoam` cases with the pressure-based
 compressible solvers `velaRhoSimple` and `velaRhoPimple`. They follow
@@ -9,6 +9,7 @@ linear solvers are converged tightly. `phi` is the mass flux.
 | VelaCFD | OpenFOAM | Algorithm | fvSolution dictionary |
 |---|---|---|---|
 | `velaRhoSimple` | `rhoSimpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`), transonic | `SIMPLE` |
+| `velaRhoPorousSimple` | `rhoPorousSimpleFoam` | steady SIMPLE with porosity zones, pressure-explicit or pressure-implicit | `SIMPLE` |
 | `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
 | `velaSonic` | `sonicFoam` | transient PIMPLE, transonic pressure equation, internal energy | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
@@ -236,6 +237,53 @@ The nacaAirfoil tutorial (k-epsilon on a converted STAR-CD mesh) runs and
 agrees to about 1e-8 in U, p and T after 50 steps, but epsilon in the
 wake cells behind the trailing edge differs by about 3e-7 from the first
 step (the same under rhoPimpleFoam), so it is not in the gate yet.
+
+## rhoPorousSimpleFoam: porous media
+
+`velaRhoPorousSimple` (or `vela` with `application rhoPorousSimpleFoam`)
+is rhoSimpleFoam with the porosity zones of `constant/porosityProperties`
+(`DarcyForchheimer`, `fixedCoeff` and `powerLaw` on a `cellZone`, with an
+optional `coordinateSystem`), as OpenFOAM v1912's rhoPorousSimpleFoam:
+
+- pressure-explicit porosity (`nUCorrectors 0`, the default): after the
+  momentum relaxation, the isotropic part of the resistance goes on the
+  diagonal and the rest to the source, and the momentum equation is
+  solved;
+- pressure-implicit porosity (`SIMPLE { nUCorrectors n; }`, n > 0): the
+  momentum equation is not solved. With TU = I A + resistance (A, the
+  relaxed diagonal) and trTU = inv(TU), U = trTU & (H - grad p) is
+  repeated n times, HbyA = trTU & H, and the pressure equation is
+  laplacian(rho trTU, p) = div(phiHbyA) with a tensor diffusivity: the
+  face-normal part of Sf & gamma is implicit, the rest explicit through the
+  interpolated gradient of p, as OpenFOAM's Gauss laplacian. As OpenFOAM,
+  the boundary values of trTU are inv(I A) of the face cells (without the
+  resistance).
+
+The rest (energy, pressure limits, relaxation, closed-domain correction,
+turbulence) is rhoSimpleFoam's. fvOptions on the pressure equation are
+refused by name until implemented.
+
+### Validation
+
+`tests/compressible/porous_validation.sh` runs the angledDuct tutorials
+(k-epsilon, a DarcyForchheimer zone at 45 degrees to the axes,
+fixedTemperatureConstraint) for 20 iterations with OpenFOAM v1912 and
+`vela -strict`, the linear solvers replaced by tight Krylov solves, and
+compares U, p, T, phi, k, epsilon, nut and alphat to 1e-6 of the largest
+value (in practice 1e-11), with a must-fail control (mu x 1.001):
+
+| Case | Covers |
+|---|---|
+| explicit | pressure-explicit porosity, as the tutorial |
+| implicit | pressure-implicit porosity (nUCorrectors 2), resistance axes along x, y, z |
+
+The implicit case aligns the porosity coordinate system with the axes. With
+the tutorial's rotated system, the resistance tensors have off-diagonal
+terms, and the Debian/Ubuntu OpenFOAM v1912 binaries compute `trTU & v`
+wrongly in odd-numbered cells (the product is written into the temporary it
+is reading, so the y component uses the new x); VelaCFD computes the
+product as written. The duct is still at 45 degrees to the resistance axes,
+so the off-diagonal part of the pressure Laplacian is exercised.
 
 ## rhoCentralFoam: density-based central schemes
 

@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pressure equation, laminar and turbulent. Validated against OpenFOAM
   v1912 on the shockTube, forwardStep and prism tutorials (new gate
   `tests/compressible/sonic_validation.sh`).
+- rhoPorousSimpleFoam cases (`velaRhoPorousSimple`, or `vela` with
+  `application rhoPorousSimpleFoam`): porosity zones from
+  `constant/porosityProperties`, pressure-explicit and pressure-implicit
+  (tensorial rAU, tensor-diffusivity pressure Laplacian). Validated against
+  OpenFOAM v1912 on the angledDuct tutorials (new gate
+  `tests/compressible/porous_validation.sh`).
 - `supersonicFreestream` velocity condition (Prandtl-Meyer turning of a
   supersonic far field).
 - rhoCentralFoam local time stepping (`localEuler`, rDeltaT from the

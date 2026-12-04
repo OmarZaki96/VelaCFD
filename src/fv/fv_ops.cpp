@@ -528,9 +528,11 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
 }
 
 // --------------------------------------------------- implicit kernels
+// extraFfc: an explicit face flux correction added before the non-orthogonal
+// one (the tensor-diffusivity part of OpenFOAM's generic Gauss laplacian).
 template <class T>
 FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const LaplacianScheme& s,
-                              const GradScheme& gs) {
+                              const GradScheme& gs, const Array<T>* extraFfc = nullptr) {
     psi.updateGhosts();
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
@@ -564,12 +566,22 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
     }
 
     auto corr = snGradCorrection(psi, s.snGrad, gs);
-    if (corr) {
+    if (corr || extraFfc) {
         Array<T>& ffc = M.faceFluxCorrection();
         T* pf = ffc.data();
-        const T* pc = corr->data();
+        const T* pc = corr ? corr->data() : nullptr;
+        const T* pe = extraFfc ? extraFfc->data() : nullptr;
         const scalar* pg = gms.data();
-        parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = pg[f] * pc[f]; });
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                if (pe && pc) {
+                    pf[f] = pe[f] + pg[f] * pc[f];
+                } else if (pe) {
+                    pf[f] = pe[f];
+                } else {
+                    pf[f] = pg[f] * pc[f];
+                }
+            });
         // source -= V * div(faceFluxCorrection)
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
@@ -838,6 +850,71 @@ FvMatrix<T> laplacian(const surfaceScalarField& gammaf, VolField<T>& psi, const 
 template <class T>
 FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const LaplacianScheme& s, const GradScheme& gs) {
     return laplacianImplicit(gammaMagSfVol(gamma), psi, s, gs);
+}
+
+// Tensor diffusivity, as OpenFOAM's generic gaussLaplacianScheme: with
+// gammaf the linear interpolate of gamma, SfGamma = Sf & gammaf is split
+// into its normal part SfGammaSn = SfGamma & Sn (implicit, like a scalar
+// gamma*magSf) and the rest SfGammaCorr, explicit through the face
+// gradient of psi: faceFluxCorrection = SfGammaCorr & interpolate(grad(psi))
+// + SfGammaSn*(non-orthogonal correction).
+fvScalarMatrix laplacian(const volTensorField& gamma, volScalarField& psi, const LaplacianScheme& s,
+                         const GradScheme& gs, const GradScheme& cmptGs) {
+    gamma.updateGhosts();
+    psi.updateGhosts();
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    Array<scalar> gms(nf);
+    Array<Vec3> sfGammaCorr(nf);
+    {
+        const Tensor* gi = gamma.internal().data();
+        const Tensor* gb = gamma.boundary().data();
+        scalar* pg = gms.data();
+        Vec3* pc = sfGammaCorr.data();
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                Tensor g;
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    g = w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]];
+                } else {
+                    g = gb[f - v.m.nInternalFaces];
+                }
+                const Vec3 sn = v.m.Sf[f] / v.m.magSf[f];
+                const Vec3 sfG = dot(v.m.Sf[f], g);
+                const scalar sgs = dot(sfG, sn);
+                pg[f] = sgs;
+                pc[f] = sfG - sgs * sn;
+            });
+    }
+    // gammaSnGradCorr: SfGammaCorr & interpolate(grad(psi.component(0))),
+    // the component field having calculated patches.
+    Array<scalar> extra(nf);
+    {
+        volScalarField cmpt(ctx, psi.name() + ".component(0)", scalar(0), "calculated");
+        const scalar* si = psi.internal().data();
+        const scalar* sb = psi.boundary().data();
+        scalar* ci = cmpt.internal().data();
+        scalar* cb = cmpt.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { ci[c] = si[c]; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { cb[b] = sb[b]; });
+        const auto g = fvc::grad(cmpt, cmptGs);
+        const Vec3* gi = g.internal().data();
+        const Vec3* gb = g.boundary().data();
+        const Vec3* pc = sfGammaCorr.data();
+        scalar* pe = extra.data();
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    pe[f] = dot(pc[f], w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]]);
+                } else {
+                    pe[f] = dot(pc[f], gb[f - v.m.nInternalFaces]);
+                }
+            });
+    }
+    return laplacianImplicit(gms, psi, s, gs, &extra);
 }
 
 template <class T>
