@@ -293,6 +293,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- GAMG's fused coarse levels (the single-block kernel for levels of up to
+  1024 cells) keep their solutions and the prolonged correction in shared
+  memory and read each row's coefficients in colour-ordered ELLPACK form,
+  so the block waits on global memory once per row instead of on a chain
+  of index lookups. Same results bit for bit; `VELA_GAMG_SHARED_FUSE=0`
+  restores the previous kernel.
 - GAMG on vector equations (e.g. `U` in `rhoSimpleFoam` squareBend) sums
   the coarse off-diagonal coefficients once for all components and then
   only updates the coarse diagonals, computes all initial residuals in two

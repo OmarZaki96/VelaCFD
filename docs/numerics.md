@@ -180,7 +180,11 @@ These change iteration counts slightly but not the converged solution:
    (and per coefficient update) instead of ~16 kernels per level, so the
    level-count target is `max(nCellsInCoarsestLevel, 32)`
    (`max(nCellsInCoarsestLevel, 128)` with `VELA_GAMG_FUSE_CELLS=0`, which
-   turns fusion off; any other value sets the cell limit). The scaling
+   turns fusion off; any other value sets the cell limit). Up to 2560
+   fused cells in all, the kernel keeps the level solutions and the
+   prolonged correction in shared memory and reads the coefficients in
+   colour-ordered ELLPACK form (same operations, same order;
+   `VELA_GAMG_SHARED_FUSE=0` turns it off). The scaling
    factors stay on the device, so a V-cycle never waits for the host and is
    replayed as one CUDA graph. `mixedPrecision yes;` in a GAMG solver
    entry (or in its `preconditioner` sub-dictionary) is a VelaCFD

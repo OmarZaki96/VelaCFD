@@ -572,6 +572,134 @@ void runFusedCycle(const FusedCycle<V>& F) {
     single_block(VELA_LAMBDA(const BlockContext& ctx) { fusedCycle(ctx, F); });
 }
 
+// The fused levels again (double precision), with the level solutions and
+// the prolonged correction in shared memory and each row's coefficients in
+// colour-ordered ELLPACK form (FusedLevel::ev, filled with the coarse
+// matrices). The single block then waits on global memory once per row
+// instead of on a chain of index and coefficient gathers. Same operations
+// in the same order as fusedCycle, so the results are identical.
+constexpr label sharedCycleCells = 2560;  // all fused levels together
+constexpr label sharedCycleLevel = 1024;  // largest fused level
+
+struct FusedLevel {
+    label n = 0, nColors = 0, xOff = 0;  // xOff: start of this level in the shared solution array
+    const label *colorOffsets = nullptr, *cells = nullptr, *position = nullptr;
+    const label *ellStart = nullptr, *ellLen = nullptr, *ellCols = nullptr;
+    const scalar* ev = nullptr;
+    const scalar* diag = nullptr;
+    scalar *b = nullptr, *r = nullptr;
+    label nPre = 0, nPost = 0;
+    bool scale = false, postForward = true;
+    const label *cellOffsets = nullptr, *fineCells = nullptr, *agg = nullptr;
+};
+
+struct FusedShared {
+    FusedLevel lv[maxFusedLevels];
+    int n = 0;
+    const scalar* inv = nullptr;
+    scalar* xTop = nullptr;     // solution of the first fused level (read by the finer levels)
+    scalar* scratch = nullptr;  // CPU backend: stands in for shared memory
+};
+
+// Off-diagonal product of the row at colour position p, entries in row
+// order (as rowOffDiagProduct).
+VELA_HD inline scalar ellRowProduct(const FusedLevel& a, label p, const scalar* x) {
+    scalar s = 0;
+    label q = a.ellStart[p];
+    const label len = a.ellLen[p];
+    for (label e = 0; e < len; ++e, q += Coloring::ellSlice) s += a.ev[q] * x[a.ellCols[q]];
+    return s;
+}
+
+VELA_HD inline void sharedGaussSeidel(const BlockContext& ctx, const FusedLevel& a, scalar* x, bool forward) {
+    for (label kk = 0; kk < a.nColors; ++kk) {
+        const label k = forward ? kk : a.nColors - 1 - kk;
+        const label start = a.colorOffsets[k];
+        ctx.forEach(a.colorOffsets[k + 1] - start, [&](label i) {
+            const label p = start + i;
+            const label c = a.cells[p];
+            x[c] = (a.b[c] - ellRowProduct(a, p, x)) / a.diag[c];
+        });
+    }
+}
+
+VELA_HD inline void fusedCycleShared(const BlockContext& ctx, const FusedShared& F, scalar* X, scalar* T, scalar* Q) {
+    const int L = F.n - 1;
+    for (int l = 0; l < L; ++l) {
+        const FusedLevel& a = F.lv[l];
+        const label n = a.n;
+        const scalar* rr = a.b;
+        if (a.nPre > 0) {
+            scalar* x = X + a.xOff;
+            ctx.forEach(n, [&](label i) { x[i] = 0; });
+            for (label s = 0; s < a.nPre; ++s) sharedGaussSeidel(ctx, a, x, true);
+            scalar* r = a.r;
+            ctx.forEach(n, [&](label i) { r[i] = a.b[i] - a.diag[i] * x[i] - ellRowProduct(a, a.position[i], x); });
+            rr = r;
+        }
+        const FusedLevel& c = F.lv[l + 1];
+        ctx.forEach(c.n, [&](label k) {
+            scalar s = 0;
+            for (label j = c.cellOffsets[k]; j < c.cellOffsets[k + 1]; ++j) s += rr[c.fineCells[j]];
+            c.b[k] = s;
+        });
+    }
+    {
+        const FusedLevel& c = F.lv[L];
+        const label n = c.n;
+        scalar* x = X + c.xOff;
+        ctx.forEach(n, [&](label i) {
+            scalar s = 0;
+            const scalar* row = F.inv + static_cast<std::size_t>(i) * n;
+            for (label j = 0; j < n; ++j) s += row[j] * c.b[j];
+            x[i] = s;
+        });
+    }
+    for (int l = L - 1; l >= 0; --l) {
+        const FusedLevel& a = F.lv[l];
+        const FusedLevel& c = F.lv[l + 1];
+        const label n = a.n;
+        scalar* x = X + a.xOff;
+        const scalar* cx = X + c.xOff;
+        ctx.forEach(n, [&](label i) { T[i] = cx[c.agg[i]]; });
+        const bool add = a.nPre > 0;
+        if (a.scale) {
+            const scalar* rr = add ? a.r : a.b;
+            Dot2 part;
+            for (label i = ctx.thread(); i < n; i += ctx.nThreads()) {
+                const scalar At = a.diag[i] * T[i] + ellRowProduct(a, a.position[i], T);
+                Q[i] = At;
+                part = part + Dot2{T[i] * rr[i], T[i] * At};
+            }
+            const Dot2 s = ctx.reduce(part, [](const Dot2& p, const Dot2& o) { return p + o; });
+            const scalar sf = scaleFactor(s);
+            ctx.forEach(n, [&](label i) {
+                const scalar dx = sf * T[i] + (rr[i] - sf * Q[i]) / a.diag[i];
+                x[i] = add ? x[i] + dx : dx;
+            });
+        } else if (add) {
+            ctx.forEach(n, [&](label i) { x[i] += T[i]; });
+        } else {
+            ctx.forEach(n, [&](label i) { x[i] = T[i]; });
+        }
+        for (label s = 0; s < a.nPost; ++s) sharedGaussSeidel(ctx, a, x, a.postForward);
+    }
+    ctx.forEach(F.lv[0].n, [&](label i) { F.xTop[i] = X[i]; });
+}
+
+void runFusedCycleShared(const FusedShared& F) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+#if defined(__CUDA_ARCH__)
+        __shared__ scalar sX[sharedCycleCells];
+        __shared__ scalar sT[sharedCycleLevel];
+        __shared__ scalar sQ[sharedCycleLevel];
+        fusedCycleShared(ctx, F, sX, sT, sQ);
+#else
+        fusedCycleShared(ctx, F, F.scratch, F.scratch + sharedCycleCells, F.scratch + sharedCycleCells + sharedCycleLevel);
+#endif
+    });
+}
+
 // Single-precision copy of a level's matrix for mixed-precision cycles:
 // diagonal and row-ordered off-diagonal coefficients, one kernel.
 void toSingle(const LduMatrixView& M, label nnz, float* diag, float* rowValues) {
@@ -605,6 +733,34 @@ struct GalerkinLevel {
     const label* haloEntries = nullptr;
     label nHaloEntries = 0;
 };
+
+// Colour-ordered coefficients of a fused level for fusedCycleShared (as
+// LduMatrix::cacheSweepValues computes them).
+struct EllFill {
+    LduMatrixView M;
+    const label *cells = nullptr, *ellStart = nullptr, *ellLen = nullptr;
+    scalar* ev = nullptr;
+};
+
+VELA_HD inline void fillEll(const BlockContext& ctx, const EllFill& f) {
+    ctx.forEach(f.M.addr.nCells, [&](label p) {
+        const label k0 = f.M.addr.rowOffsets[f.cells[p]];
+        label q = f.ellStart[p];
+        const label len = f.ellLen[p];
+        for (label e = 0; e < len; ++e, q += Coloring::ellSlice) f.ev[q] = f.M.rowCoeff(k0 + e);
+    });
+}
+
+struct EllFills {
+    EllFill ell[maxFusedLevels];
+    int n = 0;
+};
+
+void fillEllFused(const EllFills& F) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        for (int l = 0; l < F.n; ++l) fillEll(ctx, F.ell[l]);
+    });
+}
 
 struct GalerkinFused {
     GalerkinLevel lv[maxFusedLevels];
@@ -828,6 +984,16 @@ bool magnitudeFaceWeights(const SolverControls& c) {
     return env || c.faceAreaWeights == "magnitude";
 }
 
+// Fused levels run with their vectors in shared memory
+// (VELA_GAMG_SHARED_FUSE=0 restores the global-memory kernel).
+bool sharedFusedOn() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_GAMG_SHARED_FUSE");
+        return e ? std::atoi(e) != 0 : true;
+    }();
+    return on;
+}
+
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
 // Decomposed runs do not fuse: the correction scaling of every level is
 // summed over all processes, which a single thread block cannot do.
@@ -872,6 +1038,8 @@ struct GAMGHierarchy::Level {
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
+    // Colour-ordered coefficients of a fused level (fusedCycleShared).
+    Array<scalar> fusedEll;
 
     // Mixed-precision cycles: single-precision matrix (diagonal and
     // row-ordered off-diagonals) and work vectors.
@@ -1196,6 +1364,24 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         }
     }
     if (fused.n > 0) galerkinUpdateFused(fused);
+    if (fused.n > 0 && sharedFusedCycle()) {
+        EllFills ells;
+        // Colour-ordered coefficients of the fused levels that are swept
+        // (all but the coarsest).
+        for (label l = fuseStart_; l < nL - 1; ++l) {
+            const LduMatrix& M = matrix(l);
+            const Coloring& col = M.addressing().coloring();
+            Level& lev = *levels_[l];
+            if (lev.fusedEll.size() != col.nEll) lev.fusedEll = Array<scalar>(col.nEll);
+            EllFill& f = ells.ell[ells.n++];
+            f.M = M.view();
+            f.cells = col.cells.data();
+            f.ellStart = col.ellStart.data();
+            f.ellLen = col.ellLen.data();
+            f.ev = lev.fusedEll.data();
+        }
+        fillEllFused(ells);
+    }
     // Row-ordered coefficients for the levels swept with separate kernels
     // (fused levels are small enough to stay in cache).
     A.cacheSweepValues();
@@ -1207,6 +1393,18 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
+}
+
+bool GAMGHierarchy::sharedFusedCycle() const {
+    const label nL = static_cast<label>(levels_.size());
+    if (!sharedFusedOn() || fuseStart_ >= nL - 1) return false;
+    label total = 0;
+    for (label l = fuseStart_; l < nL; ++l) {
+        const label n = nCells(l);
+        if (n > sharedCycleLevel) return false;
+        total += n;
+    }
+    return total <= sharedCycleCells;
 }
 
 void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
@@ -1684,9 +1882,10 @@ template <class V>
 struct CycleSetup {
     std::vector<CycleLevel<V>> lv;
     label fuseStart = 0;
-    const V* inv = nullptr;             // dense coarsest inverse, or null
-    Dot2* sums = nullptr;               // correction scaling sums, one per level
-    std::function<void()> coarseSolve;  // iterative coarsest-level solve (inv null)
+    const V* inv = nullptr;               // dense coarsest inverse, or null
+    Dot2* sums = nullptr;                 // correction scaling sums, one per level
+    std::function<void()> coarseSolve;    // iterative coarsest-level solve (inv null)
+    const FusedShared* shared = nullptr;  // fused levels in shared memory (double precision only)
 };
 
 template <class V>
@@ -1696,6 +1895,13 @@ void runCycle(const CycleSetup<V>& S, label l) {
     const CycleLevel<V>& a = S.lv[l];
     const label n = a.M.addr.nCells;
 
+    if (l == S.fuseStart && S.inv && S.shared) {
+        const prof::ScopedTag ftag(prof::kernelTiming() ? "GAMG levels " + std::to_string(l) + "-" + std::to_string(L) +
+                                                              " (fused, shared memory)"
+                                                        : std::string());
+        runFusedCycleShared(*S.shared);
+        return;
+    }
     if (l == S.fuseStart && S.inv) {
         FusedCycle<V> F;
         for (label k = l; k <= L; ++k) F.lv[F.n++] = S.lv[k];
@@ -1814,6 +2020,45 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
                 coarseSolver_->solve(matrix(L), lev.x.span(), lev.b.cspan());
             };
     }
+    FusedShared FS;
+    if constexpr (std::is_same_v<V, scalar>) {
+        if (coarseDenseN_ > 0 && sharedFusedCycle() && !levels_[fuseStart_]->fusedEll.empty()) {
+            label off = 0;
+            for (label l = fuseStart_; l < nL; ++l) {
+                const CycleLevel<V>& d = S.lv[l];
+                FusedLevel& f = FS.lv[FS.n++];
+                const Coloring& col = matrix(l).addressing().coloring();
+                f.n = d.M.addr.nCells;
+                f.nColors = d.nColors;
+                f.xOff = off;
+                off += f.n;
+                f.colorOffsets = d.colorOffsets;
+                f.cells = d.colorCells;
+                f.position = col.position.data();
+                f.ellStart = d.ellStart;
+                f.ellLen = d.ellLen;
+                f.ellCols = d.ellCols;
+                f.ev = l < L ? levels_[l]->fusedEll.data() : nullptr;
+                f.diag = d.M.diag;
+                f.b = d.b;
+                f.r = d.r;
+                f.nPre = d.nPre;
+                f.nPost = d.nPost;
+                f.scale = d.scale;
+                f.postForward = d.postForward;
+                f.cellOffsets = d.cellOffsets;
+                f.fineCells = d.fineCells;
+                f.agg = d.agg;
+            }
+            FS.inv = S.inv;
+            FS.xTop = S.lv[fuseStart_].x;
+#if !defined(VELA_ENABLE_CUDA)
+            ensureSize(sharedScratch_, sharedCycleCells + 2 * sharedCycleLevel);
+            FS.scratch = sharedScratch_.data();
+#endif
+            S.shared = &FS;
+        }
+    }
     runCycle(S, 0);
 }
 
@@ -1879,6 +2124,7 @@ std::vector<const void*> GAMGHierarchy::cycleKey() const {
             const Level& lev = *levels_[l];
             key.insert(key.end(), {lev.diagF.data(), lev.rowF.data(), lev.xf.data()});
         }
+        key.push_back(levels_[l]->fusedEll.data());
     }
     return key;
 }

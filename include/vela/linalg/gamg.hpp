@@ -89,6 +89,9 @@ private:
     // Sweeps and scaling of level l, as cycle() applies them.
     void levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const;
     const LduMatrix& matrix(label l) const;
+    // Whether the fused levels run with their vectors in shared memory.
+    bool sharedFusedCycle() const;
+    Array<scalar> sharedScratch_;  // CPU backend: the shared-memory arrays
 
     SolverControls controls_;
     const LduMatrix* fine_ = nullptr;
