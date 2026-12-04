@@ -20,6 +20,10 @@ This first step is laminar. Turbulence models with compressible flow
 (k-epsilon, k-omega SST, `alphat` wall functions) come next and are refused
 by name (`compressibleTurbulence`) until then.
 
+Compressible cases need a double-precision build (the default): in single
+precision, pressure corrections are below the resolution of an absolute
+pressure of 1e5 Pa and the pressure solver stalls.
+
 ## Thermophysical models
 
 `constant/thermophysicalProperties`, `thermoType`:
