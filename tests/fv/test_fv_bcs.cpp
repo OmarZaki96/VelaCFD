@@ -5,7 +5,11 @@
 // pressure, turbulence inlets, uniformFixedValue, fixedMean, wedge) and the
 // 0.2 scheme additions. The full behaviour is validated against OpenFOAM in
 // tests/solvers/openfoam_validation.sh; these are fast unit checks.
+#include <unistd.h>
+
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
 
@@ -277,7 +281,79 @@ void testSchemes() {
     for (std::size_t i = 0; i < ha.size(); ++i) CHECK_NEAR(ha[i].x, hb[i].x, vela::test::tol(1e-12, 1e-5));
 }
 
+// codedFixedValue: the code is compiled with the system compiler into
+// <case>/dynamicCode (here a temporary directory).
+void testCodedFixedValue() {
+    namespace fs = std::filesystem;
+    const fs::path dir = fs::temp_directory_path() / ("vela_coded_test_" + std::to_string(::getpid()));
+    fs::create_directories(dir);
+    const std::string savedCase = io::notices().caseDir();
+    io::notices().setCaseDir(dir.string());
+    Setup s;
+    s.c.ctx->registry().setTime(2);
+    // Vector: Cf * t + adjacent cell value, using localCode and Info.
+    volVectorField U(*s.c.ctx, "Uc", std::vector<Vec3>(s.c.mesh->nCells(), Vec3{0, 0, 3}),
+                     s.specs<Vec3>("xMin",
+                                   "type codedFixedValue; name testVector; value uniform (0 0 0);"
+                                   "localCode #{ static scalar twice(scalar x) { return 2*x; } #};"
+                                   "code #{ Info << \"coded \" << this->patch().name() << endl;"
+                                   " operator==(this->patch().Cf()*this->db().time().value()"
+                                   " + patchInternalField() + vector(twice(0.5), 0, 0)); #};"));
+    U.correctBoundaryConditions();
+    const Patch& p = s.c.poly.patches[s.patch("xMin")];
+    const auto& g = s.c.mesh->hostGeometry();
+    const auto vals = s.patchValues(U, "xMin");
+    for (label i = 0; i < p.size; ++i) {
+        const Vec3 cf = g.faceCentres[p.start + i];
+        CHECK_NEAR(vals[i].x, 2 * cf.x + 1, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(vals[i].y, 2 * cf.y, vela::test::tol(1e-12, 1e-5));
+        CHECK_NEAR(vals[i].z, 2 * cf.z + 3, vela::test::tol(1e-12, 1e-5));
+    }
+    CHECK(fs::exists(dir / "dynamicCode" / "testVector" / "code.C"));
+
+    // Scalar: the patch area through a reduction (the unit xMin face).
+    volScalarField q(*s.c.ctx, "q", std::vector<scalar>(s.c.mesh->nCells(), 0),
+                     s.specs<scalar>("xMin",
+                                     "type codedFixedValue; name testScalar; value uniform 0;"
+                                     "code #{ operator==(gSum(this->patch().magSf())); #};"));
+    q.correctBoundaryConditions();
+    for (scalar v : s.patchValues(q, "xMin")) CHECK_NEAR(v, 1, vela::test::tol(1e-12, 1e-5));
+
+    // A size mismatch at run time and code that does not compile both stop.
+    CHECK(throws([&] {
+        volScalarField b(*s.c.ctx, "b", std::vector<scalar>(s.c.mesh->nCells(), 0),
+                         s.specs<scalar>("xMin",
+                                         "type codedFixedValue; name testSize; value uniform 0;"
+                                         "code #{ operator==(scalarField(1, 1.0)); #};"));
+        b.correctBoundaryConditions();
+    }));
+    CHECK(throws([&] {
+        volScalarField b(*s.c.ctx, "b", std::vector<scalar>(s.c.mesh->nCells(), 0),
+                         s.specs<scalar>("xMin",
+                                         "type codedFixedValue; name testBad; value uniform 0;"
+                                         "code #{ this is not C++ #};"));
+    }));
+    // VELA_ALLOW_SYSTEM_OPERATIONS=0 forbids coded conditions.
+    ::setenv("VELA_ALLOW_SYSTEM_OPERATIONS", "0", 1);
+    bool refused = false;
+    try {
+        volScalarField b(*s.c.ctx, "b", std::vector<scalar>(s.c.mesh->nCells(), 0),
+                         s.specs<scalar>("xMin",
+                                         "type codedFixedValue; name testScalar; value uniform 0;"
+                                         "code #{ operator==(1.0); #};"));
+    } catch (const io::UnsupportedError& e) {
+        refused = e.code() == "coded";
+    }
+    CHECK(refused);
+    ::unsetenv("VELA_ALLOW_SYSTEM_OPERATIONS");
+    s.c.ctx->registry().setTime(0);
+    io::notices().setCaseDir(savedCase);
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+}
+
 void run() {
+    testCodedFixedValue();
     testFunction1();
     testInletConditions();
     testPressureConditions();

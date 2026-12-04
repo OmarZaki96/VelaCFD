@@ -56,6 +56,17 @@ class FieldRegistry {
 public:
     void setTime(double t) { time_ = t; }
     double time() const { return time_; }
+    // Time step data for conditions that expose it (codedFixedValue).
+    void setTimeStep(double deltaT, double deltaT0, long long index, std::string name) {
+        deltaT_ = deltaT;
+        deltaT0_ = deltaT0;
+        timeIndex_ = index;
+        timeName_ = std::move(name);
+    }
+    double deltaT() const { return deltaT_; }
+    double deltaT0() const { return deltaT0_; }
+    long long timeIndex() const { return timeIndex_; }
+    const std::string& timeName() const { return timeName_; }
 
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
@@ -68,7 +79,9 @@ public:
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
 
 private:
-    double time_ = 0;
+    double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
+    long long timeIndex_ = 0;
+    std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
