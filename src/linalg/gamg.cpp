@@ -561,6 +561,22 @@ VELA_HD inline void blockGaussSeidel(const BlockContext& ctx, const CycleLevel<V
         const LduMatrixViewT<V>& M = L.M;
         V* x = L.x;
         const V* b = L.b;
+        if (L.ellValues) {
+            // Colour-ordered coefficients: fewer dependent loads per row
+            // (same entries in the same order as rowOffDiagProduct).
+            const V* ev = L.ellValues;
+            const label* es = L.ellStart + start;
+            const label* el = L.ellLen + start;
+            const label* ec = L.ellCols;
+            ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
+                V s = 0;
+                label q = es[i];
+                for (label e = 0; e < el[i]; ++e, q += Coloring::ellSlice) s += ev[q] * x[ec[q]];
+                const label c = cells[i];
+                x[c] = (b[c] - s) / M.diag[c];
+            });
+            continue;
+        }
         ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
             const label c = cells[i];
             x[c] = (b[c] - M.rowOffDiagProduct(c, x)) / M.diag[c];
@@ -1271,10 +1287,11 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         }
     }
     if (fused.n > 0) galerkinUpdateFused(fused);
-    // Row-ordered coefficients for the levels swept with separate kernels
-    // (fused levels are small enough to stay in cache).
+    // Row-ordered and colour-ordered coefficients of every swept level.
     A.cacheSweepValues();
-    for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheSweepValues();
+    // The fused levels too: one dependent load less per row in their sweeps
+    // (latency bound in a single thread block). The coarsest is not swept.
+    for (label l = 1; l < nL - 1; ++l) levels_[l]->A.cacheSweepValues();
     updateCoarsest();
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
