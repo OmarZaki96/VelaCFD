@@ -53,7 +53,7 @@ struct OptionsHost {
     // Compressible solvers: the discretisation schemes and the turbulent
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
-    std::function<const volScalarField*()> nut;
+    std::function<const volScalarField*()> nut = {};
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
