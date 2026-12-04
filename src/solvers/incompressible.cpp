@@ -206,7 +206,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
       compressible_(setup.compressible),
       log_(log),
       algorithm_(algorithm),
-      case_(caseDir),
+      case_(caseDir, setup.region),
       schemes_(case_.fvSchemes()) {
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
@@ -343,7 +343,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     nuIsField_ = tp.model != "Newtonian";
     if (!compressible_ && !setup_.twoPhase) log_ << "Selecting incompressible transport model " << tp.model << "\n";
     transportProps_ = std::make_unique<io::TransportProperties>(tp);
-    turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir));
+    turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir, setup.region));
     services_ = std::make_unique<SolverServices>(*this);
     // Compressible solvers create the model once their density exists,
     // two-phase ones once the mixture viscosity exists.
@@ -353,6 +353,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     optionsHost_ = std::make_unique<fv::OptionsHost>(
         fv::OptionsHost{*ctx_, pm, case_.meshExtras(), caseDir, t0.name, log_, [this] { return time_->value(); },
                         [this] { return time_->writeTime(); }, [this](double x) { return num(x); }, nu_});
+    optionsHost_->region = setup.region;
     mrf_ = std::make_unique<fv::MRFZoneList>(*optionsHost_);
     fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
 
@@ -459,6 +460,13 @@ void IncompressibleSolver::logSolve(const std::vector<linalg::SolverPerformance>
         if (record) residuals_.emplace(n, maxInit);
         solverPerf_[n].push_back(perfs);
     }
+}
+
+void IncompressibleSolver::regionIncrementTime(double deltaT) {
+    time_->setDeltaT(deltaT, false);  // already adjusted to the write times
+    time_->increment();
+    ctx_->registry().setTime(time_->value());
+    ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 }
 
 void IncompressibleSolver::clearSolverRecords() {

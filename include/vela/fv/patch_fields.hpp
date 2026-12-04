@@ -96,6 +96,8 @@ public:
     // of the field file (as OpenFOAM, which evaluates them only once the
     // coefficients have been updated) rather than computed from defaults.
     virtual bool initialValueFromFile() const { return false; }
+    // Called once the file's "value" has been copied into the boundary.
+    virtual void valueLoadedFromFile() const {}
     // True if updateCoeffs() sets the face values themselves, as
     // OpenFOAM's fixedValue-derived conditions do (operator==): the field
     // then evaluates this patch right after the update, so explicit terms
@@ -197,6 +199,7 @@ public:
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
     // is not known until the first update.
     bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
+    void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
@@ -208,7 +211,14 @@ public:
     // by a field relaxation rather than evaluated. Only the plain class:
     // derived conditions (the alpha contact angles) set their values in
     // evaluate without keeping refGrad.
+    // inletOutlet and outletInlet keep the file's value until their first
+    // evaluation; between their first update with a flux and that
+    // evaluation their snGrad comes from the coefficients
+    // (valueFraction*(refValue - cell)*deltaCoeffs + (1 - valueFraction)*
+    // refGradient), as OpenFOAM's mixed snGrad (an outlet's stored value
+    // at the first step is not its gradient).
     bool snGradFromValue() const override {
+        if (fromFile_ && fluxSeen_) return false;
         return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
     }
     void snGrad(const T* internal, T* out) const override;
@@ -216,6 +226,8 @@ public:
     // other data in updateCoeffs).
     bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
     MixedEval<T> evalParams() const;
+    // The batched evaluation (VolField::correctBoundaryConditions) ran.
+    void markEvaluated() const { fromFile_ = false; }
 
     // Device arrays of the patch parameters (size = patch size).
     Array<T>& refValue() { return (materialise(), refValue_); }
@@ -230,6 +242,9 @@ public:
 
 private:
     Kind kind_;
+    // inletOutlet/outletInlet holding the file's value (not yet evaluated).
+    mutable bool fromFile_ = false;
+    bool fluxSeen_ = false;  // updated with a flux at least once
     std::string typeName_;
     std::string phiName_ = "phi";
     // Uniform parameters (zeroGradient, uniform fixedValue/calculated, ...)

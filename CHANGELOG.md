@@ -64,6 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
   (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
   with must-fail controls and a determinism gate.
+- Fluid regions in `chtMultiRegionSimpleFoam` and `chtMultiRegionFoam`
+  cases, on the buoyant solvers (heRhoThermo, turbulence, fvOptions), with
+  `kappaMethod fluidThermo` and `thicknessLayers`/`kappaLayers` in the
+  coupled temperature condition and the Courant-number time step of
+  `setMultiRegionDeltaT`. The multiRegionHeater tutorial matches OpenFOAM
+  v1912 to 2e-9 with identical time steps; hotRoom and buoyantCavity as
+  fluid regions to 2e-8..4e-7 (`tests/cht/cht_validation.sh`).
 - Finite-volume options in the solid regions of `chtMultiRegionSimpleFoam`
   and `chtMultiRegionFoam` cases (`constant/<region>/fvOptions` or
   `system/<region>/fvOptions`): heat sources, `limitTemperature`,
@@ -425,6 +432,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
+  patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
+  them. Open-outlet cases with gravity and a compressible gas were off by
+  up to 4% after the first momentum predictor.
+- `inletOutlet` and `outletInlet`, between their first update with a flux
+  and their first evaluation, take their normal gradient from their
+  coefficients, as OpenFOAM, rather than from the file's `value` (an outlet
+  whose stored value differs from the cell next to it skewed the first
+  step's velocity gradient).
 - A relaxation factor given by a regular-expression key (such as
   `"(k|epsilon|R)" 0.7;`) stopped the run with "keyword not found" unless
   a `".*"` key also matched; it is now applied.

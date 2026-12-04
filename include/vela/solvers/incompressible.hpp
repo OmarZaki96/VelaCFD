@@ -193,6 +193,9 @@ public:
     void endFunctionObjects();
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
+    // A fluid region of a multi-region case: the multi-region solver sets
+    // the time step and advances the region's time with its own.
+    void regionIncrementTime(double deltaT);
     void logExecutionTime();
     // Wall time of setup, iterations and field writing, logged before End.
     void logTimingSummary();
@@ -219,6 +222,10 @@ protected:
         // derived solver, and transient runs need no pressure reference
         // (OpenFOAM pressureControl).
         bool compressible = false;
+        // A fluid region of a multi-region case: files are read from (and
+        // written to) the region's directories, and the multi-region solver
+        // drives the time loop (no function objects).
+        std::string region = {};
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);

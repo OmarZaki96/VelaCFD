@@ -110,7 +110,8 @@ struct TurbulenceProperties {
 
 // constant/momentumTransport (OpenFOAM.org 8+) or constant/turbulenceProperties.
 // Returns laminar if neither file exists.
-TurbulenceProperties readTurbulenceProperties(const std::string& caseDir);
+// constant/<region>/... in a region of a multi-region case.
+TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region = "");
 
 // ---- whole case -------------------------------------------------------------------
 

@@ -226,6 +226,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
         return;
     }
     const scalar* phi = this->patchFlux(args, phiName_);
+    fluxSeen_ = true;
     materialise();
     scalar* vf = valueFraction_.data();
     const bool inlet = kind_ == Kind::inletOutlet;
@@ -239,6 +240,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 
 template <class T>
 void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
+    fromFile_ = false;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -379,11 +381,27 @@ void MixedPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) cons
 }
 
 template <class T>
-void MixedPatchField<T>::snGrad(const T*, T* out) const {
+void MixedPatchField<T>::snGrad(const T* internal, T* out) const {
     T* o = out + this->bstart_;
     const T* rg = refGrad_.data();
     const T rg0 = rg0_;
-    parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = rg ? rg[i] : rg0; });
+    if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet) {
+        parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = rg ? rg[i] : rg0; });
+        return;
+    }
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    const T* rv = refValue_.data();
+    const scalar* vf = valueFraction_.data();
+    const T rv0 = rv0_;
+    const scalar vf0 = vf0_;
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const scalar w = vf ? vf[i] : vf0;
+            o[i] = w * ((rv ? rv[i] : rv0) - internal[m.owner[f]]) * m.deltaCoeffs[f] +
+                   (scalar(1) - w) * (rg ? rg[i] : rg0);
+        });
 }
 
 // ------------------------------------------------------------ empty

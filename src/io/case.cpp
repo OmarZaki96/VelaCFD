@@ -228,9 +228,10 @@ double relaxationFactor(const Dictionary& fvSolution, const std::string& kind, c
 
 namespace {
 
-std::string firstExisting(const std::string& caseDir, std::initializer_list<const char*> names) {
+std::string firstExisting(const std::string& caseDir, std::initializer_list<const char*> names,
+                          const std::string& region = "") {
     for (const char* n : names) {
-        const std::string p = (fs::path(caseDir) / "constant" / n).string();
+        const std::string p = (fs::path(caseDir) / "constant" / region / n).string();
         if (fileExists(p)) return p;
     }
     return {};
@@ -268,9 +269,9 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
     return tp;
 }
 
-TurbulenceProperties readTurbulenceProperties(const std::string& caseDir) {
+TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region) {
     TurbulenceProperties t;
-    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"});
+    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region);
     if (t.file.empty()) return t;  // laminar
     ParseOptions po;
     po.caseDir = caseDir;

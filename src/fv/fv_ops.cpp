@@ -661,6 +661,18 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         }
         gradConstraintPatchKernel(v, pf.start(), pf.size(), snb ? snb->data() : nullptr, vi, vb, g.boundary().data());
     }
+    // Other patches whose snGrad is not (face - cell)*deltaCoeffs
+    // (inletOutlet): the normal component is that snGrad.
+    std::unique_ptr<Array<T>> snb;
+    for (label i = 0; i < g.nPatches(); ++i) {
+        const PatchField<T>& pf = vf.patchField(i);
+        if (pf.size() == 0 || pf.snGradFromValue() || pf.isEmpty()) continue;
+        const std::string t = g.patchField(i).type();
+        if (t == "symmetryPlane" || t == "symmetry" || t == "wedge") continue;
+        if (!snb) snb = std::make_unique<Array<T>>(ctx.nBoundaryFaces());
+        pf.snGrad(vi, snb->data());
+        gradConstraintPatchKernel(v, pf.start(), pf.size(), snb->data(), vi, vb, g.boundary().data());
+    }
     return g;
 }
 
