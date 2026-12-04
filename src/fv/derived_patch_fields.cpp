@@ -407,6 +407,20 @@ void PressureInletOutletVelocityPatchField::evaluate(const Vec3* internal, Vec3*
         });
 }
 
+void PressureInletOutletVelocityPatchField::snGrad(const Vec3* internal, Vec3* out) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* o = out + bstart_;
+    const Vec3* rv = refValue_.data();
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 pif = internal[m.owner[f]];
+            o[i] = (pioValue(w[i], m.Sf[f] / m.magSf[f], rv[i], pif) - pif) * m.deltaCoeffs[f];
+        });
+}
+
 void PressureInletOutletVelocityPatchField::valueInternalCoeffs(Vec3* out) const {
     const FvMeshView m = ctx_.mesh().view();
     const label start = start_;

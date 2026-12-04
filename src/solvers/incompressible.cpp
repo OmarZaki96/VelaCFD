@@ -140,6 +140,7 @@ public:
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
+    Vec3 gravity() const override { return s_.g_; }
 
 private:
     IncompressibleSolver& s_;
@@ -297,7 +298,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
     if (p_->needReference() &&
-        !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase))) {
+        (setup_.pressureReference ||
+         !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         if (ad->found("pRefCell")) {
@@ -312,13 +314,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
             // Cell whose centre is nearest the point (OpenFOAM uses the
             // cell containing it; identical for points inside convex cells
             // except near faces).
+            // A point on a face or corner (pRefPoint (0.1 0.1 1) on the
+            // lockExchange mesh) is equally near several centres up to
+            // rounding: the lowest-numbered of them is taken, as OpenFOAM's
+            // search finds it.
             const auto& C = mesh_->hostGeometry().cellCentres;
             scalar best = 1e300;
+            for (std::size_t c = 0; c < C.size(); ++c) best = std::min(best, magSqr(C[c] - pt));
+            const scalar tieTol = best * scalar(1e-9) + scalar(1e-300);
             for (std::size_t c = 0; c < C.size(); ++c) {
-                const scalar d = magSqr(C[c] - pt);
-                if (d < best) {
-                    best = d;
+                if (magSqr(C[c] - pt) <= best + tieTol) {
                     pRefCell_ = static_cast<label>(c);
+                    break;
                 }
             }
             // Decomposed runs: the processor with the nearest centre keeps
@@ -423,8 +430,8 @@ void IncompressibleSolver::createTurbulence() {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
-    const models::ModelContext mc{
-        *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+    const models::ModelContext mc{*U_,        turbulenceFlux(),     nu_, schemes_, *services_, case_, startTimeName_,
+                                  *polyMesh_, transportProps_.get()};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";

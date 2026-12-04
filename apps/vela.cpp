@@ -18,6 +18,8 @@
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
@@ -32,6 +34,8 @@ enum class Kind {
     compressibleInter,
     interPhaseChange,
     multiphaseInter,
+    driftFlux,
+    twoLiquidMixing,
     simple,
     pimple,
     rhoSimple,
@@ -64,6 +68,10 @@ const std::vector<Application> applications = {
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"multiphaseInterFoam", Kind::multiphaseInter,
      "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS, LES)"},
+    {"driftFluxFoam", Kind::driftFlux,
+     "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
+    {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
+     "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
@@ -163,6 +171,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
             case Kind::multiphaseInter:
                 return apps::runSolver<solvers::MultiphaseInterSolver>(o, label.c_str());
+            case Kind::driftFlux:
+                return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str());
+            case Kind::twoLiquidMixing:
+                return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:

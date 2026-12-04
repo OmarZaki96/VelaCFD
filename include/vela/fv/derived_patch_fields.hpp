@@ -96,6 +96,10 @@ public:
     bool valueSetOnUpdate() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
+    // directionMixed's snGrad, from the condition rather than the stored
+    // value (they differ until the value is first evaluated).
+    bool snGradFromValue() const override { return false; }
+    void snGrad(const Vec3* internal, Vec3* out) const override;
     void valueInternalCoeffs(Vec3* out) const override;
     void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
     void gradientInternalCoeffs(Vec3* out) const override;

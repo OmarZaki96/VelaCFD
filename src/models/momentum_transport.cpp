@@ -137,9 +137,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
-                                         "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",
-                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM"};
+        static const char* const ok[] = {
+            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",    "RNGkEpsilon", "kOmega",        "realizableKE",
+            "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS", "v2f",         "kEpsilonPhitF", "kOmegaSSTLM"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {
@@ -162,6 +162,13 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "buoyantKEpsilon") {
+        if (!mc.services.rho())
+            io::refuse("buoyantKEpsilon", props.file +
+                                              ": buoyantKEpsilon is a compressible model (OpenFOAM offers it "
+                                              "to the density-based and drift-flux solvers only)");
+        return std::make_unique<BuoyantKEpsilon>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "RNGkEpsilon") {
         return std::make_unique<RNGkEpsilon>(mc, props.coeffs);

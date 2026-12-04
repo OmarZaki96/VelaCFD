@@ -234,6 +234,10 @@ protected:
         // written to) the region's directories, and the multi-region solver
         // drives the time loop (no function objects).
         std::string region = {};
+        // An incompressible mixture with a compressible-form momentum
+        // transport (driftFluxFoam): `compressible` for the models, but the
+        // pressure still needs a reference level.
+        bool pressureReference = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);

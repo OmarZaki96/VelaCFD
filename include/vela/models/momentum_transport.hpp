@@ -53,6 +53,9 @@ public:
     // Two-phase (interFoam) solvers: the mixture's laminar kinematic
     // viscosity field, which the (incompressible) model uses as its nu.
     virtual const fv::volScalarField* laminarNu() const { return nullptr; }
+    // Gravity (constant/g of the p_rgh solvers; zero when not read), for
+    // buoyantKEpsilon.
+    virtual Vec3 gravity() const { return Vec3{}; }
 };
 
 struct ModelContext {
