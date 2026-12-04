@@ -130,6 +130,7 @@ void deviceSum(scalar* v, int n, void* stream) {
     if (n > maxSumValues) throw std::logic_error("device global sum of too many values");
     const int p = nRanks();
     scalar* all = gatherScratch(static_cast<std::size_t>(maxSumValues) * p);
+    detail::flushDeferredLaunches();  // queued kernels (the partial sums) go first
     ++execCounters().mpiCollectives;
     check(nccl().allGather(v, all, static_cast<std::size_t>(n), scalarType(), nccl().comm,
                            static_cast<cudaStream_t>(stream)),
@@ -140,6 +141,7 @@ void deviceSum(scalar* v, int n, void* stream) {
 void deviceGatherv(const scalar* local, scalar* all, const int* counts, void* stream) {
     const int p = nRanks();
     const int me = myRank();
+    detail::flushDeferredLaunches();
     ++execCounters().mpiCollectives;
     std::size_t at = 0;
     check(nccl().groupStart(), "groupStart");
@@ -231,6 +233,7 @@ void deviceExchangeOn(const std::vector<DeviceTransfer>& transfers, void* stream
     if (!deviceComm()) throw std::logic_error("parallel::deviceExchange without NCCL");
     if (transfers.empty()) return;
     const cudaStream_t s = static_cast<cudaStream_t>(stream);
+    detail::flushDeferredLaunches();  // queued kernels (packing the send buffers) go first
     check(nccl().groupStart(), "groupStart");
     for (const DeviceTransfer& t : transfers) {
         if (t.bytes == 0) continue;

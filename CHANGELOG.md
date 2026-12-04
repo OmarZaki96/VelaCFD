@@ -381,6 +381,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
+  that exchange through NCCL; queued launches are flushed before every
+  exchange.
 - The single-kernel PCG for small systems copies all its per-cell data
   (residual, diagonals, colour order and row layout) into shared memory
   where the GPU allows it (opt-in shared memory, e.g. up to ~2900 cells on
