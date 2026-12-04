@@ -24,6 +24,7 @@
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/io/dictionary.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/mesh_io.hpp"
 
 namespace vela::thermo {
@@ -31,6 +32,13 @@ class FluidThermo;
 }
 
 namespace vela::fv {
+
+class FvOption;
+struct OptionsHost;
+
+// Option types a solver implements itself (null for other types).
+using OptionFactory = std::function<std::unique_ptr<FvOption>(const std::string& name, const std::string& type,
+                                                              const io::Dictionary& dict, const OptionsHost& host)>;
 
 // What options read from the solver.
 struct OptionsHost {
@@ -54,6 +62,16 @@ struct OptionsHost {
     // viscosity nut (null when laminar), for viscousDissipation.
     const FvSchemes* schemes = nullptr;
     std::function<const volScalarField*()> nut = {};
+    // Multi-region cases: the region whose files the options read
+    // (constant/<region>, system/<region>, <time>/<region>); empty otherwise.
+    std::string region = {};
+    // Option types the solver adds to the built-in ones.
+    OptionFactory extraOptions = {};
+
+    // <caseDir>/<top>, or <caseDir>/<top>/<region> in a region.
+    std::string dir(const std::string& top) const {
+        return region.empty() ? caseDir + "/" + top : caseDir + "/" + top + "/" + region;
+    }
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -95,6 +113,9 @@ public:
     virtual void write(const std::string& /*timeDir*/) const {}
     // A field the option writes with the solution fields (rotorDisk force).
     virtual const volVectorField* outputField() const { return nullptr; }
+    // Fields the option writes with the solution fields at write times
+    // (jouleHeatingSource:V); host-side copies.
+    virtual std::vector<io::FieldData> writeData() const { return {}; }
 
     // Field names the option was applied to (for the unused-field warning).
     std::vector<bool>& applied() { return applied_; }
@@ -145,6 +166,7 @@ public:
     // State files at a write time.
     void write(const std::string& timeDir) const;
     std::vector<const volVectorField*> outputFields() const;
+    std::vector<io::FieldData> writeData() const;
     // Warns once about fields an option names but no equation used.
     void checkApplied();
 

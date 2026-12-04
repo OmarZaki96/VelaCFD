@@ -15,8 +15,11 @@
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
@@ -52,6 +55,12 @@ struct ChtMultiRegionSolver::Region {
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers;
     std::vector<Coupling> couplings;
     label nNonOrthCorr = 0;
+    bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
+    // Finite-volume options of the region (heat sources, constraints) and
+    // the density their sources are weighted with.
+    std::unique_ptr<fv::volScalarField> rho;
+    std::unique_ptr<fv::OptionsHost> optionsHost;
+    std::unique_ptr<fv::FvOptions> options;
 
     linalg::LinearSolver& linearSolver(const std::string& field) {
         auto it = solvers.find(field);
@@ -62,6 +71,39 @@ struct ChtMultiRegionSolver::Region {
         return ref;
     }
 };
+
+namespace {
+
+// ----------------------------------------------------- jouleHeatingSource
+
+// eqn.source += V sigma |grad V|^2 (Joule heating, explicit).
+void addJouleHeatingKernel(fv::fvScalarMatrix& eqn, const scalar* sigma, const Vec3* g) {
+    const fv::FvView v = eqn.context().view();
+    scalar* src = eqn.source().data();
+    parallel_for(eqn.context().nCells(), VELA_LAMBDA(label c) { src[c] += v.m.V[c] * dot(sigma[c] * g[c], g[c]); });
+}
+
+// jouleHeatingSource with an isotropic electrical conductivity: each time
+// the energy equation is assembled, laplacian(sigma, V) = 0 is solved for
+// the electric potential V ("jouleHeatingSource:V") and sigma |grad V|^2 is
+// added to the equation. sigma is the field "jouleHeatingSource:sigma" read
+// from the start time, or a Function1 of T (coefficient `sigma`).
+class JouleHeatingSource : public fv::FvOption {
+public:
+    JouleHeatingSource(ChtMultiRegionSolver::Region& r, const std::string& name, const std::string& type,
+                       const io::Dictionary& dict, const fv::OptionsHost& host);
+    void addSup(fv::fvScalarMatrix& eqn, label fieldi) override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    ChtMultiRegionSolver::Region& r_;
+    std::string Vname_, sigmaName_;
+    io::FieldData Vdata_, sigmaData_;
+    std::unique_ptr<fv::volScalarField> V_, sigma_;
+    std::unique_ptr<fv::Function1<scalar>> sigmaVsT_;
+};
+
+}  // namespace
 
 namespace {
 
@@ -158,6 +200,78 @@ scalar diffusionMax(const FvMeshView m, label f0, label n, thermo::ThermoPropert
 
 // ============================================================== set-up
 
+namespace {
+
+JouleHeatingSource::JouleHeatingSource(ChtMultiRegionSolver::Region& r, const std::string& name,
+                                       const std::string& type, const io::Dictionary& dict, const fv::OptionsHost& host)
+    : FvOption(name, type, dict, host), r_(r), Vname_(type + ":V"), sigmaName_(type + ":sigma") {
+    const io::Dictionary& c = coeffs();
+    if (c.getOrDefault<bool>("anisotropicElectricalConductivity", false))
+        io::refuse("fvOptions", c.path() +
+                                    "/anisotropicElectricalConductivity: anisotropic conductivity is not "
+                                    "supported yet");
+    setFieldNames({r.thermo->he().name()});
+    host.log << "    Using scalar electrical conductivity\n";
+    if (c.found("sigma")) {
+        // sigma(T): a solver field with calculated patches, set from the cell
+        // and face temperatures before each potential solve.
+        sigmaVsT_ = fv::Function1<scalar>::New("sigma", c);
+        host.log << "    Conductivity 'sigma' read from dictionary as f(T)\n";
+        sigma_ = std::make_unique<fv::volScalarField>(*r.ctx, sigmaName_, scalar(0), "calculated");
+    } else {
+        host.log << "    Conductivity 'sigma' read from file\n";
+        sigmaData_ = r.cs->readField(sigmaName_, host.startTime);
+        sigma_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, sigmaData_));
+    }
+    Vdata_ = r.cs->readField(Vname_, host.startTime);
+    V_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*r.ctx, Vdata_));
+}
+
+void JouleHeatingSource::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
+    if (sigmaVsT_) {
+        std::vector<scalar> T = r_.thermo->T().internalToHost();
+        for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
+        sigma_->internal().assign(T);
+        T = r_.thermo->T().boundaryToHost();
+        for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
+        sigma_->boundary().assign(T);
+    }
+    // Electric potential.
+    fv::fvScalarMatrix VEqn =
+        fv::fvm::laplacian(*sigma_, *V_, r_.schemes->laplacian("laplacian(" + sigmaName_ + "," + Vname_ + ")"),
+                           r_.schemes->grad("grad(" + Vname_ + ")"));
+    VEqn.negate();  // positive diagonal for the preconditioners (same solution)
+    const double a = fv::relaxFactor(r_.cs->fvSolution(), "equations", Vname_, r_.finalIter);
+    if (a > 0) VEqn.relax(static_cast<scalar>(a));
+    for (const auto& perf : VEqn.solve(r_.linearSolver(r_.finalIter ? Vname_ + "Final" : Vname_)))
+        host_.log << perf.str(std::max(1, r_.cs->control().writePrecision)) << "\n";
+    // Joule heating.
+    const fv::volVectorField gradV = fv::fvc::grad(*V_, r_.schemes->grad("grad(" + Vname_ + ")"));
+    addJouleHeatingKernel(eqn, sigma_->internal().data(), gradV.internal().data());
+}
+
+std::vector<io::FieldData> JouleHeatingSource::writeData() const {
+    std::vector<io::FieldData> out;
+    out.push_back(toFieldData(*V_, Vdata_));
+    if (sigmaVsT_) {
+        io::DimensionSet d;  // [A^2 s^3/(kg m^3)]
+        d.exponents = {-1, -3, 3, 0, 0, 2, 0};
+        out.push_back(toFieldData(*sigma_, d));
+    } else {
+        out.push_back(toFieldData(*sigma_, sigmaData_));
+    }
+    return out;
+}
+
+std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, const std::string& name,
+                                               const std::string& type, const io::Dictionary& dict,
+                                               const fv::OptionsHost& host) {
+    if (type == "jouleHeatingSource") return std::make_unique<JouleHeatingSource>(r, name, type, dict, host);
+    return nullptr;
+}
+
+}  // namespace
+
 ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient)
     : caseDir_(caseDir), log_(log), transient_(transient) {
     cpu0_ = cpuSeconds();
@@ -211,11 +325,27 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (!r.thermo->solidThermo())
             io::refuse("thermophysicalProperties", "region " + r.name + " is listed as solid but its thermoType is " +
                                                        r.thermo->settings().type + " (heSolidThermo is needed)");
-        for (const std::string& f :
-             {r.cs->constantDir() + "/fvOptions", caseDir + "/system/" + r.name + "/fvOptions"}) {
-            if (io::fileExists(f))
-                io::refuse("fvOptions", "region " + r.name + ": fvOptions in multi-region cases are not supported yet");
-        }
+        r.rho = std::make_unique<fv::volScalarField>(*r.ctx, "rho", scalar(0), "calculated");
+        r.thermo->rho(*r.rho);
+
+        // Finite-volume options of the region (createSolidFields.H).
+        fv::OptionsHost host{*r.ctx,
+                             pm,
+                             r.cs->meshExtras(),
+                             caseDir,
+                             t0.name,
+                             log_,
+                             [this] { return time_->value(); },
+                             [this] { return time_->writeTime(); },
+                             [this](double x) { return num(x); },
+                             scalar(0)};
+        host.region = r.name;
+        host.extraOptions = [&r](const std::string& n, const std::string& type, const io::Dictionary& d,
+                                 const fv::OptionsHost& h) { return makeRegionOption(r, n, type, d, h); };
+        r.optionsHost = std::make_unique<fv::OptionsHost>(std::move(host));
+        log_ << "    Adding fvOptions\n\n";
+        r.options = std::make_unique<fv::FvOptions>(*r.optionsHost);
+        r.options->setDensity(r.rho.get(), nullptr, r.thermo.get(), r.schemes.get());
         const io::Dictionary* algo = r.cs->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE");
         if (algo) r.nNonOrthCorr = algo->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
         if (transient_) {
@@ -355,7 +485,9 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     thermo::FluidThermo& th = *r.thermo;
     fv::volScalarField& h = th.he();
     const FvMeshView m = r.ctx->mesh().view();
-    const std::string solverName = finalIter && transient_ ? h.name() + "Final" : h.name();
+    r.finalIter = finalIter && transient_;
+    const std::string solverName = r.finalIter ? h.name() + "Final" : h.name();
+    th.rho(*r.rho);
     for (label nonOrth = 0; nonOrth <= r.nNonOrthCorr; ++nonOrth) {
         // The coupled condition and the energy coefficients are updated
         // when the equation is assembled (OpenFOAM updateCoeffs).
@@ -366,18 +498,19 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
             fv::fvm::laplacian(alpha, h, r.schemes->laplacian("laplacian(alpha,h)"), r.schemes->grad("grad(h)"));
         E.negate();
         if (transient_) {
-            fv::volScalarField rho(*r.ctx, "rho", scalar(0), "calculated");
-            th.rho(rho);
-            solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), rho.internal().data(),
+            solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), r.rho->internal().data(),
                            h.oldTime().data(), E.ldu().diag().data(), E.source().data());
-        } else {
-            const double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name());
-            if (a > 0) E.relax(static_cast<scalar>(a));
         }
+        r.options->addSup(E);  // == fvOptions(rho, h)
+        const double a = fv::relaxFactor(r.cs->fvSolution(), "equations", h.name(), r.finalIter);
+        if (a > 0) E.relax(static_cast<scalar>(a));
+        r.options->constrain(E);
         for (const auto& perf : E.solve(r.linearSolver(solverName)))
             log_ << perf.str(std::max(1, case_->control().writePrecision)) << "\n";
+        r.options->correct(h);
     }
     th.correct();
+    r.options->checkApplied();
     // Min/max T (OpenFOAM prints with the default precision of 6).
     const Array<scalar>& Tc = th.T().internal();
     const scalar* t = Tc.data();
@@ -423,7 +556,11 @@ void ChtMultiRegionSolver::write() {
         Region& r = *rp;
         const io::FieldData Td = r.thermo->TwriteData();
         const io::FieldData pd = toFieldData(*r.p, r.pdata);
-        r.cs->writeTime(time_->value(), {&Td, &pd}, time_->timeIndex(), time_->deltaT());
+        const std::vector<io::FieldData> od = r.options->writeData();
+        std::vector<const io::FieldData*> fields{&Td, &pd};
+        for (const auto& d : od) fields.push_back(&d);
+        r.cs->writeTime(time_->value(), fields, time_->timeIndex(), time_->deltaT());
+        r.options->write(r.cs->dir() + "/" + io::timeName(time_->value(), case_->control()) + "/" + r.name);
     }
 }
 
@@ -459,7 +596,6 @@ int ChtMultiRegionSolver::run() {
         }
         for (label outer = 0; outer < nOuter; ++outer) {
             const bool finalIter = outer == nOuter - 1;
-            if (transient_ && nOuter > 1) log_ << "\nPIMPLE: iteration " << (outer + 1) << "\n";
             for (auto& rp : regions_) {
                 log_ << "\nSolving for solid region " << rp->name << "\n";
                 solveSolid(*rp, finalIter);

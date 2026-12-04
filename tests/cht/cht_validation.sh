@@ -13,11 +13,20 @@
 #   - steadySolids: chtMultiRegionSimpleFoam, 30 iterations, h relaxed 0.7;
 #   - transientSolids: chtMultiRegionFoam, fixed time step;
 #   - adaptiveSolids: chtMultiRegionFoam with adjustTimeStep and maxDi
-#     (the time steps are compared too), lighter solids so heat spreads.
+#     (the time steps are compared too), lighter solids so heat spreads;
+#   - heatSourceSolids, heatSourceTransient: fvOptions in the regions, a
+#     semi-implicit heat source in the heater (system/heater/fvOptions),
+#     limitTemperature and a fixedTemperatureConstraint at a point in
+#     rightSolid (constant/rightSolid/fvOptions); the transient case with
+#     two outer correctors, the first relaxed;
+#   - jouleHeating, jouleHeatingSigmaT, jouleHeatingTransient: the
+#     jouleHeatingSolid tutorial (jouleHeatingSource; electrical
+#     conductivity from a field file, or a table of T), shortened.
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
 # Must-fail controls: each comparison is repeated with the conductivity of
-# one region changed by 0.1% in the VelaCFD copy, and must FAIL. A
+# one region changed by 0.1% in the VelaCFD copy (in the Joule heating
+# cases, the applied voltage), and must FAIL. A
 # determinism gate runs the transient case twice with binary output and
 # requires identical bytes; its control changes a conductivity by one unit
 # in the last place and requires different bytes.
@@ -52,7 +61,7 @@ import math, re, sys
 path, entry, how = sys.argv[1:4]
 key = entry.split("/")[-1]
 text = open(path).read()
-m = re.search(r"(\b" + re.escape(key) + r"\s+)([-+0-9.eE]+)(\s*;)", text)
+m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+)?)([-+0-9.eE]+)(\s*;)", text)
 if not m:
     sys.exit(f"{path}: no {key} entry")
 old = float(m.group(2))
@@ -155,12 +164,17 @@ rm -f "$base/0/cellToRegion" "$base/0/T" "$base/0/p" "$base/constant/cellToRegio
 fd -entry boundaryField/bottom -set "{ type fixedValue; value uniform 500; }" "$base/0/heater/T"
 
 # --- cases -------------------------------------------------------------------
+# Each entry: name, OpenFOAM solver, compared time, then the must-fail
+# control: a file of the VelaCFD copy, its entry and the factor.
 cases=()
+kappaCtl="constant/rightSolid/thermophysicalProperties kappa 1.001"
+voltCtl="0/solid/jouleHeatingSource:V value 1.001"
+TUT=${FOAM_TUTORIALS:-/usr/share/doc/openfoam-examples/examples}
 newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 
 c="$WORK/steadySolids"
 newCase "$base" "$c"
-cases+=("steadySolids chtMultiRegionSimpleFoam 30")
+cases+=("steadySolids chtMultiRegionSimpleFoam 30 $kappaCtl")
 
 transient() {  # case endTime deltaT writeInterval
     fd -entry application -set chtMultiRegionFoam "$1/system/controlDict"
@@ -177,7 +191,7 @@ transient() {  # case endTime deltaT writeInterval
 c="$WORK/transientSolids"
 newCase "$base" "$c"
 transient "$c" 2000 50 40
-cases+=("transientSolids chtMultiRegionFoam 2000")
+cases+=("transientSolids chtMultiRegionFoam 2000 $kappaCtl")
 
 c="$WORK/adaptiveSolids"
 newCase "$base" "$c"
@@ -187,21 +201,90 @@ fd -entry adjustTimeStep -add yes "$c/system/controlDict"
 fd -entry maxCo -add 0.5 "$c/system/controlDict"
 fd -entry maxDi -add 2 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
-cases+=("adaptiveSolids chtMultiRegionFoam 40")
+cases+=("adaptiveSolids chtMultiRegionFoam 40 $kappaCtl")
+
+# Heat sources and temperature constraints in the regions.
+heatSources() {
+    cat > "$1/system/heater/fvOptions" <<EOF
+$H
+heat { type scalarSemiImplicitSource; selectionMode all; volumeMode absolute; injectionRateSuSp { h (400 -0.5); } }
+EOF
+    cat > "$1/constant/rightSolid/fvOptions" <<EOF
+$H
+lim { type limitTemperature; selectionMode all; min 300; max 395; }
+fixT { type fixedTemperatureConstraint; selectionMode points; points ((0.81 0.26 0.05)); mode uniform;
+       temperature constant 330; }
+EOF
+}
+c="$WORK/heatSourceSolids"
+newCase "$base" "$c"
+heatSources "$c"
+cases+=("heatSourceSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+c="$WORK/heatSourceTransient"
+newCase "$base" "$c"
+transient "$c" 2000 50 40
+heatSources "$c"
+# Two outer correctors, the first relaxed (hFinal is not).
+printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
+for r in $REGIONS; do fd -entry relaxationFactors -add "{ equations { h 0.8; } }" "$c/system/$r/fvSolution"; done
+cases+=("heatSourceTransient chtMultiRegionFoam 2000 $kappaCtl")
+
+# The jouleHeatingSolid tutorial, 20 iterations with converged linear
+# solves (with the tutorial's relTol 0.1 the result depends on the
+# preconditioner's ordering).
+joule() {  # case
+    rm -rf "$1" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/jouleHeatingSolid" "$1"
+    rm -rf "$1/0" && cp -r "$1/0.orig" "$1/0"
+    (cd "$1" && blockMesh -region solid > log.blockMesh 2>&1) || { echo "$1: blockMesh failed"; exit 1; }
+    fd -entry functions -remove "$1/system/controlDict"
+    fd -entry endTime -set 20 "$1/system/controlDict"
+    fd -entry writeInterval -set 20 "$1/system/controlDict"
+    fd -entry writePrecision -set 12 "$1/system/controlDict"
+    fd -entry purgeWrite -set 0 "$1/system/controlDict"
+    for f in h jouleHeatingSource:V; do
+        fd -entry "solvers/$f" -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" \
+            "$1/system/solid/fvSolution"
+    done
+}
+c="$WORK/jouleHeating"
+joule "$c"
+cases+=("jouleHeating chtMultiRegionSimpleFoam 20 $voltCtl")
+c="$WORK/jouleHeatingSigmaT"
+joule "$c"
+fd -entry heating/jouleHeatingSourceCoeffs/sigma -add "table ((0 127599.8469) (1000 60000))" \
+    "$c/system/solid/fvOptions"
+cases+=("jouleHeatingSigmaT chtMultiRegionSimpleFoam 20 $voltCtl")
+c="$WORK/jouleHeatingTransient"
+joule "$c"
+fd -entry application -set chtMultiRegionFoam "$c/system/controlDict"
+fd -entry deltaT -set 20 "$c/system/controlDict"
+fd -entry endTime -set 400 "$c/system/controlDict"
+fd -entry ddtSchemes/default -set Euler "$c/system/solid/fvSchemes"
+fd -entry relaxationFactors -remove "$c/system/solid/fvSolution"
+fd -entry PIMPLE -add "{ nNonOrthogonalCorrectors 0; }" "$c/system/solid/fvSolution"
+for f in hFinal jouleHeatingSource:VFinal; do
+    fd -entry "solvers/$f" -add "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" \
+        "$c/system/solid/fvSolution"
+done
+printf '%s\nPIMPLE { nOuterCorrectors 1; }\n' "$H" > "$c/system/fvSolution"
+cases+=("jouleHeatingTransient chtMultiRegionFoam 400 $voltCtl")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 compareRegions() {  # vela-time-dir openfoam-time-dir
-    local ok=0
-    for r in $REGIONS; do
+    local ok=0 r f
+    for r in $(cd "$2" && ls -d -- */ | tr -d / | grep -v '^uniform$'); do
+        f=T
+        [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
         echo "  $r:"
-        python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 T | sed 's/^/  /' || ok=1
+        # shellcheck disable=SC2086
+        python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 $f | sed 's/^/  /' || ok=1
     done
     return $ok
 }
 for entry in "${cases[@]}"; do
-    read -r name ofSolver t <<<"$entry"
+    read -r name ofSolver t ctlFile ctlKey ctlFactor <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     v="$WORK/${name}_vela"
@@ -220,7 +303,7 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    scaleEntry "${v}_control/constant/rightSolid/thermophysicalProperties" kappa 1.001
+    scaleEntry "${v}_control/$ctlFile" "$ctlKey" "$ctlFactor"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if compareRegions "${v}_control/$t" "$c/$t" > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% conductivity change"
