@@ -283,8 +283,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenFOAM v1912.
 - `ddt`, `ddt2`, `zeroGradient`, `surfaceInterpolate`, `flux`,
   `patchProbes`, `continuityError`, `timeInfo` and `runTimeControl`
-  (stop on residuals, iterations, wall time or time step) function objects, validated against
-  OpenFOAM v1912 (timeInfo: the layout).
+  (stop on residuals, iterations, wall time or time step) function objects,
+  validated against OpenFOAM v1912 (timeInfo: the layout).
+- `fieldExtents`, `histogram`, `fieldValueDelta`, `limitFields`, `reference`,
+  `momentum`, `abort`, `setTimeStep`, `timeActivatedFileUpdate`,
+  `fieldCoordinateSystemTransform`, `processorField`, `heatTransferCoeff`,
+  `proudmanAcousticPower`, `DESModelRegions` and `removeRegisteredObject`
+  function objects, validated against OpenFOAM v1912; runTimeControl and
+  abort now stop every solver.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

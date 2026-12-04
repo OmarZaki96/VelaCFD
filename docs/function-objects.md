@@ -516,6 +516,79 @@ each group, and each condition without one, ends the run on its own.
 The time index counts from the case's first time, so a restarted run checks
 from its first step. Other condition types are refused.
 
+## fieldExtents, histogram and fieldValueDelta
+
+- `fieldExtents` (`fields`, `threshold`, `referencePosition`,
+  `internalField`, `patches`): per field, the box of the cell centres (and
+  of each patch's face centres) where the field (a scalar's signed value, a
+  vector's magnitude) reaches `threshold`, relative
+  to `referencePosition`; (0 0 0) twice where none does. One row per
+  field, fields in sorted order, as OpenFOAM v1912.
+- `histogram` (`field`, `nBins`, optional `min` and `max`, `setFormat
+  raw`): `<field>_<field>.xy` in a directory per write time, with the bin
+  centres, the bins' volume fractions and cell counts. The bin of a value
+  is (value - min)/width truncated towards zero, so values up to one width
+  below `min` count in the first bin (as v1912); others outside the range
+  are left out.
+- `fieldValueDelta` (`operation` add, subtract, min, max or average;
+  `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
+  combines the two results of each field. The regions write their own
+  tables under `<name>.region1` and `<name>.region2` (a volFieldValue
+  region without a header and with right-aligned times, as v1912).
+
+## limitFields, reference, momentum, abort, setTimeStep and other utilities
+
+- `limitFields` (`fields`, `limit` min, max or both, `min`, `max`): clips
+  scalar fields in place, cells and boundary values alike (a fixed value
+  outside the range is clipped too), and scales vector cell values so that
+  their magnitude is in range, then evaluates their boundary conditions
+  (fixed values keep theirs), as v1912. With
+  `-postProcess` the limited fields are written back to the time directory.
+- `reference` (`field`, `result`, `scale`, `offset`, `position`,
+  `interpolationScheme` cell or cellPoint): scale*(field - ref + offset)
+  on cells and boundary faces (`calculated`). As v1912, ref is the value
+  sampled at `position`, or zero when there is none; `refValue` is ignored
+  (with a notice) unless it is `sample`.
+- `momentum`: `momentum.dat` with sum(rho U V) over the mesh and its volume,
+  rho = `rhoRef` (default 1) in incompressible solvers and the density
+  field in compressible ones. Only `regionType all` and linear momentum
+  (no `cylindricalCS`); v1912 writes no momentum fields, so
+  `writeMomentum`, `writeVelocity` and `writePosition` only give a notice.
+- `abort` (`file`, default `$FOAM_CASE/<name>`; `action` nextWrite,
+  writeNow or noWriteNow): ends the run when the file appears. As v1912 the
+  file is deleted at the start and at the end, it is looked for after every
+  time step, and the action takes effect from the following step: writeNow
+  and noWriteNow run one more time step and stop with or without writing
+  the fields, nextWrite stops at the next write time. All solvers honour it
+  (and runTimeControl).
+- `setTimeStep` (`deltaT`, a Function1 of time; needs `adjustTimeStep
+  yes`): every time step is deltaT(t), replacing the solver's Courant-number
+  step and its adjustment to write times, as v1912 (so adjustableRunTime
+  writes fall on the first step past each write time).
+- `timeActivatedFileUpdate` (`fileToUpdate`, `timeVsFile ((t "file")
+  ...)`): copies the file of the last time reached onto `fileToUpdate`, at
+  the start and after each time step that reaches the next entry, as v1912.
+- `fieldCoordinateSystemTransform` (`fields`, `coordinateSystem` with an
+  axes rotation): `<field>:Transformed`, vectors in the local axes (scalars
+  copied); `processorField`: `processorID`, each cell's rank;
+  `removeRegisteredObject`: accepted, nothing to do.
+- `heatTransferCoeff` (compressible solvers; `field T`, `patches`,
+  `htcModel` fixedReferenceTemperature with `TRef`, or
+  localReferenceTemperature): q / (Tref - Tw) on the patches, q the wall
+  heat flux as `wallHeatFlux` computes it and Tref TRef or the wall cell's
+  temperature, as v1912. The ReynoldsAnalogy model is refused.
+- `proudmanAcousticPower` (`alphaEps`, default 0.1; `rhoInf` and `aRef`
+  in incompressible solvers): `<name>:P_A` = alphaEps rho epsilon Mt^5
+  with Mt = sqrt(2k)/a, and `<name>:L_P` = 10 log10(P_A/1e-12). In
+  compressible solvers rho is the density field and a = sqrt(gamma/psi);
+  with k-omega models epsilon = 0.09 k omega.
+- `DESModelRegions` (SpalartAllmaras DES, DDES and IDDES): a field named
+  after the function object, 1 in the cells where the DES length scale is
+  below the wall distance (the LES region) and 0 elsewhere, and
+  `DESModelRegions.dat` with the LES and RAS shares of the volume in per
+  cent (time as a number), as v1912. Boundary values are 0 on walls and 1
+  elsewhere, as v1912 writes them. The kOmegaSST DES models are refused.
+
 ## writeObjects
 
 Writes the listed `objects` at write times. A field already in the time
@@ -570,7 +643,7 @@ and compares every output:
 | pitzDaily | force.dat, moment.dat, coefficient.dat | 1.4e-10 |
 | pitzDaily | yPlus.dat and the yPlus field | 1.1e-10 |
 | pitzDaily | wallShearStress field | 2.1e-11 |
-| cavity (Euler, backward) | ddt, ddt2 (magSqr, mag), zeroGradient, surfaceInterpolate, flux, patchProbes | 7.7e-11 |
+| cavity (Euler, backward) | ddt, ddt2 (magSqr, mag), zeroGradient, surfaceInterpolate, flux, patchProbes, fieldExtents, histogram, fieldValueDelta | 7.7e-11 |
 | pitzDaily (-postProcess, phi = interpolate(U) & Sf) | continuityError | identical |
 | pitzDaily (5 cases, one restarted) | runTimeControl: same stop time, fields | 6e-11 |
 | compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |

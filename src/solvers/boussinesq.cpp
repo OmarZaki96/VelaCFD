@@ -334,6 +334,7 @@ int BoussinesqSimpleSolver::run() {
             writeFields();
         }
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) break;
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
@@ -423,6 +424,7 @@ int BoussinesqPimpleSolver::run() {
         if (time_->writeTime()) writeFields();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFields(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

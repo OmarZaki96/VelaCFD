@@ -88,6 +88,10 @@ public:
     virtual void storeOldTimes() {}
     // Fields written at output times (nut, k, epsilon, ...).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
+    // DES models: writes 1 to out[c] (device, nCells) in the cells of the
+    // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
+    // other models.
+    virtual bool lesRegion(scalar* /*out*/) const { return false; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();

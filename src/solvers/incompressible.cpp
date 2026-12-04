@@ -77,6 +77,9 @@ void RunTime::setDeltaT(double dt, bool adjustToWrite) {
     dt_ = dt;
     if (adjustToWrite && (control_.writeControl == "adjustableRunTime" || control_.writeControl == "adjustable"))
         adjustDeltaTForWrite();
+    // setTimeStep overrides the solver's choice and the write-time
+    // adjustment, as OpenFOAM v1912.
+    if (dtFunction_) dt_ = dtFunction_(t_);
 }
 
 // OpenFOAM Time::adjustDeltaT: land exactly on the next write time.
@@ -178,7 +181,13 @@ public:
     bool compressible() const override { return s_.compressible_; }
     const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
     bool postProcessing() const override { return s_.postProcessing_; }
-    void requestStop() override { s_.stopRequested_ = true; }
+    void setDeltaTFunction(std::function<double(double)> f) override { s_.time_->setDeltaTFunction(std::move(f)); }
+    void requestStop(StopAt when) override {
+        if (s_.stopRequested_ && when != StopAt::now) return;
+        s_.stopRequested_ = true;
+        s_.stopAt_ = static_cast<int>(when);
+        s_.stopIndex_ = s_.time_->timeIndex();
+    }
     bool keepsOldTime(const std::string& name) const override { return s_.keepsOldTime(name); }
     const fv::volScalarField* rho() const override { return s_.densityField(); }
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
@@ -555,6 +564,21 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
 
 void IncompressibleSolver::endFunctionObjects() {
     if (functionObjects_) functionObjects_->end();
+}
+
+bool IncompressibleSolver::stopAfterFunctionObjects(bool done, const std::function<void()>& write) {
+    if (!stopRequested_) return false;
+    using StopAt = functionObjects::Host::StopAt;
+    const auto when = static_cast<StopAt>(stopAt_);
+    // abort's actions take effect from the time step after the request.
+    if (when != StopAt::now && time_->timeIndex() <= stopIndex_) return false;
+    if (when == StopAt::noWriteNow) return true;
+    if (when == StopAt::nextWrite) return time_->writeTime() || done;
+    if (!time_->writeTime() && !done) {
+        time_->forceWrite();
+        write();
+    }
+    return true;
 }
 
 void IncompressibleSolver::logExecutionTime() {
