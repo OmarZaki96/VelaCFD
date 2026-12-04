@@ -175,26 +175,36 @@ central schemes of Kurganov and Tadmor in the form of Greenshields et al.
   of U (`laplacian(muEff,U)` and `div(tauMC)`), the viscous work
   `sigmaDotU` in the energy update and the implicit conduction correction
   of e, solved with the `U` and `e` entries of `fvSolution`;
+- with a turbulence model (any RAS or LES model of the compressible
+  solvers), muEff = mu + rho*nut in the viscous terms, alphaEff =
+  CpByCpv*(alpha + alphat) in the conduction correction (alphat from its
+  wall functions), and `turbulence->correct()` with the step's mass flux at
+  the end of each step (model equations solved with their non-`Final`
+  `fvSolution` entries, as OpenFOAM: rhoCentralFoam has no PIMPLE loop);
 - the Courant number of the central scheme (`maxCo`, `adjustTimeStep`,
   `maxDeltaT`), computed from the wave speeds of the previous step as in
   OpenFOAM.
 
 It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
-transport, `hConst` or `eConst`), laminar flow and the
-Euler time scheme. Decomposed runs (`-parallel`) are supported. Fields
+transport, `hConst` or `eConst`) and the Euler time scheme. Decomposed runs (`-parallel`) are supported. Fields
 written: U, p, T and rho (OpenFOAM writes no flux). The Gauss-Seidel
 smoother is multicoloured in VelaCFD, so with the tutorials' loose `U`
 tolerance (`relTol 0.01`) viscous runs agree with OpenFOAM to the solver
 tolerance rather than to round-off.
 
-Refused by name until implemented: turbulence, fvOptions and MRF, other
-time schemes, `heRhoThermo` and the enthalpy.
+As in OpenFOAM v1912's rhoCentralFoam, fvOptions act only on the
+turbulence model equations (their sources for rho, U and e are not
+applied) and `constant/MRFProperties` is not read; the log says so.
+
+Refused by name until implemented: other time schemes, `heRhoThermo` and
+the enthalpy.
 
 ### Validation
 
 `tests/compressible/rho_central_validation.sh` runs the rhoCentralFoam
 tutorials with OpenFOAM v1912 and `vela -strict` and compares U, p, T and
-rho (at most 1e-6 of the largest value; in practice 1e-14 to 5e-11) and
+rho, and the model fields, nut and alphat in the turbulent cases (at most
+1e-6 of the largest value; in practice 1e-14 to 6e-8) and
 every time step of the adjustable time stepping:
 
 | Case | Covers |
@@ -204,6 +214,8 @@ every time step of the adjustable time stepping:
 | forwardStepTadmor | `fluxScheme Tadmor` |
 | forwardStepViscous | mu 5e-3: viscous U and e corrections, sigmaDotU |
 | obliqueShock (to t = 0.5) | oblique shock reflection |
+| forwardStepKOmegaSST, -KEpsilon, -SpalartAllmaras, -KEqn | turbulent forwardStep (mu 5e-4, no-slip step with wall functions and compressible::alphatWallFunction): RAS k-omega SST, k-epsilon, Spalart-Allmaras with nutUSpaldingWallFunction, LES kEqn |
+| forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to
 5e-4 by t = 0.5), so the gate stops at t = 0.05. Each comparison has a

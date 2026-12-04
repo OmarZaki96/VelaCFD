@@ -62,7 +62,7 @@ const std::vector<Application> applications = {
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar)"},
-    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
+    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
@@ -74,8 +74,7 @@ const std::vector<Application> applications = {
 };
 
 // Applications on the roadmap, so the refusal can say when.
-const std::vector<std::pair<const char*, const char*>> planned = {
-};
+const std::vector<std::pair<const char*, const char*>> planned = {};
 
 void printList(const char* title, const std::vector<std::string>& items) {
     std::cout << title << ":\n";
