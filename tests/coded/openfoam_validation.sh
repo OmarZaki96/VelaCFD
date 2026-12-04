@@ -2,7 +2,7 @@
 # VelaCFD - GPU-native finite-volume CFD
 # SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #
-# Validation gate for codedFixedValue. The Ubuntu OpenFOAM v1912 package
+# Validation gate for codedFixedValue, codedMixed and the coded fvOptions sources. The Ubuntu OpenFOAM v1912 package
 # cannot compile coded conditions (no wmake or headers), so each VelaCFD run
 # with codedFixedValue is compared with an OpenFOAM run of the same case in
 # which the coded values are given another way:
@@ -14,6 +14,14 @@
 #   timeVary  pimpleFoam channel: an inlet velocity that is a sine of time
 #             (db().time().value(), deltaTValue()); OpenFOAM uses
 #             uniformFixedValue with a sine Function1
+#   mixed     simpleFoam channel: a codedMixed outlet velocity (refValue,
+#             refGrad, valueFraction from Cf); OpenFOAM uses mixed with the
+#             same values as nonuniform lists
+#   source    simpleFoam channel: a vectorCodedSource adding an explicit
+#             force and sink in one box of cells and an implicit term in
+#             another (mesh_.C(), mesh_.V(), eqn.source(), eqn.diag(),
+#             eqn.psi()); OpenFOAM uses vectorSemiImplicitSource on cellZones
+#             of the same cells
 #
 # Must-fail control: each case runs again with one constant in the code
 # changed by 0.1%, and that comparison must FAIL. A last check gives code
@@ -205,11 +213,114 @@ rm -rf "$c" && cp -r "$v" "$c"
 uField "$c/0/U" 'type uniformFixedValue; value uniform (1 0 0);
     uniformValue { type sine; amplitude 0.5; frequency 25; scale (1 0 0); level (1 0 0); }'
 
+# --- mixed: codedMixed outlet velocity vs mixed with the same lists -------------------
+v="$WORK/mixed_vela"
+channel "$v" simpleFoam 8 1
+uField "$v/0/U" 'type fixedValue; value uniform (1 0 0);'
+fd -entry boundaryField.outlet -set '{ type codedMixed; refValue uniform (0 0 0); refGradient uniform (0 0 0);
+    valueFraction uniform 0; value uniform (1 0 0); name outletMixed;
+    code
+    #{
+        const scalarField y(this->patch().Cf().component(vector::Y));
+        this->refValue() = vector(0.8, 0, 0) + y*vector(1, 0.05, 0);
+        this->refGrad() = 0.4*y*vector(1, 0, 0);
+        this->valueFraction() = 0.2 + 2.0*y;
+    #}; }' "$v/0/U"
+c="$WORK/mixed"
+rm -rf "$c" && cp -r "$v" "$c"
+of postProcess -case "$c" -func writeCellCentres -time 0 > "$c/log.postProcess" 2>&1 ||
+    { echo "postProcess writeCellCentres failed"; tail "$c/log.postProcess"; exit 1; }
+python3 - "$c" "$v" <<'EOF'
+import re, sys
+case, velaCase = sys.argv[1], sys.argv[2]
+text = open(f"{case}/0/C").read()
+m = re.search(r"outlet\s*\{[^}]*?value\s+nonuniform\s+List<vector>\s*(\d+)\s*\((.*?)\)\s*;", text, re.S)
+y = [float(t.split()[1]) for t in re.findall(r"\(([^()]*)\)", m.group(2))]
+r = repr
+def vl(vals): return "nonuniform List<vector> %d(%s)" % (len(vals), " ".join("(%s %s %s)" % tuple(map(r, t)) for t in vals))
+def sl(vals): return "nonuniform List<scalar> %d(%s)" % (len(vals), " ".join(map(r, vals)))
+refV = vl([(0.8 + yi*1, 0 + yi*0.05, 0 + yi*0) for yi in y])
+refG = vl([(0.4*yi*1, 0.4*yi*0, 0.4*yi*0) for yi in y])
+frac = sl([0.2 + 2.0*yi for yi in y])
+entries = "refValue %s; refGradient %s; valueFraction %s;" % (refV, refG, frac)
+# Both runs start from the same parameters.
+for d, mixedType in ((case, "mixed"), (velaCase, None)):
+    s = open(f"{d}/0/U").read()
+    a, b = s.index("outlet"), s.index("walls")
+    blk = s[a:b]
+    if mixedType:
+        blk = "outlet { type mixed; %s value uniform (1 0 0); }\n    " % entries
+    else:
+        blk = re.sub(r"refValue\s+uniform\s*\(\s*0\s+0\s+0\s*\);", "refValue %s;" % refV, blk, count=1)
+        blk = re.sub(r"refGradient\s+uniform\s*\(\s*0\s+0\s+0\s*\);", "refGradient %s;" % refG, blk, count=1)
+        blk = re.sub(r"valueFraction\s+uniform 0;", "valueFraction %s;" % frac, blk, count=1)
+    open(f"{d}/0/U", "w").write(s[:a] + blk + s[b:])
+EOF
+rm -f "$c/0/C" "$c/0/Cx" "$c/0/Cy" "$c/0/Cz"
+[ "$(grep -c nonuniform "$v/0/U")" -ge 3 ] || { echo "mixed: initial parameters not set"; exit 1; }
+
+# --- source: vectorCodedSource vs vectorSemiImplicitSource on a cellZone -------------
+v="$WORK/source_vela"
+channel "$v" simpleFoam 8 1
+uField "$v/0/U" 'type fixedValue; value uniform (1 0 0);'
+cat > "$v/constant/fvOptions" <<EOF
+$H
+boxForce
+{
+    type vectorCodedSource; selectionMode all; fields (U); name boxForce;
+    codeInclude #{ #};
+    codeCorrect #{ #};
+    codeSetValue #{ #};
+    codeAddSup
+    #{
+        const vectorField& C = mesh_.C();
+        const scalarField& V = mesh_.V();
+        vectorField& Su = eqn.source();
+        scalarField& D = eqn.diag();
+        forAll(C, i)
+        {
+            // Explicit force and sink (semiImplicitSource treats a
+            // negative Sp explicitly).
+            if (C[i].x() > 0.3 && C[i].x() < 0.5)
+            {
+                Su[i] += V[i]*(vector(0.5, 0.1, 0) - 2.0*eqn.psi()[i]);
+            }
+            // Implicit (diagonal) term: a positive Sp.
+            if (C[i].x() > 0.6 && C[i].x() < 0.7)
+            {
+                D[i] -= 0.5*V[i];
+            }
+        }
+    #};
+}
+EOF
+c="$WORK/source"
+rm -rf "$c" && cp -r "$v" "$c"
+cat > "$c/system/topoSetDict" <<EOF
+$H
+actions (
+ { name zoneSet; type cellSet; action new; source boxToCell; sourceInfo { box (0.3 -1 -1) (0.5 1 1); } }
+ { name zone; type cellZoneSet; action new; source setToCellZone; sourceInfo { set zoneSet; } }
+ { name zoneSetB; type cellSet; action new; source boxToCell; sourceInfo { box (0.6 -1 -1) (0.7 1 1); } }
+ { name zoneB; type cellZoneSet; action new; source setToCellZone; sourceInfo { set zoneSetB; } }
+);
+EOF
+(cd "$c" && topoSet > log.topoSet 2>&1) || { echo "source: topoSet failed"; exit 1; }
+cat > "$c/constant/fvOptions" <<EOF
+$H
+boxForce { type vectorSemiImplicitSource; selectionMode cellZone; cellZone zone; volumeMode specific;
+           injectionRateSuSp { U ((0.5 0.1 0) -2); } }
+sink { type vectorSemiImplicitSource; selectionMode cellZone; cellZone zoneB; volumeMode specific;
+       injectionRateSuSp { U ((0 0 0) 0.5); } }
+EOF
+
 # --- run and compare -----------------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 for entry in "profile|8|0/U|s/1.5\*bump/1.5015*bump/|U p phi" \
-             "timeVary|0.02|0/U|s/0.5\*sin/0.5005*sin/|U p phi"; do
+             "timeVary|0.02|0/U|s/0.5\*sin/0.5005*sin/|U p phi" \
+             "mixed|8|0/U|s/0.2 + 2.0\*y/0.2002 + 2.0*y/|U p phi" \
+             "source|8|constant/fvOptions|s/D\\[i\\] -= 0.5/D[i] -= 0.5005/|U p phi"; do
     IFS="|" read -r name t ctlFile ctlSed fields <<<"$entry"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
@@ -236,11 +347,11 @@ rm -rf "$b" && cp -r "$WORK/profile_vela" "$b" && rm -rf "$b/dynamicCode" "$b/8"
 fd -entry boundaryField.outlet.code -set '#{ const volScalarField& q = this->db().lookupObject<volScalarField>("p"); #}' "$b/0/p"
 if vela "$b" "$b/log.vela"; then
     echo "== badCode: vela ran code that cannot compile"; fail=1
-elif grep -q "failed to compile" "$b/log.vela" && grep -q "volScalarField" "$b/log.vela"; then
+elif grep -q "failed to compile" "$b/log.vela" && grep -q "lookupObject" "$b/log.vela"; then
     echo "== badCode: compilation error reported (as required)"
 else
     echo "== badCode: unexpected failure"; tail -20 "$b/log.vela"; fail=1
 fi
 
 if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
-echo "== all codedFixedValue cases passed"
+echo "== all coded condition and source cases passed"

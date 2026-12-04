@@ -90,7 +90,8 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
-  src/fv/coded_fixed_value.cpp
+  src/fv/coded_patch_fields.cpp
+  src/fv/coded_source.cpp
   src/fv/function1.cpp
   src/fv/fv_matrix.cpp
   src/fv/fv_ops.cpp

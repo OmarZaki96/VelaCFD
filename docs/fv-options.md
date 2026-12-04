@@ -44,11 +44,12 @@ or to `scalarTransport` function objects (refused there).
 | `explicitPorositySource` | `UNames` / `U` | porosity with `selectionMode cellZone` and `type DarcyForchheimer` (`d`, `f`), `fixedCoeff` (`alpha`, `beta`) or `powerLaw` (`C0`, `C1`) in `<model>Coeffs`, with an optional `coordinateSystem` (cartesian, `axes` rotation from two of `e1`, `e2`, `e3`); negative resistances become `-value * max component` |
 | `actuationDiskSource` | `fields` | thrust `2 A (n.U_up)^2 a (1 - a)`, `a = 1 - Cp/Ct`, along the disk normal `diskDir`, `U_up` the velocity in the cell containing `upstreamPoint`, shared among the disk cells by volume |
 | `rotorDisk` | `fields` | blade-element rotor: `nBlades`, `rpm`, `tipEffect`, `inletFlowType` (`local`, `fixed` with `inletVelocity`, `surfaceNormal` with `inletNormalVelocity`), `geometryMode` (`specified`: `origin`, `axis`, `refDirection`; `auto`: from the zone, oriented by `pointAbove`), `flapCoeffs`, `trimModel fixedTrim`, blade sections `blade { data ((profile (radius twist chord)) ...) }`, profiles `lookup` (`data ((AOA Cd Cl) ...)`, degrees) and `series` (`CdCoeffs`, `ClCoeffs`); writes the force per unit volume as `<name>:rotorForce` and logs the angle-of-attack range and effective drag and lift |
+| `scalarCodedSource`, `vectorCodedSource` | `fields` | C++ in `codeAddSup`, `codeSetValue` (or `codeConstrain`) and `codeCorrect`, compiled at run time ([coded.md](coded.md)) |
 
 Not supported yet (named refusals, exit code 2): other option types,
 `rotorDisk` with `trimModel targetCoeffTrim` or data read from files,
 coordinate systems other than cartesian with `axes` rotation, MRF or
-rotor disks next to coupled patches. OpenFOAM.org `fvModels`/`fvConstraints`
+rotor disks next to coupled patches, actuation and rotor disks in decomposed runs. OpenFOAM.org `fvModels`/`fvConstraints`
 files are refused with `unsupported [fvModels]`.
 
 ## MRF
