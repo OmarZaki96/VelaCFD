@@ -265,6 +265,75 @@ for w in upperWall lowerWall; do
 done
 cases+=("pitzDailyLaunderSharmaKE simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# pitzDaily with v2-f (the tutorial's v2 and f fields with v2WallFunction
+# and fWallFunction): 3 OpenFOAM iterations with upwind k, epsilon and v2
+# give the non-uniform start, then 10 iterations with the tutorial schemes.
+c20vs="$WORK/pitzDailyV2fStart"
+newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c20vs"
+fd -entry functions -remove "$c20vs/system/controlDict" || true
+fd -entry RAS/RASModel -set v2f "$c20vs/constant/turbulenceProperties"
+tight "$c20vs" p '"(U|k|epsilon|omega|f|v2)"'
+for q in k epsilon v2; do fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss upwind" "$c20vs/system/fvSchemes"; done
+fd -entry endTime -set 3 "$c20vs/system/controlDict"
+fd -entry writeInterval -set 3 "$c20vs/system/controlDict"
+(cd "$c20vs" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyV2fStart: simpleFoam failed"; tail "$c20vs/log.simpleFoam"; exit 1; }
+c20v="$WORK/pitzDailyV2f"
+newCase "$c20vs" "$c20v"
+rm -rf "$c20v/0" && cp -r "$c20vs/3" "$c20v/0" && rm -rf "$c20v/0/uniform"
+cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c20v/system/fvSchemes"
+fd -entry endTime -set 10 "$c20v/system/controlDict"
+fd -entry writeInterval -set 10 "$c20v/system/controlDict"
+cases+=("pitzDailyV2f simpleFoam velaSimple 10 U p phi k epsilon v2 f nut")
+
+# pitzDaily with k-epsilon-phit-f: the k-epsilon non-uniform start plus
+# phit (2/3 in the flow, 1e-10 on the walls) and f (fWallFunction); 3
+# OpenFOAM iterations with upwind phit give a non-uniform phit, then 10
+# iterations with limitedLinear phit are compared.
+c20ps="$WORK/pitzDailyKEpsilonPhitFStart"
+newCase "$c4" "$c20ps"
+fd -entry RAS/RASModel -set kEpsilonPhitF "$c20ps/constant/turbulenceProperties"
+cat > "$c20ps/0/phit" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volScalarField; object phit; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0.66;
+boundaryField
+{
+    inlet        { type fixedValue; value uniform 0.66; }
+    outlet       { type zeroGradient; }
+    upperWall    { type fixedValue; value uniform 1e-10; }
+    lowerWall    { type fixedValue; value uniform 1e-10; }
+    frontAndBack { type empty; }
+}
+FIELD
+cat > "$c20ps/0/f" <<'FIELD'
+FoamFile { version 2.0; format ascii; class volScalarField; object f; }
+dimensions [0 0 -1 0 0 0 0];
+internalField uniform 1;
+boundaryField
+{
+    inlet        { type zeroGradient; }
+    outlet       { type zeroGradient; }
+    upperWall    { type fWallFunction; value uniform 0; }
+    lowerWall    { type fWallFunction; value uniform 0; }
+    frontAndBack { type empty; }
+}
+FIELD
+fd -entry "solvers/phit" -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; }" \
+    "$c20ps/system/fvSolution"
+fd -entry "divSchemes/div(phi,phit)" -set "bounded Gauss upwind" "$c20ps/system/fvSchemes"
+fd -entry endTime -set 3 "$c20ps/system/controlDict"
+fd -entry writeInterval -set 3 "$c20ps/system/controlDict"
+(cd "$c20ps" && rm -rf 10 && simpleFoam > log.simpleFoam 2>&1) ||
+    { echo "pitzDailyKEpsilonPhitFStart: simpleFoam failed"; tail "$c20ps/log.simpleFoam"; exit 1; }
+c20p="$WORK/pitzDailyKEpsilonPhitF"
+newCase "$c20ps" "$c20p"
+rm -rf "$c20p/0" && cp -r "$c20ps/3" "$c20p/0" && rm -rf "$c20p/0/uniform" "$c20p/3"
+fd -entry "divSchemes/div(phi,phit)" -set "bounded Gauss limitedLinear 1" "$c20p/system/fvSchemes"
+fd -entry endTime -set 10 "$c20p/system/controlDict"
+fd -entry writeInterval -set 10 "$c20p/system/controlDict"
+cases+=("pitzDailyKEpsilonPhitF simpleFoam velaSimple 10 U p phi k epsilon phit f nut")
+
 # pitzDaily with RNG k-epsilon, from the k-epsilon non-uniform start.
 c20r="$WORK/pitzDailyRNGkEpsilon"
 newCase "$c4" "$c20r"

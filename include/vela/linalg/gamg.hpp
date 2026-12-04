@@ -98,6 +98,14 @@ private:
     bool mixed_ = false;
     label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
+    // Decomposed runs: the coarsest levels of all processes gathered into
+    // one dense matrix of gatherN_ cells (0 if not used). Every process
+    // holds the rows of the inverse for its own cells (gatherInv_, n x
+    // gatherN_) and the gathered right-hand side (gatherB_).
+    label gatherN_ = 0;
+    Array<scalar> gatherInv_, gatherB_;
+    bool setupGatheredCoarsest();
+    void solveGatheredCoarsest();
 
     // Device sums of the correction scaling factor, two per level.
     Array<scalar> scaleSums_;

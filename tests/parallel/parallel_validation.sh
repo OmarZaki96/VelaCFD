@@ -213,11 +213,15 @@ for entry in "${cases[@]}"; do
     # land on the same line as a "Time =" line: match the entries anywhere.
     steps() { grep -oE "(deltaT|(^|[^[:alpha:]])Time) = [-+.e0-9]+$" "$1" | sed -E 's/^[^dT]*//' || true; }
     a=$(steps "$v/log.vela")
-    b=$(steps "$of/log.$ofSolver")
+    # The reference run's log (OpenFOAM serial for the cases in serialRef).
+    refLog="$ref/log.$ofSolver"
+    b=$(steps "$refLog")
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"
     else
-        echo "  time steps: DIFFER (< VelaCFD, > OpenFOAM)"; diff <(echo "$a") <(echo "$b") | head -20 || true; fail=1
+        echo "  time steps: DIFFER (VelaCFD < > $(basename "$ref"))"
+        diff <(echo "$a") <(echo "$b") | head -20 | sed 's/^/    /' || true
+        fail=1
     fi
     # Must-fail control.
     python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001

@@ -17,6 +17,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed once on the host and AMI patch weights/deltas as in OpenFOAM
   v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
   part of one side refined, so the faces do not match.
+- Decomposed runs are faster: GAMG gathers the coarsest levels of all
+  processes into one dense solve (one gather per V-cycle instead of an
+  iterative solve over processes), matrix products overlap the halo
+  exchange with computation, and staged halo buffers are pinned.
 - `sets` function object: field values along lines (`uniform`, `face`,
   `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
   format, validated against OpenFOAM v1912.
@@ -30,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
   (scale-adaptive SST, with the LES delta from its coefficient dictionary),
   validated against OpenFOAM v1912 on pitzDaily.
+- RAS models `v2f` and `kEpsilonPhitF` with the `v2WallFunction` and
+  `fWallFunction` wall conditions, validated against OpenFOAM v1912 on
+  pitzDaily (fields agree to about 1e-7).
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).
@@ -87,6 +94,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Binary field files from decomposePar with a patch that has no faces on a
+  processor (`value nonuniform 0;`, the bare size of an empty list) are
+  read instead of failing with "unexpected end of entry".
 - `mixed` velocity conditions are no longer assignable in the pressure
   equation (OpenFOAM keeps their own value for `HbyA`); a `mixed` outlet
   velocity now matches OpenFOAM to round-off instead of about 1%. This also
