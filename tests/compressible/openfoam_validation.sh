@@ -202,6 +202,57 @@ for m in RNGkEpsilon realizableKE LaunderSharmaKE; do
     fd -entry RAS/RASModel -set "$m" "$c/constant/turbulenceProperties"
     cases+=("squareBend$m rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
 done
+# v2f and k-epsilon-phit-f start from 20 OpenFOAM k-epsilon iterations on
+# squareBend (a uniform start does not suit their elliptic relaxation).
+st="$WORK/squareBendKEpsilonStart"
+newCase "$WORK/squareBendKEpsilon" "$st"
+(cd "$st" && blockMesh > log.blockMesh 2>&1 && rhoSimpleFoam > log.rhoSimpleFoam 2>&1) ||
+    { echo "squareBendKEpsilonStart: rhoSimpleFoam failed"; tail "$st/log.rhoSimpleFoam"; exit 1; }
+startFrom() {  # new-case: case with the start case's last fields as 0/
+    newCase "$WORK/squareBendKEpsilon" "$1"
+    rm -rf "$1/0" && cp -r "$st/20" "$1/0" && rm -rf "$1/0/uniform" "$1/0/phi"
+}
+wallField() {  # case field object dimensions internal inlet wall
+    cat >"$1/0/$2" <<FIELD
+FoamFile { version 2.0; format ascii; class volScalarField; object $2; }
+dimensions $3;
+internalField uniform $4;
+boundaryField
+{
+    inlet { $5 }
+    outlet { type zeroGradient; }
+    "(?i).*walls" { $6 }
+}
+FIELD
+}
+c="$WORK/squareBendV2f"
+startFrom "$c"
+fd -entry RAS/RASModel -set v2f "$c/constant/turbulenceProperties"
+sed 's/object *k;/object      v2;/; s/kqRWallFunction/v2WallFunction/' "$c/0/k" >"$c/0/v2"
+wallField "$c" f "[0 0 -1 0 0 0 0]" 0 "type zeroGradient;" "type fWallFunction; value uniform 0;"
+fd -entry 'divSchemes/div(phi,v2)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
+sed -i 's/(U|e|k|epsilon)/(U|e|k|epsilon|v2|f)/' "$c/system/fvSolution"
+cases+=("squareBendV2f rhoSimpleFoam 20 U p T rho phi k epsilon v2 f nut alphat")
+c="$WORK/squareBendKEpsilonPhitF"
+startFrom "$c"
+fd -entry RAS/RASModel -set kEpsilonPhitF "$c/constant/turbulenceProperties"
+wallField "$c" phit "[0 0 0 0 0 0 0]" 0.66 "type fixedValue; value uniform 0.66;" "type fixedValue; value uniform 1e-10;"
+wallField "$c" f "[0 0 -1 0 0 0 0]" 1 "type zeroGradient;" "type fWallFunction; value uniform 0;"
+fd -entry 'divSchemes/div(phi,phit)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
+sed -i 's/(U|e|k|epsilon)/(U|e|k|epsilon|phit|f)/' "$c/system/fvSolution"
+cases+=("squareBendKEpsilonPhitF rhoSimpleFoam 20 U p T rho phi k epsilon phit f nut alphat")
+c="$WORK/cavityKOmegaSSTLM"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmegaSSTLM "$c/constant/turbulenceProperties"
+for q in ReThetat:160 gammaInt:1; do
+    sed "s/object *k;/object      ${q%%:*};/" "$c/0/k" >"$c/0/${q%%:*}"
+    fd -entry dimensions -set "[0 0 0 0 0 0 0]" "$c/0/${q%%:*}"
+    fd -entry internalField -set "uniform ${q##*:}" "$c/0/${q%%:*}"
+    for w in movingWall fixedWalls; do fd -entry "boundaryField/$w" -set "{ type zeroGradient; }" "$c/0/${q%%:*}"; done
+    fd -entry "divSchemes/div(phi,${q%%:*})" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+done
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|ReThetat|gammaInt)/g' "$c/system/fvSolution"
+cases+=("cavityKOmegaSSTLM rhoPimpleFoam 0.1 U p T rho phi k omega ReThetat gammaInt nut alphat")
 c="$WORK/cavityKOmega"
 newCase "$WORK/cavityKOmegaSST" "$c"
 fd -entry RAS/RASModel -set kOmega "$c/constant/turbulenceProperties"

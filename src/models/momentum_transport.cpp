@@ -131,14 +131,16 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (mc.services.rho()) {
         static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
-                                         "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS"};
+                                         "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",
+                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         if (props.simulationType != "RAS" || !found)
             io::refuse("compressibleTurbulence",
                        props.file + ": " + props.simulationType + " model " + props.model +
                            " with compressible flow is not implemented yet (RAS kEpsilon, RNGkEpsilon, "
-                           "realizableKE, LaunderSharmaKE, kOmega, kOmegaSST, kOmegaSSTSAS and SpalartAllmaras are)");
+                           "realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
+                           "kOmegaSSTLM and SpalartAllmaras are)");
     }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +

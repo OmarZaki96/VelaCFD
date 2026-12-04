@@ -148,7 +148,7 @@ void KEpsilonPhitF::correct(bool finalIter) {
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     Array<scalar> G(nc), L2(nc), Ceps1(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
@@ -198,6 +198,9 @@ void KEpsilonPhitF::correct(bool finalIter) {
                 susv[c] = (scalar(2) / scalar(3) * ce[c]) * dU[c];
                 spp[c] = Ceps2 / ti[c];
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn += fv::fvm::SuSp(susp, epsilon_);
         eqn += fv::fvm::Sp(sp, epsilon_);
         eqn.addSource(su, 1);
@@ -215,10 +218,14 @@ void KEpsilonPhitF::correct(bool finalIter) {
             nc, VELA_LAMBDA(label c) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = scalar(1) / ti[c];
+                sup[c] = g[c];  // G stays kinematic for the f and phit equations
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn += fv::fvm::SuSp(susp, k_);
         eqn += fv::fvm::Sp(sp, k_);
-        eqn.addSource(G, 1);
+        eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(k_, kMin_);
@@ -276,6 +283,8 @@ void KEpsilonPhitF::correct(bool finalIter) {
                 susv[c] = g[c] / ki[c] - (scalar(2) / scalar(3)) * dU[c] -
                           (scalar(2) * ni[c] * gp[c]) / (ki[c] * sigmaPhit * pi[c]);
             });
+        rhoScale(su);
+        rhoScale(susp);
         eqn += fv::fvm::SuSp(susp, phit_);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
