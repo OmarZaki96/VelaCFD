@@ -237,6 +237,27 @@ std::vector<scalar> allGatherv(const std::vector<scalar>& local, std::vector<int
     return local;
 }
 
+std::vector<unsigned char> allGathervBytes(const void* local, std::size_t bytes, std::vector<long long>* byteCounts) {
+#ifdef VELA_ENABLE_MPI
+    if (state().size > 1) {
+        const int n = static_cast<int>(bytes);
+        std::vector<int> cnt;
+        gatherAll(&n, 1, cnt, MPI_INT);
+        std::vector<int> displ(cnt.size(), 0);
+        for (std::size_t r = 1; r < cnt.size(); ++r) displ[r] = displ[r - 1] + cnt[r - 1];
+        std::vector<unsigned char> all(static_cast<std::size_t>(displ.back() + cnt.back()));
+        ++execCounters().mpiCollectives;
+        MpiTimer timer;
+        MPI_Allgatherv(local, n, MPI_BYTE, all.data(), cnt.data(), displ.data(), MPI_BYTE, MPI_COMM_WORLD);
+        if (byteCounts) byteCounts->assign(cnt.begin(), cnt.end());
+        return all;
+    }
+#endif
+    if (byteCounts) *byteCounts = {static_cast<long long>(bytes)};
+    const auto* p = static_cast<const unsigned char*>(local);
+    return std::vector<unsigned char>(p, p + bytes);
+}
+
 void barrier() {
 #ifdef VELA_ENABLE_MPI
     if (state().size > 1) MPI_Barrier(MPI_COMM_WORLD);

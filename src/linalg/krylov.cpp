@@ -125,6 +125,76 @@ void gaussSeidelSweepComponents(const LduMatrix& A, const Components& C, bool fo
     }
 }
 
+// Normalisation factors and initial residuals of up to three systems
+// sharing A's off-diagonal coefficients (diagonal diags[d]) with two
+// reductions instead of three per system: the sums of x, then
+// normFactor's sum and sum|b - A x| together. Each value is computed with
+// the arithmetic of normFactor() and residualSumMag(), and struct sums
+// add per member in the order of a scalar sum, so the results are the
+// same. Not for decomposed runs (sums over processes).
+struct InitSums {
+    scalar nf[maxComponents] = {};
+    scalar res[maxComponents] = {};
+    VELA_HD InitSums operator+(const InitSums& o) const {
+        InitSums r;
+        for (int d = 0; d < maxComponents; ++d) {
+            r.nf[d] = nf[d] + o.nf[d];
+            r.res[d] = res[d] + o.res[d];
+        }
+        return r;
+    }
+};
+
+void initComponents(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                    std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs) {
+    const int nc = static_cast<int>(xs.size());
+    const label n = A.nCells();
+    Components C;
+    C.n = nc;
+    for (int d = 0; d < nc; ++d) {
+        C.x[d] = xs[d].data();
+        C.b[d] = bs[d].data();
+        C.diag[d] = diags[d].data();
+    }
+    const Mags X = parallel_sum<Mags>(
+        n, VELA_LAMBDA(label i) {
+            Mags m;
+            for (int d = 0; d < C.n; ++d) m.v[d] = C.x[d][i];
+            return m;
+        });
+    scalar xRef[maxComponents] = {};
+    for (int d = 0; d < nc; ++d) xRef[d] = X.v[d] / (n > 0 ? scalar(n) : scalar(1));
+    const scalar r0 = xRef[0], r1 = xRef[1], r2 = xRef[2];
+    const LduMatrixView M = A.view();
+    const InitSums S = parallel_sum<InitSums>(
+        n, VELA_LAMBDA(label c) {
+            const scalar xr[maxComponents] = {r0, r1, r2};
+            InitSums t;
+            for (int d = 0; d < C.n; ++d) {
+                const scalar* x = C.x[d];
+                const scalar dg = C.diag[d][c];
+                const scalar off = M.rowOffDiagProduct(c, x);
+                const scalar Ax = dg * x[c] + off;  // LduMatrix::Amul
+                scalar sA = dg;                     // LduMatrix::sumA
+                for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) sA += M.rowCoeff(k);
+                const scalar ref = xr[d] * sA;
+                const scalar a = Ax - ref;
+                const scalar e = C.b[d][c] - ref;
+                t.nf[d] = (a < 0 ? -a : a) + (e < 0 ? -e : e);
+                const scalar rc = C.b[d][c] - dg * x[c] - off;  // residualSumMag
+                t.res[d] = rc < 0 ? -rc : rc;
+            }
+            return t;
+        });
+    nf.assign(nc, 0);
+    for (int d = 0; d < nc; ++d) {
+        nf[d] = S.nf[d] + detail::normSmall;
+        perfs[d].initialResidual = S.res[d] / nf[d];
+        perfs[d].finalResidual = perfs[d].initialResidual;
+    }
+}
+
 // Device state of a component solve.
 struct ComponentStatus {
     scalar normFactor[maxComponents] = {};
@@ -450,6 +520,19 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     ensureSize(tmp_, n);
     Span<scalar> r = r_.span(), tmp = tmp_.span();
 
+    const std::string& smoother = controls_.smoother;
+    if (smoother != "Jacobi" && smoother != "diagonal" && !dist::active()) {
+        // Gauss-Seidel: initial residual with two reductions (same values).
+        std::vector<SolverPerformance> perfs{perf};
+        std::vector<scalar> nfs;
+        initComponents(A, {A.diag()}, {x}, {b}, nfs, perfs);
+        if (controls_.minIter > 0 || !perfs[0].checkConvergence(controls_.tolerance, controls_.relTol)) {
+            gsIterate(A, {A.diag()}, {x}, {b}, nfs, perfs);
+        }
+        perfs[0].converged = perfs[0].checkConvergence(controls_.tolerance, controls_.relTol);
+        return perfs[0];
+    }
+
     A.Amul(r, cspan(x));
     const scalar nf = normFactor(A, cspan(x), b, cspan(r), tmp);
     A.residual(r, cspan(x), b);
@@ -500,6 +583,15 @@ std::vector<SolverPerformance> SmoothSolver::solveComponents(LduMatrix& A, const
     // Normalisation and initial residuals exactly as solve() computes them.
     std::vector<SolverPerformance> perfs(nc);
     std::vector<scalar> nf(nc);
+    for (SolverPerformance& perf : perfs) perf.solverName = "smoothSolver";
+    if (!dist::active()) {
+        initComponents(A, diags, xs, bs, nf, perfs);
+        copy(A.diag(), diags[nc - 1]);  // as the per-component loop leaves it
+        gsIterate(A, diags, xs, bs, nf, perfs);
+        for (SolverPerformance& perf : perfs)
+            perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+        return perfs;
+    }
     for (int d = 0; d < nc; ++d) {
         SolverPerformance& perf = perfs[d];
         perf.solverName = "smoothSolver";

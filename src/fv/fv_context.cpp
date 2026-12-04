@@ -6,6 +6,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
+#include "vela/parallel/ami_halo.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::fv {
@@ -177,7 +178,12 @@ void fillGhostsKernel(const GhostView g, T* x) {
     parallel_for(
         g.nGhosts, VELA_LAMBDA(label i) {
             const label d0 = g.donorOffsets[i], d1 = g.donorOffsets[i + 1];
-            if (d1 == d0) return;  // halo ghost
+            if (d1 == d0) {
+                // Halo ghost, already filled: rotated (split cyclicAMI).
+                const label t = g.transform[i];
+                if (t >= 0) x[g.nCells + i] = transform(g.transforms[t], x[g.nCells + i]);
+                return;
+            }
             T s = g.donorWeights[d0] * x[g.donorCells[d0]];
             for (label k = d0 + 1; k < d1; ++k) s += g.donorWeights[k] * x[g.donorCells[k]];
             const label t = g.transform[i];
@@ -190,6 +196,7 @@ void fillGhostsKernel(const GhostView g, T* x) {
 template <class T>
 void FvContext::fillGhosts(T* x) const {
     if (halo_) halo_->update(x, haloOffset_);  // collective: before any early return
+    if (amiHalo_) amiHalo_->update(x);
     if (mesh_.nGhosts() == 0) return;
     fillGhostsKernel(mesh_.ghostView(), x);
 }
@@ -197,7 +204,19 @@ void FvContext::fillGhosts(T* x) const {
 void FvContext::setProcessorHalo(std::shared_ptr<const parallel::ProcessorHalo> halo, label ghostOffset) {
     halo_ = std::move(halo);
     haloOffset_ = ghostOffset;
-    if (halo_) ldu_->setHaloExchange(parallel::makeLduHalo(halo_, ghostOffset));
+    setLduHalo();
+}
+
+void FvContext::setAmiHalo(std::shared_ptr<const parallel::AmiHalo> halo) {
+    amiHalo_ = std::move(halo);
+    setLduHalo();
+}
+
+void FvContext::setLduHalo() {
+    std::vector<std::shared_ptr<const linalg::HaloExchange>> parts;
+    if (halo_) parts.push_back(parallel::makeLduHalo(halo_, haloOffset_));
+    if (amiHalo_) parts.push_back(parallel::makeLduHalo(amiHalo_));
+    if (!parts.empty()) ldu_->setHaloExchange(parallel::combineHalos(std::move(parts)));
 }
 template void FvContext::fillGhosts<scalar>(scalar*) const;
 template void FvContext::fillGhosts<Vec3>(Vec3*) const;

@@ -137,8 +137,8 @@ for m in kEpsilon kOmegaSST; do
     cases+=("cavityRAS_$m pimpleFoam velaPimple 0.1 U p phi $flds")
 done
 
-# airFoil2D (Spalart-Allmaras) with freestreamVelocity on the far field.
-# The pressure uses plain conditions (freestreamPressure is approximated).
+# airFoil2D (Spalart-Allmaras) with the tutorial's freestreamVelocity and
+# freestreamPressure far field.
 # renumberMesh puts the tutorial mesh's faces in upper-triangular order.
 c2a="$WORK/airFoil2D"
 newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
@@ -146,8 +146,6 @@ newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
 fd -entry endTime -set 10 "$c2a/system/controlDict"
 fd -entry writeInterval -set 10 "$c2a/system/controlDict"
 tight "$c2a" p U nuTilda
-bc "$c2a" p inlet "type zeroGradient;"
-bc "$c2a" p outlet "type fixedValue; value uniform 0;"
 cases+=("airFoil2D simpleFoam velaSimple 10 U p phi nuTilda")
 
 # pitzDaily, laminar at nu = 1e-3 (steady), tutorial schemes and SIMPLEC.
@@ -749,36 +747,6 @@ done
 # U, k and epsilon use (linear)upwind because the tutorial's limited schemes
 # on the uniform start make the limiter depend on the sign of round-off (as
 # noted for pitzDaily).
-pipeCase() {  # dir patchType [refine]
-    local c=$1
-    newCase "$TUT/incompressible/simpleFoam/pipeCyclic" "$c"
-    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
-    sed -i "s/type cyclicAMI;/type $2;/" "$c/system/blockMeshDict"
-    (cd "$c" && blockMesh > log.blockMesh 2>&1)
-    if [ "${3:-}" = refine ]; then
-        # Refine without fields (the coded inlet would need compiling), then
-        # start again from the uniform 0.orig fields.
-        rm -rf "$c/0"
-        (cd "$c" && topoSet > log.topoSet 2>&1 && refineHexMesh c0 -overwrite > log.refineHexMesh 2>&1)
-        rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
-    fi
-    tight "$c" p
-    fd -entry solvers/pFinal -remove "$c/system/fvSolution"
-    fd -entry "solvers/(U|k|epsilon)Final" -remove "$c/system/fvSolution"
-    fd -entry "solvers/(U|k|epsilon)/tolerance" -set 1e-12 "$c/system/fvSolution"
-    fd -entry "solvers/(U|k|epsilon)/relTol" -set 0 "$c/system/fvSolution"
-    fd -entry "solvers/(U|k|epsilon)/maxIter" -set 5000 "$c/system/fvSolution"
-    fd -entry PIMPLE -remove "$c/system/fvSolution"
-    fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
-    fd -entry "divSchemes/div(phi,U)" -set "bounded Gauss linearUpwind grad(U)" "$c/system/fvSchemes"
-    fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
-    fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
-    fd -entry endTime -set 10 "$c/system/controlDict"
-    fd -entry writeInterval -set 10 "$c/system/controlDict"
-    fd -entry writeFormat -set ascii "$c/system/controlDict"
-    fd -entry functions -remove "$c/system/controlDict" || true
-    python3 "$HERE/swirl_inlet.py" "$c"
-}
 c19="$WORK/pipeCyclicRotational"
 pipeCase "$c19" cyclic
 cases+=("pipeCyclicRotational simpleFoam velaSimple 10 U p phi k epsilon nut")

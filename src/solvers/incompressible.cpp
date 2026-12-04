@@ -23,6 +23,7 @@
 #include "vela/models/viscosity.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
+#include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -174,6 +175,7 @@ public:
         return s_.turbulence_->findField(name);
     }
     bool compressible() const override { return s_.compressible_; }
+    const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -221,26 +223,18 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());
     label haloOffset = 0;
+    std::shared_ptr<const parallel::AmiHalo> amiHalo;
     if (procPatches.empty()) {
         mesh_ = std::make_unique<FvMesh>(pm);
     } else {
-        // cyclicAMI weights are computed from the faces this process holds:
-        // both halves must be whole on one processor (preservePatches).
-        for (const Patch& p : pm.patches) {
-            if (p.type != "cyclicAMI") continue;
-            const long long global = parallel::sum(static_cast<long long>(p.size));
-            label nbSize = 0;
-            for (const Patch& q : pm.patches)
-                if (q.name == p.coupling.neighbourPatch) nbSize = q.size;
-            if (parallel::any(p.size > 0 && (p.size != global || nbSize == 0))) {
-                io::refuse("cyclicAMI", "patch " + p.name +
-                                            " is split between processors; keep cyclicAMI patches on one processor "
-                                            "(decomposeParDict: preservePatches (<both halves>);)");
-            }
-        }
+        // cyclicAMI pairs split between processors: weights from both
+        // halves gathered on every process, ghosts filled by an AmiHalo.
+        const std::vector<char> splitAmi = parallel::splitAmiPatches(pm);
         const MeshGeometry g = computeGeometry(pm);
-        Couplings cp = buildCouplings(pm, g);
+        Couplings cp = buildCouplings(pm, g, splitAmi);
+        parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, pm, g, splitAmi);
         haloOffset = parallel::addProcessorCouplings(cp, pm, g, procPatches);
+        if (!cp.splitAmi.empty()) amiHalo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), pm.nCells);
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
@@ -249,6 +243,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                                    procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
                                haloOffset);
     }
+    if (amiHalo) ctx_->setAmiHalo(amiHalo);
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
@@ -509,6 +504,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 const fv::volScalarField* f = turbulence_->findField(name);
                 if (f && case_.hasField(name, t)) load(const_cast<fv::volScalarField&>(*f), name);
             }
+            reloadExtraFields(t);
         }
         log_ << "\nTime = " << t << "\n\n" << std::flush;
         time_->forceWrite();
@@ -696,7 +692,19 @@ void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     }
 }
 
-void IncompressibleSolver::storePrevIter() { pPrevIter_ = p_->internal().clone(); }
+namespace {
+// x = prev + a*(x - prev)
+void relaxValues(Array<scalar>& f, const Array<scalar>& prev, scalar a) {
+    const scalar* pv = prev.data();
+    scalar* x = f.data();
+    parallel_for(f.size(), VELA_LAMBDA(label i) { x[i] = pv[i] + a * (x[i] - pv[i]); });
+}
+}  // namespace
+
+void IncompressibleSolver::storePrevIter() {
+    pPrevIter_ = p_->internal().clone();
+    pPrevIterBoundary_ = p_->boundary().clone();
+}
 
 void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
@@ -1011,11 +1019,17 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     {
         const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", pName, o.transient && o.finalOuter);
         if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
+            // OpenFOAM's field relaxation blends the boundary values too
+            // rather than re-evaluating them: a mixed pressure whose
+            // valueFraction moved (freestreamPressure) keeps the blend.
             const scalar a = static_cast<scalar>(alpha);
-            const scalar* prev = pPrevIter_.data();
-            scalar* pi = p.internal().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = prev[c] + a * (pi[c] - prev[c]); });
-            p.correctBoundaryConditions();
+            relaxValues(p.internal(), pPrevIter_, a);
+            if (pPrevIterBoundary_.size() == p.boundary().size()) {
+                relaxValues(p.boundary(), pPrevIterBoundary_, a);
+                p.evaluateCoupled();
+            } else {
+                p.correctBoundaryConditions();
+            }
         }
     }
 

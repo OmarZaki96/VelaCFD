@@ -3,6 +3,7 @@
 #pragma once
 
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "vela/core/config.hpp"
@@ -93,6 +94,15 @@ public:
         (void)agg;
         (void)nCoarse;
         return nullptr;
+    }
+    // The cells behind each halo slot, as (global cell id, weight) lists
+    // (index = slot), given the global id of each own cell: one cell of
+    // weight 1 for processor faces, several for interpolated (AMI) slots.
+    // Collective. Empty if not supported.
+    virtual std::vector<std::vector<std::pair<long long, scalar>>> slotDonors(
+        const std::vector<long long>& ownGlobalIds) const {
+        (void)ownGlobalIds;
+        return {};
     }
 };
 

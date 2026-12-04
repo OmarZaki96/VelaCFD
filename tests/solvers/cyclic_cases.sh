@@ -5,7 +5,11 @@
 # tests/parallel/parallel_validation.sh (sourced; needs the fd and newCase
 # helpers of those scripts):
 #   cyclicCases <work dir>
-# creates channelCyclic, ductCyclicKOmegaSST and ductCyclicKEpsilon there.
+# creates channelCyclic, ductCyclicKOmegaSST and ductCyclicKEpsilon there;
+#   pipeCase <dir> <cyclic|cyclicAMI> [refine] [sst]
+# the pipeCyclic tutorial (needs TUT and the tight helper too).
+
+CYCLIC_CASES_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 cyclicCases() {
 # Periodic laminar channel: cyclic in x and z, walls in y, pimpleFoam from a
@@ -211,4 +215,47 @@ boundaryField
     "(front|back)" { type cyclic; }
 }
 FIELD
+}
+
+pipeCase() {  # dir patchType [refine] [sst]
+    local c=$1
+    newCase "$TUT/incompressible/simpleFoam/pipeCyclic" "$c"
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    sed -i "s/type cyclicAMI;/type $2;/" "$c/system/blockMeshDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1)
+    if [ "${3:-}" = refine ]; then
+        # Refine without fields (the coded inlet would need compiling), then
+        # start again from the uniform 0.orig fields.
+        rm -rf "$c/0"
+        (cd "$c" && topoSet > log.topoSet 2>&1 && refineHexMesh c0 -overwrite > log.refineHexMesh 2>&1)
+        rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+    fi
+    tight "$c" p
+    fd -entry solvers/pFinal -remove "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)Final" -remove "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)/tolerance" -set 1e-12 "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)/relTol" -set 0 "$c/system/fvSolution"
+    fd -entry "solvers/(U|k|epsilon)/maxIter" -set 5000 "$c/system/fvSolution"
+    fd -entry PIMPLE -remove "$c/system/fvSolution"
+    fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution"
+    fd -entry "divSchemes/div(phi,U)" -set "bounded Gauss linearUpwind grad(U)" "$c/system/fvSchemes"
+    fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+    fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+    fd -entry endTime -set 10 "$c/system/controlDict"
+    fd -entry writeInterval -set 10 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    python3 "$CYCLIC_CASES_DIR/swirl_inlet.py" "$c"
+    if [ "${4:-}" = sst ]; then
+        # k-omega SST (wall distance across the AMI): omega from the
+        # epsilon file (inlet frequency, wall function), meshWave wallDist.
+        sed 's/object *epsilon;/object omega;/; s/\[0 2 -3 0 0 0 0\]/[0 0 -1 0 0 0 0]/;
+             s/turbulentMixingLengthDissipationRateInlet/turbulentMixingLengthFrequencyInlet/;
+             s/epsilonWallFunction/omegaWallFunction/' "$c/0/epsilon" > "$c/0/omega"
+        rm -f "$c/0/epsilon"
+        fd -entry RAS/RASModel -set kOmegaSST "$c/constant/turbulenceProperties"
+        sed -i 's/div(phi,epsilon)/div(phi,omega)/' "$c/system/fvSchemes"
+        sed -i 's/(U|k|epsilon)/(U|k|omega)/; s/"epsilon\.\*"/"omega.*"/' "$c/system/fvSolution"
+        fd -entry wallDist -add "{ method meshWave; }" "$c/system/fvSchemes"
+    fi
 }

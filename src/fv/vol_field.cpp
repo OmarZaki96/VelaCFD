@@ -90,9 +90,18 @@ void VolField<T>::setPatchField(label i, std::unique_ptr<PatchField<T>> pf) {
 }
 
 template <class T>
+void VolField<T>::evaluateCoupled() {
+    ctx_->fillGhosts(internal_.data());
+    for (auto& p : patches_) {
+        if (p->coupled()) p->evaluate(internal_.data(), boundary_.data());
+    }
+}
+
+template <class T>
 void VolField<T>::evaluateBoundaries() {
     ctx_->fillGhosts(internal_.data());
-    for (auto& p : patches_) p->evaluate(internal_.data(), boundary_.data());
+    T* b = boundary_.data();
+    forPatchesBatched(MixedOp::evaluate, b, [&](const PatchField<T>& p) { p.evaluate(internal_.data(), b); });
 }
 
 template <class T>
@@ -101,11 +110,49 @@ void VolField<T>::correctBoundaryConditions() {
     PatchUpdateArgs args;
     args.internal = internal_.data();
     args.boundary = boundary_.data();
+    // Runs of plain mixed patches are evaluated in one kernel; any other
+    // patch first flushes the run, so the order of reads and writes is
+    // that of the patch-by-patch loop.
+    MixedEval<T> run[maxMixedBatch];
+    int nRun = 0;
+    const auto flush = [&] {
+        if (nRun > 0) mixedBatch(*ctx_, run, nRun, MixedOp::evaluate, internal_.data(), boundary_.data());
+        nRun = 0;
+    };
     for (auto& p : patches_) {
-        p->update(args);
-        p->evaluate(internal_.data(), boundary_.data());
+        if (p->batchableEvaluate()) {
+            p->update(args);
+            run[nRun++] = static_cast<const MixedPatchField<T>&>(*p).evalParams();
+            if (nRun == maxMixedBatch) flush();
+        } else {
+            flush();
+            p->update(args);
+            p->evaluate(internal_.data(), boundary_.data());
+        }
         p->clearUpdated();
     }
+    flush();
+}
+
+template <class T>
+template <class F>
+void VolField<T>::forPatchesBatched(MixedOp op, T* out, F single) const {
+    MixedEval<T> run[maxMixedBatch];
+    int nRun = 0;
+    const auto flush = [&] {
+        if (nRun > 0) mixedBatch(*ctx_, run, nRun, op, internal_.data(), out);
+        nRun = 0;
+    };
+    for (const auto& p : patches_) {
+        if (p->batchableEvaluate()) {
+            run[nRun++] = static_cast<const MixedPatchField<T>&>(*p).evalParams();
+            if (nRun == maxMixedBatch) flush();
+        } else {
+            flush();
+            single(*p);
+        }
+    }
+    flush();
 }
 
 template <class T>
@@ -138,22 +185,28 @@ void ensure(Array<T>& a, label n) {
 template <class T>
 void VolField<T>::valueInternalCoeffs(Array<T>& out) const {
     ensure(out, ctx_->nBoundaryFaces());
-    for (const auto& p : patches_) p->valueInternalCoeffs(out.data());
+    forPatchesBatched(MixedOp::valueInternalCoeffs, out.data(),
+                      [&](const PatchField<T>& p) { p.valueInternalCoeffs(out.data()); });
 }
 template <class T>
 void VolField<T>::valueBoundaryCoeffs(Array<T>& out) const {
     ensure(out, ctx_->nBoundaryFaces());
-    for (const auto& p : patches_) p->valueBoundaryCoeffs(internal_.data(), boundary_.data(), out.data());
+    forPatchesBatched(MixedOp::valueBoundaryCoeffs, out.data(), [&](const PatchField<T>& p) {
+        p.valueBoundaryCoeffs(internal_.data(), boundary_.data(), out.data());
+    });
 }
 template <class T>
 void VolField<T>::gradientInternalCoeffs(Array<T>& out) const {
     ensure(out, ctx_->nBoundaryFaces());
-    for (const auto& p : patches_) p->gradientInternalCoeffs(out.data());
+    forPatchesBatched(MixedOp::gradientInternalCoeffs, out.data(),
+                      [&](const PatchField<T>& p) { p.gradientInternalCoeffs(out.data()); });
 }
 template <class T>
 void VolField<T>::gradientBoundaryCoeffs(Array<T>& out) const {
     ensure(out, ctx_->nBoundaryFaces());
-    for (const auto& p : patches_) p->gradientBoundaryCoeffs(internal_.data(), boundary_.data(), out.data());
+    forPatchesBatched(MixedOp::gradientBoundaryCoeffs, out.data(), [&](const PatchField<T>& p) {
+        p.gradientBoundaryCoeffs(internal_.data(), boundary_.data(), out.data());
+    });
 }
 
 template <class T>

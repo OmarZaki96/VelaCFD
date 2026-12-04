@@ -201,8 +201,8 @@ void KEpsilonPhitF::correct(bool finalIter) {
         rhoScale(su);
         rhoScale(susp);
         rhoScale(sp);
-        eqn += fv::fvm::SuSp(susp, epsilon_);
-        eqn += fv::fvm::Sp(sp, epsilon_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
@@ -223,8 +223,8 @@ void KEpsilonPhitF::correct(bool finalIter) {
         rhoScale(su);
         rhoScale(susp);
         rhoScale(sp);
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -263,7 +263,7 @@ void KEpsilonPhitF::correct(bool finalIter) {
                 spp[c] = scalar(1) / l2[c];
                 sup[c] = -(r / l2[c]);
             });
-        eqn += fv::fvm::Sp(sp, f_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -285,7 +285,7 @@ void KEpsilonPhitF::correct(bool finalIter) {
             });
         rhoScale(su);
         rhoScale(susp);
-        eqn += fv::fvm::SuSp(susp, phit_);
+        eqn.addSuSp(susp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

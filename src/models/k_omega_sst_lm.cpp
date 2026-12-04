@@ -227,7 +227,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
         fv::fvScalarMatrix eqn = transportMatrix(ReThetat_, D);
         rhoScale(su);
         rhoScale(sp);
-        eqn += fv::fvm::Sp(sp, ReThetat_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -265,7 +265,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
         fv::fvScalarMatrix eqn = transportMatrix(gammaInt_, D);
         rhoScale(su);
         rhoScale(sp);
-        eqn += fv::fvm::Sp(sp, gammaInt_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

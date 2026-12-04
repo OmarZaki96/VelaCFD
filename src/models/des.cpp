@@ -182,7 +182,7 @@ void SpalartAllmarasDES::correct(bool finalIter) {
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
     rhoScale(su);
     rhoScale(sp);
-    eqn += fv::fvm::Sp(sp, nuTilda_);
+    eqn.addSp(sp);
     eqn.addSource(su, 1);
     relax(eqn, finalIter);
     solve(eqn, finalIter);

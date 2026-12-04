@@ -61,7 +61,6 @@ moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI` and `processor` (named by their type:
 `[cyclicACMI]`, `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run),
-`[processorCyclicRotational]`, `[cyclicAMI]` split between processors and
 `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.
@@ -282,6 +281,15 @@ propagation tolerance, then (`correctWalls`, default on) exact distances for
 the cells that share a face or a point with a wall. The wave also carries
 the unit normal of the nearest wall face (OpenFOAM `wallDist` `n`, used by
 IDDESDelta). It is computed once on the host.
+
+Across a `cyclicAMI` the wave deliberately differs from OpenFOAM v1912:
+each AMI face takes the nearest wall point of the neighbour faces it
+overlaps, moved to its side as a point (the periodic image). OpenFOAM
+shifts the points by the face centres instead, which is only exact when
+faces match one to one, and on the refined pipeCyclic tutorial its y is off
+by up to 0.29 m in a 0.5 m pipe (VelaCFD's matches the true distance to
+the wall-face centres to 1e-12). Models that use y next to an AMI (k-omega
+SST, Spalart-Allmaras, DES) therefore differ from OpenFOAM there.
 
 ## Generalised-Newtonian viscosity
 

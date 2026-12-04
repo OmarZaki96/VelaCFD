@@ -504,8 +504,8 @@ void KEqn::correct(bool finalIter) {
     rhoScale(susp);
     rhoScale(sp);
     rhoScale(G);
-    eqn += fv::fvm::SuSp(susp, k_);
-    eqn += fv::fvm::Sp(sp, k_);
+    eqn.addSuSp(susp);
+    eqn.addSp(sp);
     eqn.addSource(G, 1);
     relax(eqn, finalIter);
     solve(eqn, finalIter);

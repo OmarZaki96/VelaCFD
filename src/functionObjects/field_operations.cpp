@@ -20,6 +20,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::functionObjects {
 
@@ -54,6 +55,58 @@ VELA_HD scalar middleEigenvalue(scalar xx, scalar xy, scalar xz, scalar yy, scal
     const scalar e1 = q + 2 * p * cos(phi);               // largest
     const scalar e3 = q + 2 * p * cos(phi + 2 * pi / 3);  // smallest
     return 3 * q - e1 - e3;
+}
+
+// flowType (|D| - |W|) / (|D| + |W|) of D = symm(G), W = skew(G) (0 where
+// both vanish), and the Lamb vector (curl U) ^ U, from G = grad U.
+void flowType(label n, const Tensor* G, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor g = G[i];
+            const scalar sxy = scalar(0.5) * (g.xy + g.yx), sxz = scalar(0.5) * (g.xz + g.zx),
+                         syz = scalar(0.5) * (g.yz + g.zy);
+            const scalar wxy = scalar(0.5) * (g.xy - g.yx), wxz = scalar(0.5) * (g.xz - g.zx),
+                         wyz = scalar(0.5) * (g.yz - g.zy);
+            const scalar mD = sqrt(g.xx * g.xx + g.yy * g.yy + g.zz * g.zz + 2 * (sxy * sxy + sxz * sxz + syz * syz));
+            const scalar mW = sqrt(2 * (wxy * wxy + wxz * wxz + wyz * wyz));
+            const scalar d = mD + mW;
+            out[i] = d > 0 ? (mD - mW) / d : scalar(0);
+        });
+}
+
+void lambVector(label n, const Tensor* G, const Vec3* U, Vec3* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor g = G[i];
+            const Vec3 w(g.yz - g.zy, g.zx - g.xz, g.xy - g.yx);
+            out[i] = cross(w, U[i]);
+        });
+}
+
+void addScalar(label n, const scalar* a, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] += a[i]; });
+}
+
+// out *= a, or out /= a.
+void scaleScalar(label n, const scalar* a, bool divide, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = divide ? out[i] / a[i] : out[i] * a[i]; });
+}
+
+void peclet(label n, const scalar* phi, const scalar* magSf, const scalar* delta, const scalar* nuEff, scalar* Pe) {
+    parallel_for(
+        n, VELA_LAMBDA(label f) {
+            const scalar d = magSf[f] * nuEff[f] * delta[f];
+            Pe[f] = d > 0 ? (phi[f] < 0 ? -phi[f] : phi[f]) / d : scalar(0);
+        });
+}
+
+void machNo(label n, thermo::ThermoProperties props, const Vec3* U, const scalar* p, const scalar* T, const scalar* psi,
+            scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar c2 = props.gamma(p[i], T[i]) / psi[i];
+            out[i] = mag(U[i]) / sqrt(c2);
+        });
 }
 
 void lambda2(label n, const Tensor* G, scalar* out) {
@@ -145,8 +198,9 @@ io::FieldData tensorFieldData(const fv::VolField<Tensor>& f, const io::Dimension
 
 FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
-    static const char* names[] = {"mag",     "magSqr",           "components",      "add", "subtract", "grad", "div",
-                                  "Lambda2", "writeCellCentres", "writeCellVolumes"};
+    static const char* names[] = {
+        "mag",     "magSqr",           "components",       "add",      "subtract",   "grad",  "div",
+        "Lambda2", "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo"};
     type_ = names[static_cast<int>(kind)];
     switch (kind) {
         case Kind::mag:
@@ -168,10 +222,24 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
             break;
         }
         case Kind::Lambda2:
+        case Kind::flowType:
+        case Kind::lambVector:
             fields_ = {dict.getOrDefault<std::string>("field", host.U().name())};
-            resultName_ = dict.getOrDefault<std::string>("result", "Lambda2");
+            resultName_ = dict.getOrDefault<std::string>("result", type_);
             if (fields_[0] != host.U().name()) {
-                throw std::runtime_error(dict.path() + ": Lambda2 of " + fields_[0] + " (only the velocity here)");
+                throw std::runtime_error(dict.path() + ": " + type_ + " of " + fields_[0] +
+                                         " (only the velocity here)");
+            }
+            break;
+        case Kind::MachNo:
+            fields_ = {dict.getOrDefault<std::string>("U", host.U().name())};
+            resultName_ = dict.getOrDefault<std::string>("result", "Ma");
+            if (!host.thermo()) {
+                io::refuse("functionObjects",
+                           dict.path() + ": MachNo needs a compressible solver (thermophysical model)");
+            }
+            if (fields_[0] != host.U().name()) {
+                throw std::runtime_error(dict.path() + ": MachNo of " + fields_[0] + " (only the velocity here)");
             }
             break;
         case Kind::cellCentres:
@@ -252,6 +320,15 @@ void FieldOperation::execute() {
                 break;
             case Kind::Lambda2:
                 scalarResult(resultName_, solvers::dimensions(0, 0, -2), "calculated");
+                break;
+            case Kind::flowType:
+                scalarResult(resultName_, solvers::dimensions(0, 0, 0), "calculated");
+                break;
+            case Kind::lambVector:
+                vectorResult(resultName_, solvers::dimensions(0, 1, -2), "calculated");
+                break;
+            case Kind::MachNo:
+                scalarResult(resultName_, solvers::dimensions(0, 0, 0), "calculated");
                 break;
             case Kind::cellCentres: {
                 const io::DimensionSet L = solvers::dimensions(0, 1, 0);
@@ -352,6 +429,31 @@ void FieldOperation::execute() {
             const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
             lambda2(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
             lambda2(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
+            break;
+        }
+        case Kind::flowType:
+        case Kind::lambVector: {
+            const fv::volVectorField& U = host_.U();
+            const auto G = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
+            if (kind_ == Kind::flowType) {
+                flowType(G.internal().size(), G.internal().data(), results_[0].s->internal().data());
+                flowType(G.boundary().size(), G.boundary().data(), results_[0].s->boundary().data());
+            } else {
+                lambVector(G.internal().size(), G.internal().data(), U.internal().data(),
+                           results_[0].v->internal().data());
+                lambVector(G.boundary().size(), G.boundary().data(), U.boundary().data(),
+                           results_[0].v->boundary().data());
+            }
+            break;
+        }
+        case Kind::MachNo: {
+            const thermo::FluidThermo& th = *host_.thermo();
+            const fv::volVectorField& U = host_.U();
+            fv::volScalarField& r = *results_[0].s;
+            machNo(r.internal().size(), th.properties(), U.internal().data(), th.p().internal().data(),
+                   th.T().internal().data(), th.psi().internal().data(), r.internal().data());
+            machNo(r.boundary().size(), th.properties(), U.boundary().data(), th.p().boundary().data(),
+                   th.T().boundary().data(), th.psi().boundary().data(), r.boundary().data());
             break;
         }
         case Kind::cellVolumes:
@@ -548,6 +650,57 @@ void TurbulenceFields::write() {
         writeField(fd);
     }
     if (log_) host_.log() << "\n";
+}
+
+// ============================================================== PecletNo
+
+PecletNo::PecletNo(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    resultName_ = dict.getOrDefault<std::string>("result", "Pe");
+    const std::string phi = dict.getOrDefault<std::string>("phi", "phi");
+    if (phi != host.phi().name()) throw std::runtime_error(dict.path() + ": phi " + phi + " is not the flux here");
+    if (!host.compressible()) {
+        io::notices().ignored(dict, "rho", "PecletNo: volumetric flux (incompressible solver), rho not used");
+    } else if (dict.getOrDefault<std::string>("rho", "rho") != "rho") {
+        throw std::runtime_error(dict.path() + ": rho " + dict.get<std::string>("rho") + " (the density field is rho)");
+    }
+}
+
+void PecletNo::execute() {
+    const fv::FvContext& ctx = host_.context();
+    if (!Pe_) Pe_ = std::make_unique<fv::surfaceScalarField>(ctx, resultName_, scalar(0));
+    // nuEff = nu + nut from the fields themselves (in -postProcess the
+    // model's own nuEff is not refreshed from the stored nut).
+    // Compressible solvers (mass flux): nuEff = mu/rho + nut interpolated,
+    // times the interpolated rho.
+    fv::volScalarField nu(ctx, "nuEff", host_.nu(), "calculated");
+    const thermo::FluidThermo* th = host_.thermo();
+    const fv::volScalarField* rho = th ? host_.findScalarField("rho") : nullptr;
+    if (th) {
+        if (!rho) throw std::runtime_error("function object " + name_ + ": no field rho");
+        nu.internal() = th->mu().internal().clone();
+        nu.boundary() = th->mu().boundary().clone();
+        scaleScalar(nu.internal().size(), rho->internal().data(), true, nu.internal().data());
+        scaleScalar(nu.boundary().size(), rho->boundary().data(), true, nu.boundary().data());
+    }
+    if (const fv::volScalarField* nut = host_.findScalarField("nut")) {
+        addScalar(nu.internal().size(), nut->internal().data(), nu.internal().data());
+        addScalar(nu.boundary().size(), nut->boundary().data(), nu.boundary().data());
+    }
+    fv::surfaceScalarField nuEff = fv::fvc::interpolate(nu);
+    if (rho) {
+        const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho);
+        scaleScalar(static_cast<label>(nuEff.values().size()), rhof.values().data(), false, nuEff.values().data());
+    }
+    const FvMeshView m = ctx.mesh().view();
+    peclet(static_cast<label>(Pe_->values().size()), host_.phi().values().data(), m.magSf, m.deltaCoeffs,
+           nuEff.values().data(), Pe_->values().data());
+}
+
+void PecletNo::write() {
+    if (!Pe_) execute();
+    if (log_) host_.log() << "PecletNo " << name_ << " write:\n    writing field " << resultName_ << "\n\n";
+    writeField(solvers::toFieldData(*Pe_, solvers::dimensions(0, 0, 0)));
 }
 
 // ============================================================== volFieldValue
