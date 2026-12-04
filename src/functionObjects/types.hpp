@@ -285,11 +285,26 @@ private:
 //  grad              grad(<field>) of a scalar or vector field (extrapolatedCalculated)
 //  div               div(phi) (extrapolatedCalculated patches)
 //  Lambda2           minus the middle eigenvalue of S&S + W&W of grad U
+//  flowType          (|symm grad U| - |skew grad U|) / (|symm grad U| + |skew grad U|)
+//  lambVector        (curl U) ^ U
 //  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
 //  writeCellVolumes  V (0 on patches)
 class FieldOperation : public FunctionObject {
 public:
-    enum class Kind { mag, magSqr, components, add, subtract, grad, div, Lambda2, cellCentres, cellVolumes };
+    enum class Kind {
+        mag,
+        magSqr,
+        components,
+        add,
+        subtract,
+        grad,
+        div,
+        Lambda2,
+        cellCentres,
+        cellVolumes,
+        flowType,
+        lambVector
+    };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
     void execute() override;
@@ -339,6 +354,20 @@ private:
 // volFieldValue (OpenFOAM v1912, regionType all): sum, sumMag, average,
 // volAverage, volIntegrate, min, max (component-wise), CoV and the weighted
 // forms of volume fields over all cells. Writes volFieldValue.dat.
+// PecletNo: the face Peclet number |phi| / (|Sf| nuEff_f deltaCoeff), with
+// nuEff linearly interpolated (surfaceScalarField "Pe").
+class PecletNo : public FunctionObject {
+public:
+    PecletNo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "PecletNo"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string resultName_;
+    std::unique_ptr<fv::surfaceScalarField> Pe_;
+};
+
 class VolFieldValue : public FunctionObject {
 public:
     VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
