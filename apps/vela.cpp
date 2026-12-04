@@ -21,6 +21,7 @@
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/rho_central.hpp"
 
 namespace {
@@ -30,6 +31,7 @@ using namespace vela;
 enum class Kind {
     compressibleInter,
     interPhaseChange,
+    multiphaseInter,
     simple,
     pimple,
     rhoSimple,
@@ -60,9 +62,11 @@ const std::vector<Application> applications = {
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
+    {"multiphaseInterFoam", Kind::multiphaseInter,
+     "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar)"},
-    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
+    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
@@ -74,8 +78,7 @@ const std::vector<Application> applications = {
 };
 
 // Applications on the roadmap, so the refusal can say when.
-const std::vector<std::pair<const char*, const char*>> planned = {
-};
+const std::vector<std::pair<const char*, const char*>> planned = {};
 
 void printList(const char* title, const std::vector<std::string>& items) {
     std::cout << title << ":\n";
@@ -158,6 +161,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::interPhaseChange:
                 return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
+            case Kind::multiphaseInter:
+                return apps::runSolver<solvers::MultiphaseInterSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:

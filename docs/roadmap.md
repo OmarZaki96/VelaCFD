@@ -132,8 +132,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
   cavitation), validated against OpenFOAM on a boiling-tank case (the
   cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
-- Next: `multiphaseInterFoam`; turbulence, fvOptions and `transonic` for
-  `compressibleInterFoam`.
+- Done: laminar `multiphaseInterFoam` cases (any number of phases,
+  pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
+- Next: turbulence, fvOptions and `transonic` for `compressibleInterFoam`;
+  turbulence for `multiphaseInterFoam`.
 - Next: MRF (needs a working reference: OpenFOAM v1912's
   interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
@@ -142,8 +144,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 ## 0.6: high-speed compressible flow
 
-- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): laminar and
-  inviscid done; next turbulence, fvOptions, wedge and `waveTransmissive`
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
+  laminar and turbulent (RAS, LES) done; next wedge and `waveTransmissive`
   patches, JANAF thermodynamics, local time stepping.
 
 ## Later

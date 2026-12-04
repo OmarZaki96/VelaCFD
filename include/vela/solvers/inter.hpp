@@ -69,7 +69,7 @@ public:
     std::unique_ptr<fv::fvVectorMatrix> assembleUEqn(bool finalIter);
     // CorrectPhi at start-up: makes phi divergence free with pcorr.
     void correctPhiInitial();
-    void alphaCourantNumber(scalar& mean, scalar& max) const;
+    virtual void alphaCourantNumber(scalar& mean, scalar& max) const;
     // co, alphaCo: the Courant numbers just computed for this time step
     // (alphaCo unused when initial).
     void setDeltaT(bool initial, scalar co, scalar alphaCo);
