@@ -117,14 +117,28 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");
     }
+    {
+        // Cmu of the model's coefficient dictionary, after OpenFOAM's
+        // lookupOrAddToDict defaults (turbulentMixingLength* inlets).
+        double Cmu = props.model == "RNGkEpsilon"                             ? 0.0845
+                     : props.model == "v2f" || props.model == "kEpsilonPhitF" ? 0.22
+                                                                              : 0.09;
+        Cmu = props.coeffs.getOrDefault<double>("Cmu", Cmu);
+        mc.U.context().registry().setTurbulenceCmu(Cmu);
+    }
     if (props.simulationType == "laminar" || !props.turbulence) {
         return std::make_unique<LaminarStokes>(mc);
     }
-    if (mc.services.rho() &&
-        (props.simulationType != "RAS" || (props.model != "kEpsilon" && props.model != "kOmegaSST"))) {
-        io::refuse("compressibleTurbulence", props.file + ": " + props.simulationType + " model " + props.model +
-                                                 " with compressible flow is not implemented yet (RAS kEpsilon "
-                                                 "and kOmegaSST are)");
+    if (mc.services.rho()) {
+        static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
+                                         "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS"};
+        bool found = false;
+        for (const char* m : ok) found = found || props.model == m;
+        if (props.simulationType != "RAS" || !found)
+            io::refuse("compressibleTurbulence",
+                       props.file + ": " + props.simulationType + " model " + props.model +
+                           " with compressible flow is not implemented yet (RAS kEpsilon, RNGkEpsilon, "
+                           "realizableKE, LaunderSharmaKE, kOmega, kOmegaSST, kOmegaSSTSAS and SpalartAllmaras are)");
     }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +

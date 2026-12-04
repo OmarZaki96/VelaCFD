@@ -74,6 +74,12 @@ public:
     long long timeIndex() const { return timeIndex_; }
     const std::string& timeName() const { return timeName_; }
 
+    // Cmu of the momentum transport model's coefficient dictionary (0.09
+    // when it has none), which OpenFOAM's turbulentMixingLength* inlet
+    // conditions look up from the model.
+    void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
+    double turbulenceCmu() const { return turbulenceCmu_; }
+
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
@@ -86,6 +92,7 @@ public:
 
 private:
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
+    double turbulenceCmu_ = 0.09;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;

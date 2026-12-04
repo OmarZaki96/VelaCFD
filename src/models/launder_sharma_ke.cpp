@@ -106,7 +106,7 @@ void LaunderSharmaKE::correct(bool finalIter) {
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
 
     // E = 2 nu nut |grad grad U|^2 and D = 2 nu |grad sqrt(k)|^2.
     Array<scalar> E(nc), Dk(nc);
@@ -165,6 +165,10 @@ void LaunderSharmaKE::correct(bool finalIter) {
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * f2 * ei[c] / ki[c];
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(E);
         eqn += fv::fvm::SuSp(susp, epsilon_);
         eqn += fv::fvm::Sp(sp, epsilon_);
         eqn.addSource(su, 1);
@@ -186,6 +190,9 @@ void LaunderSharmaKE::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = (ei[c] + dk[c]) / ki[c];
             });
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(G);
         eqn += fv::fvm::SuSp(susp, k_);
         eqn += fv::fvm::Sp(sp, k_);
         eqn.addSource(G, 1);

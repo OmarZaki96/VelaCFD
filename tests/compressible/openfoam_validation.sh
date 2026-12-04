@@ -193,6 +193,39 @@ fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
 cases+=("cavityKOmegaSST rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
 
+# The other RAS models with compressible flow: the epsilon models on the
+# k-epsilon squareBend, the omega models and Spalart-Allmaras on the
+# k-omega SST cavity.
+for m in RNGkEpsilon realizableKE LaunderSharmaKE; do
+    c="$WORK/squareBend$m"
+    newCase "$WORK/squareBendKEpsilon" "$c"
+    fd -entry RAS/RASModel -set "$m" "$c/constant/turbulenceProperties"
+    cases+=("squareBend$m rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+done
+c="$WORK/cavityKOmega"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmega "$c/constant/turbulenceProperties"
+cases+=("cavityKOmega rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavityKOmegaSSTSAS"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmegaSSTSAS "$c/constant/turbulenceProperties"
+fd -entry RAS/kOmegaSSTSASCoeffs -set "{ delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+    "$c/constant/turbulenceProperties"
+cases+=("cavityKOmegaSSTSAS rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavitySpalartAllmaras"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set SpalartAllmaras "$c/constant/turbulenceProperties"
+sed 's/object *nut;/object      nuTilda;/' "$c/0/nut" >"$c/0/nuTilda"
+fd -entry internalField -set "uniform 1e-5" "$c/0/nuTilda"
+fd -entry boundaryField/movingWall -set "{ type fixedValue; value uniform 0; }" "$c/0/nuTilda"
+fd -entry boundaryField/fixedWalls -set "{ type fixedValue; value uniform 0; }" "$c/0/nuTilda"
+for w in movingWall fixedWalls; do
+    fd -entry "boundaryField/$w" -set "{ type nutUSpaldingWallFunction; value uniform 0; }" "$c/0/nut"
+done
+fd -entry 'divSchemes/div(phi,nuTilda)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|nuTilda)/g' "$c/system/fvSolution"
+cases+=("cavitySpalartAllmaras rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file

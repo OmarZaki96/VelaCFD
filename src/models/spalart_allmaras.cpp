@@ -139,6 +139,8 @@ void SpalartAllmaras::correct(bool finalIter) {
         parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + (vf ? vf[b] : nu)) * rs; });
     }
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
+    rhoScale(su);
+    rhoScale(sp);
     eqn += fv::fvm::Sp(sp, nuTilda_);
     eqn.addSource(su, 1);
     relax(eqn, finalIter);
