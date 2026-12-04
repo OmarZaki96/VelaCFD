@@ -11,6 +11,7 @@
 #include <limits>
 #include <ostream>
 
+#include "point_interpolation.hpp"
 #include "types.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
@@ -78,7 +79,14 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
             "sets: setFormat " + format + " is not implemented (raw is) and the sets are not written");
         disabled_ = true;
     }
-    if (interp != "cell") {
+    if (interp == "cellPoint") {
+        cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+        if (cellPoint_->coupledPoints()) {
+            io::notices().approximated(file, scope + "/interpolationScheme",
+                                       "sets: cellPoint point values next to cyclic or processor patches use the "
+                                       "cells of this side only");
+        }
+    } else if (interp != "cell") {
         io::notices().approximated(file, scope + "/interpolationScheme",
                                    "sets use the value of the cell holding each sample point (interpolationScheme "
                                    "cell), not " +
@@ -94,7 +102,8 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
     const io::Dictionary sets = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/sets");
 
     const PolyMesh& mesh = host.polyMesh();
-    const MeshGeometry& geo = host.context().mesh().hostGeometry();
+    const MeshGeometry polyGeo = cellPoint_ ? MeshGeometry{} : computeGeometry(mesh);
+    const MeshGeometry& geo = cellPoint_ ? cellPoint_->geometry() : polyGeo;  // PolyMesh numbering
     const label nInt = mesh.nInternalFaces();
     for (const io::Entry* e : sets.entries()) {
         if (!e->isDict()) continue;
@@ -211,6 +220,7 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
             set.points.push_back(s.x);
             set.cells.push_back(s.cell);
             set.priority.push_back(s.priority);
+            if (cellPoint_) set.weights.push_back(cellPoint_->weights(s.x, s.cell));
         }
         set.deviceCells.assign(set.cells);
         sets_.push_back(std::move(set));
@@ -238,6 +248,19 @@ void Sets::write() {
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / name_ / host_.timeName();
     if (parallel::master()) fs::create_directories(dir);
     if (log_) host_.log() << "sets " << name_ << " write:\n";
+    // cellPoint: host copies of the cell and point values.
+    std::vector<std::vector<scalar>> sCells, sPoints;
+    std::vector<std::vector<Vec3>> vCells, vPoints;
+    if (cellPoint_) {
+        for (const auto* f : sf) {
+            sCells.push_back(f->internalToHost());
+            sPoints.push_back(cellPoint_->pointValues(sCells.back(), f->boundaryToHost()));
+        }
+        for (const auto* f : vf) {
+            vCells.push_back(f->internalToHost());
+            vPoints.push_back(cellPoint_->pointValues(vCells.back(), f->boundaryToHost()));
+        }
+    }
     for (const Set& set : sets_) {
         // Row per sample: key, priority, x, y, z, scalars..., vectors...
         const std::size_t width = 5 + sf.size() + 3 * vf.size();
@@ -251,7 +274,24 @@ void Sets::write() {
             r[3] = set.points[static_cast<std::size_t>(k)].y;
             r[4] = set.points[static_cast<std::size_t>(k)].z;
         }
-        if (n > 0) {
+        if (n > 0 && cellPoint_) {
+            for (std::size_t j = 0; j < sf.size(); ++j) {
+                for (label k = 0; k < n; ++k) {
+                    rows[static_cast<std::size_t>(k) * width + 5 + j] = CellPointInterpolation::interpolate(
+                        set.weights[static_cast<std::size_t>(k)], sCells[j], sPoints[j]);
+                }
+            }
+            for (std::size_t j = 0; j < vf.size(); ++j) {
+                for (label k = 0; k < n; ++k) {
+                    const Vec3 v = CellPointInterpolation::interpolate(set.weights[static_cast<std::size_t>(k)],
+                                                                       vCells[j], vPoints[j]);
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width + 5 + sf.size() + 3 * j;
+                    r[0] = v.x;
+                    r[1] = v.y;
+                    r[2] = v.z;
+                }
+            }
+        } else if (n > 0) {
             for (std::size_t j = 0; j < sf.size(); ++j) {
                 Array<scalar> out(n);
                 gatherValues(n, set.deviceCells.data(), sf[j]->internal().data(), out.data());
@@ -371,7 +411,9 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             "surfaces: surfaceFormat " + format + " is not implemented (raw is) and the surfaces are not written");
         disabled_ = true;
     }
-    dict.findEntry("interpolationScheme");  // patch surfaces use the patch values
+    // Face values are the patch values; point values (interpolate true) are
+    // cellPoint's.
+    const std::string scheme = dict.getOrDefault<std::string>("interpolationScheme", "cell");
     const io::Entry* se = dict.findEntry("surfaces");
     if (!se || !se->isStream()) throw std::runtime_error(dict.path() + ": surfaces ( <name> { ... } ... ) expected");
     const std::string text = io::toString(se->stream());
@@ -393,14 +435,22 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             for (const io::Entry* x : d.entries()) x->markUsed();
             continue;
         }
-        if (d.getOrDefault<bool>("interpolate", false)) {
-            io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
-                                       "surfaces: face values are written (FACE_DATA), not values interpolated to "
-                                       "the points");
-        }
         io::notices().ignored(d, "triangulate", "patch faces are written as they are");
         Surface s;
         s.name = e->keyword();
+        s.interpolate = d.getOrDefault<bool>("interpolate", false);
+        if (s.interpolate && scheme != "cellPoint") {
+            io::notices().approximated(file, scope + "/interpolationScheme",
+                                       "surfaces: point values are interpolated with cellPoint, not " + scheme);
+        }
+        if (s.interpolate && !cellPoint_) {
+            cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            if (cellPoint_->coupledPoints() || parallel::nRanks() > 1) {
+                io::notices().approximated(file, scope + "/surfaces/" + e->keyword() + "/interpolate",
+                                           "surfaces: point values next to cyclic or processor patches use the cells "
+                                           "of this side only, and points shared by processors are written by each");
+            }
+        }
         std::vector<label> faces;
         for (label i : selectPatches(d.get<std::vector<std::string>>("patches"))) {
             const auto& p = ctx.patches()[static_cast<std::size_t>(i)];
@@ -408,6 +458,20 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             for (label f = 0; f < p.size; ++f) {
                 faces.push_back(p.start - ctx.nInternalFaces() + f);
                 s.centres.push_back(geo.faceCentres[static_cast<std::size_t>(p.start + f)]);
+            }
+        }
+        if (s.interpolate) {
+            const PolyMesh& mesh = host.polyMesh();
+            std::vector<char> used(static_cast<std::size_t>(mesh.nPoints()), 0);
+            for (label b : faces) {
+                const label f = mesh.nInternalFaces() + b;  // boundary indices are shared
+                const label* v = mesh.face(f);
+                for (label i = 0; i < mesh.faceSize(f); ++i) {
+                    if (!used[static_cast<std::size_t>(v[i])]) {
+                        used[static_cast<std::size_t>(v[i])] = 1;
+                        s.points.push_back(v[i]);
+                    }
+                }
             }
         }
         s.faces.assign(faces);
@@ -430,17 +494,40 @@ void Surfaces::write() {
             continue;
         }
         const std::size_t nc = sfld ? 1 : 3;
+        std::vector<scalar> sPts;
+        std::vector<Vec3> vPts;
+        if (cellPoint_) {
+            if (sfld) sPts = cellPoint_->pointValues(*sfld);
+            if (vfld) vPts = cellPoint_->pointValues(*vfld);
+        }
         for (const Surface& s : surfaces_) {
-            const label n = s.faces.size();
             const std::size_t width = 3 + nc;
+            const label n = s.interpolate ? static_cast<label>(s.points.size()) : s.faces.size();
             std::vector<double> rows(static_cast<std::size_t>(n) * width, 0.0);
-            for (label k = 0; k < n; ++k) {
+            if (s.interpolate) {
+                const PolyMesh& mesh = host_.polyMesh();
+                for (label k = 0; k < n; ++k) {
+                    const std::size_t p = static_cast<std::size_t>(s.points[static_cast<std::size_t>(k)]);
+                    double* r = rows.data() + static_cast<std::size_t>(k) * width;
+                    r[0] = mesh.points[p].x;
+                    r[1] = mesh.points[p].y;
+                    r[2] = mesh.points[p].z;
+                    if (sfld) {
+                        r[3] = sPts[p];
+                    } else {
+                        r[3] = vPts[p].x;
+                        r[4] = vPts[p].y;
+                        r[5] = vPts[p].z;
+                    }
+                }
+            }
+            for (label k = 0; k < n && !s.interpolate; ++k) {
                 double* r = rows.data() + static_cast<std::size_t>(k) * width;
                 r[0] = s.centres[static_cast<std::size_t>(k)].x;
                 r[1] = s.centres[static_cast<std::size_t>(k)].y;
                 r[2] = s.centres[static_cast<std::size_t>(k)].z;
             }
-            if (n > 0) {
+            if (n > 0 && !s.interpolate) {
                 if (sfld) {
                     Array<scalar> out(n);
                     gatherValues(n, s.faces.data(), sfld->boundary().data(), out.data());
@@ -478,7 +565,7 @@ void Surfaces::write() {
             const fs::path path = dir / (field + "_" + s.name + ".raw");
             std::ofstream os(path);
             const std::size_t m = rows.size() / width;
-            os << "# " << field << "  FACE_DATA " << m << "\n# x  y  z  ";
+            os << "# " << field << (s.interpolate ? "  POINT_DATA " : "  FACE_DATA ") << m << "\n# x  y  z  ";
             if (nc == 1) {
                 os << field << "\n";
             } else {

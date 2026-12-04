@@ -358,7 +358,9 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
     // on a face shared by two cells goes to the lower cell index, as in
     // OpenFOAM v1912.
     const PolyMesh& mesh = host.polyMesh();
-    const MeshGeometry& geo = host.context().mesh().hostGeometry();
+    // PolyMesh numbering (the FvMesh puts coupled faces among its internal
+    // faces).
+    const MeshGeometry geo = computeGeometry(mesh);
     const label nCells = mesh.nCells, nFaces = mesh.nFaces(), nInt = mesh.nInternalFaces();
     std::vector<char> outside(static_cast<std::size_t>(nCells));
     std::vector<label> cells(points.size(), -1);
@@ -404,7 +406,14 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     if (const io::Entry* e = dict.findEntry("interpolationScheme")) {
         (void)e;
         const std::string s = dict.get<std::string>("interpolationScheme");
-        if (s != "cell") {
+        if (s == "cellPoint") {
+            cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
+            if (cellPoint_->coupledPoints()) {
+                io::notices().approximated(file, scope + "/interpolationScheme",
+                                           "probes: cellPoint point values next to cyclic or processor patches use "
+                                           "the cells of this side only");
+            }
+        } else if (s != "cell") {
             io::notices().approximated(file, scope + "/interpolationScheme",
                                        "probes use the value of the cell holding the point (interpolationScheme cell), "
                                        "not " +
@@ -421,6 +430,12 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
     for (label& c : cells_) c = std::max<label>(c, -1);
     deviceCells_.assign(cells_);
+    if (cellPoint_) {
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            weights_.push_back(cells_[k] >= 0 ? cellPoint_->weights(points_[k], cells_[k])
+                                              : CellPointInterpolation::Weights{});
+        }
+    }
     if (log_) {
         host.log() << "probes " << name_ << ":\n";
         for (std::size_t k = 0; k < points_.size(); ++k) {
@@ -435,6 +450,15 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
+    if (cellPoint_) {
+        const std::vector<T> cells = f.internalToHost();
+        const std::vector<T> points = cellPoint_->pointValues(cells, f.boundaryToHost());
+        std::vector<T> out(points_.size(), T{});
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            if (cells_[k] >= 0) out[k] = CellPointInterpolation::interpolate(weights_[k], cells, points);
+        }
+        return out;
+    }
     return gatherToHost<T>(deviceCells_, f.internal().data());
 }
 

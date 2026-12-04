@@ -228,21 +228,23 @@ void testChannel() {
 void testFieldFunctions() {
     TempDir dir("foFields");
     const std::string c = dir.str();
-    writeChannel(c,
-                 "    mm { type fieldMinMax; fields (p U); }\n"
-                 "    pr { type probes; fields (p U); probeLocations ((0.52 0.0525 0.005) (5 5 5)); }\n"
-                 "    out { type surfaceFieldValue; regionType patch; name outlet; operation sum; fields (phi);\n"
-                 "        writeFields false; }\n"
-                 "    in { type surfaceFieldValue; regionType patch; name inlet; operation areaAverage; fields (p U);\n"
-                 "        writeFields false; }\n"
-                 "    avg { type fieldAverage; writeControl writeTime;\n"
-                 "        fields ( p { mean on; prime2Mean on; base iteration; } U { mean on; prime2Mean on; } ); }\n"
-                 "    vort { type vorticity; writeControl writeTime; }\n"
-                 "    q { type Q; writeControl writeTime; }\n"
-                 "    ln { type sets; writeControl writeTime; setFormat raw; interpolationScheme cell; fields (p U);\n"
-                 "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n"
-                 "    sf { type surfaces; writeControl writeTime; surfaceFormat raw; fields (p);\n"
-                 "        surfaces ( in { type patch; patches (inlet); } ); }\n");
+    writeChannel(
+        c,
+        "    mm { type fieldMinMax; fields (p U); }\n"
+        "    pr { type probes; fields (p U); probeLocations ((0.52 0.0525 0.005) (5 5 5)); }\n"
+        "    prc { type probes; interpolationScheme cellPoint; fields (p); probeLocations ((0.52 0.0525 0.005)); }\n"
+        "    out { type surfaceFieldValue; regionType patch; name outlet; operation sum; fields (phi);\n"
+        "        writeFields false; }\n"
+        "    in { type surfaceFieldValue; regionType patch; name inlet; operation areaAverage; fields (p U);\n"
+        "        writeFields false; }\n"
+        "    avg { type fieldAverage; writeControl writeTime;\n"
+        "        fields ( p { mean on; prime2Mean on; base iteration; } U { mean on; prime2Mean on; } ); }\n"
+        "    vort { type vorticity; writeControl writeTime; }\n"
+        "    q { type Q; writeControl writeTime; }\n"
+        "    ln { type sets; writeControl writeTime; setFormat raw; interpolationScheme cell; fields (p U);\n"
+        "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n"
+        "    sf { type surfaces; writeControl writeTime; surfaceFormat raw; fields (p);\n"
+        "        surfaces ( in { type patch; patches (inlet); } ); }\n");
     std::ostringstream log;
     solvers::SimpleSolver s(c, log);
     CHECK(s.run() == 0);
@@ -288,6 +290,14 @@ void testFieldFunctions() {
         CHECK(std::sscanf(pl.back().c_str(), "%lf %lf %lf", &t0, &p0, &p1) == 3);
         CHECK_NEAR(p0, 0.45, 1e-3);
         CHECK(p1 == -1e300);
+    }
+    // cellPoint: linear pressure interpolated exactly, p = 1 - x.
+    const auto pc = lines(pp + "prc/0/p");
+    CHECK(pc.size() > 3);
+    if (pc.size() > 3) {
+        double t0 = 0, p0 = 0;
+        CHECK(std::sscanf(pc.back().c_str(), "%lf %lf", &t0, &p0) == 2);
+        CHECK_NEAR(p0, 0.48, 1e-3);
     }
     // The flow in equals the flow out; the inlet pressure is 1.
     const auto fo = lastRow(pp + "out/0/surfaceFieldValue.dat");

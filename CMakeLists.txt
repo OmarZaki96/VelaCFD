@@ -59,6 +59,7 @@ set(VELA_HOST_SOURCES
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
   src/functionObjects/solver_info.cpp
+  src/functionObjects/point_interpolation.cpp
   src/parallel/comm.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}

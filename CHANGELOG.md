@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   format, validated against OpenFOAM v1912.
 - `surfaces` function object: patch face values in OpenFOAM's raw format
   (`patch` surfaces only for now), validated against OpenFOAM v1912.
+- `cellPoint` interpolation for `sets`, `probes` and `surfaces`
+  (`interpolate true` patch surfaces with point values), matching OpenFOAM
+  v1912's cell-to-point and in-cell interpolation.
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).

@@ -5,6 +5,9 @@
 // Function object types implemented in src/functionObjects (internal
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
+#include <memory>
+
+#include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
 
 namespace vela::functionObjects {
@@ -158,6 +161,8 @@ private:
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<bool> found_;   // on any processor
     Array<label> deviceCells_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
 };
 
@@ -250,10 +255,12 @@ private:
         std::vector<Vec3> points;
         std::vector<label> cells;
         std::vector<int> priority;
+        std::vector<CellPointInterpolation::Weights> weights;  // cellPoint
         Array<label> deviceCells;
     };
     std::vector<std::string> fields_;
     std::vector<Set> sets_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
 };
 
@@ -271,9 +278,12 @@ private:
         std::string name;
         Array<label> faces;  // boundary-face indices
         std::vector<Vec3> centres;
+        bool interpolate = false;   // point values (POINT_DATA)
+        std::vector<label> points;  // mesh points, in order of first use by the faces
     };
     std::vector<std::string> fields_;
     std::vector<Surface> surfaces_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
 };
 

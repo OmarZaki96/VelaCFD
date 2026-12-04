@@ -196,7 +196,28 @@ setFunctions "$c" '
             wall { type patch; patches (lowerWall); interpolate false; }
             ends { type patch; patches (inlet outlet); interpolate false; }
         );
-    }'
+    }
+    surf2
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        surfaces
+        (
+            wallPts { type patch; patches (lowerWall); interpolate true; }
+            endsPts { type patch; patches (inlet outlet); interpolate true; }
+        );
+    }
+    sets2
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat raw; fields (p U);
+        sets
+        (
+            cpUniform { type uniform; axis distance; start (0.01 -0.02 0.0001); end (0.01 0.02 0.0001); nPoints 9; }
+            cpFace { type face; axis xyz; start (0.1 -0.02 0.0002); end (0.1 0.02 0.0002); }
+            cpBoth { type midPointAndFace; axis x; start (-0.01 0.011 -0.0001); end (0.05 0.011 -0.0001); }
+            cpCloud { type cloud; axis xyz; points ((0.02 0.001 0.0003) (0.12 -0.005 -0.0002) (0.25 0.01 0) (-0.02 0.02 0.0004)); }
+        );
+    }
+    probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
 echo "== pitzDaily volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q || fail=1
