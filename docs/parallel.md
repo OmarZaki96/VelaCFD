@@ -129,10 +129,15 @@ OpenFOAM: where the face difference is exactly zero the limiter takes the
 sign of a round-off-sized cell gradient, which depends on the order the
 faces are summed in, and that order differs between a decomposed and a
 serial run. From a uniform start (the pitzDaily tutorial's k and epsilon)
-the two runs then differ by about 1e-3 after the first iteration. Upwind or
-linear schemes, or a non-uniform start, do not have this sensitivity; the
-2-GPU check (`ci/gpu/multi/prepare.sh`) uses upwind k and epsilon for that
-reason.
+the two runs then differ by about 1e-2 after the first iteration (VelaCFD's
+serial run matches OpenFOAM's serial run there, since the mesh geometry is
+identical to the last bit). From a non-uniform start the round-off of the
+decomposed sums still grows by about 3x per iteration through the limiter,
+to 1e-3 to 1e-2 after 50 iterations (pitzDaily k-epsilon, 2 processes), so
+the decomposed comparisons with limitedLinear run 10 iterations from a
+non-uniform start. Upwind and linear schemes do not have this sensitivity;
+the 2-GPU check (`ci/gpu/multi/prepare.sh`, 200 iterations) uses upwind k
+and epsilon for that reason.
 
 Each process uses its share of the node's cores for OpenMP (cores divided
 by the processes on the node) unless `OMP_NUM_THREADS` is set: oversubscribed

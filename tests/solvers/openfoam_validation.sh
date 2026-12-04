@@ -107,6 +107,36 @@ fd -entry writeInterval -set 0.1 "$c2/system/controlDict"
 fd -entry endTime -set 0.3 "$c2/system/controlDict"
 cases+=("cavityPimple pimpleFoam velaPimple 0.3 U p phi")
 
+# The pisoFoam RAS cavity (as pimpleFoam) from its uniform initial fields,
+# with the tutorial's limited schemes (limitedLinearV for U, limitedLinear
+# for k and epsilon), and with k-omega SST and vanLeer. On the uniform start
+# the limiters take their branch from the sign of round-off in the gradient
+# (0/0 in r), so these cases check that the geometry and the limiter logic
+# match OpenFOAM's bit for bit; a different round-off moved the results by
+# about 1e-5 in the first time step.
+for m in kEpsilon kOmegaSST; do
+    cs="$WORK/cavityRAS_$m"
+    newCase "$TUT/incompressible/pisoFoam/RAS/cavity" "$cs"
+    fd -entry application -set pimpleFoam "$cs/system/controlDict"
+    fd -entry RAS/RASModel -set $m "$cs/constant/turbulenceProperties"
+    fd -entry PISO -remove "$cs/system/fvSolution"
+    fd -entry PIMPLE -add "{ nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }" \
+        "$cs/system/fvSolution"
+    fd -entry solvers -set '{ "(p|pFinal)" { solver PCG; preconditioner DIC; } "(U|k|epsilon|omega)(|Final)" { solver PBiCGStab; preconditioner DILU; } }' \
+        "$cs/system/fvSolution"
+    tight "$cs" '"(p|pFinal)"' '"(U|k|epsilon|omega)(|Final)"'
+    if [ $m = kOmegaSST ]; then
+        for f in U k omega; do fd -entry "divSchemes/div(phi,$f)" -set "Gauss vanLeer" "$cs/system/fvSchemes"; done
+        fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+        flds="k omega nut"
+    else
+        flds="k epsilon nut"
+    fi
+    fd -entry endTime -set 0.1 "$cs/system/controlDict"
+    fd -entry writeInterval -set 20 "$cs/system/controlDict"
+    cases+=("cavityRAS_$m pimpleFoam velaPimple 0.1 U p phi $flds")
+done
+
 # airFoil2D (Spalart-Allmaras) with freestreamVelocity on the far field.
 # The pressure uses plain conditions (freestreamPressure is approximated).
 # renumberMesh puts the tutorial mesh's faces in upper-triangular order.
@@ -133,9 +163,9 @@ fd -entry writeInterval -set 50 "$c3/system/controlDict"
 cases+=("pitzDailyLaminar simpleFoam velaSimple 50 U p phi")
 
 # pitzDaily with the tutorial's k-epsilon model and schemes (limitedLinear for
-# k and epsilon). A uniform initial field makes the limiter depend on the sign
-# of round-off in the gradient, so the comparison starts from a non-uniform
-# state: 3 OpenFOAM iterations with upwind k and epsilon.
+# k and epsilon), from a developed, non-uniform state: 3 OpenFOAM iterations
+# with upwind k and epsilon. (The tutorial's uniform start is compared too,
+# below: pitzDailyKEpsilonUniform.)
 c4s="$WORK/pitzDailyKEpsilonStart"
 newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$c4s"
 fd -entry functions -remove "$c4s/system/controlDict" || true
@@ -184,6 +214,23 @@ cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c7/system/fvSch
 fd -entry endTime -set 10 "$c7/system/controlDict"
 fd -entry writeInterval -set 10 "$c7/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam velaSimple 10 U p phi k omega nut")
+
+# The same two pitzDaily cases from the tutorial's uniform initial fields.
+# Where k, epsilon or omega is uniform, the limitedLinear limiter takes its
+# branch from the sign of a round-off-sized gradient, so these match only
+# because the mesh geometry (and the ASCII points it is computed from) agrees
+# with OpenFOAM's to the last bit.
+for m in KEpsilon KOmegaSST; do
+    cs="$WORK/pitzDaily${m}Uniform"
+    newCase "$TUT/incompressible/simpleFoam/pitzDaily" "$cs"
+    fd -entry functions -remove "$cs/system/controlDict" || true
+    [ $m = KOmegaSST ] && fd -entry RAS/RASModel -set kOmegaSST "$cs/constant/turbulenceProperties"
+    tight "$cs" p '"(U|k|epsilon|omega|f|v2)"'
+    fd -entry endTime -set 10 "$cs/system/controlDict"
+    fd -entry writeInterval -set 10 "$cs/system/controlDict"
+    [ $m = KEpsilon ] && f=epsilon || f=omega
+    cases+=("pitzDaily${m}Uniform simpleFoam velaSimple 10 U p phi k $f nut")
+done
 
 # pitzDaily with k-omega SST SAS (cubeRootVol delta), from the k-omega SST
 # non-uniform start.

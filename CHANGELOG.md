@@ -112,6 +112,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `inletOutlet`, `outletInlet` and `freestream` conditions start from the
   file's `value` (as OpenFOAM does) instead of the inlet value, so restarts
   with backflow at an outlet begin from the written state.
+- Limited convection schemes (`limitedLinear`, `vanLeer`, `limitedLinearV`,
+  ...) now match OpenFOAM to round-off from uniform initial fields; they
+  differed by about 1e-5 in the first step. Where a field is flat the
+  limiter takes its branch from the sign of a round-off-sized gradient, and
+  that round-off came from the mesh geometry: face centres, face areas and
+  cell volumes are now computed with OpenFOAM's operations in its order, and
+  ASCII numbers are read as OpenFOAM reads them (in long double, then
+  rounded to double, which differs from the correctly rounded value for
+  about one number in 15000). The geometry now agrees with OpenFOAM's
+  `writeCellCentres`/`writeCellVolumes` output bit for bit. The solver
+  validation adds the RAS cavity and pitzDaily from their uniform starts.
 
 ## [0.2.0] - 2026-12-03
 
