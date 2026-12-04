@@ -41,11 +41,12 @@ void EddyViscosity::updateNuEff() {
     scalar* ei = nuEff_.internal().data();
     scalar* eb = nuEff_.boundary().data();
     parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { ei[c] = ni[c] + (vc ? vc[c] : nu); });
-    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { eb[b] = nb[b] + (vf ? vf[b] : nu); });
+    parallel_for(
+        nut_.context().view().nActiveBoundaryFaces, VELA_LAMBDA(label b) { eb[b] = nb[b] + (vf ? vf[b] : nu); });
 }
 
 fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar sigma) const {
-    fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
+    fv::volScalarField D(nut_.context(), name, fv::volScalarField::Unset{}, "calculated");
     const scalar nu = nu_, rs = scalar(1) / sigma;
     const scalar* vc = nuCells();
     const scalar* vf = nuFaces();
@@ -54,12 +55,13 @@ fv::volScalarField EddyViscosity::diffusivity(const std::string& name, scalar si
     scalar* di = D.internal().data();
     scalar* db = D.boundary().data();
     parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = ni[c] * rs + (vc ? vc[c] : nu); });
-    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = nb[b] * rs + (vf ? vf[b] : nu); });
+    parallel_for(
+        nut_.context().view().nActiveBoundaryFaces, VELA_LAMBDA(label b) { db[b] = nb[b] * rs + (vf ? vf[b] : nu); });
     return D;
 }
 
 fv::volScalarField EddyViscosity::scaledDiffusivity(const std::string& name, scalar s) const {
-    fv::volScalarField D(nut_.context(), name, scalar(0), "calculated");
+    fv::volScalarField D(nut_.context(), name, fv::volScalarField::Unset{}, "calculated");
     const scalar nu = nu_;
     const scalar* vc = nuCells();
     const scalar* vf = nuFaces();
@@ -68,7 +70,8 @@ fv::volScalarField EddyViscosity::scaledDiffusivity(const std::string& name, sca
     scalar* di = D.internal().data();
     scalar* db = D.boundary().data();
     parallel_for(nut_.internal().size(), VELA_LAMBDA(label c) { di[c] = s * (ni[c] + (vc ? vc[c] : nu)); });
-    parallel_for(nut_.boundary().size(), VELA_LAMBDA(label b) { db[b] = s * (nb[b] + (vf ? vf[b] : nu)); });
+    parallel_for(
+        nut_.context().view().nActiveBoundaryFaces, VELA_LAMBDA(label b) { db[b] = s * (nb[b] + (vf ? vf[b] : nu)); });
     return D;
 }
 
@@ -105,21 +108,31 @@ void EddyViscosity::solve(fv::fvScalarMatrix& eqn, bool finalIter) {
 
 void EddyViscosity::bound(fv::volScalarField& psi, scalar psiMin) {
     const fv::FvView v = psi.context().view();
-    const label nc = v.m.nCells, nb = v.nBoundaryFaces;
+    // Faces of trailing empty patches have no values (and are skipped).
+    const label nc = v.m.nCells, nb = v.nActiveBoundaryFaces;
     scalar* pi = psi.internal().data();
     scalar* pb = psi.boundary().data();
     const scalar big = scalar(1e30);
-    const scalar minI = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -pi[c]; }, -big);
-    const scalar minB =
-        -parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] != 0 ? -pb[b] : -big; }, -big);
+    const scalar* act = v.boundaryActive;
+    // Cells and active boundary faces in one reduction (one wait).
+    const scalar minLocal = -parallel_max<scalar>(
+        nc + nb,
+        VELA_LAMBDA(label i) {
+            if (i < nc) return -pi[i];
+            return act[i - nc] != 0 ? -pb[i - nc] : -big;
+        },
+        -big);
     // Global over all processors in decomposed runs (all must take the same branch).
-    const scalar minV = parallel::min(minI < minB ? minI : minB);
+    const scalar minV = parallel::min(minLocal);
     if (!(minV < psiMin)) return;
 
-    const scalar maxI = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return pi[c]; }, -big);
-    const scalar maxB =
-        parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return v.boundaryActive[b] != 0 ? pb[b] : -big; }, -big);
-    const scalar maxV = parallel::max(maxI > maxB ? maxI : maxB);
+    const scalar maxV = parallel::max(parallel_max<scalar>(
+        nc + nb,
+        VELA_LAMBDA(label i) {
+            if (i < nc) return pi[i];
+            return act[i - nc] != 0 ? pb[i - nc] : -big;
+        },
+        -big));
     const scalar avg = parallel::sum(parallel_sum<scalar>(
                            nc, VELA_LAMBDA(label c) { return pi[c]; })) /
                        static_cast<scalar>(parallel::sum(static_cast<long long>(nc)));
@@ -469,7 +482,7 @@ void KEpsilon::correctNut() {
     scalar* nb = nut_.boundary().data();
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * ki[c] * ki[c] / ei[c]; });
     parallel_for(
-        v.nBoundaryFaces,
+        v.nActiveBoundaryFaces,
         VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * kb[b] * kb[b] / eb[b] : scalar(0); });
     nutWallFunctions(k_);
     // Calculated and wall-function patches keep these values; other
@@ -576,8 +589,8 @@ void KEpsilon::correct(bool finalIter) {
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * ei[c] / ki[c];
             });
-        eqn += fv::fvm::SuSp(susp, epsilon_);
-        eqn += fv::fvm::Sp(sp, epsilon_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
@@ -595,8 +608,8 @@ void KEpsilon::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = ei[c] / ki[c];
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(G, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

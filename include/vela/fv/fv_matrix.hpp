@@ -51,6 +51,10 @@ public:
     void negate();
     // source += coeff * V * su   (eqn == su  ->  coeff = +1)
     void addSource(const Array<T>& su, scalar coeff = 1);
+    // In place of `*this += fvm::Sp(sp, psi)` and `*this += fvm::SuSp(susp,
+    // psi)` (same arithmetic), without building and adding a whole matrix.
+    void addSp(const Array<scalar>& sp);
+    void addSuSp(const Array<scalar>& susp);
 
     // Implicit under-relaxation with diagonal-dominance enforcement
     // (OpenFOAM fvMatrix::relax).

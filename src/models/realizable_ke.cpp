@@ -125,7 +125,7 @@ void RealizableKE::correct(bool finalIter) {
                 const scalar nuL = maxS(vc ? vc[c] : nu0, scalar(0));
                 spp[c] = C2 * ei[c] / (ki[c] + std::sqrt(nuL * ei[c]));
             });
-        eqn += fv::fvm::Sp(sp, epsilon_);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
@@ -143,8 +143,8 @@ void RealizableKE::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = ei[c] / ki[c];
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(G, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);

@@ -242,6 +242,30 @@ void FvMatrix<T>::addSource(const Array<T>& su, scalar coeff) {
 }
 
 template <class T>
+void FvMatrix<T>::addSp(const Array<scalar>& sp) {
+    const FvView v = context().view();
+    scalar* d = A_.diag().data();
+    const scalar* s = sp.data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { d[c] += s[c] * v.m.V[c]; });
+}
+
+template <class T>
+void FvMatrix<T>::addSuSp(const Array<scalar>& susp) {
+    const FvView v = context().view();
+    scalar* d = A_.diag().data();
+    T* src = source_.data();
+    const scalar* s = susp.data();
+    const T* pi = psi_->internal().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            const scalar V = v.m.V[c];
+            const scalar sc = s[c];
+            d[c] += V * (sc > 0 ? sc : scalar(0));
+            src[c] += -(V * (sc < 0 ? sc : scalar(0))) * pi[c];
+        });
+}
+
+template <class T>
 void FvMatrix<T>::relax(scalar alpha) {
     if (alpha <= 0) return;
     relaxKernel(context().view(), A_.view(), A_.diag().data(), source_.data(), psi_->internal().data(),

@@ -187,11 +187,15 @@ private:
     Kind kind_;
     std::string typeName_;
     std::string phiName_ = "phi";
-    // zeroGradient parameters (all zero) are only stored once someone asks
-    // for the arrays; until then the kernels use the zeros directly. This
-    // keeps temporary fields (extrapolatedCalculated) free of fill kernels.
+    // Uniform parameters (zeroGradient, uniform fixedValue/calculated, ...)
+    // are only stored once someone asks for the arrays; until then the
+    // kernels use rv0_, rg0_ and vf0_ directly. This keeps temporary fields
+    // free of fill kernels.
+    void setImplicit(const T& rv, const T& rg, scalar vf);
     void materialise() const;
-    mutable bool implicitZero_ = false;
+    mutable bool implicit_ = false;
+    T rv0_{}, rg0_{};
+    scalar vf0_ = 0;
     mutable Array<T> refValue_, refGrad_;
     mutable Array<scalar> valueFraction_;
 };

@@ -178,6 +178,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   up to the trailing empty-patch faces (half of all faces in a 2D case),
   and the explicit stress term no longer pre-fills its tensor field.
   Results are bit-identical.
+- Fewer small kernels and host waits per iteration in turbulence models:
+  uniform patch parameters (fixedValue, calculated, zeroGradient,
+  fixedGradient, inletOutlet) stay implicit instead of being filled per
+  patch; `bound()` checks cells and boundary faces in one reduction;
+  implicit Sp/SuSp source terms are added in place
+  (`FvMatrix::addSp`/`addSuSp`) instead of through a whole matrix. Results
+  are bit-identical.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.

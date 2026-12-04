@@ -393,9 +393,9 @@ void KOmegaSST::correct(bool finalIter) {
                 spp[c] = beta * w;
                 susv2[c] = (f1[c] - scalar(1)) * cd[c] / w;
             });
-        eqn += fv::fvm::SuSp(susp, omega_);
-        eqn += fv::fvm::Sp(sp, omega_);
-        eqn += fv::fvm::SuSp(susp2, omega_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
+        eqn.addSuSp(susp2);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
@@ -415,8 +415,8 @@ void KOmegaSST::correct(bool finalIter) {
                 sup[c] += kwInf;
                 susv[c] = (scalar(2) / scalar(3)) * dU[c];
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
@@ -513,8 +513,8 @@ void KOmega::correct(bool finalIter) {
                 susv[c] = ((scalar(2) / scalar(3)) * gamma) * dU[c];
                 spp[c] = beta * wi[c];
             });
-        eqn += fv::fvm::SuSp(susp, omega_);
-        eqn += fv::fvm::Sp(sp, omega_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
@@ -533,8 +533,8 @@ void KOmega::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = Cmu * wi[c];
             });
-        eqn += fv::fvm::SuSp(susp, k_);
-        eqn += fv::fvm::Sp(sp, k_);
+        eqn.addSuSp(susp);
+        eqn.addSp(sp);
         eqn.addSource(G, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
