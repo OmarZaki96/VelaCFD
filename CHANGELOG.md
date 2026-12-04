@@ -185,6 +185,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   implicit Sp/SuSp source terms are added in place
   (`FvMatrix::addSp`/`addSuSp`) instead of through a whole matrix. Results
   are bit-identical.
+- smoothSolver computes the normalisation factors and initial residuals of
+  all components with two reductions (host waits) instead of three per
+  component. Same values.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.
