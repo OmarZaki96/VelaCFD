@@ -141,6 +141,10 @@ for spec in ${MORE_CASES:-}; do
           'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' > /tmp/digest.c
         cc -shared -fPIC -O2 -o /tmp/libdigest.so /tmp/digest.c && SHIM=/tmp/libdigest.so
       fi
+      if grep -lq 'lumpedMassWallTemperature' "$c"/0/* 2>/dev/null; then  # not in VelaCFD yet
+        echo "NOTE: $name: lumpedMassWallTemperature -> fixedValue"
+        perl -pi -e 's/type\s+lumpedMassWallTemperature;/type fixedValue;/' "$c"/0/*
+      fi
       mesh "$c"
       for u in topoSet setFields; do
         [ -f "$c/system/${u}Dict" ] || continue
