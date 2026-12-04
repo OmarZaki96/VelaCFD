@@ -1,0 +1,77 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Cell-to-point interpolation and the cellPoint interpolation scheme used by
+// sampling (sets, probes, surfaces) and stream lines. The behaviour matches
+// OpenFOAM v1912, found by black-box comparison of sampled values:
+//  - a point value is the inverse-distance weighted average of the cell
+//    values around the point (weights 1/|x_point - C_cell|), except on
+//    points of non-coupled, non-empty patches, which take the
+//    inverse-distance weighted average of the patch values of the boundary
+//    faces around the point (weights 1/|x_point - Cf_face|);
+//  - inside a cell, a value is interpolated linearly on tetrahedra made of
+//    the cell centre and the triangles of a fan from each face's first
+//    vertex: w0 * cell value + w1..w3 * point values.
+// The work is done on the host: sampling evaluates a few points per write.
+#pragma once
+
+#include <string>
+#include <vector>
+
+#include "vela/fv/vol_field.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::functionObjects {
+
+class CellPointInterpolation {
+public:
+    explicit CellPointInterpolation(const PolyMesh& mesh);
+
+    // Point values (one per mesh point) of a field.
+    template <class T>
+    std::vector<T> pointValues(const fv::VolField<T>& f) const;
+    template <class T>
+    std::vector<T> pointValues(const std::vector<T>& cellValues, const std::vector<T>& boundaryValues) const;
+
+    // Linear interpolation weights of x in cell `cell`: w[0] on the cell
+    // value, w[1..3] on the values of points p[0..2].
+    struct Weights {
+        label cell = -1;
+        label p[3] = {0, 0, 0};
+        scalar w[4] = {0, 0, 0, 0};
+    };
+    Weights weights(const Vec3& x, label cell) const;
+
+    template <class T>
+    static T interpolate(const Weights& w, const std::vector<T>& cellValues, const std::vector<T>& pointValues) {
+        const std::size_t c = static_cast<std::size_t>(w.cell);
+        return w.w[0] * cellValues[c] + w.w[1] * pointValues[static_cast<std::size_t>(w.p[0])] +
+               w.w[2] * pointValues[static_cast<std::size_t>(w.p[1])] +
+               w.w[3] * pointValues[static_cast<std::size_t>(w.p[2])];
+    }
+
+    // True when some point values miss contributions from across a coupled
+    // (cyclic or processor) patch, which this implementation does not add.
+    bool coupledPoints() const { return coupledPoints_; }
+
+    const MeshGeometry& geometry() const { return geo_; }
+    const std::vector<label>& cellFaceOffsets() const { return cellFaceOffsets_; }
+    const std::vector<label>& cellFaces() const { return cellFaces_; }
+
+private:
+    const PolyMesh& mesh_;
+    MeshGeometry geo_;  // in PolyMesh numbering
+    // Per point: sources (cell index >= 0, or -(boundary face index)-1) and
+    // normalised weights.
+    std::vector<label> pointOffsets_, pointSources_;
+    std::vector<scalar> pointWeights_;
+    std::vector<label> cellFaceOffsets_, cellFaces_;
+    bool coupledPoints_ = false;
+};
+
+// Whether a patch type couples its faces to other cells (no patch values
+// of its own for point interpolation).
+bool isCoupledPatchType(const std::string& type);
+
+}  // namespace vela::functionObjects

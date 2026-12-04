@@ -5,6 +5,7 @@
 //  * face loops write face quantities (no conflicts);
 //  * cell results are gathers over FvMeshView::cellFaces with owner sign;
 //  * faces of empty patches are multiplied by FvView::active() = 0.
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -325,7 +326,8 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::LUST: {
             const bool lust = s.kind == Interp::LUST;
             simpleWeights(v, pphi, lust ? scalar(0.75) : scalar(0), w.data());
-            const auto g = fvc::grad(vf, gs);
+            const auto gp = fvc::gradShared(vf, gs);
+            const auto& g = *gp;
             corr = std::make_unique<Array<T>>(ctx.nFaces());
             if (s.vectorLimiter && !lust) {
                 if constexpr (std::is_same_v<T, Vec3>) {
@@ -343,11 +345,13 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
     }
     // TVD
     if constexpr (std::is_same_v<T, scalar>) {
-        const auto g = fvc::grad(vf, gs);
+        const auto gp = fvc::gradShared(vf, gs);
+        const auto& g = *gp;
         tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
     } else if constexpr (std::is_same_v<T, Vec3>) {
         if (s.vectorLimiter) {
-            const auto g = fvc::grad(vf, gs);
+            const auto gp = fvc::gradShared(vf, gs);
+            const auto& g = *gp;
             tvdWeightsVector(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
         } else {
             // OpenFOAM limits vector fields on magSqr(U) by default.
@@ -390,8 +394,8 @@ std::unique_ptr<Array<T>> snGradCorrection(const VolField<T>& vf, const SnGradSc
     }
     const FvContext& ctx = vf.context();
     const FvView v = ctx.view();
-    const auto g = fvc::grad(vf, gs);
-    const GradType<T>* gi = g.internal().data();
+    const auto g = fvc::gradShared(vf, gs);
+    const GradType<T>* gi = g->internal().data();
     const T* vi = vf.internal().data();
     auto corr = std::make_unique<Array<T>>(ctx.nFaces());
     T* c = corr->data();
@@ -657,6 +661,45 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
         gradConstraintPatchKernel(v, pf.start(), pf.size(), snb ? snb->data() : nullptr, vi, vb, g.boundary().data());
     }
     return g;
+}
+
+namespace {
+GradReuse* innermostReuse = nullptr;
+
+bool sameScheme(const GradScheme& a, const GradScheme& b) {
+    return a.kind == b.kind && a.cellLimited == b.cellLimited && a.limitCoeff == b.limitCoeff;
+}
+}  // namespace
+
+GradReuse::GradReuse(std::initializer_list<const void*> fields) : fields_(fields), outer_(innermostReuse) {
+    innermostReuse = this;
+}
+GradReuse::~GradReuse() { innermostReuse = outer_; }
+GradReuse* GradReuse::innermost() { return innermostReuse; }
+bool GradReuse::lists(const void* field) const {
+    return std::find(fields_.begin(), fields_.end(), field) != fields_.end();
+}
+std::shared_ptr<const void> GradReuse::find(const void* field, const GradScheme& s) const {
+    for (const Entry& e : entries_) {
+        if (e.field == field && sameScheme(e.scheme, s)) return e.grad;
+    }
+    return nullptr;
+}
+void GradReuse::add(const void* field, const GradScheme& s, std::shared_ptr<const void> g) {
+    entries_.push_back({field, s, std::move(g)});
+}
+
+template <class T>
+std::shared_ptr<const VolField<GradType<T>>> gradShared(const VolField<T>& vf, const GradScheme& s) {
+    using G = VolField<GradType<T>>;
+    for (GradReuse* r = GradReuse::innermost(); r; r = r->outer()) {
+        if (!r->lists(&vf)) continue;
+        if (auto g = r->find(&vf, s)) return std::static_pointer_cast<const G>(g);
+        auto g = std::make_shared<const G>(grad(vf, s));
+        r->add(&vf, s, g);
+        return g;
+    }
+    return std::make_shared<const G>(grad(vf, s));
 }
 
 template <class T>
@@ -993,6 +1036,7 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
     template SurfaceField<T> fvc::interpolate<T>(const surfaceScalarField&, const VolField<T>&, const InterpScheme&, \
                                                  const GradScheme&);                                                 \
     template VolField<GradType<T>> fvc::grad<T>(const VolField<T>&, const GradScheme&);                              \
+    template std::shared_ptr<const VolField<GradType<T>>> fvc::gradShared<T>(const VolField<T>&, const GradScheme&); \
     template SurfaceField<T> fvc::snGrad<T>(const VolField<T>&, const SnGradScheme&, const GradScheme&);             \
     template VolField<T> fvc::div<T>(const surfaceScalarField&, const VolField<T>&, const DivScheme&,                \
                                      const GradScheme&);                                                             \

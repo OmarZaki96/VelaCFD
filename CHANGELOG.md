@@ -17,8 +17,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   computed once on the host and AMI patch weights/deltas as in OpenFOAM
   v1912. Validated on pipeCyclic with its original cyclicAMI sides and with
   part of one side refined, so the faces do not match.
+- `sets` function object: field values along lines (`uniform`, `face`,
+  `midPoint`, `midPointAndFace`) and at point clouds in OpenFOAM's raw
+  format, validated against OpenFOAM v1912.
+- `surfaces` function object: patch face values in OpenFOAM's raw format
+  (`patch` surfaces only for now), validated against OpenFOAM v1912.
+- `cellPoint` interpolation for `sets`, `probes` and `surfaces`
+  (`interpolate true` patch surfaces with point values), matching OpenFOAM
+  v1912's cell-to-point and in-cell interpolation.
 - RAS models `RNGkEpsilon` and `kOmega` (Wilcox 1998), validated against
   OpenFOAM v1912 on pitzDaily (fields agree to about 1e-8 and 5e-8).
+- RAS models `LaunderSharmaKE` (low-Reynolds k-epsilon) and `kOmegaSSTSAS`
+  (scale-adaptive SST, with the LES delta from its coefficient dictionary),
+  validated against OpenFOAM v1912 on pitzDaily.
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).
@@ -174,6 +185,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   OpenFOAM, where they have no faces. Results are unchanged; on the CPU
   backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
   unset value is read.
+- The momentum equation computes grad(U) once for its convection, stress
+  and non-orthogonal laplacian terms (three times before), and each
+  turbulence transport equation shares grad(k), grad(epsilon), ... between
+  convection and laplacian. Results are bit-identical.
+- Multicolour Gauss-Seidel sweeps (smoothSolver and the finer GAMG
+  levels) read their coefficients from a colour-ordered sliced ELLPACK copy,
+  so neighbouring threads read neighbouring memory. Same entries in the
+  same order: results are bit-identical.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.
