@@ -208,6 +208,41 @@ private:
 // (freestreamValue) where the flow enters to zero gradient where it leaves,
 // by the angle between the current face velocity and the face normal:
 // valueFraction = (1 - cos)/2.
+// SRFVelocity (SRF solvers): fixed value inletValue, minus the frame
+// velocity at the face centres unless `relative`. As OpenFOAM's, the patch
+// holds the file's "value" until its first update (the initial flux and
+// turbulence fields see that value).
+// SRFWallVelocity (wall = true): fixed value minus the frame velocity at the
+// face centres, without its component normal to the face.
+class SrfVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SrfVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec, bool wall = false);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<Vec3> target_;
+};
+
+// SRFFreestreamVelocity (SRF solvers): mixed, refValue = UInf (rotated by
+// omega t in transient runs) minus the frame velocity at the face centres
+// (unless `relative`, steady runs only), valueFraction 1 - pos0(refValue.Sf).
+class SrfFreestreamVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SrfFreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // An inletOutlet condition in OpenFOAM: assignable.
+    bool assignable() const override { return true; }
+    // OpenFOAM's mixed snGrad always comes from the coefficients, which
+    // change (UInf rotates) between an update and the next evaluation.
+    bool snGradFromValue() const override { return false; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool relative_ = false;
+    Vec3 UInf_;
+};
+
 class FreestreamVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);

@@ -618,6 +618,43 @@ fd -entry writeFormat -set ascii "$cpor/system/controlDict"
 fd -entry writePrecision -set 15 "$cpor/system/controlDict"
 cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
 
+# SRFSimpleFoam mixer tutorial (60-degree cyclic sector, 5000 rpm, kOmegaSST,
+# SRFVelocity inlet and outer wall, SIMPLEC), 20 iterations with tight
+# solvers. The inlet's file value (0) differs from its inletValue: the
+# initial flux and turbulence fields see the file value, as OpenFOAM's.
+csrf="$WORK/mixerSRF"
+newCase "$TUT/incompressible/SRFSimpleFoam/mixer" "$csrf"
+fd -entry solvers/p -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$csrf/system/fvSolution"
+fd -entry 'solvers/"(Urel|k|epsilon|omega|R|nuTilda)"' -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }" "$csrf/system/fvSolution"
+fd -entry endTime -set 20 "$csrf/system/controlDict"
+fd -entry writeInterval -set 20 "$csrf/system/controlDict"
+fd -entry writePrecision -set 15 "$csrf/system/controlDict"
+cases+=("mixerSRF SRFSimpleFoam vela 20 Urel U p phi k omega nut")
+# The same with the stationary outer wall as SRFWallVelocity.
+csrfw="$WORK/mixerSRFWall"
+newCase "$csrf" "$csrfw"
+bc "$csrfw" Urel outerWall "type SRFWallVelocity; value uniform (0 0 0);"
+cases+=("mixerSRFWall SRFSimpleFoam vela 20 Urel U p phi k omega nut")
+
+# SRFPimpleFoam rotor2D tutorial (60 rpm, k-epsilon, SRFFreestreamVelocity
+# with UInf rotating in the frame), 20 steps with tight solvers.
+crot="$WORK/rotor2DSRF"
+newCase "$TUT/incompressible/SRFPimpleFoam/rotor2D" "$crot"
+rm -f "$crot/Allrun" "$crot/makeMesh"
+m4 "$TUT/incompressible/SRFPimpleFoam/rotor2D/system/blockMeshDict.m4" > "$crot/system/blockMeshDict"
+rm -f "$crot/system/blockMeshDict.m4"
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" "$crot/system/fvSolution"
+done
+for k in '"Urel.*"' '"k.*"' '"epsilon.*"'; do
+    fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" "$crot/system/fvSolution"
+done
+fd -entry endTime -set 0.004 "$crot/system/controlDict"
+fd -entry writeInterval -set 0.004 "$crot/system/controlDict"
+fd -entry writeFormat -set ascii "$crot/system/controlDict"
+fd -entry writePrecision -set 15 "$crot/system/controlDict"
+cases+=("rotor2DSRF SRFPimpleFoam vela 0.004 Urel U p phi k epsilon nut")
+
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
 # throughout). The k, omega, gammaInt and ReThetat solvers run to 1e-15:

@@ -19,6 +19,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
+| `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
 ```bash
@@ -111,7 +112,8 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
 2. `phiHbyA = flux(HbyA)`, plus `interpolate(rAU)*ddtCorr(U, phi)` for
    transient runs (Euler and backward forms, with OpenFOAM's
    `ddtCouplingCoeff`, zero on fixed-value patches).
-3. `adjustPhi` when p has no fixed level.
+3. `adjustPhi` when p has no fixed level (outflow through `inletOutlet`
+   patches is adjustable, as OpenFOAM's).
 4. SIMPLEC: `rAtU = 1/(1/rAU - H1)` (PIMPLE limits it to `0.1/rAU`), with the
    matching `phiHbyA` and `HbyA` corrections.
 5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`.
@@ -382,6 +384,37 @@ relaxation, the momentum predictor is always solved and SIMPLEC
 
 Validation: the angledDuct tutorial (explicit; a DarcyForchheimer zone at
 45 degrees, k-epsilon) matches v1912 to 5e-10 after 10 iterations.
+
+## Single rotating frame: SRFSimpleFoam and SRFPimpleFoam
+
+The solved velocity is `Urel`, relative to the frame of
+`constant/SRFProperties` (`SRFModel rpm`, `origin`, `axis`,
+`rpmCoeffs/rpm`; omega = axis 2 pi rpm/60). The momentum equation adds the
+Coriolis and centrifugal forces, `2 omega ^ Urel + omega ^ (omega ^ (C -
+origin))`, and its scheme names use `Urel` (`div(phi,Urel)`,
+`div((nuEff*dev2(T(grad(Urel)))))`, ...). The absolute velocity `U = Urel +
+omega ^ r` (r measured from the axis) is updated after each pressure
+correction and written; the turbulence model sees `U`. As OpenFOAM v1912's
+solvers, `HbyA` is a copy of `Urel` with its boundary conditions (no
+`constrainHbyA`), SRFPimpleFoam always solves the momentum predictor, and
+SRFSimpleFoam supports SIMPLEC (`consistent`). MRF zones and fvOptions are
+not combined with SRF.
+
+Boundary conditions:
+
+- `SRFVelocity`: `inletValue`, minus the frame velocity at the face centres
+  unless `relative yes`. Until its first update the patch holds the file's
+  `value`, which the initial flux and turbulence fields see (as OpenFOAM).
+- `SRFFreestreamVelocity`: an inletOutlet condition with refValue `UInf`
+  (rotated by omega t in transient runs) minus the frame velocity, and
+  valueFraction `1 - pos0(refValue & Sf)`.
+- `SRFWallVelocity`: minus the frame velocity at the face centres, without
+  its component normal to the face.
+
+Validation: the mixer tutorial (SRFSimpleFoam, cyclic 60-degree sector, 5000
+rpm, kOmegaSST, SIMPLEC) matches v1912 to 1e-11 after 20 iterations; the
+rotor2D tutorial (SRFPimpleFoam, 60 rpm, k-epsilon, SRFFreestreamVelocity)
+to 2e-12 after 20 steps.
 
 ## nonNewtonianIcoFoam
 

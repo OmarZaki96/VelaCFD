@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with a static, offset inlet block (k-epsilon, 20 steps, to 1e-9).
 - Local time stepping now also refuses `cyclicACMI` and
   `cyclicPeriodicAMI` patches (as it does `cyclic` and `cyclicAMI`).
+- `SRFSimpleFoam` and `SRFPimpleFoam` (single rotating frame, `Urel`,
+  `constant/SRFProperties` with the `rpm` model) with the `SRFVelocity` and
+  `SRFFreestreamVelocity` conditions, validated against v1912 on the mixer
+  and rotor2D tutorials.
 - `porousSimpleFoam` with pressure-explicit porosity zones
   (`constant/porosityProperties`), validated against v1912 on the
   angledDuct tutorial.
@@ -492,6 +496,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `adjustPhi` (pressure without a fixed level) now treats the outflow
+  through `inletOutlet` velocity patches as adjustable, as OpenFOAM does.
 - `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
   interpolation weight and the patch-normal boundary delta); they used
   plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.

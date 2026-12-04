@@ -7,6 +7,7 @@
 
 #include "vela/core/exec.hpp"
 #include "vela/core/fill.hpp"
+#include "vela/fv/srf.hpp"
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/field_io.hpp"
@@ -810,6 +811,110 @@ void FreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0 || !args.internal) return;
     freestreamFractionKernel(ctx_.mesh().view(), start_, size_, static_cast<const Vec3*>(args.boundary) + bstart_,
                              scalar(-1), valueFraction().data());
+}
+
+// ------------------------------------------------------------- SRF
+namespace {
+const SrfFrame& needSrf(const FvContext& ctx, label patchi, const char* type) {
+    const SrfFrame* f = srfFrame();
+    if (!f)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type +
+                                 " needs a rotating frame (SRFSimpleFoam, SRFPimpleFoam)");
+    return *f;
+}
+}  // namespace
+
+namespace {
+std::vector<Vec3> srfVelocityTarget(const FvContext& ctx, label patchi,
+                                    const std::shared_ptr<const io::Dictionary>& dict, bool wall) {
+    const char* type = wall ? "SRFWallVelocity" : "SRFVelocity";
+    const io::Dictionary& d = *needDict(ctx, patchi, dict, type);
+    const label n = ctx.patches()[patchi].size;
+    const label start = ctx.patches()[patchi].start;
+    const auto& g = ctx.mesh().hostGeometry();
+    std::vector<Vec3> v;
+    if (wall) {
+        const SrfFrame& f = needSrf(ctx, patchi, type);
+        v.resize(static_cast<std::size_t>(n));
+        for (label i = 0; i < n; ++i) {
+            const std::size_t k = static_cast<std::size_t>(start + i);
+            const Vec3 up = -srfVelocity(f.omega, f.origin, f.axis, g.faceCentres[k]);
+            const Vec3 nf = g.faceAreas[k] / mag(g.faceAreas[k]);
+            v[static_cast<std::size_t>(i)] = up - nf * dot(nf, up);
+        }
+        return v;
+    }
+    v = readPatchValues<Vec3>(d, "inletValue", n);
+    if (v.size() == 1) v.assign(static_cast<std::size_t>(n), v.empty() ? Vec3{} : v[0]);
+    if (!d.get<bool>("relative")) {
+        const SrfFrame& f = needSrf(ctx, patchi, type);
+        for (label i = 0; i < n; ++i)
+            v[static_cast<std::size_t>(i)] =
+                -srfVelocity(f.omega, f.origin, f.axis, g.faceCentres[static_cast<std::size_t>(start + i)]) +
+                v[static_cast<std::size_t>(i)];
+    }
+    return v;
+}
+
+PatchFieldSpec<Vec3> srfVelocitySpec(const std::vector<Vec3>& target, PatchFieldSpec<Vec3> s) {
+    if (s.value.empty()) s.value = target;
+    return s;
+}
+}  // namespace
+
+SrfVelocityPatchField::SrfVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec,
+                                             bool wall)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue,
+                            srfVelocitySpec(srfVelocityTarget(ctx, patchi, spec.dict, wall), spec),
+                            wall ? "SRFWallVelocity" : "SRFVelocity") {
+    target_.assign(srfVelocityTarget(ctx, patchi, spec.dict, wall));
+}
+
+void SrfVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ > 0) mem::copyBackendToBackend(refValue().data(), target_.data(), sizeof(Vec3) * size_);
+}
+
+namespace {
+PatchFieldSpec<Vec3> srfFreestreamSpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
+    needDict(ctx, patchi, s.dict, "SRFFreestreamVelocity");
+    s.refValue = s.value.empty() ? std::vector<Vec3>{Vec3{}} : s.value;
+    s.refGradient = {Vec3{}};
+    s.valueFraction = {scalar(1)};
+    return s;
+}
+}  // namespace
+
+SrfFreestreamVelocityPatchField::SrfFreestreamVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, srfFreestreamSpec(ctx, patchi, spec), "SRFFreestreamVelocity") {
+    const io::Dictionary& d = *spec.dict;
+    relative_ = d.getOrDefault<bool>("relative", false);
+    UInf_ = d.get<Vec3>("UInf");
+    (void)d.getOrDefault<std::string>("phi", "phi");
+}
+
+void SrfFreestreamVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const SrfFrame& f = needSrf(ctx_, patchi_, "SRFFreestreamVelocity");
+    const auto& g = ctx_.mesh().hostGeometry();
+    std::vector<Vec3> ref(static_cast<std::size_t>(size_));
+    std::vector<scalar> frac(static_cast<std::size_t>(size_));
+    Vec3 uInf = UInf_;
+    if (f.transient) {
+        const double theta = ctx_.registry().time() * static_cast<double>(mag(f.omega));
+        uInf =
+            static_cast<scalar>(std::cos(theta)) * UInf_ + static_cast<scalar>(std::sin(theta)) * cross(f.axis, UInf_);
+    }
+    for (label i = 0; i < size_; ++i) {
+        const std::size_t k = static_cast<std::size_t>(start_ + i);
+        Vec3 r = uInf;
+        if (f.transient || !relative_) r = uInf - srfVelocity(f.omega, f.origin, f.axis, g.faceCentres[k]);
+        ref[static_cast<std::size_t>(i)] = r;
+        frac[static_cast<std::size_t>(i)] = dot(r, g.faceAreas[k]) >= 0 ? scalar(0) : scalar(1);
+    }
+    toDevice(refValue(), ref, size_);
+    toDevice(valueFraction(), frac, size_);
+    markCoeffsSet();
 }
 
 FreestreamPressurePatchField::FreestreamPressurePatchField(const FvContext& ctx, label patchi,

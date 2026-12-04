@@ -385,7 +385,7 @@ void MixedPatchField<T>::snGrad(const T* internal, T* out) const {
     T* o = out + this->bstart_;
     const T* rg = refGrad_.data();
     const T rg0 = rg0_;
-    if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet) {
+    if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet && kind_ != Kind::mixed) {
         parallel_for(this->size_, VELA_LAMBDA(label i) { o[i] = rg ? rg[i] : rg0; });
         return;
     }
@@ -592,6 +592,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestream",
             "freestreamVelocity",
             "freestreamPressure",
+            "SRFVelocity, SRFWallVelocity, SRFFreestreamVelocity (SRFSimpleFoam, SRFPimpleFoam)",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
@@ -769,9 +770,12 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "surfaceNormalFixedValue")
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "SRFVelocity") return std::make_unique<SrfVelocityPatchField>(ctx, patchi, spec);
+        if (t == "SRFWallVelocity") return std::make_unique<SrfVelocityPatchField>(ctx, patchi, spec, true);
+        if (t == "SRFFreestreamVelocity") return std::make_unique<SrfFreestreamVelocityPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity")
+            t == "freestreamVelocity" || t == "SRFVelocity" || t == "SRFWallVelocity" || t == "SRFFreestreamVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

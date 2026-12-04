@@ -15,6 +15,9 @@ namespace vela::solvers {
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log)
     : IncompressibleSolver(caseDir, log, case_dict_name(caseDir)) {}
 
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {}
+
 std::string PimpleSolver::case_dict_name(const std::string& caseDir) {
     // pisoFoam-style cases keep their controls in a PISO dictionary.
     io::Case c(caseDir);
@@ -63,13 +66,14 @@ void PimpleSolver::step() {
         const bool finalU = final && algorithm_ == "PIMPLE";
         storePrevIter();
         auto UEqn = assembleMomentum(true, finalU);
-        if (momentumPredictor) solveMomentum(*UEqn, finalU);
+        if (momentumPredictor || alwaysSolveMomentum_) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
+        updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
             turbulence_->correct(finalU);

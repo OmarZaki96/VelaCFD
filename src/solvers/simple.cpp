@@ -12,6 +12,9 @@ namespace vela::solvers {
 SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log)
     : IncompressibleSolver(caseDir, log, "SIMPLE") {}
 
+SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : IncompressibleSolver(caseDir, log, "SIMPLE", setup) {}
+
 const io::Dictionary& SimpleSolver::dict() const {
     static const io::Dictionary empty;
     const io::Dictionary* d = case_.fvSolution().findDict("SIMPLE");
@@ -28,6 +31,7 @@ void SimpleSolver::iterate() {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
     profileMark("pressure correction");
+    updateDerivedVelocity();
     turbulence_->correctViscosity();
     turbulence_->correct(false);
     profileMark("turbulence");

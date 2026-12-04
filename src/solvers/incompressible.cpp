@@ -280,8 +280,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
     }
     if (setup_.readU) {
-        log_ << "Reading field U\n\n";
-        Udata_ = case_.readField("U", t0.name);
+        log_ << "Reading field " << setup_.velocityName << "\n\n";
+        Udata_ = case_.readField(setup_.velocityName, t0.name);
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
@@ -374,7 +374,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         const models::ModelContext mc{
             *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
         turbulence_ = models::makeMomentumTransport(*turbulenceProps_, mc);
-    } else if (!compressible_ && !setup_.twoPhase) {
+    } else if (!compressible_ && !setup_.twoPhase && !setup_.deferTurbulence) {
         createTurbulence();
     }
 
@@ -436,12 +436,13 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
 IncompressibleSolver::~IncompressibleSolver() = default;
 
-void IncompressibleSolver::createTurbulence() {
+void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb) {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+        Uturb ? *Uturb : *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_,
+        transportProps_.get()};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -821,6 +822,14 @@ void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     meanCo = scalar(0.5) * (sumS / sumV) * dt;
 }
 
+namespace {
+// OpenFOAM's adjustPhi: the outflow through a patch that fixes its value is
+// fixed, except through inletOutlet conditions and the ones derived from it.
+bool fixedForAdjustPhi(const fv::PatchField<Vec3>& pf) {
+    return pf.fixesValue() && pf.type() != "inletOutlet" && pf.type() != "SRFFreestreamVelocity";
+}
+}  // namespace
+
 void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
     const fv::FvView v = ctx_->view();
     const fv::volVectorField& U = *U_;
@@ -835,7 +844,7 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
         const scalar out =
             parallel_sum<scalar>(pf.size(), VELA_LAMBDA(label k) { return ph[s0 + k] > 0 ? ph[s0 + k] : scalar(0); });
         massIn += in;
-        (pf.fixesValue() ? fixedOut : adjOut) += out;
+        (fixedForAdjustPhi(pf) ? fixedOut : adjOut) += out;
     }
     scalar sums[3] = {static_cast<scalar>(massIn), static_cast<scalar>(fixedOut), static_cast<scalar>(adjOut)};
     parallel::sum(sums, 3);
@@ -849,7 +858,7 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
         scalar* pw = phiHbyA.values().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.isEmpty() || pf.coupled() || pf.fixesValue()) continue;
+            if (pf.isEmpty() || pf.coupled() || fixedForAdjustPhi(pf)) continue;
             const label s0 = pf.start();
             parallel_for(
                 pf.size(), VELA_LAMBDA(label k) {
@@ -898,8 +907,19 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty()) continue;
+            if (pf.isEmpty() || pf.size() == 0) continue;
             const label b0 = pf.boundaryStart();
+            const auto* mixed = dynamic_cast<const fv::MixedPatchField<Vec3>*>(&pf);
+            if (hbyaCopiesVelocity_ && mixed &&
+                (mixed->kind() == fv::MixedPatchField<Vec3>::Kind::inletOutlet ||
+                 pf.type() == "SRFFreestreamVelocity")) {
+                const Vec3* rv = mixed->refValue().data();
+                const scalar* w = mixed->valueFraction().data();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * hbb[b0 + k]; });
+                continue;
+            }
+            if (pf.assignable()) continue;
             parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
         }
     }
