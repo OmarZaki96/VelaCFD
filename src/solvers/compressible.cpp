@@ -180,6 +180,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
+    ctx_->registry().add(thermo_->mu());   // maxwellSlipU, smoluchowskiJumpT
+    ctx_->registry().setThermoDict(&thermo_->settings().dict);
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     // (the buoyant solvers never read it)

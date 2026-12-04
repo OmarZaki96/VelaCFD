@@ -582,6 +582,9 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "totalPressure",
             "uniformTotalPressure",
             "totalTemperature",
+            "partialSlip (vectors)",
+            "maxwellSlipU",
+            "smoluchowskiJumpT",
             "pressureInletOutletVelocity",
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
@@ -749,6 +752,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "uniformTotalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec, true);
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
         if (t == "totalTemperature") return std::make_unique<TotalTemperaturePatchField>(ctx, patchi, spec);
+        if (t == "smoluchowskiJumpT") return std::make_unique<SmoluchowskiJumpTPatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
         // multiphaseInterFoam's alphaContactAngle: zero gradient for the
@@ -766,7 +770,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthOmega, spec);
     } else {
         if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
-            t == "totalTemperature" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
+            t == "totalTemperature" || t == "smoluchowskiJumpT" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
             t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");
@@ -778,9 +782,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "surfaceNormalFixedValue")
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
+        if (t == "maxwellSlipU") return std::make_unique<MaxwellSlipUPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity")
+            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- rhoCentralFoam local time stepping (`localEuler`, rDeltaT from the
+  central-scheme wave speeds with `maxCo`, `maxDeltaT` and
+  `rDeltaTSmoothingCoeff`) and JANAF thermodynamics (`thermo janaf`,
+  validated with rhoCentralFoam).
+- `maxwellSlipU`, `smoluchowskiJumpT` (rarefied-gas walls) and
+  `partialSlip` (vectors) boundary conditions.
+- Validated against OpenFOAM v1912 with new rhoCentralFoam gates:
+  LadenburgJetLTS, forwardStepLTS (JANAF) and forwardStepRarefied.
 - `advective` and `waveTransmissive` (non-reflecting outflow, with the
   field's ddt scheme and optional relaxation towards `fieldInf` over
   `lInf`) and `totalTemperature` boundary conditions. Validated against

@@ -60,6 +60,74 @@ private:
     scalar gamma_ = 1;
 };
 
+// partialSlip (vectors): value = valueFraction*refValue + (1 -
+// valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
+// coefficients are those of OpenFOAM's transformFvPatchField with
+// snGradTransformDiag = valueFraction + (1 - valueFraction)*|n|.
+// Keywords: valueFraction (required), refValue (default 0).
+class PartialSlipPatchField : public PatchField<Vec3> {
+public:
+    PartialSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec,
+                          std::string typeName = "partialSlip");
+    std::string type() const override { return typeName_; }
+    bool assignable() const override { return false; }
+    void evaluate(const Vec3* internal, Vec3* boundary) const override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    void gradientInternalCoeffs(Vec3* out) const override;
+    void gradientBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    Array<Vec3>& refValue() { return refValue_; }
+    Array<scalar>& valueFraction() { return valueFraction_; }
+
+protected:
+    std::string typeName_;
+    Array<Vec3> refValue_;
+    Array<scalar> valueFraction_;
+};
+
+// maxwellSlipU (rarefied gas walls, rhoCentralFoam): partialSlip with
+//   C1 = sqrt(psi pi/2) (2 - sigma)/sigma, nu = mu/rho,
+//   valueFraction = 1/(1 + deltaCoeffs C1 nu),
+//   refValue = Uwall - thermal creep 3 nu/(4 T) (I - nn).grad(T)
+//              - curvature C1/rho (I - nn).(n.tauMC).
+// Keywords: accommodationCoeff (sigma), Uwall, thermalCreep, curvature
+// (default on), T, rho, psi, mu, tauMC (defaults T, rho, thermo:psi,
+// thermo:mu, tauMC). Starts from the file's value, refValue and
+// valueFraction.
+class MaxwellSlipUPatchField : public PartialSlipPatchField {
+public:
+    MaxwellSlipUPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    std::string TName_, rhoName_, psiName_, muName_, tauMCName_;
+    scalar accommodationCoeff_ = 1;
+    Array<Vec3> Uwall_;
+    bool thermalCreep_ = true, curvature_ = true;
+    long long startIndex_ = 0;
+};
+
+// smoluchowskiJumpT (rarefied gas walls, rhoCentralFoam): mixed with
+//   C2 = mu/rho sqrt(psi pi/2) 2 gamma/(Pr (gamma + 1)) (2 - sigma)/sigma,
+//   valueFraction = 1/(1 + deltaCoeffs C2), refValue = Twall, refGrad 0.
+// Pr is read from thermophysicalProperties mixture/transport. Keywords:
+// accommodationCoeff (sigma), Twall, gamma (default 1.4), U, rho, psi, mu.
+class SmoluchowskiJumpTPatchField : public MixedPatchField<scalar> {
+public:
+    SmoluchowskiJumpTPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    std::string rhoName_, psiName_, muName_;
+    scalar accommodationCoeff_ = 1, gamma_ = 1.4, Pr_ = -1;
+    Array<scalar> Twall_;
+    long long startIndex_ = 0;
+};
+
 // constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
 // condition on the phase fraction whose gradient is set by the interface
 // calculation so that the interface meets the wall at theta0 (degrees). The

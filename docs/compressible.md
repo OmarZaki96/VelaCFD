@@ -30,6 +30,20 @@ for a mass flux), plus the speed of sound `sqrt(gamma/psi)` for
 backward or localEuler) and the boundary values of the last time steps;
 with `lInf` the value relaxes towards `fieldInf` over that length.
 
+For rarefied gas at walls (rhoCentralFoam's own conditions):
+`maxwellSlipU` is a partial slip, U = vf Uref + (1 - vf)(I - nn).U_P with
+vf = 1/(1 + deltaCoeffs C1 mu/rho) and C1 = sqrt(psi pi/2)(2 - sigma)/sigma
+(`accommodationCoeff` sigma), and Uref = `Uwall` minus the thermal-creep
+term 3 nu/(4 T) (I - nn).grad(T) (`thermalCreep`, default on) and the
+curvature term C1/rho (I - nn).(n.tauMC) (`curvature`, default on);
+`smoluchowskiJumpT` is the matching temperature jump, mixed towards `Twall`
+with vf = 1/(1 + deltaCoeffs C2), C2 = mu/rho sqrt(psi pi/2) 2 gamma/(Pr
+(gamma + 1)) (2 - sigma)/sigma, where Pr is read from
+`mixture/transport/Pr` of thermophysicalProperties (even with Sutherland
+transport, which has no other use for it) and `gamma` defaults to 1.4.
+`partialSlip` (vectors, `valueFraction`, optional `refValue`) is the
+general blend of a fixed value and slip.
+
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
 `LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
 `kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras`) or LES (`Smagorinsky`,
@@ -60,12 +74,12 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
-| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration) |
 | `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (JANAF, polynomial or tabulated properties, liquidProperties,
+Anything else (polynomial or tabulated properties, liquidProperties,
 other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
@@ -192,10 +206,17 @@ central schemes of Kurganov and Tadmor in the form of Greenshields et al.
   `fvSolution` entries, as OpenFOAM: rhoCentralFoam has no PIMPLE loop);
 - the Courant number of the central scheme (`maxCo`, `adjustTimeStep`,
   `maxDeltaT`), computed from the wave speeds of the previous step as in
-  OpenFOAM.
+  OpenFOAM;
+- or local time stepping (`ddtSchemes { default localEuler; }`, every ddt
+  entry `localEuler`): rhoCentralFoam's `setRDeltaT.H`, rDeltaT =
+  max(1/maxDeltaT, sum of the face wave speeds/(2 maxCo V)) per cell
+  (`maxCo`, `maxDeltaT` and `rDeltaTSmoothingCoeff`, default 0.02, from
+  `controlDict`), smoothed; the boundary takes the unsmoothed cell values,
+  and rDeltaT is written.
 
 It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
-transport, `hConst` or `eConst`) and the Euler time scheme. Decomposed runs (`-parallel`) are supported. Fields
+transport, `hConst`, `eConst` or `janaf`) and the Euler or localEuler time
+scheme. Decomposed runs (`-parallel`) are supported. Fields
 written: U, p, T and rho (OpenFOAM writes no flux). The Gauss-Seidel
 smoother is multicoloured in VelaCFD, so with the tutorials' loose `U`
 tolerance (`relTol 0.01`) viscous runs agree with OpenFOAM to the solver
@@ -207,6 +228,12 @@ applied) and `constant/MRFProperties` is not read; the log says so.
 
 Refused by name until implemented: other time schemes, `heRhoThermo` and
 the enthalpy.
+
+The biconic25-55Run35 tutorial (JANAF nitrogen, local time stepping,
+`maxwellSlipU` and `smoluchowskiJumpT` on a 0.1 degree wedge) runs, but on
+its slightly warped wedge mesh the viscous terms differ from OpenFOAM by
+about 6e-8 per step in the cells next to the axis (the inviscid part
+matches exactly), so it is not in the gate yet.
 
 ### Validation
 
@@ -225,6 +252,9 @@ every time step of the adjustable time stepping:
 | obliqueShock (to t = 0.5) | oblique shock reflection |
 | forwardStepKOmegaSST, -KEpsilon, -SpalartAllmaras, -KEqn | turbulent forwardStep (mu 5e-4, no-slip step with wall functions and compressible::alphatWallFunction): RAS k-omega SST, k-epsilon, Spalart-Allmaras with nutUSpaldingWallFunction, LES kEqn |
 | LadenburgJet60psi (to t = 2e-5) | the tutorial from its converged 0 directory: axisymmetric wedge mesh, Sutherland viscosity, `waveTransmissive` outlet, `totalPressure` and `totalTemperature` freestream |
+| LadenburgJetLTS (200 steps) | the same with local time stepping: `localEuler`, smoothed rDeltaT (also compared) and the `waveTransmissive` outlet on its per-cell time step |
+| forwardStepRarefied | viscous forwardStep with the step a `maxwellSlipU` (thermal creep and curvature) and `smoluchowskiJumpT` wall |
+| forwardStepLTS (60 steps) | viscous forwardStep with local time stepping, JANAF thermodynamics (both coefficient ranges) and Sutherland viscosity; also compares rDeltaT |
 | forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to
