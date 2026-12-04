@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `mappedPatch`/`mappedWall` patches with the `mapped` condition (recycling
+  inlets: nearestCell sampling at the face centres plus the offset,
+  `setAverage`). Validated against OpenFOAM v1912 on pitzDailyMapped (kEqn
+  LES).
+- Decomposed runs with cyclics split between processors (`processorCyclic`
+  patches of translational cyclics), including wall distance across them.
+  Validated on the periodic channel and the cyclic ducts cut across their
+  cyclics. Rotational ones, and `cyclicAMI` patches split between
+  processors, are refused.
 - Rotational `cyclic` couplings: vector equations are solved per component
   with the rotated coupling split into an implicit diagonal part and an
   explicit cross-component source, as OpenFOAM does. Validated on the

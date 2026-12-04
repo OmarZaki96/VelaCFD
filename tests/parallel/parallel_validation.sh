@@ -143,6 +143,16 @@ fd -entry endTime -set 10 "$c5/system/controlDict"
 fd -entry writeInterval -set 10 "$c5/system/controlDict"
 cases+=("pitzDailyKOmegaSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 
+# Cyclic cases (tests/solvers/cyclic_cases.sh) cut across their cyclic
+# directions, so that each cyclic pair is split between processors
+# (decomposePar writes processorCyclic patches): the periodic channel in x
+# and z, the k-epsilon duct (wall functions) in z.
+source "$SOLVERS/cyclic_cases.sh"
+cyclicCases "$WORK"
+cases+=("channelCyclic pimpleFoam 0.1 2_1_2 4 U p phi")
+cases+=("ductCyclicKEpsilon simpleFoam 20 1_1_2 2 U p phi k epsilon nut")
+cases+=("ductCyclicKOmegaSST simpleFoam 20 2_1_2 4 U p phi k omega nut")
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
@@ -150,7 +160,14 @@ cases+=("pitzDailyKOmegaSST simpleFoam 10 2_2_1 4 U p phi k omega nut")
 # run reproduces the serial solution, so for this case the reference is
 # OpenFOAM's serial run; the difference of OpenFOAM's parallel run is
 # printed for information.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST "
+#
+# The same holds for OpenFOAM v1912 runs where a cyclic is split between
+# processors (processorCyclic) in the periodic channel (pimpleFoam, from the
+# first time step, by up to 3e-3 in U; cut in y instead, without
+# processorCyclic patches, it matches its serial run to 1e-11) and in the
+# k-omega SST duct (1e-4 in k). Its k-epsilon duct does match, so that case
+# is compared with OpenFOAM's decomposed run.
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST "
 
 # --- run and compare -------------------------------------------------------------
 fail=0

@@ -212,6 +212,20 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (procPatches.empty()) {
         mesh_ = std::make_unique<FvMesh>(pm);
     } else {
+        // cyclicAMI weights are computed from the faces this process holds:
+        // both halves must be whole on one processor (preservePatches).
+        for (const Patch& p : pm.patches) {
+            if (p.type != "cyclicAMI") continue;
+            const long long global = parallel::sum(static_cast<long long>(p.size));
+            label nbSize = 0;
+            for (const Patch& q : pm.patches)
+                if (q.name == p.coupling.neighbourPatch) nbSize = q.size;
+            if (parallel::any(p.size > 0 && (p.size != global || nbSize == 0))) {
+                io::refuse("cyclicAMI", "patch " + p.name +
+                                            " is split between processors; keep cyclicAMI patches on one processor "
+                                            "(decomposeParDict: preservePatches (<both halves>);)");
+            }
+        }
         const MeshGeometry g = computeGeometry(pm);
         Couplings cp = buildCouplings(pm, g);
         haloOffset = parallel::addProcessorCouplings(cp, pm, g, procPatches);

@@ -29,6 +29,21 @@ struct PatchCoupling {
     bool AMIRequireMatch{true};
 };
 
+// Sampling settings of a mappedPatch / mappedWall patch (boundary-file
+// entries sampleMode, sampleRegion, samplePatch, offsetMode, offset,
+// offsets, distance), and the sampled cell of each face once resolved
+// (resolveMappedPatches, nearestCell mode).
+struct PatchMapping {
+    std::string sampleMode;
+    std::string sampleRegion;
+    std::string samplePatch;
+    std::string offsetMode;  // uniform / nonuniform / normal
+    Vec3 offset{};
+    std::vector<Vec3> offsets;
+    scalar distance{0};
+    std::vector<label> sampleCells;  // one per face
+};
+
 // A boundary patch: a contiguous range of boundary faces, exactly as in
 // OpenFOAM's constant/polyMesh/boundary file.
 struct Patch {
@@ -37,6 +52,7 @@ struct Patch {
     label start{0};          // first face index (global face numbering)
     label size{0};           // number of faces
     PatchCoupling coupling;  // cyclic / cyclicAMI only
+    PatchMapping mapping;    // mappedPatch / mappedWall only
 };
 
 // Host-side mesh topology in OpenFOAM polyMesh layout:

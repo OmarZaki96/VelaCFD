@@ -479,6 +479,83 @@ void FixedMeanPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     }
 }
 
+// ------------------------------------------------------------------ mapped
+namespace {
+template <class T>
+void gatherKernel(label n, const label* cells, const T* internal, T* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = internal[cells[i]]; });
+}
+template <class T>
+scalar magOf(const T& v) {
+    scalar s = 0;
+    for (int c = 0; c < FieldTraits<T>::nComponents; ++c) s += FieldTraits<T>::cmpt(v, c) * FieldTraits<T>::cmpt(v, c);
+    return std::sqrt(s);
+}
+}  // namespace
+
+template <class T>
+MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::fixedValue, withValue(spec), "mapped") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "mapped");
+    const Patch& p = ctx.patches()[patchi];
+    const std::string& pn = p.name;
+    if (static_cast<label>(p.mapping.sampleCells.size()) != this->size_) {
+        throw std::runtime_error("patch " + pn + ": the mapped condition needs a mappedPatch or mappedWall patch");
+    }
+    const std::string scheme = word(d, "interpolationScheme", "cell");
+    if (scheme != "cell") {
+        io::refuse("mappedInterpolationScheme",
+                   "patch " + pn + ": mapped interpolationScheme " + scheme + " is not supported yet (cell is)");
+    }
+    // OpenFOAM writes the sampled field's name as "field" (read as
+    // "field" or "fieldName"); sampling another field is not supported.
+    for (const char* key : {"field", "fieldName"}) {
+        if (!d.found(key)) continue;
+        const std::string f = d.get<std::string>(key);
+        if (f != spec.fieldName) {
+            io::refuse("mappedFieldName",
+                       "patch " + pn + ": mapped " + key + " " + f + " (sampling another field) is not supported yet");
+        }
+    }
+    setAverage_ = d.getOrDefault<bool>("setAverage", false);
+    if (d.found("average")) {
+        const std::vector<T> a = readPatchValues<T>(d, "average", 1);
+        if (!a.empty()) average_ = a[0];
+    } else if (setAverage_) {
+        throw std::runtime_error("patch " + pn + ": mapped with setAverage needs average");
+    }
+    sampleCells_.assign(p.mapping.sampleCells);
+    area_ = patchArea(ctx, patchi);
+}
+
+template <class T>
+void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
+    const label n = this->size_;
+    if (!args.internal || (n == 0 && !(setAverage_ && parallel::active()))) return;
+    T* rv = this->refValue().data();
+    if (n > 0) gatherKernel(n, sampleCells_.data(), static_cast<const T*>(args.internal), rv);
+    if (!setAverage_) return;
+    // mappedPatchFieldBase::mappedField: scale to the target mean, or shift
+    // when the current mean is far from it.
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    constexpr int nc = FieldTraits<T>::nComponents;
+    T mean = FieldTraits<T>::uniform(0);
+    for (int c = 0; c < nc; ++c) {
+        const scalar s =
+            n == 0 ? scalar(0)
+                   : parallel_sum<scalar>(
+                         n, VELA_LAMBDA(label i) { return m.magSf[start + i] * FieldTraits<T>::cmpt(rv[i], c); });
+        setCmpt(mean, c, parallel::sum(s) / area_);
+    }
+    const scalar magAvg = magOf(average_), magMean = magOf(mean);
+    if (magMean / magAvg > scalar(0.5)) {
+        affineKernel(n, magAvg / magMean, FieldTraits<T>::uniform(0), rv);
+    } else {
+        affineKernel(n, scalar(1), average_ - mean, rv);
+    }
+}
+
 // ------------------------------------------------------ freestream U and p
 namespace {
 PatchFieldSpec<Vec3> freestreamVelocitySpec(const FvContext& ctx, label patchi, PatchFieldSpec<Vec3> s) {
@@ -740,6 +817,8 @@ template class UniformFixedValuePatchField<scalar>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;
 template class FixedMeanPatchField<Vec3>;
+template class MappedPatchField<scalar>;
+template class MappedPatchField<Vec3>;
 template class WedgePatchField<scalar>;
 template class WedgePatchField<Vec3>;
 template class WedgePatchField<Tensor>;
