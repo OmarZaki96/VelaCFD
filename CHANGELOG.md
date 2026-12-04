@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `constantHeatTransfer` fvOptions in `chtMultiRegionSimpleFoam` and
+  `chtMultiRegionFoam` cases: heat exchanged between the cells of two
+  regions (solid or fluid) that overlap in space, mapped with exact
+  cell-volume weights (`interpolationMethod cellVolumeWeight`), explicit
+  or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
+  (steady and transient, ~1e-13) and a solid block inside a fluid region
+  (~4e-9) in `tests/cht/cht_validation.sh`.
 - `interPhaseChangeFoam` cases: a liquid and its vapour with a VOF
   interface and cavitation mass transfer (`Kunz`, `Merkle`,
   `SchnerrSauer`) in the phase fraction and `p_rgh` equations, following

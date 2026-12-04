@@ -361,6 +361,132 @@ for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/sys
 for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
 cases+=("multiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
 
+# interRegion heat transfer (constantHeatTransfer) between regions that
+# overlap in space. boxSolid adds a one-block solid region (blockMesh
+# -region) with walls all round; frontAndBack is empty for a 2-D block.
+boxSolid() {  # case region "x0 y0 z0" "x1 y1 z1" "nx ny nz" kappa rho T0 empty|wall
+    local c=$1 r=$2 lo hi fbT=zeroGradient fbP="calculated; value uniform 1e5"
+    read -r -a lo <<<"$3"
+    read -r -a hi <<<"$4"
+    [ "$9" = empty ] && fbT=empty && fbP=empty
+    mkdir -p "$c/system/$r" "$c/constant/$r" "$c/0/$r"
+    cat > "$c/system/$r/blockMeshDict" <<EOF
+$H
+vertices ( (${lo[0]} ${lo[1]} ${lo[2]}) (${hi[0]} ${lo[1]} ${lo[2]}) (${hi[0]} ${hi[1]} ${lo[2]})
+  (${lo[0]} ${hi[1]} ${lo[2]}) (${lo[0]} ${lo[1]} ${hi[2]}) (${hi[0]} ${lo[1]} ${hi[2]})
+  (${hi[0]} ${hi[1]} ${hi[2]}) (${lo[0]} ${hi[1]} ${hi[2]}) );
+blocks ( hex (0 1 2 3 4 5 6 7) ($5) simpleGrading (1 1 1) );
+boundary ( minX { type wall; faces ((0 4 7 3)); } maxX { type wall; faces ((1 2 6 5)); }
+ bottom { type wall; faces ((0 1 5 4)); } top { type wall; faces ((3 7 6 2)); }
+ frontAndBack { type $9; faces ((0 3 2 1) (4 5 6 7)); } );
+EOF
+    (cd "$c" && blockMesh -region "$r" > "log.blockMesh.$r" 2>&1) || { echo "$c: blockMesh -region $r failed"; exit 1; }
+    cat > "$c/constant/$r/thermophysicalProperties" <<EOF
+$H
+thermoType { type heSolidThermo; mixture pureMixture; transport constIso; thermo hConst;
+  equationOfState rhoConst; specie specie; energy sensibleEnthalpy; }
+mixture { specie { molWeight 50; } transport { kappa $6; } thermodynamics { Hf 0; Cp 450; }
+  equationOfState { rho $7; } }
+EOF
+    cat > "$c/system/$r/fvSchemes" <<EOF
+$H
+ddtSchemes { default steadyState; } gradSchemes { default Gauss linear; } divSchemes { default none; }
+laplacianSchemes { default none; laplacian(alpha,h) Gauss linear corrected; }
+interpolationSchemes { default linear; } snGradSchemes { default corrected; }
+EOF
+    cat > "$c/system/$r/fvSolution" <<EOF
+$H
+solvers { "h(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; } }
+SIMPLE { nNonOrthogonalCorrectors 0; }
+PIMPLE { nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { h 0.7; } }
+EOF
+    cat > "$c/0/$r/T" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0]; internalField uniform $8;
+boundaryField { ".*" { type zeroGradient; } frontAndBack { type $fbT; } }
+EOF
+    cat > "$c/0/$r/p" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [1 -1 -2 0 0 0 0]; internalField uniform 1e5;
+boundaryField { ".*" { type calculated; value uniform 1e5; } frontAndBack { type $fbP; } }
+EOF
+}
+# The constantHeatTransfer pair: region $2 is the master (htc =
+# htcConst*AoV, fields of its start time), $3 the slave.
+heatTransferPair() {  # case master slave htcConst AoV semiImplicit
+    local c=$1 m=$2 s=$3
+    cat > "$c/0/$m/htcConst" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object htcConst; }
+dimensions [1 0 -3 -1 0 0 0]; internalField uniform $4;
+boundaryField { ".*" { type zeroGradient; } }
+EOF
+    cat > "$c/0/$m/AoV" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object AoV; }
+dimensions [0 -1 0 0 0 0 0]; internalField uniform $5;
+boundaryField { ".*" { type zeroGradient; } }
+EOF
+    cat >> "$c/constant/$m/fvOptions" <<EOF
+$H
+${m}To$s { type constantHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion $s; master true;
+  nbrModel ${s}To$m; fields (h); semiImplicit $6; }
+EOF
+    cat >> "$c/constant/$s/fvOptions" <<EOF
+$H
+${s}To$m { type constantHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion $m; master false;
+  nbrModel ${m}To$s; fields (h); semiImplicit $6; }
+EOF
+}
+irSolids() {  # case application regionOrder
+    local c=$1
+    rm -rf "$c" && mkdir -p "$c/system" "$c/constant" "$c/0"
+    cat > "$c/system/controlDict" <<EOF
+$H
+application $2; startFrom startTime; startTime 0; stopAt endTime; endTime 20; deltaT 1;
+writeControl timeStep; writeInterval 20; purgeWrite 0; writeFormat ascii; writePrecision 15;
+writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
+EOF
+    printf '%s\n' "$H" > "$c/system/fvSolution"
+    printf '%s\n' "$H" > "$c/system/fvSchemes"
+    printf '%s\nregions ( fluid () solid (%s) );\n' "$H" "$3" > "$c/constant/regionProperties"
+    cp "$base/constant/g" "$c/constant/g"
+    boxSolid "$c" A "0 0 0" "1 1 0.1" "10 10 1" 10 8000 300 empty
+    boxSolid "$c" B "0.65 0.15 0" "1.25 0.75 0.1" "7 6 1" 50 8000 500 empty
+    cat > "$c/0/A/T" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object T; }
+dimensions [0 0 0 1 0 0 0]; internalField uniform 300;
+boundaryField { minX { type fixedValue; value uniform 300; } maxX { type fixedValue; value uniform 400; }
+  bottom { type zeroGradient; } top { type zeroGradient; } frontAndBack { type empty; } }
+EOF
+}
+htcCtl="0/B/htcConst internalField 1.001"
+c="$WORK/interRegionSolids"
+irSolids "$c" chtMultiRegionSimpleFoam "A B"
+heatTransferPair "$c" B A 10 200 no
+cases+=("interRegionSolids chtMultiRegionSimpleFoam 20 $htcCtl")
+# Transient, semi-implicit, slave solved first; part of B lies outside A.
+c="$WORK/interRegionTransient"
+irSolids "$c" chtMultiRegionFoam "B A"
+heatTransferPair "$c" B A 10 200 yes
+fd -entry endTime -set 2000 "$c/system/controlDict"
+fd -entry deltaT -set 50 "$c/system/controlDict"
+fd -entry writeInterval -set 40 "$c/system/controlDict"
+printf '%s\nPIMPLE { nOuterCorrectors 1; }\n' "$H" > "$c/system/fvSolution"
+for r in A B; do
+    fd -entry ddtSchemes/default -set Euler "$c/system/$r/fvSchemes"
+    fd -entry relaxationFactors -remove "$c/system/$r/fvSolution"
+done
+cases+=("interRegionTransient chtMultiRegionFoam 2000 $htcCtl")
+# A hot solid block (master) inside the hotRoom air (a fluid region).
+c="$WORK/interRegionFluid"
+newCase "$WORK/fluidRoom" "$c"
+printf '%s\nregions ( fluid (air) solid (block) );\n' "$H" > "$c/constant/regionProperties"
+boxSolid "$c" block "2.5 0.5 2.5" "6.5 2.5 6.5" "5 3 5" 20 100 600 wall
+fd -entry ddtSchemes/default -set Euler "$c/system/block/fvSchemes"
+fd -entry relaxationFactors -remove "$c/system/block/fvSolution"
+heatTransferPair "$c" block air 5 2 no
+cases+=("interRegionFluid chtMultiRegionFoam 20 0/block/htcConst internalField 1.001")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
