@@ -15,6 +15,7 @@
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
@@ -34,7 +35,9 @@ enum class Kind {
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
-    buoyantPimple
+    buoyantPimple,
+    chtSimple,
+    cht
 };
 
 struct Application {
@@ -58,6 +61,8 @@ const std::vector<Application> applications = {
      "transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES)"},
     {"buoyantSimpleFoam", Kind::buoyantSimple, "steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES)"},
     {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
@@ -153,6 +158,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
+            case Kind::chtSimple:
+                return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
+            case Kind::cht:
+                return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
         }
     }
     std::string when;

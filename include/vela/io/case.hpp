@@ -123,6 +123,10 @@ public:
     // Where the mesh and time directories live: the case root, or
     // <case>/processor<rank> in a decomposed (-parallel) run.
     const std::string& dataDir() const { return dataDir_; }
+    // Region of a multi-region case ("" for a single-region case) and its
+    // constant/ directory (constant/<region>).
+    const std::string& region() const { return region_; }
+    std::string constantDir() const { return region_.empty() ? dir_ + "/constant" : dir_ + "/constant/" + region_; }
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }

@@ -91,7 +91,8 @@ multi-region solver can drive them in its own order.
   thermocoupleTestCase, simpleCarSolarPanel) do not run.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
-- Multi-region (CHT) cases and baffles (circuitBoardCooling).
+- Fluid regions of multi-region (CHT) cases (solid regions run, see
+  [multi-region.md](multi-region.md)) and baffles (circuitBoardCooling).
 
 ## Validation
 

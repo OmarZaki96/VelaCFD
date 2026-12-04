@@ -12,6 +12,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
+| `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -22,8 +23,12 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 
 `vela` reads `application` from `system/controlDict` and runs the matching
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s, and `rhoSimpleFoam`, `rhoPimpleFoam` and
-`rhoCentralFoam` with the compressible solvers ([compressible.md](compressible.md)). Other applications stop with
+and `icoFoam` with `velaPimple`'s, `rhoSimpleFoam`, `rhoPimpleFoam` and
+`rhoCentralFoam` with the compressible solvers ([compressible.md](compressible.md)), and
+the buoyant and Boussinesq applications with the buoyant solvers
+([heat-transfer.md](heat-transfer.md)), and `chtMultiRegionSimpleFoam` and
+`chtMultiRegionFoam` with the multi-region solvers
+([multi-region.md](multi-region.md)). Other applications stop with
 `unsupported [application]` and the release they are planned for. `vela
 -help` lists the supported applications, turbulence models, boundary
 conditions, schemes and linear solvers.

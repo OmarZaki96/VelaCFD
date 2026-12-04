@@ -37,7 +37,7 @@ std::string word(const io::Dictionary& d, const char* key) { return d.get<std::s
 
 ThermoSettings readThermophysicalProperties(const io::Case& c) {
     ThermoSettings s;
-    s.file = c.dir() + "/constant/thermophysicalProperties";
+    s.file = c.constantDir() + "/thermophysicalProperties";
     if (!io::fileExists(s.file)) {
         io::refuse("thermophysicalProperties",
                    "constant/thermophysicalProperties not found; compressible solvers need it (OpenFOAM.org "
@@ -52,7 +52,8 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
         io::refuse("thermophysicalProperties",
                    s.file + ": " + what + " " + name + " is not implemented (supported: " + supported + ")");
     };
-    if (s.type != "hePsiThermo" && s.type != "heRhoThermo") refuseModel("type", s.type, "hePsiThermo, heRhoThermo");
+    if (s.type != "hePsiThermo" && s.type != "heRhoThermo" && s.type != "heSolidThermo")
+        refuseModel("type", s.type, "hePsiThermo, heRhoThermo, heSolidThermo");
     if (mixture != "pureMixture") refuseModel("mixture", mixture, "pureMixture");
     if (tt.found("properties"))
         refuseModel("properties", word(tt, "properties"), "the specie/thermo/transport form; liquidProperties later");
@@ -61,7 +62,19 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
     const std::string eos = word(tt, "equationOfState");
     const std::string specie = word(tt, "specie");
     const std::string energy = word(tt, "energy");
-    if (transport != "const" && transport != "sutherland") refuseModel("transport", transport, "const, sutherland");
+    const bool solid = s.type == "heSolidThermo";
+    if (solid) {
+        // Isotropic solid with constant properties (the multi-region
+        // tutorials' form).
+        if (transport != "constIso") refuseModel("transport", transport, "constIso for heSolidThermo");
+        if (word(tt, "thermo") != "hConst") refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
+        if (word(tt, "equationOfState") != "rhoConst")
+            refuseModel("equationOfState", word(tt, "equationOfState"), "rhoConst for heSolidThermo");
+        if (word(tt, "energy") != "sensibleEnthalpy")
+            refuseModel("energy", word(tt, "energy"), "sensibleEnthalpy for heSolidThermo");
+    } else if (transport != "const" && transport != "sutherland") {
+        refuseModel("transport", transport, "const, sutherland");
+    }
     if (thermo != "hConst" && thermo != "eConst") refuseModel("thermo", thermo, "hConst, eConst");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas")
         refuseModel("equationOfState", eos, "perfectGas, rhoConst, incompressiblePerfectGas");
@@ -91,7 +104,10 @@ ThermoSettings readThermophysicalProperties(const io::Case& c) {
     p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));
     p.Hf = static_cast<scalar>(td.get<double>("Hf"));
     const io::Dictionary& tr = mix.subDict("transport");
-    if (transport == "const") {
+    if (solid) {
+        p.transport = ThermoProperties::constIso;
+        p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+    } else if (transport == "const") {
         p.transport = ThermoProperties::constTransport;
         p.mu0 = static_cast<scalar>(tr.get<double>("mu"));
         p.rPr = static_cast<scalar>(1.0 / tr.get<double>("Pr"));
@@ -347,17 +363,15 @@ void FluidThermo::updateEnergyBoundaries() {
     // Tw.evaluate() of every energy patch, then the energy coefficients.
     T_->correctBoundaryConditions();
     const ThermoProperties tp = settings_.props;
-    const FvMeshView m = ctx_.mesh().view();
     const scalar* pb = p_.boundary().data();
     const scalar* Tb = T_->boundary().data();
-    const scalar* Tc = T_->internal().data();
     scalar* hb = he_->boundary().data();
     for (label i = 0; i < he_->nPatches(); ++i) {
         const int kind = heKind_[i];
         if (kind == heOther) continue;
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(he_->patchField(i));
         if (mp.size() == 0) continue;
-        const label s0 = mp.start(), b0 = mp.boundaryStart();
+        const label b0 = mp.boundaryStart();
         if (kind == heFixed) {
             // operator==(he(pw, Tw)): coefficients and face values.
             scalar* rv = mp.refValue().data();
@@ -370,16 +384,17 @@ void FluidThermo::updateEnergyBoundaries() {
             continue;
         }
         const auto& Tp = dynamic_cast<const fv::MixedPatchField<scalar>&>(T_->patchField(i));
-        // Cpv(pw, Tw) * dT/dn + deltaCoeffs * (he(pw, Tw) - he(pw, T_cell)),
-        // with dT/dn = T's gradient (zeroGradient: 0) or, for mixed, refGrad.
+        // Cpv(pw, Tw) * dT/dn, with dT/dn = T's gradient (zeroGradient: 0)
+        // or, for mixed, refGrad. OpenFOAM adds deltaCoeffs*(he(pw, Tw) -
+        // he(pw, Tw, faceCells)): the same temperature with the face cells'
+        // composition, which is zero for a pure mixture.
         scalar* rg = mp.refGrad().data();
         const bool mixed = kind == heMixed;
         const scalar* Trg = Tp.refGrad().data();
         parallel_for(
             mp.size(), VELA_LAMBDA(label k) {
-                const label f = s0 + k, b = b0 + k;
-                const scalar p = pb[b], Tw = Tb[b], TP = Tc[m.owner[f]];
-                rg[k] = tp.Cpv(p, Tw) * Trg[k] + m.deltaCoeffs[f] * (tp.HE(p, Tw) - tp.HE(p, TP));
+                const label b = b0 + k;
+                rg[k] = tp.Cpv(pb[b], Tb[b]) * Trg[k];
             });
         if (mixed) {
             mem::copyBackendToBackend(mp.valueFraction().data(), Tp.valueFraction().data(), mp.size() * sizeof(scalar));

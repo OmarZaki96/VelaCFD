@@ -129,6 +129,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/thermo/fluid_thermo.cpp
@@ -215,7 +216,8 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter velaRhoCentral)
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter velaRhoCentral
+               velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
     install(TARGETS ${_app} RUNTIME DESTINATION bin)

@@ -32,8 +32,9 @@ label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std:
 // (a point inside several ranks' cells goes to the sampling rank itself,
 // else to the lowest rank). Collective: every rank must call it. Returns
 // the name of a patch with a sample point in no rank's mesh, or "" when all
-// were found. Refuses sampling modes other than nearestCell and other
-// sample regions (io::refuse).
+// were found. Refuses sampling modes other than nearestCell (io::refuse).
+// Patches sampling another region are left without sample cells: the
+// multi-region solver couples them.
 std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region);
 
 }  // namespace vela
