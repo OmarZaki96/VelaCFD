@@ -187,8 +187,9 @@ std::vector<label> FunctionObject::selectPatches(const std::vector<std::string>&
         if (!any) throw std::runtime_error("function object " + name_ + ": no patch matches \"" + n + "\"");
     }
     std::vector<label> out;
+    // Empty patches have no faces in OpenFOAM (and no values here).
     for (std::size_t i = 0; i < sel.size(); ++i) {
-        if (sel[i]) out.push_back(static_cast<label>(i));
+        if (sel[i] && patches[i].type != "empty") out.push_back(static_cast<label>(i));
     }
     return out;
 }

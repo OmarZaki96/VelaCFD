@@ -126,6 +126,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
   30 iterations instead of 710 (OpenFOAM: 393). `VELA_GAMG_BLOCK_GS=0`
   restores multicolour sweeps.
+- Faces of `empty` patches (about half of all faces in a 2D case) are no
+  longer evaluated: empty patch conditions set no values or coefficients,
+  and face loops stop before a trailing empty patch (the usual blockMesh
+  layout). Patch function objects (forces, ...) skip empty patches, as
+  OpenFOAM, where they have no faces. Results are unchanged; on the CPU
+  backend `VELA_POISON_ALLOC=1` fills new memory with NaN to check that no
+  unset value is read.
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.

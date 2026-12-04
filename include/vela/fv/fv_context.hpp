@@ -25,6 +25,12 @@ struct FvView {
     // 1 for boundary faces that take part in the discretisation, 0 for
     // faces of "empty" patches (2D/1D cases), which OpenFOAM drops.
     const scalar* boundaryActive{nullptr};  // [nBoundaryFaces]
+    // Faces before the trailing run of empty-patch faces (all of them when
+    // the last patch is not empty). Face loops whose results are only read
+    // on non-empty faces stop here; in a 2D case with the empty patch last
+    // (the usual blockMesh layout) that is most of the boundary.
+    label nActiveFaces{0};
+    label nActiveBoundaryFaces{0};
     // Non-orthogonal correction vectors k = n - d * nonOrthDeltaCoeff
     // (zero on boundary faces, as OpenFOAM for non-coupled patches).
     const Vec3* corrVecs{nullptr};  // [nFaces]
@@ -124,6 +130,7 @@ private:
     std::shared_ptr<const parallel::ProcessorHalo> halo_;
     label haloOffset_ = 0;
     Array<scalar> boundaryActive_;
+    label nActiveBoundaryFaces_ = 0;
     Array<Vec3> corrVecs_;
     mutable Array<scalar> lsInvDd_;
     bool solveDir_[3] = {true, true, true};
