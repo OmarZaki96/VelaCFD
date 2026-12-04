@@ -136,6 +136,15 @@ private:
 // it, -2 if no processor does (outside the mesh). See field_functions.cpp.
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points);
 
+// A faceZone's faces in FvMesh numbering (empty faces and the higher-ranked
+// side of processor faces left out) and their flipMap signs (-1 flipped).
+struct ZoneFaces {
+    std::vector<label> faces;
+    std::vector<double> signs;
+};
+ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string& file, const std::string& scope,
+                      const std::string& what);
+
 // fieldMinMax: minimum and maximum of each field over the cells and the
 // boundary faces (not empty or processor patches), with their locations
 // (cell or face centres). `mode magnitude` (default) reports mag() of
@@ -828,6 +837,104 @@ private:
     io::DimensionSet dims_;
 };
 
+// blendingFactor: the blending factor of a field's convection scheme. None
+// of VelaCFD's schemes is blended (localBlended, CoBlended, ... are refused
+// by the solvers), so, as OpenFOAM v1912 for such schemes, the factor is 0
+// and every cell counts as "scheme 1".
+class BlendingFactor : public FunctionObject {
+public:
+    BlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "blendingFactor"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, scheme_;
+    std::unique_ptr<fv::volScalarField> result_;
+    io::DimensionSet dims_;
+    bool headerWritten_ = false;
+};
+
+// nearWallFields: copies of fields whose values on the selected patches are
+// the cellPoint-interpolated values a distance inside the domain, along the
+// inward face normal from each face centre (tracked through the cells).
+class NearWallFields : public FunctionObject {
+public:
+    NearWallFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "nearWallFields"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Pair {
+        std::string source, result;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::FieldData original;
+    };
+    std::vector<Pair> pairs_;
+    std::vector<label> patchIds_;
+    std::vector<label> bFaces_;  // boundary-array index of each sampled face
+    std::vector<label> cells_;
+    std::vector<CellPointInterpolation::Weights> weights_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+};
+
+// streamFunction: the 2-D stream function (point field, flux per unit
+// depth), walked over the mesh edges from the first point of the first
+// boundary face without flux (psi 0 there), as OpenFOAM v1912.
+class StreamFunction : public FunctionObject {
+public:
+    StreamFunction(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "streamFunction"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string phi_, result_;
+    Vec3 normal_{};  // the empty direction
+};
+
+// vtkWrite: the mesh and fields as VTK XML files (internal.vtu, one .vtp per
+// patch, .vtm blocks and a .vtm.series), laid out as OpenFOAM v1912.
+class VtkWrite : public FunctionObject {
+public:
+    VtkWrite(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "vtkWrite"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::vector<label> patches_;
+    bool ascii_ = false, internal_ = true, boundary_ = true, interpolate_ = false, writeIds_ = false;
+    int precision_ = 6;
+    // Cell shapes: VTK type and point list of each cell.
+    std::vector<std::uint8_t> types_;
+    std::vector<std::int32_t> conn_, offsets_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<std::pair<std::string, std::string>> series_;  // time, file
+};
+
+// surfaceDistance: the distance from cell and boundary face centres to the
+// nearest of the geometry surfaces (searchableBox, searchableSphere). As in
+// OpenFOAM v1912 every surfaceDistance object shares one "surfaceDistance"
+// field; calculateCells no leaves its cell values alone.
+class SurfaceDistance : public FunctionObject {
+public:
+    SurfaceDistance(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaceDistance"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::unique_ptr<fv::volScalarField> owned_;
+    fv::volScalarField* field_ = nullptr;
+    std::vector<scalar> cells_, faces_;
+    bool calculateCells_ = true;
+    io::DimensionSet dims_;
+};
+
 // timeActivatedFileUpdate: copies the timeVsFile entry whose time has been
 // reached onto fileToUpdate (at the start and after time steps).
 class TimeActivatedFileUpdate : public FunctionObject {
@@ -908,6 +1015,28 @@ private:
     std::vector<scalar> volumes_;
     io::DimensionSet dims_;
     bool headerWritten_ = false;
+};
+
+// fluxSummary: positive, negative, net and absolute flux through faceZones,
+// oriented by flipMap (faceZone) or by a direction (faceZoneAndDirection).
+class FluxSummary : public FunctionObject {
+public:
+    FluxSummary(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fluxSummary"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Zone {
+        std::string name;
+        std::vector<label> faces;
+        std::vector<double> signs;
+        Vec3 direction{};
+        bool hasDirection = false, headerWritten = false;
+        scalar area = 0;
+    };
+    double scaleFactor_ = 1;
+    std::vector<Zone> zones_;
 };
 
 }  // namespace vela::functionObjects

@@ -409,6 +409,7 @@ std::vector<std::string> availableTypes() {
                                   "Q",
                                   "abort",
                                   "add",
+                                  "blendingFactor",
                                   "components",
                                   "continuityError",
                                   "ddt",
@@ -422,6 +423,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "fluxSummary",
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
@@ -434,6 +436,7 @@ std::vector<std::string> availableTypes() {
                                   "mag",
                                   "magSqr",
                                   "momentum",
+                                  "nearWallFields",
                                   "pressure",
                                   "probes",
                                   "processorField",
@@ -448,7 +451,9 @@ std::vector<std::string> availableTypes() {
                                   "sets",
                                   "solverInfo",
                                   "streamLine",
+                                  "streamFunction",
                                   "subtract",
+                                  "surfaceDistance",
                                   "surfaceFieldValue",
                                   "surfaceInterpolate",
                                   "surfaces",
@@ -457,6 +462,7 @@ std::vector<std::string> availableTypes() {
                                   "turbulenceFields",
                                   "volFieldValue",
                                   "vorticity",
+                                  "vtkWrite",
                                   "wallHeatFlux",
                                   "wallShearStress",
                                   "writeCellCentres",
@@ -481,8 +487,14 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
+    if (type == "surfaceDistance") return std::make_unique<SurfaceDistance>(host, name, dict);
+    if (type == "blendingFactor") return std::make_unique<BlendingFactor>(host, name, dict);
+    if (type == "nearWallFields") return std::make_unique<NearWallFields>(host, name, dict);
+    if (type == "streamFunction") return std::make_unique<StreamFunction>(host, name, dict);
+    if (type == "vtkWrite") return std::make_unique<VtkWrite>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
     if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
+    if (type == "fluxSummary") return std::make_unique<FluxSummary>(host, name, dict);
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
     if (type == "removeRegisteredObject") return std::make_unique<RemoveRegisteredObject>(host, name, dict);

@@ -52,6 +52,8 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
+| `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
+| `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -589,6 +591,61 @@ from its first step. Other condition types are refused.
   cent (time as a number), as v1912. Boundary values are 0 on walls and 1
   elsewhere, as v1912 writes them. The kOmegaSST DES models are refused.
 
+## fluxSummary, surfaceDistance, blendingFactor, nearWallFields, streamFunction
+
+- `fluxSummary` (`mode faceZone` with `faceZones (...)`, or
+  `faceZoneAndDirection` with `faceZoneAndDirection ((zone (x y z)) ...)`;
+  `scaleFactor`, default 1; `tolerance`, default 0.8): `<zone>.dat` with the
+  zone's total area and the positive, negative, net and absolute flux of
+  `phi` (volumetric or mass), times `scaleFactor`. In faceZone mode faces
+  count with the zone's flip map; with a direction a face counts positive
+  when the cosine between its normal and the direction is above
+  `tolerance`, negative otherwise, as v1912. The time column is a plain
+  number. The cellZone and surface modes are refused.
+- `surfaceDistance` (`geometry { <name> { type searchableBox; min ...;
+  max ...; } <name> { type searchableSphere; centre ...; radius ...; } }`,
+  `calculateCells`, default yes): `surfaceDistance` field, the distance
+  from cell centres and boundary face centres to the nearest surface
+  (inside a box: to its nearest face). As v1912 every surfaceDistance
+  object shares that one field, and `calculateCells no` leaves the cell
+  values alone. Other geometry types are refused.
+- `blendingFactor` (`field`, `phi`, `result`): `blendingFactor(<field>)`
+  and `blendingFactor.dat` (cells using scheme 1, scheme 2 and blended).
+  None of VelaCFD's convection schemes is blended, so, as v1912 for such
+  schemes, the factor is 0 everywhere (zeroGradient patches) and every
+  cell counts as scheme 1; blended schemes (`localBlended`, `CoBlended`,
+  ...) are refused.
+- `nearWallFields` (`fields ((U UNear) ...)`, `patches`, `distance`):
+  copies of the fields whose values on the selected patches (written as
+  `calculated`) are the cellPoint values at `distance` inside the domain
+  along the inward face normal from each face centre, tracked through the
+  cells and stopped at the boundary; other patches keep the source field's
+  conditions, as v1912. Serial runs only.
+- `streamFunction` (`phi`, `result`): the 2-D stream function, a
+  `pointScalarField` with the dimensions of `phi` (flux per unit depth):
+  zero at the first point of the first boundary face without flux, and
+  changing by the flux of each face along the mesh edges, as v1912. Needs
+  a 2-D mesh (an `empty` direction); serial runs only.
+
+## vtkWrite
+
+`vtkWrite` (`fields`, `format` binary or ascii, `internal` and `boundary`
+yes/no, `patches`, `interpolate`, `writeIds`, `precision`, default the
+controlDict `writePrecision`) writes the cells and the patches as VTK XML
+files, laid out as OpenFOAM v1912:
+`postProcessing/<name>/<case>_<time index>.vtm` (time index as eight
+digits) referring to `<case>_<index>/internal.vtu` and
+`<case>_<index>/boundary/<patch>.vtp`, with `boundary.vtm` next to them and
+`<case>.vtm.series` listing the times written by the run. Data are Float32
+(points, cell values; point values with `interpolate yes`, cellPoint
+weights inside and inverse-distance face-to-point weights on the patches),
+Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
+vector fields, each sorted by name. In `-postProcess` the time index is
+the one in `<time>/uniform/time`, else the position in the list of times.
+Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
+the vertex order OpenFOAM uses; polyhedral cells, field name patterns, the
+legacy format and parallel runs are refused.
+
 ## writeObjects
 
 Writes the listed `objects` at write times. A field already in the time
@@ -668,6 +725,9 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
+| pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
+| pitzDaily (-postProcess) | surfaceDistance (box and spheres, two objects), blendingFactor, nearWallFields, streamFunction | 1e-12 |
+| pitzDaily (-postProcess) | vtkWrite (ascii with point data and ids, binary, patch selection; connectivity, points and values) | identical |
 | squareBend (rhoSimpleFoam, k-epsilon, coarsened) | the tutorial's own function objects: derivedFields, surfaces (dictionary form, surfaceFormat none, stored planes with bounds, one along cell faces), surfaceFieldValue on them (areaNormalIntegrate, uniformity, weighted operations with T and rhoU), isentropic pressure | 1.3e-11 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this

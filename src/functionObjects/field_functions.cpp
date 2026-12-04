@@ -354,6 +354,50 @@ void FieldMinMax::write() {
     if (log_) log << "\n";
 }
 
+// ============================================================== faceZone faces
+
+ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string& file, const std::string& scope,
+                      const std::string& what) {
+    // PolyMesh face labels as FvMesh faces (boundary faces of a processor
+    // shift by its coupled faces); empty faces left out; flipMap as -1.
+    const fv::FvContext& ctx = host.context();
+    ZoneFaces out;
+    const PolyMesh& pm = host.polyMesh();
+    for (std::size_t k = 0; k < zone.labels.size(); ++k) {
+        const label f = zone.labels[k];
+        label fv = f;
+        if (f >= pm.nInternalFaces()) {
+            for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                const Patch& pp = pm.patches[pi];
+                if (f < pp.start || f >= pp.start + pp.size) continue;
+                if (pp.type == "empty") fv = -1;
+                const label patchi = static_cast<label>(pi);
+                if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
+                    // Counted once, as OpenFOAM v1912's decomposed run
+                    // does: by the lower-ranked processor, whose flipMap
+                    // keeps the zone's orientation (matched black-box).
+                    const auto& np = ctx.mesh().couplings().patchNeighbProc;
+                    if (pi < np.size() && np[pi] > parallel::myRank()) {
+                        fv = ctx.mesh().coupledFace(patchi, f - pp.start);
+                    } else {
+                        fv = -1;
+                    }
+                } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
+                    io::notices().approximated(file, scope + "/name",
+                                               what + ": faceZone faces on cyclic patches are left out");
+                    fv = -1;
+                } else if (fv >= 0) {
+                    fv = ctx.patches()[pi].start + (f - pp.start);
+                }
+            }
+        }
+        if (fv < 0) continue;
+        out.faces.push_back(fv);
+        out.signs.push_back(k < zone.flipMap.size() && zone.flipMap[k] ? -1.0 : 1.0);
+    }
+    return out;
+}
+
 // ============================================================== point location
 
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) {
@@ -781,39 +825,11 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             if (z.name == regionName) zone = &z;
         }
         if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
-        const PolyMesh& pm = host.polyMesh();
-        for (std::size_t k = 0; k < zone->labels.size(); ++k) {
-            const label f = zone->labels[k];
-            label fv = f;
-            if (f >= pm.nInternalFaces()) {
-                for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
-                    const Patch& pp = pm.patches[pi];
-                    if (f < pp.start || f >= pp.start + pp.size) continue;
-                    if (pp.type == "empty") fv = -1;
-                    const label patchi = static_cast<label>(pi);
-                    if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
-                        // Counted once, as OpenFOAM v1912's decomposed run
-                        // does: by the lower-ranked processor, whose flipMap
-                        // keeps the zone's orientation (matched black-box).
-                        const auto& np = ctx.mesh().couplings().patchNeighbProc;
-                        if (pi < np.size() && np[pi] > parallel::myRank()) {
-                            fv = ctx.mesh().coupledFace(patchi, f - pp.start);
-                        } else {
-                            fv = -1;
-                        }
-                    } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
-                        io::notices().approximated(file, scope + "/name",
-                                                   "surfaceFieldValue: faceZone faces on cyclic patches are "
-                                                   "left out");
-                        fv = -1;
-                    } else if (fv >= 0) {
-                        fv = ctx.patches()[pi].start + (f - pp.start);
-                    }
-                }
-            }
-            if (fv < 0) continue;
+        const ZoneFaces zf = zoneFvFaces(host, *zone, file, scope, "surfaceFieldValue");
+        for (std::size_t k = 0; k < zf.faces.size(); ++k) {
+            const label fv = zf.faces[k];
             zoneFaces_.push_back(fv);
-            zoneSign_.push_back(k < zone->flipMap.size() && zone->flipMap[k] ? -1.0 : 1.0);
+            zoneSign_.push_back(zf.signs[k]);
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(fv)];
             magSf_.push_back(mag(Sf));
             Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});

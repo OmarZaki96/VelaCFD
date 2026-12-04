@@ -291,6 +291,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proudmanAcousticPower`, `DESModelRegions` and `removeRegisteredObject`
   function objects, validated against OpenFOAM v1912; runTimeControl and
   abort now stop every solver.
+- `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`,
+  `streamFunction` and `vtkWrite` function objects, validated against
+  OpenFOAM v1912 (fluxSummary tables and vtkWrite files identical).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -460,6 +463,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `-postProcess` takes each time's index from `<time>/uniform/time` (else its
+  position in the list of times), as OpenFOAM; it counted the processed times.
 - Turbulence models overwrote `fixedValue` patches of `nut` with the model
   value; they now keep their own values, as OpenFOAM (only `calculated`
   and wall-function patches take the model value).

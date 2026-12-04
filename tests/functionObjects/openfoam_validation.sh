@@ -668,7 +668,9 @@ fi
 # --- pitzDaily -postProcess: limitFields (in place, written back), reference
 # (sampled with cell and cellPoint; v1912 ignores refValue), momentum,
 # fieldCoordinateSystemTransform, processorField, removeRegisteredObject,
-# proudmanAcousticPower.
+# proudmanAcousticPower, fluxSummary (faceZone flip maps, directions),
+# surfaceDistance (two objects share one field), blendingFactor,
+# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary).
 pm="$WORK/pitzDailyMod"
 newCase "$WORK/pitzDaily" "$pm"
 for t in 5 10; do mkdir -p "$pm/$t" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/$t/$f" "$pm/$t/"; done; done
@@ -685,16 +687,34 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ct { type fieldCoordinateSystemTransform; libs ("libfieldFunctionObjects.so"); fields (U p); coordinateSystem { origin (0 0 0); rotation { type axesRotation; e1 (1 1 0); e2 (-1 1 0); } } }
     pf { type processorField; libs ("libfieldFunctionObjects.so"); }
     rr { type removeRegisteredObject; libs ("libfieldFunctionObjects.so"); objects (nut); }
-    pa { type proudmanAcousticPower; libs ("libfieldFunctionObjects.so"); rhoInf 1.2; aRef 340; alphaEps 0.1; }'
+    pa { type proudmanAcousticPower; libs ("libfieldFunctionObjects.so"); rhoInf 1.2; aRef 340; alphaEps 0.1; }
+    fs1 { type fluxSummary; libs ("libfieldFunctionObjects.so"); mode faceZone; faceZones (fz1 fz2 fz3); scaleFactor 2; }
+    fs2 { type fluxSummary; libs ("libfieldFunctionObjects.so"); mode faceZoneAndDirection; faceZoneAndDirection ((fz1 (1 0 0)) (fz2 (-1 0 0)) (fz3 (1 1 0))); }
+    fs3 { type fluxSummary; libs ("libfieldFunctionObjects.so"); mode faceZoneAndDirection; faceZoneAndDirection ((fz3 (0 1 0.3))); tolerance 0.7; }
+    sd1 { type surfaceDistance; libs ("libfieldFunctionObjects.so"); geometry { s1 { type searchableSphere; centre (0.05 0 0); radius 0.02; } box { type searchableBox; min (0 -0.01 -1); max (0.1 0.01 1); } } }
+    sd2 { type surfaceDistance; libs ("libfieldFunctionObjects.so"); geometry { s2 { type searchableSphere; centre (0.2 0.01 0); radius 0.03; } } calculateCells no; }
+    bk { type blendingFactor; libs ("libfieldFunctionObjects.so"); field k; }
+    bu { type blendingFactor; libs ("libfieldFunctionObjects.so"); field U; result bU; }
+    nw { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((U UNear) (p pNear)); patches (lowerWall); distance 0.002; }
+    nw2 { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((k kN)); patches ("(upper|lower)Wall" outlet); distance 0.01; }
+    sf { type streamFunction; libs ("libfieldFunctionObjects.so"); }
+    vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p k); format ascii; interpolate yes; writeIds yes; }
+    vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p UNear); internal false; patches (inlet "(upper|lower)Wall"); }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
 echo "== pitzDaily limitFields, reference, momentum (-postProcess)"
 if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vela/log.vela" 2>&1; then
     python3 "$HERE/compare_postprocessing.py" "${pm}_vela" "$pm" 1e-9 --time 10 \
         --patch-fields p U k 'reference(p)' 'reference(U)' pr 'reference(k)' UL U:Transformed p:Transformed \
-        processorID pa:P_A pa:L_P || fail=1
+        processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN || fail=1
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
-        'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P || fail=1
+        'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
+        streamFunction || fail=1
+    for d in vtk1 vtk2; do
+        echo "  vtkWrite $d:"
+        python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
+            fail=1
+    done
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
 fi
