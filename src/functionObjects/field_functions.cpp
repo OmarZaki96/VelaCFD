@@ -1052,6 +1052,8 @@ void SurfaceFieldValue::write() {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
     }
+    results_.clear();
+    for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.nc)});
     file.time(host_.timeName());
     for (const auto& o : outs) {
         if (o.nc == 1) {
