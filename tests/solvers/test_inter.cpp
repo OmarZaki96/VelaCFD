@@ -77,7 +77,10 @@ void writeTank(const std::string& c, bool open, double level, double columnWidth
                   "div(phirb,alpha) Gauss linear; div(((rho*nuEff)*dev2(T(grad(U))))) Gauss linear; }\n"
                   "laplacianSchemes { default Gauss linear corrected; }\n"
                   "interpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n");
-    const std::string tol = vela::test::tol(1, 0) == 1 ? "1e-12" : "1e-6";
+    // alpha stays bounded only as far as the implicit (MULESCorr) predictor
+    // and the flux are converged: a tolerance of 1e-6 leaves alpha up to
+    // ~6e-4 above 1, so single precision also solves to 1e-8.
+    const std::string tol = vela::test::tol(1, 0) == 1 ? "1e-12" : "1e-8";
     writeText(c + "/system/fvSolution",
               header("dictionary", "system", "fvSolution") +
                   "solvers\n{\n"
