@@ -1318,7 +1318,7 @@ void GAMGHierarchy::updatePermuted(const LduMatrix& A) {
     const label nL = static_cast<label>(levels_.size());
     const label n = A.nCells();
     permuted_ = !mixed_ && nL > 1 && fuseStart_ > 0 && !dist::active() && A.addressing().nHalo() == 0 &&
-                A.sweepValues() && detail::colourOrdered(n);
+                A.sweepValues() && detail::colourOrderedGAMG(n);
     if (!permuted_) return;
     const Coloring& col = A.addressing().coloring();
     Level& l0 = *levels_[0];

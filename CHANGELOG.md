@@ -210,8 +210,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - smoothSolver, and GAMG on its finest level, work on colour-ordered
-  copies of their vectors from 65,536 cells on (`VELA_GS_PERMUTE_CELLS`, 0
-  disables), so each colour of a Gauss-Seidel sweep reads and writes
+  copies of their vectors from 65,536 cells on (`VELA_GS_PERMUTE_CELLS`
+  and `VELA_GAMG_PERMUTE_CELLS`, 0 disables), so each colour of a Gauss-Seidel sweep reads and writes
   consecutive memory; sums still run in cell order. Its residual
   pass keeps the row sums in registers, and a matrix builds its row-ordered
   and colour-ordered coefficient copies in one pass. GAMG's block-local

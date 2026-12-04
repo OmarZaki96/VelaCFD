@@ -819,7 +819,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const label n = A.nCells();
     const Coloring& col = A.addressing().coloring();
     const scalar* ev = A.sweepValues();
-    const bool permute = detail::colourOrdered(n) && ev && A.addressing().nHalo() == 0;
+    const bool permute = detail::colourOrderedSmoother(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
     Components P = C;
     if (permute) {
