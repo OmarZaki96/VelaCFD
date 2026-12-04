@@ -71,7 +71,7 @@ void RealizableKE::correctNut(const fv::volTensorField& gradU) {
                 v.boundaryActive[b] != 0 ? realizableCmu(A0, gb[b], kb[b], eb[b]) * kb[b] * kb[b] / eb[b] : scalar(0);
         });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

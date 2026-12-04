@@ -217,6 +217,10 @@ protected:
     // which VolField's old-time storage does not keep).
     Array<Vec3> UoldB_, UoldOldB_;
     Array<scalar> phiOld_, phiOldOld_;
+    // Per ghost: 0 on cyclicAMI faces, which get no ddtCorr
+    // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
+    Array<scalar> ddtCorrGhostMask_;
+    bool ddtCorrGhostMaskSet_ = false;
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_;
 

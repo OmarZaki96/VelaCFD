@@ -763,6 +763,52 @@ c21="$WORK/pipeCyclicAMIRefined"
 pipeCase "$c21" cyclicAMI refine
 cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# oscillatingInletACMI2D on a static mesh (staticFvMesh instead of the
+# moving inlet block): the cyclicACMI pair couples where the two sides
+# overlap and the uncovered part acts as the wall patch, with face areas
+# scaled by the overlap mask. Laminar and k-epsilon, 20 steps at the
+# tutorial's deltaT. p uses PCG: GAMG on the first step stalls at its
+# round-off floor in both codes, so its iteration paths differ.
+acmiCase() {  # dst model
+    local c=$1
+    newCase "$TUT/incompressible/pimpleFoam/RAS/oscillatingInletACMI2D" "$c"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh staticFvMesh;\n' \
+        > "$c/constant/dynamicMeshDict"
+    if [ "$2" = laminar ]; then fd -entry simulationType -set laminar "$c/constant/turbulenceProperties"; fi
+    cat > "$c/system/fvSolution" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    p { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }
+    pFinal { $p; }
+    "(U|k|epsilon)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }
+    "(U|k|epsilon)Final" { $U; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry endTime -set 0.1 "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet -constant > log.topoSet 2>&1 &&
+        createBaffles -overwrite > log.createBaffles 2>&1) || { echo "acmiCase $c: mesh generation failed"; exit 1; }
+    rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0"
+}
+acmiCase "$WORK/channelACMILaminar" laminar
+cases+=("channelACMILaminar pimpleFoam velaPimple 0.1 U p phi")
+acmiCase "$WORK/channelACMIKEpsilon" kEpsilon
+cases+=("channelACMIKEpsilon pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
+# The first step alone: the uncovered faces' share of the pressure matrix
+# diagonal changes it by about 4e-9 (relative), which later steps diffuse.
+acmiCase "$WORK/channelACMILaminarStep1" laminar
+fd -entry endTime -set 0.005 "$WORK/channelACMILaminarStep1/system/controlDict"
+fd -entry writeInterval -set 1 "$WORK/channelACMILaminarStep1/system/controlDict"
+cases+=("channelACMILaminarStep1 pimpleFoam velaPimple 0.005 U p phi")
+tolerance[channelACMILaminar]=1e-9
+tolerance[channelACMILaminarStep1]=1e-9
+tolerance[channelACMIKEpsilon]=1e-9
+
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
 # that the comparison runs on a developed, non-uniform flow: 10 steps.

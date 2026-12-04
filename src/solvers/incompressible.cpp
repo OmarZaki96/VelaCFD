@@ -812,6 +812,25 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             }
         }
         const scalar* fm = fixMask.data();
+        // cyclicAMI faces get no correction either (OpenFOAM's
+        // ddtCouplingCoeff is 0 on cyclicAMIFvPatch; cyclicACMIFvPatch is
+        // not one, so its faces keep it).
+        if (!ddtCorrGhostMaskSet_) {
+            ddtCorrGhostMaskSet_ = true;
+            const Couplings& cp = mesh_->couplings();
+            std::vector<scalar> gm(static_cast<std::size_t>(cp.nGhosts), scalar(1));
+            bool any = false;
+            for (std::size_t pi = 0; pi < polyMesh_->patches.size(); ++pi) {
+                const Patch& p = polyMesh_->patches[pi];
+                const label g0 = cp.patchGhostStart.empty() ? -1 : cp.patchGhostStart[pi];
+                if (g0 < 0 || p.type != "cyclicAMI") continue;
+                for (label i = 0; i < p.size; ++i) gm[static_cast<std::size_t>(g0 + i)] = 0;
+                any = any || p.size > 0;
+            }
+            if (any) ddtCorrGhostMask_.assign(gm);
+        }
+        const scalar* gmask = ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
+        const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
         std::unique_ptr<fv::surfaceScalarField> ddtCorr;
@@ -824,7 +843,10 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 // Coupling coefficient from the old-time flux mismatch.
                 const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
                 scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
-                if (f >= v.m.nInternalFaces) coeff *= fm[f - v.m.nInternalFaces];
+                if (f >= v.m.nInternalFaces)
+                    coeff *= fm[f - v.m.nInternalFaces];
+                else if (gmask && f >= nPolyIn)
+                    coeff *= gmask[f - nPolyIn];
                 scalar phiCorr = corrOld;
                 if (backward) {
                     const Vec3 uf = c0 * faceValue(v.m, uo, uob, f) - c00 * faceValue(v.m, uoo, uoob, f);

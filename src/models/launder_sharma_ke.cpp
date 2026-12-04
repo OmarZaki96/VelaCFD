@@ -72,7 +72,7 @@ void LaunderSharmaKE::correctNutLS() {
             nb[b] = Cmu * fMu * (kb[b] * kb[b]) / eb[b];
         });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

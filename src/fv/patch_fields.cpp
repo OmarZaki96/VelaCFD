@@ -421,7 +421,7 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 // ---------------------------------------------------------- factory
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
-           t == "cyclicAMI" || t == "processor" || t == "processorCyclic";
+           t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" || t == "processorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -443,6 +443,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "wedge",
             "cyclic",
             "cyclicAMI",
+            "cyclicACMI",
             "processor",
             "processorCyclic",
             "fixedFluxPressure",

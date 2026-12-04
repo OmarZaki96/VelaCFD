@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `cyclicACMI` patches (partly overlapping AMI pairs whose uncovered part
+  is a wall patch), with OpenFOAM v1912's area masks, weighted wall
+  functions on the non-overlap patch and decomposed runs that keep each
+  pair on one processor. Validated against OpenFOAM v1912 on
+  oscillatingInletACMI2D with a static mesh (laminar and k-epsilon, 20
+  steps, to 1e-9).
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -173,6 +179,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Turbulence models overwrote `fixedValue` patches of `nut` with the model
+  value; they now keep their own values, as OpenFOAM (only `calculated`
+  and wall-function patches take the model value).
+- `pressureInletOutletVelocity` counts as fixing the value, as OpenFOAM's
+  `directionMixed`, so its faces get no pressure-equation flux correction
+  (`ddtCorr`) in transient runs, and its face values are updated with the
+  inflow fraction before the momentum equation is assembled. Transient
+  results with this outlet condition changed by about 1e-8 (relative).
+- The pressure-equation flux correction is zero on `cyclicAMI` faces, as
+  OpenFOAM's `ddtCouplingCoeff`.
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,

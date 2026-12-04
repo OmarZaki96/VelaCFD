@@ -225,6 +225,24 @@ void EddyViscosity::fixPatchValues(fv::volScalarField& f, label patchi) {
     parallel_for(mp->size(), VELA_LAMBDA(label i) { rv[i] = b[i]; });
 }
 
+void EddyViscosity::fixNutPatchValues() {
+    for (label i = 0; i < nut_.nPatches(); ++i) {
+        const std::string& t = static_cast<std::size_t>(i) < nutData_.patches.size()
+                                   ? nutData_.patches[static_cast<std::size_t>(i)].type
+                                   : std::string();
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&nut_.patchField(i));
+        const bool userFixed = mp && mp->kind() == fv::MixedPatchField<scalar>::Kind::fixedValue &&
+                               t.find("WallFunction") == std::string::npos && t != "calculated" && !t.empty();
+        if (!userFixed) {
+            fixPatchValues(nut_, i);
+            continue;
+        }
+        const scalar* rv = mp->refValue().data();
+        scalar* b = nut_.boundary().data() + mp->boundaryStart();
+        parallel_for(mp->size(), VELA_LAMBDA(label j) { b[j] = rv[j]; });
+    }
+}
+
 void EddyViscosity::nutkWallFunction(const fv::volScalarField& k, const std::vector<label>& patches) {
     const FvMeshView m = k.context().mesh().view();
     const scalar* ki = k.internal().data();
@@ -522,7 +540,7 @@ void KEpsilon::correctNut() {
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
     // nut = ...; nut.correctBoundaryConditions().
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -543,6 +561,7 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
     const label* faces = wall_.wallFaces.data();
     scalar* ei = epsilon_.internal().data();
     scalar* g = G.data();
+    const scalar* fw = wall_.faceWeight.empty() ? nullptr : wall_.faceWeight.data();
     parallel_for(
         wall_.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -557,15 +576,18 @@ void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
                 eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
                 gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
             }
-            ei[c] = eps;
-            g[c] = gc;
+            applyWallFaceWeights(fw, faces, off[i], off[i + 1], eps, gc, ei[c], g[c]);
         });
-    // Wall-face values follow the cell values.
+    // Wall-face values follow the cell values (weighted faces only where
+    // they act).
     scalar* eb = epsilon_.boundary().data();
     for (label pi : epsWallPatches_) {
         const Patch& p = k_.context().patches()[pi];
         const label start = p.start, bstart = p.start - m.nInternalFaces;
-        parallel_for(p.size, VELA_LAMBDA(label i) { eb[bstart + i] = ei[m.owner[start + i]]; });
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) eb[bstart + i] = ei[m.owner[start + i]];
+            });
         fixPatchValues(epsilon_, pi);
     }
 }

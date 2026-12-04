@@ -100,7 +100,7 @@ void KEpsilonPhitF::correctNutPhitF() {
         v.nBoundaryFaces,
         VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * pb[b] * kb[b] * tb[b] : scalar(0); });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }

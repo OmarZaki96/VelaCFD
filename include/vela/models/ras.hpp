@@ -30,7 +30,40 @@ struct WallData {
     label nWallCells = 0;
     // 1 for cells in wallCells, else 0 (fvMatrix::setValues mask). [nCells]
     Array<scalar> wallCellMask;
+    // Weight of each boundary face's wall function, empty when all are 1:
+    // the nonOverlapPatch of a cyclicACMI only acts where it is not
+    // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
+    // manipulateMatrix). [nBoundaryFaces]
+    Array<scalar> faceWeight;
 };
+
+// OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
+// weighted face only acts above this weight.
+constexpr scalar wallFunctionWeightTolerance = 1e-5;
+
+// The wall-function values of a cell from the values v0, g0 accumulated
+// over its wall faces (corner-weighted) and its current values v, g: faces
+// of weight 1 set them, weighted faces (cyclicACMI nonOverlapPatch) blend
+// them in face order, as OpenFOAM's updateCoeffs / updateWeightedCoeffs in
+// patch order.
+VELA_HD inline void applyWallFaceWeights(const scalar* faceWeight, const label* faces, label j0, label j1, scalar v0,
+                                         scalar g0, scalar& v, scalar& g) {
+    if (!faceWeight) {
+        v = v0;
+        g = g0;
+        return;
+    }
+    for (label j = j0; j < j1; ++j) {
+        const scalar w = faceWeight[faces[j]];
+        if (w == scalar(1)) {
+            v = v0;
+            g = g0;
+        } else if (wallFunctionWeightTolerance < w) {
+            g = (scalar(1) - w) * g + w * g0;
+            v = (scalar(1) - w) * v + w * v0;
+        }
+    }
+}
 
 // Near-wall distance of every boundary face (host), as OpenFOAM
 // nearWallDist; 0 on faces of non-wall patches. [nBoundaryFaces]
@@ -109,6 +142,11 @@ public:
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).
     static void fixPatchValues(fv::volScalarField& f, label patchi);
+    // After nut = f(k, ...) on all faces: wall-function and calculated nut
+    // patches keep the new values (fixPatchValues); fixed-value patches of
+    // the nut file (fixedValue, uniformFixedValue, ...) keep their own value,
+    // since OpenFOAM's fixed-value patch fields ignore the assignment.
+    void fixNutPatchValues();
     // Boundary-face values of nut from nutkWallFunction on the given patches.
     void nutkWallFunction(const fv::volScalarField& k, const std::vector<label>& patches);
     // nutUBlendedWallFunction on one patch: u_tau from the blended

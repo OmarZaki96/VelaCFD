@@ -42,6 +42,12 @@ public:
     PressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     std::string type() const override { return "pressureInletOutletVelocity"; }
     bool initialValueFromFile() const override { return false; }
+    // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
+    // after the update (grad(U) in the stress) see the new value fraction.
+    bool valueSetOnUpdate() const override { return true; }
+    // As OpenFOAM's directionMixed: counts as fixing the value (no ddtCorr
+    // on its faces), although it accepts assignment.
+    bool fixesValue() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
     void valueInternalCoeffs(Vec3* out) const override;
