@@ -19,6 +19,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default `CrankNicolson 0.9` (~1.2e-7) and Crank-Nicolson momentum with
   Euler alpha (~4e-8).
 - The GPU test workflow can rent from RunPod (`provider: runpod`).
+- `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
+  function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
+  the walls).
+- `forces`, `forceCoeffs` and `scalarTransport` function objects in the
+  compressible solvers (pressure in Pa with the compressible viscous
+  stress; the scalar carried by the mass flux with `ddt(rho, s)` and
+  D = alphaD mu + alphaDt rho nut), validated against OpenFOAM v1912 on the
+  cavity, laminar and kOmegaSST (~1e-7).
+- `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
+  the incompressible and compressible solvers; validated against OpenFOAM
+  v1912 on squareBend with a p0 ramp.
+- `flowRateInletVelocity` with `massFlowRate` in `rhoSimpleFoam` and
+  `rhoPimpleFoam` cases: the flow rate is divided by the patch sum of the
+  density field (`rho` entry, default rho), with a uniform or extrapolated
+  profile; validated against OpenFOAM v1912 on squareBend (~2e-8).
+- Compressible solvers: `totalPressure` on the pressure (density, psi and
+  isentropic forms) and the `rhoConst` and `incompressiblePerfectGas`
+  equations of state with `heRhoThermo`, validated against OpenFOAM v1912.
+- All RAS and LES models with compressible flow (rhoSimpleFoam,
+  rhoPimpleFoam): RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f,
+  kEpsilonPhitF, kOmega, kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras,
+  Smagorinsky, WALE, kEqn and the Spalart-Allmaras and k-omega SST DES
+  variants, each validated against OpenFOAM v1912 with a must-fail control.
 - fvOptions in `interFoam` cases, applied to the momentum equation in the
   density-weighted form `fvOptions(rho, U)`. Porosity and momentum sources
   match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused
@@ -234,6 +258,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fewer host waits per time step in transient solvers: the Courant
+  number, continuity errors and the interFoam phase-fraction log each take
+  one reduction instead of two to six, the Courant number is no longer
+  computed twice per step for `adjustTimeStep`, and every linear solver
+  computes its normalisation factor and initial residual in one reduction.
+  About 24 fewer host waits per interFoam step. Results are bit-identical.
+- smoothSolver works on colour-ordered copies of its vectors from 65,536
+  cells on (`VELA_GS_PERMUTE_CELLS`, 0 disables), so each colour of a
+  Gauss-Seidel sweep reads and writes consecutive memory; its residual sums
+  still run in cell order. Its residual pass keeps the row sums in
+  registers, and a matrix builds its row-ordered and colour-ordered
+  coefficient copies in one pass. Results are bit-identical.
 - GAMG smooths its coarse levels block-locally: one GPU kernel per sweep
   instead of one per colour (about 6). With face-area agglomeration and the
   level sweeps, the 1M-cell pitzDaily case needs 392 pressure V-cycles over
@@ -301,6 +337,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   back to the 1e-6 tolerance (fields agree to ~1e-12) and the approximation
   notice is gone.
 
+- `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
+  model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,
+  0.22 for v2f and kEpsilonPhitF), instead of the condition's own entry.
+- kOmegaSSTLM uses the cell viscosity, not a constant one.
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.

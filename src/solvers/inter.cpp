@@ -499,18 +499,33 @@ void InterSolver::logPhaseFraction() {
     const scalar* a = alpha1_->internal().data();
     const scalar* ab = alpha1_->boundary().data();
     const scalar* act = v.boundaryActive;
-    scalar s[2] = {parallel_sum<scalar>(
-                       nc, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }),
-                   parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; })};
-    parallel::sum(s, 2);
-    // min/max over cells and (non-empty) boundary faces, as OpenFOAM's
-    // min(volField).
+    // Sums, max and -min over cells in one reduction, then max and -min
+    // over (non-empty) boundary faces, as OpenFOAM's min(volField); the
+    // same values as separate reductions.
     const scalar big = std::numeric_limits<scalar>::max();
-    scalar mx = parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, -big);
-    scalar mn = -parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -a[c]; }, -big);
+    const SumsMaxes<2> cr = parallel_sum<SumsMaxes<2>>(
+        nc, VELA_LAMBDA(label c) {
+            SumsMaxes<2> e;
+            e.v[0] = a[c] * v.m.V[c];
+            e.v[1] = v.m.V[c];
+            e.v[2] = a[c];
+            e.v[3] = -a[c];
+            return e;
+        });
+    scalar s[2] = {cr.v[0], cr.v[1]};
+    parallel::sum(s, 2);
+    scalar mx = nc > 0 ? cr.v[2] : -big;
+    scalar mn = nc > 0 ? -cr.v[3] : big;
     if (nb > 0) {
-        mx = maxS(mx, parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return act[b] != 0 ? ab[b] : -big; }, -big));
-        mn = minS(mn, -parallel_max<scalar>(nb, VELA_LAMBDA(label b) { return act[b] != 0 ? -ab[b] : -big; }, -big));
+        const SumsMaxes<0> br = parallel_sum<SumsMaxes<0>>(
+            nb, VELA_LAMBDA(label b) {
+                SumsMaxes<0> e;
+                e.v[0] = act[b] != 0 ? ab[b] : -big;
+                e.v[1] = act[b] != 0 ? -ab[b] : -big;
+                return e;
+            });
+        mx = maxS(mx, br.v[0]);
+        mn = minS(mn, -br.v[1]);
     }
     mx = parallel::max(mx);
     mn = -parallel::max(-mn);
@@ -1030,11 +1045,15 @@ void InterSolver::continuityErrors() {
     const label nc = ctx_->nCells();
     const auto contErr = fv::fvc::div(*phi_);
     const scalar* ce = contErr.internal().data();
-    scalar sums[3] = {parallel_sum<scalar>(
-                          nc, VELA_LAMBDA(label c) { return v.m.V[c]; }),
-                      parallel_sum<scalar>(
-                          nc, VELA_LAMBDA(label c) { return v.m.V[c] * absS(ce[c]); }),
-                      parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * ce[c]; })};
+    const SumsMaxes<3> r = parallel_sum<SumsMaxes<3>>(
+        nc, VELA_LAMBDA(label c) {
+            SumsMaxes<3> t;
+            t.v[0] = v.m.V[c];
+            t.v[1] = v.m.V[c] * absS(ce[c]);
+            t.v[2] = v.m.V[c] * ce[c];
+            return t;
+        });
+    scalar sums[3] = {r.v[0], r.v[1], r.v[2]};
     parallel::sum(sums, 3);
     const scalar dt = static_cast<scalar>(time_->deltaT());
     const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
@@ -1294,9 +1313,8 @@ void InterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const scalar* phi = phi_->values().data();
     const scalar* a = alpha1_->internal().data();
-    Array<scalar> sumPhi(ctx_->nCells());
-    scalar* sp = sumPhi.data();
-    parallel_for(
+    // One reduction for the two sums and the maximum (same values).
+    const SumsMaxes<2> q = parallel_sum<SumsMaxes<2>>(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
@@ -1305,27 +1323,27 @@ void InterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {
             }
             const scalar near =
                 (a[c] - scalar(0.01) >= 0 ? scalar(1) : scalar(0)) * (scalar(0.99) - a[c] >= 0 ? scalar(1) : scalar(0));
-            sp[c] = near * s;
+            const scalar ns = near * s;
+            SumsMaxes<2> e;
+            e.v[0] = ns;
+            e.v[1] = v.m.V[c];
+            e.v[2] = ns / v.m.V[c];
+            return e;
         });
-    const scalar* cs = sumPhi.data();
-    const scalar mx =
-        parallel::max(parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0)));
-    scalar sums[2] = {linalg::sum(sumPhi.cspan()),
-                      parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+    const scalar mx = parallel::max(q.v[2] > 0 ? q.v[2] : scalar(0));
+    scalar sums[2] = {q.v[0], q.v[1]};
     parallel::sum(sums, 2);
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
     meanCo = scalar(0.5) * (sums[0] / sums[1]) * dt;
 }
 
-void InterSolver::setDeltaT(bool initial) {
+void InterSolver::setDeltaT(bool initial, scalar co, scalar aCo) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
-    scalar mean = 0, co = 0;
-    courantNumber(mean, co);
     const double dt = time_->deltaT();
     if (initial) {
         if (time_->timeIndex() == 0 && co > kSmall)
@@ -1333,8 +1351,6 @@ void InterSolver::setDeltaT(bool initial) {
         return;
     }
     const double maxAlphaCo = c.dict.get<double>("maxAlphaCo");
-    scalar aMean = 0, aCo = 0;
-    alphaCourantNumber(aMean, aCo);
     const double maxFact = std::min(maxCo / (co + 1e-15), maxAlphaCo / (aCo + 1e-15));
     const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
     time_->setDeltaT(std::min(fact * dt, maxDeltaT));
@@ -1509,7 +1525,7 @@ int InterSolver::run() {
     if (!lts_) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(true);
+        setDeltaT(true, co, 0);
     }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
@@ -1536,7 +1552,7 @@ int InterSolver::run() {
         scalar am = 0, ac = 0;
         alphaCourantNumber(am, ac);
         log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
-        setDeltaT(false);
+        setDeltaT(false, co, ac);
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());

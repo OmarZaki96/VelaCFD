@@ -3,6 +3,8 @@
 // Internal helpers for linalg sources (not installed).
 #pragma once
 
+#include <cstdlib>
+
 #include "vela/core/config.hpp"
 #include "vela/core/memory.hpp"
 
@@ -21,6 +23,18 @@ inline Span<const T> cspan(const Array<T>& a) {
 template <class T>
 inline Span<const T> cspan(Span<T> s) {
     return Span<const T>(s.data(), s.size());
+}
+
+// smoothSolver works on colour-ordered copies of its vectors (entry p is
+// cell Coloring::cells[p]) from this many cells on (VELA_GS_PERMUTE_CELLS,
+// 0 disables); below, the extra copies cost more than coalescing saves.
+inline label envCells(const char* name, label dflt) {
+    const char* e = std::getenv(name);
+    return e ? static_cast<label>(std::atol(e)) : dflt;
+}
+inline bool colourOrderedSmoother(label nCells) {
+    static const label t = envCells("VELA_GS_PERMUTE_CELLS", 65536);
+    return t > 0 && nCells >= t;
 }
 
 constexpr scalar vSmall = 1e-300;

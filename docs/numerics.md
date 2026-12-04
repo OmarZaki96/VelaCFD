@@ -70,14 +70,17 @@ OpenFOAM v1912 unless noted:
 
 - `uniformFixedValue` with a Function1 `uniformValue` (constant, table,
   polynomial, sine, square, ramps; `fv/function1.hpp`).
-- `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate` (with
-  `rhoInlet`), as a Function1 of time, optional `extrapolateProfile`.
+- `flowRateInletVelocity`: `volumetricFlowRate` or `massFlowRate`, as a
+  Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
+  the density field named by `rho` (default rho) in the compressible
+  solvers, else the constant `rhoInlet`.
 - `surfaceNormalFixedValue`: `refValue` along the face normal, optional
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
-  (kinematic form; the compressible `psi` form is refused).
+  (kinematic form; compressible forms in docs/compressible.md).
+  `uniformTotalPressure` is the same with `p0` a Function1 of time.
 - `fixedMean`: zero-gradient profile shifted (or scaled) to `meanValue`.
 - `mapped` on `mappedPatch`/`mappedWall` patches (recycling inlets): the
   field in the cells containing the face centres moved by the patch offset

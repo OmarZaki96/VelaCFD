@@ -177,6 +177,9 @@ public:
     }
     bool compressible() const override { return s_.compressible_; }
     const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
+    const fv::volScalarField* rho() const override { return s_.densityField(); }
+    const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
@@ -724,24 +727,25 @@ void IncompressibleSolver::storePrevIter() {
 }
 
 void IncompressibleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
+    // sum |phi| per cell, its sum, the volume and max(sum |phi| / V) in one
+    // reduction (same values as three separate ones).
     const fv::FvView v = ctx_->view();
     const scalar* phi = phi_->values().data();
-    Array<scalar> sumPhi(ctx_->nCells());
-    scalar* sp = sumPhi.data();
-    parallel_for(
+    const SumsMaxes<2> r = parallel_sum<SumsMaxes<2>>(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label f = v.m.cellFaces[k];
                 s += v.active(f) * absS(phi[f]);
             }
-            sp[c] = s;
+            SumsMaxes<2> t;
+            t.v[0] = s;
+            t.v[1] = v.m.V[c];
+            t.v[2] = s / v.m.V[c];
+            return t;
         });
-    const scalar* cs = sumPhi.data();
-    const scalar mx =
-        parallel::max(parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0)));
-    scalar sums[2] = {linalg::sum(sumPhi.cspan()),
-                      parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+    const scalar mx = parallel::max(r.v[2] > 0 ? r.v[2] : scalar(0));
+    scalar sums[2] = {r.v[0], r.v[1]};
     parallel::sum(sums, 2);
     const scalar sumS = sums[0], sumV = sums[1];
     const scalar dt = static_cast<scalar>(time_->deltaT());
@@ -1018,11 +1022,15 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     {
         const auto contErr = fv::fvc::div(*phi_);
         const scalar* ce = contErr.internal().data();
-        scalar sums[3] = {parallel_sum<scalar>(
-                              nc, VELA_LAMBDA(label c) { return v.m.V[c]; }),
-                          parallel_sum<scalar>(
-                              nc, VELA_LAMBDA(label c) { return v.m.V[c] * absS(ce[c]); }),
-                          parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c] * ce[c]; })};
+        const SumsMaxes<3> r = parallel_sum<SumsMaxes<3>>(
+            nc, VELA_LAMBDA(label c) {
+                SumsMaxes<3> t;
+                t.v[0] = v.m.V[c];
+                t.v[1] = v.m.V[c] * absS(ce[c]);
+                t.v[2] = v.m.V[c] * ce[c];
+                return t;
+            });
+        scalar sums[3] = {r.v[0], r.v[1], r.v[2]};
         parallel::sum(sums, 3);
         const scalar sumV = sums[0], sumLocal = sums[1], global = sums[2];
         const scalar dt = static_cast<scalar>(time_->deltaT());

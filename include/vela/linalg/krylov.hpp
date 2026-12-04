@@ -60,6 +60,7 @@ private:
                    const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
                    const std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
     Array<scalar> r_, tmp_;
+    Array<scalar> perm_;  // colour-ordered smoother vectors (gsIterate)
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 

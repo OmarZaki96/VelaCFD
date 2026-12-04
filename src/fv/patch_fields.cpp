@@ -548,6 +548,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "processorCyclic",
             "fixedFluxPressure",
             "totalPressure",
+            "uniformTotalPressure",
             "pressureInletOutletVelocity",
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
@@ -661,7 +662,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "epsilonWallFunction" ||
         t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
-        t == "compressible::alphatWallFunction") {
+        t == "compressible::alphatWallFunction" || t == "compressible::alphatJayatillekeWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
@@ -686,6 +687,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if constexpr (std::is_same_v<T, scalar>) {
         using TI = TurbulentInletPatchField;
         if (t == "totalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec);
+        if (t == "uniformTotalPressure") return std::make_unique<TotalPressurePatchField>(ctx, patchi, spec, true);
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
@@ -696,10 +698,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "turbulentMixingLengthFrequencyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::mixingLengthOmega, spec);
     } else {
-        if (t == "totalPressure" || t == "freestreamPressure" || t == "constantAlphaContactAngle" ||
-            t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle" ||
-            t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
-            t == "turbulentMixingLengthFrequencyInlet")
+        if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
+            t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
+            t == "dynamicAlphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
+            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
