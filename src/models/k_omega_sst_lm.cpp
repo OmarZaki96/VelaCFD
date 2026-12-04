@@ -83,6 +83,16 @@ VELA_HD inline scalar reThetat0(scalar k, scalar Us, scalar dUsds, scalar nu, sc
 
 }  // namespace
 
+namespace {
+
+// A free function: nvcc cannot take a device lambda inside a constructor.
+void setZero(Array<scalar>& a) {
+    scalar* p = a.data();
+    parallel_for(a.size(), VELA_LAMBDA(label c) { p[c] = 0; });
+}
+
+}  // namespace
+
 KOmegaSSTLM::KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs)
     : KOmegaSST(mc, coeffs),
       ReThetat_(readModelField(mc, "ReThetat", ReThetatData_)),
@@ -98,8 +108,7 @@ KOmegaSSTLM::KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs)
     lm_.sigmaThetat = coeff(coeffs, "sigmaThetat", lm_.sigmaThetat);
     lm_.lambdaErr = coeff(coeffs, "lambdaErr", lm_.lambdaErr);
     coeffs.readIfPresent("maxLambdaIter", lm_.maxLambdaIter);  // only for OpenFOAM's warning
-    scalar* g = gammaIntEff_.data();
-    parallel_for(gammaIntEff_.size(), VELA_LAMBDA(label c) { g[c] = 0; });
+    setZero(gammaIntEff_);
 }
 
 void KOmegaSSTLM::storeOldTimes() {
