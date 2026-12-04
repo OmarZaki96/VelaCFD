@@ -746,6 +746,19 @@ c21="$WORK/pipeCyclicAMIRefined"
 pipeCase "$c21" cyclicAMI refine
 cases+=("pipeCyclicAMIRefined simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
+# tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
+# that the comparison runs on a developed, non-uniform flow: 10 steps.
+c25="$WORK/channel395"
+newCase "$TUT/incompressible/pimpleFoam/LES/channel395" "$c25"
+rm -rf "$c25/0.orig" && gunzip -f "$c25"/0/*.gz
+fd -entry functions -remove "$c25/system/controlDict" || true
+fd -entry Ubar -remove "$c25/constant/transportProperties"  # unused (meanVelocityForce has its own)
+tight "$c25" p pFinal '"(U|k|nuTilda)"' '"(U|k|nuTilda)Final"'
+fd -entry endTime -set 2 "$c25/system/controlDict"
+fd -entry writeInterval -set 10 "$c25/system/controlDict"
+cases+=("channel395 pimpleFoam velaPimple 2 U p phi nut")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
