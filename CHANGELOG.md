@@ -88,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   validated against OpenFOAM v1912 serial and decomposed.
 - Function objects in the compressible solvers: `MachNo`, `wallHeatFlux`,
   and `yPlus` and `wallShearStress` (in Pa), validated against OpenFOAM
-  v1912 on a laminar rhoPimpleFoam cavity with heated walls. `-postProcess`
+  v1912 on a rhoPimpleFoam cavity with heated walls, laminar and kOmegaSST
+  (wallHeatFlux adds alphat). `-postProcess`
   of compressible cases now reads T and rho at every time. `CourantNo`,
   `PecletNo` and `pressure` use the mass flux and rho there (they were
   computed as if incompressible), and `-func totalPressureCompressible` is

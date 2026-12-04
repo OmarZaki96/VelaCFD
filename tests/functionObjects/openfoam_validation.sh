@@ -543,19 +543,26 @@ echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
     Co vorticityMean vorticityPrime2Mean CoMean || fail=1
 
-# --- compressible cavity (rhoPimpleFoam, laminar): MachNo, wallHeatFlux, yPlus,
+# --- compressible cavity (rhoPimpleFoam): MachNo, wallHeatFlux, yPlus,
 # wallShearStress. The side walls are held at 350 K, so heat flows in. Both
 # codes run the function objects on the same stored fields (-postProcess on
 # OpenFOAM's times; the solvers themselves are compared in
-# tests/compressible): with the enthalpy, and with the internal energy
-# (alphaEff = Cp/Cv alpha).
+# tests/compressible): laminar with the enthalpy and with the internal
+# energy (alphaEff = Cp/Cv alpha), and kOmegaSST (alphat added).
 if command -v rhoPimpleFoam >/dev/null; then
-    for energy in h e; do
+    for energy in h e ras; do
         c="$WORK/rhoCavity_$energy"
         newCase "$TUT/compressible/rhoPimpleFoam/RAS/cavity" "$c"
-        printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
-            > "$c/constant/turbulenceProperties"
-        rm -f "$c"/0/{k,epsilon,omega,nut,alphat}
+        if [ "$energy" = ras ]; then
+            # kOmegaSST with wall functions: a 30 m/s lid puts the wall y+
+            # above the laminar limit, so alphat is non-zero on the walls.
+            fd -entry boundaryField/movingWall/value -set 'uniform (30 0 0)' "$c/0/U"
+            fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+        else
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+                > "$c/constant/turbulenceProperties"
+            rm -f "$c"/0/{k,epsilon,omega,nut,alphat}
+        fi
         fd -entry functions -remove "$c/system/controlDict" || true
         fd -entry boundaryField/fixedWalls -set '{ type fixedValue; value uniform 350; }' "$c/0/T"
         if [ "$energy" = e ]; then

@@ -235,12 +235,8 @@ void WallFunctionObject::computeWallHeatFlux() {
     const auto& pl = ctx.patches();
     const thermo::FluidThermo& th = *host_.thermo();
     // alphaEff of the energy variable: CpByCpv (alpha + alphat).
-    fv::volScalarField alphaEff = th.alphahe();
-    if (const fv::volScalarField* alphat = host_.findScalarField("alphat")) {
-        (void)alphat;
-        io::notices().approximated(dict_.sourceName(), "functions/" + name_,
-                                   "wallHeatFlux: the turbulent diffusivity alphat is not added yet");
-    }
+    const fv::volScalarField* alphat = host_.findScalarField("alphat");
+    const fv::volScalarField alphaEff = alphat ? th.alphaEff(*alphat) : th.alphahe();
     const label nInt = ctx.nInternalFaces();
     for (label i : patches_) {
         wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, th.he().internal().data(),

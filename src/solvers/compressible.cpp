@@ -317,6 +317,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
     if (thermo_ && name == thermo_->T().name()) return &thermo_->T();
     if (thermo_ && name == thermo_->he().name()) return &thermo_->he();
     if (name == "K" && K_) return K_.get();
+    if (alphat_ && name == alphat_->name()) return alphat_.get();
     return nullptr;
 }
 
@@ -355,6 +356,16 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
         rhoFromThermo();
     }
     if (K_) updateK();
+    // alphat as stored (wall-function values included), else from the model.
+    if (alphat_) {
+        if (case_.hasField(alphat_->name(), t)) {
+            const auto a = makeVolField<scalar>(*ctx_, case_.readField(alphat_->name(), t));
+            alphat_->internal().assign(a.internalToHost());
+            alphat_->boundary().assign(a.boundaryToHost());
+        } else {
+            updateAlphat();
+        }
+    }
 }
 
 void CompressibleSolver::updateK() {

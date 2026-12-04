@@ -150,7 +150,8 @@ nut) (n & dev(twoSymm(grad(U)))), as OpenFOAM v1912.
 `wallHeatFlux` writes the field `wallHeatFlux` (W/m², positive into the
 fluid) = alphaEff snGrad(he) on the wall patches (or `patches`), alphaEff
 the energy variable's diffusivity (alpha = kappa/Cp for the enthalpy,
-Cp/Cv alpha for the internal energy), and `wallHeatFlux.dat` with the
+Cp/Cv alpha for the internal energy; with a RAS model, Cp/Cv (alpha +
+alphat), alphat as stored at that time), and `wallHeatFlux.dat` with the
 minimum, maximum and integral (W) per patch. There is no radiation model,
 so `qr` is ignored with a notice. `MachNo` writes `Ma` = |U| / sqrt(gamma
 / psi) on cells and patches. Both need a compressible solver.
@@ -486,8 +487,8 @@ and compares every output:
 | pitzDaily | force.dat, moment.dat, coefficient.dat | 1.4e-10 |
 | pitzDaily | yPlus.dat and the yPlus field | 1.1e-10 |
 | pitzDaily | wallShearStress field | 2.1e-11 |
-| compressible cavity (laminar, h and e) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
-| compressible cavity (laminar, h and e) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
+| compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
+| compressible cavity (laminar h and e, kOmegaSST) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
 | pitzDaily | scalarTransport field (limitedLinear) | 9.7e-10 |
 | pitzDaily | solverInfo initial residuals | 3.3e-10 |
 | cavity | force.dat, moment.dat, coefficient.dat | 1.6e-10 |
