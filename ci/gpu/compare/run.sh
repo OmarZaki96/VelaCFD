@@ -2,7 +2,7 @@
 # Runs ON the GPU pod: VelaCFD vs brae on identical cases (prepared by prepare.sh).
 # Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
-# Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
+# Env: CASE_TIMEOUT (s per run, default 600), RUN_CODES (default "vela brae"),
 # PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
 # changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars;
 # BIN=<ref> runs the build of an alternative commit instead). Results: /tmp/cmp-out/{logs,summary.tsv}.
@@ -39,7 +39,7 @@ runOne() {
   case $kind in transient) app=velaPimple ;; rhosimple) app=velaRhoSimple ;; inter) app=velaInter ;; *) app=velaSimple ;; esac
   case $code in
     vela) cmd="$VELA_BIN/$app -case $w" ;;
-    brae) cmd="/opt/brae/bin/brae -case $w" ;;  # run with libcuda preloaded (see below)
+    brae) cmd="stdbuf -oL -eL /opt/brae/bin/brae -case $w" ;;  # line-buffered: brae block-buffers a pipe  # run with libcuda preloaded (see below)
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
   echo "-- $tag: $* $cmd"
@@ -51,11 +51,12 @@ runOne() {
   # Both codes flush their log after every iteration, so each line is timestamped as
   # it is printed. stdin is /dev/null so a solver can't read the case list below.
   rm -f /tmp/cmp-stopped; local nsteps=0
-  env "$@" timeout "${CASE_TIMEOUT:-1200}" $cmd < /dev/null 2>&1 |
+  env "$@" timeout "${CASE_TIMEOUT:-600}" $cmd < /dev/null 2>&1 |
     while IFS= read -r l; do
       printf '%s %s\n' "$EPOCHREALTIME" "$l"
-      # With a step cap (adjustable time steps), stop the solver after N ExecutionTime lines.
-      if [ -n "$maxsteps" ] && [[ $l == ExecutionTime* ]] && [ $((++nsteps)) -eq "$maxsteps" ]; then
+      # With a step cap (adjustable time steps), stop the solver when step N+1 starts. Both codes
+      # print "Time = t" at the start of a step (brae's interFoam prints "  t = ...").
+      if [ -n "$maxsteps" ] && [[ $l =~ ^(Time\ =|\ +t\ =) ]] && [ $((++nsteps)) -eq $((maxsteps + 1)) ]; then
         touch /tmp/cmp-stopped; pkill -TERM -f -- "-case $w" || true
       fi
     done > "$log"
@@ -71,7 +72,7 @@ t0, t1 = float(t0), float(t1)
 times, res, exe, ncells, err = [], {}, None, "", ""
 for line in open(log, errors="replace"):
     ts, _, text = line.rstrip("\n").partition(" ")
-    if re.match(r"^Time = ", text): times.append(float(ts))
+    if re.match(r"^(Time = |\s+t = )", text): times.append(float(ts))
     m = re.search(r"Solving for ([\w.]+), Initial residual = ([0-9.eE+-]+)", text)
     if m: res[m.group(1)] = m.group(2)
     m = re.match(r"^ExecutionTime = ([0-9.eE+-]+)", text)

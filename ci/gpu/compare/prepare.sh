@@ -100,6 +100,8 @@ for spec in ${MORE_CASES:-}; do
     squareBend)
       c="$OUT/squareBend_r$f"
       cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"; common "$c" 100
+      # VelaCFD has no compressible flowRateInletVelocity yet: a fixed inlet velocity for both codes.
+      fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
       hexRefine "$c" "$f" 3; mesh "$c"; echo "squareBend_r$f rhosimple" >> "$OUT/cases.txt.tmp" ;;
     damBreak)
       c="$OUT/damBreak_r$f"
