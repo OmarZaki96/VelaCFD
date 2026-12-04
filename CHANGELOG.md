@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- RAS model `RNGkEpsilon`, validated against OpenFOAM v1912 on pitzDaily
+  (fields agree to about 1e-8).
 - Function objects `fieldMinMax`, `probes`, `surfaceFieldValue` (patches),
   `fieldAverage`, `vorticity` and `Q`, writing OpenFOAM's files and
   validated against OpenFOAM v1912 (`docs/function-objects.md`).

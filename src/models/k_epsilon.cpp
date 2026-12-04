@@ -396,6 +396,21 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 }
 
+// ============================================================ RNGkEpsilon
+
+RNGkEpsilon::RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KEpsilon(mc, FieldsOnly{}, "RNGkEpsilon") {
+    rng_ = true;
+    Cmu_ = coeff(coeffs, "Cmu", 0.0845);
+    C1_ = coeff(coeffs, "C1", 1.42);
+    C2_ = coeff(coeffs, "C2", 1.68);
+    C3_ = coeff(coeffs, "C3", 0);
+    sigmak_ = coeff(coeffs, "sigmak", 0.71942);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", 0.71942);
+    eta0_ = coeff(coeffs, "eta0", 4.38);
+    beta_ = coeff(coeffs, "beta", 0.012);
+}
+
 KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
     // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
@@ -511,12 +526,21 @@ void KEpsilon::correct(bool finalIter) {
 
     const auto divU = fv::fvc::div(phi_);
     Array<scalar> G(nc);
+    // RNG k-epsilon: GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon
+    // source directly, so the wall-function G does not reach it.
+    Array<scalar> GbyNu(rng_ ? nc : 0);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
         scalar* g = G.data();
-        parallel_for(nc, VELA_LAMBDA(label c) { g[c] = ni[c] * devTwoSymmDdot(gu[c]); });
+        scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                const scalar gbn = devTwoSymmDdot(gu[c]);
+                if (gn) gn[c] = gbn;
+                g[c] = ni[c] * gbn;
+            });
     }
     epsilonWallFunction(G);
 
@@ -534,9 +558,18 @@ void KEpsilon::correct(bool finalIter) {
         const scalar C1 = C1_, C2 = C2_, C3 = C3_;
         const scalar* ei = epsilon_.internal().data();
         const scalar* g = G.data();
+        const scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                sup[c] = C1 * g[c] * ei[c] / ki[c];
+                if (gn) {
+                    const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
+                    const scalar eta3 = eta * (eta * eta);
+                    const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
+                    sup[c] = (C1 - R) * gn[c] * Cmu * ki[c];
+                } else {
+                    sup[c] = C1 * g[c] * ei[c] / ki[c];
+                }
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * ei[c] / ki[c];
             });

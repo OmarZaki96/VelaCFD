@@ -232,6 +232,12 @@ newCase "$c4" "$c20"
 fd -entry RAS/RASModel -set realizableKE "$c20/constant/turbulenceProperties"
 cases+=("pitzDailyRealizableKE simpleFoam velaSimple 10 U p phi k epsilon nut")
 
+# pitzDaily with RNG k-epsilon, from the k-epsilon non-uniform start.
+c20r="$WORK/pitzDailyRNGkEpsilon"
+newCase "$c4" "$c20r"
+fd -entry RAS/RASModel -set RNGkEpsilon "$c20r/constant/turbulenceProperties"
+cases+=("pitzDailyRNGkEpsilon simpleFoam velaSimple 10 U p phi k epsilon nut")
+
 # pitzDaily with Spalart-Allmaras. The tutorial's nuTilda is replaced by a
 # usual set-up (nuTilda = 4 nu at the inlet, 0 on the walls) with Spalding's
 # wall function for nut; 3 OpenFOAM iterations with upwind nuTilda give the

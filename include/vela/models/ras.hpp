@@ -169,9 +169,19 @@ protected:
 
     scalar Cmu_ = 0.09, C1_ = 1.44, C2_ = 1.92, C3_ = 0, sigmak_ = 1.0, sigmaEps_ = 1.3;
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
+    bool rng_ = false;
+    scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
     std::vector<label> epsWallPatches_;  // patches with epsilonWallFunction
+};
+
+// RNG k-epsilon, OpenFOAM RNGkEpsilon.
+class RNGkEpsilon : public KEpsilon {
+public:
+    RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "RNGkEpsilon"; }
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
