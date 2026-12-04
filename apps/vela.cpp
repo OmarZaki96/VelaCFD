@@ -33,8 +33,8 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
-    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, kEpsilon, kOmegaSST)"},
-    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, kEpsilon, kOmegaSST)"},
+    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
+    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.

@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- All RAS and LES models with compressible flow (rhoSimpleFoam,
+  rhoPimpleFoam): RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f,
+  kEpsilonPhitF, kOmega, kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras,
+  Smagorinsky, WALE, kEqn and the Spalart-Allmaras and k-omega SST DES
+  variants, each validated against OpenFOAM v1912 with a must-fail control.
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -157,6 +162,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `turbulentMixingLengthDissipationRateInlet` and
+  `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
+  model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,
+  0.22 for v2f and kEpsilonPhitF), instead of the condition's own entry.
+- kOmegaSSTLM uses the cell viscosity, not a constant one.
 - The `sine` and `square` Function1 read `frequency` as a Function1 of
   time, as OpenFOAM v1912 does (`frequency constant 3000;` was rejected).
 - Binary field files from decomposePar with a patch that has no faces on a

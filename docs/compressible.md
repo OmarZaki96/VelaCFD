@@ -16,7 +16,11 @@ vela -case path/to/squareBend      # application rhoSimpleFoam
 velaRhoPimple -case path/to/cavity # direct entry point, same options
 ```
 
-Flow can be laminar or RAS with `kEpsilon` or `kOmegaSST` (OpenFOAM's
+Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
+`LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
+`kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras`) or LES (`Smagorinsky`,
+`WALE`, `kEqn` and the Spalart-Allmaras and k-omega SST DES, DDES and IDDES
+variants), in OpenFOAM's
 compressible forms: density-weighted transport equations, `nu = mu/rho`,
 `div(phi/interpolate(rho))` in the compressibility terms) with their wall
 functions (`nutkWallFunction`, `epsilonWallFunction`, `omegaWallFunction`,
@@ -24,8 +28,7 @@ functions (`nutkWallFunction`, `epsilonWallFunction`, `omegaWallFunction`,
 nut/Prt` (`Prt` from the model coefficients, default 1) is read from
 `0/alphat` with `compressible::alphatWallFunction` (its own `Prt`, default
 0.85) or `calculated` patches, and enters the energy equation through
-`alphaEff = CpByCpv (alpha + alphat)`. Other RAS models and LES with
-compressible flow are refused by name (`compressibleTurbulence`).
+`alphaEff = CpByCpv (alpha + alphat)`.
 
 Compressible cases need a double-precision build (the default): in single
 precision, pressure corrections are below the resolution of an absolute
@@ -74,8 +77,7 @@ adjustable time steps (compressible Courant number).
 
 ## Not yet supported
 
-Refused by name until implemented: RAS models other than kEpsilon and
-kOmegaSST, LES, `alphatJayatillekeWallFunction`; MRF and fvOptions with compressible
+Refused by name until implemented: `alphatJayatillekeWallFunction`; MRF and fvOptions with compressible
 flow; time schemes other than Euler and backward; `flowRateInletVelocity`
 with `massFlowRate`; `totalPressure` and `uniformTotalPressure` for the
 compressible pressure; the `forces`, wall-field and `scalarTransport`
@@ -83,10 +85,10 @@ function objects with compressible flow.
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs eight cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 26 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
-the turbulent cases also compare k, epsilon or omega, nut and alphat):
+the turbulent cases also compare the model's fields, nut and alphat):
 
 | Case | Solver | Covers |
 |---|---|---|
@@ -98,6 +100,11 @@ the turbulent cases also compare k, epsilon or omega, nut and alphat):
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
 | squareBendKEpsilon | rhoSimpleFoam | k-epsilon, wall functions, alphatWallFunction |
 | cavityKOmegaSST | rhoPimpleFoam | k-omega SST, omegaWallFunction, alphat (tutorial schemes, limitedLinear for k and omega) |
+| squareBendRNGkEpsilon, -realizableKE, -LaunderSharmaKE | rhoSimpleFoam | the other k-epsilon models; mixing-length inlet with the model's Cmu |
+| squareBendV2f, squareBendKEpsilonPhitF | rhoSimpleFoam | elliptic-relaxation models, from a k-epsilon start |
+| cavityKOmega, -KOmegaSSTSAS, -KOmegaSSTLM, -SpalartAllmaras | rhoPimpleFoam | the other RAS models |
+| cavitySmagorinsky, -WALE, -kEqn | rhoPimpleFoam | LES, cubeRootVol delta |
+| cavity{SpalartAllmaras,kOmegaSST}{DES,DDES,IDDES} | rhoPimpleFoam | DES variants (IDDESDelta for IDDES) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output
