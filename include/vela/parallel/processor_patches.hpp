@@ -126,7 +126,8 @@ private:
     Array<label> faceCells_;
     label nCells_ = 0, nGhosts_ = 0;
     mutable Array<unsigned char> sendDevice_;
-    // Staging buffers (pinned) when MPI cannot read device memory.
+    // Staging buffers (pinned, read and written by kernels directly) when
+    // MPI cannot read device memory.
     struct Pinned {
         unsigned char* p = nullptr;
         std::size_t n = 0;
@@ -144,6 +145,7 @@ private:
     mutable std::unique_ptr<Exchange> pending_;
     mutable unsigned char* pendingGhosts_ = nullptr;  // staged receive destination
     mutable std::size_t pendingBytes_ = 0;
+    mutable bool pendingZeroCopy_ = false;  // receive buffer read by a kernel
 };
 
 // Halo exchange of matrices whose halo columns are processor ghosts

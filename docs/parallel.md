@@ -75,7 +75,9 @@ directly; otherwise they are staged through host memory.
   computation: the exchange is posted, the rows without processor columns
   are computed, then the rows next to processor faces once the halo has
   arrived (same arithmetic per row, so results are unchanged). Without a
-  CUDA-aware MPI, halo values are staged through pinned host buffers.
+  CUDA-aware MPI, halo values are staged through pinned host buffers that
+  the pack and unpack kernels access directly (one device synchronisation
+  per exchange, no `cudaMemcpy`; `VELA_HALO_ZERO_COPY=0` copies instead).
 - GAMG: residual norms and each level's correction scaling are summed over
   all processes, and every process builds the same number of levels (a
   process that has reached its coarsest size, or stagnates, repeats its
