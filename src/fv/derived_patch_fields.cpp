@@ -261,7 +261,9 @@ TotalPressurePatchField::TotalPressurePatchField(const FvContext& ctx, label pat
     phiName_ = word(*spec.dict, "phi", "phi");
     rhoName_ = word(*spec.dict, "rho", "rho");
     psiName_ = word(*spec.dict, "psi", "none");
-    gamma_ = psiName_ != "none" ? static_cast<scalar>(spec.dict->get<double>("gamma")) : scalar(1);
+    // gamma is needed with psi only; OpenFOAM writes it (1) in any case.
+    gamma_ = psiName_ != "none" ? static_cast<scalar>(spec.dict->get<double>("gamma"))
+                                : static_cast<scalar>(spec.dict->getOrDefault<double>("gamma", 1));
 }
 
 void TotalPressurePatchField::useDensity() { density_ = true; }
