@@ -220,7 +220,9 @@ private:
         std::unique_ptr<fv::volVectorField> vMean, vPrime2Diag, vPrime2Off;  // symmTensor as xx yy zz / xy xz yz
         long long count = 0;
         double totalTime = 0;
+        bool resolved = false, missing = false;  // field found / not found at the first execute
     };
+    bool resolve(Item& it);
     std::vector<Item> items_;
 };
 
@@ -265,6 +267,84 @@ private:
     bool total_ = false, coeff_ = false;
     double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
     Vec3 UInf_{};
+};
+
+// Field operations (OpenFOAM v1912 field function objects), computed at
+// execute times, published for the function objects after them and
+// written at write times:
+//  mag, magSqr       mag(<field>), magSqr(<field>)
+//  components        <field>x, <field>y, <field>z of a vector field
+//  add, subtract     add(<a>,<b>,...), subtract(<a>,<b>,...)
+//  grad              grad(<field>) of a scalar or vector field (extrapolatedCalculated)
+//  div               div(phi) (extrapolatedCalculated patches)
+//  Lambda2           minus the middle eigenvalue of S&S + W&W of grad U
+//  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
+//  writeCellVolumes  V (0 on patches)
+class FieldOperation : public FunctionObject {
+public:
+    enum class Kind { mag, magSqr, components, add, subtract, grad, div, Lambda2, cellCentres, cellVolumes };
+    FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
+    std::string type() const override { return type_; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        std::unique_ptr<fv::VolField<Tensor>> t;  // grad of a vector field
+        io::DimensionSet dims;
+        std::string patchType = "calculated";
+    };
+    Kind kind_;
+    std::string type_, resultName_;
+    std::vector<std::string> fields_;
+    std::vector<Result> results_;
+    bool done_ = false;  // results made and published
+};
+
+// turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
+// epsilon, omega, nuTilda, nut, nuEff, R, devReff, L and I of the RAS
+// model. Fields the model has keep their boundary types; omega and
+// nuTilda of k-epsilon models (eps/(Cmu k), k/omega) take epsilon's;
+// R = 2/3 k I - nut dev(twoSymm(grad U)) takes k's; devReff =
+// -nuEff dev(twoSymm(grad U)), L = Cmu^0.75 k^1.5/epsilon and I =
+// sqrt(2/3 k)/max(|U|, sqrt(2/3 k)) are calculated (Cmu = 0.09).
+class TurbulenceFields : public FunctionObject {
+public:
+    TurbulenceFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "turbulenceFields"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Item {
+        std::string field;    // k, epsilon, ..., R
+        std::string typesOf;  // field whose boundary types it keeps ("" = calculated)
+        io::DimensionSet dims;
+        std::unique_ptr<fv::volScalarField> s;
+        std::vector<double> tensorInternal, tensorBoundary;  // R, devReff (6 per value)
+    };
+    std::vector<Item> items_;
+    bool done_ = false;
+};
+
+// volFieldValue (OpenFOAM v1912, regionType all): sum, sumMag, average,
+// volAverage, volIntegrate, min, max (component-wise), CoV and the weighted
+// forms of volume fields over all cells. Writes volFieldValue.dat.
+class VolFieldValue : public FunctionObject {
+public:
+    VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "volFieldValue"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string operation_, weightField_;
+    double scaleFactor_ = 1, volume_ = 0;
+    long long nCells_ = 0;
+    bool headerWritten_ = false;
 };
 
 // writeObjects: writes the listed fields at write times (those the solver

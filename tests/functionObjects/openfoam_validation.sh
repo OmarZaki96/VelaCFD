@@ -178,6 +178,24 @@ setFunctions "$c" '
     vorticity1 { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     Q1 { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     ens1 { type enstrophy; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    magU { type mag; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    magSqrU { type magSqr; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    compU { type components; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    gradp { type grad; libs ("libfieldFunctionObjects.so"); field p; writeControl writeTime; }
+    gradU { type grad; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    divphi { type div; libs ("libfieldFunctionObjects.so"); field phi; writeControl writeTime; }
+    lambda2 { type Lambda2; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    centres { type writeCellCentres; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    volumes { type writeCellVolumes; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    addpk { type add; libs ("libfieldFunctionObjects.so"); fields (p k); writeControl writeTime; }
+    subpk { type subtract; libs ("libfieldFunctionObjects.so"); fields (p k); result pmk; writeControl writeTime; }
+    turb { type turbulenceFields; libs ("libfieldFunctionObjects.so"); fields (k epsilon omega nuTilda nut nuEff R devReff L I); writeControl writeTime; }
+    vfvAvg { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation volAverage; fields (p U k mag(U)); writeFields false; }
+    vfvMax { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation max; fields (p U); writeFields false; }
+    vfvInt { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation volIntegrate; fields (k mag(U)); writeFields false; scaleFactor 3; }
+    vfvCoV { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation CoV; fields (k); writeFields false; }
+    vfvW { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation weightedVolAverage; weightField k; fields (p turbulenceProperties:L); writeFields false; }
+    probesOps { type probes; libs ("libsampling.so"); fields (mag(U) turbulenceProperties:I Ux V); probeLocations ((0.01 0 0) (0.1 0.01 0)); }
     pStatic { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
     pTotal { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode total; rho rhoInf; rhoInf 1.2; pRef 2; result pTot; }
     pCoeff { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode staticCoeff; rho rhoInf; rhoInf 1.2; UInf (10 0 0); pInf 0; result Cp; }
@@ -314,7 +332,13 @@ setFunctions "$c" '
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
 echo "== pitzDaily volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q enstrophy \
-    pStatic pTot Cp "total(p)_coeff" || fail=1
+    pStatic pTot Cp "total(p)_coeff" "mag(U)" "magSqr(U)" Ux Uy "grad(p)" "grad(U)" C Cx Cy V "add(p,k)" pmk \
+    turbulenceProperties:k turbulenceProperties:epsilon turbulenceProperties:omega turbulenceProperties:nuTilda \
+    turbulenceProperties:nut turbulenceProperties:nuEff turbulenceProperties:R turbulenceProperties:devReff \
+    turbulenceProperties:L turbulenceProperties:I || fail=1
+# Lambda2 against OpenFOAM's grad(U) (the v1912 package's eigenvalue
+# solver is off in part of the cells); div(phi) is round-off on both sides.
+python3 "$HERE/check_field_ops.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" || fail=1
 
 # --- -postProcess on the time directories OpenFOAM wrote ------------------------
 # Both codes run the function objects on the same stored fields (no solve):
@@ -444,13 +468,15 @@ setFunctions "$c" '
         fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } );
     }
     Co1 { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    vortC { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    avgFO { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( vorticity { mean on; prime2Mean on; base time; } Co { mean on; prime2Mean off; base iteration; } ); }
     probesFO { type probes; libs ("libsampling.so"); fields (Co UMean pMean pPrime2Mean s); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }
     minMaxFO { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (UMean pMean s); }
     sfvMovingWall { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name movingWall; operation areaIntegrate; fields (p); writeFields false; }'
 run cavity pimpleFoam velaPimple 0.1 wallShearStress
 echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
-    Co || fail=1
+    Co vorticityMean vorticityPrime2Mean CoMean || fail=1
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

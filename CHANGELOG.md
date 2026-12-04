@@ -60,6 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Function objects can sample the fields other function objects make
   (`vorticity`, `Q`, `CourantNo`, `pressure`, `fieldAverage` means, ...),
   as in OpenFOAM: for example `surfaces` or `probes` of `vorticity`.
+- Field-operation function objects `mag`, `magSqr`, `components`, `add`,
+  `subtract`, `grad`, `div`, `Lambda2`, `writeCellCentres`,
+  `writeCellVolumes` and `turbulenceFields`, and `volFieldValue`, validated
+  against OpenFOAM v1912.
 - `cuttingPlane` surfaces as OpenFOAM v1912 cuts them (a tetrahedral split
   of the mesh, exact with `regularise false`, and on planes along mesh
   lines with the default), with point values for `interpolate true`; `plane`

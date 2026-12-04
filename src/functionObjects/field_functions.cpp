@@ -810,30 +810,9 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
         }
         // prime2Mean needs the mean.
         if (it.prime2Mean) it.mean = true;
-        const fv::volScalarField* s = scalarField(it.field);
-        const fv::volVectorField* v = s ? nullptr : vectorField(it.field);
-        if (!s && !v) {
-            io::notices().ignored(file, scope + "/fields/" + it.field,
-                                  "fieldAverage: field " + it.field + " not found");
-            continue;
-        }
-        it.vector = v != nullptr;
-        const fv::FvContext& ctx = host.context();
-        if (it.vector) {
-            it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
-            if (it.prime2Mean) {
-                it.vPrime2Diag =
-                    std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
-                it.vPrime2Off =
-                    std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
-            }
-        } else {
-            it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
-            if (it.prime2Mean) {
-                it.sPrime2 =
-                    std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
-            }
-        }
+        // Fields of function objects after this one appear at their first
+        // execute: those are looked up again then.
+        resolve(it);
         items_.push_back(std::move(it));
     }
     if (host.startTime() > 0) {
@@ -850,15 +829,50 @@ FieldAverage::FieldAverage(Host& host, std::string name, const io::Dictionary& d
     }
 }
 
+bool FieldAverage::resolve(Item& it) {
+    const fv::volScalarField* s = scalarField(it.field);
+    const fv::volVectorField* v = s ? nullptr : vectorField(it.field);
+    if (!s && !v) return false;
+    it.vector = v != nullptr;
+    it.resolved = true;
+    const fv::FvContext& ctx = host_.context();
+    if (it.vector) {
+        it.vMean = std::make_unique<fv::volVectorField>(ctx, it.field + "Mean", Vec3{}, "calculated");
+        if (it.prime2Mean) {
+            it.vPrime2Diag =
+                std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanDiag", Vec3{}, "calculated");
+            it.vPrime2Off = std::make_unique<fv::volVectorField>(ctx, it.field + "Prime2MeanOff", Vec3{}, "calculated");
+        }
+    } else {
+        it.sMean = std::make_unique<fv::volScalarField>(ctx, it.field + "Mean", scalar(0), "calculated");
+        if (it.prime2Mean) {
+            it.sPrime2 = std::make_unique<fv::volScalarField>(ctx, it.field + "Prime2Mean", scalar(0), "calculated");
+        }
+    }
+    return true;
+}
+
 void FieldAverage::execute() {
+    for (auto& it : items_) {
+        if (it.resolved || it.missing) continue;
+        if (!resolve(it)) {
+            io::notices().ignored(dict_.sourceName(), "functions/" + name_ + "/fields/" + it.field,
+                                  "fieldAverage: field " + it.field + " not found");
+            it.missing = true;
+        }
+    }
     const double dt = host_.deltaT();
     for (auto& it : items_) {
+        if (!it.resolved) continue;
         // From the first execute the means are fields of the run for the
         // function objects after this one (OpenFOAM makes them then).
         if (it.count == 0) {
-            if (it.vMean) publish(*it.vMean);
-            if (it.sMean) publish(*it.sMean);
-            if (it.sPrime2) publish(*it.sPrime2);
+            const io::DimensionSet d = dimensionsOf(it.field);
+            io::DimensionSet d2 = d;
+            for (double& e : d2.exponents) e *= 2;
+            if (it.vMean) publish(*it.vMean, &d);
+            if (it.sMean) publish(*it.sMean, &d);
+            if (it.sPrime2) publish(*it.sPrime2, &d2);
         }
         ++it.count;
         it.totalTime += dt;
@@ -886,14 +900,18 @@ void FieldAverage::execute() {
 void FieldAverage::write() {
     if (log_) host_.log() << "fieldAverage " << name_ << " write:\n    Calculating averages\n\n";
     for (auto& it : items_) {
-        const auto dims = solvers::dimensions(0, 0, 0);
+        if (!it.resolved) continue;
+        // Dimensions of the field, and squared for the variances.
+        const io::DimensionSet dims = dimensionsOf(it.field);
+        io::DimensionSet dims2 = dims;
+        for (double& e : dims2.exponents) e *= 2;
         if (it.vector) {
-            writeField(solvers::toFieldData(*it.vMean, solvers::dimensions(0, 1, -1)));
+            writeField(solvers::toFieldData(*it.vMean, dims));
             if (it.vPrime2Diag) {
                 // symmTensor XX XY XZ YY YZ ZZ from the diagonal and
                 // off-diagonal vectors.
-                io::FieldData d = solvers::toFieldData(*it.vPrime2Diag, solvers::dimensions(0, 2, -2));
-                const io::FieldData o = solvers::toFieldData(*it.vPrime2Off, solvers::dimensions(0, 2, -2));
+                io::FieldData d = solvers::toFieldData(*it.vPrime2Diag, dims2);
+                const io::FieldData o = solvers::toFieldData(*it.vPrime2Off, dims2);
                 auto merge = [](const std::vector<double>& dg, const std::vector<double>& od) {
                     std::vector<double> r;
                     r.reserve(2 * dg.size());
@@ -912,12 +930,8 @@ void FieldAverage::write() {
                 writeField(d);
             }
         } else {
-            // Dimensions of the averaged field are not tracked here: use the
-            // ones of p-like (kinematic) and generic scalars alike.
-            const bool isP = it.field == host_.p().name();
-            const auto sd = isP ? solvers::dimensions(0, 2, -2) : dims;
-            writeField(solvers::toFieldData(*it.sMean, sd));
-            if (it.sPrime2) writeField(solvers::toFieldData(*it.sPrime2, sd));
+            writeField(solvers::toFieldData(*it.sMean, dims));
+            if (it.sPrime2) writeField(solvers::toFieldData(*it.sPrime2, dims2));
         }
     }
 }
