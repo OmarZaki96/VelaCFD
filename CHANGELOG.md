@@ -322,6 +322,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `randomise`, `columnAverage` and `energyTransport` (transient, single
   phase) function objects, validated against OpenFOAM v1912 (randomise
   and columnAverage fields identical).
+- `ensightWrite` function object: EnSight Gold output (ascii and C binary)
+  identical to OpenFOAM v1912's on hexahedral, prismatic and polyhedral
+  meshes.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

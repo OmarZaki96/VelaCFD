@@ -12,6 +12,7 @@
 #include <set>
 
 #include "point_interpolation.hpp"
+#include "cell_shapes.hpp"
 #include "types.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/mesh/geometry.hpp"
@@ -25,31 +26,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr std::uint8_t vtkTetra = 10, vtkHexahedron = 12, vtkWedge = 13, vtkPyramid = 14;
-
-// Points of face f, ordered with the normal pointing into cell c when
-// `inward` (out of it otherwise).
-std::vector<label> orientedFace(const PolyMesh& mesh, label f, label c, bool inward) {
-    const label* p = mesh.face(f);
-    std::vector<label> v(p, p + mesh.faceSize(f));
-    const bool outward = mesh.owner[static_cast<std::size_t>(f)] == c;  // owner faces point out of the cell
-    if (outward == inward) std::reverse(v.begin() + 1, v.end());
-    return v;
-}
-
-// The vertex joined to v by an edge of the cell's faces that is not in `base`.
-label across(const PolyMesh& mesh, const std::vector<label>& faces, label v, const std::vector<label>& base) {
-    for (label f : faces) {
-        const label* p = mesh.face(f);
-        const label n = mesh.faceSize(f);
-        for (label i = 0; i < n; ++i) {
-            if (p[i] != v) continue;
-            for (label nb : {p[(i + 1) % n], p[(i + n - 1) % n]}) {
-                if (std::find(base.begin(), base.end(), nb) == base.end()) return nb;
-            }
-        }
-    }
-    return -1;
-}
 
 }  // namespace
 
@@ -92,49 +68,19 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
 
     // Cell shapes.
     const label nCells = mesh.nCells;
-    std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(nCells));
-    // Owner faces first, then neighbour faces (the order OpenFOAM's shape
-    // matching starts from).
-    for (label f = 0; f < mesh.nFaces(); ++f)
-        cellFaces[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(f)])].push_back(f);
-    for (label f = 0; f < mesh.nInternalFaces(); ++f)
-        cellFaces[static_cast<std::size_t>(mesh.neighbour[static_cast<std::size_t>(f)])].push_back(f);
+    const std::vector<std::vector<label>> cellFaces = shapes::cellFaces(mesh);
+    std::vector<label> pts;
     for (label c = 0; c < nCells; ++c) {
         const std::vector<label>& cf = cellFaces[static_cast<std::size_t>(c)];
-        int tris = 0, quads = 0;
-        for (label f : cf) {
-            const label n = mesh.faceSize(f);
-            tris += n == 3;
-            quads += n == 4;
-        }
-        const int nf = static_cast<int>(cf.size());
-        std::vector<label> pts;
         std::uint8_t type = 0;
-        auto firstOf = [&](label size) {
-            for (label f : cf)
-                if (mesh.faceSize(f) == size) return f;
-            return label(-1);
-        };
-        if (nf == 6 && quads == 6) {  // hexahedron: base normal towards the top
-            pts = orientedFace(mesh, cf[0], c, true);
-            for (label k = 0; k < 4; ++k) pts.push_back(across(mesh, cf, pts[static_cast<std::size_t>(k)], pts));
-            type = vtkHexahedron;
-        } else if (nf == 5 && tris == 2 && quads == 3) {  // wedge: base normal away from the top
-            pts = orientedFace(mesh, firstOf(3), c, false);
-            const std::vector<label> base = pts;
-            for (label k = 0; k < 3; ++k) pts.push_back(across(mesh, cf, base[static_cast<std::size_t>(k)], base));
-            type = vtkWedge;
-        } else if (nf == 5 && tris == 4 && quads == 1) {  // pyramid: base normal towards the apex
-            pts = orientedFace(mesh, firstOf(4), c, true);
-            pts.push_back(across(mesh, cf, pts[0], pts));
-            type = vtkPyramid;
-        } else if (nf == 4 && tris == 4) {  // tetrahedron
-            pts = orientedFace(mesh, cf[0], c, true);
-            pts.push_back(across(mesh, cf, pts[0], pts));
-            type = vtkTetra;
-        } else {
-            io::refuse("functionObjects", dict.path() + ": vtkWrite of polyhedral cells (cell " + std::to_string(c) +
-                                              " has " + std::to_string(nf) + " faces)");
+        switch (shapes::shape(mesh, c, cf, pts)) {
+            case shapes::Kind::hex: type = vtkHexahedron; break;
+            case shapes::Kind::prism: type = vtkWedge; break;
+            case shapes::Kind::pyramid: type = vtkPyramid; break;
+            case shapes::Kind::tet: type = vtkTetra; break;
+            case shapes::Kind::poly:
+                io::refuse("functionObjects", dict.path() + ": vtkWrite of polyhedral cells (cell " + std::to_string(c) +
+                                                  " has " + std::to_string(cf.size()) + " faces)");
         }
         if (std::find(pts.begin(), pts.end(), label(-1)) != pts.end()) {
             io::refuse("functionObjects", dict.path() + ": vtkWrite of a degenerate cell " + std::to_string(c));

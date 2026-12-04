@@ -54,6 +54,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
 | `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
+| `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
@@ -689,6 +690,22 @@ legacy format and parallel runs are refused.
   Single phase, incompressible, transient runs without relaxation of T;
   steady or relaxed runs are refused (v1912's relaxed solve differs from
   this form in a way not reproduced yet), as are phases and fvOptions.
+
+## ensightWrite
+
+`ensightWrite` (`fields`, `format` ascii or binary, default the controlDict
+`writeFormat`, `patches`, `noPatches`, `width`, default 8) writes EnSight
+Gold files as OpenFOAM v1912: `postProcessing/<name>/<case>.case` and
+`data/<time index>/` with `geometry` (at the first write only: the mesh does
+not move), one file per field (cell and patch-face values) and `time`.
+Parts are the cells (`internalMesh`) and every selected non-empty patch.
+Hexahedra, prisms (`penta6`), pyramids and tetrahedra are written as such
+and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
+`nsided`; values are rounded to single precision (`%12.5e` in ascii).
+Output is identical to v1912's on hexahedral, prismatic and polyhedral
+meshes (pyramids and tetrahedra not checked). Field name patterns, cell
+zones (`selection`), face zones, point data (`nodeValues`), `collateTimes
+false` and parallel runs are refused.
 
 ## writeObjects
 

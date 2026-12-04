@@ -6,6 +6,8 @@
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
 #include <array>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 
@@ -1041,6 +1043,38 @@ private:
     std::vector<label> column_;
     std::vector<double> count_;
     std::vector<Item> items_;
+};
+
+// ensightWrite: EnSight Gold files of the cells and the patches (ascii or
+// C binary), laid out as OpenFOAM v1912: postProcessing/<name>/<case>.case
+// and data/<time index>/{geometry,<field>,time}.
+class EnsightWrite : public FunctionObject {
+public:
+    EnsightWrite(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "ensightWrite"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct PatchPart {
+        std::string name;
+        label fvStart = 0;
+        std::vector<label> points;
+        std::vector<label> faces[3];                    // tria3, quad4, nsided (patch-local)
+        std::vector<std::vector<label>> facePoints[3];  // local point numbers
+    };
+    void writeGeometry(const std::filesystem::path& file) const;
+    std::vector<std::string> fields_;
+    bool binary_ = false;
+    int width_ = 8;
+    std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8
+    std::vector<std::vector<label>> cellPoints_[4];  // their points
+    std::vector<label> polyCells_;
+    std::vector<std::vector<std::vector<label>>> polyFaces_;
+    std::vector<PatchPart> parts_;
+    std::string geometryDir_;
+    std::vector<std::pair<long long, double>> times_;
+    std::map<std::string, int> variables_;
 };
 
 class WriteDictionary : public FunctionObject {

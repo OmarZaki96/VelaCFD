@@ -421,6 +421,7 @@ std::vector<std::string> availableTypes() {
                                   "derivedFields",
                                   "div",
                                   "energyTransport",
+                                  "ensightWrite",
                                   "enstrophy",
                                   "fieldAverage",
                                   "fieldCoordinateSystemTransform",
@@ -515,6 +516,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "randomise") return std::make_unique<Randomise>(host, name, dict);
     if (type == "columnAverage") return std::make_unique<ColumnAverage>(host, name, dict);
     if (type == "energyTransport") return std::make_unique<EnergyTransport>(host, name, dict);
+    if (type == "ensightWrite") return std::make_unique<EnsightWrite>(host, name, dict);
     if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
     if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);
