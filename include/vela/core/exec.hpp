@@ -44,6 +44,18 @@
 
 namespace vela {
 
+// Launch wrappers are always inlined into their caller. A __host__
+// __device__ lambda (nvcc's __nv_hdl_wrapper_t) is copied through helpers
+// that are local to the translation unit that created it; a wrapper
+// instantiated in several translation units (a lambda in an inline header
+// function) is a weak symbol, and the linker may keep the copy from a unit
+// whose helpers were never set, which then calls a null pointer.
+#if defined(__GNUC__) || defined(__clang__)
+#define VELA_LAUNCH_INLINE __attribute__((always_inline)) inline
+#else
+#define VELA_LAUNCH_INLINE inline
+#endif
+
 #if defined(VELA_ENABLE_CUDA)
 namespace detail {
 template <class F>
@@ -104,7 +116,7 @@ __global__ void reduceKernel(label n, F f, Op op, T init, T* partial) {
 // One kernel, one small device-to-host copy and no allocation (unlike
 // thrust::transform_reduce, which allocates temporary storage per call).
 template <class T, class F, class Op>
-T reduce(label n, F f, Op op, T init) {
+VELA_LAUNCH_INLINE T reduce(label n, F f, Op op, T init) {
     static_assert(sizeof(T) <= maxReduceBytes, "reduction value type too large");
     const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
     const int grid = static_cast<int>(blocks < maxReduceBlocks ? blocks : maxReduceBlocks);
@@ -188,7 +200,7 @@ __global__ void reduceToKernel(label n, F f, Op op, T init, T* partial, unsigned
 }
 
 template <class T, class F, class Op>
-void reduceTo(label n, F f, Op op, T init, T* out) {
+VELA_LAUNCH_INLINE void reduceTo(label n, F f, Op op, T init, T* out) {
     static_assert(sizeof(T) <= maxReduceBytes, "reduction value type too large");
     const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
     const int grid = static_cast<int>(blocks < 1 ? 1 : (blocks < maxReduceBlocks ? blocks : maxReduceBlocks));
@@ -226,7 +238,7 @@ inline bool capturing() {
 // before starting the clock too keeps work queued by anything untimed out
 // of this operation's time.
 template <class F, class L>
-auto profiled(L&& launch) {
+VELA_LAUNCH_INLINE auto profiled(L&& launch) {
     if (!prof::kernelTiming() || capturing()) return launch();
     mem::synchronize();
     const auto t0 = std::chrono::steady_clock::now();
@@ -316,7 +328,7 @@ void deferLaunch(DeferredLauncher launch, const P& p, label n) {
 }
 
 template <class F>
-void launchFor(label n, const F& f) {
+VELA_LAUNCH_INLINE void launchFor(label n, const F& f) {
 #if defined(VELA_ENABLE_CUDA)
     // Cap the grid; the grid-stride loop covers the rest. 65535*256 threads is
     // far more than enough to saturate any current GPU.
@@ -336,7 +348,7 @@ void deferredFor(const void* p, label n) {
 }  // namespace detail
 
 template <class F>
-void parallel_for(label n, F f) {
+VELA_LAUNCH_INLINE void parallel_for(label n, F f) {
     if (n <= 0) return;
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
@@ -353,7 +365,7 @@ void parallel_for(label n, F f) {
 // and operator+; a struct is summed per member in the same order as a
 // scalar would be on the CUDA backend.
 template <class T, class F>
-T parallel_sum(label n, F f) {
+VELA_LAUNCH_INLINE T parallel_sum(label n, F f) {
     if (n <= 0) return T{};
     detail::flushDeferredLaunches();  // the host waits for the result: queued launches go first
     ++execCounters().hostReductions;
@@ -389,7 +401,7 @@ T parallel_sum(label n, F f) {
 
 // Max of f(i) for i in [0, n); returns `init` for empty ranges.
 template <class T, class F>
-T parallel_max(label n, F f, T init) {
+VELA_LAUNCH_INLINE T parallel_max(label n, F f, T init) {
     if (n <= 0) return init;
     detail::flushDeferredLaunches();
     ++execCounters().hostReductions;
@@ -414,7 +426,7 @@ T parallel_max(label n, F f, T init) {
 // with T{} as zero and operator+.
 namespace detail {
 template <class T, class F>
-void launchSumTo(label n, const F& f, T* out) {
+VELA_LAUNCH_INLINE void launchSumTo(label n, const F& f, T* out) {
 #if defined(VELA_ENABLE_CUDA)
     reduceTo<T>(n, f, SumOp{}, T{}, out);
 #elif defined(_OPENMP)
@@ -449,7 +461,7 @@ void deferredSumTo(const void* p, label n) {
 }  // namespace detail
 
 template <class T, class F>
-void parallel_sum_to(label n, F f, T* out) {
+VELA_LAUNCH_INLINE void parallel_sum_to(label n, F f, T* out) {
     using Args = detail::SumToArgs<T, F>;
     if constexpr (detail::deferrable<Args>) {
         if (detail::deferring()) {
@@ -477,7 +489,7 @@ void globalSumInPlace(T* hostValue) {
 }
 
 template <class T, class F>
-T parallel_sum_global(label n, F f) {
+VELA_LAUNCH_INLINE T parallel_sum_global(label n, F f) {
     T r = parallel_sum<T>(n, f);
     globalSumInPlace(&r);
     return r;
@@ -486,7 +498,7 @@ T parallel_sum_global(label n, F f) {
 // The device-resident result is read back, summed over the processes and
 // written back, so with several processes this waits for the device.
 template <class T, class F>
-void parallel_sum_to_global(label n, F f, T* out) {
+VELA_LAUNCH_INLINE void parallel_sum_to_global(label n, F f, T* out) {
     parallel_sum_to<T>(n, f, out);
     if (!dist::active()) return;
 #if defined(VELA_ENABLE_CUDA)
@@ -576,7 +588,7 @@ __global__ void __launch_bounds__(BlockContext::maxThreads) singleBlockKernel(F 
 // the host, so it can be recorded in a CapturedGraph.
 namespace detail {
 template <class F>
-void launchSingleBlock(const F& f) {
+VELA_LAUNCH_INLINE void launchSingleBlock(const F& f) {
 #if defined(VELA_ENABLE_CUDA)
     singleBlockKernel<<<1, BlockContext::maxThreads, 0, currentStream()>>>(f);
     VELA_CUDA_CHECK(cudaGetLastError());
@@ -591,7 +603,7 @@ void deferredSingleBlock(const void* p, label) {
 }  // namespace detail
 
 template <class F>
-void single_block(F f) {
+VELA_LAUNCH_INLINE void single_block(F f) {
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
             detail::deferLaunch(&detail::deferredSingleBlock<F>, f, 1);
@@ -617,7 +629,7 @@ __global__ void __launch_bounds__(BlockContext::maxThreads) blocksKernel(F f) {
 // backend each block is one OpenMP iteration.
 namespace detail {
 template <class F>
-void launchBlocks(label nBlocks, const F& f) {
+VELA_LAUNCH_INLINE void launchBlocks(label nBlocks, const F& f) {
 #if defined(VELA_ENABLE_CUDA)
     blocksKernel<<<static_cast<unsigned>(nBlocks), BlockContext::maxThreads, 0, currentStream()>>>(f);
     VELA_CUDA_CHECK(cudaGetLastError());
@@ -633,7 +645,7 @@ void deferredBlocks(const void* p, label n) {
 }  // namespace detail
 
 template <class F>
-void parallel_blocks(label nBlocks, F f) {
+VELA_LAUNCH_INLINE void parallel_blocks(label nBlocks, F f) {
     if (nBlocks <= 0) return;
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
