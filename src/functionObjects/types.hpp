@@ -386,6 +386,12 @@ struct TetCut {
     std::vector<label> cells;  // per triangle
 };
 TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n);
+// The geometry tetCut takes in a run: the polyMesh geometry, with the
+// neighbouring cell centre in place of the face centre on processor faces,
+// as OpenFOAM v1912 builds the tetrahedra of processor faces from it (both
+// processors cut the tetrahedra between the two cells, so their triangles
+// overlap; matched black-box).
+MeshGeometry cutGeometry(Host& host);
 
 // sets: cell values of fields at the points of line sets (uniform, face,
 // midPoint, midPointAndFace) and point clouds, written in OpenFOAM's raw

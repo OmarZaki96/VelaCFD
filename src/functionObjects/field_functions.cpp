@@ -632,23 +632,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         Vec3 n = pn.get<Vec3>("normal");
         n = n / mag(n);
         const PolyMesh& pm = host.polyMesh();
-        MeshGeometry geo = computeGeometry(pm);
-        // In a decomposed run OpenFOAM v1912 takes the tetrahedra of a
-        // processor face from the neighbouring cell's centre (as on an
-        // internal face), so both processors cut the tetrahedra between the
-        // two cells: their triangles overlap and count twice (matched
-        // black-box: faces and area as OpenFOAM's decomposed run).
-        if (parallel::nRanks() > 1) {
-            const auto pp = parallel::processorPatches(pm, host.caseRef().meshExtras());
-            const std::vector<Vec3> nc = parallel::neighbourCellCentres(pm, geo, pp);
-            for (const auto& q : pp) {
-                for (label k = 0; k < q.size; ++k) {
-                    geo.faceCentres[static_cast<std::size_t>(q.start + k)] =
-                        nc[static_cast<std::size_t>(q.ghostStart + k)];
-                }
-            }
-        }
-        const TetCut cut = tetCut(pm, geo, pn.get<Vec3>("point"), n);
+        const TetCut cut = tetCut(pm, cutGeometry(host), pn.get<Vec3>("point"), n);
         for (std::size_t t = 0; t < cut.triangles.size(); ++t) {
             const auto& tri = cut.triangles[t];
             const Vec3 a = cut.points[static_cast<std::size_t>(tri[0])],

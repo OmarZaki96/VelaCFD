@@ -204,6 +204,21 @@ void planeCutPoints(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::ve
 // patch values at boundary face centres (the owner cell's value on empty
 // patches).
 
+MeshGeometry cutGeometry(Host& host) {
+    const PolyMesh& pm = host.polyMesh();
+    MeshGeometry geo = computeGeometry(pm);
+    if (parallel::nRanks() > 1) {
+        const auto pp = parallel::processorPatches(pm, host.caseRef().meshExtras());
+        const std::vector<Vec3> nc = parallel::neighbourCellCentres(pm, geo, pp);
+        for (const auto& q : pp) {
+            for (label k = 0; k < q.size; ++k) {
+                geo.faceCentres[static_cast<std::size_t>(q.start + k)] = nc[static_cast<std::size_t>(q.ghostStart + k)];
+            }
+        }
+    }
+    return geo;
+}
+
 TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n) {
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
     const label nInt = mesh.nInternalFaces(), nPts = mesh.nPoints();
@@ -768,8 +783,7 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             s.name = e->keyword();
             s.onCells = true;
             if (type == "cuttingPlane") {
-                const TetCut cut =
-                    tetCut(host.polyMesh(), computeGeometry(host.polyMesh()), pn.get<Vec3>("point"), normal);
+                const TetCut cut = tetCut(host.polyMesh(), cutGeometry(host), pn.get<Vec3>("point"), normal);
                 std::vector<label> cells = cut.cells;
                 s.faces.assign(cells);
                 s.geomPoints = cut.points;
@@ -803,10 +817,11 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                 for (const char* k : {"mergeTol", "bounds", "zone", "zones", "triangulate"}) {
                     io::notices().ignored(d, k, "surfaces: cuttingPlane uses the whole mesh, untrimmed");
                 }
-                if (parallel::nRanks() > 1) {
+                if (parallel::nRanks() > 1 && s.interpolate) {
                     io::notices().approximated(file, key,
-                                               "surfaces: cuttingPlane in parallel runs cuts processor faces with "
-                                               "their face centres and writes each processor's triangles in turn");
+                                               "surfaces: cuttingPlane with interpolate true in parallel runs "
+                                               "writes the cut points on processor boundaries once per processor "
+                                               "(OpenFOAM merges them)");
                 }
                 surfaces_.push_back(std::move(s));
                 continue;

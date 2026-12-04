@@ -247,7 +247,11 @@ round-off) with `regularise false`:
 - the mesh is split into tetrahedra: for every face, in face order, and
   every face edge, the tetrahedron of the owner cell centre, the neighbour
   cell centre (the face centre on boundary faces) and the edge's two
-  points;
+  points. In a decomposed run a processor face uses the neighbouring cell's
+  centre, as OpenFOAM v1912 does, so both processors cut the tetrahedra
+  between the two cells and the triangles there overlap (with
+  `interpolate true`, OpenFOAM also merges the cut points shared by
+  processors, which VelaCFD writes once per processor; approximated);
 - each tetrahedron cut by the plane gives one triangle, or a quadrilateral
   split into two triangles, written at the triangle centre with the owner
   cell's value;
