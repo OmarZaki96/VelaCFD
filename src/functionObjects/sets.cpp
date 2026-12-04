@@ -183,6 +183,8 @@ void planeCutPoints(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::ve
     if (ids) *ids = std::move(seen);
 }
 
+}  // namespace
+
 // cuttingPlane (OpenFOAM v1912, regularise false; matched black-box): the
 // iso-surface of the signed distance to the plane on a tetrahedral split of
 // the mesh. Every face, in face order, and every face edge (k, k+1), in
@@ -201,12 +203,6 @@ void planeCutPoints(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::ve
 // the node values: cell values at centres, cellPoint values at mesh points,
 // patch values at boundary face centres (the owner cell's value on empty
 // patches).
-struct TetCut {
-    std::vector<Vec3> points;
-    std::vector<CutEdgePoint> edges;  // per point
-    std::vector<std::array<label, 3>> triangles;
-    std::vector<label> cells;  // per triangle
-};
 
 TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n) {
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
@@ -334,7 +330,7 @@ TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, con
     return sorted;
 }
 
-}  // namespace
+namespace {}  // namespace
 
 Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
     const std::string file = dict.sourceName();

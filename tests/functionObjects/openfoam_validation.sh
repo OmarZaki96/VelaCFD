@@ -216,6 +216,8 @@ setFunctions "$c" '
     szSum { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz1; operation sum; fields (phi); writeFields false; }
     szAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz1; operation areaAverage; fields (phi); writeFields false; }
     szFlip { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz2; operation sum; fields (phi); writeFields false; }
+    ssAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut1; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; } operation areaAverage; fields (p U); writeFields false; }
+    ssFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut2; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; } operation areaNormalIntegrate; fields (U); writeFields false; }
     probesOps { type probes; libs ("libsampling.so"); fields (mag(U) turbulenceProperties:I Ux V); probeLocations ((0.01 0 0) (0.1 0.01 0)); }
     pStatic { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
     pTotal { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode total; rho rhoInf; rhoInf 1.2; pRef 2; result pTot; }
@@ -424,7 +426,9 @@ if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && comman
     }
     probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }
     vzAvg { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType cellZone; name zone1; operation volAverage; fields (p U); writeFields false; }
-    szFlip { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz2; operation sum; fields (phi); writeFields false; }'
+    szFlip { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz2; operation sum; fields (phi); writeFields false; }
+    ssAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut1; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; } operation areaAverage; fields (p U); writeFields false; }
+    ssFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut2; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; } operation areaNormalIntegrate; fields (U); writeFields false; }'
     for dec in "3_1_1 3" "2_2_1 4"; do
         read -r d n <<<"$dec"
         of="$WORK/pitzDailyParallel_${d}"

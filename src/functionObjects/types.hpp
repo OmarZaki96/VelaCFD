@@ -5,11 +5,13 @@
 // Function object types implemented in src/functionObjects (internal
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
+#include <array>
 #include <memory>
 #include <set>
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
@@ -187,8 +189,10 @@ private:
     std::vector<double> patchValues(const std::string& field, int& nComponents) const;
 
     bool disabled_ = false;
-    label patch_ = -1;              // -1: faceZone
-    std::string region_;            // "patch <name>" or "faceZone <name>"
+    label patch_ = -1;              // -1: faceZone or sampledSurface
+    bool sampled_ = false;          // sampledSurface (cuttingPlane)
+    std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
+    std::string region_;            // "patch <name>", "faceZone <name>", ...
     std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
     std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
     std::string operation_, weightField_;
@@ -372,6 +376,16 @@ struct CutEdgePoint {
     label a, b;
     double t;
 };
+
+// A cuttingPlane as OpenFOAM v1912 cuts the mesh (see tetCut in sets.cpp):
+// cut points with their edges, triangles and the cell of each triangle.
+struct TetCut {
+    std::vector<Vec3> points;
+    std::vector<CutEdgePoint> edges;  // per point
+    std::vector<std::array<label, 3>> triangles;
+    std::vector<label> cells;  // per triangle
+};
+TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n);
 
 // sets: cell values of fields at the points of line sets (uniform, face,
 // midPoint, midPointAndFace) and point clouds, written in OpenFOAM's raw

@@ -170,12 +170,22 @@ with `name`, `operation`, `fields`, `weightField` for the weighted
 operations, and `scaleFactor`. faceZone values follow the zone's flipMap
 (a flipped face counts with the opposite sign). In a decomposed run, zone
 faces on processor boundaries are left out with an approximated notice.
+`regionType sampledSurface` with a `sampledSurfaceDict` of `type
+cuttingPlane` (`planeType pointAndNormal`) cuts the mesh as the `surfaces`
+cuttingPlane does and takes the cell value on each triangle
+(`interpolate false`; `interpolate true` is approximated with the same
+cell values, and OpenFOAM v1912's own interpolated values are unreliable:
+they turn to garbage after the first write). In a decomposed run, OpenFOAM
+v1912 builds the tetrahedra of a processor face from the neighbouring
+cell's centre, so the triangles next to processor boundaries overlap and
+count on both processors; VelaCFD does the same, so decomposed results
+match OpenFOAM's decomposed run (not the serial one).
 Operations: `none`, `sum`, `sumMag`, `average`, `areaAverage`,
 `areaIntegrate`, `min`, `max`, `CoV`, `weightedSum`, `weightedAverage`,
 `weightedAreaAverage`, `weightedAreaIntegrate`, `areaNormalAverage`,
 `areaNormalIntegrate`. Vectors are treated per component, except the
-area-normal operations, which use U & Sf. Other region types
-(`sampledSurface`) and operations are reported as ignored and not run;
+area-normal operations, which use U & Sf. Other region types, other
+sampled surfaces and operations are reported as ignored and not run;
 `writeFields` (surface files) is ignored.
 
 ## fieldAverage
@@ -433,7 +443,7 @@ and compares every output:
 | pitzDaily | probes (p, U, k, with a point outside the mesh) | 4.5e-11 |
 | pitzDaily | surfaceFieldValue (sum, areaAverage, weightedAverage with scaleFactor, CoV, areaNormalIntegrate, max) | 6.4e-11 |
 | pitzDaily | vorticity, Q | 1.6e-11 |
-| pitzDaily | volFieldValue on a cellZone, surfaceFieldValue on a faceZone (with and without flipped faces); serial and decomposed | 1.6e-12 |
+| pitzDaily | volFieldValue on a cellZone, surfaceFieldValue on a faceZone (with and without flipped faces) and on cuttingPlane sampled surfaces; serial and decomposed | 2.6e-11 |
 | cavity | probes | 9.6e-12 |
 | cavity | surfaceFieldValue areaIntegrate | 1.3e-11 |
 | cavity | fieldAverage UMean, pMean, UPrime2Mean, pPrime2Mean (time and iteration base) | 2.4e-12 |

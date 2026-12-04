@@ -561,10 +561,10 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     const std::string regionType = dict.get<std::string>("regionType");
     operation_ = dict.get<std::string>("operation");
     fields_ = dict.get<std::vector<std::string>>("fields");
-    if (regionType != "patch" && regionType != "faceZone") {
+    if (regionType != "patch" && regionType != "faceZone" && regionType != "sampledSurface") {
         io::notices().ignored(file, scope,
                               "surfaceFieldValue regionType " + regionType +
-                                  " is not implemented (patch and faceZone are) and is not run");
+                                  " is not implemented (patch, faceZone and sampledSurface are) and is not run");
         disabled_ = true;
         for (const io::Entry* e : dict.entries()) e->markUsed();
         return;
@@ -585,7 +585,7 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
         patch_ = selectPatches({regionName}).front();
         region_ = "patch " + host.context().patches()[static_cast<std::size_t>(patch_)].name;
     } else {
-        region_ = "faceZone " + regionName;
+        region_ = regionType + " " + regionName;
     }
     if (operation_.rfind("weighted", 0) == 0) weightField_ = dict.get<std::string>("weightField");
     scaleFactor_ = dict.getOrDefault<double>("scaleFactor", 1.0);
@@ -597,6 +597,75 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     std::vector<label> faces;
+    if (regionType == "sampledSurface") {
+        // A cuttingPlane cut as the surfaces function object cuts it, with
+        // the cell value on each triangle (interpolate false).
+        sampled_ = true;
+        const io::Dictionary& sd = dict.subDict("sampledSurfaceDict");
+        const std::string st = sd.get<std::string>("type");
+        const std::string planeType = st == "cuttingPlane" ? sd.get<std::string>("planeType") : "";
+        if (st != "cuttingPlane" || planeType != "pointAndNormal") {
+            io::notices().ignored(file, scope + "/sampledSurfaceDict",
+                                  "surfaceFieldValue: sampled surface " + st +
+                                      (planeType.empty() ? "" : " " + planeType) +
+                                      " is not implemented (cuttingPlane pointAndNormal is) and is not run");
+            disabled_ = true;
+            for (const io::Entry* e : dict.entries()) e->markUsed();
+            for (const io::Entry* e : sd.entries()) e->markUsed();
+            return;
+        }
+        if (sd.getOrDefault<bool>("interpolate", false)) {
+            io::notices().approximated(file, scope + "/sampledSurfaceDict/interpolate",
+                                       "surfaceFieldValue: sampled surfaces use the cell value of each face "
+                                       "(interpolate true is not implemented)");
+        }
+        if (sd.getOrDefault<bool>("regularise", true)) {
+            io::notices().approximated(file, scope + "/sampledSurfaceDict/regularise",
+                                       "surfaceFieldValue: cuttingPlane is cut without OpenFOAM's regularisation (as "
+                                       "regularise false); the two agree where regularisation snaps nothing, e.g. "
+                                       "planes along straight mesh lines");
+        }
+        for (const char* k : {"mergeTol", "bounds", "zone", "zones", "triangulate"}) {
+            io::notices().ignored(sd, k, "surfaceFieldValue: cuttingPlane uses the whole mesh, untrimmed");
+        }
+        const io::Dictionary& pn = sd.subDict("pointAndNormalDict");
+        Vec3 n = pn.get<Vec3>("normal");
+        n = n / mag(n);
+        const PolyMesh& pm = host.polyMesh();
+        MeshGeometry geo = computeGeometry(pm);
+        // In a decomposed run OpenFOAM v1912 takes the tetrahedra of a
+        // processor face from the neighbouring cell's centre (as on an
+        // internal face), so both processors cut the tetrahedra between the
+        // two cells: their triangles overlap and count twice (matched
+        // black-box: faces and area as OpenFOAM's decomposed run).
+        if (parallel::nRanks() > 1) {
+            const auto pp = parallel::processorPatches(pm, host.caseRef().meshExtras());
+            const std::vector<Vec3> nc = parallel::neighbourCellCentres(pm, geo, pp);
+            for (const auto& q : pp) {
+                for (label k = 0; k < q.size; ++k) {
+                    geo.faceCentres[static_cast<std::size_t>(q.start + k)] =
+                        nc[static_cast<std::size_t>(q.ghostStart + k)];
+                }
+            }
+        }
+        const TetCut cut = tetCut(pm, geo, pn.get<Vec3>("point"), n);
+        for (std::size_t t = 0; t < cut.triangles.size(); ++t) {
+            const auto& tri = cut.triangles[t];
+            const Vec3 a = cut.points[static_cast<std::size_t>(tri[0])],
+                       b = cut.points[static_cast<std::size_t>(tri[1])],
+                       c = cut.points[static_cast<std::size_t>(tri[2])];
+            Vec3 Sf = cross(b - a, c - a) * scalar(0.5);
+            if (dot(Sf, n) < 0) Sf = -Sf;
+            magSf_.push_back(static_cast<double>(mag(Sf)));
+            Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
+            area_ += magSf_.back();
+            cutCells_.push_back(cut.cells[t]);
+        }
+        nFaces_ = parallel::sum(static_cast<long long>(cutCells_.size()));
+        area_ = parallel::sum(static_cast<scalar>(area_));
+        if (log_) host.log() << "surfaceFieldValue " << name_ << ":\n    operation     = " << operation_ << "\n\n\n";
+        return;
+    }
     if (patch_ < 0) {
         // faceZone: PolyMesh face labels, as FvMesh faces (boundary faces of
         // a processor shift by its coupled faces), flipped where flipMap.
@@ -667,6 +736,22 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
 std::vector<double> SurfaceFieldValue::patchValues(const std::string& field, int& nComponents) const {
     std::vector<double> out;
     const label nInt = host_.context().nInternalFaces();
+    if (sampled_) {
+        nComponents = 0;
+        if (const fv::volScalarField* sf = scalarField(field)) {
+            nComponents = 1;
+            const std::vector<scalar> x = sf->internalToHost();
+            for (label c : cutCells_) out.push_back(static_cast<double>(x[static_cast<std::size_t>(c)]));
+        } else if (const fv::volVectorField* vf = vectorField(field)) {
+            nComponents = 3;
+            const std::vector<Vec3> x = vf->internalToHost();
+            for (label c : cutCells_) {
+                const Vec3& v = x[static_cast<std::size_t>(c)];
+                out.insert(out.end(), {v.x, v.y, v.z});
+            }
+        }
+        return out;
+    }
     if (patch_ < 0) {
         // faceZone: the flux, signed by flipMap.
         nComponents = field == host_.phi().name() ? 1 : 0;
