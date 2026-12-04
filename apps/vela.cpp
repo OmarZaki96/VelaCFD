@@ -17,6 +17,7 @@
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
+#include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/rho_central.hpp"
@@ -26,6 +27,7 @@ namespace {
 using namespace vela;
 
 enum class Kind {
+    compressibleInter,
     simple,
     pimple,
     rhoSimple,
@@ -54,6 +56,8 @@ const std::vector<Application> applications = {
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"compressibleInterFoam", Kind::compressibleInter,
+     "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
@@ -148,6 +152,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
+            case Kind::compressibleInter:
+                return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:
                 return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str());
             case Kind::boussinesqPimple:

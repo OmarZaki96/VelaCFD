@@ -53,7 +53,7 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | `mixture` | `pureMixture` |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
-| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`) and `incompressiblePerfectGas` (`pRef`) |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 

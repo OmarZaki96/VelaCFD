@@ -156,3 +156,76 @@ same determinism checks).
 
 On Ubuntu's v1912 package, `interFoam` aborts in `dictionary::digest()`. The
 script builds a one-function `LD_PRELOAD` shim to work around this.
+
+## compressibleInterFoam cases
+
+A case whose `system/controlDict` names `application compressibleInterFoam;`
+runs two compressible, non-isothermal, immiscible fluids
+(`src/solvers/compressible_inter.cpp`), as OpenFOAM's `compressibleInterFoam`
+(v1912) does on a static mesh. The interface handling above (MULES,
+sub-cycles, compression, surface tension, contact angles, gravity) is the
+same. On top of it:
+
+- **Thermo per phase.** `constant/thermophysicalProperties` names the
+  `phases`, `pMin` and `sigma`; each phase has its own
+  `constant/thermophysicalProperties.<phase>` (`heRhoThermo`, `pureMixture`,
+  `const` or `sutherland` transport, `hConst` or `eConst`, either energy
+  form) evaluated at the shared temperature `T`. Equations of state:
+  `perfectGas`, `rhoConst`, `incompressiblePerfectGas`, `perfectFluid`
+  (`rho = rho0 + p/(R T)`) and `rPolynomial`
+  (`1/rho = C0 + C1 T + C2 T^2 - C3 p - C4 p T`). `T.<phase>` are written
+  as OpenFOAM does.
+- **Phase fraction** with the compressibility sources of the last pressure
+  corrector's dilatation `dgdt` (implicit where it removes the phase,
+  explicit where it adds it, plus `alpha div(phi)`), in the explicit and the
+  semi-implicit MULES paths.
+- **Momentum** on the mixture density `rho = alpha1 rho1 + alpha2 rho2`,
+  with the continuity error `ddt(rho) + div(rhoPhi)` removed implicitly;
+  the laminar stress uses `mu = alpha1 mu1 + alpha2 mu2`.
+- **Temperature**, with the pressure work `div(phi,p)` (its own scheme), the
+  kinetic energy terms and the phase-weighted `1/Cv`, then the phases'
+  thermo at the new temperature.
+- **p_rgh**, with each phase's compressibility switched on where its
+  volume fraction is not negative (`pos(alpha)`); afterwards `p` is limited
+  to `pMin`, the phase densities follow the pressure change, and `p_rgh` is
+  recomputed from `p`.
+
+The old-time values follow OpenFOAM's, including where it first stores them
+during the first time step (the mixture density after the phase fraction,
+the kinetic energy at the temperature equation, the phase densities at the
+pressure equation), and `alpha2`'s, which with alpha sub-cycles OpenFOAM
+stores again at each pressure equation, so `ddt(alpha2)` sees the current
+value.
+
+Refused: turbulence (laminar only; climbingRod's `twoPhaseTransport` and
+viscoelastic phase models neither, and its `rotatingWallVelocity`),
+`transonic yes`, fvOptions, local time stepping, and any ddt scheme other
+than Euler.
+
+`tests/multiphase/compressible_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `compressibleInterFoam` and `vela -strict` on the depthCharge
+tutorials on coarse meshes, with linear solvers at 1e-13 (p_rgh with
+DIC-PCG):
+
+| case | settings | steps | after the first step | at the end |
+|---|---|---|---|---|
+| depthCharge2D | tutorial (explicit MULES, 2 sub-cycles, PISO 2), 20x40 | 20 | ~2e-10 | ~1.2e-6 |
+| depthCharge2DMULESCorr | semi-implicit MULES, 2 alpha correctors, no sub-cycles | 10 | ~2e-10 | ~4e-8 |
+| depthCharge2DPimple | momentum predictor, 2 outer correctors | 10 | ~1.4e-10 | ~1.2e-7 |
+| depthCharge2DAdjustable | maxCo/maxAlphaCo 0.25; identical deltaT sequence | 10 | | ~3e-7 |
+| depthCharge2DOpen | open top: fixedValue `p_rgh`, inletOutlet alpha and T | 10 | ~2e-10 | ~1.6e-7 |
+| depthCharge3D | tutorial (water `rPolynomial`), 12x24x12 | 5 | ~3e-10 | ~1.5e-7 |
+
+The first time step is held to 1e-8, later steps to 2e-5. The gap is
+OpenFOAM's `pos(alpha)`: MULES leaves alpha values of order +-1e-20 near the
+interface, and in a few cells they take opposite signs in the two codes,
+which switches a phase's compressibility term on in one and off in the
+other. The local pressure difference this makes (up to ~3e-6 of the largest
+value) does not grow. Must-fail controls change the water compressibility by
+0.1% (perfectFluid `R`, rPolynomial `C3`), which gives differences of about
+3e-4, and each must fail. A determinism gate runs depthCharge2D twice with
+binary output and requires identical bytes, and a one-ULP change of the water
+`R` must change them. `tests/solvers/test_compressible_inter.cpp` checks the
+liquid equations of state and a small depth charge (bounded alpha, mass to
+5e-4, the same determinism checks).
+

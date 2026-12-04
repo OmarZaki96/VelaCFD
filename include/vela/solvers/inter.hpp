@@ -39,7 +39,7 @@ public:
     int run() override;
     // One time step (all outer and pressure correctors), after the time
     // increment.
-    void step();
+    virtual void step();
 
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
@@ -60,9 +60,9 @@ public:
     // One alphaEqn.H with time step dt; returns the mass flux of the step.
     void alphaEqn(scalar dt, bool finalIter);
     // Viscosity (nu, rho*nu) and interface normal / curvature from alpha1.
-    void correctMixture();
+    virtual void correctMixture();
     void correctInterface();
-    void updateRho();
+    virtual void updateRho();
     // Surface tension minus gravity face force (per unit area):
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
     fv::surfaceScalarField pRghFaceForce() const override;
@@ -83,7 +83,24 @@ public:
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
 
+    // Phase-fraction sources (compressibleInterFoam's alphaSuSp.H): fills
+    // Sp, Su and divU (per cell) for the current alpha1 and the transport
+    // flux phiCN; false (the default) when there are none.
+    virtual bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
+                              Array<scalar>& divU);
+    // rhoPhi from the alpha flux: alphaPhi10 (rho1 - rho2) + phiRho rho2.
+    virtual void rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho);
+
 protected:
+    // For a derived solver that reads its own phase properties and fields:
+    // only the common set-up (support checks) runs here.
+    struct DeferSetup {};
+    InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
+    // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
+    // sigma (a value or the constant surfaceTensionModel) from `d`.
+    void readAlphaControls();
+    void readSigma(const io::Dictionary& d, const std::string& file);
+
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
@@ -91,9 +108,16 @@ protected:
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
     const scalar* localRDeltaT() const override { return lts_ ? rDeltaT_.data() : nullptr; }
 
-private:
     void readProperties();
     void checkSupport();
+
+    // -fvm::Sp(momentumSp, U) in the momentum equation (compressible:
+    // the continuity error), or null.
+    const Array<scalar>* momentumSp_ = nullptr;
+    // Over alpha sub-cycles, the time-weighted mean of the alpha flux
+    // (compressibleInterFoam's alphaPhi1), kept when trackAlphaPhiMean_.
+    bool trackAlphaPhiMean_ = false;
+    Array<scalar> alphaPhiMean_;
 
     // Phases.
     std::string phase1_, phase2_;
