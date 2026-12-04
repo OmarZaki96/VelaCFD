@@ -548,52 +548,64 @@ VELA_HD inline void blockPrecondition(const BlockContext& ctx, const FusedPrecon
     }
 }
 
-// One PCG iteration (precondition, direction, A p, step, residual and the
-// convergence test of finishIteration) as one single-block kernel: the
-// same arithmetic and reduction order as the multi-kernel body, without
-// its ~10 launches per iteration.
-void pcgFusedIteration(label n, const LduMatrixView M, const LduMatrixView PM, const FusedPrecon P, scalar* px,
-                       scalar* pr, scalar* pw, scalar* pp, detail::LoopStatus* st, const detail::Convergence cv,
-                       const LoopControl ctl) {
+// The whole PCG loop (precondition, direction, A p, step, residual and
+// the convergence test of finishIteration, until it stops) as one
+// single-block kernel: the same arithmetic and reduction order as the
+// multi-kernel body, without its ~10 launches per iteration. The
+// DeviceLoop around it then runs its body once.
+void pcgFusedSolve(label n, const LduMatrixView M, const LduMatrixView PM, const FusedPrecon P, scalar* px, scalar* pr,
+                   scalar* pw, scalar* pp, detail::LoopStatus* st, const detail::Convergence cv,
+                   const LoopControl ctl) {
     single_block(VELA_LAMBDA(const BlockContext& ctx) {
-        blockPrecondition(ctx, P, PM, n, pw, pr);
-        const scalar wArA = gridOrderSum(ctx, n, [&](label i) { return pw[i] * pr[i]; });
-        const label it = st->nIterations;
-        const scalar wArAold = st->wArAold;
-        ctx.forEach(n, [&](label i) {
-            if (it == 0) {
-                pp[i] = pw[i];
+        const scalar nf = st->normFactor, initial = st->initialResidual;
+        label it = st->nIterations;
+        scalar wArA = st->wArA, wArAold = st->wArAold, wApA = st->wApA, sum = st->sum, fin = st->finalResidual;
+        bool singular = st->singular != 0;
+        bool more = true;
+        while (more) {
+            blockPrecondition(ctx, P, PM, n, pw, pr);
+            wArA = gridOrderSum(ctx, n, [&](label i) { return pw[i] * pr[i]; });
+            ctx.forEach(n, [&](label i) {
+                if (it == 0) {
+                    pp[i] = pw[i];
+                } else {
+                    const scalar beta = wArA / wArAold;
+                    pp[i] = pw[i] + beta * pp[i];
+                }
+            });
+            ctx.forEach(n, [&](label c) { pw[c] = M.diag[c] * pp[c] + M.rowOffDiagProduct(c, pp); });
+            wApA = gridOrderSum(ctx, n, [&](label i) { return pw[i] * pp[i]; });
+            const scalar m = wApA < 0 ? -wApA : wApA;
+            singular = singular || m / nf < detail::vSmall;
+            const scalar a = wArA, d = wApA;
+            const bool sg = singular;
+            sum = gridOrderSum(ctx, n, [&](label i) {
+                if (sg) return scalar(0);
+                const scalar alpha = a / d;
+                px[i] += alpha * pp[i];
+                const scalar ri = pr[i] - alpha * pw[i];
+                pr[i] = ri;
+                return ri < 0 ? -ri : ri;
+            });
+            if (singular) {
+                more = false;
             } else {
-                const scalar beta = wArA / wArAold;
-                pp[i] = pw[i] + beta * pp[i];
+                fin = sum / nf;
+                ++it;
+                wArAold = wArA;
+                more = cv.more(it, fin, initial);
             }
-        });
-        ctx.forEach(n, [&](label c) { pw[c] = M.diag[c] * pp[c] + M.rowOffDiagProduct(c, pp); });
-        const scalar wApA = gridOrderSum(ctx, n, [&](label i) { return pw[i] * pp[i]; });
-        const scalar m = wApA < 0 ? -wApA : wApA;
-        const bool singular = st->singular != 0 || m / st->normFactor < detail::vSmall;
-        const scalar sum = gridOrderSum(ctx, n, [&](label i) {
-            if (singular) return scalar(0);
-            const scalar alpha = wArA / wApA;
-            px[i] += alpha * pp[i];
-            const scalar ri = pr[i] - alpha * pw[i];
-            pr[i] = ri;
-            return ri < 0 ? -ri : ri;
-        });
+        }
         if (ctx.thread() == 0) {
             detail::LoopStatus& s = *st;
             s.wArA = wArA;
+            s.wArAold = wArAold;
             s.wApA = wApA;
             s.sum = sum;
-            if (singular) {
-                s.singular = 1;
-                ctl.set(false);
-            } else {
-                s.finalResidual = s.sum / s.normFactor;
-                ++s.nIterations;
-                s.wArAold = s.wArA;
-                ctl.set(cv.more(s.nIterations, s.finalResidual, s.initialResidual));
-            }
+            s.finalResidual = fin;
+            s.nIterations = it;
+            s.singular = singular ? 1 : 0;
+            ctl.set(false);
         }
     });
 }
@@ -748,8 +760,7 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     key.push_back(fused ? this : nullptr);
     if (fused) {
         const LduMatrixView PM = A.view();  // as the preconditioner reads A
-        dev_->loop.run(key,
-                       [&](const LoopControl& ctl) { pcgFusedIteration(n, M, PM, P, px, pr, pw, pp, st, cv, ctl); });
+        dev_->loop.run(key, [&](const LoopControl& ctl) { pcgFusedSolve(n, M, PM, P, px, pr, pw, pp, st, cv, ctl); });
     } else
         dev_->loop.run(key, [&](const LoopControl& ctl) {
             precon_->precondition(w_.span(), r_.cspan());
