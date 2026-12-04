@@ -48,11 +48,19 @@ for c in /opt/vm/cases/*/; do
     grep -h "^Exchanges" "$out/$name.parallel.log" | sed 's/^/  /' | tee -a "$out/summary.txt"
     # The same decomposed run with MPI through host memory, for comparison
     # (timing cases only: the gated case compares the NCCL run's fields).
+    # Then the variants of $VARIANTS (;-separated sets of VAR=value), each
+    # timed the same way.
     if [ ! -f "$c/GATE" ]; then
-        m=/tmp/mpi-$name; rm -rf "$m"; cp -r "$c" "$m"
-        (cd "$m" && timeout 1800 $MPIRUN -np "$np" -x VELA_PROFILE=1 -x VELA_NCCL=0 /opt/vm/bin/vela -parallel > "$out/$name.parallel-mpi.log" 2>&1) ||
-            { echo "  parallel (MPI) run FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.parallel-mpi.log"; fail=1; }
-        rm -rf "$m"
+        vi=0
+        IFS=';' read -ra vars <<< "VELA_NCCL=0${VARIANTS:+;$VARIANTS}"
+        for v in "${vars[@]}"; do
+            vi=$((vi + 1)); xs=""; for kv in $v; do xs="$xs -x $kv"; done
+            m=/tmp/var-$name; rm -rf "$m"; cp -r "$c" "$m"
+            (cd "$m" && timeout 1800 $MPIRUN -np "$np" -x VELA_PROFILE=1 $xs /opt/vm/bin/vela -parallel > "$out/$name.variant$vi.log" 2>&1) ||
+                { echo "  variant '$v' FAILED" | tee -a "$out/summary.txt"; tail -30 "$out/$name.variant$vi.log"; fail=1; }
+            echo "$v" > "$out/$name.variant$vi.env"
+            rm -rf "$m"
+        done
     fi
     (cd "$s" && VELA_PROFILE=1 timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
         { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
@@ -71,7 +79,10 @@ for c in /opt/vm/cases/*/; do
         echo "  (no python3 on the pod: fields not compared)" | tee -a "$out/summary.txt"
     fi
     grep -h "^Timing\|ExecutionTime" "$out/$name.parallel.log" | tail -2 | sed 's/^/  parallel: /' | tee -a "$out/summary.txt"
-    [ -f "$out/$name.parallel-mpi.log" ] && grep -h "^Timing\|ExecutionTime" "$out/$name.parallel-mpi.log" | tail -2 | sed 's/^/  par.mpi : /' | tee -a "$out/summary.txt"
+    for f in "$out/$name".variant*.log; do
+        [ -f "$f" ] || continue
+        grep -h "^Timing" "$f" | tail -1 | sed "s/^/  [$(cat "${f%.log}.env")] : /" | tee -a "$out/summary.txt"
+    done
     grep -h "^Timing\|ExecutionTime" "$out/$name.serial.log" | tail -2 | sed 's/^/  serial  : /' | tee -a "$out/summary.txt"
     # Per-phase profile (VELA_PROFILE=1: time, kernels, copies, MPI calls per iteration).
     sed -n '/^Profile/,/^$/p' "$out/$name.parallel.log" | sed 's/^/  parallel /' | tee -a "$out/summary.txt"

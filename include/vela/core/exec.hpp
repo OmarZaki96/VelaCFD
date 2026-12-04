@@ -13,6 +13,8 @@
 // testing on machines without a GPU.
 
 #include <chrono>
+#include <cstdio>
+#include <cstdlib>
 #include <type_traits>
 #include <typeinfo>
 #include <utility>
@@ -747,12 +749,12 @@ private:
         detail::reduceCounter();
         reset();
         cudaGraph_t graph = nullptr;
-        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph);
+        if (cudaGraphCreate(&graph, 0) != cudaSuccess) return fail(graph, "create");
         LoopControl ctl;
         ctl.flag = flag_.data();
         ctl.hasHandle = true;
         if (cudaGraphConditionalHandleCreate(&ctl.handle, graph, 1, cudaGraphCondAssignDefault) != cudaSuccess) {
-            return fail(graph);
+            return fail(graph, "handle");
         }
         cudaGraphNodeParams p{};
         p.type = cudaGraphNodeTypeConditional;
@@ -760,11 +762,11 @@ private:
         p.conditional.type = cudaGraphCondTypeWhile;
         p.conditional.size = 1;
         cudaGraphNode_t node = nullptr;
-        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph);
+        if (cudaGraphAddNode(&node, graph, nullptr, 0, &p) != cudaSuccess) return fail(graph, "add node");
         cudaGraph_t bodyGraph = p.conditional.phGraph_out[0];
         if (cudaStreamBeginCaptureToGraph(stream, bodyGraph, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) !=
             cudaSuccess) {
-            return fail(graph);
+            return fail(graph, "begin capture");
         }
         detail::currentStream() = stream;
         try {
@@ -782,17 +784,24 @@ private:
         }
         detail::currentStream() = nullptr;
         cudaGraph_t captured = nullptr;
-        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess) return fail(nullptr);  // see the catch above
+        if (cudaStreamEndCapture(stream, &captured) != cudaSuccess)
+            return fail(nullptr, "end capture");  // see the catch above
         if (cudaGraphInstantiate(&exec_, graph, 0) != cudaSuccess) {
             exec_ = nullptr;
-            return fail(graph);
+            return fail(graph, "instantiate");
         }
         cudaGraphDestroy(graph);
         return true;
     }
-    static bool fail(cudaGraph_t graph) {
+    static bool fail(cudaGraph_t graph, const char* step) {
+        const cudaError_t e = cudaGetLastError();
         if (graph) cudaGraphDestroy(graph);
-        (void)cudaGetLastError();
+        // Said once under VELA_PROFILE: loops then replay one graph per iteration.
+        static bool told = false;
+        if (!told && std::getenv("VELA_PROFILE")) {
+            told = true;
+            std::fprintf(stderr, "DeviceLoop: conditional graph refused at %s (%s)\n", step, cudaGetErrorString(e));
+        }
         return false;
     }
 #endif

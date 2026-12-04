@@ -10,6 +10,19 @@ name: GPU multi-GPU check
 
 on:
   workflow_dispatch:
+    inputs:
+      gpus:
+        description: "GPUs (= processes) for the timing cases"
+        default: "2"
+      gpu_types:
+        description: "RunPod GPU types to try, |-separated (empty: the default list)"
+        default: ""
+      sizes:
+        description: "pitzDaily timing cases: cell-count factors k, space-separated (12225 k^2 cells: 8 = 782k, 16 = 3.1M, 21 = 5.4M)"
+        default: "8"
+      variants:
+        description: "Extra decomposed runs of the timing cases, ;-separated env sets (e.g. VELA_HALO_OVERLAP=0;VELA_GAMG_AGGLOMERATE_CELLS=131072)"
+        default: ""
   pull_request:
     types: [labeled]
 
@@ -52,7 +65,8 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
-          bash ci/gpu/multi/prepare.sh /opt/vela/cases
+          NPROCS="${{ inputs.gpus || '2' }}" SIZES="${{ inputs.sizes || '8' }}" \
+            bash ci/gpu/multi/prepare.sh /opt/vela/cases
       - name: Package
         run: |
           p=/opt/vela/pkg; mkdir -p $p/bin $p/tests $p/lib
@@ -70,7 +84,7 @@ jobs:
     timeout-minutes: 60
     env:
       RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
-      RUNPOD_GPU_COUNT: "2"
+      RUNPOD_GPU_COUNT: ${{ inputs.gpus || '2' }}
       RP: ci/gpu/runpod.py
       NAME: velacfd-ci-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
@@ -79,20 +93,21 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: vela-multi }
 
-      - name: Launch pod (2 GPUs)
+      - name: Launch pod
         id: launch
         run: |
           [ -n "$RUNPOD_API_KEY" ] || { echo "::error::RUNPOD_API_KEY secret is not set"; exit 1; }
           mkdir -p ~/.ssh
           ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/ci_key -C "$NAME"
-          want="${{ vars.RUNPOD_GPU_MULTI || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40|NVIDIA A100 80GB PCIe"
+          want="${{ inputs.gpu_types }}"
+          [ -n "$want" ] || want="${{ vars.RUNPOD_GPU_MULTI || 'NVIDIA GeForce RTX 4090' }}|NVIDIA RTX A5000|NVIDIA RTX A6000|NVIDIA A40|NVIDIA A100 80GB PCIe"
           if ! out=$($RP launch-any "$NAME" ~/.ssh/ci_key.pub "$want"); then
-            echo "::warning::No 2-GPU RunPod capacity for '$want' right now; nothing was rented."
+            echo "::warning::No $RUNPOD_GPU_COUNT-GPU RunPod capacity for '$want' right now; nothing was rented."
             exit 0
           fi
           read -r id cost pname <<< "$out"
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "Launched RunPod pod $id: 2 x $pname at \$$cost/hr"
+          echo "Launched RunPod pod $id: $RUNPOD_GPU_COUNT x $pname at \$$cost/hr"
           read -r user ip port < <($RP wait "$id" 900)
           [ -n "${port:-}" ] || { echo "::error::no SSH endpoint for pod $id"; exit 1; }
           echo "::add-mask::$ip"; [ ${#port} -lt 4 ] || echo "::add-mask::$port"
@@ -118,7 +133,7 @@ jobs:
         timeout-minutes: 40
         run: |
           $SCP vela-multi.tgz ci/gpu/multi/run.sh ci/gpu/multi/compare_decomposed.py "$DEST:/tmp/"
-          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "timeout 2100 bash /tmp/run.sh"
+          ci/gpu/stall-guard.sh "$STALL_SECONDS" $SSH "VARIANTS='${{ inputs.variants }}' timeout 2100 bash /tmp/run.sh"
 
       - name: Fetch results
         if: always() && steps.launch.outputs.id != ''
