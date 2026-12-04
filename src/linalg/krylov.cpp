@@ -3,6 +3,7 @@
 #include "vela/linalg/krylov.hpp"
 
 #include <cmath>
+#include <cstdlib>
 
 #include "detail.hpp"
 #include "device_loop.hpp"
@@ -430,6 +431,190 @@ void pcgDirection(label n, const scalar* pw, const scalar* pr, scalar* pp, detai
         });
 }
 
+// ---- PCG iteration as one single-block kernel (small systems) ----
+
+// Sum of f(i) over [0, n) inside a single_block, in exactly the order of
+// parallel_sum_to on the CUDA backend (reduceToKernel): 256-element
+// segments summed as a tree, then the segment sums as a tree of 256. Each
+// warp sums whole segments in registers (the tree's partners for strides
+// 128, 64 and 32 are held by the same lane), so a sum costs two barriers.
+// n <= pcgFusedMaxCells. Every thread gets the result.
+constexpr label pcgFusedMaxCells = 256 * 256;
+
+template <class F>
+VELA_HD scalar gridOrderSum(const BlockContext& ctx, label n, F&& f) {
+    const label nSeg = (n + 255) / 256;
+#if defined(__CUDA_ARCH__)
+    __shared__ scalar part[256];
+    __shared__ scalar result;
+    const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, nWarps = blockDim.x >> 5;
+    auto tree = [&](scalar* v) {
+        for (int k = 0; k < 4; ++k) v[k] = v[k] + v[k + 4];
+        for (int k = 0; k < 2; ++k) v[k] = v[k] + v[k + 2];
+        v[0] = v[0] + v[1];
+        for (int s = 16; s > 0; s >>= 1) v[0] = v[0] + __shfl_down_sync(0xffffffffu, v[0], s);
+    };
+    for (label seg = warp; seg < nSeg; seg += nWarps) {
+        scalar v[8];
+        for (int k = 0; k < 8; ++k) {
+            const label i = seg * 256 + lane + 32 * k;
+            v[k] = i < n ? scalar(0) + f(i) : scalar(0);
+        }
+        tree(v);
+        if (lane == 0) part[seg] = v[0];
+    }
+    ctx.sync();
+    if (warp == 0) {
+        scalar v[8];
+        for (int k = 0; k < 8; ++k) {
+            const label b = lane + 32 * k;
+            v[k] = b < nSeg ? scalar(0) + part[b] : scalar(0);
+        }
+        tree(v);
+        if (lane == 0) result = v[0];
+    }
+    ctx.sync();
+    return result;
+#else
+    (void)ctx;
+    scalar part[256];
+    scalar v[256];
+    auto tree = [&]() {
+        for (int s = 128; s > 0; s >>= 1) {
+            for (int t = 0; t < s; ++t) v[t] = v[t] + v[t + s];
+        }
+    };
+    for (label seg = 0; seg < nSeg; ++seg) {
+        for (int t = 0; t < 256; ++t) {
+            const label i = seg * 256 + t;
+            v[t] = i < n ? scalar(0) + f(i) : scalar(0);
+        }
+        tree();
+        part[seg] = v[0];
+    }
+    for (int t = 0; t < 256; ++t) v[t] = t < nSeg ? scalar(0) + part[t] : scalar(0);
+    tree();
+    return v[0];
+#endif
+}
+
+// Preconditioner of a fused PCG iteration: w = M^-1 r for the multicolour
+// DIC/DILU (rD = its reciprocal diagonal, the colouring set), diagonal
+// (rD, no colouring) or none (rD null). Same arithmetic as the
+// preconditioners' own kernels.
+struct FusedPrecon {
+    const scalar* rD = nullptr;
+    label nColors = 0;
+    const label* offsets = nullptr;  // device colour offsets
+    const label* cells = nullptr;
+    const label* color = nullptr;
+};
+
+VELA_HD inline void blockPrecondition(const BlockContext& ctx, const FusedPrecon& P, const LduMatrixView& M, label n,
+                                      scalar* pw, const scalar* pr) {
+    if (!P.rD) {
+        ctx.forEach(n, [&](label c) { pw[c] = pr[c]; });
+        return;
+    }
+    if (P.nColors == 0) {
+        ctx.forEach(n, [&](label c) { pw[c] = P.rD[c] * pr[c]; });
+        return;
+    }
+    for (label k = 0; k < P.nColors; ++k) {
+        const label start = P.offsets[k];
+        ctx.forEach(P.offsets[k + 1] - start, [&](label i) {
+            const label c = P.cells[start + i];
+            scalar s = pr[c];
+            for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                if (M.addr.isInterfaceEntry(M.addr.rowEntries[q])) continue;
+                const label j = M.addr.rowCols[q];
+                if (P.color[j] < k) s -= M.rowCoeff(q) * pw[j];
+            }
+            pw[c] = P.rD[c] * s;
+        });
+    }
+    for (label k = P.nColors - 2; k >= 0; --k) {
+        const label start = P.offsets[k];
+        ctx.forEach(P.offsets[k + 1] - start, [&](label i) {
+            const label c = P.cells[start + i];
+            scalar s = 0;
+            for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
+                if (M.addr.isInterfaceEntry(M.addr.rowEntries[q])) continue;
+                const label j = M.addr.rowCols[q];
+                if (P.color[j] > k) s += M.rowCoeff(q) * pw[j];
+            }
+            pw[c] -= P.rD[c] * s;
+        });
+    }
+}
+
+// One PCG iteration (precondition, direction, A p, step, residual and the
+// convergence test of finishIteration) as one single-block kernel: the
+// same arithmetic and reduction order as the multi-kernel body, without
+// its ~10 launches per iteration.
+void pcgFusedIteration(label n, const LduMatrixView M, const LduMatrixView PM, const FusedPrecon P, scalar* px,
+                       scalar* pr, scalar* pw, scalar* pp, detail::LoopStatus* st, const detail::Convergence cv,
+                       const LoopControl ctl) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        blockPrecondition(ctx, P, PM, n, pw, pr);
+        const scalar wArA = gridOrderSum(ctx, n, [&](label i) { return pw[i] * pr[i]; });
+        const label it = st->nIterations;
+        const scalar wArAold = st->wArAold;
+        ctx.forEach(n, [&](label i) {
+            if (it == 0) {
+                pp[i] = pw[i];
+            } else {
+                const scalar beta = wArA / wArAold;
+                pp[i] = pw[i] + beta * pp[i];
+            }
+        });
+        ctx.forEach(n, [&](label c) { pw[c] = M.diag[c] * pp[c] + M.rowOffDiagProduct(c, pp); });
+        const scalar wApA = gridOrderSum(ctx, n, [&](label i) { return pw[i] * pp[i]; });
+        const scalar m = wApA < 0 ? -wApA : wApA;
+        const bool singular = st->singular != 0 || m / st->normFactor < detail::vSmall;
+        const scalar sum = gridOrderSum(ctx, n, [&](label i) {
+            if (singular) return scalar(0);
+            const scalar alpha = wArA / wApA;
+            px[i] += alpha * pp[i];
+            const scalar ri = pr[i] - alpha * pw[i];
+            pr[i] = ri;
+            return ri < 0 ? -ri : ri;
+        });
+        if (ctx.thread() == 0) {
+            detail::LoopStatus& s = *st;
+            s.wArA = wArA;
+            s.wApA = wApA;
+            s.sum = sum;
+            if (singular) {
+                s.singular = 1;
+                ctl.set(false);
+            } else {
+                s.finalResidual = s.sum / s.normFactor;
+                ++s.nIterations;
+                s.wArAold = s.wArA;
+                ctl.set(cv.more(s.nIterations, s.finalResidual, s.initialResidual));
+            }
+        }
+    });
+}
+
+// Systems up to this many cells run each PCG iteration as one kernel
+// (VELA_PCG_FUSE_CELLS; 0 disables). CUDA only by default: on the CPU the
+// reduction order would differ from the OpenMP one.
+label pcgFuseCells() {
+    static const label t = [] {
+        const char* e = std::getenv("VELA_PCG_FUSE_CELLS");
+#if defined(VELA_ENABLE_CUDA)
+        const label def = 8192;
+#else
+        const label def = 0;
+#endif
+        const label v = e ? static_cast<label>(std::atol(e)) : def;
+        return v < pcgFusedMaxCells ? v : pcgFusedMaxCells;
+    }();
+    return t;
+}
+
 void pcgUpdate(label n, scalar* px, scalar* pr, const scalar* pw, const scalar* pp, detail::LoopStatus* st) {
     parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pw[i] * pp[i]; }, &st->wApA);
     parallel_for(
@@ -543,13 +728,36 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     std::vector<const void*> key = precon_->graphKey();
     key.insert(key.end(), {px, b.data(), pr, pw, pp, st, &A.addressing(), M.diag, M.upper, M.lower, M.rowValues});
     (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
-    dev_->loop.run(key, [&](const LoopControl& ctl) {
-        precon_->precondition(w_.span(), r_.cspan());
-        pcgDirection(n, pw, pr, pp, st);
-        A.Amul(w_.span(), p_.cspan());
-        pcgUpdate(n, px, pr, pw, pp, st);
-        detail::finishIteration(st, cv, ctl);
-    });
+    // Small systems: one kernel per iteration (same results).
+    FusedPrecon P;
+    bool fused = n <= pcgFuseCells() && A.addressing().nHalo() == 0 && !dist::active();
+    if (fused) {
+        if (const auto* d = dynamic_cast<const MulticolorDILUPreconditioner*>(precon_.get())) {
+            const Coloring& col = A.addressing().coloring();
+            P.rD = d->reciprocalDiagonal();
+            P.nColors = col.nColors;
+            P.offsets = col.offsets.data();
+            P.cells = col.cells.data();
+            P.color = col.color.data();
+        } else if (const auto* g = dynamic_cast<const DiagonalPreconditioner*>(precon_.get())) {
+            P.rD = g->reciprocalDiagonal();
+        } else if (!dynamic_cast<const NoPreconditioner*>(precon_.get())) {
+            fused = false;
+        }
+    }
+    key.push_back(fused ? this : nullptr);
+    if (fused) {
+        const LduMatrixView PM = A.view();  // as the preconditioner reads A
+        dev_->loop.run(key,
+                       [&](const LoopControl& ctl) { pcgFusedIteration(n, M, PM, P, px, pr, pw, pp, st, cv, ctl); });
+    } else
+        dev_->loop.run(key, [&](const LoopControl& ctl) {
+            precon_->precondition(w_.span(), r_.cspan());
+            pcgDirection(n, pw, pr, pp, st);
+            A.Amul(w_.span(), p_.cspan());
+            pcgUpdate(n, px, pr, pw, pp, st);
+            detail::finishIteration(st, cv, ctl);
+        });
     const detail::LoopStatus s = detail::downloadStatus(dev_->status);
     perf.finalResidual = s.finalResidual;
     perf.nIterations = s.nIterations;

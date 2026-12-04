@@ -37,11 +37,6 @@ constexpr label maxDenseCoarsest = 1024;
 // (O(n^3), recomputed every solve) negligible.
 constexpr label gpuCoarsestTarget = 128;
 constexpr label fusedCoarsestTarget = 32;
-label fusedCoarsest() {
-    static const label t =
-        std::getenv("VELA_GAMG_COARSEST") ? std::atol(std::getenv("VELA_GAMG_COARSEST")) : fusedCoarsestTarget;
-    return t;
-}
 
 // Decomposed runs: cells over all processes at or below which a level is
 // gathered onto every process (processor agglomeration, see gamg.hpp;
@@ -251,12 +246,6 @@ struct CycleLevel {
     // Addressing whose halo (processor columns) is filled before each
     // sweep and row product; null without halo columns (scalar cycles only).
     const LduAddressing* halo = nullptr;
-    // DIC/DILU smoothing (OpenFOAM's DIC, DICGaussSeidel, DILU and
-    // DILUGaussSeidel smoothers) with the multicolour factorisation's
-    // reciprocal diagonal rD: dic 1 = DIC sweeps then Gauss-Seidel sweeps,
-    // 2 = DIC sweeps only. Null rD: Gauss-Seidel only.
-    const V* rD = nullptr;
-    int dic = 0;
 };
 
 // Fills the halo columns of level L from x (decomposed runs).
@@ -346,64 +335,9 @@ void copyV(label n, const V* src, V* dst) {
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
 }
 
-// One DIC/DILU smoothing step x += ((D* + L) D*^-1 (D* + U))^-1 (b - A x)
-// with the multicolour factorisation (colour order instead of OpenFOAM's
-// cell order): one kernel per colour forward, computing the residual of
-// its cells on the way, and one per colour backward, adding the
-// correction to x. q is the work vector.
-template <class V>
-void dicStep(const CycleLevel<V>& L) {
-    const LduMatrixViewT<V> M = L.M;
-    const label n = M.addr.nCells;
-    V* q = L.q;
-    V* px = L.x;
-    const V* pb = L.b;
-    const V* rD = L.rD;
-    const label* color = L.color;
-    const label* cells = L.colorCells;
-    const label last = L.nColors - 1;
-    updateLevelHalo(L, static_cast<const V*>(px));
-    for (label k = 0; k <= last; ++k) {
-        const label start = L.hostColorOffsets[k];
-        parallel_for(
-            L.hostColorOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                const label c = cells[start + i];
-                V s = pb[c] - M.diag[c] * px[c];
-                for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
-                    const label j = M.addr.rowCols[e];
-                    const V a = M.rowCoeff(e);
-                    s -= a * M.colValue(px, j);
-                    if (j < n && color[j] < k && !M.addr.isInterfaceEntry(M.addr.rowEntries[e])) s -= a * q[j];
-                }
-                q[c] = rD[c] * s;
-                if (k == last) px[c] += q[c];
-            });
-    }
-    for (label k = last - 1; k >= 0; --k) {
-        const label start = L.hostColorOffsets[k];
-        parallel_for(
-            L.hostColorOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                const label c = cells[start + i];
-                V s = 0;
-                for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
-                    const label j = M.addr.rowCols[e];
-                    if (j < n && color[j] > k && !M.addr.isInterfaceEntry(M.addr.rowEntries[e]))
-                        s += M.rowCoeff(e) * q[j];
-                }
-                const V w = q[c] - rD[c] * s;
-                q[c] = w;
-                px[c] += w;
-            });
-    }
-}
-
 // nSweeps sweeps of x, alternating between x and the work vector t.
 template <class V>
 void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
-    if (L.rD) {
-        for (label s = 0; s < nSweeps; ++s) dicStep(L);
-        if (L.dic == 2) return;
-    }
     if (!L.blockLocal) {
         for (label s = 0; s < nSweeps; ++s) gsSweep(L, forward);
         return;
@@ -557,59 +491,6 @@ VELA_HD inline void blockGaussSeidel(const BlockContext& ctx, const CycleLevel<V
     }
 }
 
-// dicStep inside the fused single-block cycle.
-template <class V>
-VELA_HD inline void blockDic(const BlockContext& ctx, const CycleLevel<V>& L) {
-    const LduMatrixViewT<V>& M = L.M;
-    const label n = M.addr.nCells;
-    V* q = L.q;
-    V* px = L.x;
-    const V* pb = L.b;
-    const V* rD = L.rD;
-    const label* color = L.color;
-    const label last = L.nColors - 1;
-    for (label k = 0; k <= last; ++k) {
-        const label start = L.colorOffsets[k];
-        const label* cells = L.colorCells + start;
-        ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
-            const label c = cells[i];
-            V s = pb[c] - M.diag[c] * px[c];
-            for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
-                const label j = M.addr.rowCols[e];
-                const V a = M.rowCoeff(e);
-                s -= a * px[j];
-                if (color[j] < k && !M.addr.isInterfaceEntry(M.addr.rowEntries[e])) s -= a * q[j];
-            }
-            q[c] = rD[c] * s;
-            if (k == last) px[c] += q[c];
-        });
-    }
-    for (label k = last - 1; k >= 0; --k) {
-        const label start = L.colorOffsets[k];
-        const label* cells = L.colorCells + start;
-        ctx.forEach(L.colorOffsets[k + 1] - start, [&](label i) {
-            const label c = cells[i];
-            V s = 0;
-            for (label e = M.addr.rowOffsets[c]; e < M.addr.rowOffsets[c + 1]; ++e) {
-                const label j = M.addr.rowCols[e];
-                if (color[j] > k && !M.addr.isInterfaceEntry(M.addr.rowEntries[e])) s += M.rowCoeff(e) * q[j];
-            }
-            const V w = q[c] - rD[c] * s;
-            q[c] = w;
-            px[c] += w;
-        });
-    }
-}
-
-template <class V>
-VELA_HD inline void blockSmooth(const BlockContext& ctx, const CycleLevel<V>& L, label nSweeps, bool forward) {
-    if (L.rD) {
-        for (label s = 0; s < nSweeps; ++s) blockDic(ctx, L);
-        if (L.dic == 2) return;
-    }
-    for (label s = 0; s < nSweeps; ++s) blockGaussSeidel(ctx, L, forward);
-}
-
 // Same steps as GAMGHierarchy::cycle() for every fused level.
 template <class V>
 VELA_HD inline void fusedCycle(const BlockContext& ctx, const FusedCycle<V>& F) {
@@ -621,7 +502,7 @@ VELA_HD inline void fusedCycle(const BlockContext& ctx, const FusedCycle<V>& F) 
         if (a.nPre > 0) {
             V* x = a.x;
             ctx.forEach(n, [&](label i) { x[i] = 0; });
-            blockSmooth(ctx, a, a.nPre, true);
+            for (label s = 0; s < a.nPre; ++s) blockGaussSeidel(ctx, a, true);
             const LduMatrixViewT<V>& M = a.M;
             const V* b = a.b;
             V* r = a.r;
@@ -682,7 +563,7 @@ VELA_HD inline void fusedCycle(const BlockContext& ctx, const FusedCycle<V>& F) 
         } else {
             ctx.forEach(n, [&](label i) { x[i] = t[i]; });
         }
-        blockSmooth(ctx, a, a.nPost, a.postForward);
+        for (label s = 0; s < a.nPost; ++s) blockGaussSeidel(ctx, a, a.postForward);
     }
 }
 
@@ -953,8 +834,6 @@ struct GAMGHierarchy::Level {
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
-    // DIC/DILU smoothers: reciprocal diagonal of the multicolour factorisation.
-    Array<scalar> rD;
 
     // Mixed-precision cycles: single-precision matrix (diagonal and
     // row-ordered off-diagonals) and work vectors.
@@ -1000,7 +879,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     levels_.push_back(std::make_unique<Level>());
 
     const label target =
-        std::max(controls_.nCellsInCoarsestLevel, fuseThreshold() > 0 ? fusedCoarsest() : gpuCoarsestTarget);
+        std::max(controls_.nCellsInCoarsestLevel, fuseThreshold() > 0 ? fusedCoarsestTarget : gpuCoarsestTarget);
 
     // Host copies of the current level's addressing and face weights.
     std::vector<label> lower = fineAddr_->hostLower(), upper = fineAddr_->hostUpper();
@@ -1226,79 +1105,6 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     for (auto& g : graphs_) g = std::make_unique<CapturedGraph>();
 }
 
-namespace {
-// 1 = DIC/DILU then Gauss-Seidel, 2 = DIC/DILU only, 0 = Gauss-Seidel.
-int dicMode(const std::string& sm) {
-    static const bool on = std::getenv("VELA_GAMG_DIC") && std::atoi(std::getenv("VELA_GAMG_DIC")) > 0;
-    if (!on) return 0;
-    if (sm == "DICGaussSeidel" || sm == "DILUGaussSeidel") return 1;
-    if (sm == "DIC" || sm == "DILU" || sm == "FDIC") return 2;
-    return 0;
-}
-
-// Reciprocal diagonal of the multicolour DIC/DILU factorisation of A:
-// rD[c] = 1 / (a_cc - sum_{j of an earlier colour} a_cj a_jc rD[j]).
-void dicDiagonal(const LduMatrix& A, scalar* rD) {
-    const Coloring& col = A.addressing().coloring();
-    const LduMatrixView M = A.view();
-    const label* color = col.color.data();
-    const label* cells = col.cells.data();
-    const label n = A.nCells();
-    for (label k = 0; k < col.nColors; ++k) {
-        const label start = col.hostOffsets[k];
-        parallel_for(
-            col.hostOffsets[k + 1] - start, VELA_LAMBDA(label i) {
-                const label c = cells[start + i];
-                scalar d = M.diag[c];
-                for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                    const label e = M.addr.rowEntries[q];
-                    if (M.addr.isInterfaceEntry(e)) continue;
-                    const label j = M.addr.rowCols[q];
-                    if (j < n && color[j] < k) d -= M.offDiag(e) * M.offDiag(~e) * rD[j];
-                }
-                rD[c] = scalar(1) / d;
-            });
-    }
-}
-// dicDiagonal of the fused levels, in one single-block kernel.
-struct FusedDiagonals {
-    struct Lv {
-        LduMatrixView M;
-        label nColors = 0;
-        const label* offsets = nullptr;
-        const label* cells = nullptr;
-        const label* color = nullptr;
-        scalar* rD = nullptr;
-    };
-    Lv lv[maxFusedLevels];
-    int n = 0;
-};
-
-void dicDiagonalFused(const FusedDiagonals& F) {
-    single_block(VELA_LAMBDA(const BlockContext& ctx) {
-        for (int l = 0; l < F.n; ++l) {
-            const FusedDiagonals::Lv& L = F.lv[l];
-            const LduMatrixView& M = L.M;
-            scalar* rD = L.rD;
-            for (label k = 0; k < L.nColors; ++k) {
-                const label start = L.offsets[k];
-                ctx.forEach(L.offsets[k + 1] - start, [&](label i) {
-                    const label c = L.cells[start + i];
-                    scalar d = M.diag[c];
-                    for (label q = M.addr.rowOffsets[c]; q < M.addr.rowOffsets[c + 1]; ++q) {
-                        const label e = M.addr.rowEntries[q];
-                        if (M.addr.isInterfaceEntry(e)) continue;
-                        const label j = M.addr.rowCols[q];
-                        if (L.color[j] < k) d -= M.offDiag(e) * M.offDiag(~e) * rD[j];
-                    }
-                    rD[c] = scalar(1) / d;
-                });
-            }
-        }
-    });
-}
-}  // namespace
-
 void GAMGHierarchy::update(const LduMatrix& A) {
     if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) {
         agglomerate(A);
@@ -1356,27 +1162,6 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     // (fused levels are small enough to stay in cache).
     A.cacheSweepValues();
     for (label l = 1; l < std::min(fuseStart_, nL); ++l) levels_[l]->A.cacheSweepValues();
-    if (dicMode(controls_.smoother) > 0) {
-        FusedDiagonals fd;
-        for (label l = 0; l < nL - 1; ++l) {
-            Level& lev = *levels_[l];
-            const LduMatrix& Al = matrix(l);
-            if (lev.rD.size() != Al.nCells()) lev.rD = Array<scalar>(Al.nCells());
-            if (l < fuseStart_) {
-                dicDiagonal(Al, lev.rD.data());
-            } else {
-                const Coloring& col = Al.addressing().coloring();
-                FusedDiagonals::Lv& f = fd.lv[fd.n++];
-                f.M = Al.view();
-                f.nColors = col.nColors;
-                f.offsets = col.offsets.data();
-                f.cells = col.cells.data();
-                f.color = col.color.data();
-                f.rD = lev.rD.data();
-            }
-        }
-        if (fd.n > 0) dicDiagonalFused(fd);
-    }
     updateCoarsest();
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
@@ -1928,12 +1713,6 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
         d.postForward = !symmetric;
-        if constexpr (std::is_same_v<V, scalar>) {
-            if (l < L && lev.rD.size() == A.nCells()) {
-                d.rD = lev.rD.data();
-                d.dic = dicMode(controls_.smoother);
-            }
-        }
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
             d.cellOffsets = lev.cellOffsets.data();
