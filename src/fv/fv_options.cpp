@@ -597,6 +597,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "limitTemperature",
             "fixedTemperatureConstraint",
             "buoyancyEnergy",
+            "viscousDissipation",
             "scalarCodedSource",
             "vectorCodedSource"};
 }

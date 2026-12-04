@@ -70,6 +70,7 @@ or to `scalarTransport` function objects (refused there).
 | `limitTemperature` | the energy (`h` or `e`) | compressible solvers: after the energy solve, clips the energy in the selected cells to the values of temperatures `min` and `max` (with `selectionMode all` also on the boundary faces of non-coupled patches) |
 | `fixedTemperatureConstraint` | the energy | compressible solvers: fixes the energy to that of a temperature, `mode uniform` (`temperature`, a Function1 of time) or `mode lookup` (the field named by `T`, default `T`) |
 | `buoyancyEnergy` | `fields` (the energy) | compressible solvers: adds the work of gravity `rho U.g` (`g` from `constant/g`, velocity `U`) |
+| `viscousDissipation` | `fields` (default: the energy) | compressible solvers: viscous heating `-(devRhoReff && grad(U))` = `(mu + rho nut) dev(twoSymm(grad(U))) && grad(U)`, `grad(U)` with the `grad(U)` scheme (velocity `U`) |
 | `scalarCodedSource`, `vectorCodedSource` | `fields` | C++ in `codeAddSup`, `codeSetValue` (or `codeConstrain`) and `codeCorrect`, compiled at run time ([coded.md](coded.md)) |
 
 Not supported yet (named refusals, exit code 2): other option types,

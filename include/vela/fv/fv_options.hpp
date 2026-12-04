@@ -21,6 +21,7 @@
 #include <string>
 #include <vector>
 
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/mesh_io.hpp"
@@ -49,6 +50,10 @@ struct OptionsHost {
     const volScalarField* mu = nullptr;
     // The thermophysical model (energy options); null in incompressible runs.
     const thermo::FluidThermo* thermo = nullptr;
+    // Compressible solvers: the discretisation schemes and the turbulent
+    // viscosity nut (null when laminar), for viscousDissipation.
+    const FvSchemes* schemes = nullptr;
+    std::function<const volScalarField*()> nut;
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -119,11 +124,14 @@ public:
 
     // Density of the compressible solvers: when set, sources use the
     // density-weighted form (fvOptions(rho, psi)).
-    void setDensity(const volScalarField* rho, const volScalarField* mu, const thermo::FluidThermo* thermo = nullptr) {
+    void setDensity(const volScalarField* rho, const volScalarField* mu, const thermo::FluidThermo* thermo = nullptr,
+                    const FvSchemes* schemes = nullptr, std::function<const volScalarField*()> nut = {}) {
         rho_ = rho;
         host_.rho = rho;
         host_.mu = mu;
         host_.thermo = thermo;
+        host_.schemes = schemes;
+        host_.nut = std::move(nut);
     }
     const volScalarField* density() const { return rho_; }
 
@@ -170,7 +178,8 @@ std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const s
                                                 const io::Dictionary& dict, const OptionsHost& host);
 
 // Energy options of the compressible solvers (src/fv/fv_option_energy.cpp):
-// limitTemperature, fixedTemperatureConstraint, buoyancyEnergy; null for
+// limitTemperature, fixedTemperatureConstraint, buoyancyEnergy,
+// viscousDissipation; null for
 // other types.
 std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);

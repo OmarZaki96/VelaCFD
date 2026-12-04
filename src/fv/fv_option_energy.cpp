@@ -15,6 +15,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -214,6 +215,54 @@ private:
     Vec3 g_{0, 0, 0};
 };
 
+// RHS += V muEff (dev(twoSymm(gradU)) && gradU), muEff = mu + rho nut.
+void dissipationKernel(fvScalarMatrix& eqn, const Tensor* G, const scalar* mu, const scalar* rho, const scalar* nut) {
+    const FvView v = eqn.context().view();
+    scalar* src = eqn.source().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) {
+            const Tensor g = G[c];
+            Tensor s = g + transpose(g);
+            const scalar t = tr(s) / 3;
+            s.xx -= t;
+            s.yy -= t;
+            s.zz -= t;
+            const scalar dd = s.xx * g.xx + s.xy * g.xy + s.xz * g.xz + s.yx * g.yx + s.yy * g.yy + s.yz * g.yz +
+                              s.zx * g.zx + s.zy * g.zy + s.zz * g.zz;
+            const scalar muEff = mu[c] + (nut ? rho[c] * nut[c] : scalar(0));
+            src[c] += v.m.V[c] * muEff * dd;
+        });
+}
+
+// viscousDissipation: the viscous heating -(devRhoReff && grad(U)) in the
+// energy equation (fields: default the energy variable; U: the velocity).
+class ViscousDissipation final : public FvOption {
+public:
+    ViscousDissipation(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+        : FvOption(std::move(name), std::move(type), dict, host) {
+        std::vector<std::string> names;
+        if (!coeffs().readIfPresent("fields", names)) names = {energyFieldName(host, type_)};
+        setFieldNames(std::move(names));
+        coeffs().readIfPresent("U", UName_);
+    }
+    void addSup(fvScalarMatrix&, label) override {
+        io::refuse("fvOptions", name_ + ": viscousDissipation is implemented for the compressible solvers only");
+    }
+    void addSup(const volScalarField& rho, fvScalarMatrix& eqn, label) override {
+        requireThermo(host_, type_);
+        const volVectorField* U = host_.ctx.registry().vectorField(UName_);
+        if (!U) throw std::runtime_error(name_ + ": velocity field " + UName_ + " not found");
+        const GradScheme gs = host_.schemes ? host_.schemes->grad("grad(" + UName_ + ")") : GradScheme{};
+        const auto gradU = fvc::grad(*U, gs);
+        const volScalarField* nut = host_.nut ? host_.nut() : nullptr;
+        dissipationKernel(eqn, gradU.internal().data(), host_.mu->internal().data(), rho.internal().data(),
+                          nut ? nut->internal().data() : nullptr);
+    }
+
+private:
+    std::string UName_ = "U";
+};
+
 }  // namespace
 
 std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
@@ -222,6 +271,7 @@ std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::s
     if (type == "fixedTemperatureConstraint")
         return std::make_unique<FixedTemperatureConstraint>(name, type, dict, host);
     if (type == "buoyancyEnergy") return std::make_unique<BuoyancyEnergy>(name, type, dict, host);
+    if (type == "viscousDissipation") return std::make_unique<ViscousDissipation>(name, type, dict, host);
     return nullptr;
 }
 

@@ -32,6 +32,7 @@
 #   rhoRotorDisk  rhoSimpleFoam with a rotor disk
 #   rhoEnergy     limitTemperature and fixedTemperatureConstraint
 #   rhoBuoyancyEnergy  buoyancyEnergy in rhoPimpleFoam
+#   rhoViscousDissipation  viscousDissipation (control: the option off)
 #   rhoMrfSimple  rhoSimpleFoam with an MRF zone and rotating walls
 #   rhoMrfPimple  rhoPimpleFoam with an MRF zone, non-rotating walls and
 #                 fixedFluxPressure
@@ -523,6 +524,14 @@ printf '%s\ndimensions [0 1 -2 0 0 0 0]; value (-3000 500 100);\n' \
     'FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }' > "$c/constant/g"
 printf '%s\nbE { type buoyancyEnergy; fields (h); }\n' "$H" > "$c/constant/fvOptions"
 cases+=("rhoBuoyancyEnergy|0.05|constant/g|s/-3000/-3003/|U p T rho phi")
+
+# viscousDissipation at 30 m/s (viscous heating of about 0.04 K); the
+# control switches the option off.
+c="$WORK/rhoViscousDissipation"
+rhoChannel "$c"
+sed -i 's/(1 0 0)/(30 0 0)/g' "$c/0/U"
+printf '%s\nvd { type viscousDissipation; }\n' "$H" > "$c/constant/fvOptions"
+cases+=("rhoViscousDissipation|5|constant/fvOptions|s/type viscousDissipation;/type viscousDissipation; active false;/|U p T rho phi")
 
 # MRF in rhoSimpleFoam: rotating walls inside the zone (rho-weighted
 # Coriolis term and relative mass flux).
