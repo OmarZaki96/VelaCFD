@@ -253,7 +253,9 @@ void FluidThermo::calculate(bool updateCellT) {
     scalar* rhob = rho_ ? rho_->boundary().data() : nullptr;
     for (label i = 0; i < T_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = T_->patchField(i);
-        if (pf.size() == 0) continue;
+        // Empty patches hold no physical values (p is 0 there): inverting
+        // the energy on them could fail on whatever T they hold.
+        if (pf.size() == 0 || pf.isEmpty()) continue;
         const label b0 = pf.boundaryStart();
         const bool fixes = pf.fixesValue();
         parallel_for(
