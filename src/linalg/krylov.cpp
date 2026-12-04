@@ -499,11 +499,11 @@ VELA_HD scalar gridOrderSum(const BlockContext& ctx, label n, F&& f) {
 #endif
 }
 
-// Explicit rounding for the fused PCG: nvcc contracts a*b + c into an FMA
-// only where both are in one basic block, so the multi-kernel body mixes
-// fused and separate operations. The fused loop spells out each one as
-// the multi-kernel kernels compile it (checked in their PTX), so that its
-// results are bit-identical.
+// Explicit rounding for the fused PCG: the compilers contract a*b + c
+// into an FMA in some places of the multi-kernel body and not in others
+// (A p adds diag*x separately). The fused loop spells out each operation
+// as the multi-kernel kernels compile it (checked in their SASS, CUDA 12),
+// so that its results are bit-identical.
 VELA_HD inline scalar mulRn(scalar a, scalar b) {
 #if defined(__CUDA_ARCH__)
     if constexpr (std::is_same_v<scalar, double>) {
@@ -594,7 +594,7 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                         label q = F.ellStart[p];
                         for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
                             const label j = F.ellPosCols[q];
-                            if (j < lo) s = s - mulRn(F.ev[q], W[j]);
+                            if (j < lo) s = fmaRn(-F.ev[q], W[j], s);
                         }
                         W[p] = F.rD[c] * s;
                     });
@@ -610,7 +610,7 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                             const label j = F.ellPosCols[q];
                             if (j >= hi) s = fmaRn(F.ev[q], W[j], s);
                         }
-                        W[p] = W[p] - mulRn(F.rD[c], s);
+                        W[p] = fmaRn(F.rD[c], -s, W[p]);
                     });
                 }
             } else if (F.rD) {
@@ -655,7 +655,7 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                 const label p = pos[i];
                 const scalar alpha = a / d;
                 px[i] = fmaRn(alpha, P[p], px[i]);
-                const scalar ri = pr[i] - mulRn(alpha, W[p]);
+                const scalar ri = fmaRn(-alpha, W[p], pr[i]);
                 pr[i] = ri;
                 return ri < 0 ? -ri : ri;
             });
