@@ -24,6 +24,7 @@ private:
     void solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b, scalar nf, SolverPerformance& perf);
     std::unique_ptr<Preconditioner> precon_;
     Array<scalar> r_, w_, p_;
+    Array<scalar> wPos_, pPos_;  // fused small-system loop on the CPU backend
     std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 
