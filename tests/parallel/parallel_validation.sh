@@ -207,8 +207,11 @@ for entry in "${cases[@]}"; do
     fi
     echo "  vs VelaCFD serial:"
     python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
-    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
-    b=$(grep -E "^deltaT|^Time =" "$of/log.$ofSolver" || true)
+    # mpirun forwards stdout and stderr separately, so a notice (stderr) can
+    # land on the same line as a "Time =" line: match the entries anywhere.
+    steps() { grep -oE "(deltaT|(^|[^[:alpha:]])Time) = [-+.e0-9]+$" "$1" | sed -E 's/^[^dT]*//' || true; }
+    a=$(steps "$v/log.vela")
+    b=$(steps "$of/log.$ofSolver")
     if [ "$a" = "$b" ]; then
         echo "  time steps: identical"
     else
