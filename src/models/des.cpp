@@ -64,6 +64,9 @@ IddesCoeffs readIddes(const io::Dictionary& c, IddesCoeffs d) {
 // The filter width, and hmax for IDDES (which needs the IDDESDelta).
 void desDeltas(const ModelContext& mc, const io::Dictionary& les, DesMode mode, const std::string& model,
                Array<scalar>& delta, Array<scalar>& hmax) {
+    if (les.get<std::string>("delta") == "vanDriest") {
+        io::refuse("LESdelta", model + ": delta vanDriest is not implemented for DES models");
+    }
     if (mode != DesMode::IDDES) {
         delta.assign(lesDelta(mc, les, model));
         return;

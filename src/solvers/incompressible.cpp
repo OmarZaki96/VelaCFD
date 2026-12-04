@@ -128,6 +128,7 @@ public:
     bool transient() const override { return s_.algorithm_ != "SIMPLE"; }
     double deltaT() const override { return s_.time_->deltaT(); }
     double deltaT0() const override { return s_.time_->deltaT0(); }
+    long long timeIndex() const override { return s_.time_->timeIndex(); }
     void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
     void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
     void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }

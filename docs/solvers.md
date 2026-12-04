@@ -191,8 +191,16 @@ centre to the plane of one of its faces) and `Prandtl` (min of a geometric
 delta and kappa/Cdelta y) and `IDDESDelta` (min(max(Cw y, Cw hmax,
 the largest distance between two of the cell's face centres along the
 nearest wall's normal), hmax), Cw 0.15, hmax a geometric delta given by
-`hmax`, maxDeltaxyz by default). `vanDriest` and `smooth` are refused for
-now. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
+`hmax`, maxDeltaxyz by default), `maxDeltaxyzCubeRoot` (the larger of
+maxDeltaxyz and cubeRootVol), `smooth` (the geometric delta of
+`smoothCoeffs`, raised by OpenFOAM's face-cell wave so that neighbouring
+cells differ by at most `maxDeltaRatio`; refused on meshes with cyclic or
+processor patches) and `vanDriest` (min(geometric delta, kappa/Cdelta (1 -
+exp(-y/(y* Aplus))) y), Aplus 26, Cdelta 0.158, with y and the nearest wall's
+y* = nu/sqrt((nu + nut) |snGrad U|) from a wall-distance wave that stops at
+y+ = 500). vanDriest depends on the flow: it starts as the geometric delta
+and is recomputed on the host at the start of the model update every
+`calcInterval` time steps, as in OpenFOAM; it is refused for the DES models. As in OpenFOAM, delta is 0 on boundary faces, so nut is 0 there
 before the nut boundary conditions are evaluated.
 
 **DES** (`src/models/des.cpp`) follows OpenFOAM v1912 `SpalartAllmarasDES`/
@@ -301,6 +309,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, laminar | vanAlbada, linearUpwindV, limitedLinearV for U, 5 iterations from OpenFOAM's iteration 5 | fields agree to about 1e-9 |
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
+| pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |

@@ -35,6 +35,8 @@ public:
     virtual bool transient() const = 0;
     virtual double deltaT() const = 0;
     virtual double deltaT0() const = 0;
+    // Time-step index (OpenFOAM Time::timeIndex()).
+    virtual long long timeIndex() const { return 0; }
     // fvOptions of the model equations (OpenFOAM fvOptions(k), constrain,
     // correct): sources before relaxation, constraints after it, and the
     // correction of the solved field.

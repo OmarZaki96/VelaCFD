@@ -31,6 +31,9 @@ using detail::sqr;
 
 namespace {
 
+// OpenFOAM VSMALL.
+constexpr scalar kVSmall = sizeof(scalar) == 4 ? scalar(1e-37) : scalar(1e-300);
+
 // Directions of the mesh that empty patches remove (OpenFOAM geometricD).
 std::array<bool, 3> emptyDirections(const PolyMesh& mesh, const MeshGeometry& geom) {
     Vec3 sum{0, 0, 0}, all{0, 0, 0};
@@ -205,11 +208,165 @@ std::vector<scalar> lesDelta(const ModelContext& mc, const io::Dictionary& lesDi
         for (std::size_t i = 0; i < d.size(); ++i) d[i] = std::min(d[i], kappa / Cdelta * y.cells[i]);
         return d;
     }
-    if (type == "vanDriest" || type == "smooth" || type == "maxDeltaxyzCubeRoot") {
-        io::refuse("LESdelta", model + ": delta " + type +
-                                   " is not implemented (available: cubeRootVol, maxDeltaxyz, Prandtl, IDDESDelta)");
+    if (type == "vanDriest") {
+        // The initial filter width is the geometric delta; LESEddyViscosity
+        // applies the van Driest damping in correct() (VanDriestDelta).
+        const io::Dictionary* c = lesDict.findDict("vanDriestCoeffs");
+        if (!c) throw std::runtime_error(model + ": delta vanDriest needs a vanDriestCoeffs dictionary");
+        return lesDelta(mc, *c, model);
+    }
+    if (type == "smooth") {
+        const io::Dictionary* c = lesDict.findDict("smoothCoeffs");
+        if (!c) throw std::runtime_error(model + ": delta smooth needs a smoothCoeffs dictionary");
+        const scalar ratio = c->get<scalar>("maxDeltaRatio");
+        return smoothDelta(mc.polyMesh, mc.U.context().mesh().nGhosts() > 0, lesDelta(mc, *c, model), ratio, model);
+    }
+    if (type == "maxDeltaxyzCubeRoot") {
+        const io::Dictionary* c = lesDict.findDict("maxDeltaxyzCubeRootCoeffs");
+        if (!c)
+            throw std::runtime_error(model +
+                                     ": delta maxDeltaxyzCubeRoot needs a maxDeltaxyzCubeRootCoeffs dictionary");
+        const MeshGeometry geom = polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh);
+        std::vector<scalar> d =
+            maxDeltaxyzDelta(mc.polyMesh, geom, coeff(coeffsOf(*c, "maxDeltaxyz"), "deltaCoeff", scalar(2)));
+        const std::vector<scalar> r =
+            cubeRootVolDelta(mc.polyMesh, geom, coeff(coeffsOf(*c, "cubeRootVol"), "deltaCoeff", scalar(1)));
+        for (std::size_t i = 0; i < d.size(); ++i) d[i] = std::max(d[i], r[i]);
+        return d;
     }
     return geometricDelta(mc, lesDict, model);
+}
+
+std::vector<scalar> smoothDelta(const PolyMesh& mesh, bool coupled, const std::vector<scalar>& geometric,
+                                scalar maxDeltaRatio, const std::string& model) {
+    if (coupled) {
+        io::refuse("LESdelta", model +
+                                   ": delta smooth is not implemented on meshes with coupled (cyclic or "
+                                   "processor) patches");
+    }
+    // OpenFOAM FaceCellWave of smoothDelta::deltaData: a cell takes over
+    // delta/maxDeltaRatio from a face whose delta exceeds (1 + tol)
+    // maxDeltaRatio times its own; a face takes over a cell's delta when it
+    // exceeds (1 + tol) times the face's. Faces start unset (-GREAT).
+    constexpr scalar great = sizeof(scalar) == 4 ? scalar(1e6) : scalar(1e15);
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    constexpr scalar vSmall = kVSmall;
+    const scalar tol = scalar(0.01);
+    const label nC = mesh.nCells, nF = mesh.nFaces(), nIn = mesh.nInternalFaces();
+    std::vector<label> cOff(static_cast<std::size_t>(nC) + 1, 0), cFaces(static_cast<std::size_t>(nF + nIn));
+    for (label f = 0; f < nF; ++f) ++cOff[mesh.owner[f] + 1];
+    for (label f = 0; f < nIn; ++f) ++cOff[mesh.neighbour[f] + 1];
+    for (label c = 0; c < nC; ++c) cOff[c + 1] += cOff[c];
+    {
+        std::vector<label> fill(cOff.begin(), cOff.end() - 1);
+        for (label f = 0; f < nF; ++f) cFaces[fill[mesh.owner[f]]++] = f;
+        for (label f = 0; f < nIn; ++f) cFaces[fill[mesh.neighbour[f]]++] = f;
+    }
+    auto valid = [&](scalar d) { return d > -small; };
+    // update(w2, scale): deltaData::update.
+    auto update = [&](scalar& d, scalar w2, scalar scale) {
+        if (!valid(d) || d < vSmall) {
+            d = w2 / scale;
+            return true;
+        }
+        if (w2 > (1 + tol) * scale * d) {
+            d = w2 / scale;
+            return true;
+        }
+        return false;
+    };
+    std::vector<scalar> cellInfo(geometric.begin(), geometric.end());
+    std::vector<scalar> faceInfo(static_cast<std::size_t>(nF), -great);
+    std::vector<char> faceChanged(static_cast<std::size_t>(nF), 0), cellChanged(static_cast<std::size_t>(nC), 0);
+    std::vector<label> changedFaces, changedCells;
+    for (label f = 0; f < nIn; ++f) {
+        const scalar own = cellInfo[mesh.owner[f]], nei = cellInfo[mesh.neighbour[f]];
+        if (own > maxDeltaRatio * nei) {
+            faceInfo[f] = own;
+        } else if (nei > maxDeltaRatio * own) {
+            faceInfo[f] = nei;
+        } else {
+            continue;
+        }
+        faceChanged[f] = 1;
+        changedFaces.push_back(f);
+    }
+    for (label iter = 0; iter <= nC; ++iter) {
+        for (label f : changedFaces) {
+            const scalar info = faceInfo[f];
+            const label cs[2] = {mesh.owner[f], f < nIn ? mesh.neighbour[f] : label(-1)};
+            for (label c : cs) {
+                if (c < 0 || cellInfo[c] == info) continue;
+                if (update(cellInfo[c], info, maxDeltaRatio) && !cellChanged[c]) {
+                    cellChanged[c] = 1;
+                    changedCells.push_back(c);
+                }
+            }
+            faceChanged[f] = 0;
+        }
+        changedFaces.clear();
+        if (changedCells.empty()) break;
+        for (label c : changedCells) {
+            const scalar info = cellInfo[c];
+            for (label k = cOff[c]; k < cOff[c + 1]; ++k) {
+                const label f = cFaces[k];
+                if (faceInfo[f] == info) continue;
+                if (update(faceInfo[f], info, 1) && !faceChanged[f]) {
+                    faceChanged[f] = 1;
+                    changedFaces.push_back(f);
+                }
+            }
+            cellChanged[c] = 0;
+        }
+        changedCells.clear();
+        if (changedFaces.empty()) break;
+    }
+    return cellInfo;
+}
+
+// ======================================================= VanDriestDelta
+
+VanDriestDelta::VanDriestDelta(const ModelContext& mc, const io::Dictionary& lesDict, const std::string& model)
+    : polyMesh_(mc.polyMesh),
+      fvMesh_(mc.U.context().mesh()),
+      geom_(polyNumberedGeometry(mc.U.context().mesh(), mc.polyMesh)) {
+    const io::Dictionary& c = lesDict.subDict("vanDriestCoeffs");
+    geometric_ = lesDelta(mc, c, model);
+    kappa_ = coeff(lesDict, "kappa", kappa_);
+    Aplus_ = coeff(c, "Aplus", Aplus_);
+    Cdelta_ = coeff(c, "Cdelta", Cdelta_);
+    c.readIfPresent("calcInterval", calcInterval_);
+    if (calcInterval_ < 1) throw std::runtime_error(model + ": vanDriest calcInterval must be at least 1");
+}
+
+std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const fv::volScalarField& nut,
+                                            scalar nu) const {
+    // y* = nu_w/sqrt((nu_w + nut_w) |snGrad(U)| + VSMALL) on the wall faces.
+    const label nIn = polyMesh_.nInternalFaces();
+    const std::vector<Vec3> Ui = U.internalToHost(), Ub = U.boundaryToHost();
+    const std::vector<scalar> nb = nut.boundaryToHost();
+    std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
+    for (const Patch& p : polyMesh_.patches) {
+        if (p.type != "wall") continue;
+        for (label i = 0; i < p.size; ++i) {
+            const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
+            // OpenFOAM fvPatch deltaCoeffs: 1/|patch-normal part of Cf - C|.
+            const Vec3 n = geom_.faceAreas[f] / mag(geom_.faceAreas[f]);
+            const Vec3 d = n * dot(n, geom_.faceCentres[f] - geom_.cellCentres[c]);
+            const scalar deltaCoeff = 1 / std::max(mag(d), kVSmall);
+            const scalar magSnGrad = mag(deltaCoeff * (Ub[b] - Ui[c]));
+            ystar[b] = nu / std::sqrt((nu + nb[b]) * magSnGrad + kVSmall);
+        }
+    }
+    const WallDistance w =
+        meshWaveWallDistance(polyMesh_, geom_, true, &fvMesh_.couplings(), false, &ystar, scalar(500));
+    std::vector<scalar> d(geometric_.size());
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    for (std::size_t i = 0; i < d.size(); ++i) {
+        const scalar y = w.cells[i];
+        d[i] = std::min(geometric_[i], ((kappa_ / Cdelta_) * ((1 + small) - std::exp(-y / w.data[i] / Aplus_))) * y);
+    }
+    return d;
 }
 
 // ===================================================== LESEddyViscosity
@@ -221,9 +378,18 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     kMin_ = coeff(les, "kMin", kMin_);
     delta_.assign(lesDelta(mc, les, model));
+    if (les.get<std::string>("delta") == "vanDriest") vanDriest_ = std::make_unique<VanDriestDelta>(mc, les, model);
     readNutWallFunctions(model);
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
                          std::vector<bool>(mc.U.context().patches().size(), false));
+}
+
+LESEddyViscosity::~LESEddyViscosity() = default;
+
+void LESEddyViscosity::correctDelta() {
+    if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0) {
+        delta_.assign(vanDriest_->compute(U_, nut_, nu_));
+    }
 }
 
 void LESEddyViscosity::finishNut(const fv::volScalarField& k) {
@@ -309,6 +475,7 @@ void KEqn::correctNut() {
 }
 
 void KEqn::correct(bool finalIter) {
+    correctDelta();
     const label nc = k_.context().nCells();
     const auto divU = fv::fvc::div(phi_);
     Array<scalar> G(nc), sp(nc), susp(nc);

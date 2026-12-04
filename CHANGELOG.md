@@ -59,6 +59,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kOmegaSSTLM (gamma-ReThetat transition, T3A), LES SpalartAllmarasIDDES and
   kOmegaSSTIDDES with the IDDESDelta filter width (the wall distance now
   also carries the nearest wall's normal).
+- LES filter widths vanDriest (recomputed from the flow every
+  `calcInterval` steps), smooth and maxDeltaxyzCubeRoot, validated against
+  OpenFOAM v1912.
 
 ### Fixed
 

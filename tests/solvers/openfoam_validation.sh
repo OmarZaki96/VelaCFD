@@ -281,7 +281,8 @@ for wf in nutUSpaldingWallFunction nutLowReWallFunction; do
 done
 
 # LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE and kEqn
-# models and the cubeRootVol, maxDeltaxyz and Prandtl filter widths. The
+# models and the cubeRootVol, maxDeltaxyz, Prandtl, vanDriest, smooth and
+# maxDeltaxyzCubeRoot filter widths. The
 # tutorial's random turbulentInlet is replaced by a fixed inlet velocity, and
 # 20 OpenFOAM time steps with kEqn give the non-uniform start (k starts at
 # 0, and near 0 its bounding depends on round-off); the comparison runs 20
@@ -296,7 +297,8 @@ fd -entry endTime -set 0.0002 "$c22s/system/controlDict"
 fd -entry writeInterval -set 20 "$c22s/system/controlDict"
 (cd "$c22s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
     { echo "pitzDailyLESStart: pisoFoam failed"; tail "$c22s/log.pisoFoam"; exit 1; }
-for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl; do
+for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl \
+    Smagorinsky:vanDriest kEqn:vanDriest WALE:smooth Smagorinsky:maxDeltaxyzCubeRoot; do
     model=${les%%:*} delta=${les##*:}
     n=pitzDailyLES_${model}_${delta}
     cs="$WORK/$n"
@@ -306,6 +308,10 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky
     fd -entry LES/delta -set "$delta" "$cs/constant/turbulenceProperties"
     [ "$delta" = maxDeltaxyz ] && fd -entry LES/maxDeltaxyzCoeffs -add "{ deltaCoeff 2; }" "$cs/constant/turbulenceProperties"
     [ "$delta" = Prandtl ] && fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+    # vanDriest and smooth use the tutorial's coefficients (cubeRootVol
+    # geometric delta, Aplus 26, Cdelta 0.158, maxDeltaRatio 1.1).
+    [ "$delta" = maxDeltaxyzCubeRoot ] &&
+        fd -entry LES/maxDeltaxyzCubeRootCoeffs -add "{ }" "$cs/constant/turbulenceProperties"
     fields="U p phi nut"
     [ "$model" = kEqn ] && fields="$fields k"
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")

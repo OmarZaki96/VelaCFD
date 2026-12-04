@@ -55,9 +55,15 @@ struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
     std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
 };
+// withNormals: also carry the wall-face normals (OpenFOAM wallDist n).
+// wallData (per boundary face; read on wall faces): a scalar carried with
+// the wall point, and yPlusCutOff > 0 stops the wave where distance/data
+// exceeds it (OpenFOAM wallDistData<wallPointYPlus>, used by vanDriest).
 WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom, bool correctWalls = true,
-                                  const Couplings* couplings = nullptr, bool withNormals = false);
+                                  const Couplings* couplings = nullptr, bool withNormals = false,
+                                  const std::vector<scalar>* wallData = nullptr, scalar yPlusCutOff = 0);
 
 // Wall-function constants (OpenFOAM nutWallFunction defaults).
 struct WallFunctionCoeffs {
