@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstdlib>
+#include <type_traits>
 
 #include "detail.hpp"
 #include "device_loop.hpp"
@@ -498,6 +499,34 @@ VELA_HD scalar gridOrderSum(const BlockContext& ctx, label n, F&& f) {
 #endif
 }
 
+// Explicit rounding for the fused PCG: nvcc contracts a*b + c into an FMA
+// only where both are in one basic block, so the multi-kernel body mixes
+// fused and separate operations. The fused loop spells out each one as
+// the multi-kernel kernels compile it (checked in their PTX), so that its
+// results are bit-identical.
+VELA_HD inline scalar mulRn(scalar a, scalar b) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (std::is_same_v<scalar, double>) {
+        return __dmul_rn(a, b);
+    } else {
+        return __fmul_rn(a, b);
+    }
+#else
+    return a * b;
+#endif
+}
+VELA_HD inline scalar fmaRn(scalar a, scalar b, scalar c) {
+#if defined(__CUDA_ARCH__)
+    if constexpr (std::is_same_v<scalar, double>) {
+        return __fma_rn(a, b, c);
+    } else {
+        return __fmaf_rn(a, b, c);
+    }
+#else
+    return a * b + c;
+#endif
+}
+
 // Largest system of the fused PCG: its direction and preconditioned
 // residual live in shared memory (2 x 2560 doubles, under the 48 KB of
 // static shared memory with gridOrderSum's partials).
@@ -565,7 +594,7 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                         label q = F.ellStart[p];
                         for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
                             const label j = F.ellPosCols[q];
-                            if (j < lo) s -= F.ev[q] * W[j];
+                            if (j < lo) s = s - mulRn(F.ev[q], W[j]);
                         }
                         W[p] = F.rD[c] * s;
                     });
@@ -579,9 +608,9 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                         label q = F.ellStart[p];
                         for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
                             const label j = F.ellPosCols[q];
-                            if (j >= hi) s += F.ev[q] * W[j];
+                            if (j >= hi) s = fmaRn(F.ev[q], W[j], s);
                         }
-                        W[p] -= F.rD[c] * s;
+                        W[p] = W[p] - mulRn(F.rD[c], s);
                     });
                 }
             } else if (F.rD) {
@@ -600,7 +629,7 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                     if (i0 == 0) {
                         P[p] = W[p];
                     } else {
-                        P[p] = W[p] + beta * P[p];
+                        P[p] = fmaRn(beta, P[p], W[p]);
                     }
                 });
             }
@@ -609,8 +638,9 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                 const label c = F.cells[p];
                 scalar s = 0;
                 label q = F.ellStart[p];
-                for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) s += F.ev[q] * P[F.ellPosCols[q]];
-                W[p] = F.diag[c] * P[p] + s;
+                for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice)
+                    s = fmaRn(F.ev[q], P[F.ellPosCols[q]], s);
+                W[p] = mulRn(F.diag[c], P[p]) + s;
             });
             wApA = gridOrderSum(ctx, n, [&](label i) {
                 const label p = pos[i];
@@ -624,8 +654,8 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
                 if (sg) return scalar(0);
                 const label p = pos[i];
                 const scalar alpha = a / d;
-                px[i] += alpha * P[p];
-                const scalar ri = pr[i] - alpha * W[p];
+                px[i] = fmaRn(alpha, P[p], px[i]);
+                const scalar ri = pr[i] - mulRn(alpha, W[p]);
                 pr[i] = ri;
                 return ri < 0 ? -ri : ri;
             });
