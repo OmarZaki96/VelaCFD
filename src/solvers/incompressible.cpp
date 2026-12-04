@@ -174,7 +174,7 @@ public:
     scalar nu() const override { return s_.nu_; }
     bool nuIsField() const override { return s_.nuIsField_; }
     const fv::volScalarField* findScalarField(const std::string& name) const override {
-        if (name == s_.p_->name()) return s_.p_.get();
+        if (!s_.setup_.passive && name == s_.p_->name()) return s_.p_.get();
         if (const fv::volScalarField* f = s_.findExtraScalarField(name)) return f;
         return s_.turbulence_->findField(name);
     }
@@ -272,22 +272,30 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
-    log_ << "Reading field " << setup_.pressureName << "\n\n";
-    pdata_ = case_.readField(setup_.pressureName, t0.name);
-    p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
-    log_ << "Reading field U\n\n";
-    Udata_ = case_.readField("U", t0.name);
-    U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
+    if (setup_.passive) {
+        p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
+    } else {
+        log_ << "Reading field " << setup_.pressureName << "\n\n";
+        pdata_ = case_.readField(setup_.pressureName, t0.name);
+        p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
+    }
+    if (setup_.readU) {
+        log_ << "Reading field U\n\n";
+        Udata_ = case_.readField("U", t0.name);
+        U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
+    } else {
+        U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
+    }
 
-    log_ << "Reading/calculating face flux field phi\n\n";
-    if (case_.hasField("phi", t0.name)) {
+    if (!setup_.passive || setup_.readU) log_ << "Reading/calculating face flux field phi\n\n";
+    if (case_.hasField("phi", t0.name) && setup_.readU) {
         phi_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(*ctx_, case_.readField("phi", t0.name)));
     } else {
         phi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*U_));
     }
     // Fields that boundary conditions may look up (totalPressure reads U and
     // phi, turbulence inlet conditions read U, ...).
-    ctx_->registry().add(*p_);
+    if (!setup_.passive) ctx_->registry().add(*p_);
     ctx_->registry().add(*U_);
     ctx_->registry().add(*phi_);
 
@@ -296,7 +304,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
-    if (p_->needReference() &&
+    if (!setup_.passive && p_->needReference() &&
         !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
@@ -338,7 +346,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
 
     io::TransportProperties tp;
-    if (compressible_ || setup_.twoPhase) {
+    if (compressible_ || setup_.twoPhase || setup_.passive) {
         // The fluid properties come from thermophysicalProperties or from the
         // phases (read by the derived solver); the single-phase transport
         // model is a placeholder that the derived solver does not use.
@@ -353,13 +361,22 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
     nu_ = static_cast<scalar>(tp.nu);
     nuIsField_ = tp.model != "Newtonian";
-    if (!compressible_ && !setup_.twoPhase) log_ << "Selecting incompressible transport model " << tp.model << "\n";
+    if (!compressible_ && !setup_.twoPhase && !setup_.passive)
+        log_ << "Selecting incompressible transport model " << tp.model << "\n";
     transportProps_ = std::make_unique<io::TransportProperties>(tp);
-    turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(io::readTurbulenceProperties(caseDir, setup.region));
+    turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(
+        setup_.passive ? io::TurbulenceProperties{} : io::readTurbulenceProperties(caseDir, setup.region));
     services_ = std::make_unique<SolverServices>(*this);
     // Compressible solvers create the model once their density exists,
-    // two-phase ones once the mixture viscosity exists.
-    if (!compressible_ && !setup_.twoPhase) createTurbulence();
+    // two-phase ones once the mixture viscosity exists. Passive solvers get
+    // a placeholder (laminar, nothing read or written).
+    if (setup_.passive) {
+        const models::ModelContext mc{
+            *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+        turbulence_ = models::makeMomentumTransport(*turbulenceProps_, mc);
+    } else if (!compressible_ && !setup_.twoPhase) {
+        createTurbulence();
+    }
 
     // MRF zones and finite-volume options (createMRF.H, createFvOptions.H).
     optionsHost_ = std::make_unique<fv::OptionsHost>(
@@ -538,8 +555,8 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 field.internal().assign(tmp.internalToHost());
                 field.boundary().assign(tmp.boundaryToHost());
             };
-            load(*p_, p_->name());
-            load(*U_, U_->name());
+            if (!setup_.passive) load(*p_, p_->name());
+            if (setup_.readU) load(*U_, U_->name());
             if (case_.hasField("phi", t)) {
                 const fv::surfaceScalarField f = makeSurfaceField(*ctx_, case_.readField("phi", t));
                 phi_->values().assign(f.toHost());
@@ -676,15 +693,18 @@ std::unique_ptr<fv::fvVectorMatrix> IncompressibleSolver::assembleMomentum(bool 
         } else {
             M = std::make_unique<fv::fvVectorMatrix>(fv::fvm::div(*phi_, U, ds, dg));
         }
-        *M += turbulence_->divDevReff(U);
+        *M += momentumStress(U);
     }
     if (!mrf_->empty()) mrf_->addCoriolis(*M);
     fvOptions_->addSup(*M);
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
+    addMomentumResistance(*M);
     fvOptions_->constrain(*M);
     return M;
 }
+
+fv::fvVectorMatrix IncompressibleSolver::momentumStress(fv::volVectorField& U) { return turbulence_->divDevReff(U); }
 
 void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter) {
     auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
@@ -1163,10 +1183,11 @@ void IncompressibleSolver::writeFields() {
     mem::synchronize();
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<io::FieldData> data;
-    data.push_back(toFieldData(*U_, Udata_));
-    data.push_back(toFieldData(*p_, pdata_));
-    data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
-    for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
+    if (setup_.readU) data.push_back(toFieldData(*U_, Udata_));
+    if (!setup_.passive) data.push_back(toFieldData(*p_, pdata_));
+    if (setup_.readU) data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    if (!setup_.passive)
+        for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);
