@@ -38,9 +38,26 @@ inline RankHook& rankHook() {
 }
 inline int rank() { return rankHook() ? rankHook()() : 0; }
 
+// Depth of LocalScope objects alive (see below).
+inline int& localDepth() {
+    static int d = 0;
+    return d;
+}
+
 // True while the run is decomposed over several processes: solver loops
 // then reduce globally and are not recorded as CUDA graphs (a reduction
-// over processes needs the host).
-inline bool active() { return sumHook() != nullptr; }
+// over processes needs the host). False inside a LocalScope.
+inline bool active() { return sumHook() != nullptr && localDepth() == 0; }
+
+// While alive, work runs as in a serial run: a computation every process
+// repeats on the same gathered data (e.g. GAMG's agglomerated coarse
+// levels) with no reductions over processes, and recorded as CUDA graphs.
+class LocalScope {
+public:
+    LocalScope() { ++localDepth(); }
+    ~LocalScope() { --localDepth(); }
+    LocalScope(const LocalScope&) = delete;
+    LocalScope& operator=(const LocalScope&) = delete;
+};
 
 }  // namespace vela::dist

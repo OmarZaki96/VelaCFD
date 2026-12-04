@@ -3,6 +3,7 @@
 //
 // Lexer, dictionary parser and typed value access.
 
+#include <cfloat>
 #include <cmath>
 
 #include "io_test_util.hpp"
@@ -258,6 +259,22 @@ value nonuniform List<scalar> 3(0.1 0.2 0.3);
     CHECK(copy.subDict("RAS").findScoped(":nu") != nullptr);
 }
 
+// ASCII numbers are read as OpenFOAM reads them: in long double, then
+// rounded to double. With x87 80-bit long double (x86-64 Linux, where
+// OpenFOAM's values were measured) that double rounding differs from the
+// correctly rounded value for about one number in 15000: these are
+// pitzDaily mesh points and decimals checked against OpenFOAM v1912.
+static void testOpenFoamNumberReading() {
+    const TokenList t = tokenize("-0.01175137839 -0.3558292266440439 861561e-9 0.25");
+    CHECK(t.size() == 4);
+#if LDBL_MANT_DIG == 64
+    CHECK(t[0].isScalar() && t[0].scalarValue == -0x1.8111b4ef19adap-7);  // correctly rounded: ...ad9p-7
+    CHECK(t[1].isScalar() && t[1].scalarValue == -0x1.6c5e7f2d96ac0p-2);  // correctly rounded: ...abfp-2
+    CHECK(t[2].isScalar() && t[2].scalarValue == 0x1.c3b4c28c4e79ep-11);  // correctly rounded: ...79dp-11
+#endif
+    CHECK(t[3].isScalar() && t[3].scalarValue == 0.25);
+}
+
 static void run() {
     testLexer();
     testBasicDictionary();
@@ -265,6 +282,7 @@ static void run() {
     testDirectives();
     testWriteRoundTrip();
     testEmptyNonuniformLists();
+    testOpenFoamNumberReading();
 }
 
 VELA_TEST_MAIN(run)

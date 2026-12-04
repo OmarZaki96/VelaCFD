@@ -4,7 +4,9 @@
 #
 # Validates the function objects (forces, forceCoeffs, scalarTransport,
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
-# surfaceFieldValue, fieldAverage, vorticity, Q, sets) against a real OpenFOAM
+# surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
+# vtk), streamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
+# also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
 # tolerances, and the postProcessing/ files, the scalar field and the yPlus
@@ -175,6 +177,26 @@ setFunctions "$c" '
     sfvMax { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name lowerWall; operation max; fields (p nut); writeFields false; }
     vorticity1 { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     Q1 { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    ens1 { type enstrophy; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    pStatic { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
+    pTotal { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode total; rho rhoInf; rhoInf 1.2; pRef 2; result pTot; }
+    pCoeff { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode staticCoeff; rho rhoInf; rhoInf 1.2; UInf (10 0 0); pInf 0; result Cp; }
+    pTotCoeff { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode totalCoeff; rho rhoInf; rhoInf 1; UInf (10 0 0); pInf 1; }
+    wo { type writeObjects; libs ("libutilityFunctionObjects.so"); writeControl writeTime; objects (enstrophy); }
+    surfFO
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (vorticity Q Cp);
+        surfaces
+        (
+            wallFO { type patch; patches (lowerWall); interpolate false; }
+            cutFO { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+        );
+    }
+    setsFO
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; setFormat raw; interpolationScheme cell; fields (enstrophy pStatic vorticity);
+        sets ( lineFO { type face; axis xyz; start (0.1 -0.02 0); end (0.1 0.02 0); } );
+    }
     sets1
     {
         type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cell; setFormat raw; fields (p U k);
@@ -215,6 +237,50 @@ setFunctions "$c" '
             slanted { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } triangulate false; }
         );
     }
+    surf4
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cellPoint; fields (p U);
+        surfaces
+        (
+            cutX { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; }
+            cutXPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+            cutSlanted { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
+            cutSlantedPts { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; regularise false; }
+            planeXPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+            planeSlantedPts { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
+            cutY { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0.003 0); normal (0.1 1 0); } interpolate false; regularise false; }
+        );
+    }
+    surfVtk
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat vtk; interpolationScheme cellPoint; fields (U p k nut);
+        surfaces
+        (
+            wall { type patch; patches (lowerWall outlet); interpolate false; }
+            wallPts { type patch; patches (lowerWall); interpolate true; }
+            cut { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate false; regularise false; }
+            plane { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } interpolate true; triangulate false; }
+        );
+    }
+    surfVtkAscii
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat vtk; formatOptions { vtk { format ascii; } } interpolationScheme cellPoint; fields (p U);
+        surfaces
+        (
+            ends { type patch; patches (inlet outlet); interpolate true; }
+            cutX { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate true; }
+            planeX { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; triangulate false; }
+        );
+    }
+    setsVtk
+    {
+        type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat vtk; fields (U p k nut);
+        sets
+        (
+            vtkUniform { type uniform; axis distance; start (0.01 -0.02 0.0001); end (0.01 0.02 0.0001); nPoints 9; }
+            vtkFace { type face; axis xyz; start (0.1 -0.02 0.0002); end (0.1 0.02 0.0002); }
+        );
+    }
     sets2
     {
         type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat raw; fields (p U);
@@ -247,7 +313,99 @@ setFunctions "$c" '
     probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }'
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
 echo "== pitzDaily volume fields of the function objects"
-python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q || fail=1
+python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q enstrophy \
+    pStatic pTot Cp "total(p)_coeff" || fail=1
+
+# --- -postProcess on the time directories OpenFOAM wrote ------------------------
+# Both codes run the function objects on the same stored fields (no solve):
+# derived fields at every time, tables appended across times (fieldMinMax
+# under the controlDict start time, probes under the first processed time).
+pp="$WORK/pitzDailyPost"
+newCase "$WORK/pitzDaily" "$pp"
+for t in 5 10; do cp -r "$WORK/pitzDaily/$t" "$pp/$t"; rm -f "$pp/$t"/{Co,enstrophy,pStatic,vorticity,Q,yPlus,wallShearStress}; done
+setFunctions "$pp" '
+    Co1 { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    ens1 { type enstrophy; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    pStatic { type pressure; libs ("libfieldFunctionObjects.so"); mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
+    vort1 { type vorticity; libs ("libfieldFunctionObjects.so"); }
+    minMax1 { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (U p k); }
+    probes1 { type probes; libs ("libsampling.so"); fields (p U nut); probeLocations ((0.01 0 0) (0.1 0.01 0)); }'
+rm -rf "${pp}_vela" && cp -r "$pp" "${pp}_vela"
+(cd "$pp" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) ||
+    { echo "pitzDailyPost: simpleFoam -postProcess failed"; tail "$pp/log.postProcess"; exit 1; }
+echo "== pitzDaily -postProcess (times 5 and 10)"
+if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pp}_vela" > "${pp}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${pp}_vela" "$pp" 1e-9 || fail=1
+    for t in 5 10; do
+        python3 "$HERE/../solvers/compare_fields.py" "${pp}_vela/$t" "$pp/$t" 1e-9 Co enstrophy pStatic vorticity || fail=1
+    done
+else
+    echo "  vela -postProcess failed"; tail "${pp}_vela/log.vela"; fail=1
+fi
+
+# --- decomposed pitzDaily: streamLine and cellPoint sampling across processors
+# Laminar (OpenFOAM v1912's decomposed k-epsilon is not decomposition
+# invariant, see tests/parallel), one iteration from the k-epsilon start.
+# Tracks cross processor faces and are gathered on the master in OpenFOAM's
+# order (by the processor where each particle stops); cellPoint point values
+# on processor patches add the cells of every processor.
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    pb="$WORK/pitzDailyParallel"
+    newCase "$s" "$pb"
+    rm -rf "$pb/0" && cp -r "$s/3" "$pb/0" && rm -rf "$pb/0/uniform"
+    fd -entry simulationType -set laminar "$pb/constant/turbulenceProperties"
+    fd -entry endTime -set 1 "$pb/system/controlDict"
+    fd -entry writeInterval -set 1 "$pb/system/controlDict"
+    setFunctions "$pb" '
+    streamlines
+    {
+        type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat vtk;
+        U U; fields (p U); trackForward true; lifeTime 10000; nSubCycle 5; cloud particleTracks;
+        seedSampleSet { type uniform; axis x; start (-0.0205 0.001 1e-05); end (-0.0205 0.0251 1e-05); nPoints 10; }
+    }
+    streamBack
+    {
+        type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat raw;
+        fields (p U); trackForward false; lifeTime 300; nSubCycle 3; cloud tracksBack;
+        seedSampleSet { type cloud; axis distance; points ((0.1 0.001 0) (0.2 -0.01 0.0002) (5 5 5) (0.15 0.02 0)); }
+    }
+    streamFixed
+    {
+        type streamLine; libs ("libfieldFunctionObjects.so"); writeControl writeTime; setFormat raw;
+        fields (U p); trackForward true; lifeTime 400; trackLength 1e-3; cloud tracksFixed;
+        seedSampleSet { type uniform; axis xyz; start (0.001 -0.02 0.0001); end (0.001 0.02 0.0001); nPoints 4; }
+    }
+    probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }'
+    for dec in "3_1_1 3" "2_2_1 4"; do
+        read -r d n <<<"$dec"
+        of="$WORK/pitzDailyParallel_${d}"
+        v="${of}_vela"
+        for x in "$of" "$v" "${v}_control"; do
+            newCase "$pb" "$x"
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod simple;\nsimpleCoeffs { n (%s); delta 0.001; }\n' \
+                "$n" "${d//_/ }" > "$x/system/decomposeParDict"
+        done
+        python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
+        for x in "$of" "$v" "${v}_control"; do (cd "$x" && decomposePar > log.decomposePar 2>&1); done
+        (cd "$of" && $MPIRUN -np "$n" -x LD_PRELOAD="$PRELOAD" simpleFoam -parallel > log.simpleFoam 2>&1) ||
+            { echo "pitzDailyParallel $d: simpleFoam -parallel failed"; tail "$of/log.simpleFoam"; exit 1; }
+        echo "== pitzDailyParallel ($n processors, $d): streamLine and cellPoint probes"
+        for x in "$v" "${v}_control"; do
+            (cd "$x" && OMP_NUM_THREADS=1 $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2> log.vela.err) ||
+                { echo "  vela -parallel failed in $x"; tail "$x/log.vela" "$x/log.vela.err"; fail=1; continue 2; }
+        done
+        python3 "$HERE/compare_postprocessing.py" "$v" "$of" 1e-6 || fail=1
+        if python3 "$HERE/compare_postprocessing.py" "${v}_control" "$of" 1e-6 > "${v}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    done
+else
+    echo "== decomposed pitzDaily skipped (no mpirun/decomposePar or VELA_SKIP_PARALLEL=1)"
+fi
 
 # --- lid-driven cavity, pimpleFoam (PISO, 2 correctors) --------------------
 c="$WORK/cavity"
@@ -285,10 +443,14 @@ setFunctions "$c" '
         type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime;
         fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } );
     }
+    Co1 { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    probesFO { type probes; libs ("libsampling.so"); fields (Co UMean pMean pPrime2Mean s); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }
+    minMaxFO { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (UMean pMean s); }
     sfvMovingWall { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name movingWall; operation areaIntegrate; fields (p); writeFields false; }'
 run cavity pimpleFoam velaPimple 0.1 wallShearStress
 echo "== cavity volume fields of the function objects"
-python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean || fail=1
+python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
+    Co || fail=1
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

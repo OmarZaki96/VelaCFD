@@ -60,7 +60,8 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI` and `processor` (named by their type:
-`[cyclicACMI]`, `[processorCyclic]`, ...; `[processor]` outside a `-parallel` run) and
+`[cyclicACMI]`, `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run),
+`[processorCyclicRotational]`, `[cyclicAMI]` split between processors and
 `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.
@@ -350,6 +351,9 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, kEpsilon | tutorial (Euler, PISO mode, adjustable time step, Final settings) | identical time steps; fields agree to about 1e-10 |
 | pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in about 291 iterations (OpenFOAM: 282); fields within 2.5% |
 | pitzDaily, simpleFoam, kOmegaSST | tutorial schemes (bounded limitedLinear for k and omega), 10 iterations from a non-uniform start | U, p, k, omega agree to about 1e-9, nut to about 2e-8 |
+| pitzDaily, simpleFoam, kEpsilon and kOmegaSST | tutorial schemes, 10 iterations from the tutorial's uniform fields | fields agree to about 1e-8 (nut 8e-8) |
+| RAS cavity (pisoFoam tutorial as pimpleFoam), kEpsilon | tutorial schemes (limitedLinearV U, limitedLinear k and epsilon), 20 steps from uniform fields | fields agree to about 1e-8 |
+| RAS cavity, kOmegaSST | vanLeer for U, k and omega, 20 steps from uniform fields | fields agree to about 1e-8 |
 | pitzDaily, pimpleFoam, kOmegaSST | tutorial with omega added | identical time steps; fields agree to about 1e-11 |
 | backwardFacingStep2D, simpleFoam, kOmegaSST | tutorial schemes (LUST for U, limitedLinear for k and omega, nutUBlendedWallFunction, symmetryPlane), 3 iterations from OpenFOAM's iteration 500, PCG for p | fields agree to about 1e-8 |
 | backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
@@ -378,12 +382,17 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 
-The steady k-epsilon and k-omega SST comparisons start from 3 upwind
-iterations instead of the tutorial's uniform fields: on a uniform field the
-limitedLinear limiter
-is decided by the sign of round-off in the cell gradients, which differs
-between any two implementations, so the first iterations are not
-reproducible to round-off (OpenFOAM's own result depends on it too).
+Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
+iterations, a developed and non-uniform state. On a uniform field the
+limitedLinear limiter is decided by the sign of round-off in the cell
+gradients (0/0 in its gradient ratio), so a uniform start reproduces
+OpenFOAM only if that round-off is the same. VelaCFD computes the mesh
+geometry with OpenFOAM's operations in OpenFOAM's order and reads ASCII
+numbers as OpenFOAM does (in long double, then rounded), so cell centres and
+volumes are identical to OpenFOAM's to the last bit, and the uniform-start
+cases below (pisoFoam's RAS cavity, pitzDaily) match too. Decomposed runs
+still sum processor-boundary faces in another order, see
+[parallel.md](parallel.md).
 
 Round-off differences grow during the first iterations of these steady runs
 (the limiter and the bounded schemes switch on round-off, and the early

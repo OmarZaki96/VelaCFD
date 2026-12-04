@@ -68,6 +68,7 @@ ScalarTransport::ScalarTransport(Host& host, std::string name, const io::Diction
     data_ = c.readField(fieldName_, host.startTimeName());
     s_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data_));
     if (dict.getOrDefault<bool>("resetOnStartUp", false)) setZero(*s_);
+    publish(*s_);
 }
 
 void ScalarTransport::execute() {

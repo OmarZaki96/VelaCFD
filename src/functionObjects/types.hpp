@@ -6,9 +6,11 @@
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
 #include <memory>
+#include <set>
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
 
@@ -164,6 +166,7 @@ private:
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
+    std::set<std::string> laterFields_;  // made by other function objects
 };
 
 // surfaceFieldValue on a patch: sum, sumMag, average, areaAverage,
@@ -227,12 +230,63 @@ class VelocityGradientField : public FunctionObject {
 public:
     VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q);
     std::string type() const override { return Q_ ? "Q" : "vorticity"; }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     bool Q_;
     std::string UName_, resultName_;
+    std::unique_ptr<fv::volScalarField> q_;  // computed at execute, published
+    std::unique_ptr<fv::volVectorField> curl_;
+};
+
+// Derived fields, computed at execute times (for the function objects
+// after them) and written at write times (OpenFOAM v1912 field function
+// objects):
+//  CourantNo  Co = 0.5 sum_f |phi| / V * deltaT (zeroGradient patches);
+//  enstrophy  0.5 |curl U|^2;
+//  pressure   static: rho p + pRef; total: rho (p + 0.5|U|^2) + pRef;
+//             staticCoeff / totalCoeff: (that - pInf) / (0.5 rhoInf |UInf|^2),
+//             with rho = rhoInf (incompressible solvers, `rho rhoInf`).
+class DerivedField : public FunctionObject {
+public:
+    enum class Kind { CourantNo, enstrophy, pressure };
+    DerivedField(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
+    std::string type() const override {
+        return kind_ == Kind::CourantNo ? "CourantNo" : kind_ == Kind::enstrophy ? "enstrophy" : "pressure";
+    }
+    void execute() override;
+    void write() override;
+
+private:
+    Kind kind_;
+    std::unique_ptr<fv::volScalarField> result_;  // computed at execute, published
+    std::string resultName_, phiName_, UName_, pName_;
+    bool total_ = false, coeff_ = false;
+    double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
+    Vec3 UInf_{};
+};
+
+// writeObjects: writes the listed fields at write times (those the solver
+// writes anyway, or those other function objects of this run made).
+class WriteObjects : public FunctionObject {
+public:
+    WriteObjects(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "writeObjects"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> objects_;
+};
+
+// A point of a cuttingPlane surface: on the edge between nodes a and b
+// (cell centre: cell index; mesh point p: -(p+1); centre of boundary face
+// b, counted from the first boundary face: -(nPoints+b+1)), at fraction t
+// from a.
+struct CutEdgePoint {
+    label a, b;
+    double t;
 };
 
 // sets: cell values of fields at the points of line sets (uniform, face,
@@ -262,6 +316,7 @@ private:
     std::vector<Set> sets_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
+    bool vtk_ = false;  // setFormat vtk (else raw)
 };
 
 // surfaces: patch values of fields on `type patch` surfaces, written in
@@ -279,13 +334,19 @@ private:
         Array<label> faces;    // boundary-face indices, or cells (onCells)
         bool onCells = false;  // plane: one face per cut cell
         std::vector<Vec3> centres;
-        bool interpolate = false;   // point values (POINT_DATA)
-        std::vector<label> points;  // mesh points, in order of first use by the faces
+        bool interpolate = false;              // point values (POINT_DATA)
+        std::vector<label> points;             // mesh points, in order of first use by the faces
+        std::vector<CutEdgePoint> edgePoints;  // cuttingPlane with interpolate
+        std::vector<Vec3> cutPoints;           // their positions
+        std::vector<Vec3> geomPoints;          // vtk: the surface's points
+        std::vector<label> conn, offsets;      // vtk: its polygons
     };
     std::vector<std::string> fields_;
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
+    bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
+    bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
 };
 
 // streamLine: tracks of particles moving along the velocity from seed
@@ -303,10 +364,12 @@ private:
     std::string U_, format_, axis_;
     bool forward_ = true;
     label lifeTime_ = 0, nSubCycle_ = 1;
-    double trackLength_ = 0;  // > 0: fixed step length
-    std::vector<Vec3> seeds_;
-    std::vector<label> seedCells_;
+    double trackLength_ = 0;   // > 0: fixed step length
+    std::vector<Vec3> seeds_;  // the seeds this processor holds
+    std::vector<label> seedCells_, seedIds_;
+    long long nSeeds_ = 0;  // on all processors
     std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<parallel::ProcessorPatch> procPatches_;
     bool disabled_ = false;
 };
 
