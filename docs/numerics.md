@@ -203,6 +203,12 @@ These change iteration counts slightly but not the converged solution:
    `preconditioner GAMG` the GAMG settings may sit in the
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.
+   `VELA_PCG_GAMG=1` likewise swaps the preconditioner of every PCG entry
+   (DIC, FDIC, diagonal or none) for GAMG with one V-cycle. On large
+   pressure systems DIC-preconditioned CG can take hundreds of iterations
+   to reach a tight final tolerance (damBreak refined to 57k cells: up to
+   500 iterations per `p_rghFinal` solve, 230 in OpenFOAM; with GAMG at
+   most 26). Off by default and reported as a notice.
 3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer

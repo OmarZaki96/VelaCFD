@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
+  with a GAMG preconditioner (one V-cycle) in place of DIC, FDIC,
+  diagonal or none. Off by default.
 - `krylovAcceleration yes;` (or `VELA_KRYLOV_ACCELERATION=1`), an opt-in
   VelaCFD extension for GAMG solver entries: symmetric matrices are solved
   with PCG preconditioned by GAMG, which needs several times fewer

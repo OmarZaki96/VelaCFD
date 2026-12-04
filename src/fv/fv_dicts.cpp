@@ -77,6 +77,18 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
     // With krylovAcceleration, one V-cycle per PCG iteration unless nVcycles
     // is given: the extra cycle costs more than the iterations it saves.
     if (c.krylovAcceleration && c.solver == "GAMG" && !d.found("nVcycles")) c.nVcycles = 1;
+    // VelaCFD extension (opt-in, VELA_PCG_GAMG=1): PCG entries run with a
+    // GAMG preconditioner (one V-cycle unless nVcycles is set) instead of
+    // their own, which converges in far fewer iterations on large pressure
+    // systems. Same tolerances, different iteration path.
+    const bool pcgFamily = c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR";
+    std::string swappedFrom;
+    if (const char* env = std::getenv("VELA_PCG_GAMG");
+        env && *env && std::string(env) != "0" && pcgFamily && c.preconditioner != "GAMG") {
+        swappedFrom = c.preconditioner;
+        c.preconditioner = "GAMG";
+        if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
+    }
 
     // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
     auto& n = io::notices();
@@ -86,6 +98,11 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         n.approximated(d, "solver", "PBiCG runs as PBiCGStab (same answer, different iteration path)");
     if (c.preconditioner == "FDIC")
         n.approximated(d, "preconditioner", "FDIC runs as DIC (same answer, different iteration path)");
+    if (!swappedFrom.empty()) {
+        n.approximated(d, "preconditioner",
+                       "preconditioner " + swappedFrom +
+                           " runs as GAMG (VELA_PCG_GAMG; same tolerances, different iteration path)");
+    }
     const bool gamg = c.solver == "GAMG" || c.preconditioner == "GAMG";
     if (c.solver == "GAMG" && c.krylovAcceleration) {
         n.approximated(d, "solver",
