@@ -161,6 +161,21 @@ VELA_HD inline Vec3 filteredDot(const Vec3& u, scalar s, const Vec3& d) {
     return Vec3{xx * d.x + xy * d.y + xz * d.z, xy * d.x + yy * d.y + yz * d.z, xz * d.x + yz * d.y + zz * d.z};
 }
 
+// U = 0 in the cells and on the patches that do not fix their value. A free
+// function: CUDA device lambdas cannot live in a constructor.
+void zeroUnfixedVelocity(const fv::FvContext& ctx, fv::volVectorField& U) {
+    Vec3* ui = U.internal().data();
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { ui[c] = Vec3{}; });
+    Vec3* ub = U.boundary().data();
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (pf.fixesValue() || pf.isEmpty() || pf.coupled()) continue;
+        Vec3* b = ub + pf.boundaryStart();
+        parallel_for(pf.size(), VELA_LAMBDA(label k) { b[k] = Vec3{}; });
+    }
+    if (ctx.nGhosts() > 0) U.updateGhosts();
+}
+
 }  // namespace
 
 PotentialSolver::Options& PotentialSolver::options() {
@@ -180,18 +195,7 @@ PotentialSolver::PotentialSolver(const std::string& caseDir, std::ostream& log)
     // U = 0 in the cells; patches that fix their value keep it (OpenFOAM's
     // fixedValue conditions ignore assignment), the others become 0.
     fv::volVectorField& U = *U_;
-    {
-        Vec3* ui = U.internal().data();
-        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { ui[c] = Vec3{}; });
-        Vec3* ub = U.boundary().data();
-        for (label i = 0; i < U.nPatches(); ++i) {
-            const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.fixesValue() || pf.isEmpty() || pf.coupled()) continue;
-            Vec3* b = ub + pf.boundaryStart();
-            parallel_for(pf.size(), VELA_LAMBDA(label k) { b[k] = Vec3{}; });
-        }
-        if (ctx.nGhosts() > 0) U.updateGhosts();
-    }
+    zeroUnfixedVelocity(ctx, U);
     if (opt.initialiseUBCs) U.correctBoundaryConditions();
     phi_->values() = fv::fvc::flux(U).values().clone();
 
