@@ -465,6 +465,23 @@ the magnitude, and their running sum (incompressible solvers). `timeInfo`
 writes `timeInfo.dat` with the CPU time and whole seconds of wall time
 since the start of the run.
 
+## runTimeControl
+
+Ends the run after the time step in which its `conditions` hold, writing
+the fields of that time. Conditions with the same `groupID` must all hold;
+each group, and each condition without one, ends the run on its own.
+
+- `equationInitialResidual`: `fields`, `value`, `mode minimum` (the first
+  solve's initial residual of the step, the largest component for vectors,
+  below `value`) or `maximum` (above). Checked from time index 3.
+- `equationMaxIter`: `fields`, `threshold` (more iterations than that).
+  Checked from time index 2.
+- `maxDuration`: `duration` in whole seconds of wall time.
+- `minTimeStep`: `minValue` (deltaT below it).
+
+The time index counts from the case's first time, so a restarted run checks
+from its first step. Other condition types are refused.
+
 ## writeObjects
 
 Writes the listed `objects` at write times. A field already in the time
@@ -521,6 +538,7 @@ and compares every output:
 | pitzDaily | wallShearStress field | 2.1e-11 |
 | cavity (Euler, backward) | ddt, ddt2 (magSqr, mag), zeroGradient, surfaceInterpolate, flux, patchProbes | 7.7e-11 |
 | pitzDaily (-postProcess, phi = interpolate(U) & Sf) | continuityError | identical |
+| pitzDaily (5 cases, one restarted) | runTimeControl: same stop time, fields | 6e-11 |
 | compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
 | compressible cavity (laminar h and e, kOmegaSST) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
 | pitzDaily | scalarTransport field (limitedLinear) | 9.7e-10 |

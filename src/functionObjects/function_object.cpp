@@ -412,6 +412,7 @@ std::vector<std::string> availableTypes() {
                                   "pressure",
                                   "probes",
                                   "residuals",
+                                  "runTimeControl",
                                   "scalarTransport",
                                   "sets",
                                   "solverInfo",
@@ -437,6 +438,7 @@ std::vector<std::string> availableTypes() {
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
                                        const io::Dictionary& dict) {
     if (type == "patchProbes") return std::make_unique<Probes>(host, name, dict, true);
+    if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
     if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
     if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);

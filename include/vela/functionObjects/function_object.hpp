@@ -81,6 +81,8 @@ public:
     virtual const thermo::FluidThermo* thermo() const { return nullptr; }
     // -postProcess: fields are read from time directories, nothing is solved.
     virtual bool postProcessing() const { return false; }
+    // Ends the run after this time step, writing the fields (runTimeControl).
+    virtual void requestStop() {}
     // True for a field whose old-time level the solver keeps (one with a
     // time derivative in its equations). OpenFOAM makes the old time of any
     // other field when it is first asked for, so its first ddt is zero.

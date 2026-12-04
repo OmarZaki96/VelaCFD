@@ -69,6 +69,13 @@ int SimpleSolver::run() {
             writeFields();
         }
         executeFunctionObjects();
+        if (stopRequested_) {  // runTimeControl: write this time and end
+            if (!time_->writeTime() && !done) {
+                time_->forceWrite();
+                writeFields();
+            }
+            break;
+        }
         // Every keyword (residualControl, function objects) has been read
         // after the first iteration.
         if (nIterations_ == 1) reportNotices(true);

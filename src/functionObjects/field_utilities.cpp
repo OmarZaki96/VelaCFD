@@ -5,10 +5,12 @@
 // timeInfo, as OpenFOAM v1912 (matched black-box, see
 // docs/function-objects.md).
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <ctime>
 #include <limits>
+#include <map>
 #include <ostream>
 #include <stdexcept>
 
@@ -467,6 +469,120 @@ void TimeInfo::write() {
     // OpenFOAM's clockTime counts whole seconds.
     f << cpuSeconds() - cpu0_ << std::floor(wall - wall0_);
     f.endRow();
+}
+
+}  // namespace vela::functionObjects
+
+namespace vela::functionObjects {
+
+// ============================================================== runTimeControl
+
+RunTimeControl::RunTimeControl(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    wall0_ = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    const io::Dictionary& conds = dict.subDict("conditions");
+    int ungrouped = -1;
+    for (const auto& key : conds.keys()) {
+        const io::Dictionary& c = conds.subDict(key);
+        if (!c.getOrDefault<bool>("active", true)) continue;
+        Condition k;
+        k.name = key;
+        k.type = c.get<std::string>("type");
+        // Conditions with one groupID must all hold; each group (and each
+        // condition without one) stops the run on its own.
+        k.group = c.getOrDefault<int>("groupID", ungrouped--);
+        if (k.type == "equationInitialResidual") {
+            k.fields = c.get<std::vector<std::string>>("fields");
+            k.value = c.get<double>("value");
+            const std::string mode = c.get<std::string>("mode");
+            if (mode != "minimum" && mode != "maximum") {
+                throw std::runtime_error(c.path() + ": mode " + mode + " (minimum or maximum)");
+            }
+            k.maximum = mode == "maximum";
+        } else if (k.type == "equationMaxIter") {
+            k.fields = c.get<std::vector<std::string>>("fields");
+            k.value = c.get<double>("threshold");
+        } else if (k.type == "maxDuration") {
+            k.value = c.get<double>("duration");
+        } else if (k.type == "minTimeStep") {
+            k.value = c.get<double>("minValue");
+        } else {
+            io::refuse("functionObjects", c.path() + ": runTimeControl condition " + k.type +
+                                              " (equationInitialResidual, equationMaxIter, maxDuration and "
+                                              "minTimeStep are supported)");
+        }
+        conditions_.push_back(std::move(k));
+    }
+}
+
+void RunTimeControl::execute() {
+    if (host_.postProcessing()) return;
+    std::ostream& log = host_.log();
+    const long long index = host_.timeIndex();
+    const auto& perf = host_.solverPerformance();
+    std::string detail;
+    std::map<int, bool> groups;
+    std::vector<const Condition*> met;
+    for (const Condition& c : conditions_) {
+        bool ok = false;
+        if (c.type == "equationInitialResidual" || c.type == "equationMaxIter") {
+            // OpenFOAM v1912 checks residuals from the third time index and
+            // iteration counts from the second.
+            const bool residual = c.type == "equationInitialResidual";
+            if (index >= (residual ? 3 : 2)) {
+                ok = true;
+                std::string lines;
+                for (const std::string& f : c.fields) {
+                    const auto it = perf.find(f);
+                    if (it == perf.end() || it->second.empty()) {
+                        ok = false;
+                        continue;
+                    }
+                    double r = 0;
+                    long long n = 0;
+                    for (const auto& comp : it->second.front()) {
+                        r = std::max(r, static_cast<double>(comp.initialResidual));
+                        n = std::max(n, static_cast<long long>(comp.nIterations));
+                    }
+                    if (residual) {
+                        ok = ok && (c.maximum ? r > c.value : r < c.value);
+                        lines = "    field: " + f + ", residual: " + host_.num(r) + "\n" + lines;
+                    } else {
+                        ok = ok && static_cast<double>(n) > c.value;
+                        lines = "    field: " + f + ", iterations: " + std::to_string(n) + "\n" + lines;
+                    }
+                }
+                if (ok) {
+                    detail += c.type + ": " + c.name + ": satisfied using threshold value: " + host_.num(c.value) +
+                              "\n" + lines + "\n";
+                }
+            }
+        } else if (c.type == "maxDuration") {
+            const double wall =
+                std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            const double elapsed = std::floor(wall - wall0_);
+            ok = elapsed >= c.value;
+            detail += "    maxDuration: " + c.name + "\n        Completed " + host_.num(elapsed) + " out of " +
+                      host_.num(c.value) + "\n";
+        } else if (c.type == "minTimeStep") {
+            ok = host_.deltaT() < c.value;
+        }
+        auto g = groups.find(c.group);
+        groups[c.group] = (g == groups.end() ? true : g->second) && ok;
+        if (ok) met.push_back(&c);
+    }
+    bool stop = false;
+    for (const auto& [g, all] : groups) stop = stop || all;
+    if (log_) {
+        log << "runTimeControl " << name_ << " output:\n" << detail;
+        if (!stop) {
+            log << "    Conditions not met\n\n";
+        } else {
+            for (const Condition* c : met) log << "    " << c->type << ": " << c->name << " condition satisfied\n";
+            log << "    Stopping calculation\n    Writing fields\n\n";
+        }
+    }
+    if (stop) host_.requestStop();
 }
 
 }  // namespace vela::functionObjects

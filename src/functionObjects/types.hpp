@@ -616,4 +616,24 @@ private:
     bool headerWritten_ = false;
 };
 
+// runTimeControl: stops the run (writing the fields) when its conditions
+// hold: equationInitialResidual, equationMaxIter, maxDuration, minTimeStep.
+class RunTimeControl : public FunctionObject {
+public:
+    RunTimeControl(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "runTimeControl"; }
+    void execute() override;
+
+private:
+    struct Condition {
+        std::string name, type;
+        int group = -1;
+        std::vector<std::string> fields;
+        double value = 0;
+        bool maximum = false;
+    };
+    std::vector<Condition> conditions_;
+    double wall0_ = 0;
+};
+
 }  // namespace vela::functionObjects

@@ -602,6 +602,44 @@ else
     echo "  vela -postProcess failed"; tail "${pc}_vela/log.vela"; fail=1
 fi
 
+# --- pitzDaily runTimeControl: the run stops (writing its fields) when a
+# condition holds; conditions with one groupID must all hold. The last case
+# restarts from time 3 (conditions count the absolute time index).
+rtcCases=('c1 { type equationInitialResidual; fields (p U); value 0.06; mode minimum; }'
+    'c1 { type equationMaxIter; fields (p); threshold 260; }'
+    'c1 { type minTimeStep; minValue 2; groupID 1; } c2 { type equationInitialResidual; fields (p); value 0.1; mode minimum; groupID 1; }'
+    'c1 { type equationInitialResidual; fields (U); value 0.05; mode maximum; }'
+    'c1 { type equationInitialResidual; fields (p); value 0.15; mode minimum; }')
+for i in "${!rtcCases[@]}"; do
+    c="$WORK/pitzDailyRtc$i"
+    newCase "$WORK/pitzDaily" "$c"
+    fd -entry endTime -set 30 "$c/system/controlDict"
+    fd -entry writeInterval -set 100 "$c/system/controlDict"
+    setFunctions "$c" "    rtc { type runTimeControl; libs (\"libutilityFunctionObjects.so\"); conditions { ${rtcCases[$i]} } }"
+    if [ "$i" = 4 ]; then  # restart from time 3
+        fd -entry endTime -set 3 "$c/system/controlDict"
+        fd -entry writeInterval -set 3 "$c/system/controlDict"
+        fd -entry functions/rtc/enabled -add false "$c/system/controlDict"
+        (cd "$c" && of simpleFoam > log.start 2>&1) || { echo "pitzDailyRtc$i: start failed"; exit 1; }
+        fd -entry functions/rtc/enabled -remove "$c/system/controlDict"
+        fd -entry startFrom -set latestTime "$c/system/controlDict"
+        fd -entry endTime -set 30 "$c/system/controlDict"
+        fd -entry writeInterval -set 100 "$c/system/controlDict"
+        [ -d "$c/3" ] || { echo "pitzDailyRtc$i: no time 3 to restart from"; exit 1; }
+    fi
+    rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+    (cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pitzDailyRtc$i: simpleFoam failed"; exit 1; }
+    "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1 || { echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1; }
+    tOf=$(cd "$c" && ls -d [1-9]* | sort -n | tail -1)
+    tVela=$(cd "${c}_vela" && ls -d [1-9]* | sort -n | tail -1)
+    echo "== pitzDaily runTimeControl $i: OpenFOAM stopped at $tOf, VelaCFD at $tVela"
+    if [ "$tOf" = "$tVela" ] && [ "$tOf" != 30 ]; then
+        python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$tOf" "$c/$tOf" 1e-6 U p || fail=1
+    else
+        echo "  FAILED: different stop times"; fail=1
+    fi
+done
+
 # --- compressible cavity (rhoPimpleFoam): MachNo, wallHeatFlux, yPlus,
 # wallShearStress. The side walls are held at 350 K, so heat flows in. Both
 # codes run the function objects on the same stored fields (-postProcess on

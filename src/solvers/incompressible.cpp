@@ -177,6 +177,7 @@ public:
     bool compressible() const override { return s_.compressible_; }
     const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
     bool postProcessing() const override { return s_.postProcessing_; }
+    void requestStop() override { s_.stopRequested_ = true; }
     bool keepsOldTime(const std::string& name) const override { return s_.keepsOldTime(name); }
     linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
     // Solves of function objects do not take part in residualControl

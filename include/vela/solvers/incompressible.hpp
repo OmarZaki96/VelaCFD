@@ -233,6 +233,7 @@ protected:
     std::string startTimeName_;
     std::string fileStartTimeName_;  // postProcessing/<name>/<this>/ for tables
     bool postProcessing_ = false;    // -postProcess run
+    bool stopRequested_ = false;     // by a function object (runTimeControl)
     double startTimeValue_ = 0;
     std::unique_ptr<FunctionObjectHost> foHost_;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;
