@@ -3,6 +3,8 @@
 // Internal helpers for linalg sources (not installed).
 #pragma once
 
+#include <cstdlib>
+
 #include "vela/core/config.hpp"
 #include "vela/core/memory.hpp"
 
@@ -21,6 +23,18 @@ inline Span<const T> cspan(const Array<T>& a) {
 template <class T>
 inline Span<const T> cspan(Span<T> s) {
     return Span<const T>(s.data(), s.size());
+}
+
+// Gauss-Seidel smoothing on colour-ordered copies of the vectors (entry p
+// is cell Coloring::cells[p]) from this many cells on
+// (VELA_GS_PERMUTE_CELLS, 0 disables); below, the extra copies cost more
+// than the coalesced sweeps save.
+inline bool colourOrdered(label nCells) {
+    static const label t = [] {
+        const char* e = std::getenv("VELA_GS_PERMUTE_CELLS");
+        return e ? static_cast<label>(std::atol(e)) : label(65536);
+    }();
+    return t > 0 && nCells >= t;
 }
 
 constexpr scalar vSmall = 1e-300;

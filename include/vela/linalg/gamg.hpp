@@ -75,6 +75,7 @@ private:
     struct Level;
     void agglomerate(const LduMatrix& A);
     void buildBlockOrder(Level& lev);
+    void updatePermuted(const LduMatrix& A);
     void updateCoarsest();
     // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
     // single-precision copies, see refreshSingle).
@@ -97,6 +98,7 @@ private:
     label coarseDenseN_ = 0;
     Array<float> coarseInvF_;  // single-precision copy for mixed-precision cycles
     bool mixed_ = false;
+    bool permuted_ = false;  // finest level in colour order (updatePermuted)
     label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
     // Decomposed runs: the coarsest levels of all processes gathered into

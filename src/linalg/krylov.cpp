@@ -3,7 +3,6 @@
 #include "vela/linalg/krylov.hpp"
 
 #include <cmath>
-#include <cstdlib>
 
 #include "detail.hpp"
 #include "device_loop.hpp"
@@ -288,17 +287,6 @@ struct PermBuffers {
     scalar* diag[maxComponents] = {};
     scalar* mag[maxComponents] = {};
 };
-
-// Smoother vectors in colour order from this many cells on
-// (VELA_GS_PERMUTE_CELLS, 0 disables); below, the extra copies cost more
-// than they save.
-label permuteCells() {
-    static const label t = [] {
-        const char* e = std::getenv("VELA_GS_PERMUTE_CELLS");
-        return e ? static_cast<label>(std::atol(e)) : label(65536);
-    }();
-    return t;
-}
 
 void gatherComponents(label n, const label* cells, const Components C, const PermBuffers P) {
     parallel_for(
@@ -831,7 +819,7 @@ void SmoothSolver::gsIterate(const LduMatrix& A, const std::vector<Span<const sc
     const label n = A.nCells();
     const Coloring& col = A.addressing().coloring();
     const scalar* ev = A.sweepValues();
-    const bool permute = permuteCells() > 0 && n >= permuteCells() && ev && A.addressing().nHalo() == 0;
+    const bool permute = detail::colourOrdered(n) && ev && A.addressing().nHalo() == 0;
     PermBuffers B;
     Components P = C;
     if (permute) {
