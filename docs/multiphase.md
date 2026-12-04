@@ -52,6 +52,12 @@ its source.
   (Brackbill et al.'s wall adhesion), and the phase-fraction gradient on the
   wall follows from that normal. The correction runs after each alpha
   sub-cycle and once more after the alpha solution, as in interFoam.
+  `timeVaryingAlphaContactAngle` ramps the angle linearly from `thetaT0`
+  at `t0` to `thetaTe` at `te` (inside alpha sub-cycles it uses the
+  sub-cycle's time, as interFoam does). `dynamicAlphaContactAngle` uses
+  `theta0 + (thetaA - thetaR) tanh(u/uTheta)`, with `u` the velocity of the
+  wall cell along the wall, resolved along the interface normal projected
+  onto the wall.
 - **Local time stepping** (`ddtSchemes { default localEuler; }`): each
   pseudo-time step sets a per-cell 1/deltaT from the flow Courant number
   (`maxCo`, default 0.9) and, near the interface, from the interface
@@ -61,23 +67,36 @@ its source.
   swept (`nAlphaSweepIter`, 5), and damped (`rDeltaTDampingCoeff`), as in
   interFoam. All keywords go in the PIMPLE dictionary. The smoothing waves
   run on the host in OpenFOAM's visiting order, because their 1% tolerance
-  makes the result depend on that order.
+  makes the result depend on that order. Turbulence equations use the
+  same per-cell time step.
 - **Boundary conditions** used by the tutorials: `fixedFluxPressure`,
   `totalPressure` (in Pa, using `rho`), `pressureInletOutletVelocity`,
   `inletOutlet`, `noSlip`, `zeroGradient`, `empty`, and every other condition
   the single-phase solvers support.
+- **fvOptions** (`constant/fvOptions` or `system/fvOptions`) on the momentum
+  equation, as `fvOptions(rho, U)` in interFoam: each option uses the same
+  density-weighted form as in the compressible solvers (porosity with the
+  mixture's `rho` and `rho*nu`), constraints act on the momentum matrix,
+  and corrections (such as `limitVelocity`) run after each velocity update.
+- **Decomposed runs** (`mpirun -np N vela -parallel`): MULES, the
+  interface curvature and contact-angle walls work across processor
+  boundaries; checked against OpenFOAM's decomposed `interFoam` in
+  `tests/parallel/parallel_validation.sh` (damBreak, RAS damBreak and
+  capillaryRise on 3 and 4 processes, ~2e-8 from OpenFOAM and ~1e-11 from
+  VelaCFD's serial run).
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.
 
 ## Refused (with an error, or with -strict)
 
-- Dynamic contact-angle conditions (`dynamicAlphaContactAngle`,
-  `timeVaryingAlphaContactAngle`), waves, mesh motion and adaptive refinement.
-- `MRF` and `fvOptions`.
+- `temperatureDependentAlphaContactAngle`, waves, mesh motion and adaptive
+  refinement.
+- `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
+  within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
+  non-rotating rotor wall, so there is no reference to validate against.
 - `CrankNicolson` and `backward` for `ddt(alpha)` and `ddt(rho,U)`, and local
-  time stepping together with a turbulence model, a decomposed run or
-  coupled patches.
+  time stepping together with a decomposed run or coupled patches.
 - Non-Newtonian phase transport models.
 - Function objects that need the two-phase stress or density: `forces`,
   `forceCoeffs`, `wallShearStress`, `yPlus`, `scalarTransport`, `pressure`.
@@ -95,10 +114,15 @@ variants of it, and the capillaryRise tutorial:
 | damBreakExplicit | explicit MULES, 3 sub-cycles | 0.03 | ~1e-12 |
 | damBreakPimple | momentum predictor, 2 outer correctors, 2 sub-cycles, alphaApplyPrevCorr | 0.03 | ~4e-8 |
 | damBreakClosed | closed tank, pRefPoint/pRefValue | 0.03 | ~2.5e-8 |
+| damBreakPorosity | explicitPorositySource (DarcyForchheimer, rotated axes) on a cellZone | 0.05 | ~3e-8 |
+| damBreakSources | vectorSemiImplicitSource on a cellZone, limitVelocity | 0.05 | ~4e-8 |
 | damBreakLTS | localEuler, maxCo 0.5, maxAlphaCo 0.2, maxDeltaT 0.01, damping 0.5, 30 steps | 30 | ~5e-8 |
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
+| damBreakRASLTS | RAS tutorial with localEuler (k and epsilon on the local time step), 15 steps | 15 | ~4e-9 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
+| capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
+| capillaryRiseDynamic | dynamicAlphaContactAngle (theta0 45, thetaA 70, thetaR 20, uTheta 0.1), ~140 steps | 0.0009 | ~4e-12 |
 
 The comparison covers `alpha.water`, `U`, `p_rgh`, `p` and `phi`, plus
 the turbulence fields in the RAS cases. Linear

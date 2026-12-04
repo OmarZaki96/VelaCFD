@@ -17,6 +17,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kEpsilonPhitF, kOmega, kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras,
   Smagorinsky, WALE, kEqn and the Spalart-Allmaras and k-omega SST DES
   variants, each validated against OpenFOAM v1912 with a must-fail control.
+- fvOptions in `interFoam` cases, applied to the momentum equation in the
+  density-weighted form `fvOptions(rho, U)`. Porosity and momentum sources
+  match OpenFOAM v1912 to ~4e-8 (two new damBreak gates). MRF stays refused
+  in `interFoam` cases: OpenFOAM's own `interFoam` diverges on its MRF
+  tutorial, so there is nothing to validate against yet.
+- `timeVaryingAlphaContactAngle` and `dynamicAlphaContactAngle` walls in
+  `interFoam` cases, validated against OpenFOAM v1912 on capillaryRise
+  (~2e-12 and ~4e-12).
+- Local time stepping with a turbulence model in `interFoam` cases: the
+  model's equations take the per-cell time step (`localEuler` in
+  `fvm::ddt`). Validated on the RAS damBreak tutorial (~4e-9).
+- Decomposed `interFoam` runs are now validated: damBreak (laminar and RAS)
+  and capillaryRise on 3 and 4 processes match OpenFOAM's decomposed
+  `interFoam` (~2e-8) and VelaCFD's serial run (~1e-11), in
+  `tests/parallel/parallel_validation.sh`.
 - Local time stepping (`localEuler`) in `interFoam` cases. The per-cell time
   step comes from the flow and interface Courant numbers, then is smoothed,
   spread, swept and damped as in OpenFOAM. Validated against OpenFOAM v1912

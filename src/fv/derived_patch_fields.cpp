@@ -259,7 +259,7 @@ void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
 namespace {
 
 PatchFieldSpec<scalar> contactAngleSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
-    needDict(ctx, patchi, s.dict, "constantAlphaContactAngle");
+    needDict(ctx, patchi, s.dict, s.type.c_str());
     // Without a stored gradient the condition starts as zero gradient (the
     // face value is the cell value), whatever the value entry says.
     if (s.gradient.empty()) s.gradient = {scalar(0)};
@@ -287,12 +287,28 @@ void clipKernel(label n, scalar* b) {
 
 AlphaContactAnglePatchField::AlphaContactAnglePatchField(const FvContext& ctx, label patchi,
                                                          const PatchFieldSpec<scalar>& spec)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedGradient, contactAngleSpec(ctx, patchi, spec),
-                              "constantAlphaContactAngle") {
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedGradient, contactAngleSpec(ctx, patchi, spec), spec.type) {
     const io::Dictionary& d = *spec.dict;
-    if (!d.found("theta0"))
-        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + spec.type + " needs theta0");
-    theta0_ = d.get<scalar>("theta0");
+    const auto need = [&](const char* key) {
+        if (!d.found(key))
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + spec.type + " needs " + key);
+        return d.get<scalar>(key);
+    };
+    if (spec.type == "timeVaryingAlphaContactAngle") {
+        model_ = Model::timeVarying;
+        t0_ = need("t0");
+        thetaT0_ = need("thetaT0");
+        te_ = need("te");
+        thetaTe_ = need("thetaTe");
+    } else {
+        theta0_ = need("theta0");
+        if (spec.type == "dynamicAlphaContactAngle") {
+            model_ = Model::dynamic;
+            uTheta_ = need("uTheta");
+            thetaA_ = need("thetaA");
+            thetaR_ = need("thetaR");
+        }
+    }
     const std::string l = word(d, "limit", "none");
     if (l == "none")
         limit_ = Limit::none;
@@ -305,6 +321,14 @@ AlphaContactAnglePatchField::AlphaContactAnglePatchField(const FvContext& ctx, l
     else
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": unknown contact-angle limit '" + l +
                                  "' (none, gradient, zeroGradient, alpha)");
+}
+
+scalar AlphaContactAnglePatchField::theta0(double t) const {
+    if (model_ != Model::timeVarying) return theta0_;
+    const scalar ts = static_cast<scalar>(t);
+    if (ts < t0_) return thetaT0_;
+    if (ts > te_) return thetaTe_;
+    return thetaT0_ + (ts - t0_) * (thetaTe_ - thetaT0_) / (te_ - t0_);
 }
 
 void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* boundary) const {

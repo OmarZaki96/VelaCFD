@@ -46,16 +46,33 @@ private:
 // calculation so that the interface meets the wall at theta0 (degrees). The
 // `limit` keyword bounds the result: none, gradient (the face value stays
 // in [0, 1]), zeroGradient, or alpha (the face value is clipped to [0, 1]).
+//
+// timeVaryingAlphaContactAngle: the angle goes linearly from thetaT0 at t0
+// to thetaTe at te (constant outside). dynamicAlphaContactAngle: theta0 +
+// (thetaA - thetaR) tanh(u/uTheta), where u is the velocity of the cell
+// relative to the wall, along the wall, resolved in the direction of the
+// interface normal projected onto the wall.
 class AlphaContactAnglePatchField : public MixedPatchField<scalar> {
 public:
     enum class Limit { none, gradient, zeroGradient, alpha };
+    enum class Model { constant, timeVarying, dynamic };
     AlphaContactAnglePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
     void evaluate(const scalar* internal, scalar* boundary) const override;
-    scalar theta0() const { return theta0_; }  // degrees
+    Model model() const { return model_; }
+    // The angle in degrees at time t for the constant and time-varying
+    // models (the dynamic model's static angle theta0).
+    scalar theta0(double t = 0) const;
+    // dynamicAlphaContactAngle coefficients.
+    scalar uTheta() const { return uTheta_; }
+    scalar thetaA() const { return thetaA_; }
+    scalar thetaR() const { return thetaR_; }
     Limit limit() const { return limit_; }
 
 private:
+    Model model_ = Model::constant;
     scalar theta0_ = 90;
+    scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
+    scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
     Limit limit_ = Limit::none;
 };
 
