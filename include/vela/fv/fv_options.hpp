@@ -39,6 +39,10 @@ struct OptionsHost {
     std::function<bool()> writeTime;  // true while the current step is written
     std::function<std::string(double)> num;
     scalar nu;  // laminar kinematic viscosity (incompressible "nu")
+    // Compressible solvers: density and dynamic viscosity (set after the
+    // thermophysical model is read; null in incompressible runs).
+    const volScalarField* rho = nullptr;
+    const volScalarField* mu = nullptr;
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -66,6 +70,12 @@ public:
 
     virtual void addSup(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void addSup(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
+    // Sources of a density-weighted equation (compressible solvers). As
+    // OpenFOAM's option base, the default adds the same source as for the
+    // incompressible equation; options whose source scales with density
+    // override these.
+    virtual void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
+    virtual void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -101,6 +111,15 @@ public:
     ~FvOptions();
     bool empty() const { return options_.empty(); }
 
+    // Density of the compressible solvers: when set, sources use the
+    // density-weighted form (fvOptions(rho, psi)).
+    void setDensity(const volScalarField* rho, const volScalarField* mu) {
+        rho_ = rho;
+        host_.rho = rho;
+        host_.mu = mu;
+    }
+    const volScalarField* density() const { return rho_; }
+
     // Sources of the equation of eqn.psi() (fvOptions(psi) on the right).
     void addSup(fvVectorMatrix& eqn);
     void addSup(fvScalarMatrix& eqn);
@@ -118,6 +137,7 @@ public:
 
 private:
     OptionsHost host_;
+    const volScalarField* rho_ = nullptr;
     io::Dictionary dict_;
     std::vector<std::unique_ptr<FvOption>> options_;
     bool checked_ = false;

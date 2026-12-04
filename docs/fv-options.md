@@ -1,7 +1,7 @@
 # fvOptions and MRF
 
 VelaCFD's incompressible solvers (`simpleFoam`, `pimpleFoam`, `pisoFoam`
-cases) read finite-volume options from `constant/fvOptions` (or
+cases) and compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam` cases) read finite-volume options from `constant/fvOptions` (or
 `system/fvOptions` when the constant file is absent) and rotating zones from
 `constant/MRFProperties`, in the OpenFOAM v1912 (openfoam.com) form. Every
 option and MRF are validated against OpenFOAM v1912 by
@@ -20,6 +20,22 @@ equations of the RAS models:
    predictor and after each pressure correction). After a `meanVelocityForce`
    correction the velocity boundary values are re-evaluated, as OpenFOAM
    does.
+
+In the compressible solvers the options also act on the energy equation
+(`h` or `e`: sources before relaxation, constraints after, corrections after
+the solve and before the thermophysical update) and take their
+density-weighted forms, as `fvOptions(rho, psi)` in OpenFOAM v1912:
+
+- `actuationDiskSource`, `radialActuationDiskSource`: times the density of
+  the upstream cell;
+- `buoyancyForce`, `acousticDampingSource`, `tabulatedAccelerationSource`,
+  `rotorDisk` (dynamic pressure): times the cell density;
+- `explicitPorositySource`: DarcyForchheimer `mu*D + rho*|U|*F` with the
+  laminar viscosity field, powerLaw `rho*C0*|U|^(C1-1)`, fixedCoeff
+  `rhoRef*(alpha + beta*|U|)`;
+- semi-implicit sources, constraints, `limitVelocity`,
+  `velocityDampingConstraint`, the mean-velocity forces and the coded
+  sources are unchanged (OpenFOAM adds them without the density).
 
 Options are not applied to the pressure equation (OpenFOAM does not either)
 or to `scalarTransport` function objects (refused there).
@@ -55,7 +71,7 @@ or to `scalarTransport` function objects (refused there).
 
 Not supported yet (named refusals, exit code 2): other option types,
 `rotorDisk` with `trimModel targetCoeffTrim` or data read from files,
-coordinate systems other than cartesian with `axes` rotation, MRF or
+coordinate systems other than cartesian with `axes` (or `none`) rotation, MRF or
 rotor disks next to coupled patches, actuation and rotor disks in decomposed runs. OpenFOAM.org `fvModels`/`fvConstraints`
 files are refused with `unsupported [fvModels]`.
 
@@ -85,7 +101,13 @@ With `Omega = omega(t) * axis/|axis|`:
   `nonRotatingPatches`; boundary faces of zone cells on other patches are
   rotating walls (flux 0, velocity `Omega x (Cf - origin)`);
 - the fixedFluxPressure gradient uses the relative boundary flux;
-- in `pimpleFoam`, the `ddtCorr` flux correction is zero on the zone faces.
+- in `pimpleFoam` and `rhoPimpleFoam`, the `ddtCorr` flux correction is
+  zero on the zone faces.
+
+In `rhoSimpleFoam` and `rhoPimpleFoam` the terms are density-weighted:
+`rho Omega x U` in the momentum equation, and the frame flux of the mass
+flux is multiplied by the interpolated face density
+(`MRF.makeRelative(fvc::interpolate(rho), phiHbyA)`).
 
 `phi` written by the solver is the relative flux, as OpenFOAM.
 

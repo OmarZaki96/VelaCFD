@@ -118,6 +118,12 @@ void readCoordinateSystem(const io::Dictionary& cs, Vec3& origin, Vec3& e1, Vec3
     if (!rd) rd = &cs;
     std::string rType = "axes";
     rd->readIfPresent("type", rType);
+    if (rType == "none") {  // identity rotation (v1806+)
+        e1 = {1, 0, 0};
+        e2 = {0, 1, 0};
+        e3 = {0, 0, 1};
+        return;
+    }
     if (rType != "axes" && rType != "axesRotation")
         io::refuse("coordinateSystem", rd->path() + ": rotation type " + rType + " is not supported (use axes)");
     const bool h1 = rd->found("e1"), h2 = rd->found("e2"), h3 = rd->found("e3");
@@ -670,10 +676,20 @@ void forField(std::vector<std::unique_ptr<FvOption>>& opts, const std::string& f
 }  // namespace
 
 void FvOptions::addSup(fvVectorMatrix& eqn) {
-    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {
+        if (rho_)
+            o.addSup(*rho_, eqn, fi);
+        else
+            o.addSup(eqn, fi);
+    });
 }
 void FvOptions::addSup(fvScalarMatrix& eqn) {
-    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.addSup(eqn, fi); });
+    forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) {
+        if (rho_)
+            o.addSup(*rho_, eqn, fi);
+        else
+            o.addSup(eqn, fi);
+    });
 }
 void FvOptions::constrain(fvVectorMatrix& eqn) {
     forField(options_, eqn.psi().name(), [&](FvOption& o, label fi) { o.constrain(eqn, fi); });

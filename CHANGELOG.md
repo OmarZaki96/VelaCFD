@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvOptions and MRF in `rhoSimpleFoam` and `rhoPimpleFoam` cases: options
+  act on the momentum, energy and turbulence equations with OpenFOAM's
+  density-weighted forms, MRF zones add `rho Omega x U` and make the mass
+  flux relative with the face density; the option fields (`rotorForce`) and
+  states (`meanVelocityForce`) are written. Validated against OpenFOAM
+  v1912 on six cases, including the `rhoPimpleFoam/RAS/mixerVessel2D`
+  tutorial, each with a must-fail control. Coordinate systems accept
+  `rotation { type none; }`.
 - fvOptions `patchMeanVelocityForce`, `radialActuationDiskSource`,
   `buoyancyForce`, `acousticDampingSource` and
   `tabulatedAccelerationSource`, and the `readFields`
