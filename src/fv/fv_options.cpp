@@ -594,6 +594,9 @@ std::vector<std::string> supportedFvOptionTypes() {
             "buoyancyForce",
             "acousticDampingSource",
             "tabulatedAccelerationSource",
+            "limitTemperature",
+            "fixedTemperatureConstraint",
+            "buoyancyEnergy",
             "scalarCodedSource",
             "vectorCodedSource"};
 }
@@ -637,7 +640,8 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         } else if (type == "meanVelocityForce" || type == "patchMeanVelocityForce") {
             o = std::make_unique<MeanVelocityForce>(n, type, d, host_);
         } else {
-            o = makeSourceOption(n, type, d, host_);
+            o = makeEnergyOption(n, type, d, host_);
+            if (!o) o = makeSourceOption(n, type, d, host_);
         }
         if (!o) {
             std::string list;

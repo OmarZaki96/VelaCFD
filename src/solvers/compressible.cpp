@@ -152,7 +152,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
 
     // Unsupported combinations.
-    fvOptions_->setDensity(rho_.get(), &thermo_->mu());
+    fvOptions_->setDensity(rho_.get(), &thermo_->mu(), thermo_.get());
     if (transient_) {
         for (const char* term : {"ddt(rho,U)", "ddt(rho,h)", "ddt(rho,e)", "ddt(rho,K)", "ddt(rho)", "ddt(p)"}) {
             const fv::DdtScheme s = schemes_.ddt(term);

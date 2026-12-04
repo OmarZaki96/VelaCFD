@@ -25,6 +25,10 @@
 #include "vela/io/dictionary.hpp"
 #include "vela/io/mesh_io.hpp"
 
+namespace vela::thermo {
+class FluidThermo;
+}
+
 namespace vela::fv {
 
 // What options read from the solver.
@@ -43,6 +47,8 @@ struct OptionsHost {
     // thermophysical model is read; null in incompressible runs).
     const volScalarField* rho = nullptr;
     const volScalarField* mu = nullptr;
+    // The thermophysical model (energy options); null in incompressible runs.
+    const thermo::FluidThermo* thermo = nullptr;
 };
 
 // Cells an option acts on (OpenFOAM cellSetOption).
@@ -113,10 +119,11 @@ public:
 
     // Density of the compressible solvers: when set, sources use the
     // density-weighted form (fvOptions(rho, psi)).
-    void setDensity(const volScalarField* rho, const volScalarField* mu) {
+    void setDensity(const volScalarField* rho, const volScalarField* mu, const thermo::FluidThermo* thermo = nullptr) {
         rho_ = rho;
         host_.rho = rho;
         host_.mu = mu;
+        host_.thermo = thermo;
     }
     const volScalarField* density() const { return rho_; }
 
@@ -161,6 +168,12 @@ void readCoordinateSystem(const io::Dictionary& dict, Vec3& origin, Vec3& e1, Ve
 // scalarCodedSource / vectorCodedSource (src/fv/coded_source.cpp).
 std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const std::string& type,
                                                 const io::Dictionary& dict, const OptionsHost& host);
+
+// Energy options of the compressible solvers (src/fv/fv_option_energy.cpp):
+// limitTemperature, fixedTemperatureConstraint, buoyancyEnergy; null for
+// other types.
+std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
+                                           const OptionsHost& host);
 
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);
