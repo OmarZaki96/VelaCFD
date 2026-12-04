@@ -9,6 +9,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `buoyantSimpleFoam` and `buoyantPimpleFoam` cases (compressible buoyant
+  flow on `p_rgh = p - rho g.h`, with the thermophysical models,
+  turbulence and fvOptions of the rho solvers). Validated against OpenFOAM
+  v1912 on buoyantCavity (~4e-7) and hotRoom (~2e-8, and ~4e-7 with outer
+  correctors and RAS) in `tests/heatTransfer/openfoam_validation.sh`. The
+  pressure, density and energy steps are public `BuoyantSolver` and
+  `CompressibleSolver` members so a multi-region solver can reuse them.
+- `buoyantBoussinesqSimpleFoam` and `buoyantBoussinesqPimpleFoam` cases
+  (buoyant incompressible flow with temperature, kinematic density
+  `rhok = 1 - beta (T - TRef)`, `p_rgh`), with RAS/LES turbulence and the
+  incompressible `alphatJayatillekeWallFunction`. Validated against
+  OpenFOAM v1912 on the hotRoom (both solvers) and BenardCells tutorials
+  (1e-12 to 7e-10) in `tests/heatTransfer/openfoam_validation.sh`. The
+  p_rgh building blocks are now shared with `interFoam` (`p_rgh.cpp`).
+- The v1912 squareBend tutorial's function objects run as written:
+  `surfaces` accepts the dictionary form `surfaces { <name> { ... } }` and
+  `surfaceFormat none`, keeps `plane` and `cuttingPlane` surfaces with
+  `store true` and trims planes with `bounds`; `surfaceFieldValue` takes
+  `regionType functionObjectSurface`, the `uniformity` and
+  `weightedUniformity` operations and vector weight fields (|w|, w & Sf);
+  new `derivedFields` (rhoU, pTotal) and `pressure` `mode isentropic`.
+  Validated against OpenFOAM v1912 to 1.3e-11. Entries named `_<name>`
+  (templates for `${_<name>}`) are not reported as unread.
 - Crank-Nicolson off-centring of the alpha equation in `interFoam` cases
   (`ddt(alpha) CrankNicolson <psi>`, with an Euler momentum equation),
   validated against OpenFOAM v1912 on damBreak (~8e-8, and ~4e-12 with
@@ -293,6 +316,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- GAMG on vector equations (e.g. `U` in `rhoSimpleFoam` squareBend) sums
+  the coarse off-diagonal coefficients once for all components and then
+  only updates the coarse diagonals, computes all initial residuals in two
+  reductions, and queues the components' solves without waiting for the
+  device in between. The coarsest-level inverse (up to 40 cells) runs in
+  shared memory. Same results bit for bit.
+- PCG on small systems (up to 2560 cells, e.g. tutorial-size `interFoam`
+  and `pimpleFoam` cases) runs its whole solve as one GPU kernel, with the
+  direction and preconditioned residual in shared memory. Same results
+  bit for bit; interFoam damBreak goes from 8.2 to 6.0 ms per time step on
+  an A100 (level with brae). `VELA_PCG_FUSE_CELLS=0` turns it off.
+
 - Fewer host waits per time step in transient solvers: the Courant
   number, continuity errors and the interFoam phase-fraction log each take
   one reduction instead of two to six, the Courant number is no longer
@@ -366,6 +401,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A relaxation factor given by a regular-expression key (such as
+  `"(k|epsilon|R)" 0.7;`) stopped the run with "keyword not found" unless
+  a `".*"` key also matched; it is now applied.
+- `fixedGradient` patches (`fixedFluxPressure` included) report their
+  gradient as their snGrad, as OpenFOAM does, also after a field
+  relaxation blended their values.
+- The p_rgh corrector relaxes the boundary values of `p_rgh` with its cells
+  and corrects U with the flux of the relaxed pressure, as OpenFOAM does
+  (it matters when `p_rgh` has a relaxation factor).
+- GAMG `faceAreaPair` agglomeration weighs faces as OpenFOAM does
+  (|Sf/sqrt(|Sf|) * (1, 1.01, 1.02)|, which breaks ties between faces of
+  equal area by direction). With plain face areas the aggregates on
+  uniform block meshes differed from OpenFOAM's: the v1912 squareBend
+  tutorial with its own fvSolution (GAMG, relTol 0.1) drove epsilon
+  negative at iteration 3 and stopped at iteration 4. It now converges
+  (153 iterations, no bounding). The plain areas stay available as
+  `faceAreaWeights magnitude` (fewer V-cycles on some meshes).
+- `plane` surfaces cut the cells OpenFOAM v1912 cuts when the plane runs
+  along cell faces or through mesh points (one polygon per face, from the
+  lower-numbered cell), not the cells on one side only.
 - The pressure flux correction (`ddtCorr`) under `CrankNicolson` time
   stepping now matches OpenFOAM: its off-centred history of U and phi is
   advanced on every pressure corrector, as OpenFOAM does. The cavity gate is

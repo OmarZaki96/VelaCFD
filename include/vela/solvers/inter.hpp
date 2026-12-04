@@ -65,12 +65,8 @@ public:
     void updateRho();
     // Surface tension minus gravity face force (per unit area):
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
-    fv::surfaceScalarField faceForce() const;
+    fv::surfaceScalarField pRghFaceForce() const override;
     std::unique_ptr<fv::fvVectorMatrix> assembleUEqn(bool finalIter);
-    void solveUEqn(fv::fvVectorMatrix& UEqn, bool finalIter);
-    void correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
-    // p = p_rgh + rho gh (with the reference level), p_rgh from p.
-    void updatePressure(bool setReferenceLevel);
     // CorrectPhi at start-up: makes phi divergence free with pcorr.
     void correctPhiInitial();
     void alphaCourantNumber(scalar& mean, scalar& max) const;
@@ -83,9 +79,7 @@ public:
     void setRDeltaT();
     bool localTimeStepping() const { return lts_; }
     const Array<scalar>& rDeltaT() const { return rDeltaT_; }
-    scalar cellValue(const fv::volScalarField& f, label cell) const;
     void logPhaseFraction();
-    void continuityErrors();
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
 
@@ -93,6 +87,9 @@ protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
+    const fv::volScalarField& pRghDensity() const override { return *rho_; }
+    const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
+    const scalar* localRDeltaT() const override { return lts_ ? rDeltaT_.data() : nullptr; }
 
 private:
     void readProperties();
@@ -101,8 +98,6 @@ private:
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
-    Vec3 g_{};
-    scalar hRef_ = 0;
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
@@ -112,8 +107,8 @@ private:
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
-    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, mu_, gh_, K_, rDeltaTField_;
-    std::unique_ptr<fv::surfaceScalarField> ghf_, rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
+    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, nu_, rhoNu_, mu_, K_, rDeltaTField_;
+    std::unique_ptr<fv::surfaceScalarField> rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
     Array<scalar> rho0_;  // rho at the start of the time step
     // Crank-Nicolson ddt(rho,U): rho at the start of the previous step and
     // the stored derivative ddt0(rho,U) with this step's coefficients.

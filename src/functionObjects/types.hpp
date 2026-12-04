@@ -267,7 +267,8 @@ private:
 //  enstrophy  0.5 |curl U|^2;
 //  pressure   static: rho p + pRef; total: rho (p + 0.5|U|^2) + pRef;
 //             staticCoeff / totalCoeff: (that - pInf) / (0.5 rhoInf |UInf|^2),
-//             with rho = rhoInf (incompressible solvers, `rho rhoInf`).
+//             with rho = rhoInf (incompressible solvers, `rho rhoInf`);
+//             isentropic: p (1 + (gamma-1)/2 Ma^2)^(gamma/(gamma-1)) + pRef.
 class DerivedField : public FunctionObject {
 public:
     enum class Kind { CourantNo, enstrophy, pressure };
@@ -282,7 +283,7 @@ private:
     Kind kind_;
     std::unique_ptr<fv::volScalarField> result_;  // computed at execute, published
     std::string resultName_, phiName_, UName_, pName_;
-    bool total_ = false, coeff_ = false;
+    bool total_ = false, coeff_ = false, isentropic_ = false;
     double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
     bool rhoField_ = false;  // compressible: the dynamic pressure takes the field rho
     Vec3 UInf_{};
@@ -300,6 +301,8 @@ private:
 //  flowType          (|symm grad U| - |skew grad U|) / (|symm grad U| + |skew grad U|)
 //  lambVector        (curl U) ^ U
 //  MachNo            Ma = |U| / sqrt(gamma / psi) (compressible solvers)
+//  derivedFields     rhoU = rho U and pTotal = p + 0.5 rho |U|^2 with the
+//                    field rho, else rhoRef U and rhoRef (p + 0.5 |U|^2)
 //  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
 //  writeCellVolumes  V (0 on patches)
 class FieldOperation : public FunctionObject {
@@ -317,7 +320,8 @@ public:
         cellVolumes,
         flowType,
         lambVector,
-        MachNo
+        MachNo,
+        derivedFields
     };
     FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
     std::string type() const override { return type_; }
@@ -336,6 +340,7 @@ private:
     std::string type_, resultName_;
     std::vector<std::string> fields_;
     std::vector<Result> results_;
+    double rhoRef_ = 1;  // derivedFields
     bool done_ = false;  // results made and published
 };
 
@@ -493,6 +498,7 @@ private:
     std::vector<Surface> surfaces_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
     bool disabled_ = false;
+    bool noFormat_ = false;  // surfaceFormat none: sampled, never written
     bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
     bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
 };

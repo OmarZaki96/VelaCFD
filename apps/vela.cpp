@@ -13,6 +13,8 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/boussinesq.hpp"
+#include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -23,7 +25,20 @@ namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter, rhoCentral, chtSimple, cht };
+enum class Kind {
+    simple,
+    pimple,
+    rhoSimple,
+    rhoPimple,
+    inter,
+    rhoCentral,
+    boussinesqSimple,
+    boussinesqPimple,
+    buoyantSimple,
+    buoyantPimple,
+    chtSimple,
+    cht
+};
 
 struct Application {
     const char* name;
@@ -40,14 +55,18 @@ const std::vector<Application> applications = {
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
+    {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
+     "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
+    {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
+     "transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES)"},
+    {"buoyantSimpleFoam", Kind::buoyantSimple, "steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
     {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
     {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
 const std::vector<std::pair<const char*, const char*>> planned = {
-    {"buoyantSimpleFoam", "a later release"},
-    {"buoyantPimpleFoam", "a later release"},
 };
 
 void printList(const char* title, const std::vector<std::string>& items) {
@@ -129,6 +148,14 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
+            case Kind::boussinesqSimple:
+                return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str());
+            case Kind::boussinesqPimple:
+                return apps::runSolver<solvers::BoussinesqPimpleSolver>(o, label.c_str());
+            case Kind::buoyantSimple:
+                return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
+            case Kind::buoyantPimple:
+                return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
             case Kind::chtSimple:

@@ -84,13 +84,19 @@ struct CnStep {
 
 class CompressibleSolver : public IncompressibleSolver {
 public:
-    CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
+    // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
+    // p_rgh and keep the thermodynamic pressure p in pStatic_.
+    CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                       bool buoyant = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
     const thermo::FluidThermo& thermo() const { return *thermo_; }
     const fv::volScalarField& rho() const { return *rho_; }
     const fv::volScalarField& T() const { return thermo_->T(); }
+    // The thermodynamic pressure p (the solved pressure, except for the
+    // buoyant solvers, which solve for p_rgh).
+    const fv::volScalarField& thermoPressure() const { return *pt_; }
 
     // Algorithm building blocks. Public because nvcc does not allow device
     // lambdas inside private or protected member functions.
@@ -105,10 +111,31 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // Further explicit sources of the energy equation (right-hand side),
+    // added after the diffusion term: the buoyant solvers' rho (U.g).
+    virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
     void solveContinuity();
+    // compressibleContinuityErrs.H: rho against thermo.rho().
+    void compressibleContinuityErrors();
+    // thermo.correctRho(psi*p - psip0, rhoMin, rhoMax) with the
+    // thermodynamic pressure.
+    void correctThermoRho(const fv::volScalarField& psip0);
+    // dpdt = fvc::ddt(p) of the thermodynamic pressure (if thermo.dpdt()).
+    void updateDpdt();
+    // Transient part of the pressure equation of the solved pressure p_:
+    // fvc::ddt(rho) per cell and psi*correction(fvm::ddt(p_)) as diagonal
+    // and source coefficients.
+    void pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
+    // fvc::ddtCorr(rho, U, phi) weighted by rhorAUf, added to phiHbyA (with
+    // MRF zones, zeroed on their faces first).
+    void addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA);
+    // constrainPressure: fixedFluxPressure gradients of p from the mass flux
+    // phiHbyA, rho and U on the boundary and the face coefficient gammaB
+    // (per boundary face).
+    void constrainPressureRho(fv::volScalarField& p, const fv::surfaceScalarField& phiHbyA, const scalar* gammaB);
     // - div((rho*nuEff)*dev2(T(grad(U)))) - laplacian(rho*nuEff, U) with
     // nuEff = mu/rho (laminar).
     fv::fvVectorMatrix divDevRhoReff();
@@ -159,8 +186,19 @@ protected:
     const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
     void reloadExtraFields(const std::string& t) override;
     const io::Dictionary& algorithmDict() const;
+    // residualControl check of steady runs on the last iteration's residuals.
+    bool simpleConverged() const;
+    // adjustTimeStep (setInitialDeltaT.H / setDeltaT.H); co: the Courant
+    // number just computed.
+    void adjustDeltaT(bool initial, scalar co);
+    // Old-time levels of the thermodynamic pressure.
+    TimeLevels<scalar>& ptLevels() { return buoyant_ ? pt0_ : p0_; }
 
     bool transient_ = false;
+    bool buoyant_ = false;
+    fv::volScalarField* pt_ = nullptr;  // thermodynamic pressure
+    io::FieldData ptData_;              // buoyant: p as read
+    TimeLevels<scalar> pt0_;            // buoyant: old levels of p
     // Local time stepping: reciprocal time step on cells and faces, and the
     // registered field that fvm::ddt's localEuler reads.
     bool lts_ = false;

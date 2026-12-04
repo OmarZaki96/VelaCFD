@@ -140,13 +140,15 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 ## Later
 
-- Heat transfer and buoyancy (`buoyantSimpleFoam`, `buoyantPimpleFoam`,
-  Boussinesq variants).
+- Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
+  and the Boussinesq variants are done (see
+  [heat-transfer.md](heat-transfer.md)); next radiation,
+  `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
-  `chtMultiRegionFoam`): solid regions, their coupling and their fvOptions
-  (heat sources, Joule heating) done; next fluid regions (on the buoyant
-  solvers), the `interRegion` fvOptions, contact-resistance layers,
-  decomposed runs.
+  `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
+  regions, their coupling and their fvOptions (heat sources, Joule heating)
+  done; next fluid regions (on the buoyant solvers), the `interRegion`
+  fvOptions, contact-resistance layers, decomposed runs.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver
