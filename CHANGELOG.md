@@ -76,6 +76,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `volFieldValue` on a `cellZone` and `surfaceFieldValue` on a `faceZone`
   (`phi`, following the zone's flipMap) or a `sampledSurface` cuttingPlane,
   validated against OpenFOAM v1912 serial and decomposed.
+- `-postProcess -func <call>` / `-funcs <list>`: function objects named on
+  the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
+  `patchAverage(name=inlet, fields=(p U))`, ...), validated against
+  OpenFOAM v1912's `-postProcess -func` on 24 calls.
 - Decomposed runs: `surfaces` cuttingPlane cells and `surfaceFieldValue`
   faceZone faces on processor boundaries now match OpenFOAM v1912's
   decomposed run.

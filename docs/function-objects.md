@@ -427,6 +427,27 @@ the times, as in OpenFOAM: under the controlDict start time, except probes,
 which start at the first processed time. Validated against
 `simpleFoam -postProcess` on pitzDaily.
 
+`-func <call>` (repeatable) and `-funcs '(<call> <call> ...)'` run the
+named function objects instead of controlDict's, as OpenFOAM's
+`-postProcess -func` does. A call is `name(arguments)`: positional arguments
+are fields, `key=value` arguments are entries of the function object (for
+example `rhoInf=1`), and results go to `postProcessing/<call without
+spaces>/`. Function object types are called by their name (`mag(U)`,
+`grad(p)`, `add(p,k)`, `vorticity`, `Q`, `CourantNo`, `yPlus`, ...), plus
+these shorthands, matched to OpenFOAM v1912's results:
+
+| Call | Runs |
+|---|---|
+| `flowRatePatch(name=<patch>)`, `flowRateFaceZone(name=<zone>)` | surfaceFieldValue `sum(phi)` |
+| `patchAverage(name=<patch>, <fields>)`, `patchIntegrate(...)` | surfaceFieldValue `areaAverage` / `areaIntegrate` |
+| `cellMin(<fields>)`, `cellMax(<fields>)` | volFieldValue `min` / `max` (default fields `U p`) |
+| `minMaxMagnitude(<fields>)`, `minMaxComponents(<fields>)` | fieldMinMax (default fields `U p`) |
+| `staticPressure`, `totalPressureIncompressible` | pressure `static(p)` / `total(p)`, `rhoInf 1.2` unless given |
+| `R` | turbulenceFields `R` |
+
+`#includeFunc` in controlDict (OpenFOAM Foundation dialect; OpenFOAM v1912
+does not read it) is still ignored with a warning.
+
 ## Validation
 
 `tests/functionObjects/openfoam_validation.sh` runs pitzDaily (simpleFoam,

@@ -394,6 +394,30 @@ else
     echo "  vela -postProcess failed"; tail "${pp}_vela/log.vela"; fail=1
 fi
 
+# --- -postProcess -func: function objects named on the command line ----------
+# OpenFOAM's "name(arguments)" calls (positional arguments are fields,
+# key=value entries), outputs named by the call without spaces.
+pf="$WORK/pitzDailyFunc"
+newCase "$WORK/pitzDaily" "$pf"
+mkdir -p "$pf/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$pf/10/"; done
+fd -entry functions -remove "$pf/system/controlDict" || true
+rm -rf "${pf}_vela" && cp -r "$pf" "${pf}_vela"
+funcs=('mag(U)' 'magSqr(U)' 'components(U)' 'grad(p)' 'add(p,k)' 'subtract(p, k)' vorticity Q enstrophy CourantNo
+    yPlus wallShearStress R staticPressure 'totalPressureIncompressible(rhoInf=1)' 'flowRatePatch(name=outlet)'
+    'flowRateFaceZone(name=fz2)' 'patchAverage(name=inlet, fields=(p U))' 'patchIntegrate(name=outlet, p)' cellMax
+    'cellMin(p,U)' minMaxMagnitude 'minMaxComponents(U)' writeCellVolumes)
+echo "== pitzDaily -postProcess -func (${#funcs[@]} calls)"
+for f in "${funcs[@]}"; do
+    (cd "$pf" && of simpleFoam -postProcess -latestTime -func "$f" > log.postProcess 2>&1) ||
+        { echo "pitzDailyFunc: simpleFoam -postProcess -func '$f' failed"; tail "$pf/log.postProcess"; exit 1; }
+    "$BUILD/vela" -strict -postProcess -latestTime -func "$f" -case "${pf}_vela" > "${pf}_vela/log.vela" 2>&1 ||
+        { echo "  vela -postProcess -func '$f' failed"; tail "${pf}_vela/log.vela"; fail=1; }
+done
+python3 "$HERE/compare_postprocessing.py" "${pf}_vela" "$pf" 1e-9 || fail=1
+python3 "$HERE/../solvers/compare_fields.py" "${pf}_vela/10" "$pf/10" 1e-9 Co Q Ux Uy Uz V 'add(p,k)' enstrophy \
+    'grad(p)' 'mag(U)' 'magSqr(U)' 'static(p)' 'subtract(p,k)' 'total(p)' turbulenceProperties:R vorticity \
+    wallShearStress yPlus || fail=1
+
 # --- decomposed pitzDaily: streamLine and cellPoint sampling across processors
 # Laminar (OpenFOAM v1912's decomposed k-epsilon is not decomposition
 # invariant, see tests/parallel), one iteration from the k-epsilon start.

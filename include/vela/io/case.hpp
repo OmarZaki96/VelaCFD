@@ -66,6 +66,9 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
+// Makes readControlDict replace the controlDict functions with these
+// entries (case-file text, as -postProcess -func builds; empty: none).
+void setFunctionsOverride(const std::string& entries);
 
 // ---- system/fvSchemes, system/fvSolution --------------------------------------
 
