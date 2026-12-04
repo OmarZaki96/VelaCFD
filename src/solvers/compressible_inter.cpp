@@ -28,7 +28,6 @@ namespace vela::solvers {
 namespace {
 
 VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
-VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
 fv::volScalarField calculated(const fv::FvContext& ctx, const std::string& name) {
     return fv::volScalarField(ctx, name, scalar(0), "calculated");
