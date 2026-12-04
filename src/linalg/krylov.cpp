@@ -559,6 +559,123 @@ struct FusedPcg {
 // multi-kernel body (row entries in row order; sums in parallel_sum_to's
 // order over cells), so the results are identical. The DeviceLoop around
 // it runs its body once. wPos/pPos: position-ordered scratch (CPU backend).
+// The loop itself, on w and p by position (W, P). F's per-cell arrays
+// and pr may point to shared memory (pcgFusedSolveShared).
+VELA_HD inline void pcgFusedBody(const BlockContext& ctx, const FusedPcg& F, scalar* W, scalar* P, scalar* px,
+                                 scalar* pr, scalar* pw, scalar* pp, detail::LoopStatus* st,
+                                 const detail::Convergence& cv, const LoopControl& ctl) {
+    const label n = F.n;
+    const label* off = F.offsets;
+    const label* pos = F.position;
+    const scalar nf = st->normFactor, initial = st->initialResidual;
+    label it = st->nIterations;
+    scalar wArA = st->wArA, wArAold = st->wArAold, wApA = st->wApA, sum = st->sum, fin = st->finalResidual;
+    bool singular = st->singular != 0;
+    bool more = true;
+    while (more) {
+        // w = M^-1 r
+        if (F.dilu) {
+            for (label k = 0; k < F.nColors; ++k) {
+                const label lo = off[k], hi = off[k + 1];
+                ctx.forEach(hi - lo, [&](label i) {
+                    const label p = lo + i;
+                    const label c = F.cells[p];
+                    scalar s = pr[c];
+                    label q = F.ellStart[p];
+                    for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
+                        const label j = F.ellPosCols[q];
+                        if (j < lo) s = fmaRn(-F.ev[q], W[j], s);
+                    }
+                    W[p] = F.rD[c] * s;
+                });
+            }
+            for (label k = F.nColors - 2; k >= 0; --k) {
+                const label lo = off[k], hi = off[k + 1];
+                ctx.forEach(hi - lo, [&](label i) {
+                    const label p = lo + i;
+                    const label c = F.cells[p];
+                    scalar s = 0;
+                    label q = F.ellStart[p];
+                    for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
+                        const label j = F.ellPosCols[q];
+                        if (j >= hi) s = fmaRn(F.ev[q], W[j], s);
+                    }
+                    W[p] = fmaRn(F.rD[c], -s, W[p]);
+                });
+            }
+        } else if (F.rD) {
+            ctx.forEach(n, [&](label p) {
+                const label c = F.cells[p];
+                W[p] = F.rD[c] * pr[c];
+            });
+        } else {
+            ctx.forEach(n, [&](label p) { W[p] = pr[F.cells[p]]; });
+        }
+        wArA = gridOrderSum(ctx, n, [&](label i) { return W[pos[i]] * pr[i]; });
+        {
+            const label i0 = it;
+            const scalar beta = i0 == 0 ? scalar(0) : wArA / wArAold;
+            ctx.forEach(n, [&](label p) {
+                if (i0 == 0) {
+                    P[p] = W[p];
+                } else {
+                    P[p] = fmaRn(beta, P[p], W[p]);
+                }
+            });
+        }
+        // w = A p
+        ctx.forEach(n, [&](label p) {
+            const label c = F.cells[p];
+            scalar s = 0;
+            label q = F.ellStart[p];
+            for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) s = fmaRn(F.ev[q], P[F.ellPosCols[q]], s);
+            W[p] = mulRn(F.diag[c], P[p]) + s;
+        });
+        wApA = gridOrderSum(ctx, n, [&](label i) {
+            const label p = pos[i];
+            return W[p] * P[p];
+        });
+        const scalar m = wApA < 0 ? -wApA : wApA;
+        singular = singular || m / nf < detail::vSmall;
+        const scalar a = wArA, d = wApA;
+        const bool sg = singular;
+        sum = gridOrderSum(ctx, n, [&](label i) {
+            if (sg) return scalar(0);
+            const label p = pos[i];
+            const scalar alpha = a / d;
+            px[i] = fmaRn(alpha, P[p], px[i]);
+            const scalar ri = fmaRn(-alpha, W[p], pr[i]);
+            pr[i] = ri;
+            return ri < 0 ? -ri : ri;
+        });
+        if (singular) {
+            more = false;
+        } else {
+            fin = sum / nf;
+            ++it;
+            wArAold = wArA;
+            more = cv.more(it, fin, initial);
+        }
+    }
+    // Leave w and p by cell, as the multi-kernel body does.
+    ctx.forEach(n, [&](label p) {
+        const label c = F.cells[p];
+        pw[c] = W[p];
+        pp[c] = P[p];
+    });
+    if (ctx.thread() == 0) {
+        detail::LoopStatus& s = *st;
+        s.wArA = wArA;
+        s.wArAold = wArAold;
+        s.wApA = wApA;
+        s.sum = sum;
+        s.finalResidual = fin;
+        s.nIterations = it;
+        s.singular = singular ? 1 : 0;
+        ctl.set(false);
+    }
+}
+
 void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar* pp, scalar* wPos, scalar* pPos,
                    detail::LoopStatus* st, const detail::Convergence cv, const LoopControl ctl) {
     single_block(VELA_LAMBDA(const BlockContext& ctx) {
@@ -573,123 +690,66 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
         scalar* W = wPos;
         scalar* P = pPos;
 #endif
-        const label n = F.n;
-        const label* off = F.offsets;
-        const label* pos = F.position;
-        const scalar nf = st->normFactor, initial = st->initialResidual;
-        label it = st->nIterations;
-        scalar wArA = st->wArA, wArAold = st->wArAold, wApA = st->wApA, sum = st->sum, fin = st->finalResidual;
-        bool singular = st->singular != 0;
-        bool more = true;
-        while (more) {
-            // w = M^-1 r
-            if (F.dilu) {
-                for (label k = 0; k < F.nColors; ++k) {
-                    const label lo = off[k], hi = off[k + 1];
-                    ctx.forEach(hi - lo, [&](label i) {
-                        const label p = lo + i;
-                        const label c = F.cells[p];
-                        scalar s = pr[c];
-                        label q = F.ellStart[p];
-                        for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
-                            const label j = F.ellPosCols[q];
-                            if (j < lo) s = fmaRn(-F.ev[q], W[j], s);
-                        }
-                        W[p] = F.rD[c] * s;
-                    });
-                }
-                for (label k = F.nColors - 2; k >= 0; --k) {
-                    const label lo = off[k], hi = off[k + 1];
-                    ctx.forEach(hi - lo, [&](label i) {
-                        const label p = lo + i;
-                        const label c = F.cells[p];
-                        scalar s = 0;
-                        label q = F.ellStart[p];
-                        for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice) {
-                            const label j = F.ellPosCols[q];
-                            if (j >= hi) s = fmaRn(F.ev[q], W[j], s);
-                        }
-                        W[p] = fmaRn(F.rD[c], -s, W[p]);
-                    });
-                }
-            } else if (F.rD) {
-                ctx.forEach(n, [&](label p) {
-                    const label c = F.cells[p];
-                    W[p] = F.rD[c] * pr[c];
-                });
-            } else {
-                ctx.forEach(n, [&](label p) { W[p] = pr[F.cells[p]]; });
-            }
-            wArA = gridOrderSum(ctx, n, [&](label i) { return W[pos[i]] * pr[i]; });
-            {
-                const label i0 = it;
-                const scalar beta = i0 == 0 ? scalar(0) : wArA / wArAold;
-                ctx.forEach(n, [&](label p) {
-                    if (i0 == 0) {
-                        P[p] = W[p];
-                    } else {
-                        P[p] = fmaRn(beta, P[p], W[p]);
-                    }
-                });
-            }
-            // w = A p
-            ctx.forEach(n, [&](label p) {
-                const label c = F.cells[p];
-                scalar s = 0;
-                label q = F.ellStart[p];
-                for (label e = 0; e < F.ellLen[p]; ++e, q += Coloring::ellSlice)
-                    s = fmaRn(F.ev[q], P[F.ellPosCols[q]], s);
-                W[p] = mulRn(F.diag[c], P[p]) + s;
-            });
-            wApA = gridOrderSum(ctx, n, [&](label i) {
-                const label p = pos[i];
-                return W[p] * P[p];
-            });
-            const scalar m = wApA < 0 ? -wApA : wApA;
-            singular = singular || m / nf < detail::vSmall;
-            const scalar a = wArA, d = wApA;
-            const bool sg = singular;
-            sum = gridOrderSum(ctx, n, [&](label i) {
-                if (sg) return scalar(0);
-                const label p = pos[i];
-                const scalar alpha = a / d;
-                px[i] = fmaRn(alpha, P[p], px[i]);
-                const scalar ri = fmaRn(-alpha, W[p], pr[i]);
-                pr[i] = ri;
-                return ri < 0 ? -ri : ri;
-            });
-            if (singular) {
-                more = false;
-            } else {
-                fin = sum / nf;
-                ++it;
-                wArAold = wArA;
-                more = cv.more(it, fin, initial);
-            }
-        }
-        // Leave w and p by cell, as the multi-kernel body does.
-        ctx.forEach(n, [&](label p) {
-            const label c = F.cells[p];
-            pw[c] = W[p];
-            pp[c] = P[p];
-        });
-        if (ctx.thread() == 0) {
-            detail::LoopStatus& s = *st;
-            s.wArA = wArA;
-            s.wArAold = wArAold;
-            s.wApA = wApA;
-            s.sum = sum;
-            s.finalResidual = fin;
-            s.nIterations = it;
-            s.singular = singular ? 1 : 0;
-            ctl.set(false);
-        }
+        pcgFusedBody(ctx, F, W, P, px, pr, pw, pp, st, cv, ctl);
     });
+}
+
+// Dynamic shared memory pcgFusedSolveShared needs for n cells.
+std::size_t pcgSharedBytes(label n) { return static_cast<std::size_t>(n) * (5 * sizeof(scalar) + 4 * sizeof(label)); }
+
+// pcgFusedSolve with every per-cell array it reads (w, p, the residual,
+// the diagonal and reciprocal diagonal, the colour order and the ELL row
+// layout) copied into shared memory first, so each step of the loop waits
+// on global memory only for the coefficients. The loop is the same code
+// on other pointers, so the results are the same.
+void pcgFusedSolveShared(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar* pp, detail::LoopStatus* st,
+                         const detail::Convergence cv, const LoopControl ctl) {
+    single_block_shared(
+        pcgSharedBytes(F.n), VELA_LAMBDA(const BlockContext& ctx, unsigned char* buf) {
+            const label n = F.n;
+            scalar* W = reinterpret_cast<scalar*>(buf);
+            scalar* P = W + n;
+            scalar* R = P + n;
+            scalar* sD = R + n;
+            scalar* sRD = sD + n;
+            label* sCells = reinterpret_cast<label*>(sRD + n);
+            label* sPos = sCells + n;
+            label* sStart = sPos + n;
+            label* sLen = sStart + n;
+            ctx.forEach(n, [&](label i) {
+                R[i] = pr[i];
+                sD[i] = F.diag[i];
+                if (F.rD) sRD[i] = F.rD[i];
+                sCells[i] = F.cells[i];
+                sPos[i] = F.position[i];
+                sStart[i] = F.ellStart[i];
+                sLen[i] = F.ellLen[i];
+            });
+            FusedPcg G = F;
+            G.diag = sD;
+            if (F.rD) G.rD = sRD;
+            G.cells = sCells;
+            G.position = sPos;
+            G.ellStart = sStart;
+            G.ellLen = sLen;
+            pcgFusedBody(ctx, G, W, P, px, R, pw, pp, st, cv, ctl);
+            ctx.forEach(n, [&](label i) { pr[i] = R[i]; });
+        });
 }
 
 // Systems up to this many cells (at most pcgSharedCells) run the whole
 // PCG solve as one kernel (VELA_PCG_FUSE_CELLS; 0 disables). CUDA only by
 // default: on the CPU the reduction order would differ from the OpenMP one.
+// The fused PCG with its per-cell arrays in dynamic shared memory where it
+// fits (VELA_PCG_FUSE_SHARED=0 keeps only w and p there).
+bool pcgFuseShared() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_PCG_FUSE_SHARED");
+        return e ? std::atoi(e) != 0 : true;
+    }();
+    return on;
+}
+
 label pcgFuseCells() {
     static const label t = [] {
         const char* e = std::getenv("VELA_PCG_FUSE_CELLS");
@@ -866,7 +926,12 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
 #endif
         key.insert(key.end(), {F.ev, F.ellPosCols, F.position, wPos, pPos});
         const prof::ScopedTag tag(prof::kernelTiming() ? "PCG fused loop" : std::string());
-        dev_->loop.run(key, [&](const LoopControl& ctl) { pcgFusedSolve(F, px, pr, pw, pp, wPos, pPos, st, cv, ctl); });
+        if (pcgSharedBytes(F.n) <= maxSingleBlockSharedBytes() && pcgFuseShared()) {
+            dev_->loop.run(key, [&](const LoopControl& ctl) { pcgFusedSolveShared(F, px, pr, pw, pp, st, cv, ctl); });
+        } else {
+            dev_->loop.run(key,
+                           [&](const LoopControl& ctl) { pcgFusedSolve(F, px, pr, pw, pp, wPos, pPos, st, cv, ctl); });
+        }
     } else {
         dev_->loop.run(key, [&](const LoopControl& ctl) {
             precon_->precondition(w_.span(), r_.cspan());

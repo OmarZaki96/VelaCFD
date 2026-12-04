@@ -550,6 +550,7 @@ int RhoCentralSolver::run() {
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();
         profileMark("update");
         ++nIterations_;

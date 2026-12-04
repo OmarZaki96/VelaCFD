@@ -454,6 +454,7 @@ int ChtMultiRegionSolver::run() {
         }
         time_->increment();
         log_ << "Time = " << time_->timeName() << "\n\n";
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         if (transient_) {
             for (auto& rp : regions_) rp->thermo->storeOldTimes();
         }
