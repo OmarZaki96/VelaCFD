@@ -23,7 +23,7 @@ thermo:psi`, and the isentropic form with `gamma` above 1;
 `uniformTotalPressure` likewise, with `p0` a Function1 of time.
 
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
-`LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
+`LaunderSharmaKE`, `buoyantKEpsilon`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
 `kOmegaSSTSAS`, `kOmegaSSTLM`, `SpalartAllmaras`) or LES (`Smagorinsky`,
 `WALE`, `kEqn` and the Spalart-Allmaras and k-omega SST DES, DDES and IDDES
 variants), in OpenFOAM's

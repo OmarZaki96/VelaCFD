@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- RAS model `buoyantKEpsilon` (OpenFOAM v1912's compressible library:
+  k-epsilon with buoyancy sources from g & grad(rho)) for the compressible
+  and buoyant solvers, validated against OpenFOAM v1912 on the
+  buoyantPimpleFoam hotRoom case with a must-fail control.
 - RAS models of OpenFOAM v1912's incompressible library: `LamBremhorstKE`
   and `LienLeschziner` (wall-damped low-Reynolds k-epsilon),
   `ShihQuadraticKE` and `LienCubicKE` (nonlinear eddy viscosity, adding

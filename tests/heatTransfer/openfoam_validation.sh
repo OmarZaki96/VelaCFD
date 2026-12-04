@@ -32,6 +32,7 @@
 #                        (not implemented) is a fixed 300 K
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
+#   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
 # compressible solvers) changed by 0.1% in the VelaCFD copy, and that
@@ -155,7 +156,16 @@ cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter; do
+# buoyantKEpsilon (compressible library): the same hotRoom with the buoyancy
+# sources of k and epsilon from g & grad(rho).
+c="$WORK/hotRoomBuoyantKEpsilon"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry RAS/RASModel -set buoyantKEpsilon "$c/constant/turbulenceProperties"
+cases+=("hotRoomBuoyantKEpsilon 20")
+app[hotRoomBuoyantKEpsilon]=buoyantPimpleFoam
+fieldList[hotRoomBuoyantKEpsilon]=${fieldList[hotRoomCompressible]}
+
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomBuoyantKEpsilon; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
 done

@@ -240,7 +240,7 @@ mesh, restarting from a written `Uf`, and moving meshes in solvers other than
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
 kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, the Reynolds-stress models
-LRR and SSG, or the incompressible-only LamBremhorstKE, LienLeschziner,
+LRR and SSG, the compressible-only buoyantKEpsilon, or the incompressible-only LamBremhorstKE, LienLeschziner,
 ShihQuadraticKE, LienCubicKE, qZeta and kkLOmega; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
 dynamicLagrangian, DeardorffDiffStress,
@@ -369,6 +369,15 @@ sigmaEps 1.3, sigmaPhit 1.
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**buoyantKEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912's
+compressible `buoyantKEpsilon`: kEpsilon plus the buoyancy sources
+-SuSp(Gcoef, k) and -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), with Gcoef =
+Cg Cmu k (g & grad(rho))/(epsilon + epsilonMin), v = gHat & U and u =
+|U - gHat v| + SMALL. g comes from `constant/g` (also in a multi-region
+case, as OpenFOAM's gravity mesh object); with |g| = 0 the model is
+kEpsilon. Cg defaults to 1. Like OpenFOAM it is refused for incompressible
+solvers.
 
 **kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
 `kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =

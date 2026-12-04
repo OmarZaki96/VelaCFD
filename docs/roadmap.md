@@ -96,9 +96,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   incompressible-only models of OpenFOAM v1912 (LamBremhorstKE,
   LienLeschziner, ShihQuadraticKE, LienCubicKE, qZeta and the kkLOmega
   transition model). With these Vela has every incompressible RAS and LES
-  model of OpenFOAM v1912 and the `simple` and `laplace` LES filters; the
-  `anisotropic` filter and the compressible `buoyantKEpsilon` are still
-  missing.
+  model of OpenFOAM v1912 and the `simple` and `laplace` LES filters (the
+  `anisotropic` filter is still missing), plus the compressible
+  `buoyantKEpsilon`.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
   and k-omega SST based), with `pimpleFoam`.
 - Generalised Newtonian viscosity models.

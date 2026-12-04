@@ -139,7 +139,7 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (mc.services.rho()) {
         static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
                                          "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",
-                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM"};
+                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM",     "buoyantKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {
@@ -151,7 +151,7 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
             io::refuse("compressibleTurbulence",
                        props.file + ": " + props.simulationType + " model " + props.model +
                            " with compressible flow is not implemented yet (the RAS models kEpsilon, RNGkEpsilon, "
-                           "realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
+                           "realizableKE, LaunderSharmaKE, buoyantKEpsilon, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
                            "kOmegaSSTLM and SpalartAllmaras, and the LES models Smagorinsky, WALE, kEqn and the "
                            "Spalart-Allmaras and k-omega SST DES variants are)");
     }
@@ -165,6 +165,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "RAS" && props.model == "RNGkEpsilon") {
         return std::make_unique<RNGkEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "buoyantKEpsilon") {
+        return std::make_unique<BuoyantKEpsilon>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "kOmega") {
         return std::make_unique<KOmega>(mc, props.coeffs);
@@ -253,6 +256,7 @@ std::vector<std::string> availableMomentumTransportModels() {
     return {"laminar Stokes",
             "RAS kEpsilon",
             "RAS RNGkEpsilon",
+            "RAS buoyantKEpsilon",
             "RAS kOmega",
             "RAS kOmegaSST",
             "RAS kOmegaSSTLM",

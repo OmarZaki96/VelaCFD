@@ -238,6 +238,13 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
+    // buoyantKEpsilon: buoyancy sources -SuSp(Gcoef, k) and
+    // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))/(epsilon + epsilonMin).
+    bool buoyant_ = false;
+    scalar Cg_ = 1;
+    Vec3 g_{};
+    // Gcoef on cells (buoyantKEpsilon).
+    void buoyancyCoeff(const fv::volVectorField& gradRho, Array<scalar>& out) const;
     scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
@@ -249,6 +256,15 @@ class RNGkEpsilon : public KEpsilon {
 public:
     RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "RNGkEpsilon"; }
+};
+
+// OpenFOAM v1912's compressible buoyantKEpsilon: kEpsilon with buoyancy
+// production/destruction of k and epsilon from the density gradient along
+// gravity (constant/g). Compressible solvers only.
+class BuoyantKEpsilon : public KEpsilon {
+public:
+    BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "buoyantKEpsilon"; }
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,

@@ -6,6 +6,7 @@
 // field work runs in device kernels.
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 
 #include "ras_util.hpp"
@@ -13,6 +14,7 @@
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -638,6 +640,49 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 }
 
+// ============================================================ buoyantKEpsilon
+
+BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KEpsilon(mc, FieldsOnly{}, "buoyantKEpsilon") {
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    C3_ = coeff(coeffs, "C3", C3_);
+    sigmak_ = coeff(coeffs, "sigmak", sigmak_);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+    Cg_ = coeff(coeffs, "Cg", Cg_);
+    if (!compressible())
+        io::refuse("buoyantKEpsilon",
+                   "buoyantKEpsilon needs a compressible solver (OpenFOAM v1912 has it only in the compressible "
+                   "turbulence library)");
+    // OpenFOAM meshObjects::gravity: constant/g of the case (also for a region).
+    io::ParseOptions po;
+    po.caseDir = mc.caseRef.dir();
+    const std::string gFile = mc.caseRef.dir() + "/constant/g";
+    if (!io::fileExists(gFile)) throw std::runtime_error("buoyantKEpsilon: " + gFile + " not found");
+    static io::Dictionary gd;
+    gd = io::readDictionary(gFile, po);
+    io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
+    g_ = gd.get<Vec3>("value");
+    // Without gravity the sources are kEpsilon's (none).
+    buoyant_ = mag(g_) > scalar(1e-15);
+}
+
+void KEpsilon::buoyancyCoeff(const fv::volVectorField& gradRho, Array<scalar>& out) const {
+    const label nc = k_.context().view().m.nCells;
+    const scalar CgCmu = Cg_ * Cmu_, epsMin = epsilonMin_;
+    const Vec3 g = g_;
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = epsilon_.internal().data();
+    const Vec3* gr = gradRho.internal().data();
+    scalar* o = out.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar gDotGradRho = g.x * gr[c].x + g.y * gr[c].y + g.z * gr[c].z;
+            o[c] = (CgCmu * ki[c]) * gDotGradRho / (ei[c] + epsMin);
+        });
+}
+
 // ============================================================ RNGkEpsilon
 
 RNGkEpsilon::RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
@@ -735,6 +780,8 @@ void KEpsilon::correct(bool finalIter) {
     const scalar* dU = divU.internal().data();
     const scalar* ki = k_.internal().data();
     Array<scalar> sp(nc), susp(nc), su(nc);
+    // grad(rho) for buoyantKEpsilon (rho does not change between the two equations).
+    std::optional<fv::volVectorField> gradRho;
     scalar* spp = sp.data();
     scalar* susv = susp.data();
     scalar* sup = su.data();
@@ -768,6 +815,26 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
+        if (buoyant_) {
+            // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), v = gHat & U,
+            // u = |U - gHat v| + SMALL, with k and epsilon before this step's solves.
+            gradRho.emplace(fv::fvc::grad(*svc_.rho(), schemes_.grad("grad(rho)")));
+            Array<scalar> gc(nc);
+            buoyancyCoeff(*gradRho, gc);
+            const scalar magG = mag(g_);
+            const Vec3 gHat{g_.x / magG, g_.y / magG, g_.z / magG};
+            const Vec3* Ui = U_.internal().data();
+            const scalar* gcp = gc.data();
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const Vec3 Uc = Ui[c];
+                    const scalar vc = gHat.x * Uc.x + gHat.y * Uc.y + gHat.z * Uc.z;
+                    const Vec3 w{Uc.x - gHat.x * vc, Uc.y - gHat.y * vc, Uc.z - gHat.z * vc};
+                    const scalar u = std::sqrt(w.x * w.x + w.y * w.y + w.z * w.z) + scalar(1e-15);
+                    susv[c] = (C1 * std::tanh(std::abs(vc) / u)) * gcp[c];
+                });
+            eqn.addSuSp(susp);
+        }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
@@ -790,6 +857,11 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);
+        if (buoyant_) {
+            // -SuSp(Gcoef, k) with the new epsilon.
+            buoyancyCoeff(*gradRho, susp);
+            eqn.addSuSp(susp);
+        }
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(k_, kMin_);
