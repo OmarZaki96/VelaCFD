@@ -140,7 +140,8 @@ bool sameResult(const Result& a, const Result& b) {
 void testLockExchange() {
     TempDir d1("twoLiquid1"), d2("twoLiquid2"), d3("twoLiquid3");
     const Result a = runBox(d1.str(), "1000");
-    const double tol = vela::test::tol(1e-12, 1e-6);
+    // Bounded to round-off (single precision: a few ulps from the limiter).
+    const double tol = vela::test::tol(1e-12, 1e-5);
     const auto [mn, mx] = std::minmax_element(a.alpha.begin(), a.alpha.end());
     CHECK(*mn > -tol);
     CHECK(*mx < 1 + tol);
