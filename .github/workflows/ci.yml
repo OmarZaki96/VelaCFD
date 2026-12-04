@@ -141,6 +141,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/openfoam_validation.sh build "$RUNNER_TEMP/multiphase"
+      - name: Compressible two-phase (compressibleInterFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/compressible_openfoam_validation.sh build "$RUNNER_TEMP/compressibleMultiphase"
       - name: Buoyant heat-transfer validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

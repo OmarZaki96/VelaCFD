@@ -85,6 +85,16 @@ struct PressureCorrectorOptions {
     bool adjustPhi = true;
 };
 
+// The fluxes of a p_rgh corrector before the pressure solve: rAU = 1/A,
+// rAUf, HbyA = constrainHbyA(rAU H), phig = rAUf faceForce |Sf| and
+// phiHbyA = flux(HbyA) + ddtCorr + phig (fixedFluxPressure gradients set).
+struct PRghFluxes {
+    std::unique_ptr<fv::volScalarField> rAU;
+    std::unique_ptr<fv::surfaceScalarField> rAUf;
+    std::unique_ptr<fv::volVectorField> HbyA;
+    std::unique_ptr<fv::surfaceScalarField> phiHbyA, phig;
+};
+
 class IncompressibleSolver {
 public:
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm);
@@ -152,6 +162,8 @@ public:
     // phig = rAUf faceForce |Sf|, laplacian(rAUf, p_rgh) == div(phiHbyA),
     // U = HbyA + rAU reconstruct((phig - flux)/rAUf), then p.
     void correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // Its first part, up to the pressure equation.
+    PRghFluxes pRghFluxes(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     // p = p_rgh + rho gh (with the reference level), p_rgh from p.
     void updateStaticPressure(bool setReferenceLevel);
     // Value of cell `cell` of the global mesh (-1: not on this rank).

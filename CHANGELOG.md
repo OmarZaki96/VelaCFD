@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `compressibleInterFoam` cases (laminar): two compressible,
+  non-isothermal, immiscible phases with a VOF interface, each with its own
+  `heRhoThermo` (`constant/thermophysicalProperties.<phase>`), the alpha
+  compressibility sources, a temperature equation and the compressible
+  `p_rgh` equation. New liquid equations of state `perfectFluid` and
+  `rPolynomial`. Validated against OpenFOAM v1912 on depthCharge2D (five
+  variants) and depthCharge3D in
+  `tests/multiphase/compressible_openfoam_validation.sh` (~2e-10 after one
+  step, 1e-6 or better after 20).
 - `buoyantSimpleFoam` and `buoyantPimpleFoam` cases (compressible buoyant
   flow on `p_rgh = p - rho g.h`, with the thermophysical models,
   turbulence and fvOptions of the rho solvers). Validated against OpenFOAM

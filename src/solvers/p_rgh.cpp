@@ -200,17 +200,17 @@ void IncompressibleSolver::continuityErrors() {
          << ", cumulative = " << num(cumulativeContErr_) << "\n";
 }
 
-void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
     fv::volVectorField& U = *U_;
     fv::volScalarField& p = *p_;
-    const std::string pName = p.name();
-    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
 
     // rAU = 1/A (boundary: cell values), rAUf = interpolate(rAU).
-    fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
+    PRghFluxes out;
+    out.rAU = std::make_unique<fv::volScalarField>(ctx, "rAU", scalar(0), "zeroGradient");
+    fv::volScalarField& rAU = *out.rAU;
     {
         const Array<scalar> A = UEqn.A();
         const scalar* pa = A.data();
@@ -218,10 +218,12 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
         parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
         rAU.correctBoundaryConditions();
     }
-    const auto rAUf = fv::fvc::interpolate(rAU);
+    out.rAUf = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(rAU));
+    const fv::surfaceScalarField& rAUf = *out.rAUf;
 
     // HbyA = constrainHbyA(rAU H, U, p_rgh).
-    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    out.HbyA = std::make_unique<fv::volVectorField>(ctx, "HbyA", Vec3{}, "zeroGradient");
+    fv::volVectorField& HbyA = *out.HbyA;
     {
         const Array<Vec3> H = UEqn.H();
         const Vec3* ph = H.data();
@@ -240,7 +242,8 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
     }
 
     // phiHbyA = flux(HbyA) + interpolate(rho rAU) ddtCorr(U, phi) (transient).
-    fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    out.phiHbyA = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(HbyA));
+    fv::surfaceScalarField& phiHbyA = *out.phiHbyA;
     const fv::DdtScheme ddtUScheme = o.transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
     if (o.transient && ddtUScheme.kind != fv::DdtScheme::Kind::steadyState) {
         // interFoam weights the correction with interpolate(rho rAU), the
@@ -353,7 +356,8 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
     if (o.adjustPhi && p.needReference()) adjustPhi(phiHbyA);
 
     // phig = faceForce rAUf |Sf|; phiHbyA += phig.
-    fv::surfaceScalarField phig = pRghFaceForce();
+    out.phig = std::make_unique<fv::surfaceScalarField>(pRghFaceForce());
+    fv::surfaceScalarField& phig = *out.phig;
     {
         scalar* pg = phig.values().data();
         scalar* ph = phiHbyA.values().data();
@@ -393,6 +397,23 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
             });
     }
     p.correctBoundaryConditions();
+    return out;
+}
+
+void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const std::string pName = p.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+    PRghFluxes fx = pRghFluxes(UEqn, o);
+    const fv::volScalarField& rAU = *fx.rAU;
+    const fv::surfaceScalarField& rAUf = *fx.rAUf;
+    const fv::volVectorField& HbyA = *fx.HbyA;
+    const fv::surfaceScalarField& phiHbyA = *fx.phiHbyA;
+    const fv::surfaceScalarField& phig = *fx.phig;
 
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf," + pName + ")");
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);

@@ -126,6 +126,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/simple.cpp
   src/solvers/pimple.cpp
   src/solvers/inter.cpp
+  src/solvers/compressible_inter.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
