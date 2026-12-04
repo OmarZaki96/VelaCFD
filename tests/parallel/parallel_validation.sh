@@ -208,8 +208,16 @@ for entry in "${cases[@]}"; do
     echo "  vs VelaCFD serial:"
     python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
-    b=$(grep -E "^deltaT|^Time =" "$of/log.$ofSolver" || true)
-    if [ "$a" = "$b" ]; then echo "  time steps: identical"; else echo "  time steps: DIFFER"; fail=1; fi
+    # The reference run's log (OpenFOAM serial for the cases in serialRef).
+    refLog="$ref/log.$ofSolver"
+    b=$(grep -E "^deltaT|^Time =" "$refLog" || true)
+    if [ "$a" = "$b" ]; then
+        echo "  time steps: identical"
+    else
+        echo "  time steps: DIFFER (VelaCFD < > $(basename "$ref"))"
+        diff <(echo "$a") <(echo "$b") | head -10 | sed 's/^/    /'
+        fail=1
+    fi
     # Must-fail control.
     python3 "$SOLVERS/perturb_nu.py" "$vc" 1.001
     if velaParallel "$vc" "$n" && reconstruct "$vc"; then
