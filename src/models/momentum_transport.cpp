@@ -7,13 +7,22 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/models/des.hpp"
 #include "vela/models/les.hpp"
 #include "vela/models/ras.hpp"
+#include "vela/models/viscosity.hpp"
 
 namespace vela::models {
 
 namespace {
+
+// DES variant from the model name (SpalartAllmarasIDDES, kOmegaSSTDDES, ...).
+DesMode desMode(const std::string& model) {
+    if (model.size() >= 5 && model.compare(model.size() - 5, 5, "IDDES") == 0) return DesMode::IDDES;
+    if (model.size() >= 4 && model.compare(model.size() - 4, 4, "DDES") == 0) return DesMode::DDES;
+    return DesMode::DES;
+}
 
 // nuEff * dev2(T(gradU)), dev2(A) = A - (2/3) tr(A) I, on cells and faces.
 VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
@@ -28,7 +37,27 @@ VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
 }  // namespace
 
 IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelContext& mc)
-    : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {}
+    : U_(mc.U), phi_(mc.phi), nu_(mc.nu), schemes_(mc.schemes), svc_(mc.services) {
+    if (mc.transport && ViscosityModel::isGeneralisedNewtonian(mc.transport->model)) {
+        viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
+        nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
+        viscosity_->correct(U_, schemes_, *nuField_);
+    }
+}
+
+IncompressibleMomentumTransport::~IncompressibleMomentumTransport() = default;
+
+void IncompressibleMomentumTransport::correctViscosity() {
+    if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
+}
+
+const scalar* IncompressibleMomentumTransport::nuCells() const {
+    return nuField_ ? nuField_->internal().data() : nullptr;
+}
+
+const scalar* IncompressibleMomentumTransport::nuFaces() const {
+    return nuField_ ? nuField_->boundary().data() : nullptr;
+}
 
 fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorField& U) const {
     const fv::volScalarField& nuEff = this->nuEff();
@@ -71,11 +100,25 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "laminar" || !props.turbulence) {
         return std::make_unique<LaminarStokes>(mc);
     }
+    if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
+        io::refuse("transportModel", "transport model " + mc.transport->model +
+                                         " with kOmegaSSTLM is not implemented (generalised-Newtonian viscosity "
+                                         "works with the other RAS and LES models)");
+    }
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "RNGkEpsilon") {
+        return std::make_unique<RNGkEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmega") {
+        return std::make_unique<KOmega>(mc, props.coeffs);
+    }
     if (props.simulationType == "RAS" && props.model == "kOmegaSST") {
         return std::make_unique<KOmegaSST>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "kOmegaSSTLM") {
+        return std::make_unique<KOmegaSSTLM>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "realizableKE") {
         return std::make_unique<RealizableKE>(mc, props.coeffs);
@@ -92,12 +135,13 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "LES" && props.model == "kEqn") {
         return std::make_unique<KEqn>(mc, props);
     }
-    if (props.simulationType == "LES" &&
-        (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES")) {
-        return std::make_unique<SpalartAllmarasDES>(mc, props, props.model == "SpalartAllmarasDDES");
+    if (props.simulationType == "LES" && (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES" ||
+                                          props.model == "SpalartAllmarasIDDES")) {
+        return std::make_unique<SpalartAllmarasDES>(mc, props, desMode(props.model));
     }
-    if (props.simulationType == "LES" && (props.model == "kOmegaSSTDES" || props.model == "kOmegaSSTDDES")) {
-        return std::make_unique<KOmegaSSTDES>(mc, props, props.model == "kOmegaSSTDDES");
+    if (props.simulationType == "LES" &&
+        (props.model == "kOmegaSSTDES" || props.model == "kOmegaSSTDDES" || props.model == "kOmegaSSTIDDES")) {
+        return std::make_unique<KOmegaSSTDES>(mc, props, desMode(props.model));
     }
     std::string list;
     for (const auto& m : availableMomentumTransportModels()) list += " " + m;
@@ -106,10 +150,23 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
 }
 
 std::vector<std::string> availableMomentumTransportModels() {
-    return {
-        "laminar Stokes",   "RAS kEpsilon",     "RAS kOmegaSST", "RAS realizableKE",       "RAS SpalartAllmaras",
-        "LES Smagorinsky",  "LES WALE",         "LES kEqn",      "LES SpalartAllmarasDES", "LES SpalartAllmarasDDES",
-        "LES kOmegaSSTDES", "LES kOmegaSSTDDES"};
+    return {"laminar Stokes",
+            "RAS kEpsilon",
+            "RAS RNGkEpsilon",
+            "RAS kOmega",
+            "RAS kOmegaSST",
+            "RAS kOmegaSSTLM",
+            "RAS realizableKE",
+            "RAS SpalartAllmaras",
+            "LES Smagorinsky",
+            "LES WALE",
+            "LES kEqn",
+            "LES SpalartAllmarasDES",
+            "LES SpalartAllmarasDDES",
+            "LES SpalartAllmarasIDDES",
+            "LES kOmegaSSTDES",
+            "LES kOmegaSSTDDES",
+            "LES kOmegaSSTIDDES"};
 }
 
 }  // namespace vela::models
