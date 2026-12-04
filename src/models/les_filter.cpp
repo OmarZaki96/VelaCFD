@@ -39,6 +39,19 @@ void boundaryFromCellsKernel(const fv::FvView v, const T* cells, T* out) {
     parallel_for(v.nBoundaryFaces, VELA_LAMBDA(label b) { out[b] = cells[v.m.owner[v.m.nInternalFaces + b]]; });
 }
 
+// sum_f |Sf| over the cell's faces (empty patches excluded).
+void sumMagSfKernel(const fv::FvView v, scalar* out) {
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = v.m.cellFaces[k];
+                if (f < v.m.nInternalFaces || v.boundaryActive[f - v.m.nInternalFaces] != 0) s += v.m.magSf[f];
+            }
+            out[c] = s;
+        });
+}
+
 }  // namespace
 
 SimpleFilter::SimpleFilter(const fv::FvContext& ctx, const std::string& model) : ctx_(ctx) {
@@ -49,16 +62,7 @@ SimpleFilter::SimpleFilter(const fv::FvContext& ctx, const std::string& model) :
                                     "patches yet");
     }
     sumMagSf_.resize(v.m.nCells);
-    scalar* out = sumMagSf_.data();
-    parallel_for(
-        v.m.nCells, VELA_LAMBDA(label c) {
-            scalar s = 0;
-            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
-                if (f < v.m.nInternalFaces || v.boundaryActive[f - v.m.nInternalFaces] != 0) s += v.m.magSf[f];
-            }
-            out[c] = s;
-        });
+    sumMagSfKernel(v, sumMagSf_.data());
 }
 
 template <class T>
