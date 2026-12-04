@@ -134,8 +134,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 ## 0.6: high-speed compressible flow
 
-- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes), JANAF
-  thermodynamics, local time stepping.
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): laminar and
+  inviscid done; next turbulence, fvOptions, wedge and `waveTransmissive`
+  patches, JANAF thermodynamics, local time stepping.
 
 ## Later
 

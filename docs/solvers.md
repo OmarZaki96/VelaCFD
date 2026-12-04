@@ -20,8 +20,8 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 
 `vela` reads `application` from `system/controlDict` and runs the matching
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s, and `rhoSimpleFoam` and `rhoPimpleFoam`
-with the compressible solvers ([compressible.md](compressible.md)). Other applications stop with
+and `icoFoam` with `velaPimple`'s, and `rhoSimpleFoam`, `rhoPimpleFoam` and
+`rhoCentralFoam` with the compressible solvers ([compressible.md](compressible.md)). Other applications stop with
 `unsupported [application]` and the release they are planned for. `vela
 -help` lists the supported applications, turbulence models, boundary
 conditions, schemes and linear solvers.

@@ -19,6 +19,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   default `CrankNicolson 0.9` (~1.2e-7) and Crank-Nicolson momentum with
   Euler alpha (~4e-8).
 - The GPU test workflow can rent from RunPod (`provider: runpod`).
+- Density-based solver `velaRhoCentral`: `vela` runs `rhoCentralFoam`
+  cases (Kurganov and Tadmor central schemes, inviscid or laminar with the
+  viscous and conductive corrections, adjustable time step, decomposed
+  runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
+  (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
+  with must-fail controls and a determinism gate.
 - `compressible::alphatJayatillekeWallFunction` in `rhoSimpleFoam` and
   `rhoPimpleFoam` cases (thermal law of the wall, y+ from the nut wall
   function), validated against OpenFOAM v1912 on a heated cavity (~3e-12 on
@@ -28,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stress; the scalar carried by the mass flux with `ddt(rho, s)` and
   D = alphaD mu + alphaDt rho nut), validated against OpenFOAM v1912 on the
   cavity, laminar and kOmegaSST (~1e-7).
+- `CrankNicolson` time derivatives in `rhoPimpleFoam` cases (every term,
+  including dpdt, the compressible ddtCorr and the model equations, with
+  OpenFOAM v1912's ddt0 update at every use of a term), and per-term
+  `ddtSchemes` entries in the compressible solvers; validated against
+  OpenFOAM v1912 on the cavity (~1e-9).
+- Local time stepping (`localEuler`, rhoPimpleFoam's `setRDeltaT.H` with
+  `maxCo`, `maxDeltaT`, `rDeltaTSmoothingCoeff`, `rDeltaTDampingCoeff` and
+  the transonic psi flux); validated against OpenFOAM v1912 on the
+  angledDuctLTS tutorial (~1e-11).
+
 - `uniformTotalPressure` (total pressure with `p0` a Function1 of time), in
   the incompressible and compressible solvers; validated against OpenFOAM
   v1912 on squareBend with a p0 ramp.
@@ -336,7 +352,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   advanced on every pressure corrector, as OpenFOAM does. The cavity gate is
   back to the 1e-6 tolerance (fields agree to ~1e-12) and the approximation
   notice is gone.
-
+- `flowRateInletVelocity` with `massFlowRate` in compressible cases no
+  longer replaces the stored `value` at start-up (OpenFOAM keeps it until
+  the first update).
 - `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet` take Cmu from the turbulence
   model's coefficients, as OpenFOAM v1912 does (0.0845 for RNGkEpsilon,

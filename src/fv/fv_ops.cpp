@@ -995,7 +995,7 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
         if (!rDeltaT)
             io::refuse("localEuler", "ddt(" + psi.name() +
                                          "): localEuler (local time stepping) is only implemented for interFoam "
-                                         "cases so far");
+                                         "and rhoPimpleFoam cases so far");
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
     const FvView v = psi.context().view();

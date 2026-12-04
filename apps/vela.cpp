@@ -16,12 +16,13 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
+#include "vela/solvers/rho_central.hpp"
 
 namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter };
+enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter, rhoCentral };
 
 struct Application {
     const char* name;
@@ -37,11 +38,11 @@ const std::vector<Application> applications = {
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
 const std::vector<std::pair<const char*, const char*>> planned = {
-    {"rhoCentralFoam", "0.6"},
     {"buoyantSimpleFoam", "a later release"},
     {"buoyantPimpleFoam", "a later release"},
 };
@@ -125,6 +126,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
+            case Kind::rhoCentral:
+                return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
         }
     }
     std::string when;
