@@ -98,6 +98,17 @@ public:
     void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
     double turbulenceCmu() const { return turbulenceCmu_; }
 
+    // Gravity of the p_rgh solvers (constant/g and the reference level
+    // ghRef = g & (|g_i|/|g|) hRef), which prghPressure looks up.
+    void setGravity(const Vec3& g, double ghRef) {
+        g_ = g;
+        ghRef_ = ghRef;
+        hasGravity_ = true;
+    }
+    bool hasGravity() const { return hasGravity_; }
+    const Vec3& gravity() const { return g_; }
+    double ghRef() const { return ghRef_; }
+
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
@@ -111,6 +122,9 @@ public:
 private:
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
+    Vec3 g_{};
+    double ghRef_ = 0;
+    bool hasGravity_ = false;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;

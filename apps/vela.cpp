@@ -21,6 +21,7 @@
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/drift_flux.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
+#include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
@@ -37,6 +38,7 @@ enum class Kind {
     multiphaseInter,
     driftFlux,
     twoLiquidMixing,
+    twoPhaseEuler,
     simple,
     porousSimple,
     pimple,
@@ -85,6 +87,8 @@ const std::vector<Application> applications = {
      "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
     {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
+    {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
@@ -199,6 +203,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str());
             case Kind::twoLiquidMixing:
                 return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
+            case Kind::twoPhaseEuler:
+                return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:

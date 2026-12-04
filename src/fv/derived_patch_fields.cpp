@@ -281,6 +281,40 @@ void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                         refValue().data());
 }
 
+// --------------------------------------------------------- prghPressure
+namespace {
+PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "prghPressure");
+    if (!d.found("p")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": prghPressure needs p");
+    // Without a value entry the condition starts at p.
+    if (s.value.empty()) s.value = readPatchValues<scalar>(d, "p", ctx.patches()[patchi].size);
+    return s;
+}
+
+void prghPressureKernel(const FvMeshView m, label start, label n, const scalar* p, const scalar* rho, Vec3 g,
+                        scalar ghRef, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = p[i] - rho[i] * (dot(g, m.Cf[start + i]) - ghRef); });
+}
+}  // namespace
+
+PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, prghPressureSpec(ctx, patchi, spec), "prghPressure") {
+    toDevice(p_, readPatchValues<scalar>(*spec.dict, "p", size_), size_);
+    rhoName_ = word(*spec.dict, "rho", "rho");
+}
+
+void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const FieldRegistry& r = ctx_.registry();
+    if (!r.hasGravity())
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": prghPressure needs a solver with gravity (p_rgh)");
+    // Until the solver registers the density the condition keeps its value.
+    if (!r.scalarField(rhoName_)) return;
+    prghPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_), r.gravity(),
+                       static_cast<scalar>(r.ghRef()), refValue().data());
+}
+
 // ---------------------------------------------- constantAlphaContactAngle
 namespace {
 

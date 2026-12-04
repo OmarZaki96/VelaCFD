@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `twoPhaseEulerFoam` cases: two compressible phases, each with its own
+  velocity and temperature, coupled by blended interfacial drag
+  (SchillerNaumann, segregated), virtual mass (constantCoefficient) and
+  heat transfer (RanzMarshall); explicit MULES for the fraction with the
+  relative flux and compressibility source, the partial-elimination
+  pressure corrector, isothermal or constant bubble diameters, laminar
+  phases. Validated against OpenFOAM v1912 on the bubbleColumn tutorial
+  (four variants, ~1e-9) in
+  `tests/multiphase/two_phase_euler_openfoam_validation.sh`.
+- `prghPressure` boundary condition (`p_rgh` from a given `p` and the
+  density at the face).
 - `twoLiquidMixingFoam` cases: two miscible incompressible liquids, the
   fraction transported by explicit MULES (with sub-cycles) and diffused
   with `Dab + alphatab nut`, momentum and `p_rgh` as interFoam's without

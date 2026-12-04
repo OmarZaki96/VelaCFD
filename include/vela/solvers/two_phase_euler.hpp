@@ -1,0 +1,166 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Two compressible phases, one of them dispersed in the other, each with its
+// own velocity, temperature and thermo (OpenFOAM twoPhaseEulerFoam), on a
+// static mesh:
+//
+//  * the fraction alpha.<phase1> by explicit MULES on the mixture flux and
+//    the relative flux phi1 - phi2, with the compressibility sources of the
+//    last pressure corrector (dgdt);
+//  * one momentum equation per phase with the interphase drag (implicit
+//    part on the diagonal, the rest in the partial-elimination corrector),
+//    virtual mass and the phase stresses; no momentum predictor;
+//  * one internal-energy equation per phase with the interphase heat
+//    transfer;
+//  * a p_rgh equation on the phase-fraction-weighted fluxes with each
+//    phase's compressibility, then the partial-elimination flux and
+//    velocity correctors.
+//
+// Interfacial models are blended between the "1 in 2", "2 in 1" and
+// segregated regimes by the phase fractions. See docs/multiphase.md for the
+// models implemented.
+
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/mules.hpp"
+#include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
+
+namespace vela::solvers {
+
+class TwoPhaseEulerSolver : public IncompressibleSolver {
+public:
+    TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log);
+    ~TwoPhaseEulerSolver() override;
+
+    int run() override;
+    // One time step (all outer and pressure correctors), after the time
+    // increment.
+    void step();
+
+    // One phase: fraction, velocity, fluxes and thermo, with the old-time
+    // levels the equations use.
+    struct Phase {
+        std::string name;
+        scalar residualAlpha = 0, alphaMax = 1;
+        // Diameter: constant d, or isothermal d0 (p0/p)^(1/3).
+        bool isothermal = false;
+        scalar d = 0, d0 = 0, p0 = 0;
+        std::unique_ptr<fv::volScalarField> alpha;
+        std::unique_ptr<fv::volVectorField> U;
+        // The files' data (patch types for writing); alpha.<phase> may have
+        // none (alpha2 = 1 - alpha1).
+        io::FieldData alphaData, UData;
+        bool alphaFromFile = false;
+        std::unique_ptr<fv::surfaceScalarField> phi, alphaPhi, alphaRhoPhi;
+        // 1 on the boundary faces where phi is a fixed value (U fixed,
+        // slip or partialSlip), whose values assignments leave unchanged.
+        Array<scalar> phiFixed;
+        std::unique_ptr<thermo::FluidThermo> thermo;
+        // Kinetic energy |U|^2/2.
+        std::unique_ptr<fv::volScalarField> K;
+        // Continuity error ddt(alpha, rho) + div(alphaRhoPhi) per cell, and
+        // the substantive derivative of U (virtual mass).
+        Array<scalar> contErr;
+        Array<Vec3> DDtU;
+        // Old-time levels (cells, and boundary faces where needed).
+        Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        Array<Vec3> U0B;
+        bool hasAlpha0 = false;
+    };
+    const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
+
+    // Building blocks. Public because nvcc does not allow device lambdas in
+    // private or protected member functions.
+
+    // The phases' properties on cells and boundary faces.
+    void phaseDiameter(int i, fv::volScalarField& d) const;
+    void phaseNu(int i, fv::volScalarField& nu) const;
+    void phaseCp(int i, fv::volScalarField& cp, bool cpv) const;
+    void phaseKappa(int i, fv::volScalarField& kappa) const;
+    // Blending functions f1, f2 of a model (linear between the fully and
+    // partly dispersed fractions).
+    void blending(int model, fv::volScalarField& f1, fv::volScalarField& f2) const;
+    // Drag K (cells and boundary faces), virtual mass and heat transfer
+    // coefficients (cells).
+    void dragCoefficient(fv::volScalarField& Kd) const;
+    void dispersedDrag(int disp, fv::volScalarField& K) const;
+    void segregatedDrag(fv::volScalarField& K) const;
+    void virtualMassCoefficient(Array<scalar>& Vm) const;
+    void heatTransferCoefficient(Array<scalar>& Kh) const;
+    // calcPhi: alphaf1 phi1 + alphaf2 phi2.
+    void mixtureFlux();
+    // U = alpha1 U1 + alpha2 U2 and rho = alpha1 rho1 + alpha2 rho2.
+    void mixtureVelocity();
+    void mixtureDensity();
+    // twoPhaseSystem::solve.
+    void solveAlpha();
+    // contErrs.H.
+    void continuityErrors(int i);
+    // UEqns.H for one phase (stored in UEqn_[i]).
+    void assembleMomentum(int i, const Array<scalar>& Kd, const Array<scalar>& Vm, bool finalIter);
+    // EEqns.H (both phases assembled, then solved).
+    void solveEnergy(bool finalIter);
+    // pEqn.H.
+    void correctPressure(const fv::volScalarField& Kd, bool finalIter);
+    void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
+    void updateKineticEnergy(int i);
+    // DDtU.H.
+    void substantiveDerivative(int i);
+    // p_rgh = p - rho gh on cells and the boundary faces that take
+    // assignments.
+    void pRghFromP();
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+
+private:
+    void readPhaseProperties();
+    void readPhase(Phase& ph, const io::Dictionary& d);
+    void readInterfacialModels(const io::Dictionary& d);
+    void readAlphaSettings();
+    void initFields();
+    void storeStepOldTimes();
+    void courant(scalar& mean, scalar& max) const;
+    void setDeltaT(bool initial, scalar co);
+
+    std::array<Phase, 2> phases_;
+    io::FieldData pData_, dgdtData_;
+    std::unique_ptr<fv::volScalarField> rho_;
+    Array<scalar> dgdt_;
+    scalar pMin_ = 0;
+    // p_rgh's old level: OpenFOAM stores it the first time the pressure
+    // equation asks for it, after p_rgh = p - rho gh of the first corrector.
+    Array<scalar> pRghOld_;
+    bool hasPRghOld_ = false;
+    std::array<std::unique_ptr<fv::fvVectorMatrix>, 2> UEqn_;
+    label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
+    fv::mules::Controls mulesControls_;
+
+    // Interfacial models. Pair index: 0 = phase 1 in phase 2, 1 = phase 2
+    // in phase 1; drag also has the segregated model of the unordered pair.
+    struct Blending {
+        scalar maxFull[2] = {0, 0}, maxPart[2] = {0, 0};
+    };
+    // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer.
+    std::array<Blending, 3> blending_;
+    struct DragModel {
+        bool present = false;
+        scalar residualRe = 0;
+    };
+    std::array<DragModel, 2> drag_;
+    bool segregated_ = false;
+    scalar segM_ = 0, segN_ = 0;
+    std::array<bool, 2> vmPresent_{false, false};
+    std::array<scalar, 2> Cvm_{0, 0};
+    std::array<bool, 2> htPresent_{false, false};
+    std::array<scalar, 2> htResidualAlpha_{0, 0};
+};
+
+}  // namespace vela::solvers

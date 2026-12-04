@@ -44,6 +44,21 @@ private:
     bool density_ = false;
 };
 
+// prghPressure (p_rgh solvers): the fixed value p_rgh = p - rho (g.Cf -
+// ghRef) for a given static pressure p (keyword p, uniform or per face),
+// with rho the patch values of the field named by `rho` (default rho) and
+// g, ghRef the solver's gravity.
+class PrghPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<scalar> p_;
+    std::string rhoName_;
+};
+
 // constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
 // condition on the phase fraction whose gradient is set by the interface
 // calculation so that the interface meets the wall at theta0 (degrees). The

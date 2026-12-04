@@ -487,3 +487,89 @@ values, over all written times. Every time is held to 1e-8. Must-fail
 controls raise the heavy liquid's density by 0.1%, and each must fail. A
 determinism gate runs lockExchange twice with binary output and requires
 identical bytes, and a one-ULP change of that density must change them.
+
+## twoPhaseEulerFoam cases
+
+A case whose `system/controlDict` names `application twoPhaseEulerFoam;`
+runs two compressible phases, each with its own velocity, temperature and
+thermophysical model, one dispersed in the other
+(`src/solvers/two_phase_euler.cpp`), as OpenFOAM's `twoPhaseEulerFoam`
+(v1912) does on a static mesh:
+
+- **Phases.** `constant/phaseProperties` names the two phases; each has a
+  `heRhoThermo` model in `thermophysicalProperties.<phase>` with
+  `sensibleInternalEnergy`, a `residualAlpha`, an optional `alphaMax` and a
+  diameter (`constant` d, or `isothermal` d0 (p0/p)^(1/3)). The momentum
+  transport of each phase is laminar (Stokes). Fields: `alpha.<phase1>`
+  (`alpha.<phase2>` is 1 - alpha1), `U.<phase>`, `T.<phase>`, `p`, `p_rgh`
+  and, when present, `phi.<phase>` and `dgdt`. The mixture `U` and `phi`
+  are computed, not read.
+- **Phase fraction** by explicit MULES on the mixture flux plus the
+  relative flux `phi1 - phi2` (`div(phi,alpha.<phase1>)` and
+  `div(phir,alpha.<phase1>)` schemes), with the compressibility source
+  `dgdt` of the last pressure corrector, sub-cycles (`nAlphaSubCycles`,
+  `nAlphaCorr`) and the boundary fluxes set from each phase's own flux.
+- **Momentum.** One equation per phase: the phase stress, the continuity
+  error, virtual mass (the other phase's substantive derivative,
+  `-Vm (ddt(U) + div(phi, U) - div(phi) U - DDtU_other)`, scaling the
+  matrix rows) and the implicit drag `Kd U`. As OpenFOAM, there is no
+  momentum predictor: the equations give `H` and `A` to the pressure
+  corrector.
+- **Energy.** One equation per phase with the pressure work, the kinetic
+  energy, the interphase heat transfer `Kh (T_other - T)` (linearised in
+  the energy) and gravity work; both are assembled before either is
+  solved. As OpenFOAM v1912, the pressure work of both phases uses
+  `p ddt(alpha.<phase1>)`.
+- **Pressure.** `p_rgh` from the phase-fraction-weighted fluxes, each
+  phase's compressibility and the explicit drag of the other phase's flux,
+  then the partial-elimination flux and velocity correctors; `p` is
+  limited by `pMin`, and each phase's density follows the pressure change.
+  `prghPressure` outlets and `fixedFluxPressure` walls and inlets.
+- **Interfacial models**, blended `linear`ly between the "1 in 2", "2 in
+  1" and (drag only) segregated regimes by the phase fractions:
+  - drag: `SchillerNaumann` (per ordered pair, `swarmCorrection none`) and
+    `segregated` (the unordered pair);
+  - virtual mass: `constantCoefficient`;
+  - heat transfer: `RanzMarshall`;
+  - `aspectRatio constant` and `sigma` are read (no implemented model uses
+    them).
+- **Time step** from `maxCo` with the relative-velocity Courant number
+  `0.5 max(sum |phi1 - phi2|/V) deltaT` included, as OpenFOAM's.
+
+Refused: turbulence models of the phases, lift, wall lubrication and
+turbulent dispersion, other drag, virtual mass, heat transfer, blending
+and diameter models, `implicitPhasePressure` (the kinetic-theory particle
+pressure), `faceMomentum`, `transonic`, fvOptions, MRF, `sensibleEnthalpy`,
+ddt schemes other than Euler, coupled patches and decomposed runs.
+
+`tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `twoPhaseEulerFoam` and `vela -strict` on the laminar
+bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
+
+| case | settings | t | largest difference |
+|---|---|---|---|
+| bubbleColumn | tutorial (3 outer correctors, 2 alpha sub-cycles) | 0.1 | L2 ~6e-6 |
+| bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~8e-9 |
+| bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
+| bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
+
+The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
+`U.air`, `U.water`, `T.air`, `T.water`, `phi.air`, `phi.water` and `dgdt`
+relative to their largest values. The linear-energy cases are held to 1e-7
+at every written time: the air is light and the pressure 1e5 Pa, so the
+round-off of the pressure solution reaches the air velocity as about 1e-10
+per step. The tutorial case is held to 1e-4 in the L2 norm: the air's
+energy starts uniform, and `limitedLinear`'s limiter on a uniform field
+follows the last bit of each value, so OpenFOAM's own temperature varies by
+1e-4 K from cell to cell there after the second outer corrector. In the
+same way the single-outer-corrector variant amplifies round-off: OpenFOAM's
+own velocities move by 5e-5 at t = 0.1 when the water density changes by
+one unit in the last place, so that case stops at 0.03. Must-fail controls
+raise the water density by 0.1%, and each must fail. A determinism gate
+runs bubbleColumn twice with binary output and requires identical bytes,
+and a one-ULP change of that density must change them.
+
+`tests/solvers/test_two_phase_euler.cpp` collapses a water column in a
+closed air-filled box with every interfacial model of the tutorial (bounded
+fraction, water volume kept, the column spreads, determinism) and checks
+that an unimplemented drag model is refused.

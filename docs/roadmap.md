@@ -145,6 +145,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   the dahl tutorial.
 - Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
   against OpenFOAM on the lockExchange tutorial.
+- Done: laminar `twoPhaseEulerFoam` cases (Euler-Euler, two compressible
+  phases: SchillerNaumann and segregated drag, constant virtual mass,
+  Ranz-Marshall heat transfer, linear blending), validated against
+  OpenFOAM on the bubbleColumn tutorial.
+- Next: `multiphaseEulerFoam`; phase turbulence, lift, wall lubrication
+  and turbulent dispersion for `twoPhaseEulerFoam`.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's
