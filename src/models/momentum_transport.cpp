@@ -65,9 +65,10 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     const fv::volTensorField& gradU = *gradUp;
 
     // Stress tensor field nuEff*dev2(T(grad(U))) with boundary values.
-    fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", Tensor{}, "calculated");
+    // Every value is set below (empty-patch faces are never read).
+    fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", fv::volTensorField::Unset{}, "calculated");
     {
-        const label nc = U.context().nCells(), nb = U.context().nBoundaryFaces();
+        const label nc = U.context().nCells(), nb = U.context().view().nActiveBoundaryFaces;
         const scalar* nui = nuEff.internal().data();
         const scalar* nub = nuEff.boundary().data();
         const Tensor* gi = gradU.internal().data();
