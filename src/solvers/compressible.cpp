@@ -1141,11 +1141,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             thermo_->rho(trho);
             const scalar* r = rho_->internal().data();
             const scalar* t = trho.internal().data();
-            scalar sums[3] = {parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return r[c] * mv.V[c]; }),
-                              parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return absS(r[c] - t[c]) * mv.V[c]; }),
-                              parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return (r[c] - t[c]) * mv.V[c]; })};
+            const SumsMaxes<3> q = parallel_sum<SumsMaxes<3>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<3> e;
+                    e.v[0] = r[c] * mv.V[c];
+                    e.v[1] = absS(r[c] - t[c]) * mv.V[c];
+                    e.v[2] = (r[c] - t[c]) * mv.V[c];
+                    return e;
+                });
+            scalar sums[3] = {q.v[0], q.v[1], q.v[2]};
             parallel::sum(sums, 3);
             const scalar sl = sums[1] / sums[0], gl = sums[2] / sums[0];
             cumulativeContErr_ += gl;
@@ -1155,11 +1159,15 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             // incompressible/continuityErrs.H on the mass flux.
             const auto contErr = fv::fvc::div(*phi_);
             const scalar* ce = contErr.internal().data();
-            scalar sums[3] = {parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return mv.V[c]; }),
-                              parallel_sum<scalar>(
-                                  nc, VELA_LAMBDA(label c) { return mv.V[c] * absS(ce[c]); }),
-                              parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return mv.V[c] * ce[c]; })};
+            const SumsMaxes<3> q = parallel_sum<SumsMaxes<3>>(
+                nc, VELA_LAMBDA(label c) {
+                    SumsMaxes<3> e;
+                    e.v[0] = mv.V[c];
+                    e.v[1] = mv.V[c] * absS(ce[c]);
+                    e.v[2] = mv.V[c] * ce[c];
+                    return e;
+                });
+            scalar sums[3] = {q.v[0], q.v[1], q.v[2]};
             parallel::sum(sums, 3);
             const scalar dt = static_cast<scalar>(time_->deltaT());
             const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
@@ -1272,22 +1280,23 @@ void CompressibleSolver::courantNumberRho(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const scalar* phi = phi_->values().data();
     const scalar* r = rho_->internal().data();
-    Array<scalar> sumPhi(ctx_->nCells());
-    scalar* sp = sumPhi.data();
-    parallel_for(
+    // One reduction for the two sums and the maximum (same values).
+    const SumsMaxes<2> q = parallel_sum<SumsMaxes<2>>(
         v.m.nCells, VELA_LAMBDA(label c) {
             scalar s = 0;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label f = v.m.cellFaces[k];
                 s += v.active(f) * absS(phi[f]);
             }
-            sp[c] = s / r[c];
+            const scalar sr = s / r[c];
+            SumsMaxes<2> e;
+            e.v[0] = sr;
+            e.v[1] = v.m.V[c];
+            e.v[2] = sr / v.m.V[c];
+            return e;
         });
-    const scalar* cs = sumPhi.data();
-    const scalar mx =
-        parallel::max(parallel_max<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return cs[c] / v.m.V[c]; }, scalar(0)));
-    scalar sums[2] = {linalg::sum(sumPhi.cspan()),
-                      parallel_sum<scalar>(v.m.nCells, VELA_LAMBDA(label c) { return v.m.V[c]; })};
+    const scalar mx = parallel::max(q.v[2] > 0 ? q.v[2] : scalar(0));
+    scalar sums[2] = {q.v[0], q.v[1]};
     parallel::sum(sums, 2);
     const scalar dt = static_cast<scalar>(time_->deltaT());
     maxCo = scalar(0.5) * mx * dt;
@@ -1446,14 +1455,12 @@ int RhoSimpleSolver::run() {
 RhoPimpleSolver::RhoPimpleSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "PIMPLE") {}
 
-void RhoPimpleSolver::setDeltaT(bool initial) {
+void RhoPimpleSolver::setDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
-    scalar mean = 0, co = 0;
-    courantNumberRho(mean, co);
     const double dt = time_->deltaT();
     if (initial) {
         if (time_->timeIndex() == 0 && co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
@@ -1505,13 +1512,13 @@ int RhoPimpleSolver::run() {
     scalar mean = 0, co = 0;
     courantNumberRho(mean, co);
     log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    setDeltaT(true);
+    setDeltaT(true, co);
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();
     while (time_->running()) {
         courantNumberRho(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(false);
+        setDeltaT(false, co);
         time_->increment();
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());

@@ -112,6 +112,12 @@ protected:
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                   Span<scalar> tmp);
 
+// normFactor plus the initial residual r and sum |r|, with one host wait
+// less than computing them separately (same values). r = b - Ax, or with
+// rowForm the LduMatrix::residual form b - diag x - offdiag x.
+scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
+                          Span<scalar> tmp, Span<scalar> r, bool rowForm, scalar& sumMagR);
+
 std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A);
 // Factory honouring the solver/preconditioner names of fvSolution.
 std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c);

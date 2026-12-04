@@ -484,20 +484,9 @@ SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scal
     Span<scalar> r = r_.span(), w = w_.span(), p = p_.span();
 
     A.Amul(w, cspan(x));
-    const scalar nf = normFactor(A, cspan(x), b, cspan(w), p);
-    {
-        scalar* pr = r.data();
-        const scalar* pb = b.data();
-        const scalar* pw = w.data();
-        perf.initialResidual = parallel_sum_global<scalar>(
-                                   n,
-                                   VELA_LAMBDA(label i) {
-                                       const scalar ri = pb[i] - pw[i];
-                                       pr[i] = ri;
-                                       return ri < 0 ? -ri : ri;
-                                   }) /
-                               nf;
-    }
+    scalar r0Sum = 0;
+    const scalar nf = normFactorResidual(A, cspan(x), b, cspan(w), p, r, false, r0Sum);
+    perf.initialResidual = r0Sum / nf;
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
@@ -579,20 +568,9 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
                  z = z_.span(), t = t_.span();
 
     A.Amul(y, cspan(x));
-    const scalar nf = normFactor(A, cspan(x), b, cspan(y), p);
-    {
-        scalar* pr = r.data();
-        const scalar* pb = b.data();
-        const scalar* py = y.data();
-        perf.initialResidual = parallel_sum_global<scalar>(
-                                   n,
-                                   VELA_LAMBDA(label i) {
-                                       const scalar ri = pb[i] - py[i];
-                                       pr[i] = ri;
-                                       return ri < 0 ? -ri : ri;
-                                   }) /
-                               nf;
-    }
+    scalar r0Sum = 0;
+    const scalar nf = normFactorResidual(A, cspan(x), b, cspan(y), p, r, false, r0Sum);
+    perf.initialResidual = r0Sum / nf;
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
@@ -706,10 +684,10 @@ SolverPerformance SmoothSolver::solve(const LduMatrix& A, Span<scalar> x, Span<c
     }
 
     A.Amul(r, cspan(x));
-    const scalar nf = normFactor(A, cspan(x), b, cspan(r), tmp);
-    A.residual(r, cspan(x), b);
-    scalar r0 = sumMag(cspan(r));
-    globalSumInPlace(&r0);
+    scalar r0 = 0;
+    // r holds A x for the normalisation and is then overwritten by b - A x:
+    // each row reads only its own entry of r first.
+    const scalar nf = normFactorResidual(A, cspan(x), b, cspan(r), tmp, r, true, r0);
     perf.initialResidual = r0 / nf;
     perf.finalResidual = perf.initialResidual;
 

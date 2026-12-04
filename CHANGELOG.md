@@ -239,6 +239,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Fewer host waits per time step in transient solvers: the Courant
+  number, continuity errors and the interFoam phase-fraction log each take
+  one reduction instead of two to six, the Courant number is no longer
+  computed twice per step for `adjustTimeStep`, and every linear solver
+  computes its normalisation factor and initial residual in one reduction.
+  About 24 fewer host waits per interFoam step. Results are bit-identical.
 - smoothSolver works on colour-ordered copies of its vectors from 65,536
   cells on (`VELA_GS_PERMUTE_CELLS`, 0 disables), so each colour of a
   Gauss-Seidel sweep reads and writes consecutive memory; its residual sums

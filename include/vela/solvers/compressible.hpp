@@ -161,7 +161,8 @@ public:
     void step();
 
 private:
-    void setDeltaT(bool initial);
+    // co: the Courant number just computed for this time step.
+    void setDeltaT(bool initial, scalar co);
 };
 
 }  // namespace vela::solvers
