@@ -45,6 +45,10 @@ struct Options {
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
+    // Application-specific switches (potentialFoam's -writep, -writephi,
+    // -writePhi, -initialiseUBCs, -withFunctionObjects; -pName <name>).
+    std::vector<std::string> appFlags;
+    std::string pName;
 };
 
 // Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
@@ -113,6 +117,11 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.funcs.push_back(argv[++i]);
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
+        } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
+                                   isOpt(a, "initialiseUBCs") || isOpt(a, "withFunctionObjects"))) {
+            o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
+        } else if (allowSolver && isOpt(a, "pName") && hasValue) {
+            o.pName = argv[++i];
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;

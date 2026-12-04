@@ -16,12 +16,18 @@ Vec3 linearU(const Vec3& x) { return {2 * x.x + x.y, -x.z + 1, 3 * x.y + scalar(
 // grad(U)_ij = dU_j/dx_i
 const Tensor gradU{2, 0, 0.5, 1, 0, 3, 0, -1, 0};
 
-void checkScalarGrad(const test::Case& c, GradScheme s, double tolerance) {
+// interiorOnly: leaves out the cells with boundary faces.
+void checkScalarGrad(const test::Case& c, GradScheme s, double tolerance, bool interiorOnly = false) {
     volScalarField phi(*c.ctx, "phi", test::cellValues<scalar>(c, linearPhi),
                        test::fixedValueSpecs<scalar>(c, linearPhi));
     const auto g = fvc::grad(phi, s).internalToHost();
+    std::vector<char> skip(g.size(), 0);
+    if (interiorOnly) {
+        for (std::size_t f = c.poly.neighbour.size(); f < c.poly.owner.size(); ++f) skip[c.poly.owner[f]] = 1;
+    }
     double err = 0;
-    for (std::size_t i = 0; i < g.size(); ++i) err = std::max(err, double(mag(g[i] - a)));
+    for (std::size_t i = 0; i < g.size(); ++i)
+        if (!skip[i]) err = std::max(err, double(mag(g[i] - a)));
     if (!(err < tolerance)) std::printf("  grad err %.3e (tol %.1e)\n", err, tolerance);
     CHECK(err < tolerance);
 }
@@ -33,9 +39,13 @@ void testLinearExactness() {
     ls.kind = GradScheme::Kind::leastSquares;
     // Gauss linear is exact for linear fields on uniform orthogonal meshes.
     checkScalarGrad(box, gauss, tol(1e-11, 1e-4));
-    // Least squares is exact for linear fields on any mesh.
+    // Least squares is exact for linear fields on any mesh away from the
+    // boundary. On a boundary face it uses OpenFOAM's patch-normal delta
+    // n (n.(Cf - C)) with the face-centre value, so boundary cells of a
+    // skewed mesh are only close.
     checkScalarGrad(box, ls, tol(1e-11, 1e-4));
-    checkScalarGrad(dist, ls, tol(1e-10, 1e-3));
+    checkScalarGrad(dist, ls, tol(1e-10, 1e-3), true);
+    checkScalarGrad(dist, ls, 0.5);
     // Gauss on a skewed mesh is not exact, but close.
     checkScalarGrad(dist, gauss, 0.5);
 

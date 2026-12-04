@@ -31,7 +31,12 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `parseLaplacianScheme`, `parseSnGradScheme`, `parseDdtScheme`.
 
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
-  `cellLimited leastSquares <k>`.
+  `cellLimited leastSquares <k>`. `leastSquares` has OpenFOAM v1912's
+  weights: |Sf|/|d|^2 times 1 - w (owner) or w (neighbour) on internal
+  faces, |Sf|/|d|^2 with the patch-normal delta n (n.(Cf - C)) on boundary
+  faces, and the inverse of the 2D tensor taken as OpenFOAM's
+  `inv(symmTensorField)` does (the empty direction is decided by the first
+  cell). It is therefore exact for linear fields only away from the boundary.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
