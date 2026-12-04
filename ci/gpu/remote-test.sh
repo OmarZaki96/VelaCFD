@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs ON the packet.ai GPU pod. Nothing is compiled here: the build was done on
+# Runs ON the GPU pod (packet.ai or RunPod, as root or with sudo). Nothing is compiled here: the build was done on
 # a free GitHub runner, so paid GPU time is spent only on running tests.
 # Expects /tmp/vela-build.tgz (copied in by the workflow).
 # Env: CTEST_ARGS, TEST_TIMEOUT (s per test), CASE_TIMEOUT (s per timing case),
@@ -14,7 +14,7 @@ $SUDO mkdir -p /opt/vela && $SUDO chown "$(id -u)" /opt/vela
 tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
 if ! command -v ctest >/dev/null; then
   echo "== Installing ctest"
-  $SUDO apt-get update -qq && $SUDO DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake >/dev/null
+  $SUDO apt-get update -qq && $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cmake >/dev/null
 fi
 
 echo "== Tests"
