@@ -154,10 +154,18 @@ struct MixedEval {
     scalar vf0 = 0;
 };
 constexpr int maxMixedBatch = 8;
-// Evaluates n <= maxMixedBatch mixed patches with one kernel, with the
-// arithmetic of MixedPatchField::evaluate.
+enum class MixedOp {
+    evaluate,
+    valueInternalCoeffs,
+    valueBoundaryCoeffs,
+    gradientInternalCoeffs,
+    gradientBoundaryCoeffs
+};
+// Applies op to n <= maxMixedBatch mixed patches with one kernel, with the
+// arithmetic of the MixedPatchField member of the same name (out is the
+// boundary-face array).
 template <class T>
-void evaluateMixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, const T* internal, T* boundary);
+void mixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, MixedOp op, const T* internal, T* out);
 
 // Mixed Robin-type condition with per-face refValue, refGrad and
 // valueFraction (OpenFOAM mixedFvPatchField). fixedValue, zeroGradient,

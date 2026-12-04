@@ -279,7 +279,7 @@ struct MixedBatch {
 };
 
 template <class T>
-void evaluateMixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, const T* internal, T* boundary) {
+void mixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, MixedOp op, const T* internal, T* out) {
     MixedBatch<T> B;
     label total = 0;
     for (int k = 0; k < n; ++k) {
@@ -290,6 +290,7 @@ void evaluateMixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n
     B.n = n;
     if (total == 0) return;
     const FvMeshView m = ctx.mesh().view();
+    // Same arithmetic as the MixedPatchField member of each operation.
     parallel_for(
         total, VELA_LAMBDA(label j) {
             int k = 0;
@@ -298,9 +299,25 @@ void evaluateMixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n
             const label i = j - (k > 0 ? B.end[k - 1] : 0);
             const label f = e.start + i;
             const scalar w = e.vf ? e.vf[i] : e.vf0;
-            const T iF = internal[m.owner[f]];
-            boundary[e.bstart + i] =
-                w * (e.rv ? e.rv[i] : e.rv0) + (scalar(1) - w) * (iF + (e.rg ? e.rg[i] : e.rg0) / m.deltaCoeffs[f]);
+            T& o = out[e.bstart + i];
+            switch (op) {
+                case MixedOp::evaluate:
+                    o = w * (e.rv ? e.rv[i] : e.rv0) +
+                        (scalar(1) - w) * (internal[m.owner[f]] + (e.rg ? e.rg[i] : e.rg0) / m.deltaCoeffs[f]);
+                    break;
+                case MixedOp::valueInternalCoeffs:
+                    o = FieldTraits<T>::uniform(scalar(1) - w);
+                    break;
+                case MixedOp::valueBoundaryCoeffs:
+                    o = w * (e.rv ? e.rv[i] : e.rv0) + (scalar(1) - w) * (e.rg ? e.rg[i] : e.rg0) / m.deltaCoeffs[f];
+                    break;
+                case MixedOp::gradientInternalCoeffs:
+                    o = FieldTraits<T>::uniform(-w * m.deltaCoeffs[f]);
+                    break;
+                case MixedOp::gradientBoundaryCoeffs:
+                    o = (w * m.deltaCoeffs[f]) * (e.rv ? e.rv[i] : e.rv0) + (scalar(1) - w) * (e.rg ? e.rg[i] : e.rg0);
+                    break;
+            }
         });
 }
 
@@ -681,13 +698,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                              ". Supported types:" + list);
 }
 
-#define VELA_INSTANTIATE_PATCH(T)                                                                  \
-    template class PatchField<T>;                                                                  \
-    template class MixedPatchField<T>;                                                             \
-    template void evaluateMixedBatch<T>(const FvContext&, const MixedEval<T>*, int, const T*, T*); \
-    template class EmptyPatchField<T>;                                                             \
-    template class SymmetryPatchField<T>;                                                          \
-    template class CoupledPatchField<T>;                                                           \
+#define VELA_INSTANTIATE_PATCH(T)                                                                   \
+    template class PatchField<T>;                                                                   \
+    template class MixedPatchField<T>;                                                              \
+    template void mixedBatch<T>(const FvContext&, const MixedEval<T>*, int, MixedOp, const T*, T*); \
+    template class EmptyPatchField<T>;                                                              \
+    template class SymmetryPatchField<T>;                                                           \
+    template class CoupledPatchField<T>;                                                            \
     template std::unique_ptr<PatchField<T>> makePatchField<T>(const FvContext&, label, const PatchFieldSpec<T>&);
 VELA_INSTANTIATE_PATCH(scalar)
 VELA_INSTANTIATE_PATCH(Vec3)
