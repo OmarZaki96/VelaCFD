@@ -848,8 +848,10 @@ struct GAMGHierarchy::Agglomerated {
     label offset = 0;  // global index of this process's first cell
     // This process's entries in gathering order: kind 0 diagonal (index =
     // cell), 1 face upper coefficient, 2 face lower coefficient (index =
-    // face), 3 interface entry (index = row entry k, value upper[e] * w).
+    // face), 3 interface entry (index = row entry k, value upper[e] * w,
+    // times the donor weight for an interpolated halo slot).
     std::vector<std::pair<int, label>> local;
+    std::vector<scalar> localWeight;  // donor weight of each local entry (1 unless interpolated)
     // Gathered entries (all processes, rank order): destination 0 diagonal,
     // 1 upper, 2 lower of the gathered matrix, and its index there.
     std::vector<std::pair<int, label>> dest;
@@ -1287,10 +1289,18 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     }
     if (N > maxDenseCoarsest) return false;  // same decision on every process
 
-    // Global index of the cell behind each halo slot: the halo exchange of
-    // the global indices of the own cells (exact in floating point).
+    // The cells behind each halo slot in global numbering: from the halo
+    // exchange's slot donors (interpolated AMI slots have several), else
+    // the halo exchange of the global indices of the own cells (exact in
+    // floating point).
+    std::vector<std::vector<std::pair<long long, scalar>>> slotDonors;
+    if (ad.nHalo() > 0 && ad.haloExchange()) {
+        std::vector<long long> gid(static_cast<std::size_t>(n));
+        for (label c = 0; c < n; ++c) gid[c] = offset + c;
+        slotDonors = ad.haloExchange()->slotDonors(gid);
+    }
     std::vector<scalar> haloIdx;
-    if (ad.nHalo() > 0) {
+    if (ad.nHalo() > 0 && slotDonors.empty()) {
         std::vector<scalar> gi(static_cast<std::size_t>(n));
         for (label c = 0; c < n; ++c) gi[c] = static_cast<scalar>(offset + c);
         Array<scalar> g(gi);
@@ -1317,8 +1327,14 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
                 const label e = ad.hostRowEntries()[k];
                 if (e < ad.nFaces()) continue;
                 const label j = ad.hostRowCols()[k];
+                const scalar v = up[e] * (rw.empty() ? scalar(1) : rw[k]);
+                if (j >= n && !slotDonors.empty()) {
+                    for (const auto& [g, w] : slotDonors.at(static_cast<std::size_t>(j - n)))
+                        add(offset + c, static_cast<label>(g), v * w);
+                    continue;
+                }
                 const label col = j < n ? offset + j : static_cast<label>(std::llround(haloIdx[j - n]));
-                add(offset + c, col, up[e] * (rw.empty() ? scalar(1) : rw[k]));
+                add(offset + c, col, v);
             }
         }
     }
@@ -1396,9 +1412,17 @@ void GAMGHierarchy::setupAgglomerated() {
             if (static_cast<int>(r) < me) G.offset += counts[r];
             G.N += counts[r];
         }
-        // Global index of the cell behind each halo slot (exact in floating point).
+        // The cells behind each halo slot in global numbering: the halo
+        // exchange's slot donors (interpolated AMI slots have several), else
+        // the global index of the cell behind it (exact in floating point).
+        std::vector<std::vector<std::pair<long long, scalar>>> slotDonors;
+        if (ad.nHalo() > 0 && ad.haloExchange()) {
+            std::vector<long long> gid(static_cast<std::size_t>(n));
+            for (label c = 0; c < n; ++c) gid[c] = G.offset + c;
+            slotDonors = ad.haloExchange()->slotDonors(gid);
+        }
         std::vector<scalar> haloIdx;
-        if (ad.nHalo() > 0) {
+        if (ad.nHalo() > 0 && slotDonors.empty()) {
             std::vector<scalar> gi(static_cast<std::size_t>(n));
             for (label c = 0; c < n; ++c) gi[c] = static_cast<scalar>(G.offset + c);
             Array<scalar> g(gi);
@@ -1426,13 +1450,14 @@ void GAMGHierarchy::setupAgglomerated() {
             ratio = sums[1] > 0 ? sums[0] / sums[1] : scalar(1);
         }
         std::vector<scalar> rc;  // (row, column, area weight) of each local entry, global numbering
-        auto add = [&](int kind, label index, label r, label c) {
+        auto add = [&](int kind, label index, label r, label c, scalar dw = 1) {
             G.local.emplace_back(kind, index);
+            G.localWeight.push_back(dw);
             rc.push_back(static_cast<scalar>(r));
             rc.push_back(static_cast<scalar>(c));
             scalar w = 0;
             if (areas && kind == 1) w = aggFaceAreas_[index];
-            if (areas && kind == 3) w = scalar(0.5) * ratio * std::abs(up0[ad.hostRowEntries()[index]]);
+            if (areas && kind == 3) w = scalar(0.5) * ratio * std::abs(up0[ad.hostRowEntries()[index]]) * dw;
             rc.push_back(w);
         };
         for (label c = 0; c < n; ++c) add(0, c, G.offset + c, G.offset + c);
@@ -1446,6 +1471,11 @@ void GAMGHierarchy::setupAgglomerated() {
                 for (label k = ad.hostRowOffsets()[c]; k < ad.hostRowOffsets()[c + 1]; ++k) {
                     if (ad.hostRowEntries()[k] < ad.nFaces()) continue;
                     const label j = ad.hostRowCols()[k];
+                    if (j >= n && !slotDonors.empty()) {
+                        for (const auto& [g, w] : slotDonors.at(static_cast<std::size_t>(j - n)))
+                            add(3, k, G.offset + c, static_cast<label>(g), w);
+                        continue;
+                    }
                     const label col = j < n ? G.offset + j : static_cast<label>(std::llround(haloIdx[j - n]));
                     add(3, k, G.offset + c, col);
                 }
@@ -1511,7 +1541,7 @@ void GAMGHierarchy::setupAgglomerated() {
                 v[i] = lo[idx];
                 break;
             default:
-                v[i] = up[ad.hostRowEntries()[idx]] * (rw.empty() ? scalar(1) : rw[idx]);
+                v[i] = up[ad.hostRowEntries()[idx]] * (rw.empty() ? scalar(1) : rw[idx]) * G.localWeight[i];
                 break;
         }
     }

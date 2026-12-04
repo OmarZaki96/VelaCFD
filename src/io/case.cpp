@@ -74,11 +74,20 @@ WriteOptions ControlDict::writeOptions() const {
     return o;
 }
 
+namespace {
+std::string& functionsOverride();
+}  // namespace
+
 ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
     ControlDict c;
     c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
+    if (!functionsOverride().empty()) {
+        Dictionary f = parseDictionary(functionsOverride(), "-func", po);
+        f.setSourceName("-func");
+        c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
+    }
     const Dictionary& d = c.dict;
     d.readIfPresent("application", c.application);
     d.readIfPresent("startFrom", c.startFrom);
@@ -154,6 +163,15 @@ std::string& startTimeOverride() {
 }  // namespace
 
 void setStartTimeOverride(const std::string& name) { startTimeOverride() = name; }
+
+namespace {
+std::string& functionsOverride() {
+    static std::string text;
+    return text;
+}
+}  // namespace
+
+void setFunctionsOverride(const std::string& entries) { functionsOverride() = entries; }
 
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     const auto times = listTimes(caseDir);

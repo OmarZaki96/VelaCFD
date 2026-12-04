@@ -65,6 +65,32 @@ touch "$c/GATE"
 (cd "$c" && decomposePar > log.decomposePar)
 echo "prepared $c"
 
+# The refined pipeCyclic tutorial with its cyclicAMI sides cut so that the
+# two halves are on different processors (1 2 1): every AMI donor is on the
+# other GPU (AmiHalo), with tight tolerances, 10 iterations, gated.
+newCase() { rm -rf "$2"; cp -r "$1" "$2"; chmod -R u+w "$2"; rm -rf "$2"/[1-9]* "$2"/log.* "$2"/processor*; }
+tight() {
+    local c=$1; shift
+    for k in "$@"; do
+        fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+}
+source "$(dirname "$0")/../../../tests/solvers/cyclic_cases.sh"
+c="$OUT/pipeCyclicAMI2"
+pipeCase "$c" cyclicAMI refine
+cat > "$c/system/decomposeParDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains 2;
+method simple;
+simpleCoeffs { n (1 2 1); delta 0.001; }
+DICT
+(cd "$c" && decomposePar > log.decomposePar)
+touch "$c/GATE"
+echo "prepared $c"
+
 # Timing cases (no gate): the tutorial mesh with every block's cell counts
 # in x and y multiplied by k (12225 k^2 cells: k=9 ~1M, k=16 ~3.1M, k=21
 # ~5.4M), decomposed in NPROCS slabs along x. SIZES lists the k values.

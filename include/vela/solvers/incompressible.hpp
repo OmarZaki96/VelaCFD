@@ -156,8 +156,28 @@ public:
     std::string num(double x) const;
 
 protected:
+    // Compressible solvers (vela/solvers/compressible.hpp) build on this
+    // set-up: with `compressible`, no transportProperties is read, the
+    // momentum transport is set up by the derived solver, and transient runs
+    // need no pressure reference (OpenFOAM pressureControl).
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         bool compressible);
+    // Compressible solvers: further scalar fields for function objects and
+    // boundary conditions (T, rho, ...).
+    virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Compressible solvers: the density and laminar dynamic viscosity the
+    // momentum transport models use, and fvm::ddt(rho, psi) for their
+    // equations (models::TransportServices).
+    virtual const fv::volScalarField* densityField() const { return nullptr; }
+    virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // Creates and validates the momentum transport model (the compressible
+    // solvers call it once their density exists).
+    void createTurbulence();
+
     class SolverServices;
     class FunctionObjectHost;
+    bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
     io::Case case_;
@@ -177,6 +197,8 @@ protected:
     std::unique_ptr<fv::surfaceScalarField> phi_;
     std::unique_ptr<models::TransportServices> services_;
     std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
+    std::unique_ptr<io::TransportProperties> transportProps_;
+    std::unique_ptr<io::TurbulenceProperties> turbulenceProps_;
     scalar nu_ = 0;
     bool nuIsField_ = false;  // generalised-Newtonian viscosity
     std::unique_ptr<fv::OptionsHost> optionsHost_;

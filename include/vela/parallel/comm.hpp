@@ -13,6 +13,7 @@
 // library's reduction tree and are identical on every rank and run to run.
 
 #include <cstddef>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -60,6 +61,23 @@ std::vector<long long> allGather(long long local);
 // Every rank's values concatenated in rank order (counts may differ);
 // counts, if given, receives each rank's count.
 std::vector<scalar> allGatherv(const std::vector<scalar>& local, std::vector<int>* counts = nullptr);
+// Every rank's bytes concatenated in rank order; byteCounts, if given,
+// receives each rank's byte count.
+std::vector<unsigned char> allGathervBytes(const void* local, std::size_t bytes,
+                                           std::vector<long long>* byteCounts = nullptr);
+// The same for a vector of any trivially copyable type (counts in elements).
+template <class T>
+std::vector<T> allGathervOf(const std::vector<T>& local, std::vector<int>* counts = nullptr) {
+    std::vector<long long> bc;
+    const std::vector<unsigned char> b = allGathervBytes(local.data(), local.size() * sizeof(T), &bc);
+    std::vector<T> all(b.size() / sizeof(T));
+    if (!b.empty()) std::memcpy(all.data(), b.data(), b.size());
+    if (counts) {
+        counts->clear();
+        for (long long c : bc) counts->push_back(static_cast<int>(c / static_cast<long long>(sizeof(T))));
+    }
+    return all;
+}
 // Broadcast from rank 0.
 void broadcast(std::string& s);
 void broadcastBytes(void* data, std::size_t bytes);

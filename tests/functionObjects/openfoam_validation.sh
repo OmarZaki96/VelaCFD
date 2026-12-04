@@ -139,6 +139,25 @@ fd -entry endTime -set 3 "$s/system/controlDict"
 fd -entry writeInterval -set 3 "$s/system/controlDict"
 (cd "$s" && blockMesh > log.blockMesh 2>&1 && simpleFoam > log.simpleFoam 2>&1) ||
     { echo "pitzDailyStart: simpleFoam failed"; tail "$s/log.simpleFoam"; exit 1; }
+# Zones for the cellZone/faceZone function objects: a block of cells, the
+# faces of one mesh plane, the same faces flipped (pointing away from the
+# cells downstream), and every face in a box (with processor faces in the
+# decomposed runs, which count once). Every case below copies this mesh.
+cat > "$s/system/topoSetDict" <<'TOPO'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name box1; type cellSet; action new; source boxToCell; sourceInfo { box (0.05 -0.03 -1) (0.15 0.03 1); } }
+    { name zone1; type cellZoneSet; action new; source setToCellZone; sourceInfo { set box1; } }
+    { name fs1; type faceSet; action new; source boxToFace; sourceInfo { box (0.10021 -0.03 -1) (0.10024 0.03 1); } }
+    { name fz1; type faceZoneSet; action new; source setToFaceZone; sourceInfo { faceSet fs1; } }
+    { name down; type cellSet; action new; source boxToCell; sourceInfo { box (0.10022 -1 -1) (1 1 1); } }
+    { name fz2; type faceZoneSet; action new; source setsToFaceZone; sourceInfo { faceSet fs1; cellSet down; } }
+    { name fs3; type faceSet; action new; source boxToFace; sourceInfo { box (0 -0.03 -1) (0.2 0.03 1); } }
+    { name fz3; type faceZoneSet; action new; source setToFaceZone; sourceInfo { faceSet fs3; } }
+);
+TOPO
+(cd "$s" && topoSet > log.topoSet 2>&1) || { echo "pitzDailyStart: topoSet failed"; tail "$s/log.topoSet"; exit 1; }
 
 c="$WORK/pitzDaily"
 newCase "$s" "$c"
@@ -151,7 +170,7 @@ fd -entry writeInterval -set 5 "$c/system/controlDict"
 scalarField "$c/0/s" 'inlet { type fixedValue; value uniform 1; }' \
     'outlet { type inletOutlet; inletValue uniform 0; value uniform 0; }' \
     'upperWall { type zeroGradient; }' 'lowerWall { type zeroGradient; }' 'frontAndBack { type empty; }'
-(cd "$c" && blockMesh > log.blockMesh 2>&1)
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1)
 smoothScalar "$c" 40 60
 setFunctions "$c" '
     forces1 { type forces; libs ("libforces.so"); patches (lowerWall); rho rhoInf; rhoInf 1.2; CofR (0.1 0 0); pRef 3; }
@@ -178,6 +197,32 @@ setFunctions "$c" '
     vorticity1 { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     Q1 { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     ens1 { type enstrophy; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    magU { type mag; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    magSqrU { type magSqr; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    compU { type components; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    gradp { type grad; libs ("libfieldFunctionObjects.so"); field p; writeControl writeTime; }
+    gradU { type grad; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    divphi { type div; libs ("libfieldFunctionObjects.so"); field phi; writeControl writeTime; }
+    lambda2 { type Lambda2; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    centres { type writeCellCentres; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    volumes { type writeCellVolumes; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    addpk { type add; libs ("libfieldFunctionObjects.so"); fields (p k); writeControl writeTime; }
+    subpk { type subtract; libs ("libfieldFunctionObjects.so"); fields (p k); result pmk; writeControl writeTime; }
+    turb { type turbulenceFields; libs ("libfieldFunctionObjects.so"); fields (k epsilon omega nuTilda nut nuEff R devReff L I); writeControl writeTime; }
+    vfvAvg { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation volAverage; fields (p U k mag(U)); writeFields false; }
+    vfvMax { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation max; fields (p U); writeFields false; }
+    vfvInt { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation volIntegrate; fields (k mag(U)); writeFields false; scaleFactor 3; }
+    vfvCoV { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation CoV; fields (k); writeFields false; }
+    vfvW { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType all; operation weightedVolAverage; weightField k; fields (p turbulenceProperties:L); writeFields false; }
+    vzAvg { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType cellZone; name zone1; operation volAverage; fields (p U k); writeFields false; }
+    vzMax { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType cellZone; name zone1; operation max; fields (p U); writeFields false; }
+    szSum { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz1; operation sum; fields (phi); writeFields false; }
+    szAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz1; operation areaAverage; fields (phi); writeFields false; }
+    szFlip { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz2; operation sum; fields (phi); writeFields false; }
+    szBox { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz3; operation sumMag; fields (phi); writeFields false; }
+    ssAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut1; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; } operation areaAverage; fields (p U); writeFields false; }
+    ssFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut2; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; } operation areaNormalIntegrate; fields (U); writeFields false; }
+    probesOps { type probes; libs ("libsampling.so"); fields (mag(U) turbulenceProperties:I Ux V); probeLocations ((0.01 0 0) (0.1 0.01 0)); }
     pStatic { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode static; rho rhoInf; rhoInf 1.2; result pStatic; }
     pTotal { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode total; rho rhoInf; rhoInf 1.2; pRef 2; result pTot; }
     pCoeff { type pressure; libs ("libfieldFunctionObjects.so"); writeControl writeTime; mode staticCoeff; rho rhoInf; rhoInf 1.2; UInf (10 0 0); pInf 0; result Cp; }
@@ -314,7 +359,13 @@ setFunctions "$c" '
 run pitzDaily simpleFoam velaSimple 10 yPlus wallShearStress
 echo "== pitzDaily volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" 1e-6 vorticity Q enstrophy \
-    pStatic pTot Cp "total(p)_coeff" || fail=1
+    pStatic pTot Cp "total(p)_coeff" "mag(U)" "magSqr(U)" Ux Uy "grad(p)" "grad(U)" C Cx Cy V "add(p,k)" pmk \
+    turbulenceProperties:k turbulenceProperties:epsilon turbulenceProperties:omega turbulenceProperties:nuTilda \
+    turbulenceProperties:nut turbulenceProperties:nuEff turbulenceProperties:R turbulenceProperties:devReff \
+    turbulenceProperties:L turbulenceProperties:I || fail=1
+# Lambda2 against OpenFOAM's grad(U) (the v1912 package's eigenvalue
+# solver is off in part of the cells); div(phi) is round-off on both sides.
+python3 "$HERE/check_field_ops.py" "$WORK/pitzDaily_vela/10" "$WORK/pitzDaily/10" || fail=1
 
 # --- -postProcess on the time directories OpenFOAM wrote ------------------------
 # Both codes run the function objects on the same stored fields (no solve):
@@ -342,6 +393,30 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pp}_vela" > "${pp}_vel
 else
     echo "  vela -postProcess failed"; tail "${pp}_vela/log.vela"; fail=1
 fi
+
+# --- -postProcess -func: function objects named on the command line ----------
+# OpenFOAM's "name(arguments)" calls (positional arguments are fields,
+# key=value entries), outputs named by the call without spaces.
+pf="$WORK/pitzDailyFunc"
+newCase "$WORK/pitzDaily" "$pf"
+mkdir -p "$pf/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$pf/10/"; done
+fd -entry functions -remove "$pf/system/controlDict" || true
+rm -rf "${pf}_vela" && cp -r "$pf" "${pf}_vela"
+funcs=('mag(U)' 'magSqr(U)' 'components(U)' 'grad(p)' 'add(p,k)' 'subtract(p, k)' vorticity Q enstrophy CourantNo
+    yPlus wallShearStress R staticPressure 'totalPressureIncompressible(rhoInf=1)' 'flowRatePatch(name=outlet)'
+    'flowRateFaceZone(name=fz2)' 'patchAverage(name=inlet, fields=(p U))' 'patchIntegrate(name=outlet, p)' cellMax
+    'cellMin(p,U)' minMaxMagnitude 'minMaxComponents(U)' writeCellVolumes)
+echo "== pitzDaily -postProcess -func (${#funcs[@]} calls)"
+for f in "${funcs[@]}"; do
+    (cd "$pf" && of simpleFoam -postProcess -latestTime -func "$f" > log.postProcess 2>&1) ||
+        { echo "pitzDailyFunc: simpleFoam -postProcess -func '$f' failed"; tail "$pf/log.postProcess"; exit 1; }
+    "$BUILD/vela" -strict -postProcess -latestTime -func "$f" -case "${pf}_vela" > "${pf}_vela/log.vela" 2>&1 ||
+        { echo "  vela -postProcess -func '$f' failed"; tail "${pf}_vela/log.vela"; fail=1; }
+done
+python3 "$HERE/compare_postprocessing.py" "${pf}_vela" "$pf" 1e-9 || fail=1
+python3 "$HERE/../solvers/compare_fields.py" "${pf}_vela/10" "$pf/10" 1e-9 Co Q Ux Uy Uz V 'add(p,k)' enstrophy \
+    'grad(p)' 'mag(U)' 'magSqr(U)' 'static(p)' 'subtract(p,k)' 'total(p)' turbulenceProperties:R vorticity \
+    wallShearStress yPlus || fail=1
 
 # --- decomposed pitzDaily: streamLine and cellPoint sampling across processors
 # Laminar (OpenFOAM v1912's decomposed k-epsilon is not decomposition
@@ -377,7 +452,21 @@ if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && comman
         fields (U p); trackForward true; lifeTime 400; trackLength 1e-3; cloud tracksFixed;
         seedSampleSet { type uniform; axis xyz; start (0.001 -0.02 0.0001); end (0.001 0.02 0.0001); nPoints 4; }
     }
-    probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }'
+    probesCP { type probes; libs ("libsampling.so"); interpolationScheme cellPoint; fields (p U); probeLocations ((0.01 0.001 0) (0.1 -0.01 0.0002) (0.2 0.02 -0.0003) (5 5 5)); }
+    vzAvg { type volFieldValue; libs ("libfieldFunctionObjects.so"); regionType cellZone; name zone1; operation volAverage; fields (p U); writeFields false; }
+    szFlip { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz2; operation sum; fields (phi); writeFields false; }
+    szBox { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType faceZone; name fz3; operation sumMag; fields (phi); writeFields false; }
+    cutsPar
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U);
+        surfaces
+        (
+            cutX { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; }
+            cutSlanted { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; }
+        );
+    }
+    ssAvg { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut1; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } interpolate false; } operation areaAverage; fields (p U); writeFields false; }
+    ssFlux { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType sampledSurface; name cut2; sampledSurfaceDict { type cuttingPlane; planeType pointAndNormal; pointAndNormalDict { point (0.2 0 0); normal (1 0.2 0); } interpolate false; regularise false; } operation areaNormalIntegrate; fields (U); writeFields false; }'
     for dec in "3_1_1 3" "2_2_1 4"; do
         read -r d n <<<"$dec"
         of="$WORK/pitzDailyParallel_${d}"
@@ -444,13 +533,15 @@ setFunctions "$c" '
         fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } );
     }
     Co1 { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    vortC { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    avgFO { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( vorticity { mean on; prime2Mean on; base time; } Co { mean on; prime2Mean off; base iteration; } ); }
     probesFO { type probes; libs ("libsampling.so"); fields (Co UMean pMean pPrime2Mean s); probeLocations ((0.05 0.05 0.005) (0.0125 0.0925 0.005)); }
     minMaxFO { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (UMean pMean s); }
     sfvMovingWall { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name movingWall; operation areaIntegrate; fields (p); writeFields false; }'
 run cavity pimpleFoam velaPimple 0.1 wallShearStress
 echo "== cavity volume fields of the function objects"
 python3 "$HERE/../solvers/compare_fields.py" "$WORK/cavity_vela/0.1" "$WORK/cavity/0.1" 1e-6 UMean pMean UPrime2Mean pPrime2Mean \
-    Co || fail=1
+    Co vorticityMean vorticityPrime2Mean CoMean || fail=1
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

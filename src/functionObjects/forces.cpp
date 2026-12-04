@@ -78,6 +78,10 @@ void integrateForces(const fv::FvView v, const Array<label>& faces, const scalar
 
 Forces::Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs)
     : FunctionObject(host, std::move(name), dict), coeffs_(coeffs) {
+    if (host.compressible())
+        io::refuse("functionObjects", std::string(coeffs ? "forceCoeffs" : "forces") +
+                                          " in a compressible solver is not implemented yet (it needs the density "
+                                          "and dynamic viscosity fields)");
     patches_ = selectPatches(dict.get<std::vector<std::string>>("patches"));
     pName_ = dict.getOrDefault<std::string>("p", "p");
     UName_ = dict.getOrDefault<std::string>("U", "U");

@@ -49,7 +49,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build VelaCFD (CUDA + MPI)
         run: |
-          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev libopenmpi-dev
+          apt-get update -qq && apt-get install -y -qq --no-install-recommends cmake g++ make zlib1g-dev libopenmpi-dev python3
           cmake -S . -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
             -DCMAKE_CUDA_ARCHITECTURES="80;86;89" -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
           grep -q "VELA_ENABLE_MPI" /opt/vela/build/CMakeCache.txt
