@@ -222,6 +222,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   kernel each instead of one per coefficient array (up to eight), and the
   remaining turbulence models (LaunderSharmaKE, kEpsilonPhitF, v2f) add
   their Sp/SuSp terms in place. Bit-identical.
+- Setting the pressure reference cell is one kernel instead of two values
+  copied to the host and back (two host waits per pressure solve in
+  closed domains). Bit-identical.
 - Gauss-Seidel sweeps read each component's still-iterating flag once per
   row instead of once per coefficient, and are specialised for one, two
   and three components. Bit-identical.
