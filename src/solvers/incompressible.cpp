@@ -283,7 +283,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const io::Dictionary& fvSol = case_.fvSolution();
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
-    if (p_->needReference() && !(compressible_ && algorithm_ != "SIMPLE")) {
+    // The buoyant solvers (p_rgh) set a reference level in both cases.
+    if (p_->needReference() && !(compressible_ && algorithm_ != "SIMPLE" && setup_.pressureName == "p")) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
         if (ad->found("pRefCell")) {

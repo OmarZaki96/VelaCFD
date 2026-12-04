@@ -26,6 +26,9 @@ const std::vector<io::UnreadRule> thermoRules = {
     // Comments and alternatives that tutorials keep in the file.
     {"mixture/specie/nMoles", L::quiet},
     {"mixture/specie/massFraction", L::quiet},
+    // pRef of the buoyant tutorials (hotRoom), which OpenFOAM v1912 does
+    // not read either.
+    {"pRef", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }

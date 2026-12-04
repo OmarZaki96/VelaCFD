@@ -1,97 +1,131 @@
-# Multi-region heat transfer: chtMultiRegionSimpleFoam and chtMultiRegionFoam
+# Buoyant flow with heat transfer
 
-`vela` runs `chtMultiRegionSimpleFoam` (steady) and `chtMultiRegionFoam`
-(transient) cases with `velaChtMultiRegionSimple` and `velaChtMultiRegion`.
-This first part covers **solid regions** and the coupling between regions;
-fluid regions need the buoyant (`p_rgh`) fluid solver and are refused by
-name (`fluidRegions`) until it lands.
+`vela` runs a case whose `system/controlDict` names
+`application buoyantBoussinesqSimpleFoam;` (steady, SIMPLE) or
+`application buoyantBoussinesqPimpleFoam;` (transient, PIMPLE) with
+VelaCFD's Boussinesq solvers (`src/solvers/boussinesq.cpp`). They cover
+buoyancy-driven, incompressible flow with heat transfer on a static mesh,
+as OpenFOAM v1912's solvers of the same names do. The algorithm follows
+OpenFOAM's published one; no OpenFOAM code is copied.
 
-```bash
-vela -case path/to/case                     # application chtMultiRegionFoam
-velaChtMultiRegionSimple -case path/to/case # direct entry point, same options
-```
+`application buoyantSimpleFoam;` and `application buoyantPimpleFoam;` run
+the compressible buoyant solvers (`src/solvers/buoyant.cpp`); see
+[below](#the-compressible-buoyant-solvers).
 
-## Case layout
+## What the Boussinesq solvers solve
 
-As OpenFOAM's multi-region cases (for example the `multiRegionHeater`
-tutorial after `splitMeshRegions -cellZones`):
+- **Density**: the kinematic density `rhok = 1 - beta (T - TRef)` drives
+  the buoyancy. `beta`, `TRef`, the laminar Prandtl number `Pr` and the
+  turbulent one `Prt` are read from `constant/transportProperties`,
+  besides `transportModel Newtonian` and `nu`.
+- **Pressure**: the solved pressure is `p_rgh = p - rhok g.h` (kinematic,
+  m^2/s^2). `g` comes from `constant/g`, the optional reference height from
+  `constant/hRef`. `p = p_rgh + rhok g.h` is written; when `p_rgh` has no
+  fixed level, `p` is shifted to `pRefValue` at `pRefCell` and `p_rgh`
+  follows.
+- **Momentum**: as `simpleFoam` / `pimpleFoam`, solved (when
+  `momentumPredictor` is on) against
+  `reconstruct((-ghf snGrad(rhok) - snGrad(p_rgh)) |Sf|)`.
+- **Temperature**: `ddt(T) + div(phi, T) - laplacian(alphaEff, T) ==
+  fvOptions(T)` with `alphaEff = nu/Pr + alphat` and `alphat = nut/Prt`,
+  relaxed with the `T` equation factor, solved after the momentum predictor
+  and before the pressure correction, as OpenFOAM does.
+- **Pressure correction**: the buoyancy flux
+  `phig = -rAUf ghf snGrad(rhok) |Sf|` joins `phiHbyA`; `fixedFluxPressure`
+  walls take the gradient that matches it; after the solve
+  `U = HbyA + rAU reconstruct((phig - flux)/rAUf)` with the flux of the
+  relaxed `p_rgh`. The transient solver adds `rAUf ddtCorr(U, phi)` and,
+  like OpenFOAM, does not call `adjustPhi`.
+- **Turbulence**: every incompressible RAS and LES model VelaCFD has, on the
+  laminar `nu` (no buoyancy production term, as in v1912's standard models).
+- **alphat walls**: `alphatJayatillekeWallFunction` (thermal law of the
+  wall, with the y+ of the `nut` wall function on the patch, or from the
+  wall shear otherwise); `calculated` and fixed-value patches.
 
-| File | Content |
-|---|---|
-| `constant/regionProperties` | `regions ( fluid () solid (heater leftSolid ...) );` |
-| `constant/<region>/polyMesh` | the region's mesh |
-| `constant/<region>/thermophysicalProperties` | `heSolidThermo` |
-| `<time>/<region>/T`, `p` | the region's fields (written back the same way) |
-| `system/<region>/fvSchemes`, `fvSolution` | the region's schemes, solvers (`h`, `hFinal`), `SIMPLE`/`PIMPLE` and relaxation |
-| `system/controlDict`, `system/fvSolution` | time control; `PIMPLE/nOuterCorrectors` (transient) |
+The p_rgh building blocks (gravity, `gh`/`ghf`, the momentum solve with the
+face force and the p_rgh corrector) are shared with `interFoam` in
+`src/solvers/p_rgh.cpp`, so the region solvers of multi-region cases can
+reuse them.
 
-Solid thermophysical model: `heSolidThermo` with `pureMixture`,
-`constIso` (`kappa`), `hConst` (`Cp`, `Hf`), `rhoConst` (`rho`) and
-`sensibleEnthalpy`.
+## The compressible buoyant solvers
 
-## Algorithm
+`buoyantSimpleFoam` (steady) and `buoyantPimpleFoam` (transient) are the
+rho solvers of [compressible.md](compressible.md) (thermophysical models,
+energy equation in h or e, continuity, RAS and LES turbulence with
+`alphat` wall functions) solving for `p_rgh = p - rho g.h` (Pa):
 
-Each iteration (steady) or outer corrector (transient) solves the solid
-regions in the order of the `solid` list, as OpenFOAM v1912:
+- **Fields**: `p` is read as the thermodynamic pressure and written; `rho`
+  always comes from the thermo (not read, not written), as in v1912.
+  At start-up `p_rgh = p - rho gh`; the transient solver shifts `p` to
+  `pRefValue` at `pRefCell` when `p_rgh` has no fixed level.
+- **Momentum**: `ddt(rho, U) + div(phi, U) + divDevRhoReff(U)`, relaxed,
+  solved (with `momentumPredictor`) against
+  `reconstruct((-ghf snGrad(rho) - snGrad(p_rgh)) |Sf|)`.
+- **Energy**: the rho solvers' equation with `rho (U.g)` on the right-hand
+  side (the steady form with `div(phi, K)` or `div(phi, Ekp)`).
+- **Pressure**: `phig = -rhorAUf ghf snGrad(rho) |Sf|`;
+  `phiHbyA = flux(rho HbyA)` (+ `rhorAUf ddtCorr(rho, U, phi)` in the
+  transient solver) + `phig`; `fixedFluxPressure` from the mass flux; then
+  - steady: `laplacian(rhorAUf, p_rgh) == div(phiHbyA)` with `adjustPhi`;
+    in a closed volume `p` takes its level from `pRefValue` (incompressible
+    equation of state) or from the initial mass; `rho = thermo.rho()`
+    relaxed with the `rho` field factor;
+  - transient: `ddt(rho) + psi correction(ddt(p_rgh)) + div(phiHbyA) -
+    laplacian(rhorAUf, p_rgh)`, `pressureControl` limits on `p`, the level
+    from the initial mass when `p_rgh` has no fixed level, `correctRho`,
+    the continuity equation and `dpdt`.
+  - `U = HbyA + rAU reconstruct((phig -+ flux)/rhorAUf)` with the flux of
+    the relaxed `p_rgh`.
+- **Time schemes**: Euler and backward (Crank-Nicolson and local time
+  stepping are refused for these solvers).
 
-- steady: `-laplacian(alpha, h) = 0`, relaxed with
-  `relaxationFactors/equations/h`;
-- transient: `ddt(rho, h) - laplacian(alpha, h) = 0` (Euler), with the
-  `hFinal` solver on the final outer corrector;
-- `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary;
-- then `T` from `h` and the `Min/max T` line.
+The building blocks (`BuoyantSolver::correctPressureBuoyant`,
+`addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
+continuity and turbulence steps) are public, so a fluid region of a
+multi-region solver can drive them in its own order.
 
-`alpha = kappa/Cp`. With `adjustTimeStep yes`, the time step follows the
-solid diffusion number (`maxDi`, default 10; `maxDeltaT`): the largest
-`deltaCoeffs^2 kappa/(rho Cp) deltaT` over a region's faces, including its
-boundary faces. The first step is reduced to reach `maxDi`; later steps grow
-by at most 20%.
+## Not supported yet
 
-## Coupling between regions
-
-Regions meet at `mappedWall` patches (`sampleMode nearestPatchFace`,
-`sampleRegion`, `samplePatch`, as `splitMeshRegions` writes them). Each
-face is matched once to the nearest face centre of the sample patch. The
-temperature condition
-`compressible::turbulentTemperatureCoupledBaffleMixed` (`Tnbr T`,
-`kappaMethod solidThermo`) is a mixed condition updated whenever the
-region's energy equation is assembled:
-
-- reference value: the temperature of the neighbour region's cell behind the
-  matched face;
-- reference gradient: 0;
-- value fraction: `nbrKDelta/(nbrKDelta + KDelta)`, `KDelta = kappa *
-  deltaCoeffs` on each side.
-
-The enthalpy takes the corresponding `mixedEnergy` condition. Regions solved
-later in an iteration see the temperatures the earlier ones just computed.
-
-## Not yet supported
-
-Refused by name until implemented: fluid regions; fvOptions in regions
-(heat sources, `interRegion` options); decomposed (`-parallel`) runs;
-`thicknessLayers`/`kappaLayers` (contact resistance) and radiation (`qr`)
-in the coupled condition (unread entries are reported); `kappaMethod`
-other than `solidThermo`; anisotropic solids; offsets between mapped
-patches; cyclic patches in regions; time schemes other than Euler.
+- Radiation (`constant/radiationProperties` with a model other than `none`
+  is refused), so the radiation tutorials (hotRadiationRoom,
+  thermocoupleTestCase, simpleCarSolarPanel) do not run.
+- `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
+- Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
+- Fluid regions of multi-region (CHT) cases (solid regions run, see
+  [multi-region.md](multi-region.md)) and baffles (circuitBoardCooling).
 
 ## Validation
 
-`tests/cht/cht_validation.sh` builds a multi-region case the way the
-`multiRegionHeater` tutorial is built (blockMesh, topoSet cell zones,
-`splitMeshRegions -cellZones`): three solids of conductivity 80, 8 and 20
-side by side, a 500 K wall under the heater and 300 K / 400 K ends. It runs
-OpenFOAM v1912 and `vela -strict` and compares T in every region:
+`tests/heatTransfer/openfoam_validation.sh <build-dir>` runs OpenFOAM v1912
+and `vela -strict` with tight linear-solver tolerances and compares U,
+p_rgh, p, T, phi, and alphat, nut and k, epsilon or omega where the case has
+them (gate: 1e-7 of the largest value for the Boussinesq solvers, 1e-6 for
+the compressible ones). Each case has a must-fail control with nu (mu)
+changed by 0.1%; determinism gates repeat hotRoomSimple and
+hotRoomCompressible with binary output and check that one ULP of nu (mu)
+changes the bytes.
 
-| Case | Solver | Max relative difference |
+The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
+pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour
+variant, so its iterates differ from OpenFOAM's at that level), which moves
+U by ~1e-8 per step; the h equation (h ~ 3e5 J/kg) amplifies flux
+differences of the same size. Their cases therefore run a few steps, and
+buoyantCavity starts from OpenFOAM's iteration 20: from rest, its first
+fluxes are pure round-off.
+
+| case | settings | max rel. difference |
 |---|---|---|
-| steadySolids (30 iterations, h relaxed 0.7) | chtMultiRegionSimpleFoam | 2e-12 |
-| transientSolids (40 steps of 50 s) | chtMultiRegionFoam | 2e-12 |
-| adaptiveSolids (`maxDi 2`, 128 steps) | chtMultiRegionFoam | 2e-12, identical time steps |
+| hotRoomSimple | buoyantBoussinesqSimpleFoam hotRoom, kEpsilon, Jayatilleke walls, 20 iterations | ~1e-12 |
+| hotRoomPimple | buoyantBoussinesqPimpleFoam hotRoom, PISO with 2 correctors, 20 steps | ~7e-10 |
+| hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
+| BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
+| buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
+| hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
+| hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
 
-Each comparison has a must-fail control (one region's conductivity x 1.001
-must fail), and a determinism gate runs the transient case twice with
-binary output (identical bytes) and once with a conductivity changed by one
-ULP (different bytes). The ctest `test_cht_multi_region` solves a
-two-material bar on any device and checks the exact piecewise-linear
-profile.
+`test_buoyant` (ctest, also run by the GPU workflow) checks a still fluid at
+the reference temperature (hydrostatic `p`), a heated square cavity (the
+convection cell, bounded T, bit-for-bit repeatability) and the steady
+solver on the same cavity; then the same for air with the compressible
+solvers (hydrostatic settling, the heated cavity with bit-for-bit
+repeatability, the steady solver's mass in the closed cavity).
