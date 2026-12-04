@@ -247,7 +247,9 @@ void testFieldFunctions() {
         "        lifeTime 1000; nSubCycle 2;\n"
         "        seedSampleSet { type cloud; axis x; points ((0.05 0.0525 0.005)); } }\n"
         "    sf { type surfaces; writeControl writeTime; surfaceFormat raw; fields (p);\n"
-        "        surfaces ( in { type patch; patches (inlet); } ); }\n");
+        "        surfaces ( in { type patch; patches (inlet); }\n"
+        "            cut { type plane; planeType pointAndNormal; triangulate false;\n"
+        "                pointAndNormalDict { point (0.52 0 0); normal (1 0 0); } } ); }\n");
     std::ostringstream log;
     solvers::SimpleSolver s(c, log);
     CHECK(s.run() == 0);
@@ -342,6 +344,18 @@ void testFieldFunctions() {
             CHECK(std::sscanf(rows.front().c_str(), "%lf %lf", &x, &pv) == 2);
             CHECK_NEAR(x, 0.05, 1e-6);
             CHECK_NEAR(pv, 0.95, 1e-3);
+        }
+    }
+    // Plane at x = 0.52 through the cells centred at x = 0.55: p = 0.45.
+    {
+        const auto cr = lines(pp + "sf/" + t + "/p_cut.raw");
+        CHECK(cr.size() > 2);
+        if (cr.size() > 2) {
+            CHECK(cr[0].rfind("# p  FACE_DATA ", 0) == 0);
+            double x = 0, y = 0, z = 0, pv = 0;
+            CHECK(std::sscanf(cr[2].c_str(), "%lf %lf %lf %lf", &x, &y, &z, &pv) == 4);
+            CHECK_NEAR(x, 0.52, 1e-6);
+            CHECK_NEAR(pv, 0.45, 1e-3);
         }
     }
     // Inlet patch: p = 1 on every face.

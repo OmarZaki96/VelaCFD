@@ -206,6 +206,15 @@ setFunctions "$c" '
             endsPts { type patch; patches (inlet outlet); interpolate true; }
         );
     }
+    surf3
+    {
+        type surfaces; libs ("libsampling.so"); writeControl writeTime; surfaceFormat raw; interpolationScheme cell; fields (p U);
+        surfaces
+        (
+            xPlane { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.1 0 0); normal (1 0 0); } triangulate false; }
+            slanted { type plane; planeType pointAndNormal; pointAndNormalDict { point (0.05 0.002 0.0001); normal (1 0.3 0.2); } triangulate false; }
+        );
+    }
     sets2
     {
         type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cellPoint; setFormat raw; fields (p U);
