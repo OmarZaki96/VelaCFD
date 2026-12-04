@@ -108,9 +108,19 @@ directly; otherwise they are staged through host memory.
 - `processorCyclic` patches (a cyclic split between processors) are
   coupled like processor patches; wall distance crosses them with the
   cyclic's translation. Rotational cyclics split between processors are
-  refused (`[processorCyclicRotational]`), and `cyclicAMI` patches must be
-  whole on one processor (`[cyclicAMI]`); for both, keep the faces together
-  with `preservePatches (<both halves>);` in `decomposeParDict`.
+  refused (`[processorCyclicRotational]`); keep their faces together with
+  `preservePatches (<both halves>);` in `decomposeParDict`.
+- `cyclicAMI` pairs may be split between processors in any way
+  (translational or rotational). The faces of both halves are gathered on
+  every process at start-up and the overlap weights are computed on the
+  whole pair, as in a serial run, so the results do not depend on the
+  decomposition. The ghost of a face is then a weighted sum of cells that
+  may live on any process: a separate halo (`AmiHalo`) sends each process
+  the donor values it needs, and the matrices see the ghost as a halo
+  column. GAMG coarsens it by mapping the donors through the
+  agglomeration, and the gathered coarsest solve expands it into one entry
+  per donor (`HaloExchange::slotDonors`). Wall distance crosses split
+  pairs by gathering the neighbour half's wall points.
 - Wall distance (meshWave, for k-omega SST, Spalart-Allmaras, LES/DES)
   crosses processor patches like OpenFOAM's FaceCellWave, iterating until
   no process has changes left.
@@ -126,8 +136,16 @@ cavity (pimpleFoam) on 4 (2x2) and 3 (1x3) processors, laminar pitzDaily
 (wall distance across processors) on 4, and the cyclic cases of
 `tests/solvers/cyclic_cases.sh` cut across their cyclics (processorCyclic
 patches): the periodic channel (pimpleFoam) on 4, the duct with k-epsilon
-on 2 and with k-omega SST on 4. Results agree
+on 2 and with k-omega SST on 4, the pipeCyclic tutorial with its
+rotational cyclicAMI sides (refined next to one side) with the two halves
+on different processors (2) and split along the pipe (3), and its k-omega
+SST variant on 4. Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
+Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
+and SST wall functions, split cyclics, the AMI pipe split along its axis)
+the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
+VelaCFD's serial run, since its wall distance next to an AMI deliberately
+differs from OpenFOAM's (docs/solvers.md).
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).

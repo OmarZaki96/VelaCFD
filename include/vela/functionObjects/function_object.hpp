@@ -219,6 +219,13 @@ private:
 // Names of the implemented function object types.
 std::vector<std::string> availableTypes();
 
+// The functions entry for a command-line call such as "mag(U)",
+// "flowRatePatch(name=outlet)" or "patchAverage(name=inlet, fields=(p U))"
+// (-postProcess -func): named by the call without whitespace, as OpenFOAM
+// names its output. Positional arguments are fields, key=value arguments
+// entries. Throws for malformed calls.
+std::string funcSpecDictionary(const std::string& spec);
+
 // Creates a function object of the given type; null if the type is unknown.
 std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, const std::string& name,
                                        const io::Dictionary& dict);

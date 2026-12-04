@@ -5,6 +5,7 @@
 // OpenFOAM v1912 kEpsilon, nutkWallFunction and epsilonWallFunction. All
 // field work runs in device kernels.
 #include <cmath>
+#include <memory>
 #include <stdexcept>
 
 #include "ras_util.hpp"
@@ -72,8 +73,47 @@ fv::volScalarField EddyViscosity::scaledDiffusivity(const std::string& name, sca
     return D;
 }
 
-fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D) const {
+void EddyViscosity::rhoScale(Array<scalar>& a) const {
+    const fv::volScalarField* rho = svc_.rho();
+    if (!rho) return;
+    const scalar* r = rho->internal().data();
+    scalar* p = a.data();
+    parallel_for(a.size(), VELA_LAMBDA(label c) { p[c] = r[c] * p[c]; });
+}
+
+fv::volScalarField EddyViscosity::divU() const {
+    const fv::volScalarField* rho = svc_.rho();
+    if (!rho) return fv::fvc::div(phi_);
+    // fvc::div(phi/fvc::interpolate(rho))
+    const fv::FvContext& ctx = nut_.context();
+    const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho);
+    fv::surfaceScalarField phiv(ctx, "phiv", scalar(0));
+    const fv::FvView v = ctx.view();
+    const scalar* ph = phi_.values().data();
+    const scalar* rf = rhof.values().data();
+    scalar* o = phiv.values().data();
+    parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / rf[f] : scalar(0); });
+    return fv::fvc::div(phiv);
+}
+
+fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const fv::volScalarField& D0) const {
     const std::string n = psi.name();
+    // Compressible: fvm::ddt(rho, psi) and laplacian(rho*D, psi).
+    const fv::volScalarField* rho = svc_.rho();
+    std::unique_ptr<fv::volScalarField> rhoD;
+    if (rho) {
+        rhoD = std::make_unique<fv::volScalarField>(D0.context(), "(rho*" + D0.name() + ")", scalar(0), "calculated");
+        const scalar* rc = rho->internal().data();
+        const scalar* rb = rho->boundary().data();
+        const scalar* dc = D0.internal().data();
+        const scalar* db = D0.boundary().data();
+        scalar* oc = rhoD->internal().data();
+        scalar* ob = rhoD->boundary().data();
+        parallel_for(D0.internal().size(), VELA_LAMBDA(label c) { oc[c] = rc[c] * dc[c]; });
+        parallel_for(D0.boundary().size(), VELA_LAMBDA(label b) { ob[b] = rb[b] * db[b]; });
+        rhoD->updateGhosts();
+    }
+    const fv::volScalarField& D = rho ? *rhoD : D0;
     const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
     const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
     // psi is fixed while its matrix is assembled: convection and the
@@ -81,8 +121,11 @@ fv::fvScalarMatrix EddyViscosity::transportMatrix(fv::volScalarField& psi, const
     const fv::fvc::GradReuse reuse({&psi});
     fv::fvScalarMatrix M = fv::fvm::div(phi_, psi, ds, gs);
     if (svc_.transient()) {
-        M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
-                          static_cast<scalar>(svc_.deltaT0()));
+        if (rho)
+            svc_.addRhoDdt(M, psi);
+        else
+            M += fv::fvm::ddt(psi, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                              static_cast<scalar>(svc_.deltaT0()));
     }
     M -= fv::fvm::laplacian(D, psi, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
                             schemes_.grad("grad(" + n + ")"));
@@ -432,6 +475,10 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
             if (epsData_.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
                 io::refuse("epsilonWallFunction",
                            "lowReCorrection on patch " + patches[i].name + " is not implemented (only off)");
+            // Older cases give Cmu, kappa and E here; v1912's
+            // epsilonWallFunction takes them from the nut wall function and
+            // never reads these entries.
+            for (const char* key : {"Cmu", "kappa", "E"}) epsData_.patches[i].dict.getOrDefault<double>(key, 0);
             epsWall[i] = true;
             epsWallPatches_.push_back(static_cast<label>(i));
         } else if (et.find("WallFunction") != std::string::npos) {
@@ -527,7 +574,7 @@ void KEpsilon::correct(bool finalIter) {
     const fv::FvView v = k_.context().view();
     const label nc = v.m.nCells;
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     Array<scalar> G(nc);
     // RNG k-epsilon: GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon
     // source directly, so the wall-function G does not reach it.
@@ -576,6 +623,10 @@ void KEpsilon::correct(bool finalIter) {
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * ei[c] / ki[c];
             });
+        // Compressible: alpha*rho*(...) sources.
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn += fv::fvm::SuSp(susp, epsilon_);
         eqn += fv::fvm::Sp(sp, epsilon_);
         eqn.addSource(su, 1);
@@ -595,6 +646,9 @@ void KEpsilon::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = ei[c] / ki[c];
             });
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(G);
         eqn += fv::fvm::SuSp(susp, k_);
         eqn += fv::fvm::Sp(sp, k_);
         eqn.addSource(G, 1);

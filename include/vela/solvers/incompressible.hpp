@@ -181,6 +181,15 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
+    // Compressible solvers: the density and laminar dynamic viscosity the
+    // momentum transport models use, and fvm::ddt(rho, psi) for their
+    // equations (models::TransportServices).
+    virtual const fv::volScalarField* densityField() const { return nullptr; }
+    virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // Creates and validates the momentum transport model (the compressible
+    // solvers call it once their density exists).
+    void createTurbulence();
 
     class SolverServices;
     class FunctionObjectHost;
@@ -205,6 +214,8 @@ protected:
     std::unique_ptr<fv::surfaceScalarField> phi_;
     std::unique_ptr<models::TransportServices> services_;
     std::unique_ptr<models::IncompressibleMomentumTransport> turbulence_;
+    std::unique_ptr<io::TransportProperties> transportProps_;
+    std::unique_ptr<io::TurbulenceProperties> turbulenceProps_;
     scalar nu_ = 0;
     bool nuIsField_ = false;  // generalised-Newtonian viscosity
     std::unique_ptr<fv::OptionsHost> optionsHost_;

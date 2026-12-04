@@ -45,8 +45,16 @@ struct Couplings {
     std::vector<label> donorOffsets;
     std::vector<label> donorCells;
     std::vector<scalar> donorWeights;
+    // The neighbour patch face of each donor (polyMesh face index), -1 for
+    // an AMI face below lowWeightCorrection (its own cell).
+    std::vector<label> donorFaces;
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
+
+    // Per mesh patch, cyclicAMI only: the translation t of the point map
+    // x -> R x + t taking the neighbour side's points onto this side (R the
+    // patch's transform, identity if none); empty when there is no AMI.
+    std::vector<Vec3> patchPointShift;
 
     // Per mesh patch: the neighbouring process of a processor patch, -1
     // otherwise (empty when there are no processor patches).
@@ -54,6 +62,21 @@ struct Couplings {
     // Per mesh patch: the message tag offset of a processor patch
     // (parallel::ProcessorPatch::tag), 0 otherwise or empty.
     std::vector<int> patchProcTag;
+
+    // cyclicAMI pairs split between processes (decomposed runs): their
+    // ghosts are halo ghosts (no donors here; parallel::AmiHalo fills
+    // them). For the wall-distance wave, the faces of both halves are
+    // numbered across all processes: all of patchA's faces in process order,
+    // then all of patchB's; donorFaces lists, per local face (patchA's,
+    // then patchB's), the global faces it overlaps (CSR in donorOffsets).
+    struct SplitAmi {
+        label patchA = -1, patchB = -1;
+        std::vector<label> facesA, facesB;  // faces per process
+        std::vector<label> donorOffsets{0};
+        std::vector<label> donorFaces;
+        std::vector<char> ownCell;  // per local face: below lowWeightCorrection
+    };
+    std::vector<SplitAmi> splitAmi;
 
     bool empty() const { return nGhosts == 0; }
     // True if any ghost has more than one donor or a weight other than 1.
@@ -66,6 +89,9 @@ struct Couplings {
 // Coupled patch types VelaCFD cannot handle are refused (io::refuse) by the
 // solvers before this is reached.
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry);
+// The same, leaving out the patches with skip[patch] set (patchGhostStart
+// -1; split cyclicAMI pairs are added by parallel::addSplitAmiCouplings).
+Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<char>& skip);
 
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);

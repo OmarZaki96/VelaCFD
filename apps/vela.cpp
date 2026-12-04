@@ -34,8 +34,8 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
-    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar)"},
-    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar)"},
+    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, kEpsilon, kOmegaSST)"},
+    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, kEpsilon, kOmegaSST)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar)"},
 };
 

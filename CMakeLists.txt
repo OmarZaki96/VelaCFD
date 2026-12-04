@@ -59,10 +59,12 @@ set(VELA_HOST_SOURCES
   src/io/case.cpp
   src/io/notices.cpp
   src/functionObjects/function_object.cpp
+  src/functionObjects/func_specs.cpp
   src/functionObjects/solver_info.cpp
   src/functionObjects/point_interpolation.cpp
   src/functionObjects/stream_line.cpp
   src/parallel/comm.cpp
+  src/parallel/split_ami.cpp
 )
 set(VELA_HOST_SOURCES ${VELA_HOST_SOURCES}
   src/linalg/ldu_addressing.cpp
@@ -130,6 +132,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_operations.cpp
   src/functionObjects/sets.cpp
   src/parallel/processor_patches.cpp
+  src/parallel/ami_halo.cpp
 )
 
 # Marks sources as CUDA when the CUDA backend is enabled.

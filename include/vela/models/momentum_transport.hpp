@@ -43,6 +43,13 @@ public:
     virtual void addSources(fv::fvScalarMatrix& /*eqn*/) {}
     virtual void constrain(fv::fvScalarMatrix& /*eqn*/) {}
     virtual void correctField(fv::volScalarField& /*psi*/) {}
+    // Compressible solvers (OpenFOAM compressible::momentumTransportModel):
+    // the density and the laminar dynamic viscosity (null when
+    // incompressible), and fvm::ddt(rho, psi) with the solver's density
+    // levels and psi's old-time levels, added to eqn.
+    virtual const fv::volScalarField* rho() const { return nullptr; }
+    virtual const fv::volScalarField* mu() const { return nullptr; }
+    virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
 };
 
 struct ModelContext {
@@ -88,7 +95,10 @@ public:
     // updates the nu field from the current velocity (OpenFOAM
     // laminarTransport.correct(), which the solvers call just before
     // turbulence->correct()). Nothing for a Newtonian fluid.
+    // Compressible: nu = mu/rho from the current density and viscosity
+    // (OpenFOAM compressible nu()).
     void correctViscosity();
+    bool compressible() const { return svc_.rho() != nullptr; }
     // The laminar viscosity field, or null for a constant nu().
     const fv::volScalarField* nuField() const { return nuField_.get(); }
     // Device pointers to its cell and boundary-face values (null for a
