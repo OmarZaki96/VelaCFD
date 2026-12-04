@@ -344,7 +344,7 @@ void testAmiWeights() {
             CHECK(cp.donorWeights[k] > 0);
             sum += cp.donorWeights[k];
         }
-        CHECK_NEAR(sum, 1, 1e-12);
+        CHECK_NEAR(sum, 1, tol(1e-12, 1e-6));
         if (cp.donorOffsets[g + 1] - cp.donorOffsets[g] > 1) ++multi;
         CHECK(cp.weight[g] > 0.3 && cp.weight[g] < 0.7);
     }

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -244,7 +245,8 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
     // face per bin.
     std::vector<std::vector<Vec3>> nbPoly(nb.size);
     std::vector<Box> nbBox(nb.size);
-    Box all{Vec3{1e300, 1e300, 1e300}, Vec3{-1e300, -1e300, -1e300}};
+    const scalar big = std::numeric_limits<scalar>::max();
+    Box all{Vec3{big, big, big}, Vec3{-big, -big, -big}};
     double meanSize = 0;
     for (label j = 0; j < nb.size; ++j) {
         for (const Vec3& x : facePoints(mesh, nb.start + j)) nbPoly[j].push_back(toThisSide(x));
