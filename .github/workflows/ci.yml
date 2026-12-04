@@ -16,6 +16,9 @@ jobs:
   cpu:
     name: CPU backend (${{ matrix.compiler }}, ${{ matrix.precision }})
     runs-on: ubuntu-24.04
+    # A hung runner once held a PR for four hours; a normal run takes
+    # well under this.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -114,6 +117,14 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/openfoam_validation.sh build "$RUNNER_TEMP/compressible"
+      - name: Density-based solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/rho_central_validation.sh build "$RUNNER_TEMP/rhoCentral"
+      - name: Multi-region solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/cht/cht_validation.sh build "$RUNNER_TEMP/cht"
       - name: Function object validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -126,6 +137,22 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/coded/openfoam_validation.sh build "$RUNNER_TEMP/coded"
+      - name: Two-phase (interFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/openfoam_validation.sh build "$RUNNER_TEMP/multiphase"
+      - name: Compressible two-phase (compressibleInterFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/compressible_openfoam_validation.sh build "$RUNNER_TEMP/compressibleMultiphase"
+      - name: Cavitation (interPhaseChangeFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/phase_change_openfoam_validation.sh build "$RUNNER_TEMP/phaseChange"
+      - name: Buoyant heat-transfer validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/heatTransfer/openfoam_validation.sh build "$RUNNER_TEMP/heatTransfer"
       - name: Decomposed-run validation against OpenFOAM -parallel
         run: |
           source /usr/share/openfoam/etc/bashrc || true

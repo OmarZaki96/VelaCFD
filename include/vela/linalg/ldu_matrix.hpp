@@ -80,6 +80,11 @@ class LduMatrix {
 public:
     LduMatrix() = default;
     explicit LduMatrix(const LduAddressing& addr);
+    // Allocates without zeroing: the caller sets every diag() and upper()
+    // entry before reading them (lets FvMatrix zero all its arrays in one
+    // kernel).
+    struct Unset {};
+    LduMatrix(const LduAddressing& addr, Unset);
 
     LduMatrix(LduMatrix&&) noexcept = default;
     LduMatrix& operator=(LduMatrix&&) noexcept = default;

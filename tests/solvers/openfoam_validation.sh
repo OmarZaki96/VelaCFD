@@ -77,19 +77,17 @@ fd -entry solvers/UFinal -add '{ solver smoothSolver; smoother symGaussSeidel; t
 tight "$c" p pFinal U UFinal
 cases+=("cavity pimpleFoam velaPimple 0.5 U p phi")
 
-# Same cavity with CrankNicolson 0.9. The ddt term matches OpenFOAM exactly,
-# but the ddtCorr flux term is an approximation (reported as such), so this
-# case has a looser tolerance (2e-3) and its control changes nu by 1%.
+# Same cavity with CrankNicolson 0.9: the ddt terms and the ddtCorr flux
+# correction (with its off-centred history, advanced every corrector) match
+# OpenFOAM.
 cCN="$WORK/cavityCrankNicolson"
 newCase "$c" "$cCN"
 fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCN/system/fvSchemes"
-# Compared at t = 0.05 (10 steps), while the flow still develops: by t = 0.5
-# it is nearly steady and the ddtCorr difference is no longer visible.
+# Compared at t = 0.05 (10 steps), while the flow still develops and the
+# Crank-Nicolson history terms are large.
 fd -entry endTime -set 0.05 "$cCN/system/controlDict"
 fd -entry writeInterval -set 10 "$cCN/system/controlDict"
 cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
-tolerance[cavityCrankNicolson]=2e-3
-controlNu[cavityCrankNicolson]=1.01
 
 # Same cavity with backward ddt, PIMPLE outer correctors, SIMPLEC,
 # relaxation, linearUpwind and an adjustable time step.
@@ -137,8 +135,8 @@ for m in kEpsilon kOmegaSST; do
     cases+=("cavityRAS_$m pimpleFoam velaPimple 0.1 U p phi $flds")
 done
 
-# airFoil2D (Spalart-Allmaras) with freestreamVelocity on the far field.
-# The pressure uses plain conditions (freestreamPressure is approximated).
+# airFoil2D (Spalart-Allmaras) with the tutorial's freestreamVelocity and
+# freestreamPressure far field.
 # renumberMesh puts the tutorial mesh's faces in upper-triangular order.
 c2a="$WORK/airFoil2D"
 newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
@@ -146,8 +144,6 @@ newCase "$TUT/incompressible/simpleFoam/airFoil2D" "$c2a"
 fd -entry endTime -set 10 "$c2a/system/controlDict"
 fd -entry writeInterval -set 10 "$c2a/system/controlDict"
 tight "$c2a" p U nuTilda
-bc "$c2a" p inlet "type zeroGradient;"
-bc "$c2a" p outlet "type fixedValue; value uniform 0;"
 cases+=("airFoil2D simpleFoam velaSimple 10 U p phi nuTilda")
 
 # pitzDaily, laminar at nu = 1e-3 (steady), tutorial schemes and SIMPLEC.

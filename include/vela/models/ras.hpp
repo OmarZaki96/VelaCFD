@@ -163,6 +163,11 @@ public:
     // All nut wall functions (OpenFOAM's evaluation in
     // nut.correctBoundaryConditions()). Needs wall_ to be set up.
     void nutWallFunctions(const fv::volScalarField& k);
+    // OpenFOAM nutWallFunction::yPlus() of the nut wall function on patch
+    // patchi, written to out[b] for the patch's boundary faces b (device
+    // pointer, boundary-face numbering). False (nothing written) when the
+    // patch has no nut wall function. Call after the nut update.
+    bool wallFunctionYPlus(label patchi, scalar* out) const;
 
 protected:
     io::FieldData nutData_;

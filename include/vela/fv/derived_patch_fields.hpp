@@ -23,14 +23,60 @@ namespace vela::fv {
 // Keywords: p0 (uniform or per face), U (default U), phi (default phi).
 class TotalPressurePatchField : public MixedPatchField<scalar> {
 public:
-    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    // uniform: uniformTotalPressure, p0 a Function1 of time.
+    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                            bool uniform = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
+    // Pressure in Pa (variable-density solvers such as interFoam):
+    // p0 - 0.5 rho |U|^2 on inflow, rho from the field named by the
+    // condition's `rho` entry (default rho). OpenFOAM selects this form
+    // from the field's dimensions; the solver calls it for such fields.
+    void useDensity();
+    const std::string& rhoName() const { return rhoName_; }
 
 private:
     Array<scalar> p0_;
-    std::string UName_, phiName_;
+    std::unique_ptr<Function1<scalar>> p0Fn_;  // uniformTotalPressure
+    std::string UName_, phiName_, rhoName_, psiName_;
+    scalar gamma_ = 1;
+    bool density_ = false;
+};
+
+// constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
+// condition on the phase fraction whose gradient is set by the interface
+// calculation so that the interface meets the wall at theta0 (degrees). The
+// `limit` keyword bounds the result: none, gradient (the face value stays
+// in [0, 1]), zeroGradient, or alpha (the face value is clipped to [0, 1]).
+//
+// timeVaryingAlphaContactAngle: the angle goes linearly from thetaT0 at t0
+// to thetaTe at te (constant outside). dynamicAlphaContactAngle: theta0 +
+// (thetaA - thetaR) tanh(u/uTheta), where u is the velocity of the cell
+// relative to the wall, along the wall, resolved in the direction of the
+// interface normal projected onto the wall.
+class AlphaContactAnglePatchField : public MixedPatchField<scalar> {
+public:
+    enum class Limit { none, gradient, zeroGradient, alpha };
+    enum class Model { constant, timeVarying, dynamic };
+    AlphaContactAnglePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    void evaluate(const scalar* internal, scalar* boundary) const override;
+    Model model() const { return model_; }
+    // The angle in degrees at time t for the constant and time-varying
+    // models (the dynamic model's static angle theta0).
+    scalar theta0(double t = 0) const;
+    // dynamicAlphaContactAngle coefficients.
+    scalar uTheta() const { return uTheta_; }
+    scalar thetaA() const { return thetaA_; }
+    scalar thetaR() const { return thetaR_; }
+    Limit limit() const { return limit_; }
+
+private:
+    Model model_ = Model::constant;
+    scalar theta0_ = 90;
+    scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
+    scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
+    Limit limit_ = Limit::none;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
@@ -41,13 +87,13 @@ class PressureInletOutletVelocityPatchField : public PatchField<Vec3> {
 public:
     PressureInletOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
     std::string type() const override { return "pressureInletOutletVelocity"; }
+    // As OpenFOAM's directionMixed base: counts as fixing the value (flux
+    // correction coupling, pressure reference decisions).
+    bool fixesValue() const override { return true; }
     bool initialValueFromFile() const override { return false; }
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
-    // As OpenFOAM's directionMixed: counts as fixing the value (no ddtCorr
-    // on its faces), although it accepts assignment.
-    bool fixesValue() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
     void valueInternalCoeffs(Vec3* out) const override;
@@ -67,21 +113,33 @@ private:
 };
 
 // flowRateInletVelocity: velocity normal to the patch giving the flow rate
-// volumetricFlowRate (or massFlowRate / rhoInlet), a Function1 of time.
+// volumetricFlowRate or massFlowRate, a Function1 of time; the density is
+// the registered rho field (compressible solvers) or else rhoInlet.
 // Uniform profile, or with extrapolateProfile the profile of the adjacent
 // cells (tangential part kept, reverse flow removed, normal part scaled or
 // offset to the flow rate).
 class FlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
-    bool updateOnConstruction() const override { return extrapolate_; }
+    bool updateOnConstruction() const override { return extrapolate_ && !deferred_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // A mass flow rate: a solver whose density field is registered after the
+    // velocity updates the condition again once it is.
+    bool massFlow() const { return mass_; }
 
     // Public for nvcc: the state used by the update kernels.
     std::unique_ptr<Function1<scalar>> flowRate_;
-    scalar rho_ = 1;  // 1 for volumetric flow rate, rhoInlet for mass flow rate
+    bool mass_ = false;  // massFlowRate (with a density)
+    std::string rhoName_ = "rho";
+    scalar rhoInlet_ = -1;  // constant density when no rho field is registered
+    bool deferred_ = false;
     bool extrapolate_ = false;
     scalar area_ = 0;
+
+private:
+    bool hasDensityField() const;        // mass flow rate with a registered density
+    const scalar* densityField() const;  // face density, null when none
+    scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
 // surfaceNormalFixedValue: U = refValue * n (outward normal, so negative

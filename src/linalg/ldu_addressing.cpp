@@ -265,6 +265,13 @@ const Coloring& LduAddressing::coloring() const {
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
         col->ellSrc.assign(ellSrc);
+        std::vector<label> position(nCells_);
+        for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
+        for (label q = 0; q < nEll; ++q) {
+            if (ellSrc[q] >= 0 && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+        }
+        col->position.assign(position);
+        col->ellPosCols.assign(ellCols);
         coloring_ = std::move(col);
     }
     return *coloring_;

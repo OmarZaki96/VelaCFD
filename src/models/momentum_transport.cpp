@@ -42,7 +42,7 @@ IncompressibleMomentumTransport::IncompressibleMomentumTransport(const ModelCont
         viscosity_ = std::make_unique<ViscosityModel>(*mc.transport);
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", mc.nu, "calculated");
         viscosity_->correct(U_, schemes_, *nuField_);
-    } else if (svc_.rho()) {
+    } else if (svc_.rho() || svc_.laminarNu()) {
         nuField_ = std::make_unique<fv::volScalarField>(mc.U.context(), "nu", scalar(0), "calculated");
         correctViscosity();
     }
@@ -52,6 +52,12 @@ IncompressibleMomentumTransport::~IncompressibleMomentumTransport() = default;
 
 void IncompressibleMomentumTransport::correctViscosity() {
     if (viscosity_) viscosity_->correct(U_, schemes_, *nuField_);
+    if (const fv::volScalarField* nu = svc_.laminarNu()) {
+        nuField_->internal() = nu->internal().clone();
+        nuField_->boundary() = nu->boundary().clone();
+        nuField_->updateGhosts();
+        return;
+    }
     if (const fv::volScalarField* rho = svc_.rho()) {
         const fv::volScalarField& mu = *svc_.mu();
         const scalar* rc = rho->internal().data();
@@ -84,9 +90,10 @@ fv::fvVectorMatrix IncompressibleMomentumTransport::divDevReff(fv::volVectorFiel
     const fv::volTensorField& gradU = *gradUp;
 
     // Stress tensor field nuEff*dev2(T(grad(U))) with boundary values.
-    fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", Tensor{}, "calculated");
+    // Every value is set below (empty-patch faces are never read).
+    fv::volTensorField tau(U.context(), "(nuEff*dev2(T(grad(U))))", fv::volTensorField::Unset{}, "calculated");
     {
-        const label nc = U.context().nCells(), nb = U.context().nBoundaryFaces();
+        const label nc = U.context().nCells(), nb = U.context().view().nActiveBoundaryFaces;
         const scalar* nui = nuEff.internal().data();
         const scalar* nub = nuEff.boundary().data();
         const Tensor* gi = gradU.internal().data();
@@ -117,14 +124,36 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");
     }
+    {
+        // Cmu of the model's coefficient dictionary, after OpenFOAM's
+        // lookupOrAddToDict defaults (turbulentMixingLength* inlets).
+        double Cmu = props.model == "RNGkEpsilon"                             ? 0.0845
+                     : props.model == "v2f" || props.model == "kEpsilonPhitF" ? 0.22
+                                                                              : 0.09;
+        Cmu = props.coeffs.getOrDefault<double>("Cmu", Cmu);
+        mc.U.context().registry().setTurbulenceCmu(Cmu);
+    }
     if (props.simulationType == "laminar" || !props.turbulence) {
         return std::make_unique<LaminarStokes>(mc);
     }
-    if (mc.services.rho() &&
-        (props.simulationType != "RAS" || (props.model != "kEpsilon" && props.model != "kOmegaSST"))) {
-        io::refuse("compressibleTurbulence", props.file + ": " + props.simulationType + " model " + props.model +
-                                                 " with compressible flow is not implemented yet (RAS kEpsilon "
-                                                 "and kOmegaSST are)");
+    if (mc.services.rho()) {
+        static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
+                                         "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",
+                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM"};
+        bool found = false;
+        for (const char* m : ok) found = found || props.model == m;
+        static const char* const les[] = {
+            "Smagorinsky",          "WALE",         "kEqn",          "SpalartAllmarasDES", "SpalartAllmarasDDES",
+            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES"};
+        bool foundLes = false;
+        for (const char* m : les) foundLes = foundLes || props.model == m;
+        if (!(props.simulationType == "RAS" && found) && !(props.simulationType == "LES" && foundLes))
+            io::refuse("compressibleTurbulence",
+                       props.file + ": " + props.simulationType + " model " + props.model +
+                           " with compressible flow is not implemented yet (the RAS models kEpsilon, RNGkEpsilon, "
+                           "realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
+                           "kOmegaSSTLM and SpalartAllmaras, and the LES models Smagorinsky, WALE, kEqn and the "
+                           "Spalart-Allmaras and k-omega SST DES variants are)");
     }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +

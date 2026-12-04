@@ -68,8 +68,7 @@ Boundary conditions and schemes:
   `turbulentMixingLengthDissipationRateInlet` and
   `turbulentMixingLengthFrequencyInlet`.
 - `vanAlbada` and the `V` (vector-limited) forms of the limited schemes;
-  `CrankNicolson` time stepping (its pressure flux correction is
-  approximated).
+  `CrankNicolson` time stepping.
 
 Function objects (`functions` in `controlDict`, written to `postProcessing/`
 in OpenFOAM's format): `forces`, `forceCoeffs`, `scalarTransport`,
@@ -123,21 +122,43 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 ## 0.5: two-phase flow (VOF)
 
-- `interFoam` cases: MULES and semi-implicit MULES, alpha sub-cycling, local
-  time stepping, contact angle, surface tension.
+- Done: laminar `interFoam` cases with MULES and semi-implicit MULES, alpha
+  sub-cycling, interface compression, surface tension and `p_rgh` with
+  gravity, validated against OpenFOAM on damBreak (see multiphase.md).
+- Done: contact angle (`constantAlphaContactAngle`), turbulence in
+  two-phase cases, local time stepping, and fvOptions.
+- Done: local time stepping with turbulence, and decomposed two-phase runs.
+- Done: laminar `compressibleInterFoam` cases (per-phase thermo with
+  `perfectFluid` and `rPolynomial` liquids, temperature equation,
+  compressible `p_rgh`), validated against OpenFOAM on depthCharge2D/3D.
+- Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
+  cavitation), validated against OpenFOAM on a boiling-tank case (the
+  cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
+- Next: `multiphaseInterFoam`; turbulence, fvOptions and `transonic` for
+  `compressibleInterFoam`.
+- Next: MRF (needs a working reference: OpenFOAM v1912's
+  interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
 - Mesh motion: solid-body and six-degree-of-freedom motion,
   `displacementLaplacian`, adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
 
-- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes), JANAF
-  thermodynamics, local time stepping.
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): laminar and
+  inviscid done; next turbulence, fvOptions, wedge and `waveTransmissive`
+  patches, JANAF thermodynamics, local time stepping.
 
 ## Later
 
-- Heat transfer and buoyancy (`buoyantSimpleFoam`, `buoyantPimpleFoam`,
-  Boussinesq variants).
+- Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
+  and the Boussinesq variants are done (see
+  [heat-transfer.md](heat-transfer.md)); next radiation,
+  `nutUWallFunction` and `lumpedMassWallTemperature`.
+- Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
+  `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
+  and fluid regions, their coupling (with contact-resistance layers) and
+  their fvOptions (heat sources, Joule heating) done; next the
+  `interRegion` fvOptions, decomposed runs, radiation.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver

@@ -1,0 +1,570 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// rhoCentralFoam equivalent: density-based solver with the central-upwind
+// (Kurganov) and central (Tadmor) flux schemes. Written from Greenshields,
+// Weller, Gasparini and Reese, "Implementation of semi-discrete,
+// non-staggered central schemes in a colocated, polyhedral, finite volume
+// framework, for high-speed viscous flows", IJNMF 63 (2010) 1-21, and
+// checked against OpenFOAM v1912 (tests/compressible/rho_central_validation.sh).
+#include "vela/solvers/rho_central.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <ostream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
+
+namespace vela::solvers {
+
+using thermo::ThermoProperties;
+
+// Face states of one step (OpenFOAM's *_pos / *_neg fields).
+struct RhoCentralSolver::FaceStates {
+    Array<scalar> rhoP, rhoN, pP, pN, eP, eN;
+    Array<Vec3> UP, UN, rhoUP, rhoUN;
+    Array<scalar> aPos, aNeg, aSf, amaxSf, aphivP, aphivN;
+};
+
+namespace {
+
+fv::volScalarField calcField(const fv::FvContext& ctx, const std::string& name) {
+    return fv::volScalarField(ctx, name, scalar(0), "calculated");
+}
+
+// rPsi = 1/psi and c = sqrt(Cp/Cv*rPsi) on cells and boundary faces.
+void soundSpeedKernel(label n, const scalar* psi, const scalar* p, const scalar* T, ThermoProperties tp, scalar* rPsi,
+                      scalar* c) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar r = scalar(1) / psi[i];
+            rPsi[i] = r;
+            c[i] = std::sqrt(tp.Cp(p[i], T[i]) / tp.Cv(p[i], T[i]) * r);
+        });
+}
+
+// Wave speeds and flux weights on every face (zero on empty faces).
+void waveSpeedKernel(const fv::FvView v, label nf, bool kurganov, const scalar* rhoP, const scalar* rhoN,
+                     const Vec3* rhoUP, const Vec3* rhoUN, const scalar* rPsiP, const scalar* rPsiN, const scalar* cP,
+                     const scalar* cN, Vec3* UP, Vec3* UN, scalar* pP, scalar* pN, scalar* aPos, scalar* aNeg,
+                     scalar* aSf, scalar* amaxSf, scalar* aphivP, scalar* aphivN) {
+    parallel_for(
+        nf, VELA_LAMBDA(label f) {
+            if (v.active(f) <= 0) {
+                UP[f] = UN[f] = Vec3{0, 0, 0};
+                pP[f] = pN[f] = aPos[f] = aNeg[f] = aSf[f] = amaxSf[f] = aphivP[f] = aphivN[f] = 0;
+                return;
+            }
+            const Vec3 Sf = v.m.Sf[f];
+            const scalar magSf = v.m.magSf[f];
+            const Vec3 up = rhoUP[f] / rhoP[f];
+            const Vec3 un = rhoUN[f] / rhoN[f];
+            UP[f] = up;
+            UN[f] = un;
+            pP[f] = rhoP[f] * rPsiP[f];
+            pN[f] = rhoN[f] * rPsiN[f];
+            scalar phivP = dot(up, Sf);
+            scalar phivN = dot(un, Sf);
+            const scalar cSfP = cP[f] * magSf;
+            const scalar cSfN = cN[f] * magSf;
+            const scalar ap = std::max(std::max(phivP + cSfP, phivN + cSfN), scalar(0));
+            const scalar am = std::min(std::min(phivP - cSfP, phivN - cSfN), scalar(0));
+            scalar aP = ap / (ap - am);
+            const scalar amax = std::max(std::abs(am), std::abs(ap));
+            scalar as = am * aP;
+            if (!kurganov) {
+                as = scalar(-0.5) * amax;
+                aP = scalar(0.5);
+            }
+            const scalar aN = scalar(1) - aP;
+            phivP *= aP;
+            phivN *= aN;
+            aPos[f] = aP;
+            aNeg[f] = aN;
+            aSf[f] = as;
+            aphivP[f] = phivP - as;
+            aphivN[f] = phivN + as;
+            // For the Courant number: the largest flux speeds of the
+            // central scheme (amaxSf reused, as rhoCentralFoam).
+            amaxSf[f] = std::max(std::abs(phivP - as), std::abs(phivN + as));
+        });
+}
+
+// Mass, momentum and energy fluxes.
+void fluxKernel(const fv::FvView v, label nf, const RhoCentralSolver::FaceStates& s, scalar* phi, Vec3* phiUp,
+                scalar* phiEp) {
+    const scalar *rhoP = s.rhoP.data(), *rhoN = s.rhoN.data(), *pP = s.pP.data(), *pN = s.pN.data();
+    const scalar *eP = s.eP.data(), *eN = s.eN.data();
+    const Vec3 *UP = s.UP.data(), *UN = s.UN.data(), *rhoUP = s.rhoUP.data(), *rhoUN = s.rhoUN.data();
+    const scalar *aP = s.aPos.data(), *aN = s.aNeg.data(), *aSf = s.aSf.data();
+    const scalar *avP = s.aphivP.data(), *avN = s.aphivN.data();
+    parallel_for(
+        nf, VELA_LAMBDA(label f) {
+            if (v.active(f) <= 0) {
+                phi[f] = 0;
+                phiUp[f] = Vec3{0, 0, 0};
+                phiEp[f] = 0;
+                return;
+            }
+            phi[f] = avP[f] * rhoP[f] + avN[f] * rhoN[f];
+            phiUp[f] = (avP[f] * rhoUP[f] + avN[f] * rhoUN[f]) + (aP[f] * pP[f] + aN[f] * pN[f]) * v.m.Sf[f];
+            phiEp[f] = avP[f] * (rhoP[f] * (eP[f] + scalar(0.5) * magSqr(UP[f])) + pP[f]) +
+                       avN[f] * (rhoN[f] * (eN[f] + scalar(0.5) * magSqr(UN[f])) + pN[f]) + aSf[f] * pP[f] -
+                       aSf[f] * pN[f];
+        });
+}
+
+// Per-cell sum of amaxSf over the cell's faces (fvc::surfaceSum).
+void faceSumKernel(const FvMeshView m, const scalar* a, scalar* out) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            scalar s = 0;
+            for (label q = m.cellFaceOffsets[c]; q < m.cellFaceOffsets[c + 1]; ++q) s += a[m.cellFaces[q]];
+            out[c] = s;
+        });
+}
+
+// Explicit update of a conserved cell value: solve(ddt(x) + div(flux) [- div(extra)])
+// with the diagonal solver, as OpenFOAM's Euler fvMatrix: diag = V/dt,
+// source = x0*V/dt - V*div(flux) [+ V*div(extra)].
+// + V*div(extra) for the energy (sigmaDotU); nothing for vectors.
+VELA_HD inline void addExtra(scalar& src, scalar V, const scalar* extra, label c) {
+    if (extra) src = src + V * (extra[c] / V);
+}
+VELA_HD inline void addExtra(Vec3&, scalar, const scalar*, label) {}
+
+// Largest value of a cell array on this rank (-1 when empty).
+scalar localMax(label n, const scalar* x) {
+    return parallel_max<scalar>(n, VELA_LAMBDA(label c) { return x[c]; }, scalar(-1));
+}
+
+template <class T>
+void explicitUpdateKernel(const FvMeshView m, scalar rDt, const T* x0, const T* sum, const scalar* sumExtra, T* x) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            T src = rDt * x0[c] * V - V * (sum[c] / V);
+            addExtra(src, V, sumExtra, c);
+            x[c] = src / (rDt * V);
+        });
+}
+
+// U = rhoU/rho (cells).
+void velocityKernel(label n, const Vec3* rhoU, const scalar* rho, Vec3* U) {
+    parallel_for(n, VELA_LAMBDA(label c) { U[c] = rhoU[c] / rho[c]; });
+}
+
+// rhoU = rho*U on boundary faces (and cells with `cells`).
+void rhoUKernel(label n, const scalar* rho, const Vec3* U, Vec3* rhoU) {
+    parallel_for(n, VELA_LAMBDA(label i) { rhoU[i] = rho[i] * U[i]; });
+}
+
+// rhoE = rho*(e + 0.5|U|^2).
+void rhoEKernel(label n, const scalar* rho, const scalar* e, const Vec3* U, scalar* rhoE) {
+    parallel_for(n, VELA_LAMBDA(label i) { rhoE[i] = rho[i] * (e[i] + scalar(0.5) * magSqr(U[i])); });
+}
+
+// e = rhoE/rho - 0.5|U|^2 (cells).
+void internalEnergyKernel(label n, const scalar* rhoE, const scalar* rho, const Vec3* U, scalar* e) {
+    parallel_for(n, VELA_LAMBDA(label c) { e[c] = rhoE[c] / rho[c] - scalar(0.5) * magSqr(U[c]); });
+}
+
+// p = rho/psi (cells).
+void pressureKernel(label n, const scalar* rho, const scalar* psi, scalar* p) {
+    parallel_for(n, VELA_LAMBDA(label c) { p[c] = rho[c] / psi[c]; });
+}
+
+// rho = psi*p (boundary faces).
+void rhoBoundaryKernel(label n, const scalar* psi, const scalar* p, scalar* rho) {
+    parallel_for(n, VELA_LAMBDA(label b) { rho[b] = psi[b] * p[b]; });
+}
+
+// tauMC = muEff*dev2(T(grad(U))) on cells and boundary faces.
+void tauMCKernel(label n, const scalar* mu, const Tensor* G, Tensor* tau) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            Tensor t = transpose(G[i]);
+            const scalar d = scalar(2) / scalar(3) * tr(t);
+            t.xx -= d;
+            t.yy -= d;
+            t.zz -= d;
+            tau[i] = mu[i] * t;
+        });
+}
+
+// sigmaDotU = (muEff_f |Sf| snGrad(U) + Sf.tauMC_f) . (a_pos U_pos + a_neg U_neg),
+// tauMC_f linearly interpolated (boundary faces: the boundary value).
+void sigmaDotUKernel(const fv::FvView v, label nf, const scalar* muf, const Vec3* snGradU, const Tensor* tauC,
+                     const Tensor* tauB, const scalar* aP, const scalar* aN, const Vec3* UP, const Vec3* UN,
+                     scalar* out) {
+    parallel_for(
+        nf, VELA_LAMBDA(label f) {
+            if (v.active(f) <= 0) {
+                out[f] = 0;
+                return;
+            }
+            Tensor tf;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                tf = w * tauC[v.m.owner[f]] + (1 - w) * tauC[v.m.neighbour[f]];
+            } else {
+                tf = tauB[f - v.m.nInternalFaces];
+            }
+            const Vec3 sigma = muf[f] * v.m.magSf[f] * snGradU[f] + dot(v.m.Sf[f], tf);
+            out[f] = dot(sigma, aP[f] * UP[f] + aN[f] * UN[f]);
+        });
+}
+
+// fvm::ddt(rho, psi) - fvc::ddt(rho, psi) (Euler): diag += rDt*rho*V,
+// source += rDt*rho0*psi0*V + V*rDt*(rho*psi - rho0*psi0).
+template <class T>
+void viscousDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const scalar* rho0, const T* psi,
+                      const T* psi0, scalar* diag, T* src) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const scalar V = m.V[c];
+            diag[c] += rDt * rho[c] * V;
+            src[c] += rDt * rho0[c] * psi0[c] * V;
+            src[c] += V * (rDt * (rho[c] * psi[c] - rho0[c] * psi0[c]));
+        });
+}
+
+// source += V*f (an explicit cell field on the right-hand side).
+void addVolumeSourceKernel(const FvMeshView m, const Vec3* f, Vec3* src) {
+    parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += m.V[c] * f[c]; });
+}
+
+template <class T>
+fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolField<T>& vf, const fv::InterpScheme& s,
+                             const fv::GradScheme& g) {
+    return fv::fvc::interpolate(dir, vf, s, g);
+}
+
+}  // namespace
+
+// ============================================================== set-up
+
+RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log)
+    : CompressibleSolver(caseDir, log, "central"), faces_(std::make_unique<FaceStates>()) {
+    const fv::FvContext& ctx = *ctx_;
+    writePhi_ = false;
+    const ThermoProperties& tp = thermo_->properties();
+    if (!thermo_->psiThermo())
+        io::refuse("thermophysicalProperties", "rhoCentralFoam needs type hePsiThermo (the density is psi*p)");
+    if (tp.energy != ThermoProperties::sensibleInternalEnergy)
+        io::refuse("thermophysicalProperties",
+                   "rhoCentralFoam solves for the internal energy: give energy "
+                   "sensibleInternalEnergy");
+    if (turbulenceProps_->simulationType != "laminar")
+        io::refuse("turbulenceProperties", "rhoCentralFoam with " + turbulenceProps_->simulationType +
+                                               " turbulence is not implemented yet (laminar only)");
+
+    // fluxScheme (fvSchemes, default Kurganov).
+    std::string flux = "Kurganov";
+    schemes_.dict().readIfPresent("fluxScheme", flux);
+    if (flux != "Kurganov" && flux != "Tadmor")
+        throw std::runtime_error("fvSchemes/fluxScheme: " + flux + " is not Kurganov or Tadmor");
+    kurganov_ = flux == "Kurganov";
+
+    // inviscid when the largest cell viscosity is zero (all ranks).
+    {
+        const scalar mx = localMax(ctx.nCells(), thermo_->mu().internal().data());
+        inviscid_ = !(parallel::max(mx) > 0);
+    }
+    for (const char* term : {"ddt(rho)", "ddt(rhoU)", "ddt(rhoE)", "ddt(rho,U)", "ddt(rho,e)"}) {
+        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes", std::string("rhoCentralFoam supports the Euler time derivative (") + term + ")");
+    }
+    if (!fvOptions_->empty()) io::refuse("fvOptions", "fvOptions in rhoCentralFoam are not implemented yet");
+    if (!mrf_->empty()) io::refuse("MRF", "MRF zones in rhoCentralFoam are not implemented yet");
+
+    // The conserved variables are updated explicitly (OpenFOAM solves them
+    // with their fvSolution entries, normally "diagonal"; any solver gives
+    // the same answer for a diagonal matrix).
+    for (const std::string n : {"rho", "rhoU", "rhoE"}) {
+        const io::Dictionary& d = io::solverDict(case_.fvSolution(), n);
+        for (const io::Entry* en : d.entries()) en->markUsed();
+    }
+    // Inviscid runs do not solve for U and e (OpenFOAM does not read their
+    // solver entries either).
+    if (inviscid_) {
+        for (const std::string& n : {U_->name(), thermo_->he().name()}) {
+            if (const io::Dictionary* sd = case_.fvSolution().findDict("solvers")) {
+                if (sd->findEntry(n) && sd->findEntry(n)->isDict())
+                    for (const io::Entry* en : sd->findEntry(n)->dict().entries()) en->markUsed();
+            }
+        }
+    }
+    // cycleWrite appears in the v1912 tutorials but no OpenFOAM code reads it.
+    if (const io::Entry* en = case_.control().dict.findEntry("cycleWrite")) en->markUsed();
+
+    rhoU_ = std::make_unique<fv::volVectorField>(ctx, "rhoU", Vec3{}, "calculated");
+    rhoE_ = std::make_unique<fv::volScalarField>(calcField(ctx, "rhoE"));
+    conservedFromPrimitive();
+    log_ << "fluxScheme: " << flux << "\n\n";
+}
+
+RhoCentralSolver::~RhoCentralSolver() = default;
+
+void RhoCentralSolver::conservedFromPrimitive() {
+    const label nc = ctx_->nCells(), nb = ctx_->nBoundaryFaces();
+    rhoUKernel(nc, rho_->internal().data(), U_->internal().data(), rhoU_->internal().data());
+    rhoUKernel(nb, rho_->boundary().data(), U_->boundary().data(), rhoU_->boundary().data());
+    const fv::volScalarField& e = thermo_->he();
+    rhoEKernel(nc, rho_->internal().data(), e.internal().data(), U_->internal().data(), rhoE_->internal().data());
+    rhoEKernel(nb, rho_->boundary().data(), e.boundary().data(), U_->boundary().data(), rhoE_->boundary().data());
+    rhoU_->updateGhosts();
+    rhoE_->updateGhosts();
+}
+
+void RhoCentralSolver::logDiagonal(const std::string& name, bool vector) {
+    static const char* cmpt[] = {"x", "y", "z"};
+    for (int d = 0; d < (vector ? 3 : 1); ++d) {
+        if (vector && !ctx_->solveDirection(d)) continue;
+        log_ << "diagonal:  Solving for " << name << (vector ? cmpt[d] : "")
+             << ", Initial residual = 0, Final residual = 0, No Iterations 0\n";
+    }
+}
+
+// ============================================================== face states
+
+void RhoCentralSolver::reconstruct() {
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces(), nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const fv::FvView v = ctx.view();
+    FaceStates& s = *faces_;
+
+    const fv::surfaceScalarField pos(ctx, "pos", scalar(1));
+    const fv::surfaceScalarField neg(ctx, "neg", scalar(-1));
+    const auto scheme = [&](const std::string& name) {
+        return fv::parseDivScheme("Gauss " + schemes_.entry("interpolationSchemes", "reconstruct(" + name + ")"))
+            .interp;
+    };
+    const fv::InterpScheme sRho = scheme("rho"), sU = scheme(U_->name()), sT = scheme(thermo_->T().name());
+
+    fv::volScalarField rPsi = calcField(ctx, "rPsi");
+    fv::volScalarField c = calcField(ctx, "c");
+    {
+        const ThermoProperties tp = thermo_->properties();
+        const fv::volScalarField& psi = thermo_->psi();
+        const fv::volScalarField& T = thermo_->T();
+        soundSpeedKernel(nc, psi.internal().data(), p_->internal().data(), T.internal().data(), tp,
+                         rPsi.internal().data(), c.internal().data());
+        soundSpeedKernel(nb, psi.boundary().data(), p_->boundary().data(), T.boundary().data(), tp,
+                         rPsi.boundary().data(), c.boundary().data());
+        rPsi.updateGhosts();
+        c.updateGhosts();
+    }
+    const auto g = [&](const std::string& n) { return schemes_.grad("grad(" + n + ")"); };
+    auto rhoP = directed(pos, *rho_, sRho, g(rho_->name()));
+    auto rhoN = directed(neg, *rho_, sRho, g(rho_->name()));
+    auto rhoUP = directed(pos, *rhoU_, sU, g(rhoU_->name()));
+    auto rhoUN = directed(neg, *rhoU_, sU, g(rhoU_->name()));
+    auto rPsiP = directed(pos, rPsi, sT, g(rPsi.name()));
+    auto rPsiN = directed(neg, rPsi, sT, g(rPsi.name()));
+    const fv::volScalarField& e = thermo_->he();
+    auto eP = directed(pos, e, sT, g(e.name()));
+    auto eN = directed(neg, e, sT, g(e.name()));
+    auto cP = directed(pos, c, sT, g(c.name()));
+    auto cN = directed(neg, c, sT, g(c.name()));
+
+    s.rhoP = std::move(rhoP.values());
+    s.rhoN = std::move(rhoN.values());
+    s.rhoUP = std::move(rhoUP.values());
+    s.rhoUN = std::move(rhoUN.values());
+    s.eP = std::move(eP.values());
+    s.eN = std::move(eN.values());
+    for (Array<scalar>* a : {&s.pP, &s.pN, &s.aPos, &s.aNeg, &s.aSf, &s.amaxSf, &s.aphivP, &s.aphivN})
+        if (a->size() != nf) *a = Array<scalar>(nf);
+    for (Array<Vec3>* a : {&s.UP, &s.UN})
+        if (a->size() != nf) *a = Array<Vec3>(nf);
+    waveSpeedKernel(v, nf, kurganov_, s.rhoP.data(), s.rhoN.data(), s.rhoUP.data(), s.rhoUN.data(),
+                    rPsiP.values().data(), rPsiN.values().data(), cP.values().data(), cN.values().data(), s.UP.data(),
+                    s.UN.data(), s.pP.data(), s.pN.data(), s.aPos.data(), s.aNeg.data(), s.aSf.data(), s.amaxSf.data(),
+                    s.aphivP.data(), s.aphivN.data());
+}
+
+void RhoCentralSolver::courantNumberCentral(scalar& mean, scalar& max) const {
+    const fv::FvContext& ctx = *ctx_;
+    const FvMeshView m = ctx.mesh().view();
+    Array<scalar> sum(ctx.nCells());
+    faceSumKernel(m, faces_->amaxSf.data(), sum.data());
+    const scalar* s = sum.data();
+    const scalar mx =
+        parallel::max(parallel_max<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c] / m.V[c]; }, scalar(0)));
+    const scalar sumS = parallel::sum(parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; }));
+    const scalar sumV = parallel::sum(parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return m.V[c]; }));
+    const scalar dt = static_cast<scalar>(time_->deltaT());
+    max = scalar(0.5) * mx * dt;
+    mean = scalar(0.5) * (sumS / sumV) * dt;
+}
+
+void RhoCentralSolver::setDeltaTCentral() {
+    const io::ControlDict& c = case_.control();
+    if (!c.dict.getOrDefault<bool>("adjustTimeStep", false)) return;
+    const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
+    const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
+    scalar mean = 0, co = 0;
+    courantNumberCentral(mean, co);
+    const double maxFact = maxCo / (co + 1e-15);
+    const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
+    time_->setDeltaT(std::min(fact * time_->deltaT(), maxDeltaT));
+    log_ << "deltaT = " << num(time_->deltaT()) << "\n";
+}
+
+// ============================================================== time step
+
+void RhoCentralSolver::step() {
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
+    const fv::FvView v = ctx.view();
+    const FvMeshView m = v.m;
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const FaceStates& s = *faces_;
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& e = thermo_->he();
+    fv::volScalarField& rho = *rho_;
+    clearSolverRecords();
+
+    // Old-time levels.
+    const Array<scalar> rho0 = rho.internal().clone();
+    const Array<Vec3> rhoU0 = rhoU_->internal().clone();
+    const Array<scalar> rhoE0 = rhoE_->internal().clone();
+    const Array<Vec3> U0 = U.internal().clone();
+    const Array<scalar> e0 = e.internal().clone();
+
+    // Fluxes.
+    fv::surfaceScalarField phi(ctx, "phi", scalar(0));
+    fv::surfaceVectorField phiUp(ctx, "phiUp", Vec3{});
+    fv::surfaceScalarField phiEp(ctx, "phiEp", scalar(0));
+    fluxKernel(v, nf, s, phi.values().data(), phiUp.values().data(), phiEp.values().data());
+    phi_->values() = phi.values().clone();
+
+    // muEff and tauMC = muEff*dev2(T(grad(U))) (laminar: muEff = mu).
+    const fv::volScalarField& muEff = thermo_->mu();
+    std::unique_ptr<fv::volTensorField> tauMC;
+    if (!inviscid_) {
+        const auto gradU = fv::fvc::grad(U, schemes_.grad("grad(" + U.name() + ")"));
+        tauMC = std::make_unique<fv::volTensorField>(ctx, "tauMC", Tensor{}, "calculated");
+        tauMCKernel(nc, muEff.internal().data(), gradU.internal().data(), tauMC->internal().data());
+        tauMCKernel(nb, muEff.boundary().data(), gradU.boundary().data(), tauMC->boundary().data());
+    }
+
+    // --- continuity: solve(ddt(rho) + div(phi))
+    {
+        const Array<scalar> sum = fv::fvc::surfaceIntegrate(phi);
+        explicitUpdateKernel<scalar>(m, rDt, rho0.data(), sum.data(), nullptr, rho.internal().data());
+        rho.updateGhosts();
+        logDiagonal("rho");
+    }
+    // --- momentum: solve(ddt(rhoU) + div(phiUp)), U = rhoU/rho
+    {
+        const Array<Vec3> sum = fv::fvc::surfaceIntegrate(phiUp);
+        explicitUpdateKernel<Vec3>(m, rDt, rhoU0.data(), sum.data(), nullptr, rhoU_->internal().data());
+        logDiagonal("rhoU", true);
+        velocityKernel(nc, rhoU_->internal().data(), rho.internal().data(), U.internal().data());
+        U.correctBoundaryConditions();
+        rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
+        if (!inviscid_) {
+            // solve(fvm::ddt(rho, U) - fvc::ddt(rho, U) - fvm::laplacian(muEff, U) - fvc::div(tauMC))
+            fv::fvVectorMatrix M = fv::fvm::laplacian(muEff, U, schemes_.laplacian("laplacian(muEff," + U.name() + ")"),
+                                                      schemes_.grad("grad(U)"));
+            M.negate();
+            viscousDdtKernel<Vec3>(m, rDt, rho.internal().data(), rho0.data(), U.internal().data(), U0.data(),
+                                   M.ldu().diag().data(), M.source().data());
+            const fv::volVectorField divTau = fv::fvc::div(*tauMC);
+            addVolumeSourceKernel(m, divTau.internal().data(), M.source().data());
+            logSolve(M.solve(linearSolver(U.name())));
+            rhoUKernel(nc, rho.internal().data(), U.internal().data(), rhoU_->internal().data());
+            rhoUKernel(nb, rho.boundary().data(), U.boundary().data(), rhoU_->boundary().data());
+        }
+        rhoU_->updateGhosts();
+    }
+    // --- energy: solve(ddt(rhoE) + div(phiEp) - div(sigmaDotU))
+    {
+        std::unique_ptr<Array<scalar>> sumSigma;
+        if (!inviscid_) {
+            const fv::surfaceScalarField muf = fv::fvc::interpolate(muEff);
+            const auto snGradU = fv::fvc::snGrad(U, schemes_.snGrad("snGrad(" + U.name() + ")"),
+                                                 schemes_.grad("grad(" + U.name() + ")"));
+            fv::surfaceScalarField sigmaDotU(ctx, "sigmaDotU", scalar(0));
+            sigmaDotUKernel(v, nf, muf.values().data(), snGradU.values().data(), tauMC->internal().data(),
+                            tauMC->boundary().data(), s.aPos.data(), s.aNeg.data(), s.UP.data(), s.UN.data(),
+                            sigmaDotU.values().data());
+            sumSigma = std::make_unique<Array<scalar>>(fv::fvc::surfaceIntegrate(sigmaDotU));
+        }
+        const Array<scalar> sum = fv::fvc::surfaceIntegrate(phiEp);
+        explicitUpdateKernel<scalar>(m, rDt, rhoE0.data(), sum.data(), sumSigma ? sumSigma->data() : nullptr,
+                                     rhoE_->internal().data());
+        logDiagonal("rhoE");
+        internalEnergyKernel(nc, rhoE_->internal().data(), rho.internal().data(), U.internal().data(),
+                             e.internal().data());
+        thermo_->updateEnergyBoundaries();
+        e.correctBoundaryConditions();
+        thermo_->correct();
+        rhoEKernel(nb, rho.boundary().data(), e.boundary().data(), U.boundary().data(), rhoE_->boundary().data());
+        if (!inviscid_) {
+            // solve(fvm::ddt(rho, e) - fvc::ddt(rho, e) - fvm::laplacian(alphaEff, e))
+            const fv::volScalarField alphaEff = thermo_->alphahe();
+            fv::fvScalarMatrix E =
+                fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
+                                   schemes_.grad("grad(" + e.name() + ")"));
+            E.negate();
+            viscousDdtKernel<scalar>(m, rDt, rho.internal().data(), rho0.data(), e.internal().data(), e0.data(),
+                                     E.ldu().diag().data(), E.source().data());
+            thermo_->updateEnergyBoundaries();
+            logSolve(E.solve(linearSolver(e.name())));
+            thermo_->correct();
+            rhoEKernel(nc, rho.internal().data(), e.internal().data(), U.internal().data(), rhoE_->internal().data());
+            rhoEKernel(nb, rho.boundary().data(), e.boundary().data(), U.boundary().data(), rhoE_->boundary().data());
+        }
+        rhoE_->updateGhosts();
+    }
+    // --- p = rho/psi, rho_b = psi_b*p_b
+    {
+        const fv::volScalarField& psi = thermo_->psi();
+        pressureKernel(nc, rho.internal().data(), psi.internal().data(), p_->internal().data());
+        p_->correctBoundaryConditions();
+        rhoBoundaryKernel(nb, psi.boundary().data(), p_->boundary().data(), rho.boundary().data());
+        rho.updateGhosts();
+    }
+    updateK();
+}
+
+int RhoCentralSolver::run() {
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    startFunctionObjects();
+    while (time_->running()) {
+        reconstruct();
+        profileMark("reconstruction");
+        scalar mean = 0, co = 0;
+        courantNumberCentral(mean, co);
+        log_ << "Mean and max Courant Numbers = " << num(mean) << " " << num(co) << "\n";
+        setDeltaTCentral();
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        step();
+        profileMark("update");
+        ++nIterations_;
+        if (time_->writeTime()) writeFieldsRho();
+        logExecutionTime();
+        executeFunctionObjects();
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+}  // namespace vela::solvers

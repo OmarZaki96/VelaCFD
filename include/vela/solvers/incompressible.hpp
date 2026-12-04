@@ -79,6 +79,20 @@ struct PressureCorrectorOptions {
     label nNonOrthCorr = 0;
     bool finalOuter = true;      // last outer (PIMPLE) iteration
     bool finalCorrector = true;  // last PISO corrector of the outer iteration
+    // p_rgh corrector: adjustPhi when the pressure has no fixed level
+    // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
+    // does not).
+    bool adjustPhi = true;
+};
+
+// The fluxes of a p_rgh corrector before the pressure solve: rAU = 1/A,
+// rAUf, HbyA = constrainHbyA(rAU H), phig = rAUf faceForce |Sf| and
+// phiHbyA = flux(HbyA) + ddtCorr + phig (fixedFluxPressure gradients set).
+struct PRghFluxes {
+    std::unique_ptr<fv::volScalarField> rAU;
+    std::unique_ptr<fv::surfaceScalarField> rAUf;
+    std::unique_ptr<fv::volVectorField> HbyA;
+    std::unique_ptr<fv::surfaceScalarField> phiHbyA, phig;
 };
 
 class IncompressibleSolver {
@@ -121,6 +135,9 @@ public:
     std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
+    // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
+    // the boundary fluxes balance (pressure without a fixed level).
+    void adjustPhi(fv::surfaceScalarField& phiHbyA);
     // One pressure correction (pEqn.H of simpleFoam / pimpleFoam).
     void correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
 
@@ -129,9 +146,38 @@ public:
     // Called after setup and after the first iteration.
     void reportNotices(bool scanUnread);
 
+    // The p_rgh formulation of the solvers with gravity (p_rgh.cpp):
+    // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
+    void readGravity();
+    void makeGh();
+    // Radiation is not implemented: refuses a constant/radiationProperties
+    // that switches a model on.
+    void refuseRadiation();
+    // Face force per unit area of the p_rgh equations: -ghf snGrad(rho)
+    // with rho = pRghDensity() (interFoam adds surface tension).
+    virtual fv::surfaceScalarField pRghFaceForce() const;
+    // UEqn == reconstruct((faceForce - snGrad(p_rgh)) |Sf|).
+    void solveMomentumPRgh(fv::fvVectorMatrix& UEqn, bool finalIter);
+    // The p_rgh corrector (pEqn.H of interFoam and the Boussinesq solvers):
+    // phig = rAUf faceForce |Sf|, laplacian(rAUf, p_rgh) == div(phiHbyA),
+    // U = HbyA + rAU reconstruct((phig - flux)/rAUf), then p.
+    void correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // Extra terms of the p_rgh equation (interPhaseChangeFoam's phase
+    // change), added to the matrix laplacian(rAUf, p_rgh) == div(phiHbyA)
+    // of each non-orthogonal corrector (the first with firstNonOrth).
+    virtual void addPRghSources(fv::fvScalarMatrix& /*pEqn*/, bool /*firstNonOrth*/) {}
+    // Its first part, up to the pressure equation.
+    PRghFluxes pRghFluxes(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // p = p_rgh + rho gh (with the reference level), p_rgh from p.
+    void updateStaticPressure(bool setReferenceLevel);
+    // Value of cell `cell` of the global mesh (-1: not on this rank).
+    scalar cellValue(const fv::volScalarField& f, label cell) const;
+    // Logs the continuity errors of phi (continuityErrs.H).
+    void continuityErrors();
+
     void storeOldTimes();
     // Crank-Nicolson history of the pressure equation's flux correction
-    // (once per step).
+    // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
     void storePrevIter();
     void courantNumber(scalar& mean, scalar& max) const;
@@ -147,6 +193,9 @@ public:
     void endFunctionObjects();
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
+    // A fluid region of a multi-region case: the multi-region solver sets
+    // the time step and advances the region's time with its own.
+    void regionIncrementTime(double deltaT);
     void logExecutionTime();
     // Wall time of setup, iterations and field writing, logged before End.
     void logTimingSummary();
@@ -160,15 +209,33 @@ public:
     std::string num(double x) const;
 
 protected:
-    // Compressible solvers (vela/solvers/compressible.hpp) build on this
-    // set-up: with `compressible`, no transportProperties is read, the
-    // momentum transport is set up by the derived solver, and transient runs
-    // need no pressure reference (OpenFOAM pressureControl).
+    // Set-up variants for solvers built on this class.
+    struct Setup {
+        // The solved pressure field: p, or p_rgh (interFoam).
+        std::string pressureName = "p";
+        // transportProperties describes two phases (interFoam): the derived
+        // solver reads it, supplies the viscous stress and the mixture
+        // viscosity, and creates the momentum transport model.
+        bool twoPhase = false;
+        // Compressible solvers (vela/solvers/compressible.hpp): no
+        // transportProperties is read, the momentum transport is set up by the
+        // derived solver, and transient runs need no pressure reference
+        // (OpenFOAM pressureControl).
+        bool compressible = false;
+        // A fluid region of a multi-region case: files are read from (and
+        // written to) the region's directories, and the multi-region solver
+        // drives the time loop (no function objects).
+        std::string region = {};
+    };
+    IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
+                         const Setup& setup);
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          bool compressible);
-    // Compressible solvers: further scalar fields for function objects and
-    // boundary conditions (T, rho, ...).
+    // Further scalar fields for function objects and boundary conditions
+    // (T, rho, alpha, ...).
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
+    // Further fields written at write times.
+    virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
@@ -179,12 +246,22 @@ protected:
     virtual const fv::volScalarField* densityField() const { return nullptr; }
     virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
+    // Two-phase solvers: the mixture's laminar kinematic viscosity.
+    virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
+    // p_rgh solvers: the density of p = p_rgh + rho gh and of the buoyancy
+    // force (rho, or the Boussinesq rhok), the density weighting the
+    // pressure equation's flux correction (null: none), and the per-cell
+    // 1/deltaT of local time stepping (null: none).
+    virtual const fv::volScalarField& pRghDensity() const;
+    virtual const fv::volScalarField* ddtCorrDensity() const { return nullptr; }
+    virtual const scalar* localRDeltaT() const { return nullptr; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();
 
     class SolverServices;
     class FunctionObjectHost;
+    Setup setup_;
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
@@ -210,6 +287,11 @@ protected:
     scalar nu_ = 0;
     bool nuIsField_ = false;  // generalised-Newtonian viscosity
     std::unique_ptr<fv::OptionsHost> optionsHost_;
+    // Gravity (p_rgh solvers): g, hRef, gh, ghf and the static pressure p.
+    Vec3 g_{};
+    scalar hRef_ = 0;
+    std::unique_ptr<fv::volScalarField> gh_, pStatic_;
+    std::unique_ptr<fv::surfaceScalarField> ghf_;
     std::unique_ptr<fv::MRFZoneList> mrf_;
     std::unique_ptr<fv::FvOptions> fvOptions_;
 
@@ -222,7 +304,7 @@ protected:
     Array<scalar> ddtCorrGhostMask_;
     bool ddtCorrGhostMaskSet_ = false;
     label nOldPhi_ = 0;
-    Array<scalar> pPrevIter_;
+    Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
     label pRefCell_ = -1;
     scalar pRefValue_ = 0;
@@ -282,7 +364,8 @@ public:
 private:
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
-    void setDeltaT(bool initial);
+    // co: the Courant number just computed for this time step.
+    void setDeltaT(bool initial, scalar co);
 };
 
 }  // namespace vela::solvers

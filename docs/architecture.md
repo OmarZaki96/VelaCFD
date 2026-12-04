@@ -65,6 +65,29 @@ records a fixed sequence of such launches once as a CUDA graph and replays
 it, re-recording when the pointers it depends on change. GAMG V-cycles run
 this way.
 
+**Automatic graphs** (`src/core/deferred.cpp`) do the same for everything
+else on small meshes. `parallel_for`, `parallel_sum_to`, `single_block` and
+`parallel_blocks` queue their launch (launcher, size, a byte copy of the
+lambda) instead of launching; anything that needs the device up to date
+(a copy to or from the host, a host-waiting reduction, a `CapturedGraph` or
+`DeviceLoop`, `mem::synchronize()`, freeing device memory) flushes the
+queue first, in order. A flushed sequence whose bytes equal those of an
+earlier one (same kernels, sizes, pointers and values) is recorded as a
+CUDA graph the second time and replayed from then on; any other sequence is
+launched as it is. The same kernels run in the same order with the same
+arguments either way, so results are bit-identical. Solvers call
+`mem::orderFreeBlocks()` at the start of each step, so temporaries get the
+same addresses every step. On by default up to 300000 cells
+(`VELA_AUTO_GRAPH_CELLS`); `VELA_AUTO_GRAPH=0` turns it off and `=1` forces
+it on, also on the CPU backend, where it only queues (a test of the flush
+points). `VELA_AUTO_GRAPH_DEBUG=<file>` writes each flushed sequence, to
+find launches whose arguments change between steps.
+
+**Rule for kernel lambdas:** capture small values (bool, int, enum) as
+`Word<T>` and give structs captured by value no implicit padding. Padding
+bytes hold stack garbage, which makes equal launches look different and
+keeps their sequence from replaying as a graph.
+
 **Performance rule:** inside iteration loops, avoid host copies of field
 data and anything that synchronises the device other than the reductions a
 linear solver needs; each launch or sync costs microseconds, which dominates
