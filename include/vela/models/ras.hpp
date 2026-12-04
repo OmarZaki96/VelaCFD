@@ -496,10 +496,11 @@ public:
     // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
     // wall functions.
     void correctNutLS();
-    // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
-    // fvc::magSqrGradGrad), on cells.
-    void magSqrGradGradU(Array<scalar>& out) const;
 };
+
+// Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
+// fvc::magSqrGradGrad), on cells.
+void magSqrGradGrad(const fv::volVectorField& U, const fv::FvSchemes& schemes, Array<scalar>& out);
 
 // Low-Reynolds k-epsilon models of OpenFOAM v1912's incompressible library
 // with wall-distance damping: LamBremhorstKE (Lam & Bremhorst 1981) and
@@ -557,6 +558,42 @@ private:
     scalar Cgamma1_ = 16.0, Cgamma2_ = 16.0, Cgamma4_ = -80.0, kappa_ = 0.41, Anu_ = 0.0198, AE_ = 0.00375;
     fv::VolField<SymmTensor> nonlinearStress_;
     Array<scalar> yCells_, yBoundary_;
+};
+
+// q-zeta low-Reynolds model (Gibson & Dafa'Alla 1995), OpenFOAM v1912
+// incompressible qZeta: transports q = sqrt(k) and zeta = epsilon/(2q),
+// whose boundary conditions take the types of k and epsilon. k, epsilon
+// and nut follow from q and zeta.
+class QZeta : public KEpsilon {
+public:
+    QZeta(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "qZeta"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "q") return &q_;
+        if (name == "zeta") return &zeta_;
+        return KEpsilon::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
+    // wall functions.
+    void correctNutQZeta();
+    // q = sqrt(k) and zeta = epsilon/(2q) data with k's and epsilon's patch
+    // types (inletOutlet with inletValue 0, as OpenFOAM's by-type patches).
+    io::FieldData derivedData(const io::FieldData& from, const std::string& name, bool isQ) const;
+    // k = q^2 and epsilon = 2 q zeta (cells and boundary faces).
+    void updateKEpsilon();
+
+private:
+    scalar sigmaZeta_ = 1.3;
+    bool anisotropic_ = false;
+    scalar qMin_, zetaMin_;
+    io::FieldData qData_, zetaData_;
+    fv::volScalarField q_, zeta_;
 };
 
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM

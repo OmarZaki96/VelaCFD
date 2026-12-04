@@ -317,6 +317,19 @@ for m in LamBremhorstKE LienLeschziner; do
     cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut")
 done
 
+# pitzDaily with q-zeta (q = sqrt(k) and zeta = epsilon/(2q) take k's and
+# epsilon's boundary types), isotropic and anisotropic fMu, from the low-Re
+# start.
+for m in qZeta qZetaAnisotropic; do
+    c="$WORK/pitzDaily$m"
+    newCase "$c20l" "$c"
+    fd -entry RAS/RASModel -set qZeta "$c/constant/turbulenceProperties"
+    [ $m = qZetaAnisotropic ] && fd -entry RAS/qZetaCoeffs -set "{ anisotropic true; }" "$c/constant/turbulenceProperties"
+    for q in q zeta; do fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$c/system/fvSchemes"; done
+    sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|q|zeta)"/' "$c/system/fvSolution"
+    cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut q zeta")
+done
+
 # pitzDaily with the nonlinear eddy-viscosity k-epsilon models (the
 # nonlinear stress enters G and the momentum equation): ShihQuadraticKE from
 # the k-epsilon start (wall functions), LienCubicKE (wall-damped) from the
