@@ -80,6 +80,7 @@ std::vector<T> allGathervOf(const std::vector<T>& local, std::vector<int>* count
 }
 // Broadcast from rank 0.
 void broadcast(std::string& s);
+void broadcastBytes(void* data, std::size_t bytes);
 void broadcast(scalar* values, int n);
 
 // ---- point to point -----------------------------------------------------
@@ -112,5 +113,33 @@ std::vector<T> swap(int rank, int tag, const std::vector<T>& send, std::size_t r
     ex.waitAll();
     return recv;
 }
+
+// ---- device-resident exchanges (GPU communication library) --------------
+// Starts NCCL (loaded at run time from libnccl.so.2) for a decomposed run on
+// GPUs, after the device is selected: halo exchanges and the reductions of
+// the linear solvers then run on the device, queued on the current stream
+// without host waits, and solver loops are recorded as CUDA graphs. Off
+// with VELA_NCCL=0, and when NCCL cannot be loaded or started (the run then
+// exchanges through MPI). Every process must call it. Returns a line for
+// the log saying which path is used.
+std::string initDeviceComm();
+// True once initDeviceComm() has started NCCL.
+bool deviceComm();
+
+// One message of deviceExchange(): device memory sent to or received from
+// rank `rank`.
+struct DeviceTransfer {
+    int rank = 0;
+    bool send = false;
+    void* data = nullptr;
+    std::size_t bytes = 0;
+};
+// Queues the transfers as one group on the backend's current stream (no
+// host wait; recordable in a CUDA graph). Messages between the same two
+// processes are matched in the order they are listed, so both sides must
+// list them in the same order. Requires deviceComm().
+void deviceExchange(const std::vector<DeviceTransfer>& transfers);
+// Same, queued on `stream` (a cudaStream_t) instead of the current stream.
+void deviceExchangeOn(const std::vector<DeviceTransfer>& transfers, void* stream);
 
 }  // namespace vela::parallel

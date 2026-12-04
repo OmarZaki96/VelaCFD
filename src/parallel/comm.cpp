@@ -276,6 +276,15 @@ void broadcast(std::string& s) {
 #endif
 }
 
+void broadcastBytes(void* data, std::size_t bytes) {
+#ifdef VELA_ENABLE_MPI
+    if (state().size > 1) MPI_Bcast(data, static_cast<int>(bytes), MPI_BYTE, 0, MPI_COMM_WORLD);
+#else
+    (void)data;
+    (void)bytes;
+#endif
+}
+
 void broadcast(scalar* v, int n) {
 #ifdef VELA_ENABLE_MPI
     if (state().size > 1) MPI_Bcast(v, n, scalarType(), 0, MPI_COMM_WORLD);

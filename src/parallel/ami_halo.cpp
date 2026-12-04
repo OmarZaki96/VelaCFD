@@ -82,13 +82,34 @@ void AmiHalo::updateInto(const T* x, T* ghosts) const {
     // so nothing is allocated here.
     T* sendDev = reinterpret_cast<T*>(sendDev_.data());
     T* recvDev = reinterpret_cast<T*>(recvDev_.data());
+    const label nSlots = static_cast<label>(p.slots.size());
+    if (deviceComm()) {
+        // GPU to GPU through NCCL, queued on the current stream (no host
+        // wait; recordable in a CUDA graph). One message per neighbour and
+        // direction, so the order of the lists needs no agreement.
+        if (ns > 0) gatherKernel(ns, sendCells_.data(), x, sendDev);
+        std::vector<DeviceTransfer> t;
+        for (std::size_t i = 0; i < p.recvProcs.size(); ++i) {
+            const label a = p.recvOffsets[i], b = p.recvOffsets[i + 1];
+            t.push_back({p.recvProcs[i], false, recvDev + a, sizeof(T) * static_cast<std::size_t>(b - a)});
+        }
+        for (std::size_t i = 0; i < p.sendProcs.size(); ++i) {
+            const label a = p.sendOffsets[i], b = p.sendOffsets[i + 1];
+            t.push_back({p.sendProcs[i], true, sendDev + a, sizeof(T) * static_cast<std::size_t>(b - a)});
+        }
+        ++execCounters().haloExchanges;
+        deviceExchange(t);
+        if (nSlots == 0) return;
+        combineKernel(nSlots, slots_.data(), slotOffsets_.data(), donors_.data(), weights_.data(), localCells_.data(),
+                      static_cast<label>(p.localCells.size()), x, recvDev, ghosts);
+        return;
+    }
     std::vector<T> send(static_cast<std::size_t>(ns));
     if (ns > 0) {
         gatherKernel(ns, sendCells_.data(), x, sendDev);
         mem::copyBackendToHost(send.data(), sendDev, sizeof(T) * static_cast<std::size_t>(ns));
     }
     const std::vector<T> recv = amiExchange(p, send);
-    const label nSlots = static_cast<label>(p.slots.size());
     if (nSlots == 0) return;
     if (nr > 0) mem::copyHostToBackend(recvDev, recv.data(), sizeof(T) * static_cast<std::size_t>(nr));
     combineKernel(nSlots, slots_.data(), slotOffsets_.data(), donors_.data(), weights_.data(), localCells_.data(),

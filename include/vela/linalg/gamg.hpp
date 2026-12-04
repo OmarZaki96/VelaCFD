@@ -68,9 +68,10 @@ public:
     label nCells(label level) const;
     // First level of the fused single-block tail (nLevels() if none).
     label fusedStart() const { return fuseStart_; }
-    // A V-cycle never waits for the host (dense coarsest level), so it can
-    // be part of a DeviceLoop.
-    bool deviceResident() const { return coarseDenseN_ > 0; }
+    // A V-cycle never waits for the host (dense coarsest level, or in a
+    // decomposed run with device-resident exchanges a gathered coarsest
+    // level), so it can be recorded as a graph and be part of a DeviceLoop.
+    bool deviceResident() const;
     // Pointers a recorded V-cycle depends on (besides its x and b).
     std::vector<const void*> cycleKey() const;
     // Runs every level with separate kernels (for tests).
@@ -109,6 +110,7 @@ private:
     // gatherN_) and the gathered right-hand side (gatherB_).
     label gatherN_ = 0;
     Array<scalar> gatherInv_, gatherB_;
+    std::vector<int> gatherCounts_;  // coarsest cells of each process
     bool setupGatheredCoarsest();
     void solveGatheredCoarsest();
 
