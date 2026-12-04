@@ -11,6 +11,7 @@
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/mesh/mapped.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace fs = std::filesystem;
@@ -73,11 +74,20 @@ WriteOptions ControlDict::writeOptions() const {
     return o;
 }
 
+namespace {
+std::string& functionsOverride();
+}  // namespace
+
 ControlDict readControlDict(const std::string& caseDir) {
     ParseOptions po;
     po.caseDir = caseDir;
     ControlDict c;
     c.dict = readDictionary((fs::path(caseDir) / "system" / "controlDict").string(), po);
+    if (!functionsOverride().empty()) {
+        Dictionary f = parseDictionary(functionsOverride(), "-func", po);
+        f.setSourceName("-func");
+        c.dict.set("functions", std::move(f), Dictionary::MergeMode::Overwrite);
+    }
     const Dictionary& d = c.dict;
     d.readIfPresent("application", c.application);
     d.readIfPresent("startFrom", c.startFrom);
@@ -145,9 +155,32 @@ std::vector<TimeDir> listTimes(const std::string& caseDir) {
     return times;
 }
 
+namespace {
+std::string& startTimeOverride() {
+    static std::string name;
+    return name;
+}
+}  // namespace
+
+void setStartTimeOverride(const std::string& name) { startTimeOverride() = name; }
+
+namespace {
+std::string& functionsOverride() {
+    static std::string text;
+    return text;
+}
+}  // namespace
+
+void setFunctionsOverride(const std::string& entries) { functionsOverride() = entries; }
+
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
     const auto times = listTimes(caseDir);
     if (times.empty()) throw ParseError(caseDir + ": no time directories found");
+    if (!startTimeOverride().empty()) {
+        for (const auto& t : times)
+            if (t.name == startTimeOverride()) return t;
+        throw ParseError(caseDir + ": no time directory " + startTimeOverride());
+    }
     if (c.startFrom == "firstTime") return times.front();
     if (c.startFrom == "latestTime") return times.back();
     if (c.startFrom != "startTime") throw ParseError(caseDir + ": unknown startFrom '" + c.startFrom + "'");
@@ -285,6 +318,11 @@ void Case::reloadSystem() {
 
 const PolyMesh& Case::readMesh(bool validate) {
     mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
+    // Every sample point must lie in this mesh (decomposed cases: in some
+    // processor's part of it).
+    const std::string missing = resolveMappedPatches(mesh_, region_);
+    if (!missing.empty())
+        throw ParseError("patch " + missing + ": a sample point (face centre + offset) lies outside the mesh");
     patchSizes_.clear();
     for (const auto& p : mesh_.patches) patchSizes_.push_back(p.size);
     meshRead_ = true;

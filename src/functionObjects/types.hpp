@@ -5,7 +5,14 @@
 // Function object types implemented in src/functionObjects (internal
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
+#include <array>
+#include <memory>
+#include <set>
+
+#include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/mesh/geometry.hpp"
+#include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
 
@@ -114,6 +121,10 @@ private:
     bool headerWritten_ = false;
 };
 
+// The cell of each point on this processor: -1 if another processor holds
+// it, -2 if no processor does (outside the mesh). See field_functions.cpp.
+std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points);
+
 // fieldMinMax: minimum and maximum of each field over the cells and the
 // boundary faces (not empty or processor patches), with their locations
 // (cell or face centres). `mode magnitude` (default) reports mag() of
@@ -154,7 +165,10 @@ private:
     std::vector<label> cells_;  // -1 where this processor does not hold the point
     std::vector<bool> found_;   // on any processor
     Array<label> deviceCells_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
+    std::set<std::string> laterFields_;  // made by other function objects
 };
 
 // surfaceFieldValue on a patch: sum, sumMag, average, areaAverage,
@@ -175,7 +189,12 @@ private:
     std::vector<double> patchValues(const std::string& field, int& nComponents) const;
 
     bool disabled_ = false;
-    label patch_ = -1;
+    label patch_ = -1;              // -1: faceZone or sampledSurface
+    bool sampled_ = false;          // sampledSurface (cuttingPlane)
+    std::vector<label> cutCells_;   // sampledSurface: cell of each triangle
+    std::string region_;            // "patch <name>", "faceZone <name>", ...
+    std::vector<label> zoneFaces_;  // faceZone: FvMesh faces
+    std::vector<double> zoneSign_;  // faceZone: -1 where flipMap
     std::string operation_, weightField_;
     std::vector<std::string> fields_;
     double scaleFactor_ = 1;
@@ -208,7 +227,9 @@ private:
         std::unique_ptr<fv::volVectorField> vMean, vPrime2Diag, vPrime2Off;  // symmTensor as xx yy zz / xy xz yz
         long long count = 0;
         double totalTime = 0;
+        bool resolved = false, missing = false;  // field found / not found at the first execute
     };
+    bool resolve(Item& it);
     std::vector<Item> items_;
 };
 
@@ -218,12 +239,242 @@ class VelocityGradientField : public FunctionObject {
 public:
     VelocityGradientField(Host& host, std::string name, const io::Dictionary& dict, bool Q);
     std::string type() const override { return Q_ ? "Q" : "vorticity"; }
-    void execute() override {}
+    void execute() override;
     void write() override;
 
 private:
     bool Q_;
     std::string UName_, resultName_;
+    std::unique_ptr<fv::volScalarField> q_;  // computed at execute, published
+    std::unique_ptr<fv::volVectorField> curl_;
+};
+
+// Derived fields, computed at execute times (for the function objects
+// after them) and written at write times (OpenFOAM v1912 field function
+// objects):
+//  CourantNo  Co = 0.5 sum_f |phi| / V * deltaT (zeroGradient patches);
+//  enstrophy  0.5 |curl U|^2;
+//  pressure   static: rho p + pRef; total: rho (p + 0.5|U|^2) + pRef;
+//             staticCoeff / totalCoeff: (that - pInf) / (0.5 rhoInf |UInf|^2),
+//             with rho = rhoInf (incompressible solvers, `rho rhoInf`).
+class DerivedField : public FunctionObject {
+public:
+    enum class Kind { CourantNo, enstrophy, pressure };
+    DerivedField(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
+    std::string type() const override {
+        return kind_ == Kind::CourantNo ? "CourantNo" : kind_ == Kind::enstrophy ? "enstrophy" : "pressure";
+    }
+    void execute() override;
+    void write() override;
+
+private:
+    Kind kind_;
+    std::unique_ptr<fv::volScalarField> result_;  // computed at execute, published
+    std::string resultName_, phiName_, UName_, pName_;
+    bool total_ = false, coeff_ = false;
+    double rhoInf_ = 1, pRef_ = 0, pInf_ = 0;
+    Vec3 UInf_{};
+};
+
+// Field operations (OpenFOAM v1912 field function objects), computed at
+// execute times, published for the function objects after them and
+// written at write times:
+//  mag, magSqr       mag(<field>), magSqr(<field>)
+//  components        <field>x, <field>y, <field>z of a vector field
+//  add, subtract     add(<a>,<b>,...), subtract(<a>,<b>,...)
+//  grad              grad(<field>) of a scalar or vector field (extrapolatedCalculated)
+//  div               div(phi) (extrapolatedCalculated patches)
+//  Lambda2           minus the middle eigenvalue of S&S + W&W of grad U
+//  writeCellCentres  C, Cx, Cy, Cz (face centres on patches)
+//  writeCellVolumes  V (0 on patches)
+class FieldOperation : public FunctionObject {
+public:
+    enum class Kind { mag, magSqr, components, add, subtract, grad, div, Lambda2, cellCentres, cellVolumes };
+    FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind);
+    std::string type() const override { return type_; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        std::unique_ptr<fv::VolField<Tensor>> t;  // grad of a vector field
+        io::DimensionSet dims;
+        std::string patchType = "calculated";
+    };
+    Kind kind_;
+    std::string type_, resultName_;
+    std::vector<std::string> fields_;
+    std::vector<Result> results_;
+    bool done_ = false;  // results made and published
+};
+
+// turbulenceFields (OpenFOAM v1912): turbulenceProperties:<field> for k,
+// epsilon, omega, nuTilda, nut, nuEff, R, devReff, L and I of the RAS
+// model. Fields the model has keep their boundary types; omega and
+// nuTilda of k-epsilon models (eps/(Cmu k), k/omega) take epsilon's;
+// R = 2/3 k I - nut dev(twoSymm(grad U)) takes k's; devReff =
+// -nuEff dev(twoSymm(grad U)), L = Cmu^0.75 k^1.5/epsilon and I =
+// sqrt(2/3 k)/max(|U|, sqrt(2/3 k)) are calculated (Cmu = 0.09).
+class TurbulenceFields : public FunctionObject {
+public:
+    TurbulenceFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "turbulenceFields"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Item {
+        std::string field;    // k, epsilon, ..., R
+        std::string typesOf;  // field whose boundary types it keeps ("" = calculated)
+        io::DimensionSet dims;
+        std::unique_ptr<fv::volScalarField> s;
+        std::vector<double> tensorInternal, tensorBoundary;  // R, devReff (6 per value)
+    };
+    std::vector<Item> items_;
+    bool done_ = false;
+};
+
+// volFieldValue (OpenFOAM v1912, regionType all): sum, sumMag, average,
+// volAverage, volIntegrate, min, max (component-wise), CoV and the weighted
+// forms of volume fields over all cells. Writes volFieldValue.dat.
+class VolFieldValue : public FunctionObject {
+public:
+    VolFieldValue(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "volFieldValue"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string operation_, weightField_, region_;
+    std::vector<label> cells_;
+    double scaleFactor_ = 1, volume_ = 0;
+    long long nCells_ = 0;
+    bool headerWritten_ = false;
+};
+
+// writeObjects: writes the listed fields at write times (those the solver
+// writes anyway, or those other function objects of this run made).
+class WriteObjects : public FunctionObject {
+public:
+    WriteObjects(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "writeObjects"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> objects_;
+};
+
+// A point of a cuttingPlane surface: on the edge between nodes a and b
+// (cell centre: cell index; mesh point p: -(p+1); centre of boundary face
+// b, counted from the first boundary face: -(nPoints+b+1)), at fraction t
+// from a.
+struct CutEdgePoint {
+    label a, b;
+    double t;
+};
+
+// A cuttingPlane as OpenFOAM v1912 cuts the mesh (see tetCut in sets.cpp):
+// cut points with their edges, triangles and the cell of each triangle.
+struct TetCut {
+    std::vector<Vec3> points;
+    std::vector<CutEdgePoint> edges;  // per point
+    std::vector<std::array<label, 3>> triangles;
+    std::vector<label> cells;  // per triangle
+};
+TetCut tetCut(const PolyMesh& mesh, const MeshGeometry& geo, const Vec3& p0, const Vec3& n);
+// The geometry tetCut takes in a run: the polyMesh geometry, with the
+// neighbouring cell centre in place of the face centre on processor faces,
+// as OpenFOAM v1912 builds the tetrahedra of processor faces from it (both
+// processors cut the tetrahedra between the two cells, so their triangles
+// overlap; matched black-box).
+MeshGeometry cutGeometry(Host& host);
+
+// sets: cell values of fields at the points of line sets (uniform, face,
+// midPoint, midPointAndFace) and point clouds, written in OpenFOAM's raw
+// format, one file for the scalar fields and one for the vector fields of
+// each set.
+class Sets : public FunctionObject {
+public:
+    Sets(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "sets"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Set {
+        std::string name, type, axis;
+        Vec3 start{};
+        bool cumulative = false;   // distance along the points (cloud)
+        std::vector<double> keys;  // order along the set
+        std::vector<Vec3> points;
+        std::vector<label> cells;
+        std::vector<int> priority;
+        std::vector<CellPointInterpolation::Weights> weights;  // cellPoint
+        Array<label> deviceCells;
+    };
+    std::vector<std::string> fields_;
+    std::vector<Set> sets_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool disabled_ = false;
+    bool vtk_ = false;  // setFormat vtk (else raw)
+};
+
+// surfaces: patch values of fields on `type patch` surfaces, written in
+// OpenFOAM's raw format (<field>_<surface>.raw, face centres and values).
+class Surfaces : public FunctionObject {
+public:
+    Surfaces(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaces"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct Surface {
+        std::string name;
+        Array<label> faces;    // boundary-face indices, or cells (onCells)
+        bool onCells = false;  // plane: one face per cut cell
+        std::vector<Vec3> centres;
+        bool interpolate = false;              // point values (POINT_DATA)
+        std::vector<label> points;             // mesh points, in order of first use by the faces
+        std::vector<CutEdgePoint> edgePoints;  // cuttingPlane with interpolate
+        std::vector<Vec3> cutPoints;           // their positions
+        std::vector<Vec3> geomPoints;          // vtk: the surface's points
+        std::vector<label> conn, offsets;      // vtk: its polygons
+    };
+    std::vector<std::string> fields_;
+    std::vector<Surface> surfaces_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool disabled_ = false;
+    bool vtp_ = false;       // surfaceFormat vtk (XML PolyData), else raw
+    bool vtpAscii_ = false;  // formatOptions { vtk { format ascii; } }
+};
+
+// streamLine: tracks of particles moving along the velocity from seed
+// points (uniform or cloud seed sets), sampled with cellPoint, written in
+// raw or vtk format to postProcessing/sets/<name>/<time>/.
+class StreamLine : public FunctionObject {
+public:
+    StreamLine(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "streamLine"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string U_, format_, axis_;
+    bool forward_ = true;
+    label lifeTime_ = 0, nSubCycle_ = 1;
+    double trackLength_ = 0;   // > 0: fixed step length
+    std::vector<Vec3> seeds_;  // the seeds this processor holds
+    std::vector<label> seedCells_, seedIds_;
+    long long nSeeds_ = 0;  // on all processors
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<parallel::ProcessorPatch> procPatches_;
+    bool disabled_ = false;
 };
 
 }  // namespace vela::functionObjects

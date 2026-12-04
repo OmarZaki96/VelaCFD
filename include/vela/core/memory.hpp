@@ -24,6 +24,10 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes);
 void copyBackendToHost(void* dst, const void* src, std::size_t bytes);
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes);
 void synchronize();
+// Page-locked host memory (plain host memory on the CPU backend): faster
+// host<->device copies, e.g. for staged halo exchanges.
+void* allocatePinned(std::size_t bytes);
+void deallocatePinned(void* ptr) noexcept;
 const char* backendName();
 // Makes GPU (localRank % number of GPUs) current for this process, before
 // any allocation; decomposed runs start one process per GPU. Returns the
@@ -46,8 +50,12 @@ TransferCounters& transferCounters();
 // Counts of work submitted from the host (for VELA_PROFILE): kernel
 // launches, CUDA graph launches, and reductions the host waits for.
 // Launches recorded into a graph are not counted; the graph launch is.
+// Decomposed runs also count MPI collectives (global reductions, gathers),
+// processor halo exchanges, and the wall time spent inside MPI calls.
 struct ExecCounters {
     long long kernels = 0, graphs = 0, hostReductions = 0;
+    long long mpiCollectives = 0, haloExchanges = 0;
+    double mpiSeconds = 0;
 };
 inline ExecCounters& execCounters() {
     static ExecCounters c;

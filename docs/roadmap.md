@@ -85,8 +85,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 ## 0.3: periodic flows, turbulence, sources and multi-GPU
 
 - The 0.2 items listed above as moved.
-- `cyclic` patches (done: ghost-cell coupling, validated against OpenFOAM
-  v1912 on periodic channel and duct cases) and `cyclicAMI` patches.
+- `cyclic` and `cyclicAMI` patches (done: ghost-cell coupling, translational
+  and rotational, validated against OpenFOAM v1912 on periodic channel and
+  duct cases and on the pipeCyclic tutorial with cyclic, matching and
+  non-matching cyclicAMI sides). `cyclicACMI` is next.
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
 - LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
@@ -110,7 +112,11 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - `rhoSimpleFoam` and `rhoPimpleFoam` cases: `hePsiThermo` and
   `heRhoThermo`, perfect gas, constant and Sutherland transport, constant
-  heat capacity, liquid properties, the transonic formulation.
+  heat capacity, liquid properties, the transonic formulation. Laminar
+  flow done and validated against OpenFOAM v1912
+  ([compressible.md](compressible.md)), with kEpsilon and kOmegaSST; other
+  compressible RAS models, MRF, fvOptions, liquid properties and the
+  compressible pressure and mass-flow conditions remain.
 - `limitTemperature` and `externalWallHeatFluxTemperature`.
 
 ## 0.5: two-phase flow (VOF)

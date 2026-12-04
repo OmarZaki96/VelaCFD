@@ -61,8 +61,14 @@ struct TimeDir {
 // Numeric time directories in the case, sorted by value ("constant" excluded).
 std::vector<TimeDir> listTimes(const std::string& caseDir);
 
-// Directory to start from according to controlDict startFrom.
+// Directory to start from according to controlDict startFrom, or the one
+// set by setStartTimeOverride (post-processing of existing times).
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
+// Makes startTimeDir return the time directory `name` (empty: no override).
+void setStartTimeOverride(const std::string& name);
+// Makes readControlDict replace the controlDict functions with these
+// entries (case-file text, as -postProcess -func builds; empty: none).
+void setFunctionsOverride(const std::string& entries);
 
 // ---- system/fvSchemes, system/fvSolution --------------------------------------
 

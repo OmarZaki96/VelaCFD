@@ -228,17 +228,28 @@ void testChannel() {
 void testFieldFunctions() {
     TempDir dir("foFields");
     const std::string c = dir.str();
-    writeChannel(c,
-                 "    mm { type fieldMinMax; fields (p U); }\n"
-                 "    pr { type probes; fields (p U); probeLocations ((0.52 0.0525 0.005) (5 5 5)); }\n"
-                 "    out { type surfaceFieldValue; regionType patch; name outlet; operation sum; fields (phi);\n"
-                 "        writeFields false; }\n"
-                 "    in { type surfaceFieldValue; regionType patch; name inlet; operation areaAverage; fields (p U);\n"
-                 "        writeFields false; }\n"
-                 "    avg { type fieldAverage; writeControl writeTime;\n"
-                 "        fields ( p { mean on; prime2Mean on; base iteration; } U { mean on; prime2Mean on; } ); }\n"
-                 "    vort { type vorticity; writeControl writeTime; }\n"
-                 "    q { type Q; writeControl writeTime; }\n");
+    writeChannel(
+        c,
+        "    mm { type fieldMinMax; fields (p U); }\n"
+        "    pr { type probes; fields (p U); probeLocations ((0.52 0.0525 0.005) (5 5 5)); }\n"
+        "    prc { type probes; interpolationScheme cellPoint; fields (p); probeLocations ((0.52 0.0525 0.005)); }\n"
+        "    out { type surfaceFieldValue; regionType patch; name outlet; operation sum; fields (phi);\n"
+        "        writeFields false; }\n"
+        "    in { type surfaceFieldValue; regionType patch; name inlet; operation areaAverage; fields (p U);\n"
+        "        writeFields false; }\n"
+        "    avg { type fieldAverage; writeControl writeTime;\n"
+        "        fields ( p { mean on; prime2Mean on; base iteration; } U { mean on; prime2Mean on; } ); }\n"
+        "    vort { type vorticity; writeControl writeTime; }\n"
+        "    q { type Q; writeControl writeTime; }\n"
+        "    ln { type sets; writeControl writeTime; setFormat raw; interpolationScheme cell; fields (p U);\n"
+        "        sets ( l1 { type midPoint; axis x; start (0 0.0525 0.005); end (1 0.0525 0.005); } ); }\n"
+        "    sl { type streamLine; writeControl writeTime; setFormat raw; fields (p U); trackForward true;\n"
+        "        lifeTime 1000; nSubCycle 2;\n"
+        "        seedSampleSet { type cloud; axis x; points ((0.05 0.0525 0.005)); } }\n"
+        "    sf { type surfaces; writeControl writeTime; surfaceFormat raw; fields (p);\n"
+        "        surfaces ( in { type patch; patches (inlet); }\n"
+        "            cut { type plane; planeType pointAndNormal; triangulate false;\n"
+        "                pointAndNormalDict { point (0.52 0 0); normal (1 0 0); } } ); }\n");
     std::ostringstream log;
     solvers::SimpleSolver s(c, log);
     CHECK(s.run() == 0);
@@ -285,6 +296,14 @@ void testFieldFunctions() {
         CHECK_NEAR(p0, 0.45, 1e-3);
         CHECK(p1 == -1e300);
     }
+    // cellPoint: linear pressure interpolated exactly, p = 1 - x.
+    const auto pc = lines(pp + "prc/0/p");
+    CHECK(pc.size() > 3);
+    if (pc.size() > 3) {
+        double t0 = 0, p0 = 0;
+        CHECK(std::sscanf(pc.back().c_str(), "%lf %lf", &t0, &p0) == 2);
+        CHECK_NEAR(p0, 0.48, 1e-3);
+    }
     // The flow in equals the flow out; the inlet pressure is 1.
     const auto fo = lastRow(pp + "out/0/surfaceFieldValue.dat");
     const auto fi = lastRow(pp + "in/0/surfaceFieldValue.dat");
@@ -296,6 +315,59 @@ void testFieldFunctions() {
           sl[4] == "# " + pad("Time", 14) + "\tsum(phi)");
     for (const char* f : {"pMean", "pPrime2Mean", "UMean", "UPrime2Mean", "vorticity", "Q"}) {
         CHECK(io::fileExists(c + "/" + t + "/" + f));
+    }
+    // Line along the channel: the 10 cell midpoints, p from 0.95 to 0.05.
+    const auto ll = lines(pp + "ln/" + t + "/l1_p.xy");
+    CHECK(ll.size() == 10);
+    if (ll.size() == 10) {
+        double x = 0, pv = 0;
+        CHECK(std::sscanf(ll[0].c_str(), "%lf %lf", &x, &pv) == 2);
+        CHECK_NEAR(x, 0.05, 1e-6);
+        CHECK_NEAR(pv, 0.95, 1e-3);
+        CHECK(ll[0].find(" \t") != std::string::npos);
+    }
+    CHECK(io::fileExists(pp + "ln/" + t + "/l1_U.xy"));
+    // Stream line along the channel axis: from the seed to the outlet, two
+    // steps per cell (10 cells, the seed in the first one's middle, so 1 +
+    // 2 * 9 + 1 samples), ending on the outlet with p = 0.
+    {
+        std::vector<std::string> rows;
+        for (const auto& l : lines(pp + "sets/sl/" + t + "/track0_p.xy")) {
+            if (!l.empty()) rows.push_back(l);
+        }
+        CHECK(rows.size() == 21);
+        if (!rows.empty()) {
+            double x = 0, pv = 1;
+            CHECK(std::sscanf(rows.back().c_str(), "%lf %lf", &x, &pv) == 2);
+            CHECK_NEAR(x, 1.0, 1e-9);
+            CHECK_NEAR(pv, 0.0, 1e-6);
+            CHECK(std::sscanf(rows.front().c_str(), "%lf %lf", &x, &pv) == 2);
+            CHECK_NEAR(x, 0.05, 1e-6);
+            CHECK_NEAR(pv, 0.95, 1e-3);
+        }
+    }
+    // Plane at x = 0.52 through the cells centred at x = 0.55: p = 0.45.
+    {
+        const auto cr = lines(pp + "sf/" + t + "/p_cut.raw");
+        CHECK(cr.size() > 2);
+        if (cr.size() > 2) {
+            CHECK(cr[0].rfind("# p  FACE_DATA ", 0) == 0);
+            double x = 0, y = 0, z = 0, pv = 0;
+            CHECK(std::sscanf(cr[2].c_str(), "%lf %lf %lf %lf", &x, &y, &z, &pv) == 4);
+            CHECK_NEAR(x, 0.52, 1e-6);
+            CHECK_NEAR(pv, 0.45, 1e-3);
+        }
+    }
+    // Inlet patch: p = 1 on every face.
+    const auto sr = lines(pp + "sf/" + t + "/p_in.raw");
+    CHECK(sr.size() > 2);
+    if (sr.size() > 2) {
+        CHECK(sr[0].rfind("# p  FACE_DATA ", 0) == 0);
+        CHECK(sr[1] == "# x  y  z  p");
+        double x = 1, y = 0, z = 0, pv = 0;
+        CHECK(std::sscanf(sr[2].c_str(), "%lf %lf %lf %lf", &x, &y, &z, &pv) == 4);
+        CHECK_NEAR(x, 0.0, 1e-9);
+        CHECK_NEAR(pv, 1.0, 1e-6);
     }
     const auto up = io::readField(c + "/" + t + "/UPrime2Mean");
     CHECK(up.className == "volSymmTensorField" && up.nComponents == 6);

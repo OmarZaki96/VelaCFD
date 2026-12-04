@@ -98,6 +98,28 @@ private:
     bool mixed_ = false;
     label fuseStart_ = 0;
     std::unique_ptr<LinearSolver> coarseSolver_;
+    // Decomposed runs: the coarsest levels of all processes gathered into
+    // one dense matrix of gatherN_ cells (0 if not used). Every process
+    // holds the rows of the inverse for its own cells (gatherInv_, n x
+    // gatherN_) and the gathered right-hand side (gatherB_).
+    label gatherN_ = 0;
+    Array<scalar> gatherInv_, gatherB_;
+    bool setupGatheredCoarsest();
+    void solveGatheredCoarsest();
+
+    // Decomposed runs, processor agglomeration: once the level has at most
+    // VELA_GAMG_AGGLOMERATE_CELLS cells over all processes (default 32768),
+    // its matrix is gathered onto every process and the rest of the V-cycle
+    // runs there as a serial hierarchy (inner_), every process repeating the
+    // same work: one gather per V-cycle instead of several halo exchanges
+    // and reductions per coarse level.
+    bool agglomerated_ = false;
+    std::vector<scalar> aggFaceAreas_;  // face-area weights of the gathered level's own faces
+    struct Agglomerated;
+    std::unique_ptr<Agglomerated> agg_;
+    bool cycleSymmetric_ = false;
+    void setupAgglomerated();
+    void solveAgglomerated();
 
     // Device sums of the correction scaling factor, two per level.
     Array<scalar> scaleSums_;

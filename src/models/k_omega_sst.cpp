@@ -103,6 +103,8 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
             omegaWall[i] = true;
             omegaWallPatches_.push_back(static_cast<label>(i));
             const io::Dictionary& d = omegaData_.patches[i].dict;
+            // Older cases give Cmu, kappa and E here; v1912 never reads them.
+            for (const char* key : {"Cmu", "kappa", "E"}) d.getOrDefault<double>(key, 0);
             const scalar b = coeff(d, "beta1", scalar(0.075));
             const scalar bl = d.getOrDefault<bool>("blended", true) ? scalar(1) : scalar(0);
             for (label f = patches[i].start; f < patches[i].start + patches[i].size; ++f) {
@@ -319,7 +321,7 @@ void KOmegaSST::correct(bool finalIter) {
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     fv::volScalarField S2(ctx, "S2", scalar(0), "calculated");
     Array<scalar> GbyNu0(nc), G(nc);
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
@@ -393,10 +395,19 @@ void KOmegaSST::correct(bool finalIter) {
                 spp[c] = beta * w;
                 susv2[c] = (f1[c] - scalar(1)) * cd[c] / w;
             });
+        // Compressible: alpha*rho*(...) sources.
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(susp2);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSuSp(susp2);
         eqn.addSource(su, 1);
+        {
+            Array<scalar> q(nc);
+            if (omegaExtraSource(S2, F1f, q)) eqn.addSource(q, 1);
+        }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
         solve(eqn, finalIter);
@@ -415,6 +426,9 @@ void KOmegaSST::correct(bool finalIter) {
                 sup[c] += kwInf;
                 susv[c] = (scalar(2) / scalar(3)) * dU[c];
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);

@@ -8,14 +8,22 @@
 //   -notices all       also list defaulted settings and unused entries
 //   -strict            stop if any setting is ignored or unread
 //   -parallel          decomposed run: mpirun -np <n> <solver> -parallel
+//   -postProcess       run the function objects on existing time directories
+//                      (-time <list>, -latestTime, -noZero select them)
 //   -help, -version
 
+#include <algorithm>
+#include <cctype>
+#include <cmath>
 #include <cstring>
 #include <exception>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/functionObjects/function_object.hpp"
+#include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -33,7 +41,35 @@ struct Options {
     bool parallel = false;
     bool help = false;
     bool version = false;
+    bool postProcess = false;
+    std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
+    bool latestTime = false, noZero = false;
+    std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
 };
+
+// Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
+// whitespace.
+inline std::vector<std::string> splitFuncs(const std::string& text) {
+    std::string s = text;
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.erase(s.begin());
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.pop_back();
+    if (s.size() >= 2 && s.front() == '(' && s.back() == ')') s = s.substr(1, s.size() - 2);
+    std::vector<std::string> out;
+    std::string item;
+    int depth = 0;
+    for (char ch : s) {
+        if (ch == '(') ++depth;
+        if (ch == ')') --depth;
+        if (depth == 0 && std::isspace(static_cast<unsigned char>(ch))) {
+            if (!item.empty()) out.push_back(item);
+            item.clear();
+        } else {
+            item += ch;
+        }
+    }
+    if (!item.empty()) out.push_back(item);
+    return out;
+}
 
 inline bool isOpt(const char* arg, const char* name) {
     if (arg[0] != '-') return false;
@@ -65,10 +101,26 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.version = true;
         } else if (isOpt(a, "parallel")) {
             o.parallel = true;
+        } else if (isOpt(a, "postProcess")) {
+            o.postProcess = true;
+        } else if (isOpt(a, "time") && hasValue) {
+            o.time = argv[++i];
+        } else if (isOpt(a, "latestTime")) {
+            o.latestTime = true;
+        } else if (isOpt(a, "noZero")) {
+            o.noZero = true;
+        } else if (isOpt(a, "func") && hasValue) {
+            o.funcs.push_back(argv[++i]);
+        } else if (isOpt(a, "funcs") && hasValue) {
+            for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
         }
+    }
+    if (!o.funcs.empty() && !o.postProcess) {
+        std::cerr << name << ": -func and -funcs go with -postProcess\n";
+        return false;
     }
     return true;
 }
@@ -79,6 +131,12 @@ inline const char* commonUsage() {
            "  -strict          stop if any setting is ignored or not read (useful in scripts and CI)\n"
            "  -parallel        run a decomposePar case, one process per processor directory and GPU:\n"
            "                   mpirun -np <n> vela -parallel\n"
+           "  -postProcess     run the controlDict function objects on existing time directories\n"
+           "                   without solving; select times with -time <t1,t2,a:b>, -latestTime,\n"
+           "                   -noZero (default: all times)\n"
+           "  -func <call>     with -postProcess: run this function object instead of controlDict's,\n"
+           "                   e.g. -func 'mag(U)' or -func 'flowRatePatch(name=outlet)'\n"
+           "  -funcs <list>    with -postProcess: several, e.g. -funcs '(vorticity mag(U))'\n"
            "  -help            this text\n"
            "  -version         print the version\n";
 }
@@ -122,12 +180,58 @@ inline int fatal(const char* name, const std::exception& e, int code, bool notic
     return code;
 }
 
+// Time directories chosen by -time / -latestTime / -noZero (all by default).
+inline std::vector<std::string> selectTimes(const Options& o) {
+    const io::Case c(o.caseDir);
+    const std::vector<io::TimeDir> all = io::listTimes(c.dataDir());
+    std::vector<std::string> out;
+    auto close = [](double a, double b) { return std::abs(a - b) <= 1e-12 * std::max(1.0, std::abs(b)); };
+    for (const io::TimeDir& t : all) {
+        if (o.noZero && t.value == 0) continue;
+        bool take = o.time.empty();
+        std::size_t at = 0;
+        while (!take && at <= o.time.size()) {
+            std::size_t comma = o.time.find(',', at);
+            if (comma == std::string::npos) comma = o.time.size();
+            const std::string item = o.time.substr(at, comma - at);
+            at = comma + 1;
+            if (item.empty()) continue;
+            const std::size_t colon = item.find(':');
+            if (colon == std::string::npos) {
+                take = close(t.value, std::stod(item));
+            } else {
+                const std::string lo = item.substr(0, colon), hi = item.substr(colon + 1);
+                take = (lo.empty() || t.value >= std::stod(lo) - 1e-12) &&
+                       (hi.empty() || t.value <= std::stod(hi) + 1e-12);
+            }
+        }
+        if (take) out.push_back(t.name);
+    }
+    if (o.latestTime && !out.empty()) out.erase(out.begin(), out.end() - 1);
+    if (out.empty()) throw std::runtime_error(o.caseDir + ": no time directory matches the time selection");
+    return out;
+}
+
 // Runs `Solver` on the case, reporting errors as OpenFOAM does.
 template <class Solver>
 int runSolver(const Options& o, const char* name) {
     io::notices().setShowAll(o.noticesAll);
     io::notices().setStrict(o.strict);
     try {
+        if (o.postProcess) {
+            const std::vector<std::string> times = selectTimes(o);
+            io::setStartTimeOverride(times.front());
+            std::string entries;
+            for (const auto& f : o.funcs) entries += functionObjects::funcSpecDictionary(f) + "\n";
+            io::setFunctionsOverride(entries);
+            Solver solver(o.caseDir, std::cout);
+            io::setStartTimeOverride("");
+            io::setFunctionsOverride("");
+            solver.postProcess(times);
+            io::notices().printSummary(std::cout);
+            std::cout << "End\n\n" << std::flush;
+            return 0;
+        }
         Solver solver(o.caseDir, std::cout);
         return solver.run();
     } catch (const io::UnsupportedError& e) {

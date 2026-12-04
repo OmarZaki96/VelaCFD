@@ -5,9 +5,21 @@
 # Decomposed cases for the multi-GPU check (.github/workflows/gpu-multi.yml),
 # built with OpenFOAM's utilities on the CI runner:
 #   pitzDaily (simpleFoam, k-epsilon), refined twice (~196k cells), tight
-#   solver tolerances, 200 iterations, decomposed in 2 (simple 2 1 1).
+#   solver tolerances, 200 iterations written every 10, decomposed in 2
+#   (simple 2 1 1).
+# k and epsilon use upwind convection: limitedLinear from the uniform start
+# switches between upwind and linear on the round-off sign of a zero
+# gradient, which differs with the summation order of a decomposed run (as in
+# OpenFOAM), so the runs would differ by ~1e-3 after one iteration.
+# The tolerance (1e-10) is one the pressure solve reaches: an unreachable one
+# ends every solve at maxIter with a slightly different residual in each run.
+#   pitzDaily800k: the tutorial's own solver settings on a mesh refined
+#   three times (~782k cells, ~391k per GPU), 100 iterations, for timing
+#   only: large enough that the GPUs are busy rather than waiting on latency,
+#   small enough to ship (four refinements, 3.1M cells, is ~450 MB packed).
+#   Written in binary; the gated case stays ASCII for compare_decomposed.py.
 # run.sh runs each case with one GPU per processor and on one GPU, and
-# compares the fields.
+# compares the fields where the case has a GATE file.
 #   prepare.sh <out-dir>
 set -eo pipefail
 OUT=${1:?usage: prepare.sh <out-dir>}
@@ -17,27 +29,43 @@ source /usr/share/openfoam/etc/bashrc || true
 TUT=/usr/share/doc/openfoam-examples/examples
 [ -d "$TUT/incompressible/simpleFoam/pitzDaily" ] || TUT=$FOAM_TUTORIALS
 
-c="$OUT/pitzDaily2"
-cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$c"
-chmod -R u+w "$c"
 fd() { foamDictionary "$@" >/dev/null; }
-fd -entry functions -remove "$c/system/controlDict" || true
-fd -entry endTime -set 200 "$c/system/controlDict"
-fd -entry writeInterval -set 200 "$c/system/controlDict"
-fd -entry writePrecision -set 12 "$c/system/controlDict"
-for k in p '"(U|k|epsilon|omega|f|v2)"'; do
-    fd -entry "solvers/$k/tolerance" -set 1e-12 "$c/system/fvSolution"
-    fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
-    fd -entry "solvers/$k/maxIter" -set 2000 "$c/system/fvSolution"
-done
-fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution" || true
-cat > "$c/system/decomposeParDict" <<'DICT'
+
+# newCase <name> <refinements> <iterations> <writeInterval> [writeFormat]
+newCase() {
+    c="$OUT/$1"
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$c"
+    chmod -R u+w "$c"
+    fd -entry functions -remove "$c/system/controlDict" || true
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeInterval -set "$4" "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    fd -entry writeFormat -set "${5:-ascii}" "$c/system/controlDict"
+    fd -entry SIMPLE/residualControl -remove "$c/system/fvSolution" || true
+    cat > "$c/system/decomposeParDict" <<'DICT'
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
 numberOfSubdomains 2;
 method simple;
 simpleCoeffs { n (2 1 1); delta 0.001; }
 DICT
-(cd "$c" && blockMesh > log.blockMesh && refineMesh -overwrite > log.refine1 && refineMesh -overwrite > log.refine2 &&
-    decomposePar > log.decomposePar)
-grep -m1 "cells:" "$c/log.refine2" || true
+    (cd "$c" && blockMesh > log.blockMesh)
+    for i in $(seq 1 "$2"); do (cd "$c" && refineMesh -overwrite > "log.refine$i"); done
+    grep -m1 "cells:" "$c/log.refine$2" || true
+    rm -rf "$c/constant/polyMesh/sets" "$c/0/polyMesh"   # refineMesh's cell sets: not needed
+}
+
+newCase pitzDaily2 2 200 10
+for k in p '"(U|k|epsilon|omega|f|v2)"'; do
+    fd -entry "solvers/$k/tolerance" -set 1e-10 "$c/system/fvSolution"
+    fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+    fd -entry "solvers/$k/maxIter" -set 2000 "$c/system/fvSolution"
+done
+fd -entry "divSchemes/div(phi,k)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+fd -entry "divSchemes/div(phi,epsilon)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+touch "$c/GATE"
+(cd "$c" && decomposePar > log.decomposePar)
+echo "prepared $c"
+
+newCase pitzDaily800k 3 100 100 binary   # binary: ~3x smaller to ship
+(cd "$c" && decomposePar > log.decomposePar)
 echo "prepared $c"

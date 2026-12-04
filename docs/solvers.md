@@ -19,7 +19,8 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 
 `vela` reads `application` from `system/controlDict` and runs the matching
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s. Other applications stop with
+and `icoFoam` with `velaPimple`'s, and `rhoSimpleFoam` and `rhoPimpleFoam`
+with the compressible solvers ([compressible.md](compressible.md)). Other applications stop with
 `unsupported [application]` and the release they are planned for. `vela
 -help` lists the supported applications, turbulence models, boundary
 conditions, schemes and linear solvers.
@@ -58,9 +59,9 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 (unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
-`[parallel]`, coupled patch types other than `cyclic` and `processor` (named by their type:
-`[cyclicAMI]`, `[processorCyclic]`, ...; `[processor]` outside a `-parallel` run), `[cyclicRotational]` and
-`[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
+`[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI` and `processor` (named by their type:
+`[cyclicACMI]`, `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run),
+`[processorCyclicRotational]` and `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.
 
@@ -112,7 +113,8 @@ a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, kOmega, kOmegaSST, kOmegaSSTLM or SpalartAllmaras; or
+kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
+kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
@@ -163,12 +165,51 @@ max(eta/(5 + eta), 0.43), and destruction C2 epsilon^2/(k + sqrt(nu
 epsilon)), and the k equation of kEpsilon. Coefficients A0 4, C2 1.9, sigmak
 1, sigmaEps 1.2. It uses the k-epsilon wall functions.
 
+**LaunderSharmaKE** (`src/models/launder_sharma_ke.cpp`) follows OpenFOAM
+v1912 `LaunderSharmaKE`, a low-Reynolds k-epsilon for walls with k and
+epsilon fixed at (near) zero and nutLowReWallFunction: nut = Cmu fMu
+k^2/epsilon with fMu = exp(-3.4/(1 + Ret/50)^2), Ret = k^2/(nu epsilon); the
+epsilon destruction is damped by f2 = 1 - 0.3 exp(-min(Ret^2, 50)) and gains
+the source E = 2 nu nut |grad grad U|^2 (the sum over the components of U,
+OpenFOAM `fvc::magSqrGradGrad`); the k destruction gains D = 2 nu |grad
+sqrt(k)|^2. kEpsilon coefficients.
+
+**v2f** (`src/models/v2f.cpp`) follows OpenFOAM v1912 `v2f` (Lien &
+Kalitzin 2001): k, epsilon, the wall-normal stress v2 and the elliptic
+relaxation function f (a steady Helmholtz equation, `laplacian(f)` scheme),
+time scale Ts = max(k/epsilon, 6 sqrt(nu/epsilon)), length scale CL max(k^1.5/
+epsilon, Ceta (nu^3/epsilon)^0.25), Ceps1 = 1.4 (1 + 0.05 min(sqrt(k/v2), 100))
+and nut = min(CmuKEps k^2/epsilon, Cmu v2 Ts). Wall conditions
+epsilonWallFunction, `v2WallFunction` (Cv2 0.193, Bv2 -0.94) and
+`fWallFunction`. Coefficients Cmu 0.22, CmuKEps 0.09, C1 1.4, C2 0.3, CL 0.23,
+Ceta 70, Ceps2 1.9, Ceps3 -0.33, sigmaK 1, sigmaEps 1.3.
+
+**kEpsilonPhitF** (`src/models/k_epsilon_phit_f.cpp`) follows OpenFOAM
+v1912 `kEpsilonPhitF` (Laurence, Uribe & Utyuzhnikov 2004): k, epsilon, the
+normalised wall-normal velocity scale phit = v2/k and the elliptic
+relaxation function f, with the time scale T = max(k/epsilon, CT
+sqrt(nu/epsilon)) kept between iterations and nut = Cmu phit k T. As in
+OpenFOAM, T starts at zero, so nut is zero (apart from the wall functions)
+until the first turbulence update. `fWallFunction` sets f = 0. `includeNu`
+(default true) adds nu to DphitEff. Coefficients Cmu 0.22, Ceps1a 1.4, Ceps1b
+1, Ceps1c 0.05, Ceps2 1.9, Cf1 1.4, Cf2 0.3, CL 0.25, Ceta 110, CT 6, sigmaK 1,
+sigmaEps 1.3, sigmaPhit 1.
+
 **RNGkEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
 `RNGkEpsilon`: the kEpsilon equations with the epsilon production
 (C1 - R) GbyNu Cmu k, GbyNu = grad U && dev(twoSymm(grad U)), R =
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
+`kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =
+min(max(zeta2 kappa S2 (L/Lvk)^2 - (2C/sigmaPhi) k max(|grad omega|^2/omega^2,
+|grad k|^2/k^2), 0), omega/(0.1 deltaT)) with L = sqrt(k)/(betaStar^0.25
+omega) and Lvk = max(kappa sqrt(S2)/|laplacian(U)|, Cs sqrt(kappa zeta2/(beta/
+betaStar - gamma)) delta). The LES delta is set in `kOmegaSSTSASCoeffs`
+(`delta` and `<delta>Coeffs`). Coefficients Cs 0.11, kappa 0.41, zeta2 3.51,
+sigmaPhi 2/3, C 2.
 
 **kOmega** (`src/models/k_omega_sst.cpp`) follows OpenFOAM v1912 `kOmega`
 (Wilcox 1998): nut = k/omega, the omega equation with production gamma
@@ -241,6 +282,15 @@ the cells that share a face or a point with a wall. The wave also carries
 the unit normal of the nearest wall face (OpenFOAM `wallDist` `n`, used by
 IDDESDelta). It is computed once on the host.
 
+Across a `cyclicAMI` the wave deliberately differs from OpenFOAM v1912:
+each AMI face takes the nearest wall point of the neighbour faces it
+overlaps, moved to its side as a point (the periodic image). OpenFOAM
+shifts the points by the face centres instead, which is only exact when
+faces match one to one, and on the refined pipeCyclic tutorial its y is off
+by up to 0.29 m in a 0.5 m pipe (VelaCFD's matches the true distance to
+the wall-face centres to 1e-12). Models that use y next to an AMI (k-omega
+SST, Spalart-Allmaras, DES) therefore differ from OpenFOAM there.
+
 ## Generalised-Newtonian viscosity
 
 `transportModel` in `constant/transportProperties` may be a strain-rate
@@ -309,12 +359,19 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, pimpleFoam, kEpsilon | tutorial (Euler, PISO mode, adjustable time step, Final settings) | identical time steps; fields agree to about 1e-10 |
 | pitzDaily, simpleFoam, kEpsilon | the tutorial as distributed | converged in about 291 iterations (OpenFOAM: 282); fields within 2.5% |
 | pitzDaily, simpleFoam, kOmegaSST | tutorial schemes (bounded limitedLinear for k and omega), 10 iterations from a non-uniform start | U, p, k, omega agree to about 1e-9, nut to about 2e-8 |
+| pitzDaily, simpleFoam, kEpsilon and kOmegaSST | tutorial schemes, 10 iterations from the tutorial's uniform fields | fields agree to about 1e-8 (nut 8e-8) |
+| RAS cavity (pisoFoam tutorial as pimpleFoam), kEpsilon | tutorial schemes (limitedLinearV U, limitedLinear k and epsilon), 20 steps from uniform fields | fields agree to about 1e-8 |
+| RAS cavity, kOmegaSST | vanLeer for U, k and omega, 20 steps from uniform fields | fields agree to about 1e-8 |
 | pitzDaily, pimpleFoam, kOmegaSST | tutorial with omega added | identical time steps; fields agree to about 1e-11 |
 | backwardFacingStep2D, simpleFoam, kOmegaSST | tutorial schemes (LUST for U, limitedLinear for k and omega, nutUBlendedWallFunction, symmetryPlane), 3 iterations from OpenFOAM's iteration 500, PCG for p | fields agree to about 1e-8 |
 | backwardFacingStep2D, simpleFoam, kOmegaSST | the tutorial as distributed, 2000 iterations (neither code reaches residualControl) | fields agree to about 1% in the L2 norm, less than OpenFOAM's own change between iterations 1900 and 2000 |
 | pitzDaily, simpleFoam, kOmegaSST | the tutorial as distributed, RASModel kOmegaSST | converged in about 388 iterations (OpenFOAM: 381); U and p within 1%, k and omega within 2%, nut within 10% in a few cells |
 | pitzDaily, simpleFoam, realizableKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 2e-8 |
 | pitzDaily, simpleFoam, kOmega | tutorial schemes, 6 iterations from the k-omega SST non-uniform start (later the limitedLinear limiter at a flat omega extremum amplifies round-off) | fields agree to about 5e-8 |
+| pitzDaily, simpleFoam, LaunderSharmaKE | tutorial schemes, 10 iterations from the k-epsilon non-uniform start with low-Re wall conditions | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, kOmegaSSTSAS | tutorial schemes, cubeRootVol delta, 10 iterations from the k-omega SST non-uniform start | fields agree to about 3e-8 (the SAS source changes k by 11% against kOmegaSST) |
+| pitzDaily, simpleFoam, v2f | tutorial v2 and f fields and schemes, 10 iterations from a 3-iteration upwind start | fields agree to about 1e-7 |
+| pitzDaily, simpleFoam, kEpsilonPhitF | tutorial schemes, 10 iterations from the k-epsilon start plus 3 upwind-phit iterations | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |
@@ -333,12 +390,17 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 
-The steady k-epsilon and k-omega SST comparisons start from 3 upwind
-iterations instead of the tutorial's uniform fields: on a uniform field the
-limitedLinear limiter
-is decided by the sign of round-off in the cell gradients, which differs
-between any two implementations, so the first iterations are not
-reproducible to round-off (OpenFOAM's own result depends on it too).
+Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
+iterations, a developed and non-uniform state. On a uniform field the
+limitedLinear limiter is decided by the sign of round-off in the cell
+gradients (0/0 in its gradient ratio), so a uniform start reproduces
+OpenFOAM only if that round-off is the same. VelaCFD computes the mesh
+geometry with OpenFOAM's operations in OpenFOAM's order and reads ASCII
+numbers as OpenFOAM does (in long double, then rounded), so cell centres and
+volumes are identical to OpenFOAM's to the last bit, and the uniform-start
+cases below (pisoFoam's RAS cavity, pitzDaily) match too. Decomposed runs
+still sum processor-boundary faces in another order, see
+[parallel.md](parallel.md).
 
 Round-off differences grow during the first iterations of these steady runs
 (the limiter and the bounded schemes switch on round-off, and the early

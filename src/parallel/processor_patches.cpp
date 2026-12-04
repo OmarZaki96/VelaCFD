@@ -2,13 +2,16 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/parallel/processor_patches.hpp"
 
+#include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <set>
 #include <stdexcept>
 #include <string>
 
 #include "vela/core/exec.hpp"
 #include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
 
@@ -16,8 +19,10 @@ namespace vela::parallel {
 
 namespace {
 
+// Message tags: base + kTagStride * ProcessorPatch::tag.
 constexpr int kHaloTag = 4101;
 constexpr int kSetupTag = 4102;
+constexpr int kTagStride = 4;
 
 template <class T>
 std::vector<T> exchangeFaces(const std::vector<ProcessorPatch>& patches, const std::vector<T>& values) {
@@ -25,11 +30,13 @@ std::vector<T> exchangeFaces(const std::vector<ProcessorPatch>& patches, const s
     Exchange ex;
     for (const auto& p : patches) {
         if (p.size == 0) continue;
-        ex.receive(p.neighbProcNo, kSetupTag, out.data() + p.ghostStart, sizeof(T) * static_cast<std::size_t>(p.size));
+        ex.receive(p.neighbProcNo, kSetupTag + kTagStride * p.tag, out.data() + p.ghostStart,
+                   sizeof(T) * static_cast<std::size_t>(p.size));
     }
     for (const auto& p : patches) {
         if (p.size == 0) continue;
-        ex.send(p.neighbProcNo, kSetupTag, values.data() + p.ghostStart, sizeof(T) * static_cast<std::size_t>(p.size));
+        ex.send(p.neighbProcNo, kSetupTag + kTagStride * p.tag, values.data() + p.ghostStart,
+                sizeof(T) * static_cast<std::size_t>(p.size));
     }
     ex.waitAll();
     return out;
@@ -45,33 +52,53 @@ void packKernel(label nWords, int wordsPerCell, const label* faceCells, const st
         });
 }
 
+void copyWordsKernel(label nWords, const std::uint32_t* from, std::uint32_t* to) {
+    parallel_for(nWords, VELA_LAMBDA(label i) { to[i] = from[i]; });
+}
+
 }  // namespace
 
 std::vector<ProcessorPatch> processorPatches(const PolyMesh& mesh, const io::MeshExtras& extras) {
     std::vector<ProcessorPatch> out;
-    std::set<int> neighbours;
+    std::set<std::pair<int, int>> neighbours;
     label ghost = 0;
+    auto findPatch = [&](const std::string& name) -> label {
+        for (std::size_t j = 0; j < mesh.patches.size(); ++j)
+            if (mesh.patches[j].name == name) return static_cast<label>(j);
+        return -1;
+    };
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         const Patch& p = mesh.patches[i];
-        if (p.type == "processorCyclic") {
-            throw std::runtime_error("patch " + p.name +
-                                     ": processorCyclic (a cyclic patch split between processors) is not supported "
-                                     "yet; decompose with the cyclic faces on one processor "
-                                     "(decomposeParDict: preservePatches (<cyclic patches>);)");
-        }
-        if (p.type != "processor") continue;
+        if (p.type != "processor" && p.type != "processorCyclic") continue;
         const io::Dictionary& d = extras.patches.at(i).dict;
         ProcessorPatch pp;
         pp.patchi = static_cast<label>(i);
+        if (p.type == "processorCyclic") {
+            const std::string refer = d.get<std::string>("referPatch");
+            const label r = findPatch(refer);
+            if (r < 0 || mesh.patches[r].type != "cyclic") {
+                throw std::runtime_error("patch " + p.name + ": referPatch '" + refer + "' is not a cyclic patch");
+            }
+            const label n = findPatch(mesh.patches[r].coupling.neighbourPatch);
+            if (n < 0) throw std::runtime_error("patch " + refer + ": neighbourPatch not found");
+            if (mesh.patches[r].coupling.transform == "rotational") {
+                io::refuse("processorCyclicRotational",
+                           "patch " + p.name +
+                               ": a rotational cyclic split between processors is not supported yet; "
+                               "keep its faces on one processor (decomposeParDict: preservePatches (" +
+                               refer + " " + mesh.patches[n].name + ");)");
+            }
+            pp.tag = 1 + static_cast<int>(std::min(r, n));
+        }
         pp.neighbProcNo = static_cast<int>(d.get<label>("neighbProcNo"));
         const int my = static_cast<int>(d.get<label>("myProcNo"));
         if (active() && my != myRank()) {
             throw std::runtime_error("patch " + p.name + ": myProcNo " + std::to_string(my) + " read by processor " +
                                      std::to_string(myRank()));
         }
-        if (!neighbours.insert(pp.neighbProcNo).second) {
+        if (!neighbours.insert({pp.neighbProcNo, pp.tag}).second) {
             throw std::runtime_error("patch " + p.name + ": more than one processor patch to processor " +
-                                     std::to_string(pp.neighbProcNo));
+                                     std::to_string(pp.neighbProcNo) + " for the same coupling");
         }
         pp.start = p.start;
         pp.size = p.size;
@@ -141,10 +168,26 @@ label addProcessorCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeome
     const std::vector<Vec3> nn = exchangeFaces(patches, nf);
     const std::vector<Vec3> dn = exchangeFaces(patches, d);
     for (const auto& p : patches) {
+        // A cyclic with transform unknown/noOrdering is rotational when its
+        // halves are not parallel; only translations are supported across
+        // processors so far.
+        for (label k = 0; p.tag > 0 && k < p.size; ++k) {
+            const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
+            if (mag(nf[s] + nn[s]) > 1e-6) {
+                io::refuse("processorCyclicRotational", "patch " + mesh.patches[p.patchi].name +
+                                                            ": a rotational cyclic split between processors is not "
+                                                            "supported yet; keep its faces on one processor "
+                                                            "(decomposeParDict: preservePatches (...);)");
+            }
+        }
+    }
+    for (const auto& p : patches) {
         if (cp.patchGhostStart.at(p.patchi) >= 0) throw std::logic_error("processor patch coupled twice");
         cp.patchGhostStart[p.patchi] = offset + p.ghostStart;
         if (cp.patchNeighbProc.empty()) cp.patchNeighbProc.assign(mesh.patches.size(), -1);
         cp.patchNeighbProc[p.patchi] = p.neighbProcNo;
+        if (cp.patchProcTag.empty()) cp.patchProcTag.assign(mesh.patches.size(), 0);
+        cp.patchProcTag[p.patchi] = p.tag;
         for (label k = 0; k < p.size; ++k) {
             const std::size_t s = static_cast<std::size_t>(p.ghostStart + k);
             // processorFvPatch::makeWeights and ::delta (the neighbour's
@@ -181,42 +224,93 @@ std::shared_ptr<const ProcessorHalo> ProcessorHalo::coarsened(const std::vector<
 ProcessorHalo::~ProcessorHalo() = default;
 
 void ProcessorHalo::updateBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const {
+    startBytes(x, bytesPerCell, ghosts);
+    finish();
+}
+
+// Without CUDA-aware MPI the face values are staged in pinned host memory,
+// which kernels read and write directly (unified addressing): the pack
+// kernel writes the send buffer and an unpack kernel reads the receive
+// buffer, so an exchange costs one device synchronisation and no
+// cudaMemcpy. VELA_HALO_ZERO_COPY=0 stages with copies instead.
+static bool zeroCopyStaging() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_HALO_ZERO_COPY");
+        return !(e && std::string(e) == "0");
+    }();
+    return on;
+}
+
+void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned char* ghosts) const {
+    if (pending_) throw std::logic_error("ProcessorHalo: an exchange is already in flight");
     if (nGhosts_ == 0 && patches_.empty()) return;
     if (bytesPerCell % 4 != 0) throw std::logic_error("ProcessorHalo: cell values must be whole 32-bit words");
     const int wpc = static_cast<int>(bytesPerCell / 4);
     const std::size_t bytes = static_cast<std::size_t>(nGhosts_) * bytesPerCell;
-    if (static_cast<std::size_t>(sendDevice_.size()) < bytes)
-        sendDevice_ = Array<unsigned char>(static_cast<label>(bytes));
-    if (nGhosts_ > 0) {
-        packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
-                   reinterpret_cast<std::uint32_t*>(sendDevice_.data()));
-    }
-
     const bool direct = cudaAware() || std::string(mem::backendName()) == "cpu";
-    const unsigned char* send = sendDevice_.data();
+    const bool zeroCopy = !direct && zeroCopyStaging();
+
+    const unsigned char* send = nullptr;
     unsigned char* recv = ghosts;
-    if (direct) {
+    if (zeroCopy) {
+        send = sendHost_.reserve(bytes);
+        recv = recvHost_.reserve(bytes);
+        if (nGhosts_ > 0) {
+            packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
+                       reinterpret_cast<std::uint32_t*>(sendHost_.p));
+        }
+        // The pack kernel has written the send buffer, and the previous
+        // exchange's unpack kernel has read the receive buffer.
         mem::synchronize();
     } else {
-        sendHost_.resize(bytes);
-        recvHost_.resize(bytes);
-        if (bytes > 0) mem::copyBackendToHost(sendHost_.data(), sendDevice_.data(), bytes);
-        send = sendHost_.data();
-        recv = recvHost_.data();
+        if (static_cast<std::size_t>(sendDevice_.size()) < bytes)
+            sendDevice_ = Array<unsigned char>(static_cast<label>(bytes));
+        if (nGhosts_ > 0) {
+            packKernel(nGhosts_ * wpc, wpc, faceCells_.data(), static_cast<const std::uint32_t*>(x),
+                       reinterpret_cast<std::uint32_t*>(sendDevice_.data()));
+        }
+        send = sendDevice_.data();
+        if (direct) {
+            mem::synchronize();
+        } else {
+            send = sendHost_.reserve(bytes);
+            recv = recvHost_.reserve(bytes);
+            if (bytes > 0) mem::copyBackendToHost(sendHost_.p, sendDevice_.data(), bytes);
+        }
     }
-    Exchange ex;
+    ++execCounters().haloExchanges;
+    pending_ = std::make_unique<Exchange>();
     for (const auto& p : patches_) {
         if (p.size == 0) continue;
         const std::size_t off = static_cast<std::size_t>(p.ghostStart) * bytesPerCell;
-        ex.receive(p.neighbProcNo, kHaloTag, recv + off, static_cast<std::size_t>(p.size) * bytesPerCell);
+        pending_->receive(p.neighbProcNo, kHaloTag + kTagStride * p.tag, recv + off,
+                          static_cast<std::size_t>(p.size) * bytesPerCell);
     }
     for (const auto& p : patches_) {
         if (p.size == 0) continue;
         const std::size_t off = static_cast<std::size_t>(p.ghostStart) * bytesPerCell;
-        ex.send(p.neighbProcNo, kHaloTag, send + off, static_cast<std::size_t>(p.size) * bytesPerCell);
+        pending_->send(p.neighbProcNo, kHaloTag + kTagStride * p.tag, send + off,
+                       static_cast<std::size_t>(p.size) * bytesPerCell);
     }
-    ex.waitAll();
-    if (!direct && bytes > 0) mem::copyHostToBackend(ghosts, recvHost_.data(), bytes);
+    pendingGhosts_ = direct ? nullptr : ghosts;
+    pendingBytes_ = bytes;
+    pendingZeroCopy_ = zeroCopy;
+}
+
+void ProcessorHalo::finish() const {
+    if (!pending_) return;
+    pending_->waitAll();
+    pending_.reset();
+    if (pendingGhosts_ && pendingBytes_ > 0) {
+        if (pendingZeroCopy_) {
+            copyWordsKernel(static_cast<label>(pendingBytes_ / 4), reinterpret_cast<const std::uint32_t*>(recvHost_.p),
+                            reinterpret_cast<std::uint32_t*>(pendingGhosts_));
+        } else {
+            mem::copyHostToBackend(pendingGhosts_, recvHost_.p, pendingBytes_);
+        }
+    }
+    pendingGhosts_ = nullptr;
+    pendingBytes_ = 0;
 }
 
 namespace {
@@ -225,8 +319,20 @@ class ProcessorLduHalo final : public linalg::HaloExchange {
 public:
     ProcessorLduHalo(std::shared_ptr<const ProcessorHalo> h, label off) : halo_(std::move(h)), offset_(off) {}
     void update(const scalar* x, scalar* halo) const override { halo_->updateInto(x, halo + offset_); }
+    void start(const scalar* x, scalar* halo) const override { halo_->startInto(x, halo + offset_); }
+    void finish() const override { halo_->finish(); }
     std::shared_ptr<const linalg::HaloExchange> coarsened(const std::vector<label>& agg, label nCoarse) const override {
         return std::make_shared<const ProcessorLduHalo>(halo_->coarsened(agg, nCoarse), offset_);
+    }
+    std::vector<std::vector<std::pair<long long, scalar>>> slotDonors(
+        const std::vector<long long>& ownGlobalIds) const override {
+        Array<long long> ids(ownGlobalIds);
+        Array<long long> ghosts(halo_->nGhosts());
+        halo_->updateInto(ids.data(), ghosts.data());
+        const std::vector<long long> g = ghosts.toHost();
+        std::vector<std::vector<std::pair<long long, scalar>>> out(static_cast<std::size_t>(offset_) + g.size());
+        for (std::size_t s = 0; s < g.size(); ++s) out[static_cast<std::size_t>(offset_) + s] = {{g[s], scalar(1)}};
+        return out;
     }
 
 private:

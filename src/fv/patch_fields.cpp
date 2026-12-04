@@ -518,7 +518,8 @@ void CoupledPatchField<T>::gradientBoundaryCoeffs(const T*, const T*, T* out) co
 
 // ---------------------------------------------------------- factory
 bool isConstraintPatchType(const std::string& t) {
-    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" || t == "processor";
+    return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
+           t == "cyclicAMI" || t == "processor" || t == "processorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -539,13 +540,16 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "slip",
             "wedge",
             "cyclic",
+            "cyclicAMI",
             "processor",
+            "processorCyclic",
             "fixedFluxPressure",
             "totalPressure",
             "pressureInletOutletVelocity",
             "flowRateInletVelocity",
             "surfaceNormalFixedValue",
             "fixedMean",
+            "mapped",
             "codedFixedValue",
             "codedMixed",
             "freestream",
@@ -556,7 +560,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "turbulentMixingLengthFrequencyInlet",
             "wall functions (nutkWallFunction, nutUBlendedWallFunction, nutUSpaldingWallFunction, "
             "nutLowReWallFunction, kqRWallFunction, "
-            "epsilonWallFunction, omegaWallFunction) as their base types"};
+            "epsilonWallFunction, omegaWallFunction, v2WallFunction, fWallFunction) as their base types"};
 }
 
 namespace {
@@ -619,6 +623,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
         }
     }
+    if (t == "mapped") {
+        if constexpr (std::is_same_v<T, Tensor>) {
+            wrongRank<T>(t, p, "scalar or vector");
+        } else {
+            return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec);
+        }
+    }
     if (t == "fixedMean") {
         if constexpr (std::is_same_v<T, Tensor>) {
             wrongRank<T>(t, p, "scalar or vector");
@@ -643,7 +654,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     if (t == "extrapolatedCalculated") return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
     if (t == "calculated" || t == "nutkWallFunction" || t == "nutUWallFunction" || t == "nutUBlendedWallFunction" ||
         t == "nutUSpaldingWallFunction" || t == "nutLowReWallFunction" || t == "epsilonWallFunction" ||
-        t == "omegaWallFunction") {
+        t == "omegaWallFunction" || t == "v2WallFunction" || t == "fWallFunction" ||
+        t == "compressible::alphatWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::calculated, spec);
     }
     if (t == "inletOutlet") return std::make_unique<M>(ctx, patchi, K::inletOutlet, spec);
