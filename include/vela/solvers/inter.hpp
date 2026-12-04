@@ -90,6 +90,9 @@ public:
                               Array<scalar>& divU);
     // rhoPhi from the alpha flux: alphaPhi10 (rho1 - rho2) + phiRho rho2.
     virtual void rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho);
+    // Called at the start of each alpha equation (each sub-cycle), before
+    // the first alphaSources call.
+    virtual void alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {}
 
 protected:
     // For a derived solver that reads its own phase properties and fields:
@@ -118,7 +121,21 @@ protected:
     // (compressibleInterFoam's alphaPhi1), kept when trackAlphaPhiMean_.
     bool trackAlphaPhiMean_ = false;
     Array<scalar> alphaPhiMean_;
+    // How the alpha sources enter the MULES limiter and the explicit
+    // update: compressibleInterFoam's (Su = -Sp alpha1 in a correction,
+    // Su + divU min(alpha1, 1) explicitly) or interPhaseChangeFoam's
+    // (divU (alpha10 - alpha100) - Sp alpha10, and divU alpha1 + Su).
+    enum class AlphaSourceForm { compressible, phaseChange };
+    AlphaSourceForm alphaSourceForm_ = AlphaSourceForm::compressible;
+    // interFoam zeroes the compression flux coefficient on boundary faces;
+    // interPhaseChangeFoam keeps it.
+    bool zeroBoundaryPhic_ = true;
+    // interFoam limits the time step by the interface Courant number too
+    // (maxAlphaCo); interPhaseChangeFoam by maxCo alone.
+    bool alphaCourantControl_ = true;
 
+    // constant/transportProperties as read by readProperties().
+    const io::Dictionary* transportDict_ = nullptr;
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;

@@ -420,6 +420,7 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
         fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradP) == divPhiHbyA.internal();
+        addPRghSources(pEqn, nonOrth == 0);
         if (p.needReference()) {
             const scalar ref = cellValue(p, pRefCell_);
             if (pRefCell_ >= 0) pEqn.setReference(pRefCell_, ref);

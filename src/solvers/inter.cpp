@@ -189,6 +189,7 @@ void InterSolver::readProperties() {
     static io::Dictionary tp;  // kept alive for the unread-keyword scan
     tp = io::readDictionary(tpFile, po);
     io::notices().watch(tp, tpFile, {});
+    transportDict_ = &tp;
     const auto phases = tp.get<std::vector<std::string>>("phases");
     if (phases.size() != 2) throw std::runtime_error(tpFile + ": phases must name two phases");
     phase1_ = phases[0];
@@ -564,6 +565,14 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         const scalar cA = cAlpha_;
         parallel_for(
             nf, VELA_LAMBDA(label f) { pc[f] = f < v.m.nInternalFaces ? cA * absS(ph[f] / v.m.magSf[f]) : scalar(0); });
+        if (!zeroBoundaryPhic_) {
+            // Boundary faces keep cAlpha |phi/|Sf|| (inactive faces stay 0).
+            parallel_for(
+                nf - v.m.nInternalFaces, VELA_LAMBDA(label b) {
+                    const label f = v.m.nInternalFaces + b;
+                    if (v.active(f) != 0) pc[f] = cA * absS(ph[f] / v.m.magSf[f]);
+                });
+        }
         if (icAlpha_ > 0) {
             fv::volScalarField magU = calcField(ctx, "mag(U)");
             const Vec3* ui = U_->internal().data();
@@ -575,7 +584,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const auto mf = fv::fvc::interpolate(magU);
             const scalar* m = mf.values().data();
             const scalar ic = icAlpha_, cAic = cAlpha_ * icAlpha_;
-            parallel_for(v.m.nInternalFaces, VELA_LAMBDA(label f) { pc[f] = pc[f] * (scalar(1) - ic) + cAic * m[f]; });
+            const label nIc = zeroBoundaryPhic_ ? v.m.nInternalFaces : nf;
+            parallel_for(
+                nIc, VELA_LAMBDA(label f) {
+                    if (v.active(f) != 0) pc[f] = pc[f] * (scalar(1) - ic) + cAic * m[f];
+                });
         }
         if (scAlpha_ > 0) {
             const auto gradU = fv::fvc::grad(*U_, schemes_.grad("grad(" + U_->name() + ")"));
@@ -612,9 +625,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     const fv::surfaceScalarField& phiCN = phiCNp ? *phiCNp : phi;
 
     const std::string solveName = finalIter ? aName + "Final" : aName;
+    alphaEqnStart(phiCN);
     // Phase-fraction sources (alphaSuSp.H), evaluated where OpenFOAM
     // includes them: before the predictor and in each corrector.
     Array<scalar> Sp, Su, divU;
+    const bool phaseChangeForm = alphaSourceForm_ == AlphaSourceForm::phaseChange;
     if (MULESCorr_) {
         const bool src = alphaSources(phiCN, Sp, Su, divU);
         // Implicit upwind predictor: ddt(alpha1) + div(phiCN, alpha1) =
@@ -660,7 +675,9 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             alphaPhiCorr0_->values() = std::move(ud.values());
             zeroInactive(*alphaPhiCorr0_);
         }
-        oneMinus(*alpha2_, alpha1);
+        // interPhaseChangeFoam leaves alpha2 at its start-of-equation value
+        // until the first corrector (the compression flux uses it).
+        if (!phaseChangeForm) oneMinus(*alpha2_, alpha1);
         correctMixture();
     }
 
@@ -668,6 +685,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     const fv::DivScheme alpharScheme = schemes_.div("div(phirb,alpha)");
     const fv::GradScheme gradA1 = schemes_.grad("grad(" + aName + ")");
     const fv::GradScheme gradA2 = schemes_.grad("grad(" + alpha2_->name() + ")");
+    // interPhaseChangeFoam's alpha10 / alpha100 (alpha1 before this and
+    // before the previous correction).
+    Array<scalar> alpha10Prev;
+    if (phaseChangeForm && MULESCorr_) alpha10Prev = alpha1.internal().clone();
     for (label aCorr = 0; aCorr < nAlphaCorr_; ++aCorr) {
         const bool src = alphaSources(phiCN, Sp, Su, divU);
         // phir = phic nHatf; alphaPhiUn = flux(phi, alpha1) +
@@ -727,12 +748,20 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             Array<scalar> alpha10B = alpha1.boundary().clone();
             log_ << "MULES: Correcting " << aName << "\n";
             if (src) {
-                // Su = -Sp alpha1 (alpha1 before the correction).
+                // Su = -Sp alpha1 (alpha1 before the correction); with phase
+                // change divU (alpha10 - alpha100) - Sp alpha10.
                 Array<scalar> SuC(nc);
                 scalar* o = SuC.data();
                 const scalar* sp = Sp.data();
                 const scalar* ai = alpha1.internal().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
+                if (phaseChangeForm) {
+                    const scalar* du = divU.data();
+                    const scalar* a100 = alpha10Prev.data();
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * (ai[c] - a100[c]) - sp[c] * ai[c]; });
+                    alpha10Prev = alpha1.internal().clone();
+                } else {
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
+                }
                 fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_, alphaRDeltaT(), Sp.data(),
                                    SuC.data());
             } else {
@@ -763,7 +792,12 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 const scalar* su = Su.data();
                 const scalar* du = divU.data();
                 const scalar* ai = alpha1.internal().data();
-                parallel_for(nc, VELA_LAMBDA(label c) { o[c] = su[c] + du[c] * minS(ai[c], scalar(1)); });
+                if (phaseChangeForm) {
+                    // divU alpha1 + Su.
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = du[c] * ai[c] + su[c]; });
+                } else {
+                    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = su[c] + du[c] * minS(ai[c], scalar(1)); });
+                }
                 fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, 1, 0, mulesControls_,
                                          alphaRDeltaT(), Sp.data(), SuE.data());
             } else {
@@ -1063,8 +1097,8 @@ void InterSolver::setDeltaT(bool initial, scalar co, scalar aCo) {
             time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
         return;
     }
-    const double maxAlphaCo = c.dict.get<double>("maxAlphaCo");
-    const double maxFact = std::min(maxCo / (co + 1e-15), maxAlphaCo / (aCo + 1e-15));
+    double maxFact = maxCo / (co + 1e-15);
+    if (alphaCourantControl_) maxFact = std::min(maxFact, c.dict.get<double>("maxAlphaCo") / (aCo + 1e-15));
     const double fact = std::min(std::min(maxFact, 1.0 + 0.1 * maxFact), 1.2);
     time_->setDeltaT(std::min(fact * dt, maxDeltaT));
     log_ << "deltaT = " << num(time_->deltaT()) << "\n";
@@ -1261,11 +1295,13 @@ int InterSolver::run() {
         }
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        // alphaCourantNo.H reads maxAlphaCo every step, adjustable or not.
-        (void)case_.control().dict.get<double>("maxAlphaCo");
         scalar am = 0, ac = 0;
-        alphaCourantNumber(am, ac);
-        log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
+        if (alphaCourantControl_) {
+            // alphaCourantNo.H reads maxAlphaCo every step, adjustable or not.
+            (void)case_.control().dict.get<double>("maxAlphaCo");
+            alphaCourantNumber(am, ac);
+            log_ << "Interface Courant Number mean: " << num(am) << " max: " << num(ac) << "\n";
+        }
         setDeltaT(false, co, ac);
         time_->increment();
         ctx_->registry().setTime(time_->value());
