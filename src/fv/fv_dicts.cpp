@@ -88,6 +88,11 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         swappedFrom = c.preconditioner;
         c.preconditioner = "GAMG";
         if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
+        // Small systems keep their own preconditioner: there a V-cycle costs
+        // more than the iterations it saves.
+        c.smallMeshPreconditioner = swappedFrom;
+        c.gamgMinCells = 20000;
+        if (const char* m = std::getenv("VELA_PCG_GAMG_MIN_CELLS"); m && *m) c.gamgMinCells = std::atol(m);
     }
 
     // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
@@ -100,8 +105,9 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         n.approximated(d, "preconditioner", "FDIC runs as DIC (same answer, different iteration path)");
     if (!swappedFrom.empty()) {
         n.approximated(d, "preconditioner",
-                       "preconditioner " + swappedFrom +
-                           " runs as GAMG (VELA_PCG_GAMG; same tolerances, different iteration path)");
+                       "preconditioner " + swappedFrom + " runs as GAMG on systems of at least " +
+                           std::to_string(c.gamgMinCells) +
+                           " cells (VELA_PCG_GAMG; same tolerances, different iteration path)");
     }
     const bool gamg = c.solver == "GAMG" || c.preconditioner == "GAMG";
     if (c.solver == "GAMG" && c.krylovAcceleration) {

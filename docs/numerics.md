@@ -204,7 +204,9 @@ These change iteration counts slightly but not the converged solution:
    `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
    OpenFOAM.
    `VELA_PCG_GAMG=1` likewise swaps the preconditioner of every PCG entry
-   (DIC, FDIC, diagonal or none) for GAMG with one V-cycle. On large
+   (DIC, FDIC, diagonal or none) for GAMG with one V-cycle, on systems
+   of at least 20000 cells over all processes (`VELA_PCG_GAMG_MIN_CELLS`;
+   below that a V-cycle costs more than the iterations it saves). On large
    pressure systems DIC-preconditioned CG can take hundreds of iterations
    to reach a tight final tolerance (damBreak refined to 57k cells: up to
    500 iterations per `p_rghFinal` solve, 230 in OpenFOAM; with GAMG at

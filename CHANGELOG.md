@@ -10,8 +10,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
-  with a GAMG preconditioner (one V-cycle) in place of DIC, FDIC,
-  diagonal or none. Off by default.
+  on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
+  GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
+  none. Off by default. damBreak at 907k cells on an A100: 32 ms per step
+  instead of 68 (91 mean, from DIC solves that hit maxIter).
 - `krylovAcceleration yes;` (or `VELA_KRYLOV_ACCELERATION=1`), an opt-in
   VelaCFD extension for GAMG solver entries: symmetric matrices are solved
   with PCG preconditioned by GAMG, which needs several times fewer
@@ -394,6 +396,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- multiphaseInterFoam: the alpha equation no longer waits for the device
+  (phase-fraction statistics are reduced on the device and printed once
+  per time step, the phic limit stays on the device) and no longer
+  uploads the drift-correction face mask every sub-cycle. Same results
+  and log.
 - Single-precision builds detect a singular coarsest GAMG level (pure
   Neumann pressure) at a pivot ratio of 1e-5 instead of 1e-10, so float
   rounding no longer hides the singularity and blows up the constant

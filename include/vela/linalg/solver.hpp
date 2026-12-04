@@ -58,6 +58,10 @@ struct SolverControls {
     // the same tolerances but differs from OpenFOAM's iteration path.
     // nVcycles defaults to 1 in this mode.
     bool krylovAcceleration = false;
+    // VELA_PCG_GAMG: PCG systems with fewer than gamgMinCells cells (over all
+    // processes) use smallMeshPreconditioner instead of "preconditioner".
+    std::string smallMeshPreconditioner;
+    label gamgMinCells = 0;
 };
 
 // Same quantities OpenFOAM prints in its solver log line.
