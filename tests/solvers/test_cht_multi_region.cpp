@@ -7,6 +7,7 @@
 // piecewise linear with the interface at (2*300 + 8*400)/10 = 380 K, which
 // the finite-volume solution reproduces exactly. Field accuracy against
 // OpenFOAM is checked by tests/cht/cht_validation.sh.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -26,9 +27,11 @@ namespace {
 constexpr label nx = 10;
 
 // Region mesh: nx cells over [x0, x0 + 0.5]; xMin/xMax patches named as
-// given (mappedWall when `mapped` names the neighbour), the rest empty.
+// given, the one facing the neighbour region `nbr` (high or low side) a
+// mappedWall, the rest empty. Without a neighbour both ends are walls.
 void writeRegion(const std::string& c, const std::string& region, scalar x0, const std::string& lo,
                  const std::string& hi, const std::string& nbr, bool coupledHigh) {
+    const bool coupled = !nbr.empty();
     PolyMesh m = makeBoxMesh(nx, 1, 1, {0.5, 0.1, 0.1}, {x0, 0, 0});
     io::writePolyMesh(m, io::polyMeshDir(c, region));
     // Boundary file: xMin, xMax, then the four sides as one empty patch.
@@ -47,8 +50,8 @@ void writeRegion(const std::string& c, const std::string& region, scalar x0, con
     };
     const std::string other = nbr + "_to_" + region;
     std::string b = header("polyBoundaryMesh", "constant/" + region + "/polyMesh", "boundary") + "3\n(\n";
-    b += entry(lo, pMin, !coupledHigh, other);
-    b += entry(hi, pMax, coupledHigh, other);
+    b += entry(lo, pMin, coupled && !coupledHigh, other);
+    b += entry(hi, pMax, coupled && coupledHigh, other);
     b += "sides\n{\n    type empty;\n    nFaces " + std::to_string(sideSize) + ";\n    startFace " +
          std::to_string(sideStart) + ";\n}\n)\n";
     writeText(io::polyMeshDir(c, region) + "/boundary", b);
@@ -121,8 +124,73 @@ void testTwoMaterialBar() {
     CHECK(err < tol);
 }
 
+// Joule heating in one solid region: a bar between two electrodes at 3 V
+// and 0 V and two walls at 300 K. The potential is linear and the heat
+// source uniform, q = sigma (dV/L)^2; the heat leaving through the two ends
+// must equal q times the volume (discrete conservation).
+void testJouleHeatingBar() {
+    TempDir d("chtJoule");
+    const std::string c = d.str();
+    writeRegion(c, "bar", 0, "anode", "cathode", "", false);
+    writeSolid(c, "bar", 1, "anode", "cathode", "{ type fixedValue; value uniform 300; }",
+               "{ type fixedValue; value uniform 300; }");
+    const double sigma = 2, dV = 3, L = 0.5, A = 0.01, kappa = 1;
+    auto field = [&](const std::string& name, const std::string& dims, const std::string& internal,
+                     const std::string& lo, const std::string& hi) {
+        writeText(c + "/0/bar/" + name, header("volScalarField", "0/bar", name) + "dimensions " + dims +
+                                            ";\ninternalField uniform " + internal + ";\nboundaryField\n{\n    anode " +
+                                            lo + "\n    cathode " + hi + "\n    sides { type empty; }\n}\n");
+    };
+    field("jouleHeatingSource:V", "[1 2 -3 0 0 -1 0]", "0", "{ type fixedValue; value uniform 3; }",
+          "{ type fixedValue; value uniform 0; }");
+    field("jouleHeatingSource:sigma", "[-1 -3 3 0 0 2 0]", "2", "{ type zeroGradient; }", "{ type zeroGradient; }");
+    writeText(c + "/system/bar/fvOptions",
+              header("dictionary", "system/bar", "fvOptions") +
+                  "heating { type jouleHeatingSource; active true; "
+                  "jouleHeatingSourceCoeffs { anisotropicElectricalConductivity no; } }\n");
+    // The potential solver (tight, as h).
+    const std::string tol = vela::test::tol(1, 0) == 1 ? "1e-13" : "1e-7";
+    writeText(c + "/system/bar/fvSolution",
+              header("dictionary", "system/bar", "fvSolution") +
+                  "solvers { \"(h|jouleHeatingSource:V)\" { solver PCG; "
+                  "preconditioner DIC; tolerance " +
+                  tol + "; relTol 0; maxIter 1000; } }\nSIMPLE { nNonOrthogonalCorrectors 0; }\n");
+    writeText(c + "/constant/regionProperties",
+              header("dictionary", "constant", "regionProperties") + "regions ( fluid () solid (bar) );\n");
+    writeText(c + "/system/controlDict", header("dictionary", "system", "controlDict") +
+                                             "application chtMultiRegionSimpleFoam;\nstartFrom startTime;\n"
+                                             "startTime 0;\nstopAt endTime;\nendTime 3;\ndeltaT 1;\n"
+                                             "writeControl timeStep;\nwriteInterval 100000;\n");
+    writeText(c + "/system/fvSchemes", header("dictionary", "system", "fvSchemes"));
+    writeText(c + "/system/fvSolution", header("dictionary", "system", "fvSolution"));
+
+    std::ostringstream log;
+    solvers::ChtMultiRegionSimpleSolver s(c, log);
+    CHECK(s.run() == 0);
+    const std::vector<scalar> T = s.T(0).internalToHost();
+    const double dx = L / nx;
+    const double q = sigma * (dV / L) * (dV / L);
+    const double out =
+        kappa * A * 2 / dx * ((static_cast<double>(T.front()) - 300) + (static_cast<double>(T.back()) - 300));
+    const double err = std::abs(out - q * L * A) / (q * L * A);
+    // Symmetric profile with its maximum near q L^2 / (8 kappa) above 300 K.
+    double sym = 0;
+    for (label i = 0; i < nx; ++i)
+        sym = std::max(sym, static_cast<double>(
+                                std::abs(T[static_cast<std::size_t>(i)] - T[static_cast<std::size_t>(nx - 1 - i)])));
+    const double rise = static_cast<double>(*std::max_element(T.begin(), T.end())) - 300;
+    std::printf("  Joule heating: heat balance error %.3g, asymmetry %.3g K, rise %.4g K (exact %.4g)\n", err, sym,
+                rise, q * L * L / (8 * kappa));
+    CHECK(err < vela::test::tol(1e-9, 1e-3));
+    CHECK(sym < vela::test::tol(1e-9, 1e-3));
+    CHECK(std::abs(rise - q * L * L / (8 * kappa)) < 0.05 * rise);
+}
+
 }  // namespace
 
-static void run() { testTwoMaterialBar(); }
+static void run() {
+    testTwoMaterialBar();
+    testJouleHeatingBar();
+}
 
 VELA_TEST_MAIN(run)

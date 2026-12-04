@@ -146,8 +146,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
-  regions and their coupling done; next fluid
-  regions (on the buoyant solvers), heat sources and the `interRegion`
+  regions, their coupling and their fvOptions (heat sources, Joule heating)
+  done; next fluid regions (on the buoyant solvers), the `interRegion`
   fvOptions, contact-resistance layers, decomposed runs.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.

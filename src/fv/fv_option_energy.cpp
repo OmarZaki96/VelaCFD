@@ -31,7 +31,7 @@ using thermo::ThermoProperties;
 // Name of the energy variable from constant/thermophysicalProperties
 // ("h" or "e"); refuses cases without one (incompressible solvers).
 std::string energyFieldName(const OptionsHost& host, const std::string& who) {
-    const fs::path f = fs::path(host.caseDir) / "constant" / "thermophysicalProperties";
+    const fs::path f = fs::path(host.dir("constant")) / "thermophysicalProperties";
     if (!fs::exists(f)) io::refuse("fvOptions", who + " acts on the energy equation of the compressible solvers");
     io::ParseOptions po;
     po.caseDir = host.caseDir;

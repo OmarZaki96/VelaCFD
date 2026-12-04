@@ -48,6 +48,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   runs). Validated against OpenFOAM v1912 on the shockTube, forwardStep
   (Kurganov, Tadmor, viscous) and obliqueShock tutorials to 1e-14..5e-11,
   with must-fail controls and a determinism gate.
+- Finite-volume options in the solid regions of `chtMultiRegionSimpleFoam`
+  and `chtMultiRegionFoam` cases (`constant/<region>/fvOptions` or
+  `system/<region>/fvOptions`): heat sources, `limitTemperature`,
+  `fixedTemperatureConstraint`, and `jouleHeatingSource` (electric heating,
+  isotropic conductivity from a field file or a Function1 of T). Validated
+  against OpenFOAM v1912, including the `jouleHeatingSolid` tutorial, to
+  1e-11 with must-fail controls. The energy equation of solid regions is now
+  also relaxed in transient runs (`hFinal` factor on the final outer
+  corrector), as OpenFOAM does.
 - Multi-region conjugate heat transfer, first part: `vela` runs
   `chtMultiRegionSimpleFoam` and `chtMultiRegionFoam` cases whose regions
   are solids (`heSolidThermo` with `constIso`, `hConst`, `rhoConst`),
