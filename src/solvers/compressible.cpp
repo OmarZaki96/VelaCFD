@@ -153,7 +153,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
 
     // Unsupported combinations.
-    fvOptions_->setDensity(rho_.get(), &thermo_->mu());
+    fvOptions_->setDensity(rho_.get(), &thermo_->mu(), thermo_.get(), &schemes_, [this]() -> const fv::volScalarField* {
+        return turbulence_ ? turbulence_->findField("nut") : nullptr;
+    });
     if (transient_) {
         for (const char* term : {"ddt(rho,U)", "ddt(rho,h)", "ddt(rho,e)", "ddt(rho,K)", "ddt(rho)", "ddt(p)"}) {
             const fv::DdtScheme s = schemes_.ddt(term);
@@ -1410,6 +1412,7 @@ int RhoSimpleSolver::run() {
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         iterate();
         ++nIterations_;
         if (time_->writeTime()) writeFieldsRho();
@@ -1508,6 +1511,7 @@ int RhoPimpleSolver::run() {
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
         profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();
         ++nIterations_;
         if (time_->writeTime()) writeFieldsRho();

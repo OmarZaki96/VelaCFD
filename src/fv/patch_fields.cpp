@@ -276,10 +276,13 @@ struct MixedBatch {
     MixedEval<T> p[maxMixedBatch];
     label end[maxMixedBatch] = {};  // running face count
     int n = 0;
+    int unused = 0;  // no padding bytes (see Word)
 };
 
 template <class T>
-void mixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, MixedOp op, const T* internal, T* out) {
+void mixedBatch(const FvContext& ctx, const MixedEval<T>* patches, int n, MixedOp operation, const T* internal,
+                T* out) {
+    const Word<MixedOp> op{operation};
     MixedBatch<T> B;
     label total = 0;
     for (int k = 0; k < n; ++k) {

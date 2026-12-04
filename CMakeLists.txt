@@ -85,6 +85,7 @@ list(APPEND VELA_HOST_SOURCES ${PROJECT_BINARY_DIR}/generated/coded_texts.cpp)
 set(VELA_CUDA_SOURCES
   src/core/memory.cpp
   src/core/fill.cpp
+  src/core/deferred.cpp
   src/mesh/fv_mesh.cpp
   src/linalg/vector_ops.cpp
   src/linalg/ldu_matrix.cpp
@@ -102,6 +103,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_ops.cpp
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
+  src/fv/fv_option_energy.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp

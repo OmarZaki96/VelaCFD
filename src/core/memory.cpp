@@ -6,14 +6,15 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <new>
 #include <type_traits>
 #include <unordered_map>
 #include <vector>
 
+#include "vela/core/exec.hpp"
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
-#include "vela/core/exec.hpp"
 #endif
 
 #if defined(_OPENMP)
@@ -95,6 +96,11 @@ void* deviceAllocate(std::size_t bytes) {
 }
 
 void deviceFree(void* p) noexcept {
+    // Queued launches may still use p.
+    try {
+        vela::detail::flushDeferredLaunches();
+    } catch (...) {
+    }
     RelaxedCapture relaxed;
     if (usePool()) {
         cudaFreeAsync(p, cudaStreamLegacy);
@@ -130,6 +136,21 @@ BlockCache& blockCache() {
 std::size_t roundedSize(std::size_t bytes) { return (bytes + 511) / 512 * 512; }
 #endif
 
+#if !defined(VELA_ENABLE_CUDA)
+// CPU backend with automatic graphs forced on (VELA_AUTO_GRAPH=1, a test
+// mode): blocks are recycled as on the GPU (BlockCache), so launch
+// sequences repeat as they do there, and a freed block is never returned
+// to the system while queued launches may still use it.
+struct CpuBlockCache {
+    std::unordered_map<std::size_t, std::vector<void*>> free;
+    std::unordered_map<void*, std::size_t> sizeOf;
+};
+CpuBlockCache& cpuCache() {
+    static CpuBlockCache* c = new CpuBlockCache;
+    return *c;
+}
+#endif
+
 void* allocateImpl(std::size_t bytes) {
 #if defined(VELA_ENABLE_CUDA)
     BlockCache& c = blockCache();
@@ -142,6 +163,7 @@ void* allocateImpl(std::size_t bytes) {
     }
     void* p = deviceAllocate(size);
     if (!p) {  // out of memory: return the cached blocks and retry once
+        vela::detail::flushDeferredLaunches();
         c.releaseAll();
         syncOutsideCapture();
         p = deviceAllocate(size);
@@ -152,8 +174,18 @@ void* allocateImpl(std::size_t bytes) {
 #else
     // 256-byte alignment matches cudaMalloc and keeps vector loads aligned.
     const std::size_t rounded = (bytes + 255) / 256 * 256;
+    const bool cached = vela::detail::autoGraphEnabled();
+    if (cached) {
+        auto& list = cpuCache().free[rounded];
+        if (!list.empty()) {
+            void* p = list.back();
+            list.pop_back();
+            return p;
+        }
+    }
     void* p = std::aligned_alloc(256, rounded);
     if (!p) throw std::bad_alloc();
+    if (cached) cpuCache().sizeOf[p] = rounded;
     // Debugging aid: VELA_POISON_ALLOC=1 fills new memory with all-ones
     // bytes (NaN as floating point), so reads of unset values show up.
     static const bool poison = std::getenv("VELA_POISON_ALLOC") != nullptr;
@@ -177,6 +209,17 @@ void deallocateImpl(void* ptr) noexcept {
         deviceFree(ptr);
     }
 #else
+    CpuBlockCache& c = cpuCache();
+    auto it = c.sizeOf.find(ptr);
+    if (it != c.sizeOf.end()) {
+        try {
+            c.free[it->second].push_back(ptr);
+            return;
+        } catch (...) {
+            vela::detail::flushDeferredLaunches();
+            c.sizeOf.erase(it);
+        }
+    }
     std::free(ptr);
 #endif
 }
@@ -222,6 +265,7 @@ void deallocate(void* ptr) noexcept {
 }
 
 void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
+    vela::detail::flushDeferredLaunches();  // queued launches first
     ++transferCounters().hostToDevice;
     transferCounters().hostToDeviceBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
@@ -235,6 +279,7 @@ void copyHostToBackend(void* dst, const void* src, std::size_t bytes) {
 }
 
 void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
+    vela::detail::flushDeferredLaunches();  // queued launches first
     ++transferCounters().deviceToHost;
     transferCounters().deviceToHostBytes += static_cast<long long>(bytes);
 #if defined(VELA_ENABLE_CUDA)
@@ -248,6 +293,7 @@ void copyBackendToHost(void* dst, const void* src, std::size_t bytes) {
 }
 
 void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
+    vela::detail::flushDeferredLaunches();  // queued launches first
 #if defined(VELA_ENABLE_CUDA)
     timed("mem::copyDeviceToDevice", [&] {
         RelaxedCapture relaxed;
@@ -258,7 +304,16 @@ void copyBackendToBackend(void* dst, const void* src, std::size_t bytes) {
 #endif
 }
 
+void orderFreeBlocks() {
+#if defined(VELA_ENABLE_CUDA)
+    for (auto& [size, list] : blockCache().free) std::sort(list.begin(), list.end(), std::greater<void*>());
+#else
+    for (auto& [size, list] : cpuCache().free) std::sort(list.begin(), list.end(), std::greater<void*>());
+#endif
+}
+
 void synchronize() {
+    vela::detail::flushDeferredLaunches();  // queued launches first
 #if defined(VELA_ENABLE_CUDA)
     VELA_CUDA_CHECK(cudaDeviceSynchronize());
 #endif
