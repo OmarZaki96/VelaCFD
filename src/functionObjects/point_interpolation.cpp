@@ -11,8 +11,8 @@
 namespace vela::functionObjects {
 
 bool isCoupledPatchType(const std::string& type) {
-    return type == "cyclic" || type == "cyclicAMI" || type == "cyclicACMI" || type == "cyclicSlip" ||
-           type == "processor" || type == "processorCyclic" || type == "cyclicRepeatAMI";
+    return type == "cyclic" || type == "cyclicAMI" || type == "cyclicACMI" || type == "cyclicPeriodicAMI" ||
+           type == "cyclicSlip" || type == "processor" || type == "processorCyclic" || type == "cyclicRepeatAMI";
 }
 
 CellPointInterpolation::CellPointInterpolation(const PolyMesh& mesh) : mesh_(mesh), geo_(computeGeometry(mesh)) {

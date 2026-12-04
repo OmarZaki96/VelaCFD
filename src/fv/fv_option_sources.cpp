@@ -979,8 +979,8 @@ private:
             }
         }
         for (const Patch& p : pm.patches) {
-            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "processor" ||
-                p.type == "processorCyclic")
+            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "cyclicACMI" ||
+                p.type == "cyclicPeriodicAMI" || p.type == "processor" || p.type == "processorCyclic")
                 io::refuse("fvOptions", "rotorDisk: coupled patches next to the rotor are not supported yet");
             for (label j = 0; j < p.size; ++j) {
                 const label f = p.start + j;

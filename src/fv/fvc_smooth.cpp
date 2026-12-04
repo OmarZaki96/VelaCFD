@@ -85,7 +85,8 @@ std::vector<std::vector<label>> cellFaces(const PolyMesh& m) {
 
 void checkUncoupled(const PolyMesh& m) {
     for (const auto& p : m.patches) {
-        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "processorCyclic")
+        if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI" ||
+            p.type == "processor" || p.type == "processorCyclic")
             throw std::runtime_error("local time stepping with coupled patches (" + p.name + ") is not supported yet");
     }
 }
