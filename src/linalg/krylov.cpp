@@ -688,19 +688,19 @@ void pcgFusedSolve(const FusedPcg F, scalar* px, scalar* pr, scalar* pw, scalar*
     });
 }
 
-// Systems up to this many cells run each PCG iteration as one kernel
-// (VELA_PCG_FUSE_CELLS; 0 disables). CUDA only by default: on the CPU the
-// reduction order would differ from the OpenMP one.
+// Systems up to this many cells (at most pcgSharedCells) run the whole
+// PCG solve as one kernel (VELA_PCG_FUSE_CELLS; 0 disables). CUDA only by
+// default: on the CPU the reduction order would differ from the OpenMP one.
 label pcgFuseCells() {
     static const label t = [] {
         const char* e = std::getenv("VELA_PCG_FUSE_CELLS");
 #if defined(VELA_ENABLE_CUDA)
-        const label def = 8192;
+        const label def = pcgSharedCells;
 #else
         const label def = 0;
 #endif
         const label v = e ? static_cast<label>(std::atol(e)) : def;
-        return v < pcgFusedMaxCells ? v : pcgFusedMaxCells;
+        return v < pcgSharedCells ? v : pcgSharedCells;
     }();
     return t;
 }
@@ -820,8 +820,8 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
     (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
     // Small systems: the whole loop as one kernel (same results).
     FusedPcg F;
-    bool fused = n <= std::min(pcgFuseCells(), pcgSharedCells) && A.addressing().nHalo() == 0 &&
-                 !A.addressing().hasInterfaces() && !dist::active();
+    bool fused =
+        n <= pcgFuseCells() && A.addressing().nHalo() == 0 && !A.addressing().hasInterfaces() && !dist::active();
     if (fused) {
         if (const auto* d = dynamic_cast<const MulticolorDILUPreconditioner*>(precon_.get())) {
             F.rD = d->reciprocalDiagonal();

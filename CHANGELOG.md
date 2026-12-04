@@ -274,6 +274,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- PCG on small systems (up to 2560 cells, e.g. tutorial-size `interFoam`
+  and `pimpleFoam` cases) runs its whole solve as one GPU kernel, with the
+  direction and preconditioned residual in shared memory. Same results
+  bit for bit; interFoam damBreak goes from 8.2 to 6.0 ms per time step on
+  an A100 (level with brae). `VELA_PCG_FUSE_CELLS=0` turns it off.
+
 - Fewer host waits per time step in transient solvers: the Courant
   number, continuity errors and the interFoam phase-fraction log each take
   one reduction instead of two to six, the Courant number is no longer
