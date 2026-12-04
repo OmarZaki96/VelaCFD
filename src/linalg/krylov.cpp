@@ -439,8 +439,7 @@ void pcgDirection(label n, const scalar* pw, const scalar* pr, scalar* pp, detai
 // segments summed as a tree, then the segment sums as a tree of 256. Each
 // warp sums whole segments in registers (the tree's partners for strides
 // 128, 64 and 32 are held by the same lane), so a sum costs two barriers.
-// n <= pcgFusedMaxCells. Every thread gets the result.
-constexpr label pcgFusedMaxCells = 256 * 256;
+// n <= 256 * 256 (at most 256 segments). Every thread gets the result.
 
 template <class F>
 VELA_HD scalar gridOrderSum(const BlockContext& ctx, label n, F&& f) {
