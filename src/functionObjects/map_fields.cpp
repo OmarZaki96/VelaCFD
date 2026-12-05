@@ -283,3 +283,97 @@ void MapFields::run(bool doWrite) {
 }
 
 }  // namespace vela::functionObjects
+
+// ============================================================== AMIWeights
+
+namespace vela::functionObjects {
+
+AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": AMIWeights in parallel runs");
+    if (dict.getOrDefault<bool>("writeFields", false)) {
+        io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (the weight-sum VTK files)");
+    }
+    const PolyMesh& m = host.polyMesh();
+    for (std::size_t i = 0; i < m.patches.size(); ++i) {
+        const Patch& p = m.patches[i];
+        if (p.type == "cyclicACMI" || p.type == "cyclicPeriodicAMI") {
+            io::refuse("functionObjects", dict.path() + ": AMIWeights with the " + p.type + " patch " + p.name);
+        }
+        if (p.type != "cyclicAMI") continue;
+        // The owner side of each pair (the lower patch index), as OpenFOAM.
+        for (std::size_t j = 0; j < m.patches.size(); ++j)
+            if (m.patches[j].name == p.coupling.neighbourPatch && j > i)
+                pairs_.push_back({static_cast<label>(i), static_cast<label>(j)});
+    }
+}
+
+void AMIWeights::write() {
+    const PolyMesh& m = host_.polyMesh();
+    const MeshGeometry g = computeGeometry(m);
+    if (!file_) {
+        file_ = &file("AMIWeights");
+        file_->header("AMI");
+        file_->columns({"Patch", "nbr_patch", "src_min_weight", "src_max_weight", "src_average_weight",
+                        "src_min_neighbours", "src_max_neighbours", "src_average_neighbours", "tgt_min_weight",
+                        "tgt_max_weight", "tgt_average_weight", "tgt_min_neighbours", "tgt_max_neighbours",
+                        "tgt_average_neighbours"});
+    }
+    std::ostream& log = host_.log();
+    if (log_) log << "AMIWeights " << name_ << " write:\n";
+    for (const auto& [a, b] : pairs_) {
+        const AmiFaceStats st[2] = {amiFaceStats(m, g, a), amiFaceStats(m, g, b)};
+        struct Summary {
+            double wMin, wMax, wAve, nAve;
+            label nMin, nMax;
+        } s[2];
+        for (int k = 0; k < 2; ++k) {
+            const auto& w = st[k].weightSum;
+            const auto& n = st[k].nNeighbours;
+            s[k] = {0, 0, 0, 0, 0, 0};
+            if (w.empty()) continue;
+            s[k].wMin = *std::min_element(w.begin(), w.end());
+            s[k].wMax = *std::max_element(w.begin(), w.end());
+            s[k].nMin = *std::min_element(n.begin(), n.end());
+            s[k].nMax = *std::max_element(n.begin(), n.end());
+            double sw = 0, sn = 0;
+            for (std::size_t i = 0; i < w.size(); ++i) {
+                sw += w[i];
+                sn += double(n[i]);
+            }
+            s[k].wAve = sw / double(w.size());
+            s[k].nAve = sn / double(w.size());
+        }
+        const std::string& pa = m.patches[static_cast<std::size_t>(a)].name;
+        const std::string& pb = m.patches[static_cast<std::size_t>(b)].name;
+        std::ostream& os = file_->os();
+        os << host_.timeName() << "\t" << pa << "\t" << pb;
+        for (int k = 0; k < 2; ++k) {
+            os << "\t" << file_->fmt(s[k].wMin) << "\t" << file_->fmt(s[k].wMax) << "\t" << file_->fmt(s[k].wAve)
+               << "\t" << s[k].nMin << "\t" << s[k].nMax << "\t" << file_->fmt(s[k].nAve);
+        }
+        os << "\t" << std::endl;
+        if (log_) {
+            auto cell = [](const std::string& v) {
+                std::string c = v.size() < 21 ? std::string(21 - v.size(), ' ') + v : v;
+                return c + " |";
+            };
+            auto row = [&](const std::string& label, double x0, double x1) {
+                std::string l = "        " + label;
+                l.resize(21, ' ');
+                log << l << "|" << cell(host_.num(x0)) << cell(host_.num(x1)) << " \n";
+            };
+            log << "    Patches: \n        Source: " << pa << "\n        Target: " << pb << "\n\n";
+            log << std::string(21, ' ') << "|" << cell(pa) << cell(pb) << " \n";
+            row("min(weight)", s[0].wMin, s[1].wMin);
+            row("max(weight)", s[0].wMax, s[1].wMax);
+            row("ave(weight)", s[0].wAve, s[1].wAve);
+            row("min(address)", double(s[0].nMin), double(s[1].nMin));
+            row("max(address)", double(s[0].nMax), double(s[1].nMax));
+            row("ave(address)", s[0].nAve, s[1].nAve);
+            log << "\n";
+        }
+    }
+}
+
+}  // namespace vela::functionObjects

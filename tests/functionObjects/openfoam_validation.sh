@@ -1213,5 +1213,23 @@ else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
 fi
 
+# --- AMIWeights on the pipeCyclic tutorial (cyclicAMI, refined so that the
+# faces overlap up to several neighbours): weight sums and neighbour counts
+# per side. The counts are exact; the weight sums agree to about 1e-7 (v1912's
+# own sums exceed 1 by up to 7e-7 from its face-intersection round-off).
+source "$HERE/../solvers/cyclic_cases.sh"
+c="$WORK/pipeAMIWeights"
+pipeCase "$c" cyclicAMI refine
+fd -entry endTime -set 2 "$c/system/controlDict"
+setFunctions "$c" '    aw { type AMIWeights; libs ("libfieldFunctionObjects.so"); writeFields no; }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pipeAMIWeights: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+echo "== pipe AMIWeights"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

@@ -829,6 +829,21 @@ private:
     std::vector<std::string> executeCalls_, writeCalls_, endCalls_;
 };
 
+// AMIWeights: per cyclicAMI pair (owner side), the min, max and average of
+// the faces' AMI weight sums and neighbour counts on both sides, at each
+// write (OpenFOAM v1912's table and log).
+class AMIWeights : public FunctionObject {
+public:
+    AMIWeights(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "AMIWeights"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::pair<label, label>> pairs_;
+    DatFile* file_ = nullptr;
+};
+
 // mapFields: fields mapped onto the mesh of another region of the case
 // (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
 // each source value extrapolated by its gradient to the overlap centroid),

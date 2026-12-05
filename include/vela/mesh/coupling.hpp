@@ -109,6 +109,15 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh);
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);
 
+// Per face of the cyclicAMI patch `patchIndex`: the sum of its AMI weights
+// before normalisation (overlap area over face area) and the number of
+// neighbour faces it overlaps (OpenFOAM's AMIWeights statistics).
+struct AmiFaceStats {
+    std::vector<double> weightSum;
+    std::vector<label> nNeighbours;
+};
+AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
+
 // Area of the overlap of two planar polygons projected onto the plane with
 // unit normal n through o (the AMI face overlap; non-convex faces allowed).
 double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);

@@ -405,7 +405,8 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {
-    std::vector<std::string> t = {"CourantNo",
+    std::vector<std::string> t = {"AMIWeights",
+                                  "CourantNo",
                                   "Curle",
                                   "DESModelRegions",
                                   "Lambda2",
@@ -500,6 +501,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
     if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
+    if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
     if (type == "thermoCoupleProbes") return std::make_unique<ThermoCoupleProbes>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);

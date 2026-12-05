@@ -362,6 +362,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   onto another region's mesh), identical to OpenFOAM v1912's
   `cellVolumeWeight` and `correctedCellVolumeWeight` mappings to round-off,
   also with `patchMap` and `cuttingPatches`.
+- `AMIWeights` function object (cyclicAMI weight-sum and neighbour-count
+  statistics): counts identical to OpenFOAM v1912, weight sums to 1e-7.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
