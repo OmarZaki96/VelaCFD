@@ -143,7 +143,8 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     } else if (transport != "const" && transport != "sutherland") {
         refuseModel("transport", transport, "const, sutherland");
     }
-    if (thermo != "hConst" && thermo != "eConst") refuseModel("thermo", thermo, "hConst, eConst");
+    if (thermo != "hConst" && thermo != "eConst" && thermo != "janaf")
+        refuseModel("thermo", thermo, "hConst, eConst, janaf");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
         eos != "rPolynomial")
         refuseModel("equationOfState", eos,
@@ -181,9 +182,25 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
         }
     }
     const io::Dictionary& td = mix.subDict("thermodynamics");
-    p.capacity = thermo == "hConst" ? ThermoProperties::hConst : ThermoProperties::eConst;
-    p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));
-    p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+    if (thermo == "janaf") {
+        p.capacity = ThermoProperties::janaf;
+        p.Tlow = static_cast<scalar>(td.get<double>("Tlow"));
+        p.Thigh = static_cast<scalar>(td.get<double>("Thigh"));
+        p.Tcommon = static_cast<scalar>(td.get<double>("Tcommon"));
+        if (!(p.Tlow < p.Thigh) || !(p.Tcommon > p.Tlow) || p.Tcommon > p.Thigh)
+            throw std::runtime_error(td.sourceName() + ": janaf needs Tlow < Tcommon <= Thigh");
+        for (const char* key : {"lowCpCoeffs", "highCpCoeffs"}) {
+            const auto a = td.get<std::vector<double>>(key);
+            if (a.size() != 7) throw std::runtime_error(td.sourceName() + ": " + key + " needs 7 coefficients");
+            scalar* dst = key[0] == 'l' ? p.lowCp : p.highCp;
+            // Mass basis, as OpenFOAM (molar coefficients times R).
+            for (int i = 0; i < 7; ++i) dst[i] = static_cast<scalar>(a[i] * (universalGasConstant() / sp.get<double>("molWeight")));
+        }
+    } else {
+        p.capacity = thermo == "hConst" ? ThermoProperties::hConst : ThermoProperties::eConst;
+        p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));
+        p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+    }
     const io::Dictionary& tr = mix.subDict("transport");
     if (solid && transport == "constAnIso") {
         p.transport = ThermoProperties::constIso;

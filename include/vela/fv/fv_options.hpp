@@ -83,6 +83,8 @@ struct CellSelection {
     scalar V = 0;              // total volume
     // Reads selectionMode and its entry from `dict`, logs as OpenFOAM.
     void read(const io::Dictionary& dict, const OptionsHost& host);
+    // The cells of cellZone `zone` (where: the dictionary path, for errors).
+    void readZone(const std::string& zone, const std::string& where, const OptionsHost& host);
     label size() const { return static_cast<label>(cells.size()); }
 };
 
@@ -106,6 +108,13 @@ public:
     // override these.
     virtual void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
     virtual void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
+    // Pressure-implicit porosity (rhoPorousSimpleFoam nUCorrectors > 0):
+    // adds the zone's resistance tensor to AU, the tensorial momentum
+    // diagonal (per cell, without the volume), as OpenFOAM's
+    // porosityModel::addResistance(UEqn, AU). Only porosity zones have one.
+    virtual void addResistance(const volScalarField& /*rho*/, const volVectorField& /*U*/, Array<Tensor>& /*AU*/) {
+        throw std::logic_error(name_ + ": not a porosity zone");
+    }
     // porousSimpleFoam's pressure-implicit porosity (nUCorrectors > 0): adds
     // the zone's (symmetric) resistance tensor to AU, the tensorial momentum
     // diagonal per unit volume, as OpenFOAM's porosityModel::addResistance(
@@ -226,6 +235,11 @@ std::unique_ptr<FvOption> makeCodedSourceOption(const std::string& name, const s
 std::unique_ptr<FvOption> makeEnergyOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);
 
+// A porosity model of constant/porosityProperties (DarcyForchheimer,
+// fixedCoeff, powerLaw on its cellZone), applied with addSup like
+// explicitPorositySource (rhoPorousSimpleFoam).
+std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Dictionary& dict,
+                                           const OptionsHost& host);
 std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::string& type, const io::Dictionary& dict,
                                            const OptionsHost& host);
 

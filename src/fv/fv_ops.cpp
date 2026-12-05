@@ -888,6 +888,71 @@ FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const Lapla
     return laplacianImplicit(gammaMagSfVol(gamma), psi, s, gs);
 }
 
+// Tensor diffusivity, as OpenFOAM's generic gaussLaplacianScheme: with
+// gammaf the linear interpolate of gamma, SfGamma = Sf & gammaf is split
+// into its normal part SfGammaSn = SfGamma & Sn (implicit, like a scalar
+// gamma*magSf) and the rest SfGammaCorr, explicit through the face
+// gradient of psi: faceFluxCorrection = SfGammaCorr & interpolate(grad(psi))
+// + SfGammaSn*(non-orthogonal correction).
+fvScalarMatrix laplacian(const volTensorField& gamma, volScalarField& psi, const LaplacianScheme& s,
+                         const GradScheme& gs, const GradScheme& cmptGs) {
+    gamma.updateGhosts();
+    psi.updateGhosts();
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    Array<scalar> gms(nf);
+    Array<Vec3> sfGammaCorr(nf);
+    {
+        const Tensor* gi = gamma.internal().data();
+        const Tensor* gb = gamma.boundary().data();
+        scalar* pg = gms.data();
+        Vec3* pc = sfGammaCorr.data();
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                Tensor g;
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    g = w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]];
+                } else {
+                    g = gb[f - v.m.nInternalFaces];
+                }
+                const Vec3 sn = v.m.Sf[f] / v.m.magSf[f];
+                const Vec3 sfG = dot(v.m.Sf[f], g);
+                const scalar sgs = dot(sfG, sn);
+                pg[f] = sgs;
+                pc[f] = sfG - sgs * sn;
+            });
+    }
+    // gammaSnGradCorr: SfGammaCorr & interpolate(grad(psi.component(0))),
+    // the component field having calculated patches.
+    Array<scalar> extra(nf);
+    {
+        volScalarField cmpt(ctx, psi.name() + ".component(0)", scalar(0), "calculated");
+        const scalar* si = psi.internal().data();
+        const scalar* sb = psi.boundary().data();
+        scalar* ci = cmpt.internal().data();
+        scalar* cb = cmpt.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { ci[c] = si[c]; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { cb[b] = sb[b]; });
+        const auto g = fvc::grad(cmpt, cmptGs);
+        const Vec3* gi = g.internal().data();
+        const Vec3* gb = g.boundary().data();
+        const Vec3* pc = sfGammaCorr.data();
+        scalar* pe = extra.data();
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    pe[f] = dot(pc[f], w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]]);
+                } else {
+                    pe[f] = dot(pc[f], gb[f - v.m.nInternalFaces]);
+                }
+            });
+    }
+    return laplacianImplicit(gms, psi, s, gs, &extra);
+}
+
 template <class T>
 FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& s,
                       const GradScheme& gs) {
@@ -913,6 +978,7 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
     const FvView v = ctx.view();
     PatchUpdateArgs args;
     args.phiBoundary = phi.boundaryData();
+    args.phiName = phi.name().c_str();
     // Coefficients only: the stored boundary values stay as they are until
     // psi is next evaluated, as in OpenFOAM (fvPatchField::updateCoeffs).
     psi.updateCoeffs(args);
@@ -953,8 +1019,11 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
             });
     }
 
+    // OpenFOAM adds the explicit scheme correction as a source
+    // (fvm += fvc::surfaceIntegrate(phi*correction)), not as the matrix's
+    // faceFluxCorrection, so fvMatrix::flux() leaves it out.
     if (corr) {
-        Array<T>& ffc = M.faceFluxCorrection();
+        Array<T> ffc(ctx.nFaces());
         T* pf = ffc.data();
         const T* pc = corr->data();
         const scalar* pphi = phi.values().data();

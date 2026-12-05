@@ -13,6 +13,8 @@
 #   - rhoPimpleFoam/laminar/sineWaveDamping (backward time scheme, Sutherland
 #     transport, rhoMax, a sine inlet pressure) without its fvOptions source
 #     and with a fixed outlet pressure, and a transonic variant of it;
+#   - the full sineWaveDamping tutorial: waveTransmissive outlet,
+#     acousticDampingSource relaxing U towards the fieldAverage mean UMean;
 #   - rhoSimpleFoam/squareBend coarsened and made laminar (heRhoThermo,
 #     Sutherland, sensible internal energy, transonic, consistent,
 #     pMinFactor/pMaxFactor) with a fixed inlet velocity, and a variant with
@@ -55,6 +57,20 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== OpenFOAM: $(command -v rhoPimpleFoam), tutorials: $TUT, work dir: $WORK"
+
+# OpenFOAM v1912 as packaged by Ubuntu 24.04 aborts reading function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest for the cases with function objects.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 fd() { foamDictionary "$@" >/dev/null; }
 tight() {  # case, solver dictionary keys...
@@ -171,6 +187,22 @@ cases+=("sineWave rhoPimpleFoam 0.0002 U p T rho phi")
 # Viscosity barely changes an acoustic wave over 100 steps (mu x 1.001
 # moves U by 2e-8), so the comparison is tighter than the default.
 tolerance[sineWave]=1e-9
+
+# The full sineWaveDamping tutorial to t = 0.01, after the wave has reached
+# the outlet: waveTransmissive outlet pressure (backward, lInf relaxation
+# towards fieldInf), the acousticDampingSource from t = 0.004 relaxing U
+# towards the fieldAverage mean UMean, which is compared too.
+c="$WORK/sineWaveDamping"
+newCase "$TUT/compressible/rhoPimpleFoam/laminar/sineWaveDamping" "$c"
+rm -f "$c/0/V"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry 'solvers/"(U|h)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
+tight "$c" p pFinal '"rho.*"' '"(U|h)"' '"(U|h)Final"'
+cases+=("sineWaveDamping rhoPimpleFoam 0.01 U p T rho phi UMean pMean")
+# The means are small (UMean ~1e-3): 1e-7 of the largest value passes them
+# (1.7e-8) and still catches the viscosity control (U 1.8e-7, UMean 4.9e-7).
+tolerance[sineWaveDamping]=1e-7
 
 # The same wave with the transonic pressure equation (heRhoThermo, Euler).
 c="$WORK/sineWaveTransonic"
@@ -471,7 +503,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"

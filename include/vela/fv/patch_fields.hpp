@@ -43,6 +43,11 @@ struct PatchUpdateArgs {
     // case the condition looks up its flux field (default "phi") in the
     // context's FieldRegistry.
     const scalar* phiBoundary{nullptr};
+    // Name of that flux (the convecting flux of fvm::div). A condition that
+    // names another flux (its `phi` keyword) looks that one up instead, as
+    // OpenFOAM does (sonicFoam's fvm::div(phid, p) with a waveTransmissive p
+    // that reads phi). Null: phiBoundary is taken as the condition's flux.
+    const char* phiName{nullptr};
     // Internal (cell) values of the field the patch belongs to, a T* for a
     // PatchField<T>. Set by VolField; may be null in direct calls.
     const void* internal{nullptr};

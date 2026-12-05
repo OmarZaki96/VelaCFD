@@ -9,7 +9,7 @@
 //   type             hePsiThermo | heRhoThermo | heSolidThermo
 //   mixture          pureMixture
 //   transport        const | sutherland | constIso (solids)
-//   thermo           hConst | eConst
+//   thermo           hConst | eConst | janaf
 //   equationOfState  perfectGas
 //   specie           specie
 //   energy           sensibleEnthalpy | sensibleInternalEnergy
@@ -48,7 +48,7 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 // selected transport / thermo / equation of state / energy combination.
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1 };
-    enum Capacity : int { hConst = 0, eConst = 1 };
+    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2 };
     enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2 };
     enum EquationOfState : int {
         perfectGas = 0,
@@ -64,6 +64,11 @@ struct ThermoProperties {
     int eos = perfectGas;
     scalar R = 0;       // specific gas constant RR/W [J/(kg K)]
     scalar c = 0;       // Cp (hConst) or Cv (eConst) [J/(kg K)]
+    // janaf: NASA 7-coefficient polynomials, mass basis (OpenFOAM multiplies
+    // the file's molar coefficients by R), below / above Tcommon.
+    scalar lowCp[7] = {0, 0, 0, 0, 0, 0, 0};
+    scalar highCp[7] = {0, 0, 0, 0, 0, 0, 0};
+    scalar Tlow = 0, Thigh = 0, Tcommon = 0;
     scalar Hf = 0;      // heat of formation [J/kg]
     scalar mu0 = 0;     // const: dynamic viscosity [kg/(m s)]
     scalar rPr = 1;     // const: 1/Pr
@@ -107,10 +112,36 @@ struct ThermoProperties {
 
     // hConst (Cp given) / eConst (Cv given), with OpenFOAM's H <-> E
     // conversions through the equation of state.
-    VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == hConst ? Cp(p, T) - CpMCv(p, T) : c; }
-    VELA_HD scalar Cp(scalar p, scalar T) const { return capacity == hConst ? c : c + CpMCv(p, T); }
-    VELA_HD scalar Es(scalar p, scalar T) const { return capacity == hConst ? c * T - p / rho(p, T) : c * T; }
-    VELA_HD scalar Hs(scalar p, scalar T) const { return capacity == hConst ? c * T : c * T + p / rho(p, T); }
+    // janaf (OpenFOAM janafThermo): Cp = a0 + a1 T + ... + a4 T^4, the
+    // sensible enthalpy Ha(T) - Ha(Tstd) with the low coefficients at Tstd.
+    VELA_HD const scalar* janafCoeffs(scalar T) const { return T < Tcommon ? lowCp : highCp; }
+    VELA_HD static scalar janafHa(const scalar* a, scalar T) {
+        return ((((a[4] / scalar(5) * T + a[3] / scalar(4)) * T + a[2] / scalar(3)) * T + a[1] / scalar(2)) * T +
+                a[0]) *
+                   T +
+               a[5];
+    }
+    VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == eConst ? c : Cp(p, T) - CpMCv(p, T); }
+    VELA_HD scalar Cp(scalar p, scalar T) const {
+        if (capacity == janaf) {
+            const scalar* a = janafCoeffs(T);
+            return (((a[4] * T + a[3]) * T + a[2]) * T + a[1]) * T + a[0];
+        }
+        return capacity == hConst ? c : c + CpMCv(p, T);
+    }
+    VELA_HD scalar Es(scalar p, scalar T) const {
+        if (capacity == janaf) return Hs(p, T) - p / rho(p, T);
+        return capacity == hConst ? c * T - p / rho(p, T) : c * T;
+    }
+    VELA_HD scalar Hs(scalar p, scalar T) const {
+        if (capacity == janaf) return janafHa(janafCoeffs(T), T) - janafHa(lowCp, scalar(298.15));
+        return capacity == hConst ? c * T : c * T + p / rho(p, T);
+    }
+    // OpenFOAM's limit(T): janaf clamps to [Tlow, Thigh] (with a warning).
+    VELA_HD scalar limitT(scalar T) const {
+        if (capacity != janaf) return T;
+        return T < Tlow ? Tlow : (T > Thigh ? Thigh : T);
+    }
     VELA_HD scalar gamma(scalar p, scalar T) const {
         const scalar cp = Cp(p, T);
         return cp / (cp - CpMCv(p, T));
@@ -148,7 +179,7 @@ struct ThermoProperties {
         int iter = 0;
         do {
             Test = Tnew;
-            Tnew = Test - (HE(p, Test) - he) / Cpv(p, Test);
+            Tnew = limitT(Test - (HE(p, Test) - he) / Cpv(p, Test));
             if (iter++ > 100) return scalar(-1);
         } while ((Tnew - Test > 0 ? Tnew - Test : Test - Tnew) > Ttol);
         return Tnew;

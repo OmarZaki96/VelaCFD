@@ -1329,6 +1329,12 @@ void FieldAverage::execute() {
             if (it.vMean) publish(*it.vMean, &d);
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
+            // ... and of the solver (fvOptions: URef UMean of
+            // acousticDampingSource).
+            fv::FieldRegistry& reg = host_.context().registry();
+            if (it.vMean) reg.add(*it.vMean);
+            if (it.sMean) reg.add(*it.sMean);
+            if (it.sPrime2) reg.add(*it.sPrime2);
         }
         ++it.count;
         it.totalTime += dt;
@@ -1350,6 +1356,16 @@ void FieldAverage::execute() {
             averageScalar(x.boundary().size(), a, b, x.boundary().data(), it.sMean->boundary().data(),
                           it.sPrime2 ? it.sPrime2->boundary().data() : nullptr);
         }
+    }
+}
+
+FieldAverage::~FieldAverage() {
+    fv::FieldRegistry& reg = host_.context().registry();
+    for (const auto& it : items_) {
+        if (it.count == 0) continue;
+        if (it.vMean) reg.remove(it.vMean->name());
+        if (it.sMean) reg.remove(it.sMean->name());
+        if (it.sPrime2) reg.remove(it.sPrime2->name());
     }
 }
 
