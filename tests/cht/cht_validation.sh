@@ -29,6 +29,8 @@
 #   - fluidRoomRadiation: fluidRoom with P1 radiation in the air
 #     (MarshakRadiation walls, emission, a fixed-temperature ceiling,
 #     solverFreq 2, two outer correctors); G compared, absorptivity control;
+#   - fluidRoomFvDOM: the same with fvDOM radiation (16 rays, grey
+#     greyDiffusiveRadiation walls, at most 3 sweeps); G compared;
 #   - fluidCavity: the buoyantSimpleFoam buoyantCavity tutorial
 #     (coarsened, kOmegaSST) as the fluid region of a
 #     chtMultiRegionSimpleFoam case, continued for 5 iterations from
@@ -357,6 +359,25 @@ dimensions [1 0 -3 0 0 0 0]; internalField uniform 0;
 boundaryField { ".*" { type MarshakRadiation; value uniform 0; }
     ceiling { type MarshakRadiationFixedTemperature; Trad uniform 350; value uniform 0; } }\n' > "$c/0/air/G"
 cases+=("fluidRoomRadiation chtMultiRegionFoam 20 constant/air/radiationProperties absorptivity 1.001")
+# fvDOM radiation in the air (16 rays, grey walls, emission, at most 3
+# sweeps, solverFreq 2, two outer correctors).
+c="$WORK/fluidRoomFvDOM"
+newCase "$WORK/fluidRoom" "$c"
+printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
+fd -entry "solvers/Ii" -add "{ solver GAMG; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+    "$c/system/air/fvSolution"
+printf '%s\nradiation on; radiationModel fvDOM; solverFreq 2;
+fvDOMCoeffs { nPhi 2; nTheta 2; tolerance 1e-3; maxIter 3; }
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs { absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5; E E [1 -1 -3 0 0 0 0] 100; }
+scatterModel none; sootModel none;\n' "$H" > "$c/constant/air/radiationProperties"
+printf '%s\n".*" { type lookup; emissivity 0.6; absorptivity 0.6; }\n' "$H" > "$c/constant/air/boundaryRadiationProperties"
+printf 'FoamFile { version 2.0; format ascii; class volScalarField; object IDefault; }
+dimensions [1 0 -3 0 0 0 0]; internalField uniform 0;
+boundaryField { ".*" { type greyDiffusiveRadiation; value uniform 0; } }\n' > "$c/0/air/IDefault"
+fd -entry "divSchemes/div(Ji,Ii_h)" -add "bounded Gauss linearUpwind grad(Ii_h)" "$c/system/air/fvSchemes"
+cases+=("fluidRoomFvDOM chtMultiRegionFoam 20 constant/air/radiationProperties absorptivity 1.001")
 c="$WORK/fluidCavity"
 fluidCase heatTransfer/buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4" chtMultiRegionSimpleFoam
 sed -i 's/nutUWallFunction/nutkWallFunction/' "$c/0/air/nut"

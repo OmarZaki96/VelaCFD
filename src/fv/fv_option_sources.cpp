@@ -109,6 +109,24 @@ void porosityTensorKernel(Tensor* AU, const Vec3* U, const CellSelection& sel, c
         });
 }
 
+// AU += the resistance tensor (OpenFOAM porosityModel apply(AU, ...) with
+// a kinematic momentum equation: rho = 1, mu = nu). The tensors are
+// symmetric: D and F are diagonal in the zone's axes.
+void porosityResistanceKernel(SymmTensor* AU, const Vec3* U, const CellSelection& sel, const PorosityKernelData k) {
+    const label* cells = sel.dev.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const Vec3 u = U[c];
+            if (k.model == 1) {
+                const scalar s = k.C0 * pow(magSqr(u), k.C1m1b2);
+                AU[c] += SymmTensor{s, 0, 0, s, 0, s};
+            } else {
+                AU[c] += symm(k.mu * k.D + mag(u) * k.F);
+            }
+        });
+}
+
 class ExplicitPorositySource final : public FvOption {
 public:
     // zone: an entry of constant/porosityProperties (porosity model on the
@@ -182,6 +200,13 @@ public:
                        "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
         }
         porosityKernel(eqn, sel_, k_);
+    }
+    void addResistance(const volVectorField& U, Array<SymmTensor>& AU) override {
+        if (needsNu_) {
+            io::refuse("porosityProperties",
+                       "DarcyForchheimer porosity with a generalised-Newtonian transportModel is not implemented");
+        }
+        porosityResistanceKernel(AU.data(), U.internal().data(), sel_, k_);
     }
     void addSup(const volScalarField& rho, fvVectorMatrix& eqn, label) override {
         PorosityKernelData k = k_;

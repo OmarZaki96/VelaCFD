@@ -115,6 +115,14 @@ public:
     virtual void addResistance(const volScalarField& /*rho*/, const volVectorField& /*U*/, Array<Tensor>& /*AU*/) {
         throw std::logic_error(name_ + ": not a porosity zone");
     }
+    // porousSimpleFoam's pressure-implicit porosity (nUCorrectors > 0): adds
+    // the zone's (symmetric) resistance tensor to AU, the tensorial momentum
+    // diagonal per unit volume, as OpenFOAM's porosityModel::addResistance(
+    // UEqn, AU) for a kinematic momentum equation. Only porosity zones have
+    // one.
+    virtual void addResistance(const volVectorField& /*U*/, Array<SymmTensor>& /*AU*/) {
+        throw std::logic_error(name_ + ": not a porosity zone");
+    }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}

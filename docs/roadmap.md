@@ -168,15 +168,15 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)), with P1 radiation; next fvDOM and
+  [heat-transfer.md](heat-transfer.md)), with P1 and fvDOM radiation; next
   viewFactor radiation,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
   and fluid regions, their coupling (with contact-resistance layers) and
   their fvOptions (heat sources, Joule heating, `constantHeatTransfer`
-  between overlapping regions), decomposed runs and P1 radiation in fluid
-  regions done; next radiation in coupled walls and solids,
+  between overlapping regions), decomposed runs and P1 and fvDOM radiation in
+  fluid regions done; next radiation in coupled walls and solids,
   the other `interRegion` options.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
