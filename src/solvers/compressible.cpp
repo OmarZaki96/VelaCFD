@@ -494,6 +494,12 @@ CnDdt0<Vec3>& CompressibleSolver::cnVector(const std::string& key, label nb) {
 
 void CompressibleSolver::rhoFromThermo() { thermo_->rho(*rho_); }
 
+bool CompressibleSolver::keepsOldTime(const std::string& name) const {
+    // rho, p, the energy and K have time derivatives in the equations.
+    if (IncompressibleSolver::keepsOldTime(name) || name == "rho" || name == p_->name() || name == "K") return true;
+    return thermo_ && name == thermo_->he().name();
+}
+
 void CompressibleSolver::reloadExtraFields(const std::string& t) {
     // T of time t, then he, psi, mu, alpha from it (as at the start of a
     // run); rho read if stored, else from the thermo; K from U.
@@ -1257,9 +1263,27 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         const auto gp = fv::fvc::grad(p, gradP);
         const Vec3* g = gp.internal().data();
         const Vec3* hb = HbyA.internal().data();
-        const scalar* rt = (o.consistent ? *rAtU : rAU).internal().data();
+        const fv::volScalarField& rA = o.consistent ? *rAtU : rAU;
+        const scalar* rt = rA.internal().data();
         Vec3* u = U.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - rt[c] * g[c]; });
+        // U = HbyA - rAU*grad(p) also assigns the boundary values of the
+        // patches that accept assignment (OpenFOAM's GeometricField
+        // operator=), which a mapped patch sampling another boundary sees.
+        {
+            const Vec3* gb = gp.boundary().data();
+            const Vec3* hbb = HbyA.boundary().data();
+            const scalar* rtb = rA.boundary().data();
+            Array<Vec3> rhs(U.boundary().size());
+            Vec3* r = rhs.data();
+            parallel_for(rhs.size(), VELA_LAMBDA(label b) { r[b] = hbb[b] - rtb[b] * gb[b]; });
+            Vec3* ub = U.boundary().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+                pf.assign(r, ub);
+            }
+        }
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     };
@@ -1958,6 +1982,7 @@ int RhoSimpleSolver::run() {
             writeFieldsRho();
         }
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(done, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
         if (done) break;
     }
@@ -2057,6 +2082,7 @@ int RhoPimpleSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

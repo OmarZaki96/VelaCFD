@@ -18,6 +18,8 @@
 #   depthCharge2DOpen      open top: fixedValue p_rgh, inletOutlet alpha and
 #                          T, pressureInletOutletVelocity
 #   depthCharge3D          tutorial settings (water rPolynomial), 12x24x12
+#   depthCharge2DRAS       kEpsilon on the mixture with wall functions
+#                          (k, epsilon, nut and alphat compared too)
 # Each case is generated from its tutorial (blockMesh + setFields) and the
 # linear-solver tolerances are tightened (1e-13, relTol 0; p_rgh with
 # DIC-PCG), so that the comparison checks the discretisation and the
@@ -107,6 +109,7 @@ tutorialCase() {
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A control=()
+declare -A extraFields=()
 waterR='s/^\( *R  *\)3000;/\13003;/'
 waterC3='s/4\.3772e-13/4.381577e-13/'
 
@@ -173,6 +176,38 @@ tutorialCase depthCharge3D "$c" "12 24 12" 0.0005
 cases+=("depthCharge3D 0.0001 0.0005")
 control[depthCharge3D]=$waterC3
 
+# kEpsilon on the mixture (compressibleInterPhaseTransportModel): wall
+# functions for k, epsilon, nut and alphat; alphat enters the temperature
+# equation.
+c="$WORK/depthCharge2DRAS"
+tutorialCase depthCharge2D "$c" "20 40 1" 0.001
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+fd -entry RAS -add '{ RASModel kEpsilon; turbulence on; printCoeffs on; }' "$c/constant/turbulenceProperties"
+turbField() {  # name class dimensions internal wall-patch-entry
+    cat > "$c/0/$1" <<FIELD
+FoamFile { version 2.0; format ascii; class volScalarField; object $1; }
+dimensions $2;
+internalField uniform $3;
+boundaryField
+{
+    walls { $4 }
+    defaultFaces { type empty; }
+}
+FIELD
+}
+turbField k "[0 2 -2 0 0 0 0]" 0.01 "type kqRWallFunction; value uniform 0.01;"
+turbField epsilon "[0 2 -3 0 0 0 0]" 0.1 "type epsilonWallFunction; value uniform 0.1;"
+turbField nut "[0 2 -1 0 0 0 0]" 0 "type nutkWallFunction; value uniform 0;"
+turbField alphat "[1 -1 -1 0 0 0 0]" 0 "type compressible::alphatWallFunction; Prt 0.85; value uniform 0;"
+fd -entry 'divSchemes/div(rhoPhi,k)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(rhoPhi,epsilon)' -add 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'solvers/"epsilon.*"' -add \
+    '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+cases+=("depthCharge2DRAS 0.0001 0.001")
+control[depthCharge2DRAS]=$waterR
+extraFields[depthCharge2DRAS]="k epsilon nut alphat"
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water p_rgh p T U phi rho"
 fail=0
@@ -195,16 +230,16 @@ for entry in "${cases[@]}"; do
     echo "== $name"
     if [ "$t1" != "-" ]; then
         echo " first time step (t = $t1)"
-        python3 "$COMPARE" "$v/$t1" "$c/$t1" 1e-8 $fields || fail=1
+        python3 "$COMPARE" "$v/$t1" "$c/$t1" 1e-8 $fields ${extraFields[$name]:-} || fail=1
     fi
     for d in "$c"/0.0*; do
         t=$(basename "$d")
         [ "$t" = "$t1" ] && continue
         if [ "$t" = "$tEnd" ]; then
             echo " t = $t"
-            python3 "$COMPARE" "$v/$t" "$c/$t" 2e-5 $fields || fail=1
+            python3 "$COMPARE" "$v/$t" "$c/$t" 2e-5 $fields ${extraFields[$name]:-} || fail=1
         else
-            python3 "$COMPARE" "$v/$t" "$c/$t" 2e-5 $fields > "$v/compare_$t.txt" ||
+            python3 "$COMPARE" "$v/$t" "$c/$t" 2e-5 $fields ${extraFields[$name]:-} > "$v/compare_$t.txt" ||
                 { echo " t = $t"; cat "$v/compare_$t.txt"; fail=1; }
         fi
     done
@@ -221,7 +256,7 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" 2e-5 $fields > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" "${v}_control/$tEnd" "$c/$tEnd" 2e-5 $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% water compressibility change"
         cat "${v}_control/compare.txt"; fail=1
     else

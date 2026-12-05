@@ -197,8 +197,17 @@ pressure equation), and `alpha2`'s, which with alpha sub-cycles OpenFOAM
 stores again at each pressure equation, so `ddt(alpha2)` sees the current
 value.
 
-Refused: turbulence (laminar only; climbingRod's `twoPhaseTransport` and
-viscoelastic phase models neither, and its `rotatingWallVelocity`),
+Turbulence (RAS and LES, as OpenFOAM's `compressibleInterPhaseTransportModel`
+in its mixture form) is one compressible model on the mixture: its equations
+use the mixture density, `rhoPhi` (so `div(rhoPhi,k)` and the like select
+their schemes) and `nu = mu/rho` with the current density. The turbulent
+thermal diffusivity `alphat = rho nut/Prt` (`Prt` from the model
+coefficients, default 1; `compressible::alphatWallFunction` walls with their
+own `Prt`) adds to each phase's diffusivity in the temperature equation.
+The case needs `0/alphat`.
+
+Refused: `simulationType twoPhaseTransport` (a model per phase, as
+climbingRod's viscoelastic liquid) and climbingRod's `rotatingWallVelocity`,
 `transonic yes`, fvOptions, local time stepping, and any ddt scheme other
 than Euler.
 
@@ -301,3 +310,68 @@ must change them. `tests/solvers/test_inter_phase_change.cpp` checks the
 three models' rates against their formulas and a small boiling tank (vapour
 at the top, liquid at the bottom, bounded alpha, the same determinism
 checks).
+
+## multiphaseInterFoam cases
+
+A case whose `system/controlDict` names `application multiphaseInterFoam;`
+runs any number of incompressible, isothermal, immiscible fluids
+(`src/solvers/multiphase_inter.cpp`), as OpenFOAM's `multiphaseInterFoam`
+(v1912) does on a static mesh:
+
+- **Phases.** `constant/transportProperties` lists the `phases` as
+  `( <name> { transportModel Newtonian; nu ...; rho ...; } ... )` and the
+  surface tension of every pair as `sigmas ( (<phase> <phase>) <value> ... )`.
+  Each phase has its own `alpha.<phase>`; `alphas` (the sum of the phase
+  index times its fraction, for viewing) is written with them.
+- **Phase fractions** by explicit MULES only (the `alpha` solver dictionary
+  needs `nAlphaSubCycles` and `cAlpha`). For each phase the flux is the
+  scheme's flux plus a compression flux against every other phase, with the
+  pairwise interface normal. Each correction is limited on its own, the
+  corrections are then scaled to sum to zero on every face, and after the
+  update the fractions are rescaled by `1 + (1 - sum)` against drift.
+- **Mixture** density and viscosity are fraction-weighted
+  (`nu = sum alpha rho nu / sum alpha rho`), updated after the phase
+  fractions in every outer corrector.
+- **Surface tension** is the sum over pairs of
+  `sigma_ij K_ij (alpha_j snGrad(alpha_i) - alpha_i snGrad(alpha_j))`, each
+  pair with its own curvature. Momentum and `p_rgh` are interFoam's.
+- **Time step** from `maxCo` and `maxAlphaCo`, the interface Courant number
+  counting cells where any phase lies between 0.01 and 0.99.
+- **Contact angles.** `alphaContactAngle` walls list
+  `thetaProperties ( (<phase> <phase>) theta0 uTheta thetaA thetaR ... )`.
+  For each pair whose first phase (in the `phases` order) has the condition,
+  the wall normal used for that pair's curvature is turned to the angle
+  (dynamic when `uTheta > 0`; written for the other order the angles are
+  `180 - theta`). The phase fraction itself has zero gradient there. As in
+  OpenFOAM, the condition on the last phase has no effect (damBreak4phase
+  sets it on `alpha.air` only).
+
+Turbulence (RAS and LES) is the incompressible model of interFoam, on the
+mixture viscosity.
+
+Refused: fvOptions, MRF, local time stepping, ddt schemes other than Euler,
+and alpha sub-cycles together with more than one outer corrector.
+
+`tests/multiphase/multiphase_openfoam_validation.sh <build-dir>` runs OpenFOAM
+v1912 `multiphaseInterFoam` and `vela -strict` on the damBreak4phase
+tutorial (water, oil, mercury and air; 2268 cells), with linear solvers at
+1e-13 (p_rgh and pcorr with DIC-PCG), writing every step:
+
+| case | settings | steps | largest difference |
+|---|---|---|---|
+| damBreak4phase | tutorial (4 alpha sub-cycles, PISO 2) | 20 | ~6e-11 |
+| damBreak4phaseAdjustable | maxCo/maxAlphaCo 0.5 to t = 0.2; identical deltaT sequence | 112 | ~2e-10 |
+| damBreak4phaseOuter | no sub-cycles, cAlpha 0.5, momentum predictor, 2 outer correctors | 20 | ~2e-10 |
+| damBreak4phaseSigmas | a different sigma for each pair | 20 | ~6e-11 |
+| damBreak4phaseInlet | oil flowing in through the left wall (fixedValue fractions) | 50 | ~9e-11 |
+| damBreak4phaseContactAngle | alphaContactAngle on water, oil and mercury, static and dynamic | 50 | ~8e-11 |
+
+The numbers are the largest difference of every phase fraction, `alphas`,
+`p_rgh`, `p`, `U` and `phi` relative to their largest values, over all
+written times. Every time is held to 1e-8. Must-fail controls raise the
+mercury density by 0.1%, and each must fail. A determinism gate runs
+damBreak4phase twice with binary output and requires identical bytes, and a
+one-ULP change of the mercury density must change them.
+`tests/solvers/test_multiphase_inter.cpp` collapses water and oil columns in
+a closed box (fractions bounded and summing to one, each phase's volume kept,
+the same determinism checks).

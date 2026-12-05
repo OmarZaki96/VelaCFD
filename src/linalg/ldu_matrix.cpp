@@ -117,7 +117,7 @@ void LduMatrix::negSumDiag() {
     // and the neighbour of lower entries (subtract upper). Interface entries
     // subtract their face's lower coefficient from their own row, as the
     // owner side of an internal face (the ghost side has no row); entries of
-    // a face with several donors share it by their weights.
+    // a face with several donors share it by their weights (rowDiagShare).
     const LduMatrixView A = view();
     scalar* d = diag_.data();
     parallel_for(
@@ -125,7 +125,7 @@ void LduMatrix::negSumDiag() {
             scalar s = 0;
             for (label k = A.addr.rowOffsets[c]; k < A.addr.rowOffsets[c + 1]; ++k) {
                 const label e = A.addr.rowEntries[k];
-                s += e >= 0 ? A.lower[e] * A.addr.rowWeight(k) : A.upper[~e];
+                s += e >= 0 ? A.lower[e] * A.addr.rowDiagShare(k) : A.upper[~e];
             }
             d[c] -= s;
         });

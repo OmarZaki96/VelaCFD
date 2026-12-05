@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <ostream>
 #include <stdexcept>
 
@@ -239,6 +240,11 @@ void addVolumeSourceKernel(const FvMeshView m, const Vec3* f, Vec3* src) {
     parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += m.V[c] * f[c]; });
 }
 
+// muEff = mu + rho*nut (compressible turbulenceModel::muEff = mut + mu).
+void muEffKernel(label n, const scalar* mu, const scalar* rho, const scalar* nut, scalar* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = rho[i] * nut[i] + mu[i]; });
+}
+
 template <class T>
 fv::SurfaceField<T> directed(const fv::surfaceScalarField& dir, const fv::VolField<T>& vf, const fv::InterpScheme& s,
                              const fv::GradScheme& g) {
@@ -260,9 +266,6 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
         io::refuse("thermophysicalProperties",
                    "rhoCentralFoam solves for the internal energy: give energy "
                    "sensibleInternalEnergy");
-    if (turbulenceProps_->simulationType != "laminar")
-        io::refuse("turbulenceProperties", "rhoCentralFoam with " + turbulenceProps_->simulationType +
-                                               " turbulence is not implemented yet (laminar only)");
 
     // fluxScheme (fvSchemes, default Kurganov).
     std::string flux = "Kurganov";
@@ -280,8 +283,21 @@ RhoCentralSolver::RhoCentralSolver(const std::string& caseDir, std::ostream& log
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
             io::refuse("ddtSchemes", std::string("rhoCentralFoam supports the Euler time derivative (") + term + ")");
     }
-    if (!fvOptions_->empty()) io::refuse("fvOptions", "fvOptions in rhoCentralFoam are not implemented yet");
-    if (!mrf_->empty()) io::refuse("MRF", "MRF zones in rhoCentralFoam are not implemented yet");
+    // OpenFOAM v1912's rhoCentralFoam applies no fvOptions to rho, U and e
+    // (only the turbulence model equations use them) and never reads
+    // MRFProperties.
+    // Both behave exactly as in OpenFOAM, so they are logged, and listed as
+    // unused entries (not -strict errors).
+    const auto unused = [&](const std::string& file, const std::string& message) {
+        log_ << "Note: " << message << "\n";
+        io::notices().add(io::Notice{io::NoticeKind::unread, file, "", message, true});
+    };
+    if (!fvOptions_->empty())
+        unused("constant/fvOptions",
+               "rhoCentralFoam applies fvOptions only to the turbulence model equations, not to rho, U or e "
+               "(as OpenFOAM v1912)");
+    if (std::filesystem::exists(std::filesystem::path(caseDir) / "constant" / "MRFProperties"))
+        unused("constant/MRFProperties", "rhoCentralFoam does not use MRF zones (as OpenFOAM v1912)");
 
     // The conserved variables are updated explicitly (OpenFOAM solves them
     // with their fvSolution entries, normally "diagonal"; any solver gives
@@ -431,7 +447,9 @@ void RhoCentralSolver::step() {
     fv::volScalarField& rho = *rho_;
     clearSolverRecords();
 
-    // Old-time levels.
+    // Old-time levels (also those of the turbulence model equations).
+    storeOldTimesRho();
+    rho0_.ensure0(rho.internal(), rho.boundary());
     const Array<scalar> rho0 = rho.internal().clone();
     const Array<Vec3> rhoU0 = rhoU_->internal().clone();
     const Array<scalar> rhoE0 = rhoE_->internal().clone();
@@ -445,8 +463,18 @@ void RhoCentralSolver::step() {
     fluxKernel(v, nf, s, phi.values().data(), phiUp.values().data(), phiEp.values().data());
     phi_->values() = phi.values().clone();
 
-    // muEff and tauMC = muEff*dev2(T(grad(U))) (laminar: muEff = mu).
-    const fv::volScalarField& muEff = thermo_->mu();
+    // muEff = mu + rho*nut (laminar: mu) and tauMC = muEff*dev2(T(grad(U))).
+    const fv::volScalarField* nut = turbulence_ ? turbulence_->findField("nut") : nullptr;
+    std::unique_ptr<fv::volScalarField> muEffT;
+    if (nut) {
+        muEffT = std::make_unique<fv::volScalarField>(calcField(ctx, "muEff"));
+        muEffKernel(nc, thermo_->mu().internal().data(), rho.internal().data(), nut->internal().data(),
+                    muEffT->internal().data());
+        muEffKernel(nb, thermo_->mu().boundary().data(), rho.boundary().data(), nut->boundary().data(),
+                    muEffT->boundary().data());
+        muEffT->updateGhosts();
+    }
+    const fv::volScalarField& muEff = muEffT ? *muEffT : thermo_->mu();
     std::unique_ptr<fv::volTensorField> tauMC;
     if (!inviscid_) {
         const auto gradU = fv::fvc::grad(U, schemes_.grad("grad(" + U.name() + ")"));
@@ -510,7 +538,7 @@ void RhoCentralSolver::step() {
         rhoEKernel(nb, rho.boundary().data(), e.boundary().data(), U.boundary().data(), rhoE_->boundary().data());
         if (!inviscid_) {
             // solve(fvm::ddt(rho, e) - fvc::ddt(rho, e) - fvm::laplacian(alphaEff, e))
-            const fv::volScalarField alphaEff = thermo_->alphahe();
+            const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
             fv::fvScalarMatrix E =
                 fv::fvm::laplacian(alphaEff, e, schemes_.laplacian("laplacian(alphaEff," + e.name() + ")"),
                                    schemes_.grad("grad(" + e.name() + ")"));
@@ -534,6 +562,11 @@ void RhoCentralSolver::step() {
         rho.updateGhosts();
     }
     updateK();
+    // turbulence->correct() with this step's mass flux, then alphat.
+    if (nut) {
+        correctTurbulence(false);  // no PIMPLE loop: never the final iteration
+        profileMark("turbulence");
+    }
 }
 
 int RhoCentralSolver::run() {
@@ -557,6 +590,7 @@ int RhoCentralSolver::run() {
         if (time_->writeTime()) writeFieldsRho();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

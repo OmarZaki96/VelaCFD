@@ -22,9 +22,9 @@ void SimpleSolver::iterate() {
     clearSolverRecords();
     const io::Dictionary& d = dict();
     auto UEqn = assembleMomentum(false, false);
-    if (d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(*UEqn, false);
+    if (porous_ || d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(*UEqn, false);
     PressureCorrectorOptions o;
-    o.consistent = d.getOrDefault<bool>("consistent", false);
+    o.consistent = !porous_ && d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
     profileMark("pressure correction");
@@ -70,6 +70,7 @@ int SimpleSolver::run() {
             writeFields();
         }
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(done, [this] { writeFields(); })) break;
         // Every keyword (residualControl, function objects) has been read
         // after the first iteration.
         if (nIterations_ == 1) reportNotices(true);

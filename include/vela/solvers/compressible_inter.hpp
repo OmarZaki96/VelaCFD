@@ -66,16 +66,32 @@ public:
     void phaseCompressibility(int phase, Array<scalar>& diag, Array<scalar>& source);
     // M & p_rgh for a diagonal matrix: (source - diag p_rgh)/(-V).
     void diagonalAction(const Array<scalar>& diag, const Array<scalar>& source, Array<scalar>& out) const;
+    // Turbulence (compressibleInterPhaseTransportModel, mixture form): a
+    // compressible model on the mixture density, viscosity and rhoPhi.
+    // fvm::ddt(rho, psi) of its equations, Euler.
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+    // alphat = rho nut/Prt (alphatWallFunction faces with their own Prt).
+    void updateAlphat();
+    void correctTurbulence(bool finalIter);
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
+    const fv::volScalarField* densityField() const override { return rho_.get(); }
+    const fv::volScalarField* dynamicViscosityField() const override { return mu_.get(); }
+    // The model forms nu = mu/rho itself, from the current density.
+    const fv::volScalarField* laminarViscosityField() const override { return nullptr; }
+    const fv::surfaceScalarField& turbulenceFlux() const override { return *rhoPhi_; }
 
 private:
     void readThermo();
 
-    io::FieldData Tdata_, pData_;
-    std::unique_ptr<fv::volScalarField> T_, KE_;
+    void createAlphat();
+
+    io::FieldData Tdata_, pData_, alphatData_;
+    std::unique_ptr<fv::volScalarField> T_, KE_, alphat_;
+    scalar Prt_ = 1;
+    Array<scalar> alphatWallPrt_;  // per boundary face, 0 where not a wall function
     std::unique_ptr<thermo::FluidThermo> thermo1_, thermo2_;
     scalar pMin_ = 0;
     // Per cell: the dilatation of the last pressure corrector, the

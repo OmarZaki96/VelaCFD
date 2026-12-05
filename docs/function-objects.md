@@ -52,6 +52,12 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
+| `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
+| `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
+| `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
+| `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
+| `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
+| `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
 Common controls: `enabled`, `log`, `executeControl`/`executeInterval`,
@@ -228,6 +234,12 @@ w & Sf for the area operations). Uniformity is
 A, clipped to [0, 1]. Other region types, other sampled surfaces and
 operations are reported as ignored and not run; `writeFields` (surface
 files) is ignored.
+
+## patchProbes
+
+`patches` and `probeLocations`: each location moves to the nearest point
+of those patches' faces (written in the file headers) and the face's
+boundary value is sampled, in the probes layout.
 
 ## fieldAverage
 
@@ -467,6 +479,281 @@ types stop the run), `fields`, `operation`
 `weightField`, `none`) and `scaleFactor`, written to `volFieldValue.dat`
 in OpenFOAM v1912's layout. `writeFields true` is reported as ignored.
 
+## ddt, ddt2, zeroGradient, surfaceInterpolate, flux
+
+- `ddt` (`field`): `ddt(<field>)`, the field's time derivative with its
+  `ddtSchemes` entry (`Euler`, `backward`, `steadyState`; `CrankNicolson`
+  is refused), on cells and patch values alike, `calculated` patches.
+- `ddt2` (`fields`): `magSqr(ddt(<field>))`, or `mag(ddt(<field>))` with
+  `mag true` (`result` with `@@` for the field name), logging the cell
+  average at each execute.
+- As in OpenFOAM, a field without an old time in the solver (p in the
+  incompressible solvers, function-object fields) gets one when first
+  asked for, so its first derivative is zero. Both are refused with
+  `-postProcess`, as OpenFOAM does.
+- `zeroGradient` (`fields`): `zeroGradient(<field>)`, the cell values with
+  `zeroGradient` patches.
+- `surfaceInterpolate` (`fields ((p pf) (U Uf))`): linear face values
+  (other interpolation schemes are refused).
+- `flux` (`field U`): `interpolate(U)` = linear U & Sf (`rho none` only).
+
+## continuityError and timeInfo
+
+`continuityError` writes `continuityError.dat` at each write: local =
+deltaT times the volume average of |div(phi)|, global = the same without
+the magnitude, and their running sum (incompressible solvers). `timeInfo`
+writes `timeInfo.dat` with the CPU time and whole seconds of wall time
+since the start of the run.
+
+## runTimeControl
+
+Ends the run after the time step in which its `conditions` hold, writing
+the fields of that time. Conditions with the same `groupID` must all hold;
+each group, and each condition without one, ends the run on its own.
+
+- `equationInitialResidual`: `fields`, `value`, `mode minimum` (the first
+  solve's initial residual of the step, the largest component for vectors,
+  below `value`) or `maximum` (above). Checked from time index 3.
+- `equationMaxIter`: `fields`, `threshold` (more iterations than that).
+  Checked from time index 2.
+- `maxDuration`: `duration` in whole seconds of wall time.
+- `minTimeStep`: `minValue` (deltaT below it).
+
+The time index counts from the case's first time, so a restarted run checks
+from its first step. Other condition types are refused.
+
+## fieldExtents, histogram and fieldValueDelta
+
+- `fieldExtents` (`fields`, `threshold`, `referencePosition`,
+  `internalField`, `patches`): per field, the box of the cell centres (and
+  of each patch's face centres) where the field (a scalar's signed value, a
+  vector's magnitude) reaches `threshold`, relative
+  to `referencePosition`; (0 0 0) twice where none does. One row per
+  field, fields in sorted order, as OpenFOAM v1912.
+- `histogram` (`field`, `nBins`, optional `min` and `max`, `setFormat
+  raw`): `<field>_<field>.xy` in a directory per write time, with the bin
+  centres, the bins' volume fractions and cell counts. The bin of a value
+  is (value - min)/width truncated towards zero, so values up to one width
+  below `min` count in the first bin (as v1912); others outside the range
+  are left out.
+- `fieldValueDelta` (`operation` add, subtract, min, max or average;
+  `region1`, `region2`: surfaceFieldValue or volFieldValue dictionaries):
+  combines the two results of each field. The regions write their own
+  tables under `<name>.region1` and `<name>.region2` (a volFieldValue
+  region without a header and with right-aligned times, as v1912).
+
+## limitFields, reference, momentum, abort, setTimeStep and other utilities
+
+- `limitFields` (`fields`, `limit` min, max or both, `min`, `max`): clips
+  scalar fields in place, cells and boundary values alike (a fixed value
+  outside the range is clipped too), and scales vector cell values so that
+  their magnitude is in range, then evaluates their boundary conditions
+  (fixed values keep theirs), as v1912. With
+  `-postProcess` the limited fields are written back to the time directory.
+- `reference` (`field`, `result`, `scale`, `offset`, `position`,
+  `interpolationScheme` cell or cellPoint): scale*(field - ref + offset)
+  on cells and boundary faces (`calculated`). As v1912, ref is the value
+  sampled at `position`, or zero when there is none; `refValue` is ignored
+  (with a notice) unless it is `sample`.
+- `momentum`: `momentum.dat` with sum(rho U V) over the mesh and its volume,
+  rho = `rhoRef` (default 1) in incompressible solvers and the density
+  field in compressible ones. Only `regionType all` and linear momentum
+  (no `cylindricalCS`); v1912 writes no momentum fields, so
+  `writeMomentum`, `writeVelocity` and `writePosition` only give a notice.
+- `abort` (`file`, default `$FOAM_CASE/<name>`; `action` nextWrite,
+  writeNow or noWriteNow): ends the run when the file appears. As v1912 the
+  file is deleted at the start and at the end, it is looked for after every
+  time step, and the action takes effect from the following step: writeNow
+  and noWriteNow run one more time step and stop with or without writing
+  the fields, nextWrite stops at the next write time. All solvers honour it
+  (and runTimeControl).
+- `setTimeStep` (`deltaT`, a Function1 of time; needs `adjustTimeStep
+  yes`): every time step is deltaT(t), replacing the solver's Courant-number
+  step and its adjustment to write times, as v1912 (so adjustableRunTime
+  writes fall on the first step past each write time).
+- `timeActivatedFileUpdate` (`fileToUpdate`, `timeVsFile ((t "file")
+  ...)`): copies the file of the last time reached onto `fileToUpdate`, at
+  the start and after each time step that reaches the next entry, as v1912.
+- `fieldCoordinateSystemTransform` (`fields`, `coordinateSystem` with an
+  axes rotation): `<field>:Transformed`, vectors in the local axes (scalars
+  copied); `processorField`: `processorID`, each cell's rank;
+  `removeRegisteredObject`: accepted, nothing to do.
+- `heatTransferCoeff` (compressible solvers; `field T`, `patches`,
+  `htcModel` fixedReferenceTemperature with `TRef`, or
+  localReferenceTemperature): q / (Tref - Tw) on the patches, q the wall
+  heat flux as `wallHeatFlux` computes it and Tref TRef or the wall cell's
+  temperature, as v1912. The ReynoldsAnalogy model is refused.
+- `proudmanAcousticPower` (`alphaEps`, default 0.1; `rhoInf` and `aRef`
+  in incompressible solvers): `<name>:P_A` = alphaEps rho epsilon Mt^5
+  with Mt = sqrt(2k)/a, and `<name>:L_P` = 10 log10(P_A/1e-12). In
+  compressible solvers rho is the density field and a = sqrt(gamma/psi);
+  with k-omega models epsilon = 0.09 k omega.
+- `DESModelRegions` (SpalartAllmaras DES, DDES and IDDES): a field named
+  after the function object, 1 in the cells where the DES length scale is
+  below the wall distance (the LES region) and 0 elsewhere, and
+  `DESModelRegions.dat` with the LES and RAS shares of the volume in per
+  cent (time as a number), as v1912. Boundary values are 0 on walls and 1
+  elsewhere, as v1912 writes them. The kOmegaSST DES models are refused.
+
+## fluxSummary, surfaceDistance, blendingFactor, nearWallFields, streamFunction
+
+- `fluxSummary` (`mode faceZone` with `faceZones (...)`, or
+  `faceZoneAndDirection` with `faceZoneAndDirection ((zone (x y z)) ...)`;
+  `scaleFactor`, default 1; `tolerance`, default 0.8): `<zone>.dat` with the
+  zone's total area and the positive, negative, net and absolute flux of
+  `phi` (volumetric or mass), times `scaleFactor`. In faceZone mode faces
+  count with the zone's flip map; with a direction a face counts positive
+  when the cosine between its normal and the direction is above
+  `tolerance`, negative otherwise, as v1912. The time column is a plain
+  number. The cellZone and surface modes are refused.
+- `surfaceDistance` (`geometry { <name> { type searchableBox; min ...;
+  max ...; } <name> { type searchableSphere; centre ...; radius ...; } }`,
+  `calculateCells`, default yes): `surfaceDistance` field, the distance
+  from cell centres and boundary face centres to the nearest surface
+  (inside a box: to its nearest face). As v1912 every surfaceDistance
+  object shares that one field, and `calculateCells no` leaves the cell
+  values alone. Other geometry types are refused.
+- `blendingFactor` (`field`, `phi`, `result`): `blendingFactor(<field>)`
+  and `blendingFactor.dat` (cells using scheme 1, scheme 2 and blended).
+  None of VelaCFD's convection schemes is blended, so, as v1912 for such
+  schemes, the factor is 0 everywhere (zeroGradient patches) and every
+  cell counts as scheme 1; blended schemes (`localBlended`, `CoBlended`,
+  ...) are refused.
+- `nearWallFields` (`fields ((U UNear) ...)`, `patches`, `distance`):
+  copies of the fields whose values on the selected patches (written as
+  `calculated`) are the cellPoint values at `distance` inside the domain
+  along the inward face normal from each face centre, tracked through the
+  cells and stopped at the boundary; other patches keep the source field's
+  conditions, as v1912. Serial runs only.
+- `streamFunction` (`phi`, `result`): the 2-D stream function, a
+  `pointScalarField` with the dimensions of `phi` (flux per unit depth):
+  zero at the first point of the first boundary face without flux, and
+  changing by the flux of each face along the mesh edges, as v1912. Needs
+  a 2-D mesh (an `empty` direction); serial runs only.
+
+## vtkWrite
+
+`vtkWrite` (`fields`, `format` binary or ascii, `internal` and `boundary`
+yes/no, `patches`, `interpolate`, `writeIds`, `precision`, default the
+controlDict `writePrecision`) writes the cells and the patches as VTK XML
+files, laid out as OpenFOAM v1912:
+`postProcessing/<name>/<case>_<time index>.vtm` (time index as eight
+digits) referring to `<case>_<index>/internal.vtu` and
+`<case>_<index>/boundary/<patch>.vtp`, with `boundary.vtm` next to them and
+`<case>.vtm.series` listing the times written by the run. Data are Float32
+(points, cell values; point values with `interpolate yes`, cellPoint
+weights inside and inverse-distance face-to-point weights on the patches),
+Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
+vector fields, each sorted by name. In `-postProcess` the time index is
+the one in `<time>/uniform/time`, else the position in the list of times.
+Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
+the vertex order OpenFOAM uses; polyhedral cells, field name patterns, the
+legacy format and parallel runs are refused.
+
+## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
+
+- `setFlow` (`mode function`, `scale` (Function1 of time, default 1),
+  `velocity` (vector Function1 of time), `reverseTime`): sets U in the cells
+  to `sign * scale(t) * velocity(t)` and its fixedValue patches to
+  `sign * velocity(t)` (not scaled, as v1912), and the flux to U.Sf on
+  every face; `sign` is -1 after `reverseTime`. Writes U and phi. The
+  rotating and vortex modes are refused: v1912 computes them with a wrong
+  position vector. Incompressible solvers; validated with `-postProcess`.
+- `valueAverage` (`functionObject`, `fields`, `window`, default no window,
+  `resetOnRestart`): running time averages of the named results of another
+  function object (`max(p)`, `min(p)`, `max(mag(U))` of fieldMinMax,
+  `areaAverage(outlet,p)` of surfaceFieldValue, `volAverage(p)` of
+  volFieldValue, ...) in `valueAverage.dat`; a result that does not exist
+  is written `n/a`. With a window the weight of the new value is
+  dt/window once the window is full, else dt over the time averaged. Vector
+  results are rounded to `writePrecision` digits first, as v1912.
+- `writeDictionary` (`dictionaries`): logs the dictionaries it monitors;
+  nothing is written.
+- `Curle` (`patches`, `c0`, `result`, default `Curle`): the far-field
+  Curle acoustic pressure `r.dF/dt / (4 pi c0 |r|^2)`, with F the sum of
+  p Sf over the patches and r measured from their area-weighted centre,
+  as v1912 (it has no near-field term). dF/dt uses the ddt scheme (Euler
+  or backward) on old values of p that start when first asked for, so the
+  first value is zero, and it is zero with `-postProcess` and in steady
+  runs, as v1912.
+- `randomise` (`field`, `magPerturbation`): `<field>Random` (v1912 ignores
+  `result`), the field plus `magPerturbation` times a random unit
+  direction in each cell (a sign for scalars). The random numbers are
+  those of v1912 (a drand48 generator seeded 1234567 at every execution),
+  so the result is identical to OpenFOAM's.
+- `columnAverage` (`patches`, `fields`): `<name>:columnAverage(<field>)`,
+  the arithmetic mean over each column of cells extruded from a patch face
+  (found by walking to the opposite face of each cell up to the boundary).
+  Cells in no column count to the first column, as v1912. Needs a mesh
+  layered from the patches (else refused); serial runs only.
+- `energyTransport` (`field`, default T, `Cp`, `kappa`, `rhoInf`, `Prt`,
+  `phases ()`): solves `rhoCp (ddt(T) + div(phi, T)) - laplacian(kappa +
+  rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.
+  Single phase, incompressible, transient runs without relaxation of T;
+  steady or relaxed runs are refused (v1912's relaxed solve differs from
+  this form in a way not reproduced yet), as are phases and fvOptions.
+
+## ensightWrite
+
+`ensightWrite` (`fields`, `format` ascii or binary, default the controlDict
+`writeFormat`, `patches`, `noPatches`, `width`, default 8) writes EnSight
+Gold files as OpenFOAM v1912: `postProcessing/<name>/<case>.case` and
+`data/<time index>/` with `geometry` (at the first write only: the mesh does
+not move), one file per field (cell and patch-face values) and `time`.
+Parts are the cells (`internalMesh`) and every selected non-empty patch.
+Hexahedra, prisms (`penta6`), pyramids and tetrahedra are written as such
+and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
+`nsided`; values are rounded to single precision (`%12.5e` in ascii).
+Output is identical to v1912's on hexahedral, prismatic and polyhedral
+meshes (pyramids and tetrahedra not checked). Field name patterns, cell
+zones (`selection`), face zones, point data (`nodeValues`), `collateTimes
+false` and parallel runs are refused.
+
+## regionSizeDistribution
+
+`regionSizeDistribution` (`field`, `threshold`, `patches`, `maxDiameter`,
+optional `minDiameter` (0), `nBins`, `fields`, `setFormat raw`) follows
+OpenFOAM v1912. The cells are split into regions: a face separates two
+cells only when one is above `threshold` and the other below (a cell at the
+threshold joins both sides). Regions touching `patches` are the liquid
+core; other regions with a mesh volume above `maxDiameter^3/6` (v1912's
+largest droplet volume, without the factor pi) are background; of the
+rest, those whose volume of `field` exceeds `threshold` times their mesh
+volume are droplets, of diameter `(6 V/pi)^(1/3)` from that field volume.
+`<field>_liquidCore` and `<field>_background` are the field in those
+regions and zero elsewhere (patch values are the field's). When there are
+droplets, `postProcessing/<name>/<time>/diameter_<q>.xy` holds per bin the
+count and the `_sum`, `_avg` and `_dev` (standard deviation) of the droplet
+volume and of the field-volume-weighted droplet averages of `fields`
+(scalars, and `x`, `y`, `z` and `mag` of vectors; names that are not fields
+are skipped). A droplet goes in bin `(d - minDiameter)/delta`, truncated
+towards zero, and the bins are written at `(i + 1/2) delta` without
+`minDiameter`, as v1912 does; a droplet outside the bins is an error (v1912
+aborts). The field is looked up, else read from the time directory.
+Output files and fields are identical to v1912's. `isoPlanes`, field name
+patterns, cyclic patches and parallel runs are refused.
+
+## stabilityBlendingFactor
+
+`stabilityBlendingFactor` (`field`, the switches `switchNonOrtho`,
+`switchGradCc`, `switchFaceWeight`, `switchSkewness`, `switchResiduals` and
+`switchCo` (all required), their `min...`/`max...` limits with v1912's
+defaults, `tolerance` 0.001) follows OpenFOAM v1912. Each criterion gives a
+cell indicator from 0 to 1, linear between its limits: `nonOrthoAngle` and
+`skewness` (checkMesh `-writeFields` fields, loaded with `readFields`
+before the object) are 1 at `min...` and above, `faceWeight` is 1 at
+`minFaceWeight` and below, and the cell-centre gradient (the sum over x, y
+and z of the magnitude of the Gauss gradient of the cell-centre component,
+zeroGradient on the patches) is 1 at `minGradCc` and above. The indicator is
+the largest of them. Each step `stabilityBlendingFactor.dat` gets the
+number of cells within `tolerance` of 1 (scheme 1), of 0 (scheme 2) and in
+between, and `blendedIndicator<field>` is written with the solver fields at
+write times (not with `-postProcess`, as in v1912). A quality field that is
+not loaded when the object is made leaves it unused, with v1912's warning.
+Counts and field are identical to v1912's. The face field `result`, which
+only localBlended schemes read, is not made; `switchResiduals`,
+`switchCo` and parallel runs are refused.
+
 ## writeObjects
 
 Writes the listed `objects` at write times. A field already in the time
@@ -521,6 +808,9 @@ and compares every output:
 | pitzDaily | force.dat, moment.dat, coefficient.dat | 1.4e-10 |
 | pitzDaily | yPlus.dat and the yPlus field | 1.1e-10 |
 | pitzDaily | wallShearStress field | 2.1e-11 |
+| cavity (Euler, backward) | ddt, ddt2 (magSqr, mag), zeroGradient, surfaceInterpolate, flux, patchProbes, fieldExtents, histogram, fieldValueDelta | 7.7e-11 |
+| pitzDaily (-postProcess, phi = interpolate(U) & Sf) | continuityError | identical |
+| pitzDaily (5 cases, one restarted) | runTimeControl: same stop time, fields | 6e-11 |
 | compressible cavity (laminar h and e, kOmegaSST) | MachNo, wallHeatFlux, yPlus, wallShearStress (fields and tables, -postProcess on OpenFOAM's times) | 1.3e-08 |
 | compressible cavity (laminar h and e, kOmegaSST) | CourantNo, PecletNo, static(p), total(p) (-funcs) | 1.4e-13 |
 | compressible cavity, laminar and kOmegaSST (heated walls, nutUSpaldingWallFunction, alphatJayatillekeWallFunction) | forces, forceCoeffs (rho field, pRef), scalarTransport (mass flux, alphaD/alphaDt), yPlus, alphat on the walls | 1.0e-07 |
@@ -543,6 +833,9 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
+| pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
+| pitzDaily (-postProcess) | surfaceDistance (box and spheres, two objects), blendingFactor, nearWallFields, streamFunction | 1e-12 |
+| pitzDaily (-postProcess) | vtkWrite (ascii with point data and ids, binary, patch selection; connectivity, points and values) | identical |
 | squareBend (rhoSimpleFoam, k-epsilon, coarsened) | the tutorial's own function objects: derivedFields, surfaces (dictionary form, surfaceFormat none, stored planes with bounds, one along cell faces), surfaceFieldValue on them (areaNormalIntegrate, uniformity, weighted operations with T and rhoU), isentropic pressure | 1.3e-11 |
 
 Two quirks of the Ubuntu 24.04 OpenFOAM v1912 package show up in this

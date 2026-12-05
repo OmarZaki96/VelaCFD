@@ -6,11 +6,14 @@
 // header; the public interface is vela/functionObjects/function_object.hpp).
 
 #include <array>
+#include <filesystem>
+#include <map>
 #include <memory>
 #include <set>
 
 #include "point_interpolation.hpp"
 #include "vela/functionObjects/function_object.hpp"
+#include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
@@ -79,6 +82,24 @@ private:
     label nCorr_ = 0;
 };
 
+// energyTransport (single phase, incompressible): rhoCp (ddt(T) +
+// div(phi, T)) - laplacian(kappa + rhoCp nut/Prt, T) = 0 with rhoCp =
+// rhoInf Cp, solved like scalarTransport.
+class EnergyTransport : public FunctionObject {
+public:
+    EnergyTransport(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "energyTransport"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    std::string fieldName_, phiName_, schemesField_;
+    io::FieldData data_;
+    std::unique_ptr<fv::volScalarField> s_;
+    scalar Cp_ = 0, kappa_ = 0, rhoInf_ = 0, Prt_ = 1;
+    label nCorr_ = 0;
+};
+
 // solverInfo (OpenFOAM v1912 solverInfo.dat: solver name, initial and final
 // residuals, iterations and convergence of the first solve of each field in
 // the time step) and residuals (residuals.dat with the initial residual of
@@ -136,6 +157,15 @@ private:
 // it, -2 if no processor does (outside the mesh). See field_functions.cpp.
 std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points);
 
+// A faceZone's faces in FvMesh numbering (empty faces and the higher-ranked
+// side of processor faces left out) and their flipMap signs (-1 flipped).
+struct ZoneFaces {
+    std::vector<label> faces;
+    std::vector<double> signs;
+};
+ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string& file, const std::string& scope,
+                      const std::string& what);
+
 // fieldMinMax: minimum and maximum of each field over the cells and the
 // boundary faces (not empty or processor patches), with their locations
 // (cell or face centres). `mode magnitude` (default) reports mag() of
@@ -162,8 +192,10 @@ private:
 // -1e+300 and marked "# Not Found".
 class Probes : public FunctionObject {
 public:
-    Probes(Host& host, std::string name, const io::Dictionary& dict);
-    std::string type() const override { return "probes"; }
+    // patch: patchProbes (the nearest point on the `patches`, sampled with
+    // that face's boundary value).
+    Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch = false);
+    std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
     void execute() override {}
     void write() override;
 
@@ -173,7 +205,9 @@ private:
 
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
+    bool patch_ = false;
     std::vector<label> cells_;  // -1 where this processor does not hold the point
+    std::vector<label> faces_;  // patchProbes: boundary face index (FvMesh), -1 if not here
     std::vector<bool> found_;   // on any processor
     Array<label> deviceCells_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
@@ -527,6 +561,121 @@ private:
     bool disabled_ = false;
 };
 
+// ddt (field) and ddt2 (fields; magSqr or mag of the derivative).
+class TimeDerivative : public FunctionObject {
+public:
+    TimeDerivative(Host& host, std::string name, const io::Dictionary& dict, bool ddt2);
+    std::string type() const override { return ddt2_ ? "ddt2" : "ddt"; }
+    void execute() override;
+    void write() override;
+    void afterStep() override;
+
+private:
+    struct Item {
+        std::string field, result;
+        std::unique_ptr<fv::volScalarField> s, s0, s00, m;
+        std::unique_ptr<fv::volVectorField> v, v0, v00;
+        io::DimensionSet dims, mDims;
+        bool dimsSet = false, published = false;
+    };
+    bool ddt2_, mag_ = false, warned_ = false;
+    std::vector<Item> items_;
+};
+
+class ZeroGradient : public FunctionObject {
+public:
+    ZeroGradient(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "zeroGradient"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::string field;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::DimensionSet dims;
+    };
+    std::vector<std::string> fields_;
+    std::string pattern_;
+    std::vector<Result> results_;
+};
+
+class SurfaceInterpolate : public FunctionObject {
+public:
+    SurfaceInterpolate(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaceInterpolate"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::string field, result;
+        std::unique_ptr<fv::surfaceScalarField> s;
+        std::unique_ptr<fv::surfaceVectorField> v;
+        io::DimensionSet dims;
+    };
+    std::vector<Result> results_;
+};
+
+// flux: interpolate(U) & Sf of a vector field.
+class Flux : public FunctionObject {
+public:
+    Flux(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "flux"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, resultName_;
+    std::unique_ptr<fv::surfaceScalarField> flux_;
+    io::DimensionSet dims_;
+};
+
+class ContinuityError : public FunctionObject {
+public:
+    ContinuityError(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "continuityError"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double local_ = 0, global_ = 0, cumulative_ = 0;
+    bool headerWritten_ = false;
+};
+
+class TimeInfo : public FunctionObject {
+public:
+    TimeInfo(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "timeInfo"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double cpu0_ = 0, wall0_ = 0;
+    bool headerWritten_ = false;
+};
+
+// runTimeControl: stops the run (writing the fields) when its conditions
+// hold: equationInitialResidual, equationMaxIter, maxDuration, minTimeStep.
+class RunTimeControl : public FunctionObject {
+public:
+    RunTimeControl(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "runTimeControl"; }
+    void execute() override;
+
+private:
+    struct Condition {
+        std::string name, type;
+        int group = -1;
+        std::vector<std::string> fields;
+        double value = 0;
+        bool maximum = false;
+    };
+    std::vector<Condition> conditions_;
+    double wall0_ = 0;
+};
+
 // readFields: loads fields from the start time directory and registers
 // them so that other parts of the run can look them up by name (for example
 // the URef field of acousticDampingSource). Volume scalar and vector fields;
@@ -542,6 +691,567 @@ public:
 private:
     std::vector<std::unique_ptr<fv::volScalarField>> scalars_;
     std::vector<std::unique_ptr<fv::volVectorField>> vectors_;
+};
+
+// fieldExtents: box of the cell (face) centres where the field (|U| for
+// vectors) reaches
+// `threshold`, relative to `referencePosition`, per field and patch.
+class FieldExtents : public FunctionObject {
+public:
+    FieldExtents(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldExtents"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    double threshold_ = 0;
+    bool internal_ = true, headerWritten_ = false;
+    Vec3 ref_{};
+    std::vector<label> patches_;
+    std::vector<Vec3> cellCentres_, faceCentres_;  // PolyMesh numbering
+};
+
+// histogram (setFormat raw): bin centres, volume fractions and cell counts.
+class Histogram : public FunctionObject {
+public:
+    Histogram(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "histogram"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_;
+    int nBins_ = 1;
+    double min_ = 0, max_ = 0;
+    bool hasMin_ = false, hasMax_ = false;
+    std::vector<scalar> volumes_;
+};
+
+// regionSizeDistribution: the regions of a phase fraction field (cells
+// joined by faces that the threshold does not separate), split into the
+// liquid core (regions touching `patches`), background (other regions
+// larger than the largest droplet) and droplets, whose count, volume and
+// field averages are binned by diameter, as OpenFOAM v1912 does.
+class RegionSizeDistribution : public FunctionObject {
+public:
+    RegionSizeDistribution(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "regionSizeDistribution"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string field_;
+    double threshold_ = 0, minDiameter_ = 0, maxDiameter_ = 0;
+    int nBins_ = 1;
+    std::vector<std::string> fields_;
+    std::vector<label> patchCells_;  // owner cells of the faces of `patches`
+    std::vector<scalar> volumes_;
+};
+
+// stabilityBlendingFactor: a cell indicator (0..1) from mesh quality
+// fields (checkMesh's nonOrthoAngle, skewness, faceWeight, read with
+// readFields) and the gradient of the cell centres, as OpenFOAM v1912:
+// counts per step in stabilityBlendingFactor.dat and the field
+// blendedIndicator<field> at write times.
+class StabilityBlendingFactor : public FunctionObject {
+public:
+    StabilityBlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "stabilityBlendingFactor"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    struct Criterion {
+        std::string field;    // quality field, or empty for the cell-centre gradient
+        double lower, upper;  // indicator 0 at `lower`, 1 at `upper`
+    };
+    std::vector<Criterion> criteria_;
+    std::vector<scalar> magGradCc_;
+    std::vector<scalar> indicator_;
+    std::string field_;
+    double tolerance_ = 0.001;
+    bool active_ = true;
+};
+
+// fieldValueDelta: add, subtract, min, max or average of the results of two
+// surfaceFieldValue/volFieldValue objects (region1, region2), by field.
+class FieldValueDelta : public FunctionObject {
+public:
+    FieldValueDelta(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldValueDelta"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string operation_;
+    std::unique_ptr<FunctionObject> regions_[2];
+    bool headerWritten_ = false;
+};
+
+// limitFields: clips scalar fields (cells and boundary values) and the
+// magnitude of vector cell values, in place.
+class LimitFields : public FunctionObject {
+public:
+    LimitFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "limitFields"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    bool lower_ = false, upper_ = false;
+    double min_ = 0, max_ = 0;
+};
+
+// reference: scale*(field - sampled value + offset); the sample is taken
+// at `position` (cell or cellPoint), zero without one.
+class Reference : public FunctionObject {
+public:
+    Reference(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "reference"; }
+    void execute() override;
+    void write() override;
+
+private:
+    template <class T>
+    T sampleValue(const fv::VolField<T>& f) const;
+    template <class T>
+    void compute(const fv::VolField<T>& f, std::unique_ptr<fv::VolField<T>>& out);
+    std::string field_, result_;
+    double scale_ = 1;
+    bool sample_ = false;
+    Vec3 position_{};
+    label cell_ = -1;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    CellPointInterpolation::Weights weights_{};
+    std::unique_ptr<fv::volScalarField> scalarResult_;
+    std::unique_ptr<fv::volVectorField> vectorResult_;
+    io::DimensionSet dims_;
+};
+
+// momentum: linear momentum sum(rho U V) of the whole mesh and its volume.
+class Momentum : public FunctionObject {
+public:
+    Momentum(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "momentum"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double rhoRef_ = 1, volume_ = 0;
+    bool writeToFile_ = true, headerWritten_ = false;
+    Vec3 momentum_{};
+    std::vector<scalar> volumes_;
+};
+
+// abort: ends the run when its file appears (nextWrite, writeNow or
+// noWriteNow, from the next time step), as OpenFOAM's Time::stopAt.
+class Abort : public FunctionObject {
+public:
+    Abort(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "abort"; }
+    void execute() override;
+    void end() override;
+
+private:
+    void removeFile() const;
+    std::string file_;
+    Host::StopAt action_ = Host::StopAt::nextWrite;
+    bool triggered_ = false;
+};
+
+// setTimeStep: deltaT (a Function1 of time) replaces the time step the
+// solver sets each step (adjustTimeStep must be on), as OpenFOAM v1912.
+class SetTimeStep : public FunctionObject {
+public:
+    SetTimeStep(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setTimeStep"; }
+    void execute() override {}
+};
+
+// fieldCoordinateSystemTransform: vector fields in the axes of
+// `coordinateSystem` (scalars copied), as <field>:Transformed.
+class FieldCoordinateSystemTransform : public FunctionObject {
+public:
+    FieldCoordinateSystemTransform(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fieldCoordinateSystemTransform"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Result {
+        std::string field;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::DimensionSet dims;
+    };
+    std::vector<std::string> fields_;
+    Vec3 e1_{1, 0, 0}, e2_{0, 1, 0}, e3_{0, 0, 1};
+    std::vector<Result> results_;
+};
+
+// processorField: processorID, the rank of each cell's processor.
+class ProcessorField : public FunctionObject {
+public:
+    ProcessorField(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "processorField"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::unique_ptr<fv::volScalarField> field_;
+    io::DimensionSet dims_;
+};
+
+// blendingFactor: the blending factor of a field's convection scheme. None
+// of VelaCFD's schemes is blended (localBlended, CoBlended, ... are refused
+// by the solvers), so, as OpenFOAM v1912 for such schemes, the factor is 0
+// and every cell counts as "scheme 1".
+class BlendingFactor : public FunctionObject {
+public:
+    BlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "blendingFactor"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, scheme_;
+    std::unique_ptr<fv::volScalarField> result_;
+    io::DimensionSet dims_;
+    bool headerWritten_ = false;
+};
+
+// nearWallFields: copies of fields whose values on the selected patches are
+// the cellPoint-interpolated values a distance inside the domain, along the
+// inward face normal from each face centre (tracked through the cells).
+class NearWallFields : public FunctionObject {
+public:
+    NearWallFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "nearWallFields"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Pair {
+        std::string source, result;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::FieldData original;
+    };
+    std::vector<Pair> pairs_;
+    std::vector<label> patchIds_;
+    std::vector<label> bFaces_;  // boundary-array index of each sampled face
+    std::vector<label> cells_;
+    std::vector<CellPointInterpolation::Weights> weights_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+};
+
+// streamFunction: the 2-D stream function (point field, flux per unit
+// depth), walked over the mesh edges from the first point of the first
+// boundary face without flux (psi 0 there), as OpenFOAM v1912.
+class StreamFunction : public FunctionObject {
+public:
+    StreamFunction(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "streamFunction"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string phi_, result_;
+    Vec3 normal_{};  // the empty direction
+};
+
+// vtkWrite: the mesh and fields as VTK XML files (internal.vtu, one .vtp per
+// patch, .vtm blocks and a .vtm.series), laid out as OpenFOAM v1912.
+class VtkWrite : public FunctionObject {
+public:
+    VtkWrite(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "vtkWrite"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::vector<label> patches_;
+    bool ascii_ = false, internal_ = true, boundary_ = true, interpolate_ = false, writeIds_ = false;
+    int precision_ = 6;
+    // Cell shapes: VTK type and point list of each cell.
+    std::vector<std::uint8_t> types_;
+    std::vector<std::int32_t> conn_, offsets_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    std::vector<std::pair<std::string, std::string>> series_;  // time, file
+};
+
+// setFlow (mode function): U = scale(t) velocity(t) in the cells, phi its
+// flux on every face, fixedValue patches set to velocity(t) (unscaled, with
+// the reverse sign), as OpenFOAM v1912. Reversed after reverseTime.
+class SetFlow : public FunctionObject {
+public:
+    SetFlow(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "setFlow"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::unique_ptr<fv::Function1<scalar>> scale_;
+    std::unique_ptr<fv::Function1<Vec3>> velocity_;
+    double reverseTime_ = -1;
+    bool hasReverse_ = false;
+};
+
+// valueAverage: running averages of another function object's results
+// (fieldMinMax, surfaceFieldValue, volFieldValue), as OpenFOAM v1912:
+// mean = (1 - b) mean + b value with b = dt/Dt (Dt the summed time steps),
+// or dt/window once Dt - dt reaches the window.
+class ValueAverage : public FunctionObject {
+public:
+    ValueAverage(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "valueAverage"; }
+    void execute() override;
+    void write() override {}
+
+private:
+    std::string source_;
+    std::vector<std::string> fields_;
+    std::vector<std::vector<double>> means_;
+    double window_ = -1, Dt_ = 0;
+    bool headerWritten_ = false;
+};
+
+// writeDictionary: lists the monitored dictionaries in the log.
+// Curle: the compact-source Curle acoustic analogy pressure
+// p'(x) = r.dF/dt / (4 pi c0 |r|^2), r = x - x0, with F = sum of p Sf over
+// the patches and x0 their area-weighted centre (OpenFOAM v1912: only the
+// far-field term). dF/dt uses the ddt scheme on the old-time levels that
+// p gets when first asked for, so the first value is zero.
+class Curle : public FunctionObject {
+public:
+    Curle(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "Curle"; }
+    void execute() override;
+    void write() override;
+    void afterStep() override;
+
+private:
+    Vec3 force() const;
+    void compute();
+    std::vector<label> patchIds_;
+    double c0_ = 0;
+    std::string result_;
+    Vec3 x0_{};
+    Vec3 F0_{}, F00_{};
+    bool have0_ = false, have00_ = false;
+    std::unique_ptr<fv::volScalarField> field_;
+    io::DimensionSet dims_;
+};
+
+// randomise: <field>Random = field + magPerturbation * a random unit
+// direction per cell (2u - 1 normalised, u uniform in [0, 1) from a fresh
+// drand48 generator seeded 1234567 at every execution, each u from two
+// 31-bit draws), as OpenFOAM v1912. Boundary values are copied.
+class Randomise : public FunctionObject {
+public:
+    Randomise(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "randomise"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string field_, result_;
+    double mag_ = 0;
+    bool done_ = false;
+    io::DimensionSet dims_;
+    std::unique_ptr<fv::volScalarField> s_;
+    std::unique_ptr<fv::volVectorField> v_;
+};
+
+// columnAverage: the arithmetic mean of each field over the columns of
+// cells extruded from the patches' faces (walking to the face opposite the
+// one entered by until a boundary); cells in no column count to the first
+// one, as OpenFOAM v1912.
+class ColumnAverage : public FunctionObject {
+public:
+    ColumnAverage(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "columnAverage"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Item {
+        std::string field, result;
+        std::unique_ptr<fv::volScalarField> s;
+        std::unique_ptr<fv::volVectorField> v;
+        io::FieldData original;
+    };
+    template <class T>
+    void average(const fv::VolField<T>& src, fv::VolField<T>& out, const io::FieldData& original) const;
+    std::vector<label> column_;
+    std::vector<double> count_;
+    std::vector<Item> items_;
+};
+
+// ensightWrite: EnSight Gold files of the cells and the patches (ascii or
+// C binary), laid out as OpenFOAM v1912: postProcessing/<name>/<case>.case
+// and data/<time index>/{geometry,<field>,time}.
+class EnsightWrite : public FunctionObject {
+public:
+    EnsightWrite(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "ensightWrite"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    struct PatchPart {
+        std::string name;
+        label fvStart = 0;
+        std::vector<label> points;
+        std::vector<label> faces[3];                    // tria3, quad4, nsided (patch-local)
+        std::vector<std::vector<label>> facePoints[3];  // local point numbers
+    };
+    void writeGeometry(const std::filesystem::path& file) const;
+    std::vector<std::string> fields_;
+    bool binary_ = false;
+    int width_ = 8;
+    std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8
+    std::vector<std::vector<label>> cellPoints_[4];  // their points
+    std::vector<label> polyCells_;
+    std::vector<std::vector<std::vector<label>>> polyFaces_;
+    std::vector<PatchPart> parts_;
+    std::string geometryDir_;
+    std::vector<std::pair<long long, double>> times_;
+    std::map<std::string, int> variables_;
+};
+
+class WriteDictionary : public FunctionObject {
+public:
+    WriteDictionary(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "writeDictionary"; }
+    void execute() override {}
+    void write() override {}
+};
+
+// surfaceDistance: the distance from cell and boundary face centres to the
+// nearest of the geometry surfaces (searchableBox, searchableSphere). As in
+// OpenFOAM v1912 every surfaceDistance object shares one "surfaceDistance"
+// field; calculateCells no leaves its cell values alone.
+class SurfaceDistance : public FunctionObject {
+public:
+    SurfaceDistance(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "surfaceDistance"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::unique_ptr<fv::volScalarField> owned_;
+    fv::volScalarField* field_ = nullptr;
+    std::vector<scalar> cells_, faces_;
+    bool calculateCells_ = true;
+    io::DimensionSet dims_;
+};
+
+// timeActivatedFileUpdate: copies the timeVsFile entry whose time has been
+// reached onto fileToUpdate (at the start and after time steps).
+class TimeActivatedFileUpdate : public FunctionObject {
+public:
+    TimeActivatedFileUpdate(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "timeActivatedFileUpdate"; }
+    void execute() override;
+
+private:
+    struct Entry {
+        double time;
+        std::string file;
+    };
+    void update();
+    std::string target_;
+    std::vector<Entry> entries_;
+    std::size_t next_ = 0;
+};
+
+// removeRegisteredObject: nothing to do (VelaCFD keeps no object registry
+// to trim).
+class RemoveRegisteredObject : public FunctionObject {
+public:
+    RemoveRegisteredObject(Host& host, std::string name, const io::Dictionary& dict)
+        : FunctionObject(host, std::move(name), dict) {
+        (void)dict.get<std::vector<std::string>>("objects");
+    }
+    std::string type() const override { return "removeRegisteredObject"; }
+    void execute() override {}
+};
+
+// heatTransferCoeff: q / (Tref - Tw) on the selected patches, q the wall
+// heat flux, Tref a fixed TRef or the wall cell's T (compressible solvers).
+class HeatTransferCoeff : public FunctionObject {
+public:
+    HeatTransferCoeff(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "heatTransferCoeff"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string result_;
+    std::vector<label> patches_;
+    bool fixedReference_ = false;
+    double TRef_ = 0;
+    std::unique_ptr<fv::volScalarField> htc_, q_;
+    io::DimensionSet dims_{{1, 0, -3, -1, 0, 0, 0}};
+};
+
+// proudmanAcousticPower: P_A = alphaEps rho epsilon (sqrt(2k)/a)^5 and
+// L_P = 10 log10(P_A/1e-12), as <name>:P_A and <name>:L_P.
+class ProudmanAcousticPower : public FunctionObject {
+public:
+    ProudmanAcousticPower(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "proudmanAcousticPower"; }
+    void execute() override;
+    void write() override;
+
+private:
+    double alphaEps_ = 0.1, rhoInf_ = 1, aRef_ = 1;
+    std::unique_ptr<fv::volScalarField> PA_, LP_;
+    io::DimensionSet dimsP_{{1, -1, -3, 0, 0, 0, 0}}, dimsL_{};
+};
+
+// DESModelRegions: 1 in the LES cells of a DES model, 0 elsewhere, and the
+// LES / RAS shares of the volume.
+class DESModelRegions : public FunctionObject {
+public:
+    DESModelRegions(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "DESModelRegions"; }
+    void execute() override;
+    void write() override;
+
+private:
+    std::string result_;
+    std::unique_ptr<fv::volScalarField> field_;
+    Array<char> wall_;
+    std::vector<scalar> volumes_;
+    io::DimensionSet dims_;
+    bool headerWritten_ = false;
+};
+
+// fluxSummary: positive, negative, net and absolute flux through faceZones,
+// oriented by flipMap (faceZone) or by a direction (faceZoneAndDirection).
+class FluxSummary : public FunctionObject {
+public:
+    FluxSummary(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "fluxSummary"; }
+    void execute() override;
+    void write() override;
+
+private:
+    struct Zone {
+        std::string name;
+        std::vector<label> faces;
+        std::vector<double> signs;
+        Vec3 direction{};
+        bool hasDirection = false, headerWritten = false;
+        scalar area = 0;
+    };
+    double scaleFactor_ = 1;
+    std::vector<Zone> zones_;
 };
 
 }  // namespace vela::functionObjects

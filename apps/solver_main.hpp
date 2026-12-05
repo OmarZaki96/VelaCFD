@@ -45,6 +45,10 @@ struct Options {
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
+    // Application-specific switches (potentialFoam's -writep, -writephi,
+    // -writePhi, -initialiseUBCs, -withFunctionObjects; -pName <name>).
+    std::vector<std::string> appFlags;
+    std::string pName;
 };
 
 // Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
@@ -113,6 +117,11 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.funcs.push_back(argv[++i]);
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
+        } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
+                                   isOpt(a, "initialiseUBCs") || isOpt(a, "withFunctionObjects"))) {
+            o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
+        } else if (allowSolver && isOpt(a, "pName") && hasValue) {
+            o.pName = argv[++i];
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
@@ -141,10 +150,17 @@ inline const char* commonUsage() {
            "  -version         print the version\n";
 }
 
+// How the processes of a decomposed run exchange data (set by startParallel).
+inline std::string& exchangeLine() {
+    static std::string s;
+    return s;
+}
+
 inline void printBanner(std::ostream& os, const char* name, const std::string& caseDir) {
     os << "VelaCFD " << VELA_VERSION_STRING << " " << name << " (" << mem::backendName() << " backend)\n"
        << "Case   : " << caseDir << "\n";
     if (parallel::active()) os << "nProcs : " << parallel::nRanks() << "\n";
+    if (!exchangeLine().empty()) os << exchangeLine() << "\n";
     os << "\n";
 }
 
@@ -161,6 +177,7 @@ inline bool startParallel(int& argc, char**& argv, const char* name, const Optio
     if (parallel::active()) {
         mem::selectDevice(parallel::localRank());
         mem::shareHostThreads(parallel::localSize());
+        exchangeLine() = parallel::initDeviceComm();
     }
     if (parallel::active() && !parallel::master()) {
         static std::ostream* null = new std::ostream(nullptr);

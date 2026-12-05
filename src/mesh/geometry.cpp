@@ -15,6 +15,40 @@ constexpr scalar rootVSmall = sizeof(scalar) == 8 ? scalar(1e-150) : scalar(1e-1
 constexpr scalar pi = 3.14159265358979323846;
 }  // namespace
 
+void faceCentreAndArea(const PolyMesh& mesh, label f, Vec3& centre, Vec3& area) {
+    const label n = mesh.faceSize(f);
+    const label* v = mesh.face(f);
+    if (n == 3) {
+        const Vec3 &a = mesh.points[v[0]], &b = mesh.points[v[1]], &c = mesh.points[v[2]];
+        centre = (scalar(1) / scalar(3)) * (a + b + c);
+        area = scalar(0.5) * cross(b - a, c - a);
+        return;
+    }
+    Vec3 est = mesh.points[v[0]];
+    for (label k = 1; k < n; ++k) est += mesh.points[v[k]];
+    est /= scalar(n);
+
+    Vec3 sumN{}, sumAc{};
+    scalar sumA = 0;
+    for (label k = 0; k < n; ++k) {
+        const Vec3& p = mesh.points[v[k]];
+        const Vec3& q = mesh.points[v[(k + 1) % n]];
+        const Vec3 c = p + q + est;
+        const Vec3 nTri = cross(q - p, est - p);
+        const scalar a = mag(nTri);
+        sumN += nTri;
+        sumA += a;
+        sumAc += a * c;
+    }
+    if (sumA < rootVSmall) {
+        centre = est;
+        area = Vec3{};
+    } else {
+        centre = ((scalar(1) / scalar(3)) * sumAc) / sumA;
+        area = scalar(0.5) * sumN;
+    }
+}
+
 MeshGeometry computeGeometry(const PolyMesh& mesh) {
     const label nF = mesh.nFaces();
     const label nC = mesh.nCells;
@@ -31,39 +65,12 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     // (checked against its writeCellCentres/writeCellVolumes output):
     // gradients of nearly uniform fields are differences of these values,
     // and their round-off decides the TVD limiters where the field is flat.
-    for (label f = 0; f < nF; ++f) {
-        const label n = mesh.faceSize(f);
-        const label* v = mesh.face(f);
-        if (n == 3) {
-            const Vec3 &a = mesh.points[v[0]], &b = mesh.points[v[1]], &c = mesh.points[v[2]];
-            g.faceCentres[f] = (scalar(1) / scalar(3)) * (a + b + c);
-            g.faceAreas[f] = scalar(0.5) * cross(b - a, c - a);
-            continue;
-        }
-        Vec3 est = mesh.points[v[0]];
-        for (label k = 1; k < n; ++k) est += mesh.points[v[k]];
-        est /= scalar(n);
+    for (label f = 0; f < nF; ++f) faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]);
 
-        Vec3 sumN{}, sumAc{};
-        scalar sumA = 0;
-        for (label k = 0; k < n; ++k) {
-            const Vec3& p = mesh.points[v[k]];
-            const Vec3& q = mesh.points[v[(k + 1) % n]];
-            const Vec3 c = p + q + est;
-            const Vec3 nTri = cross(q - p, est - p);
-            const scalar a = mag(nTri);
-            sumN += nTri;
-            sumA += a;
-            sumAc += a * c;
-        }
-        if (sumA < rootVSmall) {
-            g.faceCentres[f] = est;
-            g.faceAreas[f] = Vec3{};
-        } else {
-            g.faceCentres[f] = ((scalar(1) / scalar(3)) * sumAc) / sumA;
-            g.faceAreas[f] = scalar(0.5) * sumN;
-        }
-    }
+    // cyclicACMI: each coupled face and its blockage duplicate share the
+    // face area by the overlap fraction, before the cells are built (as
+    // OpenFOAM's cyclicACMIPolyPatch does before its cell centres).
+    for (const auto& [f, s] : acmiFaceScales(mesh, g)) g.faceAreas[f] *= s;
 
     // Cells: pyramids from each face to the face-centre average
     // (OpenFOAM primitiveMeshCellCentresAndVols).

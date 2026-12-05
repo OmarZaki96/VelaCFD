@@ -308,6 +308,11 @@ void FieldMinMax::write() {
         results.push_back(r);
     }
 
+    for (const Result& r : results) {
+        auto vals = [&](const Vec3& v) { return r.vector ? std::vector<double>{v.x, v.y, v.z} : std::vector<double>{v.x}; };
+        namedResults_["min(" + r.name + ")"] = vals(r.mn);
+        namedResults_["max(" + r.name + ")"] = vals(r.mx);
+    }
     std::ostream& log = host_.log();
     DatFile& file = this->file("fieldMinMax");
     if (!headerWritten_) {
@@ -352,6 +357,50 @@ void FieldMinMax::write() {
     }
     if (!location_) file.endRow();
     if (log_) log << "\n";
+}
+
+// ============================================================== faceZone faces
+
+ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string& file, const std::string& scope,
+                      const std::string& what) {
+    // PolyMesh face labels as FvMesh faces (boundary faces of a processor
+    // shift by its coupled faces); empty faces left out; flipMap as -1.
+    const fv::FvContext& ctx = host.context();
+    ZoneFaces out;
+    const PolyMesh& pm = host.polyMesh();
+    for (std::size_t k = 0; k < zone.labels.size(); ++k) {
+        const label f = zone.labels[k];
+        label fv = f;
+        if (f >= pm.nInternalFaces()) {
+            for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                const Patch& pp = pm.patches[pi];
+                if (f < pp.start || f >= pp.start + pp.size) continue;
+                if (pp.type == "empty") fv = -1;
+                const label patchi = static_cast<label>(pi);
+                if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
+                    // Counted once, as OpenFOAM v1912's decomposed run
+                    // does: by the lower-ranked processor, whose flipMap
+                    // keeps the zone's orientation (matched black-box).
+                    const auto& np = ctx.mesh().couplings().patchNeighbProc;
+                    if (pi < np.size() && np[pi] > parallel::myRank()) {
+                        fv = ctx.mesh().coupledFace(patchi, f - pp.start);
+                    } else {
+                        fv = -1;
+                    }
+                } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
+                    io::notices().approximated(file, scope + "/name",
+                                               what + ": faceZone faces on cyclic patches are left out");
+                    fv = -1;
+                } else if (fv >= 0) {
+                    fv = ctx.patches()[pi].start + (f - pp.start);
+                }
+            }
+        }
+        if (fv < 0) continue;
+        out.faces.push_back(fv);
+        out.signs.push_back(k < zone.flipMap.size() && zone.flipMap[k] ? -1.0 : 1.0);
+    }
+    return out;
 }
 
 // ============================================================== point location
@@ -402,7 +451,33 @@ std::vector<label> findCells(const Host& host, const std::vector<Vec3>& points) 
 
 // ============================================================== probes
 
-Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : FunctionObject(host, std::move(name), dict) {
+namespace {
+
+// Closest point to p on triangle (a, b, c).
+Vec3 closestOnTriangle(const Vec3& p, const Vec3& a, const Vec3& b, const Vec3& c) {
+    const Vec3 ab = b - a, ac = c - a, ap = p - a;
+    const scalar d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return a;
+    const Vec3 bp = p - b;
+    const scalar d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return b;
+    const scalar vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return a + (d1 / (d1 - d3)) * ab;
+    const Vec3 cp = p - c;
+    const scalar d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return c;
+    const scalar vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return a + (d2 / (d2 - d6)) * ac;
+    const scalar va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) return b + ((d4 - d3) / ((d4 - d3) + (d5 - d6))) * (c - b);
+    const scalar den = scalar(1) / (va + vb + vc);
+    return a + (vb * den) * ab + (vc * den) * ac;
+}
+
+}  // namespace
+
+Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool patch)
+    : FunctionObject(host, std::move(name), dict), patch_(patch) {
     fields_ = dict.get<std::vector<std::string>>("fields");
     points_ = dict.get<std::vector<Vec3>>("probeLocations");
     const std::string file = dict.sourceName();
@@ -435,6 +510,59 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
     for (const auto& f : fields_) {
         if (!scalarField(f) && !vectorField(f)) laterFields_.insert(f);
     }
+    if (patch_) {
+        // Each point moves to the nearest point of the patches' faces (faces
+        // split into triangles about their centres); the face's boundary
+        // value is sampled. The nearest over processors wins (lowest rank on
+        // a tie).
+        if (cellPoint_) {
+            io::notices().ignored(file, scope + "/interpolationScheme", "patchProbes sample face values");
+            cellPoint_.reset();
+        }
+        const std::vector<label> sel = selectPatches(dict.get<std::vector<std::string>>("patches"));
+        const PolyMesh& mesh = host.polyMesh();
+        const auto& pl = host.context().patches();
+        const label nIntFv = host.context().nInternalFaces();
+        cells_.assign(points_.size(), -1);
+        faces_.assign(points_.size(), -1);
+        for (std::size_t k = 0; k < points_.size(); ++k) {
+            scalar best = kBig;
+            Vec3 at = points_[k];
+            for (label i : sel) {
+                const Patch& pp = mesh.patches[static_cast<std::size_t>(i)];
+                for (label j = 0; j < pp.size; ++j) {
+                    const label f = pp.start + j;
+                    const label* v = mesh.face(f);
+                    const label nv = mesh.faceSize(f);
+                    Vec3 c{};
+                    for (label q = 0; q < nv; ++q) c = c + mesh.points[static_cast<std::size_t>(v[q])];
+                    c = (scalar(1) / static_cast<scalar>(nv)) * c;
+                    for (label q = 0; q < nv; ++q) {
+                        const Vec3 x = closestOnTriangle(points_[k], c, mesh.points[static_cast<std::size_t>(v[q])],
+                                                         mesh.points[static_cast<std::size_t>(v[(q + 1) % nv])]);
+                        const scalar d = mag(x - points_[k]);
+                        if (d < best) {
+                            best = d;
+                            at = x;
+                            faces_[k] = pl[static_cast<std::size_t>(i)].start - nIntFv + j;
+                        }
+                    }
+                }
+            }
+            const scalar bestAll = parallel::min(best);
+            const scalar mine = best == bestAll ? static_cast<scalar>(parallel::myRank()) : kBig;
+            if (parallel::min(mine) != mine || bestAll == kBig) faces_[k] = -1;
+            // The location written in the file header: the holder's.
+            scalar xyz[3] = {faces_[k] >= 0 ? at.x : 0, faces_[k] >= 0 ? at.y : 0, faces_[k] >= 0 ? at.z : 0};
+            if (parallel::nRanks() > 1) parallel::sum(xyz, 3);
+            if (bestAll != kBig) points_[k] = Vec3{xyz[0], xyz[1], xyz[2]};
+            cells_[k] = faces_[k] >= 0 ? 0 : -1;
+        }
+        found_.assign(points_.size(), false);
+        for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = parallel::sum(faces_[k] >= 0 ? 1LL : 0LL) > 0;
+        if (log_) host.log() << "patchProbes " << name_ << ":\n\n";
+        return;
+    }
     cells_ = findCells(host, points_);
     found_.assign(points_.size(), false);
     for (std::size_t k = 0; k < points_.size(); ++k) found_[k] = cells_[k] != -2;
@@ -460,6 +588,13 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict) : Funct
 
 template <class T>
 std::vector<T> Probes::sample(const fv::VolField<T>& f) const {
+    if (patch_) {
+        const std::vector<T> b = f.boundaryToHost();
+        std::vector<T> out(points_.size(), T{});
+        for (std::size_t k = 0; k < points_.size(); ++k)
+            if (faces_[k] >= 0) out[k] = b[static_cast<std::size_t>(faces_[k])];
+        return out;
+    }
     if (cellPoint_) {
         const std::vector<T> cells = f.internalToHost();
         const std::vector<T> points = cellPoint_->pointValues(cells, f.boundaryToHost());
@@ -695,39 +830,11 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             if (z.name == regionName) zone = &z;
         }
         if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
-        const PolyMesh& pm = host.polyMesh();
-        for (std::size_t k = 0; k < zone->labels.size(); ++k) {
-            const label f = zone->labels[k];
-            label fv = f;
-            if (f >= pm.nInternalFaces()) {
-                for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
-                    const Patch& pp = pm.patches[pi];
-                    if (f < pp.start || f >= pp.start + pp.size) continue;
-                    if (pp.type == "empty") fv = -1;
-                    const label patchi = static_cast<label>(pi);
-                    if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
-                        // Counted once, as OpenFOAM v1912's decomposed run
-                        // does: by the lower-ranked processor, whose flipMap
-                        // keeps the zone's orientation (matched black-box).
-                        const auto& np = ctx.mesh().couplings().patchNeighbProc;
-                        if (pi < np.size() && np[pi] > parallel::myRank()) {
-                            fv = ctx.mesh().coupledFace(patchi, f - pp.start);
-                        } else {
-                            fv = -1;
-                        }
-                    } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
-                        io::notices().approximated(file, scope + "/name",
-                                                   "surfaceFieldValue: faceZone faces on cyclic patches are "
-                                                   "left out");
-                        fv = -1;
-                    } else if (fv >= 0) {
-                        fv = ctx.patches()[pi].start + (f - pp.start);
-                    }
-                }
-            }
-            if (fv < 0) continue;
+        const ZoneFaces zf = zoneFvFaces(host, *zone, file, scope, "surfaceFieldValue");
+        for (std::size_t k = 0; k < zf.faces.size(); ++k) {
+            const label fv = zf.faces[k];
             zoneFaces_.push_back(fv);
-            zoneSign_.push_back(k < zone->flipMap.size() && zone->flipMap[k] ? -1.0 : 1.0);
+            zoneSign_.push_back(zf.signs[k]);
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(fv)];
             magSf_.push_back(mag(Sf));
             Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
@@ -965,6 +1072,12 @@ void SurfaceFieldValue::write() {
     if (log_) {
         log << "surfaceFieldValue " << name_ << " write:\n    total faces   = " << nFaces_
             << "\n    total area    = " << host_.num(area_) << "\n\n";
+    }
+    results_.clear();
+    for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.nc)});
+    for (const auto& o : outs) {
+        namedResults_[operation_ + "(" + region_.substr(region_.find(' ') + 1) + "," + o.field + ")"] =
+            std::vector<double>(o.v, o.v + o.nc);
     }
     file.time(host_.timeName());
     for (const auto& o : outs) {

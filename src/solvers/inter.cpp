@@ -1290,6 +1290,7 @@ int InterSolver::run() {
             if (time_->writeTime()) writeFields();
             logExecutionTime();
             executeFunctionObjects();
+            if (stopAfterFunctionObjects(false, [this] { writeFields(); })) break;
             if (nIterations_ == 1) reportNotices(true);
             continue;
         }
@@ -1314,6 +1315,7 @@ int InterSolver::run() {
         if (time_->writeTime()) writeFields();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFields(); })) break;
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();

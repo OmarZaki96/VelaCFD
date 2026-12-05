@@ -12,9 +12,14 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
+| `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
+| `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit); see [below](#poroussimplefoam) | `SIMPLE` |
+| `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
+| `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
+| `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -24,14 +29,17 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 ```
 
 `vela` reads `application` from `system/controlDict` and runs the matching
-solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam`, `pisoFoam`
-and `icoFoam` with `velaPimple`'s, `rhoSimpleFoam`, `rhoPimpleFoam` and
+solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
+`pisoFoam` with `velaPimple`'s, `icoFoam` and `nonNewtonianIcoFoam` with
+their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPimpleFoam` and
 `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `compressibleInterFoam` with the
 compressible two-phase solver
 ([multiphase.md](multiphase.md#compressibleinterfoam-cases)),
 `interPhaseChangeFoam` with the cavitation solver
-([multiphase.md](multiphase.md#interphasechangefoam-cases)), the buoyant
+([multiphase.md](multiphase.md#interphasechangefoam-cases)),
+`multiphaseInterFoam` with the N-phase solver
+([multiphase.md](multiphase.md#multiphaseinterfoam-cases)), the buoyant
 and Boussinesq applications with the buoyant solvers
 ([heat-transfer.md](heat-transfer.md)), and `chtMultiRegionSimpleFoam` and
 `chtMultiRegionFoam` with the multi-region solvers
@@ -74,8 +82,10 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 (unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
-`[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI` and `processor` (named by their type:
-`[cyclicACMI]`, `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run),
+`[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
+`[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
+or `[cyclicPeriodicAMI]` for such a pair split between processors, and
+`[cyclicPeriodicAMI]` for a rotational `periodicPatch`),
 `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.
@@ -359,6 +369,76 @@ other low-Re models, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
 
+## porousSimpleFoam
+
+simpleFoam with the porosity zones of `constant/porosityProperties` (each a
+sub-dictionary with `type` DarcyForchheimer, fixedCoeff or powerLaw,
+`cellZone`, the model coefficients and an optional `coordinateSystem`, as
+`explicitPorositySource` reads them, see [fv-options.md](fv-options.md)).
+As OpenFOAM v1912, the resistance is added to the momentum matrix after its
+relaxation, the momentum predictor is always solved and SIMPLEC
+(`consistent`) is not used. The pressure-implicit treatment
+(`SIMPLE/nUCorrectors` > 0, a tensor rAU) is refused for now.
+
+Validation: the angledDuct tutorial (explicit; a DarcyForchheimer zone at
+45 degrees, k-epsilon) matches v1912 to 5e-10 after 10 iterations.
+
+## nonNewtonianIcoFoam
+
+As OpenFOAM v1912's solver: each time step updates the viscosity of
+`transportModel` (any model of
+[Generalised-Newtonian viscosity](#generalised-newtonian-viscosity), or
+`Newtonian`) from the current `U`, then runs PISO on
+
+    ddt(U) + div(phi,U) - laplacian(nu,U) - (grad(U) & grad(nu)) = -grad(p)
+
+with the scheme names `laplacian(nu,U)`, `grad(U)` and `grad(nu)`. No
+turbulence model is read; a `turbulenceProperties` that is not laminar is
+refused.
+
+Validation: the offsetCylinder tutorial (CrossPowerLaw, `leastSquares`
+`grad(p)`, skewed cells), 10 steps with tight solvers, matches v1912 to
+1e-12, and icoFoam on the same mesh to 1e-13. The Debian v1912 build
+computes `grad(U) & grad(nu)` wrongly in every odd cell: the product is
+written into `grad(nu)`'s storage and its y and z components read the
+already-updated x (and y). The gate therefore runs Vela with
+`VELA_EMULATE_V1912_ALIASING=1`, which repeats that defect (for validation
+only), and checks that the exact product, Vela's default, does differ.
+
+## Basic solvers: scalarTransportFoam and potentialFoam
+
+`vela` runs these two OpenFOAM v1912 `basic` applications from the case's
+`application` entry (or `-solver`):
+
+- **scalarTransportFoam** reads `T`, `U` (and `phi` if present) and `DT`
+  from `constant/transportProperties`, then each time step solves
+  `ddt(T) + div(phi,T) - laplacian(DT,T) = fvOptions` with
+  `SIMPLE/nNonOrthogonalCorrectors` correctors, `relaxationFactors`
+  (equations `T`) and `residualControl`. `U` and `phi` stay frozen.
+- **potentialFoam** sets `U` to zero (patches that fix the value keep it),
+  solves `laplacian(1, Phi) = div(phi)` with `potentialFlow/
+  nNonOrthogonalCorrectors` correctors, corrects `phi`, reconstructs `U`
+  and writes it at the start time. Options as OpenFOAM: `-writephi`,
+  `-writePhi`, `-writep` (the approximate Euler pressure from the
+  flow-direction-filtered `div(div(phi,U))`), `-initialiseUBCs`,
+  `-withFunctionObjects` and `-pName`. `Phi` and `p` are read when the
+  files exist; otherwise they are created with OpenFOAM's default types
+  (`Phi` fixed where `p` is fixed, `p` fixed where `U` is not). MRF zones
+  are refused.
+
+Validation (tests/solvers/openfoam_validation.sh): the scalarTransportFoam
+pitzDaily tutorial, plain and with a non-orthogonal corrector and
+relaxation, matches v1912 to 4e-11 after 2 ms. potentialFoam matches `Phi`
+and `phi` to 1e-13 on the pitzDaily tutorial and `U`, `Phi` and `phi` on a
+Cartesian backward step. The Debian v1912 build evaluates a symmetric
+tensor times a vector wrongly in every odd cell when the result reuses the
+vector's storage: it uses the already-updated x component to compute y.
+That spoils its reconstructed `U` on skewed cells (up to 1e6 m/s on the
+pitzDaily mesh) and its `-writep` pressure (4.5% on the step), so those
+two fields are checked by tests/solvers/potential_check.py: an independent
+rebuild that reproduces OpenFOAM to 1e-14 when it repeats the defect and
+Vela to 4e-10 when it does not. Vela computes the intended values.
+
 ## Validation
 
 Compared with OpenFOAM v1912 (Ubuntu 24.04 `openfoam` package) on the same
@@ -488,9 +568,10 @@ To see where the time goes, set `VELA_PROFILE`:
 
 ## Notes and differences
 
-- `icoFoam` cases run with `velaPimple` (PISO dictionary, no
-  `div((nuEff*dev2(T(grad(U)))))` entry needed); the result is pimpleFoam's,
-  which differs slightly from icoFoam's.
+- `icoFoam` cases run icoFoam's own momentum equation (stress
+  `-laplacian(nu, U)` only, constant `nu`) with the PISO controls of
+  `velaPimple`; `velaPimple -case` on an icoFoam case runs pimpleFoam's
+  equation instead, which differs slightly on skewed meshes.
 - `pRefPoint` selects the cell whose centre is nearest the point.
 - The Uy residual in the first iteration of 2D cases is round-off noise in
   both codes (the right-hand side is ~1e-18), so it differs between them.

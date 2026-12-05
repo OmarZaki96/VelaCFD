@@ -87,7 +87,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - `cyclic` and `cyclicAMI` patches (done: ghost-cell coupling, translational
   and rotational, validated against OpenFOAM v1912 on periodic channel and
   duct cases and on the pipeCyclic tutorial with cyclic, matching and
-  non-matching cyclicAMI sides). `cyclicACMI` is next.
+  non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
+  oscillatingInletACMI2D tutorial with a static mesh, laminar and
+  k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
+  oscillatingInletPeriodicAMI2D with the inlet block offset).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition).
 - LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
@@ -132,8 +135,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
   cavitation), validated against OpenFOAM on a boiling-tank case (the
   cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
-- Next: `multiphaseInterFoam`; turbulence, fvOptions and `transonic` for
-  `compressibleInterFoam`.
+- Done: laminar `multiphaseInterFoam` cases (any number of phases,
+  pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
+- Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
+  `interPhaseChangeFoam` and `multiphaseInterFoam`.
+- Next: fvOptions and `transonic` for `compressibleInterFoam`; the
+  `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's
   interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
@@ -142,8 +149,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 ## 0.6: high-speed compressible flow
 
-- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): laminar and
-  inviscid done; next turbulence, fvOptions, wedge and `waveTransmissive`
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
+  laminar and turbulent (RAS, LES) done; next wedge and `waveTransmissive`
   patches, JANAF thermodynamics, local time stepping.
 
 ## Later

@@ -31,7 +31,12 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `parseLaplacianScheme`, `parseSnGradScheme`, `parseDdtScheme`.
 
 - **gradSchemes**: `Gauss linear`, `leastSquares`, `cellLimited Gauss linear <k>`,
-  `cellLimited leastSquares <k>`.
+  `cellLimited leastSquares <k>`. `leastSquares` has OpenFOAM v1912's
+  weights: |Sf|/|d|^2 times 1 - w (owner) or w (neighbour) on internal
+  faces, |Sf|/|d|^2 with the patch-normal delta n (n.(Cf - C)) on boundary
+  faces, and the inverse of the 2D tensor taken as OpenFOAM's
+  `inv(symmTensorField)` does (the empty direction is decided by the first
+  cell). It is therefore exact for linear fields only away from the boundary.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
   `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
@@ -59,11 +64,11 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
 fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
-`symmetry`, `slip`, `wedge`, `cyclic` and `cyclicAMI` (translational or rotational, see
+`symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
 wall functions of the turbulence models, and `processor` in decomposed runs
 ([parallel.md](parallel.md)). Other coupled types
-(`cyclicACMI`, `cyclicSlip`, ...) are refused by name.
+(`cyclicSlip`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
@@ -86,8 +91,23 @@ OpenFOAM v1912 unless noted:
   field in the cells containing the face centres moved by the patch offset
   (`sampleMode nearestCell`, `interpolationScheme cell`; offsetMode uniform,
   nonuniform or normal), optionally scaled or shifted to `average`
-  (`setAverage`). The sampled cells are found once at start-up. Checked on
-  the pitzDailyMapped LES tutorial. Other sample modes, regions, fields and
+  (`setAverage`). With `sampleMode nearestPatchFace` each face takes the
+  boundary value of the `samplePatch` face nearest to its sample point
+  (distance to the face polygon), so points past the patch take its edge
+  faces. With `sampleMode nearestFace` (no `samplePatch`) each face takes,
+  among the faces of the cell whose centre is nearest its sample point, the
+  one whose centre is nearest: a patch face gives its boundary value, an
+  internal or `empty` face zero, as in OpenFOAM (a face of a cyclic or AMI
+  patch is refused). `offsets` may also be written as a field value
+  (`nonuniform List<vector>`, as decomposePar writes it). The samples are
+  found once at start-up. Checked on the pitzDailyMapped LES tutorial, with
+  nearestCell, with the inlet sampling the outlet faces, and with
+  nearestFace over outlet and internal faces (serial and on 10 processors). As in OpenFOAM, the
+  momentum corrector assigns `HbyA - rAU grad(p)` to the boundary values of
+  U's assignable patches (`inletOutlet` keeps its inlet value where the flux
+  enters, `pressureInletOutletVelocity` its tangential value) before they
+  are re-evaluated in patch order, which a patch sampling a later patch can
+  see. Other sample modes, regions, fields and
   interpolation schemes are refused (`[mappedSampleMode]`,
   `[mappedSampleRegion]`, `[mappedFieldName]`,
   `[mappedInterpolationScheme]`). In decomposed runs a face may sample a
@@ -190,6 +210,27 @@ These change iteration counts slightly but not the converged solution:
    precision, so the answer still meets the tolerance; iteration counts
    are usually unchanged (pitzDaily at 12k and 1M cells: identical). Off by
    default and ignored in single-precision builds.
+   `krylovAcceleration yes;` in a GAMG solver entry (or
+   `VELA_KRYLOV_ACCELERATION=1` for every GAMG entry) is a VelaCFD
+   extension that solves symmetric matrices with PCG preconditioned by
+   GAMG instead of with GAMG alone (asymmetric matrices keep GAMG). The CG
+   iteration around the V-cycles cuts their number several-fold when the
+   multicolour smoother converges slowly (pitzDaily r3 transient with
+   `DICGaussSeidel`: 3151 V-cycles become 783 PCG iterations with one
+   V-cycle each). The answer meets the same tolerances but does not follow
+   OpenFOAM's iteration path, so it is off by default and reported as a
+   notice. It uses `nVcycles 1` unless `nVcycles` is set. With an explicit
+   `preconditioner GAMG` the GAMG settings may sit in the
+   `preconditioner` sub-dictionary, and `nVcycles` defaults to 2 as in
+   OpenFOAM.
+   `VELA_PCG_GAMG=1` likewise swaps the preconditioner of every PCG entry
+   (DIC, FDIC, diagonal or none) for GAMG with one V-cycle, on systems
+   of at least 20000 cells over all processes (`VELA_PCG_GAMG_MIN_CELLS`;
+   below that a V-cycle costs more than the iterations it saves). On large
+   pressure systems DIC-preconditioned CG can take hundreds of iterations
+   to reach a tight final tolerance (damBreak refined to 57k cells: up to
+   500 iterations per `p_rghFinal` solve, 230 in OpenFOAM; with GAMG at
+   most 26). Off by default and reported as a notice.
 3. **Vector equations** solved with `smoothSolver` and a Gauss-Seidel
    smoother sweep all components in the same kernels and check their
    residuals with one reduction. A converged component is no longer

@@ -10,6 +10,7 @@
 // are copied to the host inside the iteration loop.
 
 #include <chrono>
+#include <functional>
 #include <iosfwd>
 #include <map>
 #include <memory>
@@ -50,13 +51,17 @@ public:
     void increment();
     bool writeTime() const { return writeTime_; }
     void setDeltaT(double dt, bool adjustToWrite = true);
+    // Replaces every deltaT the solver sets by f(time) (setTimeStep).
+    void setDeltaTFunction(std::function<double(double)> f) { dtFunction_ = std::move(f); }
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
-    void setTime(double t, const std::string& name) {
+    // The index is the one in <time>/uniform/time (index >= 0), as
+    // OpenFOAM's -postProcess; one more than before without it.
+    void setTime(double t, const std::string& name, long long index = -1) {
         t_ = t;
         name_ = name;
-        ++index_;
+        index_ = index >= 0 ? index : index_ + 1;
     }
     double endTime() const { return control_.endTime; }
     const io::ControlDict& control() const { return control_; }
@@ -70,6 +75,7 @@ private:
     long long writeTimeIndex_ = 0;
     bool writeTime_ = false;
     std::string name_;
+    std::function<double(double)> dtFunction_;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -106,6 +112,8 @@ public:
     // given time directories (the first is the start time the solver was
     // built at), as write times, without solving (OpenFOAM's -postProcess).
     int postProcess(const std::vector<std::string>& times);
+    // The index in <time>/uniform/time (-1 without one).
+    long long uniformTimeIndex(const std::string& timeName) const;
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
@@ -133,6 +141,12 @@ public:
 
     // Momentum equation without the pressure gradient (relaxed).
     std::unique_ptr<fv::fvVectorMatrix> assembleMomentum(bool transient, bool finalIter);
+    // The stress term of the momentum equation: the momentum transport's
+    // divDevReff(U) (nonNewtonianIcoFoam replaces it).
+    virtual fv::fvVectorMatrix momentumStress(fv::volVectorField& U);
+    // Terms added to the momentum matrix after its relaxation (before the
+    // fvOptions constraints): porousSimpleFoam's porosity resistance.
+    virtual void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) {}
     // Solves UEqn == -grad(p) and records residuals.
     void solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIter);
     // OpenFOAM adjustPhi: scales the adjustable outflow of phiHbyA so that
@@ -191,6 +205,10 @@ public:
     void startFunctionObjects();
     void executeFunctionObjects();
     void endFunctionObjects();
+    // After executeFunctionObjects(): true when a function object ended the
+    // run (runTimeControl, abort). `done`: the fields were written as the
+    // last ones already (converged steady run); `write` writes the fields.
+    bool stopAfterFunctionObjects(bool done, const std::function<void()>& write);
     // Clears the per-time-step solver records (start of a time step).
     void clearSolverRecords();
     // A fluid region of a multi-region case: the multi-region solver sets
@@ -226,6 +244,12 @@ protected:
         // written to) the region's directories, and the multi-region solver
         // drives the time loop (no function objects).
         std::string region = {};
+        // Solvers of a given velocity field (scalarTransportFoam, potentialFoam,
+        // laplacianFoam): no pressure field (p() is an unwritten zero
+        // placeholder), no transportProperties viscosity and no momentum
+        // transport model are read; U is read only if `readU`.
+        bool passive = false;
+        bool readU = true;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -240,6 +264,9 @@ protected:
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).
     virtual void reloadExtraFields(const std::string& /*t*/) {}
+    // Fields whose old-time level the solver keeps (U and the transported
+    // turbulence fields; compressible solvers add theirs).
+    virtual bool keepsOldTime(const std::string& name) const;
     // Compressible solvers: the density and laminar dynamic viscosity the
     // momentum transport models use, and fvm::ddt(rho, psi) for their
     // equations (models::TransportServices).
@@ -255,6 +282,9 @@ protected:
     virtual const fv::volScalarField& pRghDensity() const;
     virtual const fv::volScalarField* ddtCorrDensity() const { return nullptr; }
     virtual const scalar* localRDeltaT() const { return nullptr; }
+    // The flux of the momentum transport model's equations: phi, or the
+    // mass flux rhoPhi of compressibleInterFoam's mixture model.
+    virtual const fv::surfaceScalarField& turbulenceFlux() const { return *phi_; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();
@@ -299,6 +329,10 @@ protected:
     // which VolField's old-time storage does not keep).
     Array<Vec3> UoldB_, UoldOldB_;
     Array<scalar> phiOld_, phiOldOld_;
+    // Per ghost: 0 on cyclicAMI faces, which get no ddtCorr
+    // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
+    Array<scalar> ddtCorrGhostMask_;
+    bool ddtCorrGhostMaskSet_ = false;
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 
@@ -311,6 +345,10 @@ protected:
     std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>> solverPerf_;
     std::string startTimeName_;
     std::string fileStartTimeName_;  // postProcessing/<name>/<this>/ for tables
+    bool postProcessing_ = false;    // -postProcess run
+    bool stopRequested_ = false;     // by a function object (runTimeControl, abort)
+    int stopAt_ = 0;                 // functionObjects::Host::StopAt
+    long long stopIndex_ = 0;        // time index of the request
     double startTimeValue_ = 0;
     std::unique_ptr<FunctionObjectHost> foHost_;
     std::unique_ptr<functionObjects::FunctionObjectList> functionObjects_;
@@ -346,8 +384,26 @@ public:
     // OpenFOAM residualControl check on the last iteration's residuals.
     bool converged() const;
 
+protected:
+    // porousSimpleFoam: always solves the momentum predictor, no SIMPLEC.
+    bool porous_ = false;
+
 private:
     const io::Dictionary& dict() const;
+};
+
+// porousSimpleFoam: simpleFoam with the porosity zones of
+// constant/porosityProperties, whose resistance is added to the relaxed
+// momentum matrix (pressure-explicit porosity).
+class PorousSimpleSolver : public SimpleSolver {
+public:
+    PorousSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~PorousSimpleSolver() override;
+    void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+
+private:
+    std::vector<std::unique_ptr<io::Dictionary>> zoneDicts_;
+    std::vector<std::unique_ptr<fv::FvOption>> zones_;
 };
 
 class PimpleSolver : public IncompressibleSolver {
@@ -362,6 +418,21 @@ private:
     const io::Dictionary& dict() const;
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+};
+
+// nonNewtonianIcoFoam: PISO as icoFoam with the laminar viscosity of
+// constant/transportProperties (Newtonian or generalised-Newtonian) and the
+// momentum stress - laplacian(nu, U) - (grad(U) & grad(nu)).
+class NonNewtonianIcoSolver : public PimpleSolver {
+public:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
+    fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+};
+
+// icoFoam: the same with a constant nu (the stress is -laplacian(nu, U)).
+class IcoSolver : public NonNewtonianIcoSolver {
+public:
+    IcoSolver(const std::string& caseDir, std::ostream& log);
 };
 
 }  // namespace vela::solvers

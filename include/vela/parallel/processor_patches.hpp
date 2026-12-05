@@ -19,10 +19,10 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
-#include "vela/parallel/comm.hpp"
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
+#include "vela/parallel/comm.hpp"
 
 namespace vela::io {
 struct MeshExtras;
@@ -132,6 +132,7 @@ private:
     std::vector<label> hostFaceCells_;
     Array<label> faceCells_;
     label nCells_ = 0, nGhosts_ = 0;
+    std::vector<std::size_t> deviceOrder_;  // patches in NCCL posting order
     mutable Array<unsigned char> sendDevice_;
     // Staging buffers (pinned, read and written by kernels directly) when
     // MPI cannot read device memory.
@@ -153,6 +154,7 @@ private:
     mutable unsigned char* pendingGhosts_ = nullptr;  // staged receive destination
     mutable std::size_t pendingBytes_ = 0;
     mutable bool pendingZeroCopy_ = false;  // receive buffer read by a kernel
+    mutable bool joinPending_ = false;      // device exchange on the side stream
 };
 
 // Halo exchange of matrices whose halo columns are processor ghosts

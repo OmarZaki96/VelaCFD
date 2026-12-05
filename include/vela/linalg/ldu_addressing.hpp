@@ -41,6 +41,10 @@ struct LduAddressingView {
     // Weight of each row entry, or null when all are 1 (only interface
     // entries can have other weights, e.g. AMI interpolation weights).
     const scalar* rowWeights = nullptr;
+    // Share of each row entry's coefficient that goes to the row's
+    // diagonal in negSumDiag, or null when it is the row weight (it differs
+    // for a cyclicACMI face without overlap: weight 0, share 1).
+    const scalar* rowDiagShares = nullptr;
 
     // Values of the halo columns (>= nCells), halo[j - nCells], filled by
     // LduAddressing::updateHalo before each row product; null when no
@@ -51,6 +55,7 @@ struct LduAddressingView {
 
     VELA_HD bool isInterfaceEntry(label e) const { return e >= nFaces; }
     VELA_HD scalar rowWeight(label k) const { return rowWeights ? rowWeights[k] : scalar(1); }
+    VELA_HD scalar rowDiagShare(label k) const { return rowDiagShares ? rowDiagShares[k] : rowWeight(k); }
 };
 
 // One-sided matrix couplings of coupled patches (cyclic, cyclicAMI,
@@ -66,6 +71,9 @@ struct InterfaceAddressing {
     std::vector<label> row;      // per entry
     std::vector<label> col;      // per entry
     std::vector<scalar> weight;  // per entry; empty means all 1
+    // Per entry: the share of the coefficient on the row's diagonal
+    // (LduMatrix::negSumDiag); empty means the weight.
+    std::vector<scalar> diagShare;
 
     bool empty() const { return nCoeffs == 0; }
 };
@@ -214,11 +222,11 @@ private:
     label nFaces_ = 0;
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
-    std::vector<scalar> hRowWeights_;
+    std::vector<scalar> hRowWeights_, hRowDiagShares_;
     std::vector<scalar> hFaceAreas_;
     std::vector<scalar> hFaceMagSf_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
-    Array<scalar> rowWeights_;
+    Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;
     mutable Array<scalar> halo_;  // [maxHaloComponents * nHalo]
     Array<label> interiorRows_, haloRows_;

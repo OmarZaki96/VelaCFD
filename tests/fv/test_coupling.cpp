@@ -145,7 +145,7 @@ void testGradientAcrossCyclic() {
 }
 
 void testRefusals() {
-    for (const char* t : {"cyclicACMI", "processor", "cyclicSlip"}) {
+    for (const char* t : {"processor", "cyclicSlip"}) {
         PolyMesh m = makeBoxMesh(2, 2, 2);
         m.patches[0].type = t;
         bool refused = false;
@@ -155,6 +155,18 @@ void testRefusals() {
             refused = true;
         }
         CHECK(refused);
+    }
+    // A cyclicACMI without its neighbour and non-overlap patches is an error.
+    {
+        PolyMesh m = makeBoxMesh(2, 2, 2);
+        m.patches[0].type = "cyclicACMI";
+        bool threw = false;
+        try {
+            FvMesh fm(m);
+        } catch (const std::exception&) {
+            threw = true;
+        }
+        CHECK(threw);
     }
     // A cyclic whose neighbour does not exist is an error.
     PolyMesh m = periodicBox(2, 2, 2);

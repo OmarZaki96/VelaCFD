@@ -764,7 +764,7 @@ void PecletNo::write() {
 
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    const std::string regionType = dict.get<std::string>("regionType");
+    const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
     const label ncAll = host.context().mesh().nCells();
     if (regionType == "all") {
         region_ = "all region0";
@@ -813,7 +813,7 @@ void VolFieldValue::write() {
         for (scalar x : wf->internalToHost()) w.push_back(static_cast<double>(x));
     }
     struct Out {
-        std::string column;
+        std::string column, field;
         int n;
         double v[3];
     };
@@ -832,7 +832,7 @@ void VolFieldValue::write() {
                                   "volFieldValue: field " + f + " not found");
             continue;
         }
-        Out o{operation_ + "(" + f + ")", n, {0, 0, 0}};
+        Out o{operation_ + "(" + f + ")", f, n, {0, 0, 0}};
         for (int c = 0; c < n; ++c) {
             auto at = [&](label i) { return x[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + c]; };
             if (operation_ == "min" || operation_ == "max") {
@@ -885,6 +885,12 @@ void VolFieldValue::write() {
         }
         outs.push_back(o);
     }
+    results_.clear();
+    for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.n)});
+    for (const auto& o : outs) namedResults_[o.column] = std::vector<double>(o.v, o.v + o.n);
+    // As the region of a fieldValueDelta, OpenFOAM v1912 writes no header
+    // and right-aligns the time.
+    if (!headerWritten_ && nested_) headerWritten_ = true;
     if (!headerWritten_) {
         file.headerValue("Region", region_);
         file.headerValue("Cells", std::to_string(nCells_));
@@ -896,7 +902,14 @@ void VolFieldValue::write() {
         headerWritten_ = true;
     }
     if (log_) host_.log() << "volFieldValue " << name_ << " write:\n";
-    file.time(host_.timeName());
+    if (nested_) {
+        const std::string& t = host_.timeName();
+        file.os() << std::string(static_cast<std::size_t>(std::max<int>(0, file.width() - static_cast<int>(t.size()))),
+                                 ' ')
+                  << t;
+    } else {
+        file.time(host_.timeName());
+    }
     for (const auto& o : outs) {
         if (o.n == 1) {
             file << o.v[0];

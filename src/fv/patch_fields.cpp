@@ -259,6 +259,30 @@ void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
 }
 
 template <class T>
+void PatchField<T>::assign(const T* values, T* boundary) const {
+    const label b0 = bstart_;
+    parallel_for(size_, VELA_LAMBDA(label i) { boundary[b0 + i] = values[b0 + i]; });
+}
+
+template <class T>
+void MixedPatchField<T>::assign(const T* values, T* boundary) const {
+    if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet) {
+        PatchField<T>::assign(values, boundary);
+        return;
+    }
+    const label b0 = this->bstart_;
+    const T* rv = refValue_.data();
+    const scalar* vf = valueFraction_.data();
+    const T rv0 = rv0_;
+    const scalar vf0 = vf0_;
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            const scalar w = vf ? vf[i] : vf0;
+            boundary[b0 + i] = w * (rv ? rv[i] : rv0) + (scalar(1) - w) * values[b0 + i];
+        });
+}
+
+template <class T>
 MixedEval<T> MixedPatchField<T>::evalParams() const {
     MixedEval<T> e;
     e.start = this->start_;
@@ -553,7 +577,8 @@ void setRegionCouplingActive(bool active) { regionCoupling = active; }
 
 bool isConstraintPatchType(const std::string& t) {
     return t == "empty" || t == "symmetryPlane" || t == "symmetry" || t == "wedge" || t == "cyclic" ||
-           t == "cyclicAMI" || t == "processor" || t == "processorCyclic";
+           t == "cyclicAMI" || t == "cyclicACMI" || t == "cyclicPeriodicAMI" || t == "processor" ||
+           t == "processorCyclic";
 }
 
 std::vector<std::string> supportedPatchFieldTypes() {
@@ -575,6 +600,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "wedge",
             "cyclic",
             "cyclicAMI",
+            "cyclicACMI",
             "processor",
             "processorCyclic",
             "fixedFluxPressure",
@@ -594,6 +620,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
+            "alphaContactAngle (multiphaseInterFoam)",
             "turbulentIntensityKineticEnergyInlet",
             "turbulentMixingLengthDissipationRateInlet",
             "turbulentMixingLengthFrequencyInlet",
@@ -738,6 +765,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "freestreamPressure") return std::make_unique<FreestreamPressurePatchField>(ctx, patchi, spec);
         if (t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" || t == "dynamicAlphaContactAngle")
             return std::make_unique<AlphaContactAnglePatchField>(ctx, patchi, spec);
+        // multiphaseInterFoam's alphaContactAngle: zero gradient for the
+        // phase fraction; the angles (thetaProperties) turn the interface
+        // normal in the solver.
+        if (t == "alphaContactAngle") {
+            if (spec.dict) (void)spec.dict->findEntry("thetaProperties");
+            return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, "alphaContactAngle");
+        }
         if (t == "turbulentIntensityKineticEnergyInlet")
             return std::make_unique<TI>(ctx, patchi, TI::Model::intensityK, spec);
         if (t == "turbulentMixingLengthDissipationRateInlet")
@@ -747,8 +781,9 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" ||
             t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
-            t == "dynamicAlphaContactAngle" || t == "turbulentIntensityKineticEnergyInlet" ||
-            t == "turbulentMixingLengthDissipationRateInlet" || t == "turbulentMixingLengthFrequencyInlet")
+            t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
+            t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
+            t == "turbulentMixingLengthFrequencyInlet")
             wrongRank<T>(t, p, "scalar");
     }
     if constexpr (std::is_same_v<T, Vec3>) {
