@@ -10,6 +10,7 @@
 #include <utility>
 
 #include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela {
@@ -139,13 +140,17 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             m.sampleCells.clear();
             continue;
         }
-        if (m.sampleMode != "nearestCell" && m.sampleMode != "nearestPatchFace") {
+        if (m.sampleMode != "nearestCell" && m.sampleMode != "nearestPatchFace" && m.sampleMode != "nearestFace") {
             io::refuse("mappedSampleMode", "patch " + p.name + ": sampleMode " + m.sampleMode +
-                                               " is not supported yet (nearestCell and nearestPatchFace are)");
+                                               " is not supported yet (nearestCell, nearestPatchFace and "
+                                               "nearestFace are)");
         }
-        m.samplesFaces = m.sampleMode == "nearestPatchFace";
+        const bool anyFace = m.sampleMode == "nearestFace";
+        m.samplesFaces = m.sampleMode == "nearestPatchFace" || anyFace;
+        if (anyFace && !m.samplePatch.empty() && m.samplePatch != "none")
+            throw std::runtime_error("patch " + p.name + ": no samplePatch is needed with sampleMode nearestFace");
         const Patch* sp = nullptr;
-        if (m.samplesFaces) {
+        if (m.samplesFaces && !anyFace) {
             const std::string& name = m.samplePatch.empty() ? p.name : m.samplePatch;
             for (const Patch& q : mesh.patches)
                 if (q.name == name) sp = &q;
@@ -165,12 +170,53 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             }
             return best;
         };
+        // nearestFace (meshSearch::findNearestFace): the face, among those
+        // of the cell with the nearest centre, with the nearest centre; its
+        // squared distance is to the face centre. A boundary face of a
+        // patch with values gives its boundary-face index; an internal face
+        // or an empty-patch face samples zero (kZeroSample).
+        auto nearestAnyFace = [&](const Vec3& q, scalar& d2) {
+            label cb = -1;
+            scalar dc = std::numeric_limits<scalar>::max();
+            for (label c = 0; c < mesh.nCells; ++c) {
+                const scalar d = magSqr(g.cellCentres[c] - q);
+                if (d < dc) {
+                    dc = d;
+                    cb = c;
+                }
+            }
+            if (cb < 0) {
+                d2 = std::numeric_limits<scalar>::max();
+                return label(-1);
+            }
+            label best = -1;
+            d2 = std::numeric_limits<scalar>::max();
+            for (label f : cellFaces[static_cast<std::size_t>(cb)]) {
+                const scalar d = magSqr(g.faceCentres[f] - q);
+                if (d < d2) {
+                    d2 = d;
+                    best = f;
+                }
+            }
+            if (best < mesh.nInternalFaces()) return kZeroSample;
+            for (const Patch& q2 : mesh.patches) {
+                if (best < q2.start || best >= q2.start + q2.size) continue;
+                // A processor face is an internal face of the whole mesh.
+                if (q2.type == "empty" || q2.type == "processor" || q2.type == "processorCyclic") return kZeroSample;
+                if (isCoupledPatchType(q2.type))
+                    io::refuse("mappedSampleMode", "patch " + p.name +
+                                                       ": sampleMode nearestFace samples a face of the "
+                                                       "coupled patch " +
+                                                       q2.name + ", which is not supported yet");
+            }
+            return best - mesh.nInternalFaces();
+        };
+        auto findFace = [&](const Vec3& q, scalar& d2) { return anyFace ? nearestAnyFace(q, d2) : nearestFace(q, d2); };
         const std::vector<Vec3> x = mappedSamplePoints(p, g);
         std::vector<scalar> dist(x.size(), std::numeric_limits<scalar>::max());
         m.sampleCells.assign(x.size(), -1);
         for (std::size_t i = 0; i < x.size(); ++i) {
-            m.sampleCells[i] =
-                m.samplesFaces ? nearestFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i]);
+            m.sampleCells[i] = m.samplesFaces ? findFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i]);
         }
         m.sendProcs.clear();
         m.sendOffsets.clear();
@@ -180,7 +226,7 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
         m.recvFaces.clear();
         if (!distributed) {
             for (label c : m.sampleCells) {
-                if (c < 0 && missing.empty()) missing = p.name;
+                if (c == -1 && missing.empty()) missing = p.name;
             }
             continue;
         }
@@ -221,7 +267,7 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             } else {
                 const Vec3 q{all[3 * k], all[3 * k + 1], all[3 * k + 2]};
                 if (m.samplesFaces) {
-                    c = nearestFace(q, d2[k]);
+                    c = findFace(q, d2[k]);
                 } else if (inBox(q)) {
                     c = findContainingCell(mesh, g, cellFaces, q);
                 }
@@ -233,10 +279,10 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             for (std::size_t k = 0; k < nAll; ++k) negD[k] = -d2[k];
             parallel::max(negD.data(), static_cast<int>(nAll));
             for (std::size_t k = 0; k < nAll; ++k)
-                if (cellOf[k] >= 0 && -d2[k] < negD[k]) cellOf[k] = -1;
+                if (cellOf[k] != -1 && -d2[k] < negD[k]) cellOf[k] = -1;
         }
         for (std::size_t k = 0; k < nAll; ++k)
-            if (cellOf[k] >= 0) claim[k] = sampler[k] == me ? scalar(1) : -scalar(me);
+            if (cellOf[k] != -1) claim[k] = sampler[k] == me ? scalar(1) : -scalar(me);
         parallel::max(claim.data(), static_cast<int>(nAll));
         if (m.samplesFaces) {
             // The sampling rank keeps its face only if it won.
