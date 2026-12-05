@@ -1050,8 +1050,13 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     }
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
-    // adjustPhi: make the boundary flux balance when p has no fixed level.
-    if (p.needReference()) adjustPhi(phiHbyA);
+    // adjustPhi: make the boundary flux balance when p has no fixed level
+    // (on a moving mesh, the flux relative to the mesh).
+    if (p.needReference()) {
+        if (meshMoving()) makeRelative(phiHbyA);
+        adjustPhi(phiHbyA);
+        if (meshMoving()) makeRelative(phiHbyA, -1);
+    }
 
     // SIMPLEC: rAtU = 1/(1/rAU - H1), with the flux and HbyA corrections.
     std::unique_ptr<fv::volScalarField> rAtUField;

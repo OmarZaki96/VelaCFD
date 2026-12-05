@@ -229,6 +229,12 @@ points, as OpenFOAM v1912 does. `frozenPointsZone <pointZone>` in
 positions (the displacement solve is unchanged); OpenFOAM v1912's
 `velocityComponentLaplacian` does not read it, so VelaCFD reports it as
 ignored there. `fvOptions` in the motion coefficients is refused for now.
+The Laplacian solvers work through translational cyclic patches: the
+cell motion equation couples across them, and a point on a cyclic patch
+is interpolated from the cells of both sides, so that both copies move
+alike (OpenFOAM stops if the two sides of a cyclic stop matching). The
+`inverseDistance` diffusivity, rotational cyclics, cyclicAMI and processor
+patches are still refused with the Laplacian solvers.
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for
@@ -664,6 +670,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
+| periodic deforming channel, pimpleFoam (moving mesh) | the channel made cyclic in x, a section of the top wall moving down and an outlet in the bottom; displacementLaplacian (uniform and inverseVolume) and velocityComponentLaplacian, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
 | deforming channel, pimpleFoam (moving mesh) | 2-D channel whose top wall moves down (displacementLaplacian, one empty patch for both planes), laminar and with each of 25 RAS, LES and DES models from uniform start fields, 20 steps | U, p, phi, meshPhi and the model fields agree to 1e-8 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 

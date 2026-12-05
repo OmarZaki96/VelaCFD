@@ -43,6 +43,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
+- The Laplacian mesh-motion solvers through translational cyclic patches
+  (and the inverseVolume diffusivity across them), validated against
+  OpenFOAM v1912 on a periodic deforming channel (about 1e-11).
 - `moveMeshOuterCorrectors` with the Laplacian mesh-motion solvers and
   `frozenPointsZone` for `displacementLaplacian`, validated against
   OpenFOAM v1912 on the movingCone tutorial (fields agree to about 7e-9).
@@ -649,6 +652,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- pimpleFoam on a moving mesh without a fixed pressure level: the flux
+  balance (adjustPhi) uses the flux relative to the mesh, as OpenFOAM
+  does; a moving wall no longer stops the run.
 - `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
   the front and the back plane: the points are held in the plane of their
   own faces (the patch's mean normal was zero and the points became NaN).
