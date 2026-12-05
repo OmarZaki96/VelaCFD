@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
+  fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
+  `viewFactorsGen` (with v1912's row smoothing), grey walls with
+  `lookup` or `solidAbsorption` emissivities, and
+  `compressible::turbulentTemperatureRadCoupledMixed` coupled walls (`qr`,
+  `qrNbr`); `opaqueSolid` radiation in solid regions is accepted.
+  Validated against OpenFOAM v1912 on the multiRegionHeaterRadiation
+  tutorial (`qr` on the walls included).
+
 - `reactingFoam` cases with the chemistry switched off: multi-species
   compressible flow (`hePsiThermo` with `multiComponentMixture` or
   `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
@@ -18,6 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LES. Validated against OpenFOAM v1912 on counterFlowFlame2D (upwind
   species to 1e-8 with adjustTimeStep, limitedLinear to 1e-5).
   Finite-rate chemistry is refused by name until it lands.
+
 - Anisotropic solids in multi-region cases (`heSolidThermo` with transport
   `constAnIso`, `kappa` along the axes of a cartesian `coordinateSystem`):
   tensor diffusion in the solid's energy equation, `|kappa|` in the coupled
@@ -695,6 +705,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.
+- Moving meshes: GAMG solvers of the same mesh share one agglomeration (p
+  and pcorr), as OpenFOAM keeps one per mesh, and a mesh move that keeps the
+  coupled faces reuses the face addressing instead of uploading it again.
+  The moved mesh's face geometry and swept volumes are computed on all CPU
+  cores (GPU builds too). mixerVesselAMI2D at 110k cells: 0.48 -> 0.36 s
+  per step on the CPU. Bit-identical.
+- `compressibleInterFoam` builds its pressure face mask once instead of in
+  every corrector. Bit-identical.
 
 ### Fixed
 
