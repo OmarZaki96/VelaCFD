@@ -646,6 +646,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "advective",
             "waveTransmissive",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
+            "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
+            "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",
             "greyDiffusiveRadiation (fvDOM radiation)",
@@ -776,7 +778,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
-    if (t == coupledTemperatureType()) {
+    if (isCoupledTemperatureType(t)) {
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
                                                  " couples the regions of a multi-region case "
@@ -796,6 +798,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         } else {
             return std::make_unique<AdvectivePatchField<T>>(ctx, patchi, spec, t == "waveTransmissive");
         }
+    }
+    if (t == "greyDiffusiveRadiationViewFactor") {
+        // qr of the viewFactor radiation model, which sets the values.
+        if (spec.dict)
+            for (const char* k : {"emissivityMode", "emissivity", "qro"})
+                if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+        return std::make_unique<M>(ctx, patchi, K::calculated, spec, t);
     }
     if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature" || t == "greyDiffusiveRadiation" ||
         t.rfind("compressible::thermalBaffle1D", 0) == 0) {

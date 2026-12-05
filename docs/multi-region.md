@@ -22,7 +22,7 @@ tutorial after `splitMeshRegions -cellZones`):
 | `constant/regionProperties` | `regions ( fluid (bottomWater topAir) solid (heater leftSolid ...) );` |
 | `constant/<region>/polyMesh` | the region's mesh |
 | `constant/<region>/thermophysicalProperties` | `heSolidThermo` (solids), `heRhoThermo` (fluids) |
-| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model and radiation (`P1` or `fvDOM`, see [heat-transfer.md](heat-transfer.md#radiation)); solids: radiation must be `none` |
+| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model and radiation (`P1`, `fvDOM` or `viewFactor`, see [heat-transfer.md](heat-transfer.md#radiation)); solids: `none` or `opaqueSolid` (its `constantAbsorptionEmission` emissivity is used by the fluid walls' `solidAbsorption`) |
 | `constant/g`, `constant/hRef` | gravity and the reference height, shared by all fluid regions |
 | `<time>/<region>/T`, `p`; fluids also `U`, `p_rgh` and the turbulence fields | the region's fields (written back the same way, fluids with `phi`) |
 | `system/<region>/fvSchemes`, `fvSolution` | the region's schemes, solvers (`h`, `hFinal`, fluids `rho`, `U`, `p_rgh`, ...), `SIMPLE`/`PIMPLE` and relaxation |
@@ -102,7 +102,11 @@ condition updated whenever the region's energy equation is assembled:
 
 - reference value: the temperature of the neighbour region's cell behind the
   matched face;
-- reference gradient: 0;
+- reference gradient: 0, or with
+  `compressible::turbulentTemperatureRadCoupledMixed` (`qr`, `qrNbr`: the
+  radiative heat flux field of this side and of the neighbour, `qr` or
+  `none`) `(qr + qrNbr)/kappa`, with the fluid regions' radiation `qr`
+  (viewFactor, P1 or fvDOM);
 - value fraction: `nbrKDelta/(nbrKDelta + KDelta)`, `KDelta = kappa *
   deltaCoeffs` on each side, with `kappa` the solid's conductivity or, in a
   fluid, `kappa + Cp alphat` (the turbulent conductivity at the wall);
@@ -190,8 +194,9 @@ is refused in decomposed runs for now.
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
-above), and `constantHeatTransfer` in decomposed runs; radiation in solids (`opaqueSolid`), `qr`/`qrNbr` in the coupled condition and radiation models
-other than P1 and fvDOM in fluids; `kappaMethod` other than the region's own
+above), and `constantHeatTransfer` in decomposed runs; radiation models
+other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
+fluids; `thermalInertia` in `turbulentTemperatureRadCoupledMixed`; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler. Fluid

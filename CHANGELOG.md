@@ -38,6 +38,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both new validation gates.
 - fieldAverage means are visible to fvOptions (`URef UMean` of
   `acousticDampingSource`, as in the sineWaveDamping tutorial).
+- viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
+  fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
+  `viewFactorsGen` (with v1912's row smoothing), grey walls with
+  `lookup` or `solidAbsorption` emissivities, and
+  `compressible::turbulentTemperatureRadCoupledMixed` coupled walls (`qr`,
+  `qrNbr`); `opaqueSolid` radiation in solid regions is accepted.
+  Validated against OpenFOAM v1912 on the multiRegionHeaterRadiation
+  tutorial (`qr` on the walls included).
+
 - `reactingFoam` cases with the chemistry switched off: multi-species
   compressible flow (`hePsiThermo` with `multiComponentMixture` or
   `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
@@ -47,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LES. Validated against OpenFOAM v1912 on counterFlowFlame2D (upwind
   species to 1e-8 with adjustTimeStep, limitedLinear to 1e-5).
   Finite-rate chemistry is refused by name until it lands.
+
 - Anisotropic solids in multi-region cases (`heSolidThermo` with transport
   `constAnIso`, `kappa` along the axes of a cartesian `coordinateSystem`):
   tensor diffusion in the solid's energy equation, `|kappa|` in the coupled

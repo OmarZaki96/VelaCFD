@@ -196,6 +196,8 @@ public:
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
+    // The radiation model (null without one).
+    const Radiation* radiationModel() const { return radiation_.get(); }
     // Further fields written at output times (reactingFoam: Qdot).
     virtual void addWriteData(std::vector<io::FieldData>& /*data*/) const {}
 
