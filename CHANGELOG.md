@@ -33,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or directional diffusivity, `pointMotionU<x>` fixed and slip patches, the
   wedge and planar 2-D point correction), validated against OpenFOAM v1912
   on movingCone (to 3e-9). `Uf` is now written on moving meshes.
+- `displacementLaplacian` mesh motion in `pimpleFoam` cases (uniform,
+  directional and inverseDistance diffusivity; fixed, slip, wedge,
+  symmetryPlane and empty point constraints), validated against OpenFOAM
+  v1912 on movingCone with inverseDistance (to 5e-9).
 
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with

@@ -58,10 +58,12 @@ public:
 
     // Solid-body motion: the points at time t.
     std::vector<Vec3> points(double t) const;
-    // Laplacian motion solvers (velocityComponentLaplacian): solved by the
-    // flow solver on its mesh (solvers::LaplacianMotion), with these
-    // settings.
-    bool solidBody() const { return component_ < 0; }
+    // Laplacian motion solvers (velocityComponentLaplacian,
+    // displacementLaplacian): solved by the flow solver on its mesh
+    // (solvers::LaplacianMotion), with these settings.
+    bool solidBody() const { return solver_ == "solidBody"; }
+    const std::string& solver() const { return solver_; }
+    // velocityComponentLaplacian: the component, 0..2.
     int component() const { return component_; }
     const io::Dictionary& coeffs() const { return *coeffs_; }
     // A one-line description for the log.
@@ -76,6 +78,7 @@ private:
     std::vector<label> moving_;  // the moving points
     std::unique_ptr<SolidBodyMotionFunction> function_;
     std::string description_;
+    std::string solver_ = "solidBody";
     int component_ = -1;
     const io::Dictionary* coeffs_ = nullptr;
 };

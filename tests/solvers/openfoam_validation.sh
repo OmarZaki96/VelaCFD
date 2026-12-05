@@ -995,6 +995,45 @@ fd -entry writeInterval -set 20 "$c/system/controlDict"
 fd -entry writeFormat -set ascii "$c/system/controlDict"
 cases+=("movingCone pimpleFoam velaPimple 0.0001 U p phi meshPhi cellMotionUx pointMotionUx")
 tolerance[movingCone]=1e-8
+# movingConeDisplacement: the same cone moved by displacementLaplacian with
+# the inverseDistance diffusivity (to the cone), the point displacement
+# constrained on the slip and wedge patches. The diffusivity is 1/SMALL on
+# the cone faces, which makes the solver's normalised residual meaningless,
+# so both codes iterate a fixed 400 times.
+c=$WORK/movingConeDisplacement
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+tight "$c" p pFinal U UFinal '"pcorr.*"'
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry endTime -set 1e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
+fd -entry 'solvers/"cellDisplacement.*"' -set "{ solver PCG; preconditioner DIC; tolerance 0; relTol 0; minIter 400; maxIter 400; }" "$c/system/fvSolution"
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
+EOF2
+rm "$c/0/pointMotionUx"
+cat > "$c/0/pointDisplacement" <<'EOF2'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    movingWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (1 0 0))); }
+    farFieldMoving { type slip; }
+    fixedWall { type fixedValue; value uniform (0 0 0); }
+    left { type fixedValue; value uniform (0 0 0); }
+    farField { type slip; }
+    back { type wedge; }
+    front { type wedge; }
+}
+EOF2
+cases+=("movingConeDisplacement pimpleFoam velaPimple 0.0001 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingConeDisplacement]=1e-8
 
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so

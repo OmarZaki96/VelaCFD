@@ -56,8 +56,7 @@ void IncompressibleSolver::setupMeshMotion() {
         io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
     }
     if (!motion_->solidBody()) {
-        laplacianMotion_ = std::make_unique<LaplacianMotion>(*ctx_, *movedMesh_, case_, startTimeName_,
-                                                             motion_->coeffs(), motion_->component());
+        laplacianMotion_ = LaplacianMotion::New(*ctx_, *movedMesh_, case_, startTimeName_, *motion_);
     }
     log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description()) << "\n\n";
     meshPhi_ = Array<scalar>(ctx_->nFaces());
@@ -98,11 +97,11 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         motionTimeIndex_ = time_->timeIndex();
     }
     if (laplacianMotion_) {
-        movedMesh_->points = laplacianMotion_->newPoints(
-            *movedMesh_, time_->value(), dt, schemes_, [this, finalIter](fv::fvScalarMatrix& eqn) {
-                const std::string name = eqn.psi().name() + (finalIter ? "Final" : "");
-                logSolve(eqn.solve(linearSolver(name)), false);
-            });
+        MotionSolveServices services;
+        services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
+        services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+        movedMesh_->points =
+            laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
     } else {
         movedMesh_->points = motion_->points(time_->value());
     }

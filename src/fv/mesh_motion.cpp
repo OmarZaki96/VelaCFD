@@ -142,12 +142,22 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         m->component_ = cmpt == "x" ? 0 : cmpt == "y" ? 1 : 2;
         m->coeffs_ = &lc;
         lc.findEntry("diffusivity");
+        m->solver_ = solver;
+        m->description_ = solver;
+        return m;
+    }
+    if (solver == "displacementLaplacian") {
+        const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
+        const io::Dictionary& lc = sub ? *sub : dict;
+        m->coeffs_ = &lc;
+        m->solver_ = solver;
         m->description_ = solver;
         return m;
     }
     if (solver != "solidBody") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody and velocityComponentLaplacian are)");
+                                      " is not supported yet (solidBody, velocityComponentLaplacian and "
+                                      "displacementLaplacian are)");
     }
     const io::Dictionary& c = fv::coeffs(dict, kSolidBody);
 
