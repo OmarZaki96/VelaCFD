@@ -18,6 +18,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/viscosity.hpp"
@@ -25,6 +26,7 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::solvers {
 
@@ -140,6 +142,7 @@ public:
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
+    const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
 
 private:
     IncompressibleSolver& s_;
@@ -223,7 +226,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
-    io::checkCaseSupport(caseDir, control.dict);
+    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
@@ -232,8 +235,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
-    const PolyMesh& pm = case_.readMesh();
-    polyMesh_ = &pm;
+    polyMesh_ = &case_.readMesh();
+    // A moving mesh: the solver and its models see the moved points
+    // (movedMesh_), at the start time's positions on a restart.
+    if (setup_.movingMesh) createMeshMotion(t0.value);
+    const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());
@@ -724,6 +730,7 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
+    if (meshMoving()) UfOld_ = Uf_.clone();
     turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
@@ -960,7 +967,18 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         const Vec3* uoo = backward ? U.oldOldTime().data() : uo;
         const Vec3* uob = UoldB_.data();
         const Vec3* uoob = backward ? UoldOldB_.data() : uob;
-        const scalar* po = phiOld_.data();
+        // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
+        // mesh-face velocity through the current faces.
+        Array<scalar> phiUf0;
+        if (meshMoving()) {
+            if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
+            phiUf0 = Array<scalar>(nf);
+            const Vec3* uf0 = UfOld_.data();
+            scalar* p0 = phiUf0.data();
+            parallel_for(
+                nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+        }
+        const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
         const scalar* poo = backward ? phiOldOld_.data() : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
@@ -1200,6 +1218,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     }
+    if (meshMoving()) {
+        // fvc::correctUf, then the flux relative to the mesh motion.
+        correctUf();
+        makeRelative(*phi_);
+    }
 }
 
 void IncompressibleSolver::writeFields() {
@@ -1209,6 +1232,14 @@ void IncompressibleSolver::writeFields() {
     if (setup_.readU) data.push_back(toFieldData(*U_, Udata_));
     if (!setup_.passive) data.push_back(toFieldData(*p_, pdata_));
     if (setup_.readU) data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    if (meshMoving()) {
+        fv::surfaceScalarField mp(*ctx_, "meshPhi");
+        mp.values() = meshPhi_.clone();
+        data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+        if (laplacianMotion_)
+            for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+    }
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
     for (const fv::volVectorField* f : fvOptions_->outputFields())
@@ -1220,6 +1251,12 @@ void IncompressibleSolver::writeFields() {
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
+    if (meshMoving()) {
+        // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
+        const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
+        io::writePoints(movedMesh_->points, tdir + "/polyMesh",
+                        io::timeName(time_->value(), case_.control()) + "/polyMesh", case_.control().writeOptions());
+    }
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();

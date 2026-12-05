@@ -164,8 +164,17 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // After FvMesh::movePoints: rebuilds the matrix addressing (the same
+    // LduAddressing object, with the new AMI interface entries), the
+    // correction vectors and the least-squares data.
+    void meshMoved();
+    // Counts the mesh moves, for objects that cache geometry (wedge
+    // transforms).
+    long meshMoves() const { return meshMoves_; }
 
 private:
+    long meshMoves_ = 0;
+    void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
     std::shared_ptr<const parallel::ProcessorHalo> halo_;

@@ -3,11 +3,17 @@
 #include "vela/linalg/ldu_addressing.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::linalg {
+
+std::uint64_t LduAddressing::nextId() {
+    static std::atomic<std::uint64_t> n{0};
+    return ++n;
+}
 
 LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr)
     : nCells_(nCells), nFaces_(static_cast<label>(lowerAddr.size())), hLower_(lowerAddr), hUpper_(upperAddr) {

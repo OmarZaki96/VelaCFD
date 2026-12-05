@@ -49,6 +49,7 @@ set(VELA_HOST_SOURCES
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
+  src/mesh/mesh_to_mesh.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -108,6 +109,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
+  src/fv/mesh_motion.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
@@ -133,6 +135,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
+  src/solvers/laplacian_motion.cpp
+  src/solvers/moving_mesh.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
@@ -150,6 +154,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/map_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp

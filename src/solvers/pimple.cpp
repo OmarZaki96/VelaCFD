@@ -12,8 +12,16 @@
 
 namespace vela::solvers {
 
-PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir)) {}
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log) : PimpleSolver(caseDir, log, true) {}
+
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), [movingMesh] {
+          Setup s;
+          s.movingMesh = movingMesh;
+          return s;
+      }()) {
+    setupMeshMotion();
+}
 
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
     : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {}
@@ -59,8 +67,21 @@ void PimpleSolver::step() {
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshMoving());
+    const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (moveMeshOuter && meshMoving() && !motion_->solidBody()) {
+        io::refuse("dynamicMesh", "moveMeshOuterCorrectors with a Laplacian mesh-motion solver is not supported yet");
+    }
+    d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration " << outer << "\n";
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // The motion solver's equations take their Final settings when
+            // the move falls in the final outer corrector.
+            moveMesh(correctPhi, outer == nOuter);
+            profileMark("mesh motion");
+        }
         const bool final = outer == nOuter;
         // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
         const bool finalU = final && algorithm_ == "PIMPLE";

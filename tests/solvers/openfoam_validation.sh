@@ -1069,6 +1069,114 @@ EOF
 cases+=("channelPeriodicAMI pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
 tolerance[channelPeriodicAMI]=1e-9
 
+# mixerVesselAMI2D: a rotor zone turning inside a stator (solidBody
+# rotatingMotion, dynamicMotionSolverFvMesh) with a sliding cyclicAMI
+# between them, laminar, at the tutorial's adjustable time step (maxCo 0.5)
+# to t = 0.1: the moved points, mesh fluxes (meshPhi), the AMI weights
+# recomputed every step on the curved interface, correctPhi's pcorr and the
+# moving rotor walls (movingWallVelocity). A second copy moves the mesh in
+# every outer corrector without correctPhi.
+mixerCase() {  # dst
+    local c=$1
+    newCase "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"
+    (cd "$c" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1) ||
+        { echo "mixerCase $c: mesh generation failed"; exit 1; }
+    tight "$c" p pFinal U UFinal '"pcorr.*"'
+    fd -entry endTime -set 0.1 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+}
+mixerCase "$WORK/mixerVesselAMI2D"
+cases+=("mixerVesselAMI2D pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2D]=1e-9
+mixerCase "$WORK/mixerVesselAMI2DOuter"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
+fd -entry PIMPLE/correctPhi -set no "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
+cases+=("mixerVesselAMI2DOuter pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2DOuter]=1e-9
+# kOmegaSST on the rotating mixer: the wall distance and the near-wall
+# distances follow the mesh (500 steps; without the update nut is off by
+# 5e-7). The fixed step keeps the turbulent run away from its stability
+# limit, where round-off grows.
+c=$WORK/mixerVesselAMI2DkOmegaSST
+mixerCase "$c"
+sed -e 's/epsilonWallFunction/omegaWallFunction/; s/object      epsilon;/object      omega;/' \
+    -e 's/\[0 2 -3 0 0 0 0\]/[0 0 -1 0 0 0 0]/; s/uniform 20;/uniform 222;/' "$c/0/epsilon" > "$c/0/omega"
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+fd -entry RAS -set "{ RASModel kOmegaSST; turbulence on; printCoeffs on; }" "$c/constant/turbulenceProperties"
+for f in k omega; do fd -entry "divSchemes/div(phi,$f)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+fd -entry wallDist -set "{ method meshWave; }" "$c/system/fvSchemes"
+fd -entry 'solvers/"(k|omega)(|Final)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 1000; }" "$c/system/fvSolution"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2e-4 "$c/system/controlDict"
+cases+=("mixerVesselAMI2DkOmegaSST pimpleFoam velaPimple 0.1 U p phi k omega nut")
+tolerance[mixerVesselAMI2DkOmegaSST]=1e-9
+# rotatingWallVelocity on the static mixer (kEpsilon, wall functions).
+c=$WORK/mixerVesselAMI2DRotatingWall
+mixerCase "$c"
+rm "$c/constant/dynamicMeshDict"
+bc "$c" U rotor "type rotatingWallVelocity; origin (0 0 0); axis (0 0 1); omega 6.2832; value uniform (0 0 0);"
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+fd -entry RAS -set "{ RASModel kEpsilon; turbulence on; printCoeffs on; }" "$c/constant/turbulenceProperties"
+for f in k epsilon; do fd -entry "divSchemes/div(phi,$f)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+fd -entry 'solvers/"(k|epsilon)(|Final)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 1000; }" "$c/system/fvSolution"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2e-4 "$c/system/controlDict"
+cases+=("mixerVesselAMI2DRotatingWall pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
+tolerance[mixerVesselAMI2DRotatingWall]=1e-9
+# movingCone: a cone pushed through a wedge (axisymmetric) mesh, with the
+# points moved by velocityComponentLaplacian (directional diffusivity, the
+# cellMotionUx solve, inverse-distance point interpolation, the wedge point
+# correction) and correctPhi, 20 steps. The wedge patch transforms follow
+# the moved points.
+c=$WORK/movingCone
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+tight "$c" p pFinal U UFinal '"pcorr.*"' cellMotionUx
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry endTime -set 1e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+cases+=("movingCone pimpleFoam velaPimple 0.0001 U p phi meshPhi cellMotionUx pointMotionUx")
+tolerance[movingCone]=1e-8
+# movingConeDisplacement: the same cone moved by displacementLaplacian with
+# the inverseDistance diffusivity (to the cone), the point displacement
+# constrained on the slip and wedge patches. The diffusivity is 1/SMALL on
+# the cone faces, which makes the solver's normalised residual meaningless,
+# so both codes iterate a fixed 400 times.
+c=$WORK/movingConeDisplacement
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+tight "$c" p pFinal U UFinal '"pcorr.*"'
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry endTime -set 1e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
+fd -entry 'solvers/"cellDisplacement.*"' -set "{ solver PCG; preconditioner DIC; tolerance 0; relTol 0; minIter 400; maxIter 400; }" "$c/system/fvSolution"
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
+EOF2
+rm "$c/0/pointMotionUx"
+cat > "$c/0/pointDisplacement" <<'EOF2'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    movingWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (1 0 0))); }
+    farFieldMoving { type slip; }
+    fixedWall { type fixedValue; value uniform (0 0 0); }
+    left { type fixedValue; value uniform (0 0 0); }
+    farField { type slip; }
+    back { type wedge; }
+    front { type wedge; }
+}
+EOF2
+cases+=("movingConeDisplacement pimpleFoam velaPimple 0.0001 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingConeDisplacement]=1e-8
+
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
 # that the comparison runs on a developed, non-uniform flow: 10 steps.

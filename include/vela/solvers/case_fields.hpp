@@ -32,6 +32,10 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
 // write them back with "calculated" patches.
 fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::FieldData& data);
 io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims);
+// A face vector field (one value per face, e.g. Uf), written as a
+// surfaceVectorField with "calculated" patches.
+io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,
+                          const io::DimensionSet& dims);
 
 // OpenFOAM dimension sets used by the incompressible solvers.
 io::DimensionSet dimensions(double mass, double length, double time);
