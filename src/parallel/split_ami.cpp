@@ -51,6 +51,99 @@ std::vector<char> splitAmiPatches(const PolyMesh& mesh) {
     return split;
 }
 
+GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& g, label pa, label pb) {
+    const int nr = nRanks();
+    const Patch& A = mesh.patches[static_cast<std::size_t>(pa)];
+    const Patch& B = mesh.patches[static_cast<std::size_t>(pb)];
+    GatheredAmiPair out;
+    // Gather both halves.
+    std::vector<FaceRecord> rec;
+    std::vector<double> pts;
+    for (const Patch* p : {&A, &B}) {
+        for (label i = 0; i < p->size; ++i) {
+            const label f = p->start + i;
+            const label o = mesh.owner[f];
+            FaceRecord r{};
+            const Vec3 a = g.faceAreas[f], c = g.faceCentres[f], cc = g.cellCentres[o];
+            r.area[0] = a.x, r.area[1] = a.y, r.area[2] = a.z;
+            r.centre[0] = c.x, r.centre[1] = c.y, r.centre[2] = c.z;
+            r.cellCentre[0] = cc.x, r.cellCentre[1] = cc.y, r.cellCentre[2] = cc.z;
+            r.cell = o;
+            r.nPoints = mesh.faceSize(f);
+            rec.push_back(r);
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                const Vec3& x = mesh.points[mesh.face(f)[k]];
+                pts.insert(pts.end(), {double(x.x), double(x.y), double(x.z)});
+            }
+        }
+    }
+    const std::vector<long long> sizes =
+        allGathervOf(std::vector<long long>{static_cast<long long>(A.size), static_cast<long long>(B.size)});
+    const std::vector<FaceRecord> all = allGathervOf(rec);
+    const std::vector<double> allPts = allGathervOf(pts);
+
+    // The gathered pair as a mesh of its own: one cell per face (at the
+    // face's owner cell centre), patch A then patch B, each in process
+    // order.
+    std::vector<std::size_t> recStart(static_cast<std::size_t>(nr) + 1, 0), ptStart(recStart);
+    for (int r = 0; r < nr; ++r) {
+        const long long na = sizes[2 * r], nb = sizes[2 * r + 1];
+        out.facesA.push_back(static_cast<label>(na));
+        out.facesB.push_back(static_cast<label>(nb));
+        recStart[r + 1] = recStart[r] + static_cast<std::size_t>(na + nb);
+        std::size_t np = 0;
+        for (std::size_t k = recStart[r]; k < recStart[r + 1]; ++k) np += static_cast<std::size_t>(all[k].nPoints);
+        ptStart[r + 1] = ptStart[r] + 3 * np;
+    }
+    PolyMesh& pm = out.mesh;
+    MeshGeometry& pg = out.geometry;
+    std::vector<std::pair<int, long long>>& owner = out.owner;
+    std::vector<label>& globalA = out.globalA;
+    std::vector<label>& globalB = out.globalB;
+    globalA.assign(static_cast<std::size_t>(nr), 0);
+    globalB.assign(static_cast<std::size_t>(nr), 0);
+    pm.faceOffsets.push_back(0);
+    auto addFaces = [&](bool half) {
+        for (int r = 0; r < nr; ++r) {
+            (half ? globalB : globalA)[r] = static_cast<label>(owner.size());
+            std::size_t k = recStart[r], q = ptStart[r];
+            const long long na = sizes[2 * r];
+            for (long long i = 0; i < na + sizes[2 * r + 1]; ++i, ++k) {
+                const FaceRecord& fr = all[k];
+                const bool inB = i >= na;
+                if (inB == half) {
+                    for (long long v = 0; v < fr.nPoints; ++v) {
+                        pm.faceVertices.push_back(static_cast<label>(pm.points.size()));
+                        pm.points.push_back(Vec3{scalar(allPts[q + 3 * v]), scalar(allPts[q + 3 * v + 1]),
+                                                 scalar(allPts[q + 3 * v + 2])});
+                    }
+                    pm.faceOffsets.push_back(static_cast<label>(pm.faceVertices.size()));
+                    pm.owner.push_back(static_cast<label>(owner.size()));
+                    pg.faceAreas.push_back(Vec3{scalar(fr.area[0]), scalar(fr.area[1]), scalar(fr.area[2])});
+                    pg.faceCentres.push_back(Vec3{scalar(fr.centre[0]), scalar(fr.centre[1]), scalar(fr.centre[2])});
+                    pg.cellCentres.push_back(
+                        Vec3{scalar(fr.cellCentre[0]), scalar(fr.cellCentre[1]), scalar(fr.cellCentre[2])});
+                    pg.cellVolumes.push_back(1);
+                    owner.emplace_back(r, fr.cell);
+                }
+                q += static_cast<std::size_t>(3 * fr.nPoints);
+            }
+        }
+    };
+    addFaces(false);
+    const label nA = static_cast<label>(owner.size());
+    out.nA = nA;
+    addFaces(true);
+    pm.nCells = static_cast<label>(owner.size());
+    Patch a = A, b = B;
+    a.start = 0;
+    a.size = nA;
+    b.start = nA;
+    b.size = pm.nCells - nA;
+    pm.patches = {a, b};
+    return out;
+}
+
 AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const MeshGeometry& g,
                                  const std::vector<char>& split) {
     AmiHaloPlan plan;
@@ -79,91 +172,18 @@ AmiHaloPlan addSplitAmiCouplings(Couplings& cp, const PolyMesh& mesh, const Mesh
         if (static_cast<std::size_t>(pb) < pa) continue;  // pair handled from its lower patch
         const Patch& B = mesh.patches[static_cast<std::size_t>(pb)];
 
-        // Gather both halves.
-        std::vector<FaceRecord> rec;
-        std::vector<double> pts;
-        for (const Patch* p : {&A, &B}) {
-            for (label i = 0; i < p->size; ++i) {
-                const label f = p->start + i;
-                const label o = mesh.owner[f];
-                FaceRecord r{};
-                const Vec3 a = g.faceAreas[f], c = g.faceCentres[f], cc = g.cellCentres[o];
-                r.area[0] = a.x, r.area[1] = a.y, r.area[2] = a.z;
-                r.centre[0] = c.x, r.centre[1] = c.y, r.centre[2] = c.z;
-                r.cellCentre[0] = cc.x, r.cellCentre[1] = cc.y, r.cellCentre[2] = cc.z;
-                r.cell = o;
-                r.nPoints = mesh.faceSize(f);
-                rec.push_back(r);
-                for (label k = 0; k < mesh.faceSize(f); ++k) {
-                    const Vec3& x = mesh.points[mesh.face(f)[k]];
-                    pts.insert(pts.end(), {double(x.x), double(x.y), double(x.z)});
-                }
-            }
-        }
-        const std::vector<long long> sizes =
-            allGathervOf(std::vector<long long>{static_cast<long long>(A.size), static_cast<long long>(B.size)});
-        const std::vector<FaceRecord> all = allGathervOf(rec);
-        const std::vector<double> allPts = allGathervOf(pts);
-
-        // The gathered pair as a mesh of its own: one cell per face (at the
-        // face's owner cell centre), patch A then patch B, each in process
-        // order.
+        GatheredAmiPair gathered = gatherAmiPair(mesh, g, static_cast<label>(pa), pb);
         Couplings::SplitAmi info;
         info.patchA = static_cast<label>(pa);
         info.patchB = pb;
-        std::vector<std::size_t> recStart(static_cast<std::size_t>(nr) + 1, 0), ptStart(recStart);
-        for (int r = 0; r < nr; ++r) {
-            const long long na = sizes[2 * r], nb = sizes[2 * r + 1];
-            info.facesA.push_back(static_cast<label>(na));
-            info.facesB.push_back(static_cast<label>(nb));
-            recStart[r + 1] = recStart[r] + static_cast<std::size_t>(na + nb);
-            std::size_t np = 0;
-            for (std::size_t k = recStart[r]; k < recStart[r + 1]; ++k) np += static_cast<std::size_t>(all[k].nPoints);
-            ptStart[r + 1] = ptStart[r] + 3 * np;
-        }
-        PolyMesh pm;
-        MeshGeometry pg;
-        std::vector<std::pair<int, long long>> owner;  // (process, cell) of each gathered face
-        std::vector<label> globalA(static_cast<std::size_t>(nr)), globalB(globalA);
-        pm.faceOffsets.push_back(0);
-        auto addFaces = [&](bool half) {
-            for (int r = 0; r < nr; ++r) {
-                (half ? globalB : globalA)[r] = static_cast<label>(owner.size());
-                std::size_t k = recStart[r], q = ptStart[r];
-                const long long na = sizes[2 * r];
-                for (long long i = 0; i < na + sizes[2 * r + 1]; ++i, ++k) {
-                    const FaceRecord& fr = all[k];
-                    const bool inB = i >= na;
-                    if (inB == half) {
-                        for (long long v = 0; v < fr.nPoints; ++v) {
-                            pm.faceVertices.push_back(static_cast<label>(pm.points.size()));
-                            pm.points.push_back(Vec3{scalar(allPts[q + 3 * v]), scalar(allPts[q + 3 * v + 1]),
-                                                     scalar(allPts[q + 3 * v + 2])});
-                        }
-                        pm.faceOffsets.push_back(static_cast<label>(pm.faceVertices.size()));
-                        pm.owner.push_back(static_cast<label>(owner.size()));
-                        pg.faceAreas.push_back(Vec3{scalar(fr.area[0]), scalar(fr.area[1]), scalar(fr.area[2])});
-                        pg.faceCentres.push_back(
-                            Vec3{scalar(fr.centre[0]), scalar(fr.centre[1]), scalar(fr.centre[2])});
-                        pg.cellCentres.push_back(
-                            Vec3{scalar(fr.cellCentre[0]), scalar(fr.cellCentre[1]), scalar(fr.cellCentre[2])});
-                        pg.cellVolumes.push_back(1);
-                        owner.emplace_back(r, fr.cell);
-                    }
-                    q += static_cast<std::size_t>(3 * fr.nPoints);
-                }
-            }
-        };
-        addFaces(false);
-        const label nA = static_cast<label>(owner.size());
-        addFaces(true);
-        pm.nCells = static_cast<label>(owner.size());
-        Patch a = A, b = B;
-        a.start = 0;
-        a.size = nA;
-        b.start = nA;
-        b.size = pm.nCells - nA;
-        pm.patches = {a, b};
+        info.facesA = gathered.facesA;
+        info.facesB = gathered.facesB;
+        const PolyMesh& pm = gathered.mesh;
+        const MeshGeometry& pg = gathered.geometry;
+        const std::vector<std::pair<int, long long>>& owner = gathered.owner;
+        const std::vector<label>& globalA = gathered.globalA;
+        const std::vector<label>& globalB = gathered.globalB;
+        const label nA = gathered.nA;
         const Couplings pc = buildCouplings(pm, pg);
         std::map<label, label> transformIndex;  // pair's transform -> couplings'
 

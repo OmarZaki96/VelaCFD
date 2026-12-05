@@ -57,10 +57,10 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
-| `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. Counts match OpenFOAM v1912 exactly; the weight sums agree to about 1e-7 (v1912's own sums exceed 1 by up to 7e-7 from its face-intersection round-off). `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches and parallel runs are refused |
-| `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps, each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`. Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Refused: other map methods (v1912's `mapNearest` crashes), coupled patches, parallel runs. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
-| `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); cellPoint interpolation and parallel runs are refused |
-| `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; refused in parallel runs |
+| `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. Counts match OpenFOAM v1912 exactly; the weight sums agree to about 1e-7 (v1912's own sums exceed 1 by up to 7e-7 from its face-intersection round-off). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
+| `mapFields` | `<time>/<mapRegion>/<field>` at write times | volume scalar and vector `fields` mapped onto the mesh in `constant/<mapRegion>/polyMesh`: each cell gets the overlap-volume-weighted average of the cells it overlaps, each patch face the overlap-area-weighted sum over the faces of the patch of the same name (OpenFOAM `mapMethod cellVolumeWeight`, `patchMapMethod faceAreaWeightAMI`, `consistent yes`); `correctedCellVolumeWeight` extrapolates each source value to the overlap centroid with its gradient (scheme `grad(<field>)`; for vectors `grad(U) & dx`, as v1912); patches are written as `calculated`. Needs `system/<mapRegion>/fvSchemes` and `fvSolution`, as v1912. With `consistent no`, `patchMap (<patch here> <region patch> ...)` pairs patches and the region's `cuttingPatches` take the values of their cells; a region patch in neither is refused (v1912 writes uninitialised memory there). Decomposed runs (the region decomposed with `decomposePar -region`, in any decomposition) map each processor's part of the region from the whole of this mesh, gathered on every processor; the region's processor patches take the mapped values of the cells across them, as v1912. Refused: other map methods (v1912's `mapNearest` crashes), coupled patches. Cells with warped faces are cut about their face centres, so they can differ from OpenFOAM by the warp |
+| `thermoCoupleProbes` | `T` file of bead temperatures (other fields: header only) | compressible solvers: a bead (`rho`, `Cp`, `d`, `epsilon`) at each probe point heated by convection from the fluid (Whitaker sphere correlation) and by `radiationField`; heated over one time step in each step where the object executes or writes, as OpenFOAM v1912; the state is stored in `uniform/functionObjects/functionObjectProperties` for restarts. Vela integrates to 1e-13 whatever the `solver`, so results match OpenFOAM to its ODE tolerance; `Tinit` is ignored (as in v1912); in decomposed runs each processor integrates its beads and stores all of them in its own `functionObjectProperties`, as v1912; cellPoint interpolation is refused |
+| `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; in decomposed runs every processor runs every call, as v1912 |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
@@ -628,12 +628,15 @@ from its first step. Other condition types are refused.
   `calculated`) are the cellPoint values at `distance` inside the domain
   along the inward face normal from each face centre, tracked through the
   cells and stopped at the boundary; other patches keep the source field's
-  conditions, as v1912. Serial runs only.
+  conditions, as v1912. In decomposed runs the tracks go on across processor
+  patches.
 - `streamFunction` (`phi`, `result`): the 2-D stream function, a
   `pointScalarField` with the dimensions of `phi` (flux per unit depth):
   zero at the first point of the first boundary face without flux, and
   changing by the flux of each face along the mesh edges, as v1912. Needs
-  a 2-D mesh (an `empty` direction); serial runs only.
+  a 2-D mesh (an `empty` direction); serial runs only (v1912's decomposed
+  result is not a stream function: the processors' values are offset from
+  each other, and the offset varies within a processor).
 
 ## vtkWrite
 
@@ -651,8 +654,11 @@ Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
 vector fields, each sorted by name. In `-postProcess` the time index is
 the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
-the vertex order OpenFOAM uses; polyhedral cells, field name patterns, the
-legacy format and parallel runs are refused.
+the vertex order OpenFOAM uses; polyhedral cells, field name patterns and the
+legacy format are refused. Decomposed runs write the same files as v1912:
+the processors' pieces one after the other (points not merged, `cellID`
+the global cell index, and with `writeIds` a `procID` array), patch point
+values from each processor's own faces.
 
 ## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
 
@@ -689,7 +695,9 @@ legacy format and parallel runs are refused.
   the arithmetic mean over each column of cells extruded from a patch face
   (found by walking to the opposite face of each cell up to the boundary).
   Cells in no column count to the first column, as v1912. Needs a mesh
-  layered from the patches (else refused); serial runs only.
+  layered from the patches (else refused). The values on `zeroGradient` and
+  `kqRWallFunction` patches follow the new cell values. In decomposed runs
+  the columns go on across processor patches.
 - `energyTransport` (`field`, default T, `Cp`, `kappa`, `rhoInf`, `Prt`,
   `phases ()`): solves `rhoCp (ddt(T) + div(phi, T)) - laplacian(kappa +
   rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.
@@ -710,8 +718,10 @@ and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
 `nsided`; values are rounded to single precision (`%12.5e` in ascii).
 Output is identical to v1912's on hexahedral, prismatic and polyhedral
 meshes (pyramids and tetrahedra not checked). Field name patterns, cell
-zones (`selection`), face zones, point data (`nodeValues`), `collateTimes
-false` and parallel runs are refused.
+zones (`selection`), face zones, point data (`nodeValues`) and `collateTimes
+false` are refused. Decomposed runs write the merged mesh as v1912: the
+points of processor 0, then each next processor's new ones, and each
+element type in rank order.
 
 ## regionSizeDistribution
 
@@ -734,8 +744,9 @@ are skipped). A droplet goes in bin `(d - minDiameter)/delta`, truncated
 towards zero, and the bins are written at `(i + 1/2) delta` without
 `minDiameter`, as v1912 does; a droplet outside the bins is an error (v1912
 aborts). The field is looked up, else read from the time directory.
-Output files and fields are identical to v1912's. `isoPlanes`, field name
-patterns, cyclic patches and parallel runs are refused.
+Output files and fields are identical to v1912's, also in decomposed runs
+(regions joined across processor patches). `isoPlanes`, field name
+patterns and cyclic patches are refused.
 
 ## stabilityBlendingFactor
 
@@ -756,7 +767,7 @@ write times (not with `-postProcess`, as in v1912). A quality field that is
 not loaded when the object is made leaves it unused, with v1912's warning.
 Counts and field are identical to v1912's. The face field `result`, which
 only localBlended schemes read, is not made; `switchResiduals`,
-`switchCo` and parallel runs are refused.
+`switchCo` are refused. Decomposed runs count over all processors.
 
 ## writeObjects
 

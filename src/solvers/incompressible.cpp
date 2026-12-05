@@ -561,7 +561,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 using T = std::remove_reference_t<decltype(field.internalToHost()[0])>;
                 (void)sizeof(Field);
                 const auto tmp = makeVolField<std::remove_const_t<T>>(*ctx_, case_.readField(name, t));
-                field.internal().assign(tmp.internalToHost());
+                field.setInternal(tmp.internalToHost());
                 field.boundary().assign(tmp.boundaryToHost());
             };
             if (!setup_.passive) load(*p_, p_->name());

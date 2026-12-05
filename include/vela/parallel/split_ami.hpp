@@ -8,6 +8,7 @@
 // exactly as for a whole pair (buildCouplings), and each process keeps the
 // ghosts of its own faces, filled by an AmiHalo.
 
+#include <utility>
 #include <vector>
 
 #include "vela/mesh/coupling.hpp"
@@ -20,6 +21,20 @@ namespace vela::parallel {
 // Per mesh patch: 1 for the cyclicAMI patches whose pair has faces on more
 // than one process. Collective.
 std::vector<char> splitAmiPatches(const PolyMesh& mesh);
+
+// Both halves of the cyclicAMI pair (pa, pb), pa < pb, gathered from every
+// process as a mesh of their own: one cell per face (at the face's owner
+// cell centre; geometry face areas and centres as on the processes), patch
+// 0 = pa's faces then patch 1 = pb's, each in process order. Collective.
+struct GatheredAmiPair {
+    PolyMesh mesh;
+    MeshGeometry geometry;
+    std::vector<std::pair<int, long long>> owner;  // (process, owner cell) of each face
+    std::vector<label> facesA, facesB;             // faces of each half per process
+    std::vector<label> globalA, globalB;           // first gathered face of each process's half
+    label nA = 0;                                  // faces of pa
+};
+GatheredAmiPair gatherAmiPair(const PolyMesh& mesh, const MeshGeometry& geometry, label pa, label pb);
 
 // Appends the ghosts of the split pairs' local faces to `couplings` (after
 // its current ghosts; built with buildCouplings(mesh, g, split)) and returns

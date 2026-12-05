@@ -398,6 +398,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also with `patchMap` and `cuttingPatches`.
 - `AMIWeights` function object (cyclicAMI weight-sum and neighbour-count
   statistics): counts identical to OpenFOAM v1912, weight sums to 1e-7.
+- `systemCall`, `thermoCoupleProbes`, `vtkWrite`, `ensightWrite`,
+  `AMIWeights`, `mapFields`, `nearWallFields`, `columnAverage`,
+  `regionSizeDistribution` and `stabilityBlendingFactor` in decomposed runs,
+  as OpenFOAM v1912 (the same files as v1912's decomposed run).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -595,6 +599,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Function objects and solvers that set a field's cell values no longer
+  drop its ghost-cell slots (`VolField::setInternal`): with cyclic or
+  processor patches the next ghost update wrote past the end of the array.
+- Decomposed runs write the values of the cells across on processor patches
+  (OpenFOAM's `patchNeighbourField`), not the interpolated face values.
+- `columnAverage`: `kqRWallFunction` patches follow the averaged cell
+  values, as OpenFOAM.
+- Empty ascii field lists (a patch with no faces on a processor) are written
+  `nonuniform 0()`, as OpenFOAM writes them at run time.
+- `vtkWrite` patch point values (`interpolate yes`) used face centres in the
+  solver's face numbering, which differs from the mesh's on processor
+  meshes.
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
