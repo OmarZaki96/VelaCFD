@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Decomposed (`-parallel`) `chtMultiRegionSimpleFoam` and
+  `chtMultiRegionFoam` runs (`decomposePar -allRegions`): solid regions
+  with processor patches, coupled temperature patches that sample the
+  neighbour region across processors. Validated against OpenFOAM v1912's
+  decomposed runs on solid-only cases (2 and 3 processors), the hotRoom
+  air as a fluid region on 4 and the multiRegionHeater tutorial on 2.
 - `constantHeatTransfer` fvOptions in `chtMultiRegionSimpleFoam` and
   `chtMultiRegionFoam` cases: heat exchanged between the cells of two
   regions (solid or fluid) that overlap in space, mapped with exact
@@ -650,6 +656,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluates the patch in its `updateCoeffs()`.
 - The pressure-equation flux correction is zero on `cyclicAMI` faces, as
   OpenFOAM's `ddtCouplingCoeff`.
+- Decomposed runs with a `fixedFluxPressure` patch that only some
+  processors hold (compressible, buoyant and incompressible pressure
+  equations): the processors exchanged halos a different number of times
+  and the run stopped with an MPI error. The pressure's boundary conditions
+  are now corrected once, on every processor.
+- fvOptions selected by `points` in decomposed runs could select a cell on
+  two processors (the point test used the face numbering of the FvMesh,
+  which differs from the polyMesh's next to processor patches).
+
 - `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
   patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
   them. Open-outlet cases with gravity and a compressible gas were off by
