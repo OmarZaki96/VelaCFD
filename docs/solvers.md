@@ -313,10 +313,19 @@ field. VelaCFD numbers new cells, faces and points differently from
 OpenFOAM; the geometry is the same. `tests/solvers/compare_refined.py`
 compares two such runs by cell and face position.
 
+`pimpleFoam` runs refinement with the RAS models `kEpsilon`, `RNGkEpsilon`,
+`kOmega`, `kOmegaSST` and `SpalartAllmaras`, and the LES models
+`Smagorinsky`, `kEqn` and `WALE` with the `cubeRootVol` delta. Turbulence
+fields are mapped like the flow fields, and the mapped `nut` is kept until
+the model's next correction. In the step after a change v1912 takes the
+`kEpsilon` epsilon production as `C1 Cmu k G/nut` rather than
+`C1 G epsilon/k`, and VelaCFD does the same.
+
 Not yet (refused with `[dynamicMesh]`): 2-D meshes (v1912 refines `empty`
 and `wedge` meshes in 3-D), coupled patches, mesh zones, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
-`correctPhi no`, turbulence models (laminar only so far), restarts from a
+`correctPhi no`, other turbulence models (`realizableKE` and the rest) and
+turbulence in `interFoam`, restarts from a
 refined mesh, function objects, and refinement in solvers other than
 `pimpleFoam` and `interFoam`.
 
@@ -807,6 +816,7 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 | cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
+| cavityRefine_kEpsilon, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

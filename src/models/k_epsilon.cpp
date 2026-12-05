@@ -763,13 +763,18 @@ void KEpsilon::correct(bool finalIter) {
     Array<scalar> G(nc);
     // RNG k-epsilon: GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon
     // source directly, so the wall-function G does not reach it.
-    Array<scalar> GbyNu(rng_ ? nc : 0);
+    // After a refinement nut is the mapped field, not Cmu k^2/epsilon: the
+    // momentum and k equations use it, while OpenFOAM's epsilon production
+    // matches C1 Cmu k GbyNu (verified against v1912 on unrefined cells).
+    const bool mappedNut = nutMapped_;
+    nutMapped_ = false;
+    Array<scalar> GbyNu(rng_ || mappedNut ? nc : 0);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
         scalar* g = G.data();
-        scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        scalar* gn = rng_ || mappedNut ? GbyNu.data() : nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar gbn = devTwoSymmDdot(gu[c]);
@@ -794,6 +799,7 @@ void KEpsilon::correct(bool finalIter) {
         const scalar* ei = epsilon_.internal().data();
         const scalar* g = G.data();
         const scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        const scalar* gm = !rng_ && mappedNut ? GbyNu.data() : nullptr;
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -802,6 +808,8 @@ void KEpsilon::correct(bool finalIter) {
                     const scalar eta3 = eta * (eta * eta);
                     const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
                     sup[c] = (C1 - R) * gn[c] * Cmu * ki[c];
+                } else if (gm) {
+                    sup[c] = C1 * gm[c] * Cmu * ki[c];
                 } else {
                     sup[c] = C1 * g[c] * ei[c] / ki[c];
                 }

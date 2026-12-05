@@ -1463,6 +1463,31 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
+# The same with turbulence: kEpsilon and kOmegaSST with the RAS cavity's
+# wall functions on every wall. After an unrefinement nut is the mapped one
+# (not the model's function of k and epsilon) until the model corrects it.
+for m in kEpsilon kOmegaSST; do
+    cs="$WORK/cavityRefine_$m"
+    newCase "$c" "$cs"
+    ras="$TUT/incompressible/pisoFoam/RAS/cavity/0"
+    if [ $m = kEpsilon ]; then turb="k epsilon nut"; else turb="k omega nut"; fi
+    for f in $turb; do
+        cp "$ras/$f" "$cs/0/$f"
+        wf=$(sed -n '/fixedWalls/,/}/p' "$ras/$f" | grep -E 'type|value' | tr -s ' ' | tr '\n' ' ')
+        bc "$cs" "$f" frontAndBack "$wf"
+    done
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType RAS;\nRAS { RASModel %s; turbulence on; printCoeffs on; }\n' \
+        $m > "$cs/constant/turbulenceProperties"
+    for f in k epsilon omega; do fd -entry "divSchemes/div(phi,$f)" -add "Gauss upwind" "$cs/system/fvSchemes"; done
+    fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+    fd -entry 'solvers/"(k|epsilon|omega).*"' -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' \
+        "$cs/system/fvSolution"
+    cases+=("cavityRefine_$m pimpleFoam velaPimple 0.1 U p phi Uf $turb cellLevel")
+    tolerance[cavityRefine_$m]=1e-10
+    # omega reaches 3e5 at the walls: its round-off is ~5e-10 relative
+    [ "$m" = kOmegaSST ] && tolerance[cavityRefine_$m]=1e-9
+    refined[cavityRefine_$m]=1
+done
 
 # --- run and compare -----------------------------------------------------------
 fail=0

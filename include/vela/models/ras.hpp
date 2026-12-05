@@ -177,6 +177,9 @@ public:
 protected:
     io::FieldData nutData_;
     fv::volScalarField nut_;
+    // nut was mapped onto a refined mesh (validateMapped) and is not yet
+    // the model's own function of k, epsilon, ... (until the next correct).
+    bool nutMapped_ = false;
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
