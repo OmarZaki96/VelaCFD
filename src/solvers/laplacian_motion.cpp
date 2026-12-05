@@ -250,8 +250,8 @@ private:
 template <class T>
 class LaplacianMotionImpl : public LaplacianMotion {
 public:
-    LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c, const std::string& startTime,
-                        const io::Dictionary& coeffs, int component);
+    LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const std::vector<Vec3>& points0,
+                        const io::Case& c, const std::string& startTime, const io::Dictionary& coeffs, int component);
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
@@ -287,7 +287,8 @@ private:
 };
 
 template <class T>
-LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c,
+LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                            const std::vector<Vec3>& points0, const io::Case& c,
                                             const std::string& startTime, const io::Dictionary& coeffs, int component)
     : ctx_(ctx), cmpt_(component), twoD_(mesh) {
     if constexpr (kVector) {
@@ -295,7 +296,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         cellName_ = "cellDisplacement";
         pointName_ = "pointDisplacement";
         schemeField_ = "cellDisplacement";
-        points0_ = mesh.points;
+        points0_ = points0;
     } else {
         solverName_ = "velocityComponentLaplacian";
         cellName_ = std::string("cellMotionU") + kCmptNames[cmpt_];
@@ -372,8 +373,19 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         specs[i].type = pp.fixed() ? "fixedValue" : pp.type == "slip" ? "slip" : "zeroGradient";
         if (pp.fixed()) specs[i].value.assign(static_cast<std::size_t>(patches[i].size), T{});
     }
-    cellMotion_ = std::make_unique<fv::VolField<T>>(ctx, cellName_,
-                                                    std::vector<T>(static_cast<std::size_t>(ctx.nCells()), T{}), specs);
+    // The cell field: its values at the start time if written (the solver's
+    // initial guess), else zero.
+    std::vector<T> cells(static_cast<std::size_t>(ctx.nCells()), T{});
+    if (c.hasField(cellName_, startTime)) {
+        const io::FieldData cd = c.readField(cellName_, startTime);
+        if (cd.nComponents != (kVector ? 3 : 1)) {
+            throw std::runtime_error(startTime + "/" + cellName_ + ": expected a " +
+                                     (kVector ? "volVectorField" : "volScalarField"));
+        }
+        const std::vector<double> v = cd.internalValues(cells.size());
+        for (std::size_t i = 0; i < cells.size(); ++i) cells[i] = fromDoubles<T>(v, i);
+    }
+    cellMotion_ = std::make_unique<fv::VolField<T>>(ctx, cellName_, std::move(cells), specs);
 }
 
 template <class T>
@@ -647,12 +659,14 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
 
 }  // namespace
 
-std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh, const io::Case& c,
+std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                      const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     if (motion.solver() == "displacementLaplacian") {
-        return std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, c, startTime, motion.coeffs(), -1);
+        return std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1);
     }
-    return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, c, startTime, motion.coeffs(), motion.component());
+    return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, points0, c, startTime, motion.coeffs(),
+                                                         motion.component());
 }
 
 }  // namespace vela::solvers

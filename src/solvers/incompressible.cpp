@@ -230,7 +230,23 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
+    double restartDt = 0, restartDt0 = 0;
+    {
+        const std::string tf = case_.dataDir() + "/" + t0.name + "/uniform/time";
+        if (io::fileExists(tf)) {
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary d = io::readDictionary(tf, po);
+            d.readIfPresent("deltaT", restartDt);
+            d.readIfPresent("deltaT0", restartDt0);
+        }
+    }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+    // With adjustTimeStep, OpenFOAM continues from the written time step
+    // (a fixed time step comes from controlDict, as edited).
+    if (control.adjustTimeStep && restartDt > 0) {
+        time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
+    }
     startTimeName_ = t0.name;
     startTimeValue_ = t0.value;
 

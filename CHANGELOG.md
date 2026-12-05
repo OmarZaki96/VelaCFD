@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mesh-motion diffusivities `inverseVolume`, `quadratic` and `exponential`
   (around any other diffusivity), validated against OpenFOAM v1912 on
   movingCone (to 5e-9).
+- Restarting moving-mesh `pimpleFoam` runs (solidBody and the Laplacian
+  solvers) from a written time: points, `Uf` and the motion fields are
+  read back. Validated against v1912 restarts of movingCone (both Laplacian
+  solvers, to 5e-9) and mixerVesselAMI2D (to 1e-11).
 
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with
@@ -601,6 +605,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
+- Restarts with `adjustTimeStep` continue from the time step written in
+  `<time>/uniform/time`, as OpenFOAM does, instead of controlDict's
+  `deltaT`.
 - Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
   corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
   values before re-evaluating them, as OpenFOAM does, so a mapped patch

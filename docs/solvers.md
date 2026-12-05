@@ -217,9 +217,9 @@ residual tiny from the first iteration, in OpenFOAM too, so give the
 `inverseVolume (patches)`, one over the cell volume interpolated linearly
 to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
 `exponential <alpha> <diffusivity>` (exp(-alpha/diffusivity)), e.g.
-`quadratic inverseDistance (movingWall)`. A restart
-from a later time, `moveMeshOuterCorrectors`, `frozenPointsZone` and
-`fvOptions` are refused with the Laplacian solvers for now.
+`quadratic inverseDistance (movingWall)`. `moveMeshOuterCorrectors`,
+`frozenPointsZone` and `fvOptions` are refused with the Laplacian solvers
+for now.
 
 Turbulence: `kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and
 `kOmegaSST` follow the mesh: the wall-function near-wall distances and the
@@ -228,14 +228,19 @@ epsilon sources uses the absolute flux. The other models (low-Re, LES,
 DES, SAS, Spalart-Allmaras, transition) are refused on a moving mesh for now.
 
 The moved points are written to `<time>/polyMesh/points` and the mesh flux
-to `<time>/meshPhi`.
+to `<time>/meshPhi`. A run restarts from a written time as OpenFOAM's does:
+the points from `<time>/polyMesh/points` (displacements stay relative to
+`constant/polyMesh/points`), `Uf`, the point motion field and, as the
+solver's initial guess, the cell motion field; with `adjustTimeStep` the
+time step continues from `<time>/uniform/time` (this holds for every
+solver).
 
 Not yet: the turbulence models listed above as refused,
 the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
 time schemes, MRF zones, `cyclicACMI` patches and decomposed runs on a moving
-mesh, restarting from a written `Uf`, and moving meshes in solvers other than
+mesh, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 
 ## Turbulence models

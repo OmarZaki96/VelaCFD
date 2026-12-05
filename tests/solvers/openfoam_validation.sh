@@ -1134,6 +1134,29 @@ movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWal
 movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
 movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
 
+# Restarts of moving-mesh runs: OpenFOAM runs the base case to the middle
+# time here, then both codes continue from what it wrote there (points,
+# the point and cell motion fields, Uf, and with adjustTimeStep the time
+# step in uniform/time) to the end.
+restartGate() {  # name base-case middle-time end-time fields...
+    local n=$1 c=$WORK/$1 base=$WORK/$2 mid=$3 end=$4; shift 4
+    rm -rf "$c" && cp -r "$base" "$c"
+    if [ ! -f "$c/constant/polyMesh/owner" ]; then (cd "$c" && blockMesh > log.blockMesh 2>&1); fi
+    fd -entry endTime -set "$mid" "$c/system/controlDict"
+    (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    rm -rf "$c/0"
+    fd -entry endTime -set "$end" "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    cases+=("$n pimpleFoam velaPimple $end U p phi meshPhi $*")
+    tolerance[$n]=1e-8
+}
+fd -entry writeInterval -set 10 "$WORK/movingCone/system/controlDict"
+fd -entry writeInterval -set 10 "$WORK/movingConeDisplacement/system/controlDict"
+restartGate movingConeRestart movingCone 5e-5 0.0001 cellMotionUx pointMotionUx
+restartGate movingConeDisplacementRestart movingConeDisplacement 5e-5 0.0001 cellDisplacement pointDisplacement
+restartGate mixerVesselAMI2DRestart mixerVesselAMI2D 0.05 0.1
+tolerance[mixerVesselAMI2DRestart]=1e-9
+
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
 # that the comparison runs on a developed, non-uniform flow: 10 steps.
