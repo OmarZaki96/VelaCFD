@@ -639,6 +639,33 @@ else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# Decomposed (2 processors): every processor runs every call (as v1912;
+# the order between processors varies, so the lines are compared sorted).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    c="$WORK/cavitySystemCall"
+    p="${c}Parallel"
+    rm -rf "$p" && mkdir "$p" && cp -r "$c"/{0,constant,system} "$p/"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+        > "$p/system/decomposeParDict"
+    (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "cavitySystemCallParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "cavitySystemCallParallel: pimpleFoam -parallel failed"; exit 1; }
+    echo "== cavity systemCall (2 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        if [ -f "$p/calls.txt" ] || [ -f "${p}_vela/calls.txt" ]; then
+            if cmp -s <(sort "$p/calls.txt") <(sort "${p}_vela/calls.txt"); then echo "  calls.txt: OK"; else
+                echo "  calls.txt differs  FAILED"; fail=1; fi
+        else
+            echo "  no calls (run as root, as v1912): OK"
+        fi
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
+fi
+
 # --- cavity mapFields: p and U mapped (faceAreaWeightAMI on the patches)
 # onto two other meshes of the cavity: cellVolumeWeight onto a coarse mesh
 # of four skewed blocks, correctedCellVolumeWeight (gradient extrapolation
@@ -702,7 +729,6 @@ if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
 else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
-
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
 # not round).
@@ -1201,6 +1227,31 @@ PY
             echo "  vela failed"; tail "$a/log.vela"; fail=1
         fi
     done
+    # Decomposed (2 processors): each processor integrates its own beads and
+    # stores all of them in its functionObjectProperties.
+    if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+        MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+        [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+        p="$WORK/rhoCavityThermoCoupleParallel"
+        rm -rf "$p" "${p}_vela" && mkdir "$p" && cp -r "$c"/{0,constant,system} "$p/" && rm -rf "$p/postProcessing"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+            > "$p/system/decomposeParDict"
+        (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "rhoCavityThermoCoupleParallel: decomposePar failed"; exit 1; }
+        cp -r "$p" "${p}_vela"
+        (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" rhoPimpleFoam -parallel > log.rhoPimpleFoam 2>&1) ||
+            { echo "rhoCavityThermoCoupleParallel: rhoPimpleFoam -parallel failed"; tail "$p/log.rhoPimpleFoam"; exit 1; }
+        echo "== rhoCavityThermoCouple (2 processors)"
+        if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+            python3 "$HERE/compare_postprocessing.py" "${p}_vela" "$p" 1e-9 || fail=1
+            for q in 0 1; do
+                [ "$(grep Tc "${p}_vela/processor$q/0.002/uniform/functionObjects/functionObjectProperties")" = \
+                    "$(grep Tc "$p/processor$q/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+                    { echo "  processor$q: stored bead temperatures differ at 0.002"; fail=1; }
+            done
+        else
+            echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+        fi
+    fi
     # Must-fail control: the bead Cp x 1.001.
     if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
         python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-9 > "${v}_control/compare.txt"; then

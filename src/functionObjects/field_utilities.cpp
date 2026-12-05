@@ -803,7 +803,7 @@ void Histogram::write() {
 
 SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": systemCall in parallel runs");
+    // Decomposed runs: every processor runs the calls, as OpenFOAM v1912.
     dict.readIfPresent("executeCalls", executeCalls_);
     dict.readIfPresent("writeCalls", writeCalls_);
     dict.readIfPresent("endCalls", endCalls_);

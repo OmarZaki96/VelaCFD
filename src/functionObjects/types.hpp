@@ -250,6 +250,7 @@ protected:
 
 private:
     void advance();
+    void syncTc();
     double rho_ = 0, Cp_ = 0, d_ = 0, epsilon_ = 0;
     std::string radiationField_;
     std::vector<double> Tc_;
