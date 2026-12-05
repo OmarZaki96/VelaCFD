@@ -41,7 +41,10 @@ jobs:
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_SINGLE_PRECISION=$SP \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
       - name: Build
-        run: cmake --build build -j
+        # One compile per core: an unbounded -j starts every translation
+        # unit at once and runs the 16 GB runner out of memory (the runner
+        # is then shut down).
+        run: cmake --build build -j "$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
@@ -104,7 +107,7 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build -j
+          cmake --build build -j "$(nproc)"
       - name: Compatibility checks
         run: |
           source /usr/share/openfoam/etc/bashrc || true

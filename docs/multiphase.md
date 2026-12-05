@@ -96,14 +96,28 @@ its source.
   `tests/parallel/parallel_validation.sh` (damBreak, RAS damBreak and
   capillaryRise on 3 and 4 processes, ~2e-8 from OpenFOAM and ~1e-11 from
   VelaCFD's serial run).
+- **Moving meshes** (`constant/dynamicMeshDict` with
+  `dynamicMotionSolverFvMesh`: `solidBody`, `displacementLaplacian`,
+  `velocityComponentLaplacian`), as interFoam does it: the mesh moves at the
+  first outer corrector (every one with `moveMeshOuterCorrectors`), `gh` and
+  `ghf` follow the cell and face centres, and with `correctPhi` (on by
+  default) the flux is rebuilt from `Uf` and corrected with the stored
+  `rAU` (1 before the first pressure corrector), then made relative to the
+  mesh motion. MULES and the alpha and momentum time derivatives use the
+  old cell volumes, the flux correction uses the old face velocity `Uf`
+  through the current faces, and `movingWallVelocity` walls carry the mesh
+  flux. Alpha sub-cycling works on a moving mesh (each sub-cycle with the
+  step's old and new cell volumes, as interFoam). Euler time stepping
+  only; local time stepping is refused on a moving mesh.
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.
 
 ## Refused (with an error, or with -strict)
 
-- `temperatureDependentAlphaContactAngle`, waves, mesh motion and adaptive
-  refinement.
+- `temperatureDependentAlphaContactAngle`, waves and adaptive refinement.
+- Mesh motion with local time stepping or a ddt scheme other than Euler, and mesh motion in compressibleInterFoam,
+  multiphaseInterFoam and interPhaseChangeFoam.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
   within a few steps on its own MRF tutorial (`mixerVessel2D`), even with a
   non-rotating rotor wall, so there is no reference to validate against.
@@ -136,6 +150,11 @@ variants of it, and the capillaryRise tutorial:
 | damBreakRAS | RAS tutorial (kEpsilon, wall functions), fixed time step 0.002 | 0.1 | ~1e-8 |
 | damBreakKOmegaSST | the same with kOmegaSST | 0.1 | ~2e-8 |
 | damBreakRASLTS | RAS tutorial with localEuler (k and epsilon on the local time step), 15 steps | 15 | ~4e-9 |
+| damBreakShaken | closed tank (noSlip lid, pRefPoint) shaken by oscillatingLinearMotion; meshPhi and Uf compared too | 0.05 | ~2e-8 |
+| damBreakStretched | displacementLaplacian: open tank without the obstacle, right wall moving out at 0.2 m/s | 0.05 | ~1.4e-8 |
+| damBreakStretchedRAS | the same with the RAS tutorial's kEpsilon | 0.05 | ~1e-8 |
+| sloshingTank2D | tutorial: solidBody SDA, 3 alpha sub-cycles, correctPhi off (with the v1912 reconstruct defect emulated) | 0.5 | ~1e-11 |
+| testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 | capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
 | capillaryRiseDynamic | dynamicAlphaContactAngle (theta0 45, thetaA 70, thetaR 20, uTheta 0.1), ~140 steps | 0.0009 | ~4e-12 |
@@ -156,6 +175,19 @@ same determinism checks).
 
 On Ubuntu's v1912 package, `interFoam` aborts in `dictionary::digest()`. The
 script builds a one-function `LD_PRELOAD` shim to work around this.
+
+The moving-mesh gates keep the cells rectangles on purpose. Where a
+deforming mesh turns the cells, the Debian v1912 build's
+`tmp<symmTensorField> & tmp<vectorField>` defect (see
+[solvers.md](solvers.md)) corrupts `fvc::reconstruct` in every odd cell,
+so its `U` is wrong there, and on the damBreak mesh with a sliding lid its
+interFoam diverges within ten steps. `VELA_EMULATE_V1912_ALIASING=odd` (or `1`)
+repeats the defect in Vela's `fvc::reconstruct` (validation only): with it,
+a 4x4 sheared box matches v1912 to 2e-15 and the sliding-lid damBreak
+diverges the same way. Vela's exact reconstruct stays stable on it.
+Whether the defect hits the odd or the even cells depends on the build's
+memory alignment (`=even` for the sloshingTank2D tutorial), so the tutorial
+gates try both and print the one that matches.
 
 ## compressibleInterFoam cases
 

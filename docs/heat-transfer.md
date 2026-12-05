@@ -119,16 +119,39 @@ sootModel       none;
 - **Written fields**: `G`, `a` and the radiative wall heat flux
   `qr = -gammaRad snGrad(G)`; the `wallHeatFlux` function object
   subtracts `qr`.
+- **fvDOM** (finite-volume discrete ordinates, `fvDOMCoeffs { nPhi;
+  nTheta; tolerance; maxIter; }`): `4 nPhi nTheta` rays on 3-D meshes, or
+  `4 nPhi` rays in the x-y plane on 2-D meshes (empty z). Ray `i` with
+  direction `d`, averaged direction `dAve` and solid angle `omega` solves
+  `div(Ji, I) + a omega I = omega/pi (a sigma T^4 + E/4)`, `Ji = dAve.Sf`,
+  with the divergence scheme `div(Ji,Ii_h)`, the solver `Ii` and the
+  equation relaxation of its field `ILambda_<i>_0`. A sweep solves every
+  ray in turn; a ray whose initial residual times `omega/max(omega)` is
+  below `tolerance` is not solved again in that call, and the sweeps stop
+  when all are below it or after `maxIter`. `G` is the sum of `omega I`.
+  The rays start from `ILambda_<i>_0` in the start time, or `IDefault`.
+- **greyDiffusiveRadiation** walls (emissivity from
+  `boundaryRadiationProperties`): rays entering the domain take `((1 - e)
+  Ir + e sigma Tw^4)/pi`, where `Ir` sums `I n.dAve` over the rays leaving
+  through the face with their current values; rays leaving it are
+  zero-gradient. `qr`, `qin` (and `qem`) sum `I n.dAve` over the rays with
+  the wall values from before each ray's solve, as v1912.
+- **fvDOM energy source**: as P1 with `Rp = 4 a sigma`: v1912's fvDOM uses
+  the absorptivity for emission too and ignores `emissivity`. Before the
+  first radiation solve (also after a restart) only `-E` remains.
+- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_0`.
 
-Other radiation models (`fvDOM`, `viewFactor`, `opaqueSolid`, `solarLoad`),
-absorption/emission models, scatter and soot models are refused by name,
+Other radiation models (`viewFactor`, `opaqueSolid`, `solarLoad`), fvDOM's
+`useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
+direction is not z, absorption/emission models, scatter and soot models
+are refused by name,
 and so is radiation in the Boussinesq solvers (which have none in
 OpenFOAM either).
 
 ## Not supported yet
 
-- Radiation models other than P1 (see [above](#radiation)), so the
-  thermocoupleTestCase and simpleCarSolarPanel tutorials do not run.
+- Radiation models other than P1 and fvDOM (see [above](#radiation)), so
+  the simpleCarSolarPanel and solarBeamWithTrees tutorials do not run.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 - Fluid regions of multi-region (CHT) cases (solid regions run, see
@@ -148,6 +171,12 @@ a hotRoom with P1, emission, a fixed-temperature ceiling, `solverFreq 2`
 and two outer correctors) also compare `G` and `qr` on every wall, with
 the absorption coefficient changed by 0.1% as their control, and a
 `wallHeatFlux` run checks the subtraction of `qr` (control: `qr none`).
+Four fvDOM cases compare `G`, several rays and `qr`: the
+hotRadiationRoomFvDOM tutorial (coarsened), a variant with 32 rays, grey
+walls, emission and at most 3 sweeps, the thermocoupleTestCase tutorial
+(transient, continued from OpenFOAM's t = 0.2 so the rays restart from
+their files) and the same on a 2-D mesh; they agree to about 1e-11 (rays
+1e-15 after one step).
 
 The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
 pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour
