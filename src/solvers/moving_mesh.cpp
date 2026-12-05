@@ -82,9 +82,12 @@ void IncompressibleSolver::setupMeshMotion() {
         meshPhiHost_ = m.values().toHost();
         meshPhi_.assign(meshPhiHost_);
     }
-    // createUfIfPresent.H: Uf from the file, else interpolate(U).
+    // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
+    // compressible solvers create rhoUf themselves.)
     Uf_ = Array<Vec3>(ctx_->nFaces());
-    if (case_.hasField("Uf", startTimeName_)) {
+    if (momentumUf_) {
+        // filled by the solver
+    } else if (case_.hasField("Uf", startTimeName_)) {
         Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
@@ -178,7 +181,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // evaluated with this absolute flux.
         U.correctFixedValueBoundaries();
         correctPhiAfterMotion();
-        makeRelative(*phi_);
+        makeFluxRelative(*phi_);
     }
 }
 
@@ -241,6 +244,27 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         }
     }
     continuityErrors();
+}
+
+void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
+    if (!meshMoving()) return;
+    fv::surfaceScalarField mp(*ctx_, "meshPhi");
+    mp.values() = meshPhi_.clone();
+    data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    if (momentumUf_)
+        data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
+    else
+        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+    if (laplacianMotion_)
+        for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+}
+
+void IncompressibleSolver::writeMovedPoints() const {
+    if (!meshMoving()) return;
+    // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
+    const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
+    io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
+                    case_.control().writeOptions());
 }
 
 void IncompressibleSolver::correctUf() {

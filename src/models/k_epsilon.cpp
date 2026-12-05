@@ -149,7 +149,7 @@ fv::volScalarField EddyViscosity::divU() const {
         parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = ph[f] + m[f]; });
         return fv::fvc::div(phiAbs);
     }
-    // fvc::div(phi/fvc::interpolate(rho))
+    // fvc::div(fvc::absolute(phi/fvc::interpolate(rho), U))
     const fv::FvContext& ctx = nut_.context();
     const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho);
     fv::surfaceScalarField phiv(ctx, "phiv", scalar(0));
@@ -158,6 +158,7 @@ fv::volScalarField EddyViscosity::divU() const {
     const scalar* rf = rhof.values().data();
     scalar* o = phiv.values().data();
     parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / rf[f] : scalar(0); });
+    if (const scalar* m = svc_.meshPhi()) parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] += m[f]; });
     return fv::fvc::div(phiv);
 }
 

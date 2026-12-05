@@ -327,11 +327,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
         if (orgMotion || (type != "staticFvMesh" && !(movingMesh && type == "dynamicMotionSolverFvMesh")))
-            refuse("dynamicMesh", "constant/dynamicMeshDict selects a moving or changing mesh (" +
-                                      (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
-                                      (movingMesh || type != "dynamicMotionSolverFvMesh"
-                                           ? std::string("this kind of dynamic mesh is not supported yet")
-                                           : std::string("only pimpleFoam (velaPimple) moves meshes so far")));
+            refuse("dynamicMesh",
+                   "constant/dynamicMeshDict selects a moving or changing mesh (" +
+                       (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
+                       (movingMesh || type != "dynamicMotionSolverFvMesh"
+                            ? std::string("this kind of dynamic mesh is not supported yet")
+                            : std::string("only pimpleFoam, interFoam and rhoPimpleFoam move meshes so far")));
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");
