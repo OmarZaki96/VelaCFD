@@ -25,10 +25,30 @@ ChemistrySettings readChemistrySettings(const io::Case& c) {
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
     if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
-    if (model != "laminar") io::refuse("combustionModel", cp + ": combustionModel " + model + " is not supported yet");
-    if (const io::Dictionary* lc = comb.findDict("laminarCoeffs")) {
-        if (!lc->getOrDefault<bool>("integrateReactionRate", true))
-            io::refuse("combustionModel", cp + ": laminar integrateReactionRate false is not supported yet");
+    if (model != "laminar" && model != "PaSR" && model != "EDC")
+        io::refuse("combustionModel", cp + ": combustionModel " + model + " is not supported yet (laminar, PaSR, EDC)");
+    s.combustionModel = model;
+    static const io::Dictionary empty;
+    const io::Dictionary* cd = comb.findDict(model + "Coeffs");
+    const io::Dictionary& coeffs = cd ? *cd : empty;
+    if (model != "EDC" && !coeffs.getOrDefault<bool>("integrateReactionRate", true))
+        io::refuse("combustionModel", cp + ": " + model + " integrateReactionRate false is not supported yet");
+    if (model == "PaSR") s.Cmix = static_cast<scalar>(coeffs.get<double>("Cmix"));
+    if (model == "EDC") {
+        const std::string v = coeffs.getOrDefault<std::string>("version", "v2005");
+        const char* names[] = {"v1981", "v1996", "v2005", "v2016"};
+        const scalar e1[] = {3, 2, 2, 2}, e2[] = {3, 3, 2, 2};
+        s.edcVersion = -1;
+        for (int k = 0; k < 4; ++k)
+            if (v == names[k]) s.edcVersion = k;
+        if (s.edcVersion < 0)
+            throw std::runtime_error(cp + ": EDC version " + v + " is not one of v1981, v1996, v2005, v2016");
+        s.C1 = static_cast<scalar>(coeffs.getOrDefault<double>("C1", 0.05774));
+        s.C2 = static_cast<scalar>(coeffs.getOrDefault<double>("C2", 0.5));
+        s.Cgamma = static_cast<scalar>(coeffs.getOrDefault<double>("Cgamma", 2.1377));
+        s.Ctau = static_cast<scalar>(coeffs.getOrDefault<double>("Ctau", 0.4083));
+        s.exp1 = static_cast<scalar>(coeffs.getOrDefault<double>("exp1", e1[s.edcVersion]));
+        s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
     const std::string ch = c.constantDir() + "/chemistryProperties";
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
@@ -1129,7 +1149,11 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     failed_ = Array<int>(1);
 }
 
-void Chemistry::solve(scalar deltaT) {
+void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
+
+void Chemistry::solve(const scalar* deltaTCells) { solveImpl(0, deltaTCells); }
+
+void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
     const FluidThermo::MixtureView mv = thermo_.mixtureView();
     const int n = nSpecie_;
@@ -1179,6 +1203,7 @@ void Chemistry::solve(scalar deltaT) {
         parallel_for(
             count, VELA_LAMBDA(label t) {
                 const label cell = base + t;
+                const scalar deltaT = deltaTCells ? deltaTCells[cell] : deltaTUniform;
 #if defined(VELA_ENABLE_CUDA)
                 const label stride = chunk;
                 scalar* w0 = work + t;
@@ -1269,6 +1294,61 @@ void Chemistry::solve(scalar deltaT) {
                                  " did not reach the end of the time "
                                  "step within maxSteps " +
                                  std::to_string(s.maxSteps) + " steps in some cell");
+}
+
+void Chemistry::tc(scalar* out) const {
+    const label nc = nCells_;
+    if (!settings_.on) {
+        parallel_for(nc, VELA_LAMBDA(label c) { out[c] = kSmall; });
+        return;
+    }
+    const FluidThermo::MixtureView mv = thermo_.mixtureView();
+    const int n = nSpecie_;
+    MechView m{reactions_.data(),
+               static_cast<int>(reactions_.size()),
+               efficiencies_.data(),
+               mv.species,
+               n,
+               static_cast<scalar>(universalGasConstant())};
+    const scalar* const* Y = mv.Yc;
+    const scalar* Tc = thermo_.T().internal().data();
+    const scalar* pc = thermo_.p().internal().data();
+    const scalar* psi = thermo_.psi().internal().data();
+    const scalar* rhoT = thermo_.rhoField() ? thermo_.rhoField()->internal().data() : nullptr;
+    // One concentration vector per cell in the work buffer.
+    const label chunk = std::max<label>(
+        1, std::min<label>(nc, static_cast<label>((std::size_t(256) << 20) / (sizeof(scalar) * std::size_t(n)))));
+    Array<scalar> work(chunk * n);
+    scalar* w = work.data();
+    for (label base = 0; base < nc; base += chunk) {
+        const label count = std::min<label>(chunk, nc - base);
+        parallel_for(
+            count, VELA_LAMBDA(label t) {
+                const label cell = base + t;
+#if defined(VELA_ENABLE_CUDA)
+                SV c{w + t, chunk};
+#else
+                SV c{w + t * n, 1};
+#endif
+                const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
+                const scalar Ti = Tc[cell];
+                scalar cSum = 0;
+                for (int i = 0; i < n; ++i) {
+                    c[i] = rhoi * Y[i][cell] / m.sp[i].W;
+                    cSum += c[i];
+                }
+                scalar sum = kSmall;
+                for (int r = 0; r < m.nR; ++r) {
+                    const ReactionData& R = m.R[r];
+                    scalar pf, pr;
+                    int lRef, rRef;
+                    reactionOmega(m, R, c, Ti, pf, lRef, pr, rRef);
+                    const scalar cf = maxS(c[lRef], scalar(0));
+                    for (int s = 0; s < R.nr; ++s) sum += R.rhs[s].stoich * pf * cf;
+                }
+                out[cell] = m.nR * cSum / sum;
+            });
+    }
 }
 
 void Chemistry::Qdot(scalar* out) const {

@@ -41,11 +41,16 @@ public:
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
-    // eqn == rate (per cell): source += V*rate.
-    void addRate(fv::fvScalarMatrix& eqn, const scalar* rate) const;
+    // eqn == rate (per cell): source += V*rate (times kappa when given).
+    void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
+    // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
+    void correctReaction();
 
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
+    thermo::ChemistrySettings chem_;
+    // PaSR / EDC: the reacting fraction kappa ("<model>:kappa", written).
+    std::unique_ptr<fv::volScalarField> kappa_;
     Array<scalar> mvWeights_;
     std::unique_ptr<fv::volScalarField> Qdot_;
     io::FieldData QdotData_;

@@ -19,6 +19,8 @@
 #     reactions) with the ODE chemistry solvers;
 #   - counterFlowFlame2DRhoReacting: the chemistry case as rhoReactingFoam
 #     (heRhoThermo), to 0.1 s;
+#   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
+#     the chemistry and a turbulent combustion model, to 20 ms;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
 #     rho*nut in the species, alphat in the energy), to 1 ms.
 # The limitedLinear case solves Yi, U and h without a preconditioner and
@@ -200,6 +202,23 @@ fd -entry boundaryField/fuel -set "{ type calculated; value uniform 0; }" "$c/0/
 fd -entry boundaryField/air -set "{ type calculated; value uniform 0; }" "$c/0/alphat"
 cases+=("counterFlowFlame2DKEpsilon 0.001 $FIELDS k epsilon nut alphat")
 tolerance[counterFlowFlame2DKEpsilon]=1e-8
+
+# Turbulent combustion models on the kEpsilon case with the chemistry on,
+# to 20 ms (ignition in the mixing layer): PaSR (Cmix 1), EDC v2005 and
+# EDC v2016 (which also uses the chemical time scale tc). The reacting
+# fraction kappa is compared too.
+for m in PaSR EDCv2005 EDCv2016; do
+    c="$WORK/counterFlowFlame2D$m"
+    newCase "$WORK/counterFlowFlame2DKEpsilon" "$c"
+    fd -entry chemistry -set on "$c/constant/chemistryProperties"
+    endTime "$c" 0.02
+    model=${m%v20*}
+    if [ "$model" = PaSR ]; then coeffs="{ Cmix 1; }"; else coeffs="{ version ${m#EDC}; }"; fi
+    fd -entry combustionModel -set "$model" "$c/constant/combustionProperties"
+    fd -entry "${model}Coeffs" -set "$coeffs" "$c/constant/combustionProperties"
+    cases+=("counterFlowFlame2D$m 0.02 $FIELDS k epsilon $model<psiReactionThermo>:kappa")
+    tolerance[counterFlowFlame2D$m]=1e-7
+done
 
 # --- run and compare -----------------------------------------------------------
 fail=0

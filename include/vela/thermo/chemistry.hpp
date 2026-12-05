@@ -73,6 +73,12 @@ struct Mechanism {
 // constant/chemistryProperties.
 struct ChemistrySettings {
     bool on = false;
+    // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
+    std::string combustionModel;
+    scalar Cmix = 0;  // PaSR
+    // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
+    int edcVersion = 2;
+    scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
     std::string solver;     // EulerImplicit or ode
     std::string odeSolver;  // ode: seulex or Rosenbrock34
     scalar deltaTChemIni = 0;
@@ -106,6 +112,14 @@ public:
     // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
     // thermo. Fills the reaction rates.
     void solve(scalar deltaT);
+    // The same with a time span per cell (EDC: the residence time of the
+    // fine structures).
+    void solve(const scalar* deltaTCells);
+    // Chemical time scale per cell (StandardChemistryModel::tc): nReaction
+    // sum(c) / sum over reactions and products of stoich pf cf; SMALL
+    // without chemistry.
+    void tc(scalar* out) const;
+    bool on() const { return settings_.on; }
     // Reaction rate of specie i [kg/m^3/s], one value per cell.
     const scalar* RR(label i) const { return RR_.data() + static_cast<std::size_t>(i) * nCells_; }
     // Qdot = -sum_i Hc_i RR_i [W/m^3], per cell.
@@ -113,6 +127,7 @@ public:
     label nReactions() const { return static_cast<label>(reactions_.size()); }
 
 private:
+    void solveImpl(scalar deltaT, const scalar* deltaTCells);
     const fv::FvContext& ctx_;
     const FluidThermo& thermo_;
     ChemistrySettings settings_;

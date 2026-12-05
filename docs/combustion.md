@@ -47,8 +47,24 @@ face mixture minus that of the cell's mixture at the face temperature).
 ## Chemistry
 
 `constant/combustionProperties`: `combustionModel laminar` (with
-`integrateReactionRate yes`, the default), or `none` / `active false` for
-no reactions. `constant/chemistryProperties`:
+`integrateReactionRate yes`, the default), `PaSR` or `EDC`, or `none` /
+`active false` for no reactions.
+
+- `PaSR` (`PaSRCoeffs`: `Cmix`): the laminar rates times the reacting
+  fraction `kappa = tc/(tc + tk)`, `tk = Cmix sqrt(muEff/(rho epsilon))`,
+  with the chemical time scale `tc` of the chemistry model.
+- `EDC` (`EDCCoeffs`: `version` v1981, v1996, v2005 (default) or v2016,
+  `C1`, `C2`, `Cgamma`, `Ctau`, `exp1`, `exp2`): the chemistry is
+  integrated over the fine-structure residence time `tauStar` of each
+  cell, and the rates are scaled by `kappa` from the fine-structure length
+  fraction `gammaL`; v2016 makes `Ctau` and `Cgamma` depend on the
+  Damköhler and turbulence Reynolds numbers.
+
+Both need a turbulence model with `k` and `epsilon` fields (the kEpsilon
+family) and write `kappa` as `<model><psiReactionThermo>:kappa`
+(`rhoReactionThermo` for rhoReactingFoam), as OpenFOAM does. `rho` in
+their formulas is the solver's density, as OpenFOAM's
+`combustionModel::rho()`. `constant/chemistryProperties`:
 
 | Entry | Supported |
 |---|---|
@@ -126,8 +142,8 @@ energy, face by face, and blends linear and upwind weights.
 
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
-(rodas23, Rosenbrock23, SIBS, ...), TDAC, turbulent combustion models
-(EDC, PaSR), `transonic`, `consistent`, local time stepping, and
+(rodas23, Rosenbrock23, SIBS, ...), TDAC, the other combustion models
+(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, local time stepping, and
 `ddt(psi,p)` schemes other than Euler.
 
 ## Validation
@@ -154,7 +170,9 @@ stated):
   solver and 10 with Rosenbrock34 (relTol 1e-4), at 1e-9 (in practice
   about 1e-11). Radicals that stay below about 1e-20 are not compared:
   the ODE solvers' absolute tolerance is 1e-12 kmol/m^3;
-- the upwind case with RAS kEpsilon, to 1 ms, at 1e-8.
+- the upwind case with RAS kEpsilon, to 1 ms, at 1e-8;
+- that case with the chemistry and PaSR, EDC v2005 or EDC v2016, to
+  20 ms, at 1e-7 (in practice about 1e-9), kappa included.
 
 Each comparison has a must-fail control (the molecular weight of CH4
 changed by 0.1%), and a determinism gate requires identical bytes from
