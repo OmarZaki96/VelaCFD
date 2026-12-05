@@ -129,9 +129,25 @@ void Notices::approximated(const Dictionary& d, const std::string& key, const st
 
 // ---- unread keywords ------------------------------------------------------------------
 
+namespace {
+// Entries of `to` looked up in `from` (the same file read before) count as
+// read: a file read again (the controlDict of every region, a reloaded
+// dictionary) keeps what the first copy's readers looked up.
+void carryUsed(const Dictionary& from, const Dictionary& to) {
+    for (const Entry* e : from.entries()) {
+        if (!e->used()) continue;
+        const Entry* n = to.findEntry(e->keyword(), false, false);
+        if (!n) continue;
+        n->markUsed();
+        if (e->isDict() && n->isDict()) carryUsed(e->dict(), n->dict());
+    }
+}
+}  // namespace
+
 void Notices::watch(const Dictionary& d, const std::string& file, std::vector<UnreadRule> rules) {
     for (auto& w : watched_) {
         if (w.file == file) {
+            carryUsed(w.dict, d);
             w.dict = d;
             w.rules = std::move(rules);
             return;

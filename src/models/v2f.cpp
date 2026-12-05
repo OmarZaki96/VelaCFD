@@ -67,7 +67,7 @@ V2f::V2f(const ModelContext& mc, const io::Dictionary& coeffs)
         } else if (ft.find("WallFunction") != std::string::npos) {
             throw std::runtime_error("v2f: f boundary condition " + ft + " is not implemented");
         }
-        if ((vt == "v2WallFunction" || ft == "fWallFunction") && patches[i].type != "wall") {
+        if ((vt == "v2WallFunction" || ft == "fWallFunction") && !isWallPatchType(patches[i].type)) {
             throw std::runtime_error("v2f: wall function on patch " + patches[i].name + ", which is not of type wall");
         }
     }

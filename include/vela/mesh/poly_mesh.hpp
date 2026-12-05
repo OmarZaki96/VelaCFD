@@ -85,6 +85,10 @@ struct Patch {
 //  - boundary faces follow, grouped by patch, normals pointing outwards.
 // This is the format read from and written to OpenFOAM cases; the GPU solver
 // works on the derived FvMesh.
+// Wall patch types (OpenFOAM's wallPolyPatch and the mapped wall derived
+// from it): wall functions and wall distance apply to both.
+inline bool isWallPatchType(const std::string& type) { return type == "wall" || type == "mappedWall"; }
+
 struct PolyMesh {
     std::vector<Vec3> points;
     std::vector<label> faceOffsets;   // size nFaces()+1

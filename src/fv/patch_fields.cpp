@@ -240,6 +240,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     }
     const scalar* phi = this->patchFlux(args, phiName_);
     fluxSeen_ = true;
+    coeffsSinceEval_ = true;
     materialise();
     scalar* vf = valueFraction_.data();
     const bool inlet = kind_ == Kind::inletOutlet;
@@ -253,7 +254,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 
 template <class T>
 void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
-    fromFile_ = false;
+    fromFile_ = coeffsSinceEval_ = false;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -644,6 +645,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "MarshakRadiationFixedTemperature (P1 radiation)",
             "greyDiffusiveRadiation (fvDOM radiation)",
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
+            "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -792,7 +794,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::calculated, spec, t);
     }
     if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature" || t == "greyDiffusiveRadiation" ||
-        t.rfind("compressible::thermalBaffle1D", 0) == 0) {
+        t.rfind("compressible::thermalBaffle1D", 0) == 0 || t == "compressible::thermalBaffle") {
         // The incident radiation G of the P1 model and the fvDOM ray
         // intensities, and the 1D thermal baffles: mixed conditions whose
         // coefficients the solver sets before every solve

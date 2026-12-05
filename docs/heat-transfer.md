@@ -215,6 +215,25 @@ and CHT fluid regions. A radiative flux on the baffle (`qr` other than
 `none`), other sample modes, other solid thermo types, baffles in solid
 regions and decomposed runs are refused by name.
 
+The 3D thermal baffle (`compressible::thermalBaffle` on a `mappedWall`
+pair, the circuitBoardCooling tutorial's `baffle3DRegion`) is a solid
+region extruded from the baffle faces. The side that names `region`
+gives `extrudeModel linearNormal` (`nLayers`, `thickness`), the solid's
+`thermoType` and `mixture` (`heSolidThermo`, `constIso`) and
+`radiation` (`none` or `opaqueSolid`, which adds nothing). On the first
+run Vela extrudes the region mesh along the patch's outward normal and
+writes `constant/<region>/polyMesh` as OpenFOAM does (same point, face
+and cell order); an existing region mesh is read as it is. The region
+reads `0/<region>/T`, `p` and an optional heat source `Q` (W/m3),
+solves `-laplacian(alpha, h) = Q` (plus `ddt` in transient runs) with
+`system/<region>/fvSolution` once per iteration just before the fluid's
+energy equation, and writes `T` and `p` to `<time>/<region>`. Both
+sides are coupled by mixed conditions as `turbulentTemperatureCoupledBaffleMixed`
+(`kappaMethod fluidThermo` on the fluid side). `qr`/`qrNbr` other than
+`none`, `thermalInertia`, `thicknessLayers`, one-dimensional or column
+regions, other extrude models, `expansionRatio` other than 1, other
+solid transports and decomposed runs are refused by name.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
@@ -224,8 +243,6 @@ regions and decomposed runs are refused by name.
   `prghTotalPressure`) and solarBeamWithTrees does not run.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
-- The 3D thermal baffle (the `thermalBaffle` region model of
-  circuitBoardCooling); the 1D baffle runs (see [above](#thermal-baffles)).
 
 ## Validation
 
@@ -249,6 +266,9 @@ their files) and the same on a 2-D mesh; they agree to about 1e-11 (rays
 1e-15 after one step). circuitBoardBaffle1D runs the circuitBoardCooling
 tutorial with its 1D baffle for 20 iterations (T to ~1e-10, the other
 fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
+circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
+region) for 10 iterations and also compares the region's T (~1e-9); its
+control scales the region's heat source by 0.1%.
 
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree

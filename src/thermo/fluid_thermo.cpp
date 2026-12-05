@@ -110,8 +110,15 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
                    "constant/thermophysicalProperties not found; compressible solvers need it (OpenFOAM.org "
                    "physicalProperties files are not read yet)");
     }
-    s.dict = io::readDictionary(s.file, c.parseOptions());
-    io::notices().watch(s.dict, s.file, thermoRules);
+    io::Dictionary d = io::readDictionary(s.file, c.parseOptions());
+    io::notices().watch(d, s.file, thermoRules);
+    return parseThermoSettings(std::move(d), s.file, &c);
+}
+
+ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* cp) {
+    ThermoSettings s;
+    s.file = source;
+    s.dict = std::move(dict);
     const io::Dictionary& tt = s.dict.subDict("thermoType");
     s.type = word(tt, "type");
     const std::string mixture = word(tt, "mixture");
@@ -242,6 +249,8 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
         const io::Dictionary* thermoDict = &s.dict;
         io::Dictionary chem, thermoFile;
         if (mixture == "reactingMixture") {
+            if (!cp) throw std::runtime_error(source + ": reactingMixture needs a case directory");
+            const io::Case& c = *cp;
             const std::string reader = s.dict.getOrDefault<std::string>("chemistryReader", "foamChemistryReader");
             if (reader != "foamChemistryReader") refuseModel("chemistryReader", reader, "foamChemistryReader");
             const auto path = [&](const std::string& key) {
