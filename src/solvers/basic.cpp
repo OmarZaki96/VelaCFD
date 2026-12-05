@@ -394,16 +394,10 @@ int PotentialSolver::run() {
 
 namespace vela::solvers {
 
-namespace {
-// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
-// Debian OpenFOAM v1912 build, whose `tmp<tensorField> & tmp<vectorField>`
-// writes the result into the vector's storage and, in every odd cell, reads
-// the already-updated x (and y) components back (see docs/solvers.md).
 bool emulateV1912Aliasing() {
     const char* e = std::getenv("VELA_EMULATE_V1912_ALIASING");
     return e && *e && std::string(e) != "0";
 }
-}  // namespace
 
 NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log)
     : PimpleSolver(caseDir, log, false) {
@@ -489,19 +483,71 @@ PorousSimpleSolver::PorousSimpleSolver(const std::string& caseDir, std::ostream&
     bool active = false;
     for (const auto& z : zones_) active = active || z->isActive();
     if (active) {
-        if (simple && simple->getOrDefault<label>("nUCorrectors", 0) > 0)
-            io::refuse("fvSolution",
-                       "SIMPLE/nUCorrectors: porousSimpleFoam's pressure-implicit porosity is not "
-                       "implemented yet (the pressure-explicit treatment is)");
-        log_ << "Using pressure explicit porosity\n";
+        nUCorr_ = simple ? simple->getOrDefault<label>("nUCorrectors", 0) : 0;
+        if (nUCorr_ > 0) {
+            // The boundary values of trTU are those of the face cells
+            // without the resistance; on coupled patches OpenFOAM
+            // interpolates TU across the coupling instead.
+            if (mesh_->couplings().nGhosts > 0)
+                io::refuse("fvSolution",
+                           "SIMPLE/nUCorrectors: pressure-implicit porosity on a mesh with coupled patches (cyclic, "
+                           "processor) is not implemented yet");
+            log_ << "Using pressure implicit porosity\n";
+        } else {
+            nUCorr_ = 0;
+            log_ << "Using pressure explicit porosity\n";
+        }
     }
 }
 
 PorousSimpleSolver::~PorousSimpleSolver() = default;
 
+namespace {
+// inv(t) of a symmetric tensor, with the operation order of OpenFOAM's
+// tensor inv (adjugate over the determinant), so results agree to the
+// last bit.
+VELA_HD inline SymmTensor invV1912(const SymmTensor& s) {
+    const scalar xx = s.xx, xy = s.xy, xz = s.xz, yx = s.xy, yy = s.yy, yz = s.yz, zx = s.xz, zy = s.yz, zz = s.zz;
+    const scalar d = xx * yy * zz + xy * yz * zx + xz * yx * zy - xx * yz * zy - xy * yx * zz - xz * yy * zx;
+    return SymmTensor{(yy * zz - zy * yz) / d, (xz * zy - xy * zz) / d, (xy * yz - xz * yy) / d,
+                      (xx * zz - xz * zx) / d, (yx * xz - xx * yz) / d, (xx * yy - yx * xy) / d};
+}
+}  // namespace
+
 void PorousSimpleSolver::addMomentumResistance(fv::fvVectorMatrix& UEqn) {
+    if (nUCorr_ == 0) {
+        for (const auto& z : zones_)
+            if (z->isActive()) z->addSup(UEqn, 0);
+        return;
+    }
+    // TU = tensor(I)*A plus the zones' resistance; trTU = inv(TU). The
+    // matrix itself is left as it is (before fvOptions.constrain, as
+    // OpenFOAM). The boundary values are inv(I*A) of the face cells:
+    // tensor(I)*A has calculated patches holding I*A of the extrapolated A,
+    // to which the resistance is not added.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const Array<scalar> A = UEqn.A();
+    Array<SymmTensor> TU(nc);
+    {
+        const scalar* pa = A.data();
+        SymmTensor* t = TU.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { t[c] = SymmTensor{pa[c], 0, 0, pa[c], 0, pa[c]}; });
+    }
     for (const auto& z : zones_)
-        if (z->isActive()) z->addSup(UEqn, 0);
+        if (z->isActive()) z->addResistance(*U_, TU);
+    if (!trTU_) trTU_ = std::make_unique<fv::VolField<SymmTensor>>(ctx, "rAU", SymmTensor{}, "calculated");
+    const fv::FvView v = ctx.view();
+    const scalar* pa = A.data();
+    const SymmTensor* t = TU.data();
+    SymmTensor* ri = trTU_->internal().data();
+    SymmTensor* rb = trTU_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { ri[c] = invV1912(t[c]); });
+    parallel_for(
+        nb, VELA_LAMBDA(label b) {
+            const scalar a = pa[v.m.owner[v.m.nInternalFaces + b]];
+            rb[b] = invV1912(SymmTensor{a, 0, 0, a, 0, a});
+        });
 }
 
 }  // namespace vela::solvers
