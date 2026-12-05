@@ -190,7 +190,8 @@ wedge, 2 and 3), and the deforming channel (displacementLaplacian, 2 and
 4: the points on processor patches are interpolated from the cells of
 every processor that holds them; also with the inverseDistance and
 inverseVolume diffusivities on 4, inverseDistance against OpenFOAM's
-serial run).
+serial run), and the periodic channel with its cyclic split between
+processors (3), meeting the processor faces (2), and both (6).
 Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon

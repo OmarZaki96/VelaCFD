@@ -350,6 +350,22 @@ for d in inverseDistance inverseVolume; do
         "$cd_/system/fvSolution"
     cases+=("movingChannel_$d pimpleFoam 0.02 2_2_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
 done
+# The periodic channel (tests/solvers/cyclic_channel.sh): the cyclic split
+# between processors (processorCyclic, cut in x), local cyclics meeting the
+# processor faces (cut in y), and both (velocityComponentLaplacian on 6).
+# The cuts in x avoid x = 0.25 and 0.5, where the moving top wall meets the
+# fixed one: a point there belongs to both patches only in the serial mesh.
+# The points of a cyclic and of the processor faces take one value however
+# many copies they have.
+source "$SOLVERS/cyclic_channel.sh"
+cyclicChannelCase "$WORK/movingChannelCyclicP" \
+    "motionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }" pointDisplacement
+cyclicChannelCase "$WORK/movingChannelCyclicVelocityP" \
+    "motionSolver velocityComponentLaplacian; velocityComponentLaplacianCoeffs { component y; diffusivity uniform; }" \
+    pointMotionUy
+cases+=("movingChannelCyclicP pimpleFoam 0.02 3_1_1 3 U p phi meshPhi cellDisplacement pointDisplacement")
+cases+=("movingChannelCyclicP pimpleFoam 0.02 1_2_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
+cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi cellMotionUy pointMotionUy")
 
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting

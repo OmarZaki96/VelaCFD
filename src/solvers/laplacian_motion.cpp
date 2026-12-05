@@ -390,7 +390,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         specs[i].fieldName = cellName_;
         const std::string& mt = patches[i].type;
         if (isConstraintType(mt) || ctx.coupledPatch(static_cast<label>(i))) {
-            if (pp.type != mt && pp.type != "calculated") {
+            // decomposePar writes point fields on processorCyclic patches as processor.
+            if (pp.type != mt && pp.type != "calculated" && !(mt == "processorCyclic" && pp.type == "processor")) {
                 throw std::runtime_error(path + ": patch " + patches[i].name + " of type " + mt + " needs a " + mt +
                                          " condition, not " + pp.type);
             }
@@ -452,10 +453,10 @@ void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
         const Patch& p = mesh.patches[pi];
         const label g0 = cp.patchGhostStart[pi];
         if (g0 < 0) continue;
-        if (p.type == "processor") continue;
+        if (p.type == "processor" || p.type == "processorCyclic") continue;
         if (p.type != "cyclic") {
             io::refuse("dynamicMesh", "Laplacian mesh motion with " + p.type + " patches (" + p.name +
-                                          ") is not supported yet (cyclic and processor patches are)");
+                                          ") is not supported yet (cyclic, processor and processorCyclic patches are)");
         }
         for (label k = 0; k < p.size; ++k) {
             const auto gi = static_cast<std::size_t>(g0 + k);
@@ -502,43 +503,148 @@ void LaplacianMotionImpl<T>::buildCoupledPoints(const PolyMesh& mesh) {
         coupledPoints_.push_back(std::move(gr));
     }
 
-    // Processor patches: every process gathers the coordinates of all
-    // processor-patch points (decomposePar copies them exactly), and the
-    // same coordinates are the same point.
+    // Decomposed runs: the points shared between processes (on processor
+    // and processorCyclic patches) and those of the local cyclic groups get
+    // one global id per physical point, so that every copy, on any process
+    // and on either side of a cyclic, takes the same value. Every process
+    // gathers all such points: the same coordinates are the same point
+    // (decomposePar copies them exactly), a local cyclic group joins its
+    // members, and a processorCyclic face's points join the neighbouring
+    // face's points (found at the point plus the separation of the two face
+    // centres).
+    std::vector<parallel::ProcessorPatch> procs;
     std::vector<char> onProc(static_cast<std::size_t>(mesh.nPoints()), 0);
-    bool anyProc = false;
-    for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
-        const Patch& p = mesh.patches[pi];
-        if (cp.patchGhostStart[pi] < 0 || p.type != "processor") continue;
-        anyProc = true;
-        for (label f = p.start; f < p.start + p.size; ++f) {
-            const label* v = mesh.face(f);
-            for (label k = 0; k < mesh.faceSize(f); ++k) onProc[v[k]] = 1;
+    if (!cp.patchNeighbProc.empty()) {
+        label slot = 0;
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            if (cp.patchNeighbProc[pi] < 0) continue;
+            const Patch& p = mesh.patches[pi];
+            parallel::ProcessorPatch pp;
+            pp.patchi = static_cast<label>(pi);
+            pp.neighbProcNo = cp.patchNeighbProc[pi];
+            pp.start = p.start;
+            pp.size = p.size;
+            pp.ghostStart = slot;
+            if (!cp.patchProcTag.empty()) pp.tag = cp.patchProcTag[pi];
+            slot += pp.size;
+            procs.push_back(pp);
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) onProc[v[k]] = 1;
+            }
         }
     }
-    if (!parallel::any(anyProc)) return;
+    if (!parallel::any(!procs.empty())) return;
+    std::vector<label> localIndex(static_cast<std::size_t>(mesh.nPoints()), -1);
     std::vector<scalar> xyz;
     std::vector<label> local;
     for (label q = 0; q < mesh.nPoints(); ++q) {
-        if (!onProc[q]) continue;
-        if (coupledGroup_[q] >= 0) {
-            io::refuse("dynamicMesh",
-                       "Laplacian mesh motion where a cyclic patch meets a processor patch is not "
-                       "supported yet");
-        }
+        if (!onProc[q] && coupledGroup_[q] < 0) continue;
+        localIndex[q] = static_cast<label>(local.size());
         local.push_back(q);
         xyz.insert(xyz.end(), {mesh.points[q].x, mesh.points[q].y, mesh.points[q].z});
     }
-    std::vector<int> counts;
-    const std::vector<scalar> all = parallel::allGatherv(xyz, &counts);
-    std::map<std::array<scalar, 3>, label> ids;
-    for (std::size_t i = 0; i + 2 < all.size(); i += 3) {
-        ids.emplace(std::array<scalar, 3>{all[i], all[i + 1], all[i + 2]}, static_cast<label>(ids.size()));
+    // Links (local index, local index) and targets (local index, x, y, z, tol).
+    std::vector<scalar> links;
+    for (const std::vector<label>& gr : coupledPoints_) {
+        for (std::size_t k = 1; k < gr.size(); ++k) {
+            links.push_back(static_cast<scalar>(localIndex[gr[0]]));
+            links.push_back(static_cast<scalar>(localIndex[gr[k]]));
+        }
     }
-    nProcPoints_ = static_cast<label>(ids.size());
-    for (std::size_t i = 0; i < local.size(); ++i) {
-        procPoints_.push_back({local[i], ids.at({xyz[3 * i], xyz[3 * i + 1], xyz[3 * i + 2]})});
+    std::vector<scalar> targets;
+    {
+        std::vector<Vec3> fc;
+        for (const auto& pp : procs)
+            for (label k = 0; k < pp.size; ++k) fc.push_back(g.faceCentres[pp.start + k]);
+        const std::vector<Vec3> nfc = procs.empty() ? std::vector<Vec3>() : parallel::exchangeFaceVectors(procs, fc);
+        for (const auto& pp : procs) {
+            if (mesh.patches[static_cast<std::size_t>(pp.patchi)].type != "processorCyclic") continue;
+            for (label k = 0; k < pp.size; ++k) {
+                const label f = pp.start + k;
+                const auto gi = static_cast<std::size_t>(cp.patchGhostStart[pp.patchi] + k);
+                if (cp.ghostTransform[gi] >= 0) {
+                    io::refuse("dynamicMesh", "Laplacian mesh motion with rotational cyclic patches (" +
+                                                  mesh.patches[pp.patchi].name + ") is not supported yet");
+                }
+                const Vec3 sep = nfc[static_cast<std::size_t>(pp.ghostStart + k)] - g.faceCentres[f];
+                const scalar tol = scalar(1e-3) * std::sqrt(mag(g.faceAreas[f]));
+                const label* v = mesh.face(f);
+                for (label a = 0; a < mesh.faceSize(f); ++a) {
+                    const Vec3 x = mesh.points[v[a]] + sep;
+                    targets.insert(targets.end(), {static_cast<scalar>(localIndex[v[a]]), x.x, x.y, x.z, tol});
+                }
+            }
+        }
     }
+    std::vector<int> nPts, nLinks, nTargets;
+    const std::vector<scalar> allXyz = parallel::allGatherv(xyz, &nPts);
+    const std::vector<scalar> allLinks = parallel::allGatherv(links, &nLinks);
+    const std::vector<scalar> allTargets = parallel::allGatherv(targets, &nTargets);
+    const auto nAll = static_cast<label>(allXyz.size() / 3);
+    std::vector<label> offset(nPts.size() + 1, 0);
+    for (std::size_t r = 0; r < nPts.size(); ++r) offset[r + 1] = offset[r] + nPts[r] / 3;
+    std::vector<label> gp(static_cast<std::size_t>(nAll));
+    for (label i = 0; i < nAll; ++i) gp[i] = i;
+    const auto gfind = [&](label a) {
+        while (gp[a] != a) a = gp[a] = gp[gp[a]];
+        return a;
+    };
+    const auto join = [&](label a, label b) {
+        a = gfind(a), b = gfind(b);
+        if (a != b) gp[std::max(a, b)] = std::min(a, b);
+    };
+    std::map<std::array<scalar, 3>, label> exact;
+    for (label i = 0; i < nAll; ++i) {
+        const auto [it, fresh] = exact.emplace(std::array<scalar, 3>{allXyz[3 * i], allXyz[3 * i + 1], allXyz[3 * i + 2]}, i);
+        if (!fresh) join(it->second, i);
+    }
+    {
+        std::size_t at = 0;
+        for (std::size_t r = 0; r < nLinks.size(); ++r) {
+            for (int k = 0; k < nLinks[r]; k += 2, at += 2) {
+                join(offset[r] + static_cast<label>(allLinks[at]), offset[r] + static_cast<label>(allLinks[at + 1]));
+            }
+        }
+    }
+    {
+        // Points sorted by x for the target search.
+        std::vector<label> byX(static_cast<std::size_t>(nAll));
+        for (label i = 0; i < nAll; ++i) byX[i] = i;
+        std::sort(byX.begin(), byX.end(), [&](label a, label b) { return allXyz[3 * a] < allXyz[3 * b]; });
+        std::size_t at = 0;
+        for (std::size_t r = 0; r < nTargets.size(); ++r) {
+            for (int k = 0; k < nTargets[r]; k += 5, at += 5) {
+                const label me = offset[r] + static_cast<label>(allTargets[at]);
+                const Vec3 x{allTargets[at + 1], allTargets[at + 2], allTargets[at + 3]};
+                const scalar tol = allTargets[at + 4];
+                auto lo = std::lower_bound(byX.begin(), byX.end(), x.x - tol,
+                                           [&](label a, scalar v) { return allXyz[3 * a] < v; });
+                label best = -1;
+                scalar bestD = tol;
+                for (; lo != byX.end() && allXyz[3 * *lo] <= x.x + tol; ++lo) {
+                    const Vec3 y{allXyz[3 * *lo], allXyz[3 * *lo + 1], allXyz[3 * *lo + 2]};
+                    const scalar d = mag(y - x);
+                    if (d <= bestD) best = *lo, bestD = d;
+                }
+                if (best < 0) {
+                    throw std::runtime_error("processorCyclic patch: a point has no partner across the cyclic");
+                }
+                join(me, best);
+            }
+        }
+    }
+    std::vector<label> id(static_cast<std::size_t>(nAll), -1);
+    nProcPoints_ = 0;
+    for (label i = 0; i < nAll; ++i) {
+        const label r = gfind(i);
+        if (id[r] < 0) id[r] = nProcPoints_++;
+        id[i] = id[r];
+    }
+    const label me = offset[static_cast<std::size_t>(parallel::myRank())];
+    for (std::size_t i = 0; i < local.size(); ++i) procPoints_.push_back({local[i], id[me + static_cast<label>(i)]});
+    // The groups are joined through the global ids.
+    coupledPoints_.clear();
 }
 
 template <class T>
