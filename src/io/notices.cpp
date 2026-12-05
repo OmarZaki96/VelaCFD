@@ -326,7 +326,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
-        if (orgMotion || (type != "staticFvMesh" && !(movingMesh && type == "dynamicMotionSolverFvMesh")))
+        if (orgMotion || (type != "staticFvMesh" &&
+                          !(movingMesh && (type == "dynamicMotionSolverFvMesh" || type == "dynamicOversetFvMesh"))))
             refuse("dynamicMesh", "constant/dynamicMeshDict selects a moving or changing mesh (" +
                                       (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
                                       (movingMesh || type != "dynamicMotionSolverFvMesh"

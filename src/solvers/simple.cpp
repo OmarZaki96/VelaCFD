@@ -14,6 +14,9 @@ namespace vela::solvers {
 SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log)
     : IncompressibleSolver(caseDir, log, "SIMPLE") {}
 
+SimpleSolver::SimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : IncompressibleSolver(caseDir, log, "SIMPLE", setup) {}
+
 const io::Dictionary& SimpleSolver::dict() const {
     static const io::Dictionary empty;
     const io::Dictionary* d = case_.fvSolution().findDict("SIMPLE");

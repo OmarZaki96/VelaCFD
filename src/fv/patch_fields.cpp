@@ -623,6 +623,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "cyclicACMI",
             "processor",
             "processorCyclic",
+            "overset (overPimpleDyMFoam)",
             "fixedFluxPressure",
             "tractionDisplacement (solidDisplacementFoam)",
             "totalPressure",
@@ -740,6 +741,15 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     if (t == "zeroGradient" || t == "kqRWallFunction") {
         return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec);
+    }
+    // overset: zero gradient; the field's interpolated cells are updated
+    // before its patches are evaluated (VolField::correctBoundaryConditions).
+    if (t == "overset") {
+        if (p.type != "overset") {
+            throw std::runtime_error("patch " + p.name + ": overset condition on a patch of type " + p.type +
+                                     " (the mesh patch must be of type overset)");
+        }
+        return std::make_unique<M>(ctx, patchi, K::zeroGradient, spec, t);
     }
     if (t == "fixedGradient") return std::make_unique<M>(ctx, patchi, K::fixedGradient, spec);
     // fixedFluxPressure: the gradient is set by the pressure solver each

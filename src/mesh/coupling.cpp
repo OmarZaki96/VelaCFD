@@ -640,6 +640,12 @@ double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
+namespace {
+bool oversetPatchesAllowed = false;
+}
+
+void allowOversetPatches(bool allow) { oversetPatchesAllowed = allow; }
+
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
     Couplings cp;
     const label np = static_cast<label>(mesh.patches.size());
@@ -653,8 +659,10 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
     };
 
     for (const Patch& p : mesh.patches) {
-        for (const char* t :
-             {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic", "overset"}) {
+        if (p.type == "overset" && !oversetPatchesAllowed) {
+            io::refuse("overset", "patch " + p.name + " is of type overset: run the case with overPimpleDyMFoam");
+        }
+        for (const char* t : {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic"}) {
             if (p.type == t) {
                 io::refuse(
                     p.type,

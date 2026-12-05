@@ -324,9 +324,13 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         const io::TokenList& t = e->stream();
         std::size_t i = 0;
         diffusivity_ = parseDiffusivity(t, i, coeffs.path() + "/diffusivity", patches);
+        // OpenFOAM's motionDiffusivity::New reads what the model needs and
+        // leaves the rest of the stream unread (the cylinder overset
+        // tutorial has "uniform 1").
         if (i != t.size()) {
-            throw std::runtime_error(coeffs.path() + "/diffusivity: unexpected " + io::toString(t) + " after " +
-                                     diffusivity_.description());
+            io::notices().ignored("constant/dynamicMeshDict", coeffs.path() + "/diffusivity",
+                                  "the tokens after " + diffusivity_.description() + " (" + io::toString(t) +
+                                      "), as OpenFOAM does");
         }
     }
     if (coeffs.found("fvOptions")) io::refuse("dynamicMesh", coeffs.path() + "/fvOptions is not supported yet");
