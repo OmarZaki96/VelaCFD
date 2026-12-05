@@ -126,7 +126,7 @@ two regions each list one option, naming the other with `nbrRegion` and
 - Mapping (`interpolationMethod cellVolumeWeight`, the only one
   supported): every cell is split into tetrahedra and the exact
   intersection volumes with the other region's cells are computed once
-  (`vela/mesh/mesh_to_mesh.hpp`). A cell's mapped temperature is the mean
+  (`vela/mesh/cell_volume_weights.hpp`). A cell's mapped temperature is the mean
   of the overlapping cells' temperatures weighted by the intersection
   volumes, normalised by their sum, so a partly covered cell gets the full
   mapped value. A cell that overlaps nothing keeps its own temperature, so
@@ -192,5 +192,5 @@ must fail), and a determinism gate runs the transient case twice with
 binary output (identical bytes) and once with a conductivity changed by one
 ULP (different bytes). The ctest `test_cht_multi_region` solves a
 two-material bar on any device and checks the exact piecewise-linear
-profile; `test_mesh_to_mesh` checks the intersection volumes of
+profile; `test_cell_volume_weights` checks the intersection volumes of
 tetrahedra and of two box meshes against exact values.

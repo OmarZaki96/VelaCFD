@@ -82,6 +82,7 @@ EddyViscosity::EddyViscosity(const ModelContext& mc)
     : IncompressibleMomentumTransport(mc),
       nut_(readModelField(mc, "nut", nutData_)),
       nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated"),
+      mc_(mc),
       polyMesh_(mc.polyMesh) {}
 
 void EddyViscosity::updateNuEff() {
@@ -137,7 +138,17 @@ void EddyViscosity::rhoScale(Array<scalar>& a) const {
 
 fv::volScalarField EddyViscosity::divU() const {
     const fv::volScalarField* rho = svc_.rho();
-    if (!rho) return fv::fvc::div(phi_);
+    if (!rho) {
+        // fvc::div(fvc::absolute(phi, U))
+        const scalar* m = svc_.meshPhi();
+        if (!m) return fv::fvc::div(phi_);
+        const fv::FvContext& ctx = nut_.context();
+        fv::surfaceScalarField phiAbs(ctx, "phiAbs", scalar(0));
+        const scalar* ph = phi_.values().data();
+        scalar* o = phiAbs.values().data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = ph[f] + m[f]; });
+        return fv::fvc::div(phiAbs);
+    }
     // fvc::div(phi/fvc::interpolate(rho))
     const fv::FvContext& ctx = nut_.context();
     const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho);

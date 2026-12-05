@@ -202,20 +202,18 @@ fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::Fiel
     return phi;
 }
 
-io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
+template <class T>
+io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name, const std::vector<T>& v,
+                               const io::DimensionSet& dims) {
     io::FieldData out;
-    out.name = phi.name();
-    out.className = "surfaceScalarField";
-    out.nComponents = 1;
+    out.name = name;
+    out.className = FieldTraits<T>::nComponents == 1 ? "surfaceScalarField" : "surfaceVectorField";
+    out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
-    const auto v = phi.toHost();
-    const label nInt = phi.context().nInternalFaces();
     // Internal faces of the polyMesh only; coupled faces are written as
     // their patches' values.
-    const fv::FvContext& ctx = phi.context();
-    out.internal.assign(v.begin(), v.begin() + ctx.mesh().nPolyInternalFaces());
-    (void)nInt;
+    for (label f = 0; f < ctx.mesh().nPolyInternalFaces(); ++f) appendDoubles(out.internal, v[f]);
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
@@ -227,11 +225,20 @@ io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::Dimension
         if (pd.hasValue) {
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : p.start;
-            pd.value.assign(v.begin() + s0, v.begin() + s0 + p.size);
+            for (label k = 0; k < p.size; ++k) appendDoubles(pd.value, v[s0 + k]);
         }
         out.patches.push_back(std::move(pd));
     }
     return out;
+}
+
+io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
+    return surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+}
+
+io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,
+                          const io::DimensionSet& dims) {
+    return surfaceFieldData<Vec3>(ctx, name, faceValues.toHost(), dims);
 }
 
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);

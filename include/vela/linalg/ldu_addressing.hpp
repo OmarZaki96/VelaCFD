@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -201,6 +202,12 @@ public:
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
 
+    // Identity of this structure: different for every constructed
+    // addressing, carried along by moves, so that caches keyed by an
+    // LduAddressing's address (GAMG hierarchies) notice when another
+    // structure is moved into the same object (a moving mesh).
+    std::uint64_t id() const { return id_; }
+
     // Face-area agglomeration weights of a mesh's internal faces (host),
     // used by GAMG faceAreaPair: OpenFOAM's directional weights and,
     // optionally, the plain area magnitudes (faceAreaWeights magnitude):
@@ -232,6 +239,8 @@ private:
     Array<label> interiorRows_, haloRows_;
     std::shared_ptr<const HaloExchange> haloExchange_;
     mutable std::unique_ptr<Coloring> coloring_;
+    std::uint64_t id_ = nextId();
+    static std::uint64_t nextId();
 };
 
 }  // namespace vela::linalg

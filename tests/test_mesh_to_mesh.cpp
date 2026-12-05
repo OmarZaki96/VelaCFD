@@ -1,77 +1,75 @@
 // VelaCFD - GPU-native finite-volume CFD
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
-#include <algorithm>
+//
+// Cell overlap volumes between two meshes of the same box (mapFields): each
+// cell's overlaps add up to its volume, from either side, also with warped
+// cells (the tetrahedron path), and the overlaps are symmetric.
 #include <cmath>
+#include <map>
+#include <random>
 
 #include "test_util.hpp"
 #include "vela/mesh/box_mesh.hpp"
+#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 
 using namespace vela;
+using vela::test::tol;
 
-static double overlap1d(double a0, double a1, double b0, double b1) {
-    return std::max(0.0, std::min(a1, b1) - std::max(a0, b0));
-}
-
-static void tets() {
-    const double a[4][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
-    CHECK_NEAR(tetTetOverlapVolume(a, a), 1.0 / 6.0, 1e-14);
-    // Reversed orientation.
-    const double r[4][3] = {{0, 0, 0}, {0, 1, 0}, {1, 0, 0}, {0, 0, 1}};
-    CHECK_NEAR(tetTetOverlapVolume(a, r), 1.0 / 6.0, 1e-14);
-    // Scaled by 1/2: contained.
-    const double h[4][3] = {{0, 0, 0}, {0.5, 0, 0}, {0, 0.5, 0}, {0, 0, 0.5}};
-    CHECK_NEAR(tetTetOverlapVolume(a, h), 1.0 / 48.0, 1e-14);
-    CHECK_NEAR(tetTetOverlapVolume(h, a), 1.0 / 48.0, 1e-14);
-    // Disjoint.
-    const double d[4][3] = {{2, 0, 0}, {3, 0, 0}, {2, 1, 0}, {2, 0, 1}};
-    CHECK_NEAR(tetTetOverlapVolume(a, d), 0.0, 1e-15);
-    // Mirror image through x = 0.5 overlaps in the slab x in [0,1]... intersection is
-    // {x+y+z<=1, (1-x)+y+z<=1, x,y,z>=0, x<=1}: a pyramid-like body of volume 1/12.
-    const double m[4][3] = {{1, 0, 0}, {0, 0, 0}, {1, 1, 0}, {1, 0, 1}};
-    // y+z <= min(1-x, x): integral over x of (min)^2/2 = 2 * int_0^0.5 x^2/2 = 1/24.
-    CHECK_NEAR(tetTetOverlapVolume(a, m), 1.0 / 24.0, 1e-14);
-}
-
-static void boxes() {
-    const PolyMesh t = makeBoxMesh(4, 3, 2, {1, 1, 1});
-    const PolyMesh s = makeBoxMesh(3, 5, 1, {0.6, 0.7, 0.5}, {0.25, 0.15, 0.3});
-    const CellVolumeWeights w = cellVolumeWeights(t, s);
-    CHECK(static_cast<label>(w.offsets.size()) == t.nCells + 1);
-    for (label i = 0; i < 4; ++i)
-        for (label j = 0; j < 3; ++j)
-            for (label k = 0; k < 2; ++k) {
-                const label c = i + 4 * (j + 3 * k);
-                double sum = 0, wsum = 0;
-                label n = 0;
-                for (label ii = 0; ii < 3; ++ii)
-                    for (label jj = 0; jj < 5; ++jj) {
-                        const double v = overlap1d(i * 0.25, (i + 1) * 0.25, 0.25 + ii * 0.2, 0.25 + (ii + 1) * 0.2) *
-                                         overlap1d(j / 3.0, (j + 1) / 3.0, 0.15 + jj * 0.14, 0.15 + (jj + 1) * 0.14) *
-                                         overlap1d(k * 0.5, (k + 1) * 0.5, 0.3, 0.8);
-                        if (v < 1e-12) continue;
-                        ++n;
-                        sum += v;
-                        const label sc = ii + 3 * jj;
-                        bool found = false;
-                        for (label e = w.offsets[c]; e < w.offsets[c + 1]; ++e)
-                            if (w.cells[e] == sc) {
-                                found = true;
-                                CHECK_NEAR(w.volumes[e], v, 1e-6 * v + 1e-14);
-                            }
-                        CHECK(found);
-                    }
-                for (label e = w.offsets[c]; e < w.offsets[c + 1]; ++e) wsum += w.weights[e];
-                if (n > 0) CHECK_NEAR(wsum, 1.0, 1e-12);
-                // Any extra entry is a touching neighbour with a round-off volume.
-                for (label e = w.offsets[c]; e < w.offsets[c + 1]; ++e) wsum -= w.volumes[e];
-                CHECK_NEAR(-wsum, sum - (n > 0 ? 1.0 : 0.0), vela::test::tol(1e-10, 1e-7));
-            }
+static void checkSums(const MeshOverlaps& o, const MeshGeometry& rows, const MeshGeometry& cols) {
+    std::vector<double> colSum(cols.cellVolumes.size(), 0.0);
+    for (std::size_t c = 0; c + 1 < o.offsets.size(); ++c) {
+        double s = 0;
+        for (label k = o.offsets[c]; k < o.offsets[c + 1]; ++k) {
+            s += o.amounts[k];
+            colSum[static_cast<std::size_t>(o.items[k])] += o.amounts[k];
+        }
+        CHECK_NEAR(s, double(rows.cellVolumes[c]), tol(1e-14, 1e-6));
+    }
+    for (std::size_t d = 0; d < colSum.size(); ++d)
+        CHECK_NEAR(colSum[d], double(cols.cellVolumes[d]), tol(1e-14, 1e-6));
 }
 
 static void run() {
-    tets();
-    boxes();
+    const PolyMesh a = makeBoxMesh(4, 5, 3), b = makeBoxMesh(7, 3, 2);
+    const MeshGeometry ga = computeGeometry(a), gb = computeGeometry(b);
+    const MeshOverlaps ab = cellOverlapVolumes(a, ga, b, gb);
+    checkSums(ab, ga, gb);
+
+    // Warped interior points: non-planar faces, so the tetrahedron path.
+    PolyMesh w = makeBoxMesh(5, 4, 4);
+    std::mt19937 rng(7);
+    std::uniform_real_distribution<scalar> jitter(scalar(-0.04), scalar(0.04));
+    auto onBoundary = [](scalar v) { return v < 1e-12 || v > 1 - 1e-12; };
+    for (Vec3& p : w.points) {
+        if (onBoundary(p.x) || onBoundary(p.y) || onBoundary(p.z)) continue;
+        p += Vec3{jitter(rng), jitter(rng), jitter(rng)};
+    }
+    const MeshGeometry gw = computeGeometry(w);
+    const MeshOverlaps wb = cellOverlapVolumes(w, gw, b, gb), bw = cellOverlapVolumes(b, gb, w, gw);
+    checkSums(wb, gw, gb);
+    checkSums(bw, gb, gw);
+    std::map<std::pair<label, label>, double> m;
+    for (std::size_t c = 0; c + 1 < wb.offsets.size(); ++c)
+        for (label k = wb.offsets[c]; k < wb.offsets[c + 1]; ++k) m[{label(c), wb.items[k]}] = wb.amounts[k];
+    for (std::size_t c = 0; c + 1 < bw.offsets.size(); ++c)
+        for (label k = bw.offsets[c]; k < bw.offsets[c + 1]; ++k)
+            CHECK_NEAR((m[{bw.items[k], label(c)}]), bw.amounts[k], tol(1e-15, 1e-7));
+
+    // Patch faces: the x = 0 faces of a and b cover each other.
+    const Patch* pa = nullptr;
+    const Patch* pb = nullptr;
+    for (const Patch& p : a.patches)
+        if (p.size > 0 && std::abs(double(ga.faceCentres[p.start].x)) < 1e-12) pa = &p;
+    for (const Patch& p : b.patches)
+        if (p.size > 0 && std::abs(double(gb.faceCentres[p.start].x)) < 1e-12) pb = &p;
+    CHECK(pa != nullptr && pb != nullptr);
+    const MeshOverlaps fo = patchOverlapAreas(a, ga, *pa, b, gb, *pb);
+    for (label i = 0; i < pa->size; ++i) {
+        double s = 0;
+        for (label k = fo.offsets[i]; k < fo.offsets[i + 1]; ++k) s += fo.amounts[k];
+        CHECK_NEAR(s, double(mag(ga.faceAreas[pa->start + i])), tol(1e-14, 1e-6));
+    }
 }
 
 VELA_TEST_MAIN(run)

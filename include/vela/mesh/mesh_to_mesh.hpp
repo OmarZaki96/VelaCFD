@@ -2,36 +2,34 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
-// Cell-to-cell interpolation between two meshes that overlap in space
-// (OpenFOAM's meshToMesh, interpolationMethod cellVolumeWeight): each
-// target cell takes the volume-weighted mean of the source cells it
-// overlaps, the weights being the intersection volumes normalised by their
-// sum. A target cell that overlaps no source cell has no weights.
-//
-// Intersection volumes are computed exactly on the host: each cell is split
-// into tetrahedra (a triangle fan from the first point of each face, joined
-// to the mean of the cell's points), and every pair of tetrahedra is
-// intersected by clipping one against the four planes of the other
-// (splitting the clipped pieces back into tetrahedra).
-
 #include <vector>
 
+#include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela {
 
-struct CellVolumeWeights {
-    std::vector<label> offsets;   // size nTargetCells + 1
-    std::vector<label> cells;     // source cells
-    std::vector<double> weights;  // normalised: sum 1 over each target cell with an overlap
-    // Unnormalised intersection volumes (same layout), for diagnostics.
-    std::vector<double> volumes;
+// Overlaps of the cells (or patch faces) of one mesh with those of another,
+// in compressed rows: for row i, entries offsets[i] .. offsets[i+1]-1 give
+// the overlapped item of the other mesh and the overlap volume (or area).
+struct MeshOverlaps {
+    std::vector<label> offsets{0};
+    std::vector<label> items;
+    std::vector<double> amounts;
+    // Cell overlaps only: the centroid of each overlap (x, y, z).
+    std::vector<double> centroids;
 };
 
-CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& source);
+// Volumes of intersection of each cell of `src` with the cells of `tgt`.
+// Cells are cut into tetrahedra about the cell and face centres; two convex
+// cells with planar faces are intersected directly (the same volume).
+MeshOverlaps cellOverlapVolumes(const PolyMesh& src, const MeshGeometry& gs, const PolyMesh& tgt,
+                                const MeshGeometry& gt);
 
-// Volume of the intersection of two tetrahedra (vertices a[4], b[4], as
-// x,y,z triples). Exposed for tests.
-double tetTetOverlapVolume(const double (*a)[3], const double (*b)[3]);
+// Areas of intersection of each face of patch `ps` of `src` with the faces
+// of patch `pt` of `tgt`, both projected onto the plane of the src face.
+// Overlaps below 1e-6 of the src face area are dropped.
+MeshOverlaps patchOverlapAreas(const PolyMesh& src, const MeshGeometry& gs, const Patch& ps, const PolyMesh& tgt,
+                               const MeshGeometry& gt, const Patch& pt);
 
 }  // namespace vela

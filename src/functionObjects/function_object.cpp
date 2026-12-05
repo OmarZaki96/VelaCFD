@@ -405,11 +405,13 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {
-    std::vector<std::string> t = {"CourantNo",
+    std::vector<std::string> t = {"AMIWeights",
+                                  "CourantNo",
                                   "Curle",
                                   "DESModelRegions",
                                   "Lambda2",
                                   "MachNo",
+                                  "mapFields",
                                   "PecletNo",
                                   "Q",
                                   "abort",
@@ -469,6 +471,8 @@ std::vector<std::string> availableTypes() {
                                   "surfaceFieldValue",
                                   "surfaceInterpolate",
                                   "surfaces",
+                                  "systemCall",
+                                  "thermoCoupleProbes",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
                                   "turbulenceFields",
@@ -495,6 +499,10 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
+    if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
+    if (type == "mapFields") return std::make_unique<MapFields>(host, name, dict);
+    if (type == "AMIWeights") return std::make_unique<AMIWeights>(host, name, dict);
+    if (type == "thermoCoupleProbes") return std::make_unique<ThermoCoupleProbes>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
