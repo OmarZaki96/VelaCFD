@@ -342,17 +342,16 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
         const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh";
-        const bool supported = (movingMesh && motionType) ||
-                               (refiningMesh && type == "dynamicRefineFvMesh");
+        const bool supported = (movingMesh && motionType) || (refiningMesh && type == "dynamicRefineFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
-            refuse("dynamicMesh",
-                   "constant/dynamicMeshDict selects a moving or changing mesh (" +
-                       (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
-                       (type == "dynamicRefineFvMesh"
-                            ? std::string("only pimpleFoam and interFoam refine meshes so far")
-                        : movingMesh || !motionType
-                            ? std::string("this kind of dynamic mesh is not supported yet")
-                            : std::string("only pimpleFoam, interFoam and rhoPimpleFoam move meshes so far")));
+            refuse(
+                "dynamicMesh",
+                "constant/dynamicMeshDict selects a moving or changing mesh (" +
+                    (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
+                    (type == "dynamicRefineFvMesh" ? std::string("only pimpleFoam and interFoam refine meshes so far")
+                     : movingMesh || !motionType
+                         ? std::string("this kind of dynamic mesh is not supported yet")
+                         : std::string("only pimpleFoam, interFoam and rhoPimpleFoam move meshes so far")));
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");
@@ -382,7 +381,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
     // Function objects are read (and unknown types reported) by
     // functionObjects::FunctionObjectList when the time loop starts.
     // libs: nothing to load. Libraries whose models VelaCFD implements
-    // itself (and refuses by name where it does not) are accepted quietly.
+    // itself (and refuses by name where it does not) are accepted quietly
+    // (function objects are checked by type).
     if (const Entry* e = control.findEntry("libs", false, false)) {
         bool allKnown = true;
         for (const Token& t : e->stream()) {
@@ -390,7 +390,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             std::string lib = t.text;
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
-            if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers") allKnown = false;
+            if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers" && lib != "fieldFunctionObjects")
+                allKnown = false;
         }
         if (allKnown)
             e->markUsed();
