@@ -22,6 +22,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/mrf.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/models/momentum_transport.hpp"
@@ -203,7 +204,7 @@ public:
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
     void storePrevIter();
-    void courantNumber(scalar& mean, scalar& max) const;
+    virtual void courantNumber(scalar& mean, scalar& max) const;
     void writeFields();
     // Logs solver lines and records them for function objects; `record`
     // also feeds the residualControl residuals.
@@ -281,6 +282,8 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // Overset solvers (overPimpleDyMFoam): dynamicOversetFvMesh meshes.
+        bool overset = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -459,11 +462,14 @@ public:
     PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh);
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
-    void step();
+    virtual void step();
 
-private:
+protected:
+    PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
     static std::string case_dict_name(const std::string& caseDir);
     const io::Dictionary& dict() const;
+
+private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
 };
@@ -481,6 +487,44 @@ public:
 class IcoSolver : public NonNewtonianIcoSolver {
 public:
     IcoSolver(const std::string& caseDir, std::ostream& log);
+};
+
+// overPimpleDyMFoam: pimpleFoam on overset meshes (dynamicOversetFvMesh,
+// inverseDistance stencil). Each step the mesh moves, the stencil is
+// recomputed and the fields are interpolated; hole cells are masked out of
+// the velocity and the fluxes (cellMask, faceMask); interpolated cells take
+// their values from their donors through the matrix (vela/fv/overset.hpp).
+class OversetPimpleSolver : public PimpleSolver {
+public:
+    OversetPimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OversetPimpleSolver() override;
+    void step() override;
+
+    // Building blocks (public: nvcc's device lambdas).
+    // After the mesh moved: new stencil, interpolated fields, masks, Uf and
+    // phi (masked, relative).
+    void updateOverset();
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, bool finalInner, label nNonOrthCorr, bool ddtCorr);
+    void solveMomentumOverset(fv::fvVectorMatrix& UEqn, bool finalIter);
+    // localMin(cellMask) on the faces.
+    Array<scalar> faceMask(const Array<scalar>& cellMask) const;
+    // overPimpleDyMFoam's CourantNo.H: |phi| masked by localMin(cellMask);
+    // the per-cell sum is a field whose boundary evaluation interpolates the
+    // interpolated cells.
+    void courantNumber(scalar& mean, scalar& max) const override;
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
+    bool masksSet_ = false;
+    // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM
+    // does at write times.
+    std::unique_ptr<fv::volVectorField> lastH_, lastHbyA_;
+    std::unique_ptr<fv::volScalarField> lastRAU_;
+    std::unique_ptr<fv::surfaceScalarField> lastPhiHbyA_;
 };
 
 }  // namespace vela::solvers

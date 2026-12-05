@@ -39,6 +39,12 @@ constexpr scalar kVSmallMotion = scalar(1e-300);
 void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
+    if (motion_->overset() != setup_.overset) {
+        io::refuse("dynamicMesh", motion_->overset()
+                                      ? "constant/dynamicMeshDict: dynamicOversetFvMesh needs an overset solver "
+                                        "(overPimpleDyMFoam)"
+                                      : "overPimpleDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+    }
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
     if (t0 != 0) {

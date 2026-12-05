@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `overPimpleDyMFoam` cases: transient incompressible PIMPLE on overset
+  meshes in solid-body motion, with the inverseDistance stencil (cell types,
+  donors and inverse-distance weights) recomputed after each motion and the
+  interpolated cells coupled into the linear solvers. Validated against
+  OpenFOAM v1912 on the simpleRotor tutorial (0.1 s, adaptive time step):
+  identical cell types and time steps, fields to about 1e-11.
 - `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
   displacement through a `Dcorr` correction with `accelerationFactor`.
   Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and

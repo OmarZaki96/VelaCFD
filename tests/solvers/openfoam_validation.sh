@@ -1043,6 +1043,30 @@ fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/mixerVesselAMI2DOuter/s
 fd -entry PIMPLE/correctPhi -set no "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
 cases+=("mixerVesselAMI2DOuter pimpleFoam velaPimple 0.1 U p phi meshPhi")
 tolerance[mixerVesselAMI2DOuter]=1e-9
+# simpleRotor (overPimpleDyMFoam): a rotor mesh turning over a background
+# mesh, coupled by overset interpolation (inverseDistance stencil recomputed
+# every step: holes under the rotor blade, interpolated fringes, donors),
+# the overset rows in the pressure matrix, cellMask/faceMask flux masking and
+# OpenFOAM's interpolation of every created field (A, H, rAU, grad(U), the
+# Courant sum). The tutorial's adjustable time step to t = 0.1 (about 200
+# steps, 1.5 turns); cellTypes and the time steps must match exactly.
+c=$WORK/simpleRotor
+newCase "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "simpleRotor: mesh preparation failed"; exit 1; }
+tight "$c" p pFinal
+# The overset rows make the pressure matrix asymmetric and the two codes'
+# DILU preconditioners differ on them (OpenFOAM's includes the donor
+# entries): solve to 1e-14 so that the iteration paths do not show.
+for k in p pFinal; do fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"; done
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+cases+=("simpleRotor overPimpleDyMFoam vela 0.1 U p phi Uf meshPhi cellTypes")
+tolerance[simpleRotor]=1e-9
+
 # kOmegaSST on the rotating mixer: the wall distance and the near-wall
 # distances follow the mesh (500 steps; without the update nut is off by
 # 5e-7). The fixed step keeps the turbulent run away from its stability

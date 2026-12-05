@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::fv {
@@ -163,6 +164,72 @@ void componentSystem(const FvView v, const scalar* diag0, const T* source, const
             scalar src = FieldTraits<T>::cmpt(source[c], d);
             if (su) src += v.m.V[c] * FieldTraits<T>::cmpt(su[c], d);
             bD[c] = src + sb;
+        });
+}
+
+// ---- overset solve (OpenFOAM dynamicOversetFvMesh::solve) ----
+
+// norm = diag + the boundary's diagonal coefficients, summed over the
+// components (OpenFOAM's normalisation).
+template <class T>
+void oversetNorm(const FvView v, const scalar* diag0, const T* ic, scalar* norm) {
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            scalar s = diag0[c];
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label fc = v.m.cellFaces[k];
+                if (fc < v.m.nInternalFaces) continue;
+                const label bf = fc - v.m.nInternalFaces;
+                if (v.boundaryActive[bf] == 0) continue;
+                for (int d = 0; d < FieldTraits<T>::nComponents; ++d) s += FieldTraits<T>::cmpt(ic[bf], Word<int>{d});
+            }
+            norm[c] = s;
+        });
+}
+
+// Off-diagonals of the extended matrix: rows of interpolated cells scaled
+// by 1 - f, hole rows zero, donor entries -norm f w.
+void oversetOffDiag(label nFaces, const label* lowerAddr, const label* upperAddr, const scalar* u0, const scalar* l0,
+                    const label* type, const scalar* factor, scalar* u, scalar* l) {
+    parallel_for(
+        nFaces, VELA_LAMBDA(label f) {
+            const label o = lowerAddr[f], nb = upperAddr[f];
+            scalar uu = u0[f], ll = l0[f];
+            if (type[nb] == 1) ll *= scalar(1) - factor[nb];
+            if (type[o] == 1) uu *= scalar(1) - factor[o];
+            if (type[o] == 2) uu = 0;
+            if (type[nb] == 2) ll = 0;
+            u[f] = uu;
+            l[f] = ll;
+        });
+}
+
+void oversetDonorCoeffs(label nEntries, label base, const label* rows, const scalar* norm, const scalar* factor,
+                        const scalar* w, scalar* u, scalar* l) {
+    parallel_for(
+        nEntries, VELA_LAMBDA(label k) {
+            const label c = rows[k];
+            const scalar a = -norm[c] * factor[c] * w[k];
+            u[base + k] = a;
+            l[base + k] = a;
+        });
+}
+
+// Diagonal and source of one component.
+void oversetRows(label n, const label* type, const scalar* factor, const label* offs, const scalar* w,
+                 const scalar* norm, const scalar* psi, scalar* d, scalar* b) {
+    parallel_for(
+        n, VELA_LAMBDA(label c) {
+            if (type[c] == 2) {
+                d[c] = norm[c];
+                b[c] = norm[c] * psi[c];
+            } else if (type[c] == 1) {
+                const scalar f = factor[c];
+                scalar sw = 0;
+                for (label k = offs[c]; k < offs[c + 1]; ++k) sw += norm[c] * f * w[k];
+                d[c] = d[c] * (scalar(1) - f) + sw;
+                b[c] *= scalar(1) - f;
+            }
         });
 }
 
@@ -554,6 +621,11 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solve(linalg::LinearSolver& 
 template <class T>
 std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolver& solver, const Array<T>* su) {
     const FvContext& ctx = context();
+    if (const Overset* ov = ctx.overset()) {
+        for (label i = 0; i < psi_->nPatches(); ++i) {
+            if (psi_->patchField(i).type() == "overset") return solveOverset(solver, su, *ov);
+        }
+    }
     const FvView v = ctx.view();
     const label n = ctx.nCells();
     std::vector<linalg::SolverPerformance> perfs;
@@ -639,6 +711,75 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveImpl(linalg::LinearSolv
     }
     linalg::copy(A_.diag(), diag0.cspan());
     psi_->correctBoundaryConditions();
+    return perfs;
+}
+
+template <class T>
+std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
+                                                                 const Overset& ov) {
+    const FvContext& ctx = context();
+    const FvView v = ctx.view();
+    const label n = ctx.nCells();
+    if (ov.nBaseCoeffs() != A_.nFaces()) {
+        throw std::logic_error("FvMatrix: overset solve with coupled patches is not supported");
+    }
+    Array<scalar> norm(n);
+    oversetNorm(v, A_.diag().data(), internalCoeffs_.data(), norm.data());
+    {
+        const std::vector<scalar> h = norm.toHost();
+        for (scalar x : h) {
+            if (x * x < scalar(1e-30)) {
+                throw std::runtime_error("overset solve of " + psi_->name() +
+                                         ": a zero diagonal (OpenFOAM extrapolates it from the neighbours; not "
+                                         "supported yet)");
+            }
+        }
+    }
+    const linalg::LduAddressing& ext = ov.extendedAddressing();
+    linalg::LduMatrix M(ext);
+    {
+        const linalg::LduAddressingView av = ext.view();
+        Span<scalar> u = M.upper();
+        Span<scalar> l = M.lower();
+        oversetOffDiag(A_.nFaces(), av.lowerAddr, av.upperAddr, std::as_const(A_).upper().data(),
+                       std::as_const(A_).lower().data(), ov.cellTypes().data(), ov.factor().data(), u.data(),
+                       l.data());
+        oversetDonorCoeffs(ov.stencilCells().size(), ov.nBaseCoeffs(), ov.entryRows().data(), norm.data(),
+                           ov.factor().data(), ov.stencilWeights().data(), u.data(), l.data());
+    }
+
+    constexpr int nc = FieldTraits<T>::nComponents;
+    if constexpr (nc != 1 && nc != 3) {
+        throw std::runtime_error("overset solve of " + psi_->name() + ": only scalar and vector fields");
+    }
+    static const char* names3[] = {"x", "y", "z"};
+    std::vector<int> dirs;
+    for (int d = 0; d < nc; ++d) {
+        if (nc == 3 && !ctx.solveDirection(d)) continue;
+        dirs.push_back(d);
+    }
+    std::vector<Array<scalar>> xs, bs, ds;
+    for (int d : dirs) {
+        xs.emplace_back(n);
+        bs.emplace_back(n);
+        ds.emplace_back(n);
+        componentSystem(v, A_.diag().data(), source_.data(), internalCoeffs_.data(), boundaryCoeffs_.data(),
+                        su ? su->data() : nullptr, d, ds.back().data(), bs.back().data());
+        extractComponent(psi_->internal().data(), xs.back().data(), n, d);
+        oversetRows(n, ov.cellTypes().data(), ov.factor().data(), ov.stencilOffsets().data(),
+                    ov.stencilWeights().data(), norm.data(), xs.back().data(), ds.back().data(), bs.back().data());
+    }
+    std::vector<linalg::SolverPerformance> perfs;
+    for (std::size_t k = 0; k < dirs.size(); ++k) {
+        linalg::copy(M.diag(), ds[k].cspan());
+        linalg::SolverPerformance perf = solver.solve(M, xs[k].span(), bs[k].cspan());
+        perf.fieldName = nc == 1 ? psi_->name() : psi_->name() + names3[dirs[k] % 3];
+        insertComponent(psi_->internal().data(), xs[k].data(), n, dirs[k]);
+        perfs.push_back(perf);
+    }
+    ov.setSolving(true);
+    psi_->correctBoundaryConditions();
+    ov.setSolving(false);
     return perfs;
 }
 

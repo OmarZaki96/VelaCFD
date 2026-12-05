@@ -226,6 +226,9 @@ public:
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
         if (fromFile_ && fluxSeen_) return false;
+        // overset (zeroGradient): snGrad is zero even while the face value
+        // is stale (interpolated cells updated after the last evaluation).
+        if (kind_ == Kind::zeroGradient && type() == "overset") return false;
         return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
     }
     void snGrad(const T* internal, T* out) const override;

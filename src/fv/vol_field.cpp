@@ -3,8 +3,10 @@
 #include "vela/fv/vol_field.hpp"
 
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/fill.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -66,7 +68,9 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformVa
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
         const std::string& pt = ctx.patches()[i].type;
-        spec.type = isConstraintPatchType(pt) ? pt : defaultPatchType;
+        // OpenFOAM: a patch type with its own patch field (overset) wins over
+        // the requested default type.
+        spec.type = (isConstraintPatchType(pt) || pt == "overset") ? pt : defaultPatchType;
         spec.value = {uniformValue};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
@@ -79,7 +83,9 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, Unset, const std::
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
         const std::string& pt = ctx.patches()[i].type;
-        spec.type = isConstraintPatchType(pt) ? pt : defaultPatchType;
+        // OpenFOAM: a patch type with its own patch field (overset) wins over
+        // the requested default type.
+        spec.type = (isConstraintPatchType(pt) || pt == "overset") ? pt : defaultPatchType;
         spec.value = {FieldTraits<T>::uniform(0)};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
@@ -107,6 +113,19 @@ void VolField<T>::evaluateBoundaries() {
 
 template <class T>
 void VolField<T>::correctBoundaryConditions() {
+    // Overset: the interpolated cells first (oversetFvPatchField's
+    // initEvaluate, before any patch is evaluated).
+    if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3> || std::is_same_v<T, Tensor>) {
+        const Overset* ov = ctx_->overset();
+        if (ov && !ov->solving() && !ov->suppressed(name_)) {
+            for (const auto& p : patches_) {
+                if (p->type() == "overset") {
+                    ov->interpolate(internal_.data());
+                    break;
+                }
+            }
+        }
+    }
     ctx_->fillGhosts(internal_.data());
     PatchUpdateArgs args;
     args.internal = internal_.data();

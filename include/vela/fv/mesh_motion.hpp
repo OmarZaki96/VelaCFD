@@ -31,11 +31,17 @@ class Dictionary;
 namespace vela::fv {
 
 // x -> R (x - origin) + origin + translation
+// OpenFOAM's septernion applied by transformPoints: x - t (when |t| >
+// VSMALL), then rotated by R (when R is not the identity), with OpenFOAM's
+// operation order so that the moved points are bit-identical.
 struct RigidTransform {
     Tensor R{1, 0, 0, 0, 1, 0, 0, 0, 1};
-    Vec3 origin{};
-    Vec3 translation{};
-    Vec3 apply(const Vec3& x) const { return transform(R, x - origin) + origin + translation; }
+    bool rotate = false;
+    Vec3 t{};
+    Vec3 apply(const Vec3& x) const {
+        Vec3 y = mag(t) > 1e-300 ? x - t : x;
+        return rotate ? transform(R, y) : y;
+    }
 };
 
 // OpenFOAM solidBodyMotionFunction: the transformation of the initial
@@ -66,6 +72,8 @@ public:
     // velocityComponentLaplacian: the component, 0..2.
     int component() const { return component_; }
     const io::Dictionary& coeffs() const { return *coeffs_; }
+    // dynamicOversetFvMesh (overset solvers only).
+    bool overset() const { return overset_; }
     // A one-line description for the log.
     const std::string& description() const { return description_; }
 
@@ -77,6 +85,11 @@ private:
     std::vector<Vec3> points0_;
     std::vector<label> moving_;  // the moving points
     std::unique_ptr<SolidBodyMotionFunction> function_;
+    // multiSolidBodyMotionSolver: further zones, each with its points and
+    // function (applied after the first).
+    std::vector<std::vector<label>> extraMoving_;
+    std::vector<std::unique_ptr<SolidBodyMotionFunction>> extraFunctions_;
+    bool overset_ = false;
     std::string description_;
     std::string solver_ = "solidBody";
     int component_ = -1;

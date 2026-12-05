@@ -91,6 +91,7 @@ public:
     void storeOldTime();
     label nOldTimes() const { return nOld_; }
     const Array<T>& oldTime() const { return old_; }
+    Array<T>& oldTimeRef() { return old_; }
     const Array<T>& oldOldTime() const { return oldOld_; }
     // Boundary values at the old-time levels (stored with the internal ones).
     const Array<T>& oldTimeBoundary() const { return oldB_; }

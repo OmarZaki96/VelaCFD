@@ -76,6 +76,8 @@ class SurfaceField;
 // phi, turbulent inlet conditions read U or k, Function1 conditions read the
 // time). Solvers and models register the fields they own; registered fields
 // must outlive their registration (remove() before destroying them).
+class Overset;
+
 class FieldRegistry {
 public:
     void setTime(double t) { time_ = t; }
@@ -172,9 +174,13 @@ public:
     // Counts the mesh moves, for objects that cache geometry (wedge
     // transforms).
     long meshMoves() const { return meshMoves_; }
+    // Overset meshes (vela/fv/overset.hpp): set by the overset solvers.
+    void setOverset(std::shared_ptr<Overset> o) { overset_ = std::move(o); }
+    const Overset* overset() const { return overset_.get(); }
 
 private:
     long meshMoves_ = 0;
+    std::shared_ptr<Overset> overset_;
     void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
