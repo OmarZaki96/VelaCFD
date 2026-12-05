@@ -82,6 +82,7 @@ EddyViscosity::EddyViscosity(const ModelContext& mc)
     : IncompressibleMomentumTransport(mc),
       nut_(readModelField(mc, "nut", nutData_)),
       nuEff_(mc.U.context(), "nuEff", mc.nu, "calculated"),
+      mc_(mc),
       polyMesh_(mc.polyMesh) {}
 
 void EddyViscosity::updateNuEff() {
@@ -138,8 +139,18 @@ void EddyViscosity::rhoScale(Array<scalar>& a) const {
 fv::volScalarField EddyViscosity::divU() const {
     if (const fv::surfaceScalarField* phiv = svc_.volumetricFlux()) return fv::fvc::div(*phiv);
     const fv::volScalarField* rho = svc_.rho();
-    if (!rho) return fv::fvc::div(phi_);
-    // fvc::div(phi/fvc::interpolate(rho))
+    if (!rho) {
+        // fvc::div(fvc::absolute(phi, U))
+        const scalar* m = svc_.meshPhi();
+        if (!m) return fv::fvc::div(phi_);
+        const fv::FvContext& ctx = nut_.context();
+        fv::surfaceScalarField phiAbs(ctx, "phiAbs", scalar(0));
+        const scalar* ph = phi_.values().data();
+        scalar* o = phiAbs.values().data();
+        parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = ph[f] + m[f]; });
+        return fv::fvc::div(phiAbs);
+    }
+    // fvc::div(fvc::absolute(phi/fvc::interpolate(rho), U))
     const fv::FvContext& ctx = nut_.context();
     const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho);
     fv::surfaceScalarField phiv(ctx, "phiv", scalar(0));
@@ -148,6 +159,7 @@ fv::volScalarField EddyViscosity::divU() const {
     const scalar* rf = rhof.values().data();
     scalar* o = phiv.values().data();
     parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / rf[f] : scalar(0); });
+    if (const scalar* m = svc_.meshPhi()) parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] += m[f]; });
     return fv::fvc::div(phiv);
 }
 
@@ -539,6 +551,84 @@ void EddyViscosity::nutUBlendedWallFunction(label patchi) {
         });
 }
 
+std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::FvContext& ctx,
+                                              const std::string& model, std::vector<bool>& isWall) {
+    const auto& patches = ctx.patches();
+    isWall.assign(patches.size(), false);
+    std::vector<label> out;
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const std::string& et = epsData.patches[i].type;
+        if (et == "epsilonWallFunction") {
+            // OpenFOAM writes lowReCorrection into the field files; only the
+            // default (off) is implemented.
+            if (epsData.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
+                io::refuse("epsilonWallFunction",
+                           "lowReCorrection on patch " + patches[i].name + " is not implemented (only off)");
+            // Older cases give Cmu, kappa and E here; v1912's
+            // epsilonWallFunction takes them from the nut wall function and
+            // never reads these entries.
+            for (const char* key : {"Cmu", "kappa", "E"}) epsData.patches[i].dict.getOrDefault<double>(key, 0);
+            if (patches[i].type != "wall") {
+                throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
+                                         ", which is not of type wall");
+            }
+            isWall[i] = true;
+            out.push_back(static_cast<label>(i));
+        } else if (et.find("WallFunction") != std::string::npos) {
+            throw std::runtime_error(model + ": epsilon boundary condition " + et + " is not implemented");
+        }
+    }
+    return out;
+}
+
+void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu0, const scalar* vf,
+                         const fv::volScalarField& k, const fv::volScalarField& nut, const fv::volVectorField& U,
+                         fv::volScalarField& epsilon, Array<scalar>& G, const std::vector<label>& patches) {
+    if (wall.nWallCells == 0) return;
+    const FvMeshView m = k.context().mesh().view();
+    const scalar kappa = wf.kappa;
+    const scalar Cmu25 = std::pow(wf.Cmu, scalar(0.25)), Cmu75 = std::pow(wf.Cmu, scalar(0.75));
+    const scalar* y = wall.y.data();
+    const scalar* ki = k.internal().data();
+    const scalar* nutb = nut.boundary().data();
+    const Vec3* Ui = U.internal().data();
+    const Vec3* Ub = U.boundary().data();
+    const label* cells = wall.wallCells.data();
+    const label* off = wall.wallOffsets.data();
+    const label* faces = wall.wallFaces.data();
+    scalar* ei = epsilon.internal().data();
+    scalar* g = G.data();
+    const scalar* fw = wall.faceWeight.empty() ? nullptr : wall.faceWeight.data();
+    parallel_for(
+        wall.nWallCells, VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const scalar w = scalar(1) / static_cast<scalar>(off[i + 1] - off[i]);
+            const scalar kc = ki[c];
+            scalar eps = 0, gc = 0;
+            for (label j = off[i]; j < off[i + 1]; ++j) {
+                const label b = faces[j];
+                const label f = m.nInternalFaces + b;
+                const scalar nu = vf ? vf[b] : nu0;
+                const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
+                eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
+                gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
+            }
+            applyWallFaceWeights(fw, faces, off[i], off[i + 1], eps, gc, ei[c], g[c]);
+        });
+    // Wall-face values follow the cell values (weighted faces only where
+    // they act).
+    scalar* eb = epsilon.boundary().data();
+    for (label pi : patches) {
+        const Patch& p = k.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) eb[bstart + i] = ei[m.owner[start + i]];
+            });
+        EddyViscosity::fixPatchValues(epsilon, pi);
+    }
+}
+
 // ============================================================ kEpsilon
 
 KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsilon(mc, FieldsOnly{}, "kEpsilon") {
@@ -708,31 +798,12 @@ KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
 
     readNutWallFunctions(model);
     const auto& patches = mc.U.context().patches();
-    std::vector<bool> epsWall(patches.size(), false);
+    std::vector<bool> epsWall;
+    epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
     for (std::size_t i = 0; i < patches.size(); ++i) {
-        const std::string& et = epsData_.patches[i].type;
         const std::string& kt = kData_.patches[i].type;
-        if (et == "epsilonWallFunction") {
-            // OpenFOAM writes lowReCorrection into the field files; only the
-            // default (off) is implemented.
-            if (epsData_.patches[i].dict.getOrDefault<bool>("lowReCorrection", false))
-                io::refuse("epsilonWallFunction",
-                           "lowReCorrection on patch " + patches[i].name + " is not implemented (only off)");
-            // Older cases give Cmu, kappa and E here; v1912's
-            // epsilonWallFunction takes them from the nut wall function and
-            // never reads these entries.
-            for (const char* key : {"Cmu", "kappa", "E"}) epsData_.patches[i].dict.getOrDefault<double>(key, 0);
-            epsWall[i] = true;
-            epsWallPatches_.push_back(static_cast<label>(i));
-        } else if (et.find("WallFunction") != std::string::npos) {
-            throw std::runtime_error(model + ": epsilon boundary condition " + et + " is not implemented");
-        }
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
-        }
-        if (epsWall[i] && patches[i].type != "wall") {
-            throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
-                                     ", which is not of type wall");
         }
     }
     wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres, epsWall);
@@ -772,50 +843,7 @@ void KEpsilon::correctNut() {
 }
 
 void KEpsilon::epsilonWallFunction(Array<scalar>& G) {
-    if (wall_.nWallCells == 0) return;
-    const FvMeshView m = k_.context().mesh().view();
-    const scalar nu0 = nu_, kappa = wf_.kappa;
-    const scalar* vf = nuFaces();
-    const scalar Cmu25 = std::pow(wf_.Cmu, scalar(0.25)), Cmu75 = std::pow(wf_.Cmu, scalar(0.75));
-    const scalar* y = wall_.y.data();
-    const scalar* ki = k_.internal().data();
-    const scalar* nutb = nut_.boundary().data();
-    const Vec3* Ui = U_.internal().data();
-    const Vec3* Ub = U_.boundary().data();
-    const label* cells = wall_.wallCells.data();
-    const label* off = wall_.wallOffsets.data();
-    const label* faces = wall_.wallFaces.data();
-    scalar* ei = epsilon_.internal().data();
-    scalar* g = G.data();
-    const scalar* fw = wall_.faceWeight.empty() ? nullptr : wall_.faceWeight.data();
-    parallel_for(
-        wall_.nWallCells, VELA_LAMBDA(label i) {
-            const label c = cells[i];
-            const scalar w = scalar(1) / static_cast<scalar>(off[i + 1] - off[i]);
-            const scalar kc = ki[c];
-            scalar eps = 0, gc = 0;
-            for (label j = off[i]; j < off[i + 1]; ++j) {
-                const label b = faces[j];
-                const label f = m.nInternalFaces + b;
-                const scalar nu = vf ? vf[b] : nu0;
-                const scalar magGradUw = mag(m.deltaCoeffs[f] * (Ub[b] - Ui[c]));
-                eps += w * Cmu75 * std::pow(kc, scalar(1.5)) / (kappa * y[b]);
-                gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * std::sqrt(kc) / (kappa * y[b]);
-            }
-            applyWallFaceWeights(fw, faces, off[i], off[i + 1], eps, gc, ei[c], g[c]);
-        });
-    // Wall-face values follow the cell values (weighted faces only where
-    // they act).
-    scalar* eb = epsilon_.boundary().data();
-    for (label pi : epsWallPatches_) {
-        const Patch& p = k_.context().patches()[pi];
-        const label start = p.start, bstart = p.start - m.nInternalFaces;
-        parallel_for(
-            p.size, VELA_LAMBDA(label i) {
-                if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) eb[bstart + i] = ei[m.owner[start + i]];
-            });
-        fixPatchValues(epsilon_, pi);
-    }
+    models::epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
 }
 
 void KEpsilon::correct(bool finalIter) {

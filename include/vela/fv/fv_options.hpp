@@ -18,6 +18,7 @@
 #include <functional>
 #include <iosfwd>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -105,6 +106,14 @@ public:
     // override these.
     virtual void addSup(const volScalarField& /*rho*/, fvVectorMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
     virtual void addSup(const volScalarField& /*rho*/, fvScalarMatrix& eqn, label fieldi) { addSup(eqn, fieldi); }
+    // porousSimpleFoam's pressure-implicit porosity (nUCorrectors > 0): adds
+    // the zone's (symmetric) resistance tensor to AU, the tensorial momentum
+    // diagonal per unit volume, as OpenFOAM's porosityModel::addResistance(
+    // UEqn, AU) for a kinematic momentum equation. Only porosity zones have
+    // one.
+    virtual void addResistance(const volVectorField& /*U*/, Array<SymmTensor>& /*AU*/) {
+        throw std::logic_error(name_ + ": not a porosity zone");
+    }
     virtual void constrain(fvVectorMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void constrain(fvScalarMatrix& /*eqn*/, label /*fieldi*/) {}
     virtual void correct(volVectorField& /*psi*/) {}
@@ -178,6 +187,17 @@ private:
     io::Dictionary dict_;
     std::vector<std::unique_ptr<FvOption>> options_;
     bool checked_ = false;
+};
+
+// While one exists, FvOptions whose host has no extraOptions use `f` (option
+// types of a solver that builds other solvers: the fluid regions of a
+// chtMultiRegion case). Thread-local, not nested.
+class ScopedOptionFactory {
+public:
+    explicit ScopedOptionFactory(OptionFactory f);
+    ~ScopedOptionFactory();
+    ScopedOptionFactory(const ScopedOptionFactory&) = delete;
+    ScopedOptionFactory& operator=(const ScopedOptionFactory&) = delete;
 };
 
 // Option type names VelaCFD implements (for `vela -help`).

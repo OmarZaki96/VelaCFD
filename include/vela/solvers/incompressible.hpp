@@ -20,6 +20,7 @@
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/mrf.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -35,10 +36,18 @@ class FluidThermo;
 
 namespace vela::solvers {
 
+class LaplacianMotion;
+
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
 public:
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+    // A restart with adjustTimeStep: the time step and the previous one, as
+    // written in <time>/uniform/time.
+    void setRestartDeltaT(double dt, double dt0) {
+        dt_ = dt;
+        dt0_ = dt0;
+    }
 
     double value() const { return t_; }
     double deltaT() const { return dt_; }
@@ -56,10 +65,12 @@ public:
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
-    void setTime(double t, const std::string& name) {
+    // The index is the one in <time>/uniform/time (index >= 0), as
+    // OpenFOAM's -postProcess; one more than before without it.
+    void setTime(double t, const std::string& name, long long index = -1) {
         t_ = t;
         name_ = name;
-        ++index_;
+        index_ = index >= 0 ? index : index_ + 1;
     }
     double endTime() const { return control_.endTime; }
     const io::ControlDict& control() const { return control_; }
@@ -87,7 +98,30 @@ struct PressureCorrectorOptions {
     // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
     // does not).
     bool adjustPhi = true;
+    // porousSimpleFoam's pressure-implicit porosity: trTU = inv(I*A + the
+    // zones' resistance) replaces rAU in HbyA, the pressure laplacian
+    // (scheme laplacian(rAU,p)) and the momentum corrector.
+    const fv::VolField<SymmTensor>* trTU = nullptr;
+    // porousSimpleFoam: its rAU (or trTU) is named "rAU" (scheme
+    // laplacian(rAU,p)).
+    bool porous = false;
 };
+
+// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
+// Debian OpenFOAM v1912 build, whose `tmp<tensorField> & tmp<vectorField>`
+// writes the result into the vector's storage and, in every odd cell, reads
+// the already-updated x (and y) components back (see docs/solvers.md).
+bool emulateV1912Aliasing();
+
+// T & v; with `aliased`, as that defective product computes it.
+VELA_HD inline Vec3 tensorDotV1912(const SymmTensor& t, const Vec3& v, bool aliased) {
+    const scalar x = t.xx * v.x + t.xy * v.y + t.xz * v.z;
+    if (aliased) {
+        const scalar y = t.xy * x + t.yy * v.y + t.yz * v.z;
+        return Vec3{x, y, t.xz * x + t.yz * y + t.zz * v.z};
+    }
+    return Vec3{x, t.xy * v.x + t.yy * v.y + t.yz * v.z, t.xz * v.x + t.yz * v.y + t.zz * v.z};
+}
 
 // The fluxes of a p_rgh corrector before the pressure solve: rAU = 1/A,
 // rAUf, HbyA = constrainHbyA(rAU H), phig = rAUf faceForce |Sf| and
@@ -110,6 +144,8 @@ public:
     // given time directories (the first is the start time the solver was
     // built at), as write times, without solving (OpenFOAM's -postProcess).
     int postProcess(const std::vector<std::string>& times);
+    // The index in <time>/uniform/time (-1 without one).
+    long long uniformTimeIndex(const std::string& timeName) const;
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
@@ -159,7 +195,7 @@ public:
     // The p_rgh formulation of the solvers with gravity (p_rgh.cpp):
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
-    void makeGh();
+    void makeGh(bool log = true);
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.
     void refuseRadiation();
@@ -222,6 +258,33 @@ public:
     int logPrecision() const;
     std::string num(double x) const;
 
+    // ---- moving mesh (pimpleFoam with a dynamicMeshDict) ----
+    // Reads constant/dynamicMeshDict (when setup_.movingMesh) and creates
+    // the mesh-face velocity Uf.
+    void createMeshMotion(double t0);
+    void setupMeshMotion();
+    // mesh.update() of the first outer corrector: moves the points to the
+    // current time, updates the geometry, the mesh fluxes and the moving
+    // walls, and with correctPhi makes phi the corrected absolute flux of
+    // Uf, then relative to the mesh motion.
+    void moveMesh(bool correctPhi, bool finalIter);
+    // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
+    // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
+    virtual void correctPhiAfterMotion();
+    // fvc::makeRelative of the solver's flux phi after a move: phi -=
+    // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
+    virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }
+    // Moving-mesh fields written at write times (meshPhi, Uf or rhoUf, the
+    // motion solver's fields) and the moved points.
+    void appendMeshMotionData(std::vector<io::FieldData>& data) const;
+    void writeMovedPoints() const;
+    // fvc::correctUf: Uf = interpolate(U) with its normal part from the
+    // (absolute) flux phi.
+    void correctUf();
+    // phi -= meshPhi (fvc::makeRelative) and its inverse.
+    void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
+    bool meshMoving() const { return motion_ != nullptr; }
+
 protected:
     // Set-up variants for solvers built on this class.
     struct Setup {
@@ -250,6 +313,9 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // The solver can move the mesh (constant/dynamicMeshDict with a
+        // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
+        bool movingMesh = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -288,6 +354,26 @@ protected:
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();
+
+    // ---- moving mesh (see the public methods) ----
+    std::unique_ptr<fv::MeshMotion> motion_;
+    std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
+    // Decomposed runs: the couplings of a (moved) mesh, processor and split
+    // AMI patches included, and the AMI halo of its split AMI weights.
+    std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
+    std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
+    long long motionTimeIndex_ = -1;     // time step of the last move
+    Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    // The compressible solvers keep the face momentum rhoUf in Uf_ (created
+    // by the solver once rho exists, written as rhoUf).
+    bool momentumUf_ = false;
+    Array<scalar> meshPhi_;  // swept volume / deltaT per face
+    // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
+    // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
+    std::unique_ptr<fv::volScalarField> motionRAU_;
+    std::vector<scalar> meshPhiHost_;
 
     class SolverServices;
     class FunctionObjectHost;
@@ -387,6 +473,11 @@ public:
 protected:
     // porousSimpleFoam: always solves the momentum predictor, no SIMPLEC.
     bool porous_ = false;
+    // Pressure-implicit porosity: trTU (set by the momentum assembly) and
+    // the number of U = trTU & (H - grad(p)) updates replacing the solve.
+    std::unique_ptr<fv::VolField<SymmTensor>> trTU_;
+    label nUCorr_ = 0;
+    void correctVelocityImplicit(fv::fvVectorMatrix& UEqn);
 
 private:
     const io::Dictionary& dict() const;
@@ -394,7 +485,8 @@ private:
 
 // porousSimpleFoam: simpleFoam with the porosity zones of
 // constant/porosityProperties, whose resistance is added to the relaxed
-// momentum matrix (pressure-explicit porosity).
+// momentum matrix (pressure-explicit porosity) or, with SIMPLE/nUCorrectors
+// > 0, to its tensorial diagonal (pressure-implicit porosity).
 class PorousSimpleSolver : public SimpleSolver {
 public:
     PorousSimpleSolver(const std::string& caseDir, std::ostream& log);
@@ -409,6 +501,9 @@ private:
 class PimpleSolver : public IncompressibleSolver {
 public:
     PimpleSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: whether the solver moves the mesh of a dynamicMeshDict
+    // (pimpleFoam does; icoFoam and nonNewtonianIcoFoam do not).
+    PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh);
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
     void step();

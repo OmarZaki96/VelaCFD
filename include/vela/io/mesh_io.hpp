@@ -50,6 +50,10 @@ std::string polyMeshDir(const std::string& caseDir, const std::string& region = 
 // unless `validate` is false.
 PolyMesh readPolyMesh(const std::string& polyMeshDirectory, MeshExtras* extras = nullptr, bool validate = true);
 
+// Read a points file (a polyMesh's, or a moving mesh's <time>/polyMesh/points);
+// binary, if given, is set to whether the file was binary.
+std::vector<Vec3> readPoints(const std::string& path, bool* binary = nullptr);
+
 // Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
 std::vector<label> readSetLabels(const std::string& path);
 
@@ -61,6 +65,11 @@ std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::v
 // faceCompactList in binary, like OpenFOAM.
 void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
                    const MeshExtras* extras = nullptr);
+
+// Write only the points file into `polyMeshDirectory` (a moving mesh's
+// <time>/polyMesh/points); `location` goes into the header.
+void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDirectory, const std::string& location,
+                 const WriteOptions& opts = {});
 
 // True for patch types OpenFOAM treats as constraint types (empty, cyclic,
 // symmetryPlane, wedge, processor, ...).

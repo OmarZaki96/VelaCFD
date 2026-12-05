@@ -125,7 +125,13 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
         io::refuse("nutkWallFunction", type() +
                                            ": nutkWallFunction (with the DES k) is not implemented; use "
                                            "nutUSpaldingWallFunction or nutLowReWallFunction");
-    desDeltas(mc, props.dict.subDict("LES"), mode, type(), delta_, hmax_);
+    les_ = props.dict.subDict("LES");
+    desDeltas(mc, les_, mode, type(), delta_, hmax_);
+}
+
+void SpalartAllmarasDES::meshMoved() {
+    SpalartAllmaras::meshMoved();
+    desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
@@ -248,7 +254,13 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     const io::Dictionary& les = props.dict.subDict("LES");
     kMin_ = coeff(les, "kMin", kMin_);
     omegaMin_ = coeff(les, "omegaMin", omegaMin_);
+    les_ = les;
     desDeltas(mc, les, mode, type(), delta_, hmax_);
+}
+
+void KOmegaSSTDES::meshMoved() {
+    KOmegaSST::meshMoved();
+    desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
 }
 
 void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {

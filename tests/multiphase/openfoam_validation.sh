@@ -27,6 +27,11 @@
 #                        functions), fixed time step
 #   damBreakKOmegaSST    the same with kOmegaSST
 #   damBreakRASLTS       RAS damBreak with local time stepping
+#   damBreakShaken       moving mesh: the closed tank shaken as a solid body
+#                        (oscillatingLinearMotion)
+#   damBreakStretched    moving mesh: displacementLaplacian, the open tank's
+#                        right wall moves out; damBreakStretchedRAS with
+#                        kEpsilon
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -89,6 +94,7 @@ tutorialCase() {  # tutorial dst endTime deltaT adjustTimeStep writeInterval
     cp -r "$TUT/multiphase/interFoam/laminar/$1" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.* "$c/0/alpha.water"
+    if [ -f "$c/system/blockMeshDict.m4" ]; then m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"; fi
     (cd "$c" && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
         setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
     sed -i '/#sinclude/d' "$c/system/controlDict"
@@ -115,11 +121,79 @@ damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=() extraFields=()
+declare -A tolerance=() extraFields=() aliased=()
 
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
 cases+=("damBreak 0.05")
+
+# Moving meshes (dynamicMotionSolverFvMesh): the tank, closed at the top,
+# shaken (oscillatingLinearMotion) or turned (rotatingMotion) as a solid
+# body: mesh fluxes, Uf, the moving walls' velocity, correctPhi with the
+# stored rAU, MULES with V0/V. (With the open atmosphere, the air moving
+# with the tank leaves a relative flux of round-off size on the atmosphere
+# faces, whose sign switches totalPressure between inflow and outflow
+# differently in the two codes.)
+movingDamBreak() {  # name motion-dictionary
+    local c=$WORK/$1
+    damBreak "$c" 0.05 0.001 no 0.05
+    fd -entry boundaryField/atmosphere -set '{ type noSlip; }' "$c/0/U"
+    fd -entry boundaryField/atmosphere -set '{ type fixedFluxPressure; value uniform 0; }' "$c/0/p_rgh"
+    fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/alpha.water"
+    fd -entry PIMPLE/pRefPoint -add '(0.51 0.51 0.0073)' "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -add 1e5 "$c/system/fvSolution"
+    sed -i 's/type *noSlip;/type movingWallVelocity; value uniform (0 0 0);/' "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh dynamicMotionSolverFvMesh;\nmotionSolverLibs (fvMotionSolvers);\n%s\n' \
+        "$2" > "$c/constant/dynamicMeshDict"
+    extraFields[$1]="meshPhi Uf"
+    cases+=("$1 0.05")
+}
+movingDamBreak damBreakShaken "motionSolver solidBody; solidBodyMotionFunction oscillatingLinearMotion;
+oscillatingLinearMotionCoeffs { amplitude (0.02 0.01 0); omega 40; }"
+# Laplacian mesh motion (displacementLaplacian): the open tank (without the
+# obstacle, so that the cells stay rectangles) whose right wall moves out:
+# the wall's normal velocity, cell volumes that change (V0 in MULES and
+# ddt), correctPhi with the stored rAU, and air entering at the top.
+# (Where a deforming mesh makes the cells non-orthogonal, the Debian v1912
+# build's tensor&vector aliasing (see docs/solvers.md) corrupts
+# fvc::reconstruct in every odd cell, and its interFoam then diverges; Vela
+# reproduces that with VELA_EMULATE_V1912_ALIASING=1.)
+c="$WORK/damBreakStretched"
+damBreak "$c" 0.05 0.001 no 0.05
+cat > "$c/system/blockMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.146;
+vertices ((0 0 -0.05)(4 0 -0.05)(4 4 -0.05)(0 4 -0.05)(0 0 0.05)(4 0 0.05)(4 4 0.05)(0 4 0.05));
+blocks (hex (0 1 2 3 4 5 6 7) (32 32 1) simpleGrading (1 1 1));
+boundary (
+ leftWall { type wall; faces ((0 4 7 3)); }
+ rightWall { type wall; faces ((2 6 5 1)); }
+ lowerWall { type wall; faces ((1 5 4 0)); }
+ atmosphere { type patch; faces ((3 7 6 2)); }
+ defaultFaces { type empty; faces ((0 3 2 1)(4 5 6 7)); }
+);
+EOF2
+(cd "$c" && rm -rf constant/polyMesh && blockMesh > log.blockMesh 2>&1 && cp 0/alpha.water.orig 0/alpha.water &&
+    setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+sed -i 's/type *noSlip;/type movingWallVelocity; value uniform (0 0 0);/' "$c/0/U"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh dynamicMotionSolverFvMesh;\nmotionSolverLibs (fvMotionSolvers);\nmotionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }\n' \
+    > "$c/constant/dynamicMeshDict"
+cat > "$c/0/pointDisplacement" <<'EOF2'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0.2 0 0))); }
+    lowerWall { type slip; }
+    atmosphere { type slip; }
+    defaultFaces { type empty; }
+}
+EOF2
+fd -entry 'solvers/"cellDisplacement.*"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+extraFields[damBreakStretched]="meshPhi Uf cellDisplacement"
+cases+=("damBreakStretched 0.05")
 
 c="$WORK/damBreakAdjustable"
 damBreak "$c" 0.1 0.001 yes 0.05
@@ -234,6 +308,44 @@ tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
 cases+=("damBreakRAS 0.1")
 extraFields[damBreakRAS]="k epsilon nut"
 
+# The stretched moving tank with the RAS tutorial's kEpsilon (wall functions
+# and the wall distance on the moving mesh).
+c="$WORK/damBreakStretchedRAS"
+rm -rf "$c" && cp -r "$WORK/damBreakStretched" "$c"
+cp "$WORK/damBreakRAS/constant/turbulenceProperties" "$c/constant/"
+cp "$WORK/damBreakRAS/system/fvSchemes" "$c/system/"
+for f in k epsilon nut; do cp "$WORK/damBreakRAS/0/$f" "$c/0/"; done
+fd -entry 'solvers/"(U|k|epsilon).*"' -set '{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+fd -entry solvers/U -remove "$c/system/fvSolution"
+cases+=("damBreakStretchedRAS 0.05")
+extraFields[damBreakStretchedRAS]="k epsilon nut meshPhi Uf"
+
+# The v1912 moving-mesh tutorials: sloshingTank2D (solidBody SDA roll,
+# heave and sway) and testTubeMixer (3-D, multiMotion of rotatingMotion
+# and oscillatingRotatingMotion), both with 3 alpha sub-cycles and
+# correctPhi off. The tilted cells make the Debian v1912 build's
+# reconstruct defect matter (see damBreakStretched), so Vela repeats it
+# (aliased[]); its stirred flow amplifies round-off, so testTubeMixer stops
+# early.
+dymTutorial() {  # tutorial dst endTime deltaT
+    tutorialCase "$1" "$2" "$3" "$4" yes "$3"
+    sed -i '/^functions/,$d' "$2/system/controlDict"
+    fd -entry writeCompression -set off "$2/system/controlDict"
+    for k in '"pcorr.*"' p_rghFinal; do
+        foamDictionary -entry "solvers/$k/preconditioner/tolerance" "$2/system/fvSolution" > /dev/null 2>&1 || continue
+        fd -entry "solvers/$k/preconditioner/tolerance" -remove "$2/system/fvSolution"
+        fd -entry "solvers/$k/preconditioner/relTol" -remove "$2/system/fvSolution"
+    done
+}
+c="$WORK/sloshingTank2D"
+dymTutorial sloshingTank2D "$c" 0.5 0.01
+cases+=("sloshingTank2D 0.5")
+aliased[sloshingTank2D]=1
+c="$WORK/testTubeMixer"
+dymTutorial testTubeMixer "$c" 0.02 0.0001
+cases+=("testTubeMixer 0.02")
+aliased[testTubeMixer]=1
+
 c="$WORK/damBreakKOmegaSST"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
 fd -entry RAS/RASModel -set kOmegaSST "$c/constant/turbulenceProperties"
@@ -266,6 +378,9 @@ extraFields[damBreakRASLTS]="k epsilon nut"
 c="$WORK/capillaryRise"
 tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
 cases+=("capillaryRise 0.003")
+# Exact on a workstation; on the CI runners the contact-angle line differs
+# by 0.7-2.5e-7 of phi (thread reductions), against 1e-2 for the control.
+tolerance[capillaryRise]=1e-6
 # The same with the angle varying in time (45 to 60 degrees over the run)
 # and with the velocity-dependent dynamic angle.
 c="$WORK/capillaryRiseTimeVarying"
@@ -277,34 +392,58 @@ cases+=("capillaryRiseTimeVarying 0.003")
 # The dynamic angle is decided by round-off where alpha is uniform: there the
 # phase-fraction gradient is ~1e-12, its direction is noise, and the angle
 # changes by (thetaA - thetaR) tanh(u/uTheta) with the sign of that noise.
-# The codes agree to round-off for 160 steps; after one differing bit the
-# runs separate (to ~1e-4), so the gate stops at 0.0009 (~140 steps).
+# One differing bit grows by about 10x every 10 steps (1e-8 after 25 steps,
+# 1e-3 after 140), and which bits agree depends on the time-step sequence
+# (the write times adjust it), so the gate stops at 0.0003 (~25 steps).
+# The CPU build's parallel sums (the PCG dot products) round differently
+# with each OpenMP thread count, which moves those noise-decided angles, so
+# this case always runs with 4 threads, whatever the machine.
 c="$WORK/capillaryRiseDynamic"
-tutorialCase capillaryRise "$c" 0.0009 1e-5 yes 0.0009
+tutorialCase capillaryRise "$c" 0.0003 1e-5 yes 0.0003
 fd -entry boundaryField/walls -set \
     '{ type dynamicAlphaContactAngle; theta0 45; uTheta 0.1; thetaA 70; thetaR 20; limit gradient; value uniform 0; }' \
     "$c/0/alpha.water"
-cases+=("capillaryRiseDynamic 0.0009")
+cases+=("capillaryRiseDynamic 0.0003")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
 fail=0
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    if [[ $1 == */capillaryRiseDynamic_vela* ]]; then
+        OMP_NUM_THREADS=4 "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    else
+        "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    fi
 }
+# The Debian v1912 build's reconstruct defect hits every odd or every even
+# cell, depending on the build's memory alignment: an aliased case runs
+# with VELA_EMULATE_V1912_ALIASING=odd and, if that does not match, even.
+aliasMode=""
 for entry in "${cases[@]}"; do
     read -r name t <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     v="$WORK/${name}_vela"
-    rm -rf "$v" "${v}_control"
+    rm -rf "$v" "${v}_control" "${v}_pristine"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
+    cp -r "$c" "${v}_pristine"
     (cd "$c" && of interFoam > log.interFoam 2>&1) || { echo "$name: interFoam failed"; tail "$c/log.interFoam"; exit 1; }
-    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    tol=${tolerance[$name]:-2e-7}
+    unset VELA_EMULATE_V1912_ALIASING
+    if [ -n "${aliased[$name]:-}" ]; then
+        for aliasMode in odd even; do
+            rm -rf "$v" && cp -r "${v}_pristine" "$v"
+            VELA_EMULATE_V1912_ALIASING=$aliasMode vela "$v" "$v/log.vela" || break
+            python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > /dev/null && break
+        done
+        export VELA_EMULATE_V1912_ALIASING=$aliasMode
+        echo "== $name: VELA_EMULATE_V1912_ALIASING=$aliasMode"
+    else
+        vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    fi
     grep -q "^VelaCFD .* vela (interFoam)" "$v/log.vela" || { echo "$name: vela did not run interFoam"; fail=1; }
     echo "== $name (t = $t)"
-    tol=${tolerance[$name]:-2e-7}
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.interFoam" || true)
@@ -322,6 +461,7 @@ for entry in "${cases[@]}"; do
     else
         echo "  must-fail control: detected (as required)"
     fi
+    unset VELA_EMULATE_V1912_ALIASING
 done
 
 if [ -n "${VELA_CASES:-}" ]; then

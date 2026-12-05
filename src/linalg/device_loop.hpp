@@ -16,6 +16,9 @@ struct LoopStatus {
     scalar finalResidual = 0;
     scalar sum = 0;                          // sum |r| of the current iteration
     scalar wArA = 0, wArAold = 0, wApA = 0;  // PCG
+    // PBiCGStab
+    scalar rA0rA = 0, rA0rAold = 0, rA0AyA = 0, alpha = 0, omega = 0, beta = 0, tAtA = 0, tS = 0;
+    label done = 0;  // the iteration has ended early (singular or converged after s)
     label nIterations = 0;
     label singular = 0;
 };

@@ -14,6 +14,9 @@ on:
       gpus:
         description: "GPUs (= processes) for the timing cases"
         default: "2"
+      nprocs:
+        description: "Process counts of the timing cases, space-separated (default: gpus)"
+        default: ""
       gpu_types:
         description: "RunPod GPU types to try, |-separated (empty: the default list)"
         default: ""
@@ -65,7 +68,7 @@ jobs:
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
-          NPROCS="${{ inputs.gpus || '2' }}" SIZES="${{ inputs.sizes || '8' }}" \
+          NPROCS="${{ inputs.nprocs || inputs.gpus || '2' }}" SIZES="${{ inputs.sizes || '8' }}" \
             bash ci/gpu/multi/prepare.sh /opt/vela/cases
       - name: Package
         run: |

@@ -23,6 +23,9 @@
 #     heated walls and compressible::alphatJayatillekeWallFunction;
 #   - Crank-Nicolson time derivatives on the cavities, and local time
 #     stepping (localEuler) on the angledDuctLTS tutorial.
+#   - moving meshes: the cavity with a receding wall (displacementLaplacian;
+#     enthalpy, internal energy, mesh moved at every outer corrector, no
+#     correctPhi, k-omega SST) and rotating as a solid body.
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -116,6 +119,59 @@ fd -entry endTime -set 0.05 "$c/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|e|R|k|epsilon|omega)/' "$c/system/fvSolution"
 cases+=("cavityE rhoPimpleFoam 0.05 U p T rho phi")
+
+# Same cavity with janaf thermo (N2) and Sutherland transport in a pure
+# mixture: the janaf enthalpy (minus the enthalpy of formation) and the
+# temperature iteration on janaf Cp.
+c="$WORK/cavityJanaf"
+newCase "$WORK/cavity" "$c"
+thermo "$c" thermoType/transport sutherland
+thermo "$c" thermoType/thermo janaf
+thermo "$c" mixture/specie/molWeight 28.0134
+thermo "$c" mixture/thermodynamics "{ Tlow 200; Thigh 5000; Tcommon 1000;
+    highCpCoeffs ( 2.92664 0.00148798 -5.68476e-07 1.0097e-10 -6.75335e-15 -922.798 5.98053 );
+    lowCpCoeffs ( 3.29868 0.00140824 -3.96322e-06 5.64152e-09 -2.44486e-12 -1020.9 3.95037 ); }"
+thermo "$c" mixture/transport "{ As 1.67212e-06; Ts 170.672; }"
+cases+=("cavityJanaf rhoPimpleFoam 0.1 U p T rho phi")
+
+# A laminar channel whose inlet velocity is mapped (sampleMode
+# nearestPatchFace) from the outlet patch, which comes later in the patch
+# order: the inlet samples the outlet values U = HbyA - rAU*grad(p) assigns
+# before correctBoundaryConditions (inletOutlet keeps its inflow value).
+c="$WORK/channelMappedPatchFace"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'MESH'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.01;
+vertices ( (0 0 0) (20 0 0) (20 2 0) (0 2 0) (0 0 1) (20 0 1) (20 2 1) (0 2 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (40 10 1) simpleGrading (1 ((0.5 0.5 2) (0.5 0.5 0.5)) 1) );
+boundary
+(
+    inlet { type mappedPatch; sampleMode nearestPatchFace; sampleRegion region0; samplePatch outlet;
+            offset (0.2 0.0013 0); faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+MESH
+for f in U p T; do
+    fd -entry boundaryField -set "{ frontAndBack { type empty; } }" "$c/0/$f"
+done
+fd -entry boundaryField/inlet -add "{ type mapped; value uniform (5 0 0); interpolationScheme cell; setAverage true; average (5 0 0); }" "$c/0/U"
+fd -entry boundaryField/outlet -add "{ type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/walls -add "{ type noSlip; }" "$c/0/U"
+fd -entry boundaryField/inlet -add "{ type zeroGradient; }" "$c/0/p"
+fd -entry boundaryField/outlet -add "{ type fixedValue; value uniform 1e5; }" "$c/0/p"
+fd -entry boundaryField/walls -add "{ type zeroGradient; }" "$c/0/p"
+fd -entry boundaryField/inlet -add "{ type fixedValue; value uniform 300; }" "$c/0/T"
+fd -entry boundaryField/outlet -add "{ type inletOutlet; inletValue uniform 300; value uniform 300; }" "$c/0/T"
+fd -entry boundaryField/walls -add "{ type fixedValue; value uniform 320; }" "$c/0/T"
+fd -entry internalField -set "uniform (5 0 0)" "$c/0/U"
+fd -entry deltaT -set 0.0002 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+cases+=("channelMappedPatchFace rhoPimpleFoam 0.01 U p T rho phi")
+tolerance[channelMappedPatchFace]=1e-7
 
 # One-dimensional pressure wave (sineWaveDamping without its acoustic
 # damping source): backward, Sutherland, rhoMax, sine inlet pressure.
@@ -417,6 +473,105 @@ for m in SpalartAllmarasDES SpalartAllmarasDDES SpalartAllmarasIDDES; do
     lesCase cavitySpalartAllmaras "cavity$m" "$m"
     cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
 done
+
+# Moving meshes (rhoPimpleFoam with a dynamicMotionSolverFvMesh). The
+# cavities are re-meshed with one patch per wall; the right wall moves out
+# (displacementLaplacian, 10% of the width in 0.1 s), the lid and bottom
+# slide (slip), so the closed gas expands; the walls take the mesh
+# velocity (movingWallVelocity). Fields also compared: the mesh flux and
+# the face momentum rhoUf.
+stretched() {  # src dst
+    newCase "$1" "$2"
+    cat > "$2/system/blockMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.1;
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1));
+blocks (hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1));
+boundary (
+    movingWall { type wall; faces ((3 7 6 2)); }
+    leftWall { type wall; faces ((0 4 7 3)); }
+    rightWall { type wall; faces ((2 6 5 1)); }
+    bottomWall { type wall; faces ((1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+B
+    sed -i 's/^\(\s*\)fixedWalls/\1"(left|right|bottom)Wall"/' "$2"/0/*
+    fd -entry 'boundaryField/"(left|right|bottom)Wall"' -set '{ type movingWallVelocity; value uniform (0 0 0); }' "$2/0/U"
+    cat > "$2/0/pointDisplacement" <<'B'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0.1 0 0))); value uniform (0 0 0); }
+    movingWall { type slip; }
+    bottomWall { type slip; }
+    frontAndBack { type empty; }
+}
+B
+    cat > "$2/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+motionSolver displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity uniform; }
+B
+    fd -entry 'solvers/"cellDisplacement.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$2/system/fvSolution"
+    fd -entry 'solvers/"pcorr.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$2/system/fvSolution"
+    fd -entry 'divSchemes/div(meshPhi,p)' -add 'Gauss linear' "$2/system/fvSchemes"
+}
+c="$WORK/cavityStretched"
+stretched "$WORK/cavity" "$c"
+cases+=("cavityStretched rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Internal energy (div(phiv,p) of the absolute flux), three outer
+# correctors, SIMPLEC; then the same moving at every outer corrector.
+c="$WORK/cavityEStretched"
+stretched "$WORK/cavityE" "$c"
+cases+=("cavityEStretched rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
+c="$WORK/cavityEStretchedOuter"
+newCase "$WORK/cavityEStretched" "$c"
+fd -entry PIMPLE/moveMeshOuterCorrectors -add yes "$c/system/fvSolution"
+# Moving at every outer corrector amplifies round-off: a 1e-10 relative
+# change of mu alone moves phi by ~1e-6 of its largest value at t = 0.05.
+tolerance[cavityEStretchedOuter]=1e-5
+cases+=("cavityEStretchedOuter rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Without correctPhi (phi is not re-made from rhoUf after the move).
+c="$WORK/cavityStretchedNoCorrectPhi"
+newCase "$WORK/cavityStretched" "$c"
+fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
+cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# k-omega SST (wall distance recomputed after each move).
+# The turbulence fields start uniform: on the deforming cells their
+# gradients are round-off (not zero), whose sign switches a TVD limiter
+# between upwind and linear, differently in each code. Upwind convection.
+c="$WORK/cavityKOmegaSSTStretched"
+stretched "$WORK/cavityKOmegaSST" "$c"
+fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,omega)' -set 'Gauss upwind' "$c/system/fvSchemes"
+cases+=("cavityKOmegaSSTStretched rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
+# Solid-body rotation of the whole cavity about its centre.
+c="$WORK/cavityRotating"
+stretched "$WORK/cavity" "$c"
+rm "$c/0/pointDisplacement"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction rotatingMotion;
+origin (0.05 0.05 0);
+axis (0 0 1);
+omega 2;
+B
+fd -entry 'solvers/"cellDisplacement.*"' -remove "$c/system/fvSolution"
+# The rotating cavity's enthalpy matrix (limitedLinear, little diffusion)
+# is far from diagonally dominant: OpenFOAM's sequential symGaussSeidel
+# still converges, VelaCFD's multicolour one does not. Both use PBiCGStab.
+fd -entry 'solvers/"(U|h|R|k|epsilon|omega)(|Final)"' -add \
+    '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+cases+=("cavityRotating rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf")
 
 # --- run and compare -----------------------------------------------------------
 fail=0

@@ -92,6 +92,10 @@ private:
     scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
     scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
     Limit limit_ = Limit::none;
+    // The face values before the first evaluation are those of OpenFOAM's
+    // constructor (the fixed-gradient value of the cells), not the
+    // (unset) boundary storage.
+    mutable bool faceValueSet_ = false;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
@@ -109,6 +113,7 @@ public:
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
+    bool evaluatesOnUpdate() const override { return true; }
     // valueFraction.refValue + (I - valueFraction).value (OpenFOAM's
     // operator=).
     void assign(const Vec3* values, Vec3* boundary) const override;
@@ -185,6 +190,19 @@ public:
 
     Array<scalar> normalValue_;
     std::unique_ptr<Function1<scalar>> ramp_;
+};
+
+// rotatingWallVelocity: the velocity of a wall turning at omega(t) about
+// the axis through origin, without its normal component:
+// U = -omega (Cf - origin) x a, minus n (n . U).
+class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> omega_;
 };
 
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
@@ -316,11 +334,21 @@ public:
 
     // Rotation from the centre plane to the wedge plane (faceT) and across
     // the cell (cellT = faceT . faceT).
-    const Tensor& faceT() const { return faceT_; }
-    const Tensor& cellT() const { return cellT_; }
+    // Recomputed after the mesh moves (OpenFOAM's wedge patch geometry
+    // follows the points).
+    const Tensor& faceT() const {
+        refresh();
+        return faceT_;
+    }
+    const Tensor& cellT() const {
+        refresh();
+        return cellT_;
+    }
 
 private:
-    Tensor faceT_, cellT_;
+    void refresh() const;
+    mutable Tensor faceT_, cellT_;
+    mutable long moves_ = -1;
 };
 
 // codedFixedValue and codedMixed: a fixed value, or the refValue, refGrad

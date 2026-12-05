@@ -79,7 +79,14 @@ public:
 
 private:
     struct Level;
+    struct LevelMaps;
+    struct AgglomerationCache;
+    static AgglomerationCache& agglomerationCache();
     void agglomerate(const LduMatrix& A);
+    // Work vectors and fusion of the levels just built or shared.
+    void finishLevels();
+    // The shared coarse levels this hierarchy uses (keeps them alive).
+    std::shared_ptr<const std::vector<std::shared_ptr<const LevelMaps>>> sharedLevels_;
     void updateCoarsest();
     // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
     // single-precision copies, see refreshSingle).
@@ -94,6 +101,7 @@ private:
     SolverControls controls_;
     const LduMatrix* fine_ = nullptr;
     const LduAddressing* fineAddr_ = nullptr;
+    std::uint64_t fineId_ = 0;                    // fineAddr_->id() when agglomerated
     std::vector<std::unique_ptr<Level>> levels_;  // levels_[0] = finest (external matrix)
 
     // Coarsest-level dense inverse (row-major), or a PCG fallback when too large.

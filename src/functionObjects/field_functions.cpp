@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <ostream>
 #include <sstream>
@@ -308,6 +309,13 @@ void FieldMinMax::write() {
         results.push_back(r);
     }
 
+    for (const Result& r : results) {
+        auto vals = [&](const Vec3& v) {
+            return r.vector ? std::vector<double>{v.x, v.y, v.z} : std::vector<double>{v.x};
+        };
+        namedResults_["min(" + r.name + ")"] = vals(r.mn);
+        namedResults_["max(" + r.name + ")"] = vals(r.mx);
+    }
     std::ostream& log = host_.log();
     DatFile& file = this->file("fieldMinMax");
     if (!headerWritten_) {
@@ -352,6 +360,50 @@ void FieldMinMax::write() {
     }
     if (!location_) file.endRow();
     if (log_) log << "\n";
+}
+
+// ============================================================== faceZone faces
+
+ZoneFaces zoneFvFaces(const Host& host, const io::Zone& zone, const std::string& file, const std::string& scope,
+                      const std::string& what) {
+    // PolyMesh face labels as FvMesh faces (boundary faces of a processor
+    // shift by its coupled faces); empty faces left out; flipMap as -1.
+    const fv::FvContext& ctx = host.context();
+    ZoneFaces out;
+    const PolyMesh& pm = host.polyMesh();
+    for (std::size_t k = 0; k < zone.labels.size(); ++k) {
+        const label f = zone.labels[k];
+        label fv = f;
+        if (f >= pm.nInternalFaces()) {
+            for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
+                const Patch& pp = pm.patches[pi];
+                if (f < pp.start || f >= pp.start + pp.size) continue;
+                if (pp.type == "empty") fv = -1;
+                const label patchi = static_cast<label>(pi);
+                if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
+                    // Counted once, as OpenFOAM v1912's decomposed run
+                    // does: by the lower-ranked processor, whose flipMap
+                    // keeps the zone's orientation (matched black-box).
+                    const auto& np = ctx.mesh().couplings().patchNeighbProc;
+                    if (pi < np.size() && np[pi] > parallel::myRank()) {
+                        fv = ctx.mesh().coupledFace(patchi, f - pp.start);
+                    } else {
+                        fv = -1;
+                    }
+                } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
+                    io::notices().approximated(file, scope + "/name",
+                                               what + ": faceZone faces on cyclic patches are left out");
+                    fv = -1;
+                } else if (fv >= 0) {
+                    fv = ctx.patches()[pi].start + (f - pp.start);
+                }
+            }
+        }
+        if (fv < 0) continue;
+        out.faces.push_back(fv);
+        out.signs.push_back(k < zone.flipMap.size() && zone.flipMap[k] ? -1.0 : 1.0);
+    }
+    return out;
 }
 
 // ============================================================== point location
@@ -451,7 +503,9 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         }
     }
     if (!dict.getOrDefault<bool>("fixedLocations", true)) {
-        io::notices().ignored(file, scope + "/fixedLocations", "the mesh does not move, so probes stay where they are");
+        io::notices().ignored(file, scope + "/fixedLocations",
+                              "probes keep the cells found at the start (they move with a moving mesh, but interpolate "
+                              "as on the initial mesh)");
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
@@ -586,6 +640,7 @@ void Probes::write() {
             }
         }
         if (parallel::nRanks() > 1) parallel::sum(vals.data(), static_cast<int>(vals.size()));
+        const int mode = rowMode(f, vals);
         DatFile& file = this->file(f, "", laterFields_.count(f) ? host_.timeName() : std::string());
         std::ostream& os = file.os();
         if (!parallel::master()) continue;
@@ -604,6 +659,7 @@ void Probes::write() {
             os << "\n#" << padLeft("Time", w - 1) << "\n";
             headerWritten_[f] = true;
         }
+        if (mode == 2) continue;
         os << padLeft(host_.timeName(), w);
         for (std::size_t k = 0; k < n; ++k) {
             if (s) {
@@ -616,6 +672,131 @@ void Probes::write() {
         }
         os << std::endl;
     }
+}
+
+// ============================================================== thermoCoupleProbes
+
+namespace {
+// OpenFOAM v1912's Stefan-Boltzmann constant, from the rounded constants of
+// its etc/controlDict (k 1.38065e-23, h 6.62607e-34, c 2.99792e8).
+constexpr double kSigmaV1912 = 5.670408558060824e-08;
+}  // namespace
+
+ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::Dictionary& dict)
+    : Probes(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes in parallel runs");
+    if (!host.thermo())
+        io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes needs a compressible (thermo) solver");
+    if (cellPoint_)
+        io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes with interpolationScheme cellPoint");
+    rho_ = dict.get<double>("rho");
+    Cp_ = dict.get<double>("Cp");
+    d_ = dict.get<double>("d");
+    epsilon_ = dict.get<double>("epsilon");
+    radiationField_ = dict.get<std::string>("radiationField");
+    // The ODE solver settings: the bead equation is integrated to round-off
+    // here, so these only bound how far OpenFOAM's result can differ.
+    std::string solver;
+    double tol = 0;
+    dict.readIfPresent("solver", solver);
+    dict.readIfPresent("absTol", tol);
+    dict.readIfPresent("relTol", tol);
+    dict.readIfPresent("maxSteps", tol);
+    io::notices().ignored(dict, "Tinit", "the bead starts at the fluid temperature (OpenFOAM v1912 ignores Tinit)");
+    lastTime_ = host.startTime();
+    // Restart: the bead temperatures stored at the start time, else the
+    // fluid temperature at the probes.
+    const std::string props =
+        host.caseRef().dataDir() + "/" + host.startTimeName() + "/uniform/functionObjects/functionObjectProperties";
+    if (std::filesystem::exists(props)) {
+        const io::Dictionary all = io::readDictionary(props);
+        if (const io::Dictionary* d = all.findDict(name_)) {
+            if (const io::Dictionary* t = d->findDict("thermoCoupleProbes")) {
+                std::vector<double> v = t->get<std::vector<double>>("Tc");
+                if (v.size() == points_.size()) Tc_ = std::move(v);
+            }
+        }
+    }
+    if (Tc_.empty()) {
+        const auto T = sample(host.thermo()->T());
+        Tc_.assign(T.begin(), T.end());
+    }
+}
+
+void ThermoCoupleProbes::advance() {
+    // One time step of bead heating per step in which the object runs, as
+    // OpenFOAM v1912: steps where it neither executes nor writes are skipped.
+    const double t = host_.time(), dt = host_.deltaT();
+    if (!(t > lastTime_) || !(dt > 0)) return;
+    lastTime_ = t;
+    const thermo::FluidThermo& th = *host_.thermo();
+    const fv::volScalarField* G = scalarField(radiationField_);
+    if (!G)
+        throw std::runtime_error("function object " + name_ + ": radiation field " + radiationField_ + " not found");
+    const fv::volScalarField* rhoF = host_.rho();
+    if (!rhoF) throw std::runtime_error("function object " + name_ + ": no density field");
+    const auto Tf = sample(th.T()), mu = sample(th.mu()), alpha = sample(th.alpha()), g = sample(*G),
+               rho = sample(*rhoF);
+    const auto U = sample(host_.U());
+    const std::vector<scalar> CpCells = th.CpCells().toHost();
+    for (std::size_t k = 0; k < Tc_.size(); ++k) {
+        if (cells_[k] < 0) continue;
+        const double cp = CpCells[static_cast<std::size_t>(cells_[k])];
+        const double kappa = cp * alpha[k];
+        const double Pr = cp * mu[k] / kappa;
+        const double magU = std::sqrt(double(U[k].x) * U[k].x + double(U[k].y) * U[k].y + double(U[k].z) * U[k].z);
+        const double Re = rho[k] * magU * d_ / mu[k];
+        const double Nu = 2 + (0.4 * std::sqrt(Re) + 0.06 * std::pow(Re, 2.0 / 3.0)) * std::pow(Pr, 0.4);
+        const double h = Nu * kappa / d_;
+        const double c = 6 / (d_ * rho_ * Cp_), Tfk = Tf[k], gk = g[k];
+        const auto rate = [&](double Tc) {
+            return c * (epsilon_ * (gk / 4 - kSigmaV1912 * Tc * Tc * Tc * Tc) + h * (Tfk - Tc));
+        };
+        // Adaptive Cash-Karp Runge-Kutta to a tight tolerance.
+        double y = Tc_[k], x = 0, step = dt;
+        while (x < dt) {
+            step = std::min(step, dt - x);
+            const double k1 = rate(y);
+            const double k2 = rate(y + step * (0.2 * k1));
+            const double k3 = rate(y + step * (3.0 / 40 * k1 + 9.0 / 40 * k2));
+            const double k4 = rate(y + step * (0.3 * k1 - 0.9 * k2 + 1.2 * k3));
+            const double k5 = rate(y + step * (-11.0 / 54 * k1 + 2.5 * k2 - 70.0 / 27 * k3 + 35.0 / 27 * k4));
+            const double k6 = rate(y + step * (1631.0 / 55296 * k1 + 175.0 / 512 * k2 + 575.0 / 13824 * k3 +
+                                               44275.0 / 110592 * k4 + 253.0 / 4096 * k5));
+            const double y5 = y + step * (37.0 / 378 * k1 + 250.0 / 621 * k3 + 125.0 / 594 * k4 + 512.0 / 1771 * k6);
+            const double y4 = y + step * (2825.0 / 27648 * k1 + 18575.0 / 48384 * k3 + 13525.0 / 55296 * k4 +
+                                          277.0 / 14336 * k5 + 0.25 * k6);
+            const double err = std::abs(y5 - y4) / (1e-14 + 1e-13 * std::abs(y));
+            if (err <= 1 || step < 1e-14 * dt) {
+                y = y5;
+                x += step;
+                step *= err > 0 ? std::min(4.0, 0.9 * std::pow(err, -0.2)) : 4.0;
+            } else {
+                step *= std::max(0.1, 0.9 * std::pow(err, -0.25));
+            }
+        }
+        Tc_[k] = y;
+    }
+}
+
+int ThermoCoupleProbes::rowMode(const std::string& field, std::vector<scalar>& vals) const {
+    if (field != "T") return 2;
+    for (std::size_t k = 0; k < Tc_.size(); ++k) vals[3 * k] = static_cast<scalar>(Tc_[k]);
+    return 1;
+}
+
+std::vector<io::FieldData> ThermoCoupleProbes::writeData() const {
+    // The bead temperatures for a restart, where OpenFOAM keeps them.
+    const std::string dir = host_.caseRef().dataDir() + "/" + host_.timeName() + "/uniform/functionObjects";
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    std::ofstream os(dir + "/functionObjectProperties");
+    os << "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       dictionary;\n    location    \""
+       << host_.timeName() << "/uniform/functionObjects\";\n    object      functionObjectProperties;\n}\n\n"
+       << name_ << "\n{\n    thermoCoupleProbes\n    {\n        Tc              " << Tc_.size() << " (";
+    for (double v : Tc_) os << " " << host_.num(v);  // writePrecision, as OpenFOAM
+    os << " );\n    }\n}\n";
+    return {};
 }
 
 // ============================================================== surfaceFieldValue
@@ -781,39 +962,11 @@ SurfaceFieldValue::SurfaceFieldValue(Host& host, std::string name, const io::Dic
             if (z.name == regionName) zone = &z;
         }
         if (!zone) throw std::runtime_error(dict.path() + ": cannot find faceZone " + regionName);
-        const PolyMesh& pm = host.polyMesh();
-        for (std::size_t k = 0; k < zone->labels.size(); ++k) {
-            const label f = zone->labels[k];
-            label fv = f;
-            if (f >= pm.nInternalFaces()) {
-                for (std::size_t pi = 0; pi < pm.patches.size(); ++pi) {
-                    const Patch& pp = pm.patches[pi];
-                    if (f < pp.start || f >= pp.start + pp.size) continue;
-                    if (pp.type == "empty") fv = -1;
-                    const label patchi = static_cast<label>(pi);
-                    if (pp.type == "processor" && ctx.mesh().coupledPatch(patchi)) {
-                        // Counted once, as OpenFOAM v1912's decomposed run
-                        // does: by the lower-ranked processor, whose flipMap
-                        // keeps the zone's orientation (matched black-box).
-                        const auto& np = ctx.mesh().couplings().patchNeighbProc;
-                        if (pi < np.size() && np[pi] > parallel::myRank()) {
-                            fv = ctx.mesh().coupledFace(patchi, f - pp.start);
-                        } else {
-                            fv = -1;
-                        }
-                    } else if (pp.type.rfind("cyclic", 0) == 0 || pp.type == "processorCyclic") {
-                        io::notices().approximated(file, scope + "/name",
-                                                   "surfaceFieldValue: faceZone faces on cyclic patches are "
-                                                   "left out");
-                        fv = -1;
-                    } else if (fv >= 0) {
-                        fv = ctx.patches()[pi].start + (f - pp.start);
-                    }
-                }
-            }
-            if (fv < 0) continue;
+        const ZoneFaces zf = zoneFvFaces(host, *zone, file, scope, "surfaceFieldValue");
+        for (std::size_t k = 0; k < zf.faces.size(); ++k) {
+            const label fv = zf.faces[k];
             zoneFaces_.push_back(fv);
-            zoneSign_.push_back(k < zone->flipMap.size() && zone->flipMap[k] ? -1.0 : 1.0);
+            zoneSign_.push_back(zf.signs[k]);
             const auto Sf = geo.faceAreas[static_cast<std::size_t>(fv)];
             magSf_.push_back(mag(Sf));
             Sf_.insert(Sf_.end(), {Sf.x, Sf.y, Sf.z});
@@ -1054,6 +1207,10 @@ void SurfaceFieldValue::write() {
     }
     results_.clear();
     for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.nc)});
+    for (const auto& o : outs) {
+        namedResults_[operation_ + "(" + region_.substr(region_.find(' ') + 1) + "," + o.field + ")"] =
+            std::vector<double>(o.v, o.v + o.nc);
+    }
     file.time(host_.timeName());
     for (const auto& o : outs) {
         if (o.nc == 1) {
@@ -1287,7 +1444,8 @@ ReadFields::ReadFields(Host& host, std::string name, const io::Dictionary& dict)
     fv::FieldRegistry& reg = host.context().registry();
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         if (reg.scalarField(f) || reg.vectorField(f) || !c.hasField(f, t)) continue;
-        const io::FieldData data = c.readField(f, t);
+        io::FieldData data = c.readField(f, t);
+        data.name = f;  // registered by file name, as OpenFOAM
         if (data.className == "volScalarField") {
             scalars_.push_back(
                 std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(host.context(), data)));

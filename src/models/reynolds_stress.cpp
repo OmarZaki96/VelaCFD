@@ -1,0 +1,675 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Reynolds-stress RAS models, following OpenFOAM v1912 ReynoldsStress, LRR
+// and SSG: the base handles R, k = tr(R)/2, the momentum stress term and the
+// wall shear stress; LRR/SSG solve epsilon and R. All field work runs in
+// device kernels.
+#include <cmath>
+#include <memory>
+#include <stdexcept>
+
+#include "ras_util.hpp"
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/fv/patch_fields.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/models/les.hpp"
+#include "vela/models/ras.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::models {
+
+using detail::coeff;
+using detail::kSmall;
+using detail::maxS;
+using detail::minS;
+using detail::readModelField;
+
+namespace {
+
+VELA_HD inline Tensor full(const SymmTensor& s) { return Tensor{s.xx, s.xy, s.xz, s.xy, s.yy, s.yz, s.xz, s.yz, s.zz}; }
+
+// st & t (OpenFOAM's summation order).
+VELA_HD inline Tensor dotST(const SymmTensor& a, const Tensor& t) {
+    return Tensor{a.xx * t.xx + a.xy * t.yx + a.xz * t.zx, a.xx * t.xy + a.xy * t.yy + a.xz * t.zy,
+                  a.xx * t.xz + a.xy * t.yz + a.xz * t.zz, a.xy * t.xx + a.yy * t.yx + a.yz * t.zx,
+                  a.xy * t.xy + a.yy * t.yy + a.yz * t.zy, a.xy * t.xz + a.yy * t.yz + a.yz * t.zz,
+                  a.xz * t.xx + a.yz * t.yx + a.zz * t.zx, a.xz * t.xy + a.yz * t.yy + a.zz * t.zy,
+                  a.xz * t.xz + a.yz * t.yz + a.zz * t.zz};
+}
+// st1 & st2
+VELA_HD inline Tensor dotSS(const SymmTensor& a, const SymmTensor& b) {
+    return Tensor{a.xx * b.xx + a.xy * b.xy + a.xz * b.xz, a.xx * b.xy + a.xy * b.yy + a.xz * b.yz,
+                  a.xx * b.xz + a.xy * b.yz + a.xz * b.zz, a.xy * b.xx + a.yy * b.xy + a.yz * b.xz,
+                  a.xy * b.xy + a.yy * b.yy + a.yz * b.yz, a.xy * b.xz + a.yy * b.yz + a.yz * b.zz,
+                  a.xz * b.xx + a.yz * b.xy + a.zz * b.xz, a.xz * b.xy + a.yz * b.yy + a.zz * b.yz,
+                  a.xz * b.xz + a.yz * b.yz + a.zz * b.zz};
+}
+// twoSymm(t) = t + t^T
+VELA_HD inline SymmTensor twoSymm(const Tensor& t) {
+    return {2 * t.xx, t.xy + t.yx, t.xz + t.zx, 2 * t.yy, t.yz + t.zy, 2 * t.zz};
+}
+// innerSqr(st) = st & st
+VELA_HD inline SymmTensor innerSqr(const SymmTensor& s) {
+    return {s.xx * s.xx + s.xy * s.xy + s.xz * s.xz, s.xx * s.xy + s.xy * s.yy + s.xz * s.yz,
+            s.xx * s.xz + s.xy * s.yz + s.xz * s.zz, s.xy * s.xy + s.yy * s.yy + s.yz * s.yz,
+            s.xy * s.xz + s.yy * s.yz + s.yz * s.zz, s.xz * s.xz + s.yz * s.yz + s.zz * s.zz};
+}
+// symm(t) of a full tensor (OpenFOAM: 0.5*(xy + yx), diagonal unchanged).
+VELA_HD inline SymmTensor symmT(const Tensor& t) { return symm(t); }
+// nu*dev2(T(g)), dev2(A) = A - (2/3) tr(A) I.
+VELA_HD inline Tensor nuDev2T(scalar nu, const Tensor& g) {
+    Tensor t = transpose(g);
+    const scalar d = scalar(2) / scalar(3) * tr(t);
+    t.xx -= d;
+    t.yy -= d;
+    t.zz -= d;
+    return nu * t;
+}
+
+// Explicit momentum stress terms of ReynoldsStress::divDevReff: tau =
+// nu dev2(T(grad U)), Rt = R + (cf nut) grad U and the scaled nut (1 - cf) nut.
+void stressFields(const fv::FvView& v, scalar nu0, const scalar* nuc, const scalar* nuf, const Tensor* gi,
+                  const Tensor* gb, const SymmTensor* Ri, const SymmTensor* Rb, scalar cf, const scalar* nti,
+                  const scalar* ntb, Tensor* ti, Tensor* tb, Tensor* ri, Tensor* rb, scalar* si, scalar* sb) {
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            ti[c] = nuDev2T(nuc ? nuc[c] : nu0, gi[c]);
+            ri[c] = cf > 0 ? full(Ri[c]) + (cf * nti[c]) * gi[c] : full(Ri[c]);
+            if (si) si[c] = (1 - cf) * nti[c];
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            tb[b] = nuDev2T(nuf ? nuf[b] : nu0, gb[b]);
+            rb[b] = cf > 0 ? full(Rb[b]) + (cf * ntb[b]) * gb[b] : full(Rb[b]);
+            if (sb) sb[b] = (1 - cf) * ntb[b];
+        });
+}
+
+void combineStress(label n, const Vec3* lap, const Vec3* divR, const Vec3* divTau, Vec3* out) {
+    parallel_for(n, VELA_LAMBDA(label c) { out[c] = (lap[c] + divR[c]) - divTau[c]; });
+}
+
+}  // namespace
+
+// ====================================================== ReynoldsStress
+
+ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model)
+    : EddyViscosity(mc),
+      RData_(mc.caseRef.readField("R", mc.startTime)),
+      R_(solvers::makeVolField<SymmTensor>(mc.U.context(), RData_)),
+      k_(mc.U.context(), "k", scalar(0), "calculated") {
+    mc.U.context().registry().add(k_);
+    couplingFactor_ = coeff(coeffs, "couplingFactor", 0);
+    if (couplingFactor_ < 0 || couplingFactor_ > 1)
+        throw std::runtime_error(model + ": couplingFactor = " + std::to_string(couplingFactor_) +
+                                 " is not in range 0 - 1");
+    // fvc::div(R) (div(devRhoReff) with a coupling factor) and the laminar
+    // stress term are Gauss linear (OpenFOAM reads both from divSchemes and
+    // fails without them).
+    const std::string divR = couplingFactor_ > 0 ? std::string("div(devRhoReff)") : "div(" + R_.name() + ")";
+    for (const std::string& k : {divR, std::string("div((nu*dev2(T(grad(U)))))")}) {
+        const std::string e = schemes_.entry("divSchemes", k);
+        if (e != "Gauss linear")
+            io::refuse("divSchemes", model + ": divSchemes " + k + " '" + e + "' is not implemented (Gauss linear)");
+    }
+    const auto& patches = mc.U.context().patches();
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (patches[i].type == "wall") wallPatches_.push_back(static_cast<label>(i));
+        const std::string& rt = RData_.patches[i].type;
+        if (rt.find("WallFunction") != std::string::npos && rt != "kqRWallFunction")
+            throw std::runtime_error(model + ": R boundary condition " + rt + " is not implemented");
+    }
+}
+
+void ReynoldsStress::boundNormalStress() {
+    const fv::FvView v = R_.context().view();
+    const scalar kMin = kMin_;
+    SymmTensor* ri = R_.internal().data();
+    SymmTensor* rb = R_.boundary().data();
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            SymmTensor& r = ri[c];
+            r.xx = maxS(r.xx, kMin);
+            r.yy = maxS(r.yy, kMin);
+            r.zz = maxS(r.zz, kMin);
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) return;
+            SymmTensor& r = rb[b];
+            r.xx = maxS(r.xx, kMin);
+            r.yy = maxS(r.yy, kMin);
+            r.zz = maxS(r.zz, kMin);
+        });
+    // OpenFOAM's max() changes the stored values of fixed-value patches too,
+    // and they keep them.
+    using M = fv::MixedPatchField<SymmTensor>;
+    for (label i = 0; i < R_.nPatches(); ++i) {
+        auto* mp = dynamic_cast<M*>(&R_.patchField(i));
+        if (!mp || (mp->kind() != M::Kind::fixedValue && mp->kind() != M::Kind::calculated)) continue;
+        const SymmTensor* b = rb + mp->boundaryStart();
+        SymmTensor* rv = mp->refValue().data();
+        parallel_for(mp->size(), VELA_LAMBDA(label j) { rv[j] = b[j]; });
+    }
+}
+
+void ReynoldsStress::correctWallShearStress() {
+    const FvMeshView m = R_.context().mesh().view();
+    const Vec3* Ui = U_.internal().data();
+    const Vec3* Ub = U_.boundary().data();
+    const scalar* nutb = nut_.boundary().data();
+    SymmTensor* rb = R_.boundary().data();
+    for (label pi : wallPatches_) {
+        const Patch& p = R_.context().patches()[pi];
+        const label start = p.start, bstart = p.start - m.nInternalFaces;
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                const label f = start + i, b = bstart + i;
+                const Vec3 snGradU = m.deltaCoeffs[f] * (Ub[b] - Ui[m.owner[f]]);
+                const Tensor gradUw = outer(m.Sf[f] / m.magSf[f], snGradU);
+                rb[b] = (-nutb[b] * 2) * dev(symmT(gradUw));
+            });
+    }
+}
+
+void ReynoldsStress::updateK() {
+    const fv::FvView v = R_.context().view();
+    const SymmTensor* ri = R_.internal().data();
+    const SymmTensor* rb = R_.boundary().data();
+    scalar* ki = k_.internal().data();
+    scalar* kb = k_.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ki[c] = scalar(0.5) * tr(ri[c]); });
+    parallel_for(
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { kb[b] = v.boundaryActive[b] != 0 ? scalar(0.5) * tr(rb[b]) : scalar(0); });
+    k_.updateGhosts();
+}
+
+fv::fvVectorMatrix ReynoldsStress::divDevReff(fv::volVectorField& U) const {
+    const fv::FvContext& ctx = U.context();
+    const fv::GradScheme gs = schemes_.grad("grad(" + U.name() + ")");
+    const auto gradUp = fv::fvc::gradShared(U, gs);
+    const fv::volTensorField& gradU = *gradUp;
+
+    // couplingFactor cf > 0 (OpenFOAM): laplacian((1 - cf) nut, U) +
+    // div(R + cf nut grad(U)) instead of laplacian(nut, U) + div(R).
+    const scalar cf = couplingFactor_;
+    fv::volTensorField tau(ctx, "(nu*dev2(T(grad(U))))", Tensor{}, "calculated");
+    fv::volTensorField Rt(ctx, cf > 0 ? "devRhoReff" : R_.name(), Tensor{}, "calculated");
+    std::unique_ptr<fv::volScalarField> nutS;
+    if (cf > 0) nutS = std::make_unique<fv::volScalarField>(ctx, "nut", scalar(0), "calculated");
+    stressFields(ctx.view(), nu_, nuCells(), nuFaces(), gradU.internal().data(), gradU.boundary().data(),
+                 R_.internal().data(), R_.boundary().data(), cf, nut_.internal().data(), nut_.boundary().data(),
+                 tau.internal().data(), tau.boundary().data(), Rt.internal().data(), Rt.boundary().data(),
+                 nutS ? nutS->internal().data() : nullptr, nutS ? nutS->boundary().data() : nullptr);
+    tau.updateGhosts();
+    Rt.updateGhosts();
+    if (nutS) nutS->updateGhosts();
+    const auto divTau = fv::fvc::div(tau);
+    const auto divR = fv::fvc::div(Rt);
+    const fv::LaplacianScheme ls = schemes_.laplacian("laplacian(nuEff," + U.name() + ")");
+    const auto lapNut = fv::fvc::laplacian(nutS ? *nutS : nut_, U, ls, gs);
+
+    Array<Vec3> F(ctx.nCells());
+    combineStress(ctx.nCells(), lapNut.internal().data(), divR.internal().data(), divTau.internal().data(), F.data());
+    fv::fvVectorMatrix M = -fv::fvm::laplacian(nuEff_, U, ls, gs);
+    // F - fvm::laplacian(nuEff, U): F goes to the left-hand side.
+    M.addSource(F, -1);
+    return M;
+}
+
+fv::FvMatrix<SymmTensor> ReynoldsStress::transportMatrixR(const fv::VolField<SymmTensor>& D) {
+    const std::string n = R_.name();
+    const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
+    const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
+    const fv::fvc::GradReuse reuse({&R_});
+    fv::FvMatrix<SymmTensor> M = fv::fvm::div(phi_, R_, ds, gs);
+    if (svc_.transient()) {
+        M += fv::fvm::ddt(R_, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                          static_cast<scalar>(svc_.deltaT0()));
+    }
+    M -= fv::fvm::laplacian(D, R_, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
+                            schemes_.grad("grad(" + n + ")"));
+    return M;
+}
+
+void ReynoldsStress::relaxR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) const {
+    const double alpha = fv::relaxFactor(svc_.fvSolution(), "equations", eqn.psi().name(), finalIter);
+    if (alpha > 0) eqn.relax(static_cast<scalar>(alpha));
+}
+
+void ReynoldsStress::solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) {
+    const std::string& n = eqn.psi().name();
+    svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
+}
+
+// ================================================================= LRR
+
+LRR::LRR(const ModelContext& mc, const io::Dictionary& coeffs)
+    : ReynoldsStress(mc, coeffs, "LRR"), epsilon_(readModelField(mc, "epsilon", epsData_)) {
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    Ceps1_ = coeff(coeffs, "Ceps1", Ceps1_);
+    Ceps2_ = coeff(coeffs, "Ceps2", Ceps2_);
+    Cs_ = coeff(coeffs, "Cs", Cs_);
+    Ceps_ = coeff(coeffs, "Ceps", Ceps_);
+    wallReflection_ = coeffs.getOrDefault<bool>("wallReflection", true);
+    kappa_ = coeff(coeffs, "kappa", kappa_);
+    Cref1_ = coeff(coeffs, "Cref1", Cref1_);
+    Cref2_ = coeff(coeffs, "Cref2", Cref2_);
+    setup(mc, coeffs);
+}
+
+LRR::LRR(const ModelContext& mc, const io::Dictionary& coeffs, SSGTag)
+    : ReynoldsStress(mc, coeffs, "SSG"), epsilon_(readModelField(mc, "epsilon", epsData_)) {
+    ssg_ = true;
+    wallReflection_ = false;
+    Cmu_ = coeff(coeffs, "Cmu", 0.09);
+    C1_ = coeff(coeffs, "C1", 3.4);
+    C1s_ = coeff(coeffs, "C1s", 1.8);
+    C2_ = coeff(coeffs, "C2", 4.2);
+    C3_ = coeff(coeffs, "C3", 0.8);
+    C3s_ = coeff(coeffs, "C3s", 1.3);
+    C4_ = coeff(coeffs, "C4", 1.25);
+    C5_ = coeff(coeffs, "C5", 0.4);
+    Ceps1_ = coeff(coeffs, "Ceps1", 1.44);
+    Ceps2_ = coeff(coeffs, "Ceps2", 1.92);
+    Cs_ = coeff(coeffs, "Cs", 0.25);
+    Ceps_ = coeff(coeffs, "Ceps", 0.15);
+    setup(mc, coeffs);
+}
+
+void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
+    const std::string model = type();
+    mc.U.context().registry().add(epsilon_);
+    readNutWallFunctions(model);
+    std::vector<bool> epsWall;
+    epsWallPatches_ = epsilonWallFunctionPatches(epsData_, mc.U.context(), model, epsWall);
+    const MeshGeometry& geom = mc.U.context().mesh().hostGeometry();
+    wall_ = makeWallData(polyMesh_, geom.cellCentres, epsWall);
+
+    // Wall faces per cell (the production limiter runs once per wall face).
+    // (PolyMesh numbering: same cells and patch sizes as the FvMesh.)
+    std::vector<label> nwf(static_cast<std::size_t>(polyMesh_.nCells), 0);
+    for (label pi : wallPatches_) {
+        const Patch& p = polyMesh_.patches[static_cast<std::size_t>(pi)];
+        for (label f = p.start; f < p.start + p.size; ++f) ++nwf[static_cast<std::size_t>(polyMesh_.owner[f])];
+    }
+    nWallFaces_.assign(nwf);
+
+    if (wallReflection_) {
+        const WallDistance wd = caseWallDistance(mc, model, true);
+        yWall_.assign(wd.cells);
+        nWall_.assign(wd.normals);
+    }
+
+    // Constructor: boundNormalStress(R), bound(epsilon), k = tr(R)/2.
+    boundNormalStress();
+    bound(epsilon_, epsilonMin_);
+    updateK();
+}
+
+void LRR::meshMoved() {
+    EddyViscosity::meshMoved();
+    if (!wallReflection_) return;
+    const WallDistance wd = caseWallDistance(mc_, type(), true);
+    yWall_.assign(wd.cells);
+    nWall_.assign(wd.normals);
+}
+
+void LRR::storeOldTimes() {
+    R_.storeOldTime();
+    epsilon_.storeOldTime();
+}
+
+void LRR::correctNut() {
+    const fv::FvView v = k_.context().view();
+    const scalar Cmu = Cmu_;
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* ei = epsilon_.internal().data();
+    const scalar* eb = epsilon_.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
+    parallel_for(
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
+    nutWallFunctions(k_);
+    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    nut_.correctBoundaryConditions();
+    updateNuEff();
+}
+
+fv::VolField<SymmTensor> ReynoldsStress::stressDiffusivity(const std::string& name, scalar C,
+                                                           const fv::volScalarField& epsilon) const {
+    fv::VolField<SymmTensor> D(R_.context(), name, SymmTensor{}, "calculated");
+    const fv::FvView v = R_.context().view();
+    const scalar nu0 = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    const scalar* ei = epsilon.internal().data();
+    const scalar* eb = epsilon.boundary().data();
+    const SymmTensor* ri = R_.internal().data();
+    const SymmTensor* rb = R_.boundary().data();
+    SymmTensor* di = D.internal().data();
+    SymmTensor* db = D.boundary().data();
+    // (C*(k/epsilon))*R + I*nu
+    parallel_for(
+        v.m.nCells, VELA_LAMBDA(label c) {
+            SymmTensor d = (C * (ki[c] / ei[c])) * ri[c];
+            const scalar nu = vc ? vc[c] : nu0;
+            d.xx = d.xx + nu;
+            d.yy = d.yy + nu;
+            d.zz = d.zz + nu;
+            di[c] = d;
+        });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            if (v.boundaryActive[b] == 0) return;
+            SymmTensor d = (C * (kb[b] / eb[b])) * rb[b];
+            const scalar nu = vf ? vf[b] : nu0;
+            d.xx = d.xx + nu;
+            d.yy = d.yy + nu;
+            d.zz = d.zz + nu;
+            db[b] = d;
+        });
+    D.updateGhosts();
+    return D;
+}
+
+void LRR::production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const {
+    const Tensor* g = gradU.data();
+    const SymmTensor* ri = R_.internal().data();
+    SymmTensor* p = P.data();
+    scalar* gg = G.data();
+    parallel_for(
+        P.size(), VELA_LAMBDA(label c) {
+            const SymmTensor pc = -twoSymm(dotST(ri[c], g[c]));
+            p[c] = pc;
+            gg[c] = scalar(0.5) * std::abs(tr(pc));
+        });
+}
+
+fv::fvScalarMatrix LRR::epsilonMatrix(const fv::VolField<SymmTensor>& D) {
+    const std::string n = epsilon_.name();
+    const fv::DivScheme ds = schemes_.div("div(" + phi_.name() + "," + n + ")");
+    const fv::GradScheme gs = schemes_.grad(ds.interp.gradName.empty() ? "grad(" + n + ")" : ds.interp.gradName);
+    const fv::fvc::GradReuse reuse({&epsilon_});
+    fv::fvScalarMatrix M = fv::fvm::div(phi_, epsilon_, ds, gs);
+    if (svc_.transient()) {
+        M += fv::fvm::ddt(epsilon_, static_cast<scalar>(svc_.deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                          static_cast<scalar>(svc_.deltaT0()));
+    }
+    M -= fv::fvm::laplacian(D, epsilon_, schemes_.laplacian("laplacian(" + D.name() + "," + n + ")"),
+                            schemes_.grad("grad(" + n + ")"));
+    return M;
+}
+
+void LRR::epsilonSources(const Array<scalar>& G, Array<scalar>& sp, Array<scalar>& su) const {
+    const scalar Ceps1 = Ceps1_, Ceps2 = Ceps2_;
+    const scalar* g = G.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = epsilon_.internal().data();
+    scalar* s = sp.data();
+    scalar* u = su.data();
+    // == Ceps1 G eps/k - fvm::Sp(Ceps2 eps/k, epsilon)
+    parallel_for(
+        sp.size(), VELA_LAMBDA(label c) {
+            u[c] = Ceps1 * g[c] * ei[c] / ki[c];
+            s[c] = Ceps2 * ei[c] / ki[c];
+        });
+}
+
+void LRR::limitWallProduction(Array<SymmTensor>& P, const Array<scalar>& G) const {
+    const label* nw = nWallFaces_.data();
+    const scalar* g = G.data();
+    SymmTensor* p = P.data();
+    const scalar small = kSmall;
+    parallel_for(
+        P.size(), VELA_LAMBDA(label c) {
+            for (label i = 0; i < nw[c]; ++i) p[c] *= minS(g[c] / (scalar(0.5) * std::abs(tr(p[c])) + small), 1);
+        });
+}
+
+void LRR::stressSources(const Array<Tensor>& gradU, const Array<SymmTensor>& P, const Array<scalar>& G,
+                        Array<scalar>& sp, Array<SymmTensor>& su) const {
+    const Tensor* gu = gradU.data();
+    const SymmTensor* p = P.data();
+    const scalar* g = G.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = epsilon_.internal().data();
+    const SymmTensor* ri = R_.internal().data();
+    scalar* s = sp.data();
+    SymmTensor* u = su.data();
+    const scalar C1 = C1_, C2 = C2_;
+    if (!ssg_) {
+        // + fvm::Sp(C1 eps/k, R) == P - (2/3 (1 - C1) I) eps - C2 dev(P)
+        const scalar cI = scalar(2.0 / 3.0) * (1 - C1);
+        const bool refl = wallReflection_;
+        const scalar cw = 3 * std::pow(Cmu_, scalar(0.75)) / kappa_;
+        const scalar Cref1 = Cref1_, Cref2C2 = Cref2_ * C2_;
+        const scalar* y = refl ? yWall_.data() : nullptr;
+        const Vec3* n = refl ? nWall_.data() : nullptr;
+        parallel_for(
+            sp.size(), VELA_LAMBDA(label c) {
+                const scalar k = ki[c], eps = ei[c];
+                s[c] = C1 * eps / k;
+                const SymmTensor devP = dev(p[c]);
+                const scalar ce = cI * eps;
+                SymmTensor r = p[c];
+                r.xx = r.xx - ce;
+                r.yy = r.yy - ce;
+                r.zz = r.zz - ce;
+                r = r - C2 * devP;
+                if (y) {
+                    // REqn += ((3 Cmu^0.75/kappa)(sqrt(k)/y)) dev(symm((n & reflect) n)),
+                    // reflect = Cref1 R - ((Cref2 C2)(k/eps)) dev(P), on the
+                    // left-hand side.
+                    const SymmTensor reflect = Cref1 * ri[c] - (Cref2C2 * (k / eps)) * devP;
+                    const Vec3 nc = n[c];
+                    const SymmTensor w = (cw * (std::sqrt(k) / y[c])) * dev(symmT(outer(dot(nc, reflect), nc)));
+                    r = r - w;
+                }
+                u[c] = r;
+            });
+    } else {
+        const scalar C1s = C1s_, C3 = C3_, C3s = C3s_, C4 = C4_, C5 = C5_;
+        parallel_for(
+            sp.size(), VELA_LAMBDA(label c) {
+                const scalar k = ki[c], eps = ei[c], Gc = g[c];
+                // fvm::Sp(((C1/2) eps + (C1s/2) G)/k, R)
+                s[c] = ((C1 / 2) * eps + (C1s / 2) * Gc) / k;
+                const SymmTensor b = dev(ri[c]) / (2 * k);
+                const SymmTensor S = symm(gu[c]);
+                const Tensor Om = scalar(0.5) * (gu[c] - transpose(gu[c]));
+                const scalar iso = (scalar(1.0 / 3.0)) * ((2 - C1) * eps - C1s * Gc);
+                SymmTensor r = p[c];
+                r.xx = r.xx - iso;
+                r.yy = r.yy - iso;
+                r.zz = r.zz - iso;
+                r = r + (C2 * eps) * dev(innerSqr(b));
+                const SymmTensor bracket =
+                    ((C3 - C3s * std::sqrt(magSqr(b))) * dev(S) + C4 * dev(twoSymm(dotSS(b, S)))) +
+                    C5 * twoSymm(dotST(b, Om));
+                r = r + k * bracket;
+                u[c] = r;
+            });
+    }
+}
+
+void LRR::correct(bool finalIter) {
+    const label nc = R_.context().nCells();
+    Array<SymmTensor> P(nc);
+    Array<scalar> G(nc);
+    const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const Array<Tensor>& gradU = gradUf.internal();
+    production(gradU, P, G);
+    epsilonWallFunction(wall_, wf_, nu_, nuFaces(), k_, nut_, U_, epsilon_, G, epsWallPatches_);
+
+    // Dissipation equation.
+    {
+        const auto D = stressDiffusivity("DepsilonEff", Ceps_, epsilon_);
+        fv::fvScalarMatrix eqn = epsilonMatrix(D);
+        Array<scalar> sp(nc), su(nc);
+        epsilonSources(G, sp, su);
+        eqn += fv::fvm::Sp(sp, epsilon_);
+        eqn.addSource(su, 1);
+        relax(eqn, finalIter);
+        if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
+        solve(eqn, finalIter);
+        bound(epsilon_, epsilonMin_);
+    }
+
+    limitWallProduction(P, G);
+
+    // Reynolds-stress equation.
+    {
+        const auto D = stressDiffusivity("DREff", Cs_, epsilon_);
+        fv::FvMatrix<SymmTensor> eqn = transportMatrixR(D);
+        Array<scalar> sp(nc);
+        Array<SymmTensor> su(nc);
+        stressSources(gradU, P, G, sp, su);
+        eqn += fv::fvm::Sp(sp, R_);
+        eqn.addSource(su, 1);
+        relaxR(eqn, finalIter);
+        solveR(eqn, finalIter);
+    }
+    boundNormalStress();
+    updateK();
+    if (ssg_) {
+        bound(k_, kMin_);
+    }
+    correctNut();
+    correctWallShearStress();
+}
+
+std::vector<io::FieldData> LRR::writeData() const {
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(R_, RData_),
+            solvers::toFieldData(epsilon_, epsData_), solvers::toFieldData(k_, solvers::dimensions(0, 2, -2))};
+}
+
+// ================================================== DeardorffDiffStress
+
+DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::TurbulenceProperties& props)
+    : ReynoldsStress(mc, props.coeffs, "DeardorffDiffStress"),
+      eps_(mc.U.context(), "epsilon", scalar(0), "calculated") {
+    const std::string model = type();
+    const io::Dictionary& les = props.dict.subDict("LES");
+    Ck_ = coeff(props.coeffs, "Ck", Ck_);
+    Cm_ = coeff(props.coeffs, "Cm", Cm_);
+    Ce_ = coeff(props.coeffs, "Ce", Ce_);
+    Cs_ = coeff(props.coeffs, "Cs", Cs_);
+    kMin_ = coeff(les, "kMin", kMin_);
+    les_ = les;
+    delta_.assign(lesDelta(mc, les, model));
+    if (les.get<std::string>("delta") == "vanDriest") vanDriest_ = std::make_unique<VanDriestDelta>(mc, les, model);
+    readNutWallFunctions(model);
+    wall_ = makeWallData(polyMesh_, mc.U.context().mesh().hostGeometry().cellCentres,
+                         std::vector<bool>(mc.U.context().patches().size(), false));
+    boundNormalStress();
+    updateK();
+}
+
+void DeardorffDiffStress::meshMoved() {
+    EddyViscosity::meshMoved();
+    delta_.assign(lesDelta(mc_, les_, type()));
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
+}
+
+DeardorffDiffStress::~DeardorffDiffStress() = default;
+
+void DeardorffDiffStress::updateEpsilon() {
+    const fv::FvView v = k_.context().view();
+    const scalar Ce = Ce_, small = kSmall;
+    const scalar* d = delta_.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    scalar* ei = eps_.internal().data();
+    scalar* eb = eps_.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ei[c] = Ce * ki[c] * std::sqrt(ki[c]) / d[c]; });
+    parallel_for(
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { eb[b] = v.boundaryActive[b] != 0 ? Ce * kb[b] * std::sqrt(kb[b]) / small : scalar(0); });
+}
+
+void DeardorffDiffStress::correctNut() {
+    const fv::FvView v = k_.context().view();
+    const scalar Ck = Ck_, small = kSmall;
+    const scalar* d = delta_.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* kb = k_.boundary().data();
+    scalar* ni = nut_.internal().data();
+    scalar* nb = nut_.boundary().data();
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
+    parallel_for(
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Ck * std::sqrt(kb[b]) * small : scalar(0); });
+    nutWallFunctions(k_);
+    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    nut_.correctBoundaryConditions();
+    updateNuEff();
+}
+
+void DeardorffDiffStress::stressSources(const Array<Tensor>& gradU, Array<scalar>& sp, Array<SymmTensor>& su) const {
+    const Tensor* gu = gradU.data();
+    const scalar* d = delta_.data();
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = eps_.internal().data();
+    const SymmTensor* ri = R_.internal().data();
+    scalar* s = sp.data();
+    SymmTensor* u = su.data();
+    const scalar Cm = Cm_;
+    const scalar cI = scalar(2.0 / 3.0) * (scalar(1) - Cm / Ce_);
+    parallel_for(
+        sp.size(), VELA_LAMBDA(label c) {
+            const scalar k = ki[c];
+            // + fvm::Sp(Cm sqrt(k)/delta, R)
+            s[c] = Cm * std::sqrt(k) / d[c];
+            // == P + (4/5) k D - ((2/3)(1 - Cm/Ce) I) epsilon
+            SymmTensor r = -twoSymm(dotST(ri[c], gu[c]));
+            r = r + (scalar(4.0 / 5.0) * k) * symm(gu[c]);
+            const scalar ce = cI * ei[c];
+            r.xx = r.xx - ce;
+            r.yy = r.yy - ce;
+            r.zz = r.zz - ce;
+            u[c] = r;
+        });
+}
+
+void DeardorffDiffStress::correct(bool finalIter) {
+    // LESModel::correct: a flow-dependent delta (vanDriest) first.
+    if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0) {
+        delta_.assign(vanDriest_->compute(U_, nut_, nu_, nuField()));
+    }
+    const label nc = R_.context().nCells();
+    const auto gradUf = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    updateEpsilon();
+    {
+        const auto D = stressDiffusivity("DREff", Cs_, eps_);
+        fv::FvMatrix<SymmTensor> eqn = transportMatrixR(D);
+        Array<scalar> sp(nc);
+        Array<SymmTensor> su(nc);
+        stressSources(gradUf.internal(), sp, su);
+        eqn += fv::fvm::Sp(sp, R_);
+        eqn.addSource(su, 1);
+        relaxR(eqn, finalIter);
+        solveR(eqn, finalIter);
+    }
+    boundNormalStress();
+    updateK();
+    correctNut();
+}
+
+std::vector<io::FieldData> DeardorffDiffStress::writeData() const {
+    // (OpenFOAM's DeardorffDiffStress writes no k.)
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(R_, RData_)};
+}
+
+}  // namespace vela::models

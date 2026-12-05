@@ -138,9 +138,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (mc.services.rho()) {
         static const char* const ok[] = {
-            "kEpsilon",      "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",   "kOmega",
-            "realizableKE",  "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
-            "kEpsilonPhitF", "kOmegaSSTLM",     "mixtureKEpsilon", "phasePressure", "kineticTheory"};
+            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",   "kOmega",
+            "realizableKE",    "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",  "v2f",
+            "kEpsilonPhitF",   "kOmegaSSTLM",     "mixtureKEpsilon", "phasePressure", "kineticTheory"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -219,6 +219,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "LRR") {
+        return std::make_unique<LRR>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "SSG") {
+        return std::make_unique<SSG>(mc, props.coeffs);
+    }
     if (props.simulationType == "LES" && props.model == "Smagorinsky") {
         return std::make_unique<Smagorinsky>(mc, props);
     }
@@ -233,6 +239,15 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "LES" && (props.model == "continuousGasKEqn" || props.model == "NicenoKEqn")) {
         return std::make_unique<PhaseKEqn>(mc, props, props.model);
+    }
+    if (props.simulationType == "LES" && props.model == "dynamicKEqn") {
+        return std::make_unique<DynamicKEqn>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "DeardorffDiffStress") {
+        return std::make_unique<DeardorffDiffStress>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "dynamicLagrangian") {
+        return std::make_unique<DynamicLagrangian>(mc, props);
     }
     if (props.simulationType == "LES" && (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES" ||
                                           props.model == "SpalartAllmarasIDDES")) {
@@ -263,12 +278,17 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS v2f",
             "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",
+            "RAS LRR",
+            "RAS SSG",
             "LES Smagorinsky",
             "LES WALE",
             "LES kEqn",
             "LES continuousGasKEqn",
             "LES NicenoKEqn",
             "LES SmagorinskyZhang",
+            "LES dynamicKEqn",
+            "LES dynamicLagrangian",
+            "LES DeardorffDiffStress",
             "LES SpalartAllmarasDES",
             "LES SpalartAllmarasDDES",
             "LES SpalartAllmarasIDDES",

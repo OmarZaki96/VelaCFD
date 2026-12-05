@@ -209,6 +209,18 @@ double overlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const
     return s;
 }
 
+// Unit normal of a polygon (its area vector, fanned around the vertex
+// average, normalised).
+Vec3 polygonNormal(const std::vector<Vec3>& p) {
+    Vec3 c{0, 0, 0};
+    for (const Vec3& x : p) c += x;
+    c /= scalar(p.size());
+    Vec3 a{0, 0, 0};
+    for (std::size_t k = 0; k < p.size(); ++k) a += cross(p[(k + 1) % p.size()] - p[k], c - p[k]);
+    const scalar m = mag(a);
+    return m > 0 ? a / m : a;
+}
+
 struct Box {
     Vec3 lo, hi;
 };
@@ -303,7 +315,17 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
                 c.lo.z > b.hi.z + tol || c.hi.z < b.lo.z - tol) {
                 continue;
             }
-            const double a = overlapArea(poly, nbPoly[j], g.faceCentres[f], n);
+            // OpenFOAM faceAreaWeightAMI clips the target face with the
+            // prism of the source face along the two faces' mean normal
+            // ("crude resultant norm") and measures the clipped part on
+            // the target face: the overlap of the two faces projected
+            // along that direction, over its cosine with either face
+            // (the bisector makes the same angle with both).
+            const Vec3 nt = polygonNormal(nbPoly[j]);
+            Vec3 d = dot(n, nt) < 0 ? n - nt : n + nt;
+            const scalar magD = mag(d);
+            d = magD > scalar(1e-150) ? d / magD : n;
+            const double a = overlapArea(poly, nbPoly[j], g.faceCentres[f], d) / std::abs(double(dot(d, n)));
             // OpenFOAM (faceAreaIntersect::tolerance) drops overlaps below 1e-6 of the face.
             if (a > 1e-6 * double(magSf)) {
                 w.faces.push_back(j % nb.size);
@@ -592,6 +614,28 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
         if (isNonOverlapFace[b]) w[b] = s;
     }
     return w;
+}
+
+AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {
+    const Patch& p = mesh.patches[static_cast<std::size_t>(patchIndex)];
+    const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                 [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+    if (it == mesh.patches.end())
+        throw std::runtime_error("patch " + p.name + ": neighbourPatch '" + p.coupling.neighbourPatch + "' not found");
+    const Patch& nb = *it;
+    bool isIdentity = true;
+    const Tensor R = forwardTransform(mesh, g, p, nb, isIdentity);
+    const AmiWeights w = amiWeights(mesh, g, p, nb, pointMap(g, p, nb, R, isIdentity));
+    AmiFaceStats st;
+    for (label i = 0; i < p.size; ++i) {
+        st.weightSum.push_back(double(w.coverage[i]));
+        st.nNeighbours.push_back(w.offsets[i + 1] - w.offsets[i]);
+    }
+    return st;
+}
+
+double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n) {
+    return overlapArea(a, b, o, n);
 }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }

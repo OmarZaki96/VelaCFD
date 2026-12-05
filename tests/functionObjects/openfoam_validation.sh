@@ -563,6 +563,18 @@ for scheme in Euler backward; do
     zg { type zeroGradient; libs (\"libfieldFunctionObjects.so\"); fields (p U); writeControl writeTime; }
     si { type surfaceInterpolate; libs (\"libfieldFunctionObjects.so\"); fields ((p pf) (U Uf)); writeControl writeTime; }
     fl { type flux; libs (\"libfieldFunctionObjects.so\"); field U; writeControl writeTime; }
+    cu1 { type Curle; libs (\"libfieldFunctionObjects.so\"); patches (movingWall); c0 340; writeControl writeTime; }
+    cu2
+    {
+        type Curle; libs (\"libfieldFunctionObjects.so\"); patches (movingWall fixedWalls); c0 300; result C2;
+        executeControl timeStep; executeInterval 3;
+    }
+    et { type energyTransport; libs (\"libsolverFunctionObjects.so\"); field s; phases (); Cp 1000; kappa 0.5; rhoInf 2; Prt 0.85; }
+    sbf
+    {
+        type stabilityBlendingFactor; libs (\"libfieldFunctionObjects.so\"); field U; switchNonOrtho no; switchGradCc yes;
+        minGradCc 1.8; maxGradCc 1.2; switchResiduals no; switchFaceWeight no; switchSkewness no; switchCo no;
+    }
     probesWall
     {
         type patchProbes; libs (\"libsampling.so\"); patches (movingWall fixedWalls); fields (p U);
@@ -590,12 +602,12 @@ for scheme in Euler backward; do
     }"
     rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
     (cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityDdt_$scheme: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
-    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux, patchProbes"
+    echo "== cavity ($scheme): ddt, ddt2, zeroGradient, surfaceInterpolate, flux, patchProbes, Curle, energyTransport"
     if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
         m=magSqr && [ "$mag" = true ] && m=mag
         for t in 0.01 0.02; do
             python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-9 'ddt(U)' 'ddt(p)' "$m(ddt(p))" \
-                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' || fail=1
+                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' Curle C2 s blendedIndicatorU || fail=1
         done
         python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 --time 0.02 --patch-fields 'ddt(p)' "$m(ddt(p))" pf \
             || fail=1
@@ -603,6 +615,93 @@ for scheme in Euler backward; do
         echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
     fi
 done
+
+# --- cavity systemCall: commands at each execute and write and at the end,
+# in the order of the function objects (v1912 runs none for root: then
+# neither file is written).
+c="$WORK/cavitySystemCall"
+newCase "$WORK/cavity" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+setFunctions "$c" '    sc { type systemCall; libs ("libutilityFunctionObjects.so"); executeCalls ("echo exec >> calls.txt" "exit 3"); writeCalls ("echo write >> calls.txt"); endCalls ("echo end >> calls.txt"); writeControl timeStep; writeInterval 2; }
+    sc2 { type systemCall; libs ("libutilityFunctionObjects.so"); writeCalls ("echo write2 >> calls.txt"); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavitySystemCall: pimpleFoam failed"; exit 1; }
+echo "== cavity systemCall"
+if (cd "${c}_vela" && "$BUILD/vela" -strict -case . > log.vela 2>&1); then
+    if [ -f "$c/calls.txt" ] || [ -f "${c}_vela/calls.txt" ]; then
+        if cmp -s "$c/calls.txt" "${c}_vela/calls.txt"; then echo "  calls.txt: OK"; else
+            echo "  calls.txt differs  FAILED"; fail=1; fi
+    else
+        echo "  no calls (run as root, as v1912): OK"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- cavity mapFields: p and U mapped (faceAreaWeightAMI on the patches)
+# onto two other meshes of the cavity: cellVolumeWeight onto a coarse mesh
+# of four skewed blocks, correctedCellVolumeWeight (gradient extrapolation
+# to the overlap centroids) onto a finer graded mesh with two cells in z,
+# and with consistent no onto the skewed mesh with renamed patches (lid from
+# movingWall by patchMap; walls a cutting patch: the values of its cells). The mapped
+# fields are written at write times to <time>/<region>/ (v1912 needs
+# system/<region>/fvSchemes and fvSolution).
+c="$WORK/cavityMapFields"
+newCase "$WORK/cavity" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 2 "$c/system/controlDict"
+mkdir -p "$c/system/skewed" "$c/system/graded" "$c/system/renamed"
+cat > "$c/system/skewed/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices
+(
+ (0 0 0) (0.45 0 0) (1 0 0)
+ (0 0.6 0) (0.3 0.7 0) (1 0.4 0)
+ (0 1 0) (0.6 1 0) (1 1 0)
+ (0 0 0.1) (0.45 0 0.1) (1 0 0.1)
+ (0 0.6 0.1) (0.3 0.7 0.1) (1 0.4 0.1)
+ (0 1 0.1) (0.6 1 0.1) (1 1 0.1)
+);
+blocks
+(
+ hex (0 1 4 3 9 10 13 12) (7 9 1) simpleGrading (1 1 1)
+ hex (1 2 5 4 10 11 14 13) (11 9 1) simpleGrading (1 1 1)
+ hex (3 4 7 6 12 13 16 15) (7 6 1) simpleGrading (1 1 1)
+ hex (4 5 8 7 13 14 17 16) (11 6 1) simpleGrading (1 1 1)
+);
+boundary
+(
+ movingWall { type wall; faces ((6 15 16 7) (7 16 17 8)); }
+ fixedWalls { type wall; faces ((0 9 12 3) (3 12 15 6) (2 5 14 11) (5 8 17 14) (0 1 10 9) (1 2 11 10)); }
+ frontAndBack { type empty; faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5) (9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
+);
+EOF
+sed 's/(20 20 1) simpleGrading (1 1 1)/(31 23 2) simpleGrading (3 0.5 1)/' "$c/system/blockMeshDict" > "$c/system/graded/blockMeshDict"
+sed 's/movingWall {/lid {/; s/fixedWalls {/walls {/' "$c/system/skewed/blockMeshDict" > "$c/system/renamed/blockMeshDict"
+for r in skewed graded renamed; do
+    cp "$c/system/fvSchemes" "$c/system/fvSolution" "$c/system/$r/"
+    (cd "$c" && blockMesh -region $r > log.blockMesh.$r 2>&1) || { echo "cavityMapFields: blockMesh -region $r failed"; exit 1; }
+done
+setFunctions "$c" '    mf1 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion skewed; mapMethod cellVolumeWeight; consistent yes; fields (p U missing); }
+    mf2 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion graded; mapMethod correctedCellVolumeWeight; consistent yes; fields (U p); writeControl writeTime; }
+    mf3 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion renamed; mapMethod cellVolumeWeight; consistent no; patchMap (movingWall lid); cuttingPatches (walls); fields (p U); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityMapFields: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== cavity mapFields"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    for t in 0.01 0.02; do
+        for r in skewed graded; do
+            python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t/$r" "$c/$t/$r" 1e-9 p U || fail=1
+            python3 "$HERE/compare_patch_values.py" "${c}_vela/$t/$r" "$c/$t/$r" 1e-9 p movingWall fixedWalls || fail=1
+        done
+        python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t/renamed" "$c/$t/renamed" 1e-9 p U || fail=1
+        python3 "$HERE/compare_patch_values.py" "${c}_vela/$t/renamed" "$c/$t/renamed" 1e-9 p lid walls || fail=1
+    done
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
 
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
@@ -668,7 +767,10 @@ fi
 # --- pitzDaily -postProcess: limitFields (in place, written back), reference
 # (sampled with cell and cellPoint; v1912 ignores refValue), momentum,
 # fieldCoordinateSystemTransform, processorField, removeRegisteredObject,
-# proudmanAcousticPower.
+# proudmanAcousticPower, fluxSummary (faceZone flip maps, directions),
+# surfaceDistance (two objects share one field), blendingFactor,
+# nearWallFields, streamFunction (point field), vtkWrite (ascii and binary),
+# valueAverage (of fieldMinMax and surfaceFieldValue results, with a window).
 pm="$WORK/pitzDailyMod"
 newCase "$WORK/pitzDaily" "$pm"
 for t in 5 10; do mkdir -p "$pm/$t" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/$t/$f" "$pm/$t/"; done; done
@@ -685,18 +787,101 @@ setFunctions "$pm" '    mom { type momentum; libs ("libfieldFunctionObjects.so")
     ct { type fieldCoordinateSystemTransform; libs ("libfieldFunctionObjects.so"); fields (U p); coordinateSystem { origin (0 0 0); rotation { type axesRotation; e1 (1 1 0); e2 (-1 1 0); } } }
     pf { type processorField; libs ("libfieldFunctionObjects.so"); }
     rr { type removeRegisteredObject; libs ("libfieldFunctionObjects.so"); objects (nut); }
-    pa { type proudmanAcousticPower; libs ("libfieldFunctionObjects.so"); rhoInf 1.2; aRef 340; alphaEps 0.1; }'
+    pa { type proudmanAcousticPower; libs ("libfieldFunctionObjects.so"); rhoInf 1.2; aRef 340; alphaEps 0.1; }
+    fs1 { type fluxSummary; libs ("libfieldFunctionObjects.so"); mode faceZone; faceZones (fz1 fz2 fz3); scaleFactor 2; }
+    fs2 { type fluxSummary; libs ("libfieldFunctionObjects.so"); mode faceZoneAndDirection; faceZoneAndDirection ((fz1 (1 0 0)) (fz2 (-1 0 0)) (fz3 (1 1 0))); }
+    fs3 { type fluxSummary; libs ("libfieldFunctionObjects.so"); mode faceZoneAndDirection; faceZoneAndDirection ((fz3 (0 1 0.3))); tolerance 0.7; }
+    sd1 { type surfaceDistance; libs ("libfieldFunctionObjects.so"); geometry { s1 { type searchableSphere; centre (0.05 0 0); radius 0.02; } box { type searchableBox; min (0 -0.01 -1); max (0.1 0.01 1); } } }
+    sd2 { type surfaceDistance; libs ("libfieldFunctionObjects.so"); geometry { s2 { type searchableSphere; centre (0.2 0.01 0); radius 0.03; } } calculateCells no; }
+    bk { type blendingFactor; libs ("libfieldFunctionObjects.so"); field k; }
+    bu { type blendingFactor; libs ("libfieldFunctionObjects.so"); field U; result bU; }
+    nw { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((U UNear) (p pNear)); patches (lowerWall); distance 0.002; }
+    nw2 { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((k kN)); patches ("(upper|lower)Wall" outlet); distance 0.01; }
+    sf { type streamFunction; libs ("libfieldFunctionObjects.so"); }
+    vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p k); format ascii; interpolate yes; writeIds yes; }
+    vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p UNear); internal false; patches (inlet "(upper|lower)Wall"); }
+    vavg1 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U)) bogus); window 1; }
+    mmv { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (p U); }
+    vavg2 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject mmv; fields (max(p) min(p) max(mag(U))); }
+    svv { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); regionType patch; name outlet; operation areaAverage; fields (p U); writeFields false; }
+    vavg3 { type valueAverage; libs ("libfieldFunctionObjects.so"); functionObject svv; fields (areaAverage(outlet,p) areaAverage(outlet,U)); }
+    rnd1 { type randomise; libs ("libfieldFunctionObjects.so"); field U; magPerturbation 0.1; }
+    rnd2 { type randomise; libs ("libfieldFunctionObjects.so"); field k; magPerturbation 0.01; }
+    ca1 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (inlet); fields (p U); }
+    ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }
+    ens1 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U k UNear); }
+    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (p U); format binary; patches (inlet outlet); }'
 rm -rf "${pm}_vela" && cp -r "$pm" "${pm}_vela"
 (cd "$pm" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyMod: failed"; exit 1; }
-echo "== pitzDaily limitFields, reference, momentum (-postProcess)"
+echo "== pitzDaily limitFields, reference, momentum, randomise, columnAverage, ensightWrite (-postProcess)"
 if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vela/log.vela" 2>&1; then
     python3 "$HERE/compare_postprocessing.py" "${pm}_vela" "$pm" 1e-9 --time 10 \
         --patch-fields p U k 'reference(p)' 'reference(U)' pr 'reference(k)' UL U:Transformed p:Transformed \
-        processorID pa:P_A pa:L_P || fail=1
+        processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN || fail=1
     python3 "$HERE/../solvers/compare_fields.py" "${pm}_vela/10" "$pm/10" 1e-9 p U k 'reference(p)' 'reference(U)' pr \
-        'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P || fail=1
+        'reference(k)' UL U:Transformed p:Transformed processorID pa:P_A pa:L_P surfaceDistance 'blendingFactor(k)' bU UNear pNear kN \
+        streamFunction URandom kRandom 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)' || fail=1
+    for d in ens1 ens2; do
+        echo "  ensightWrite $d:"
+        python3 "$HERE/compare_ensight.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 || fail=1
+    done
+    for d in vtk1 vtk2; do
+        echo "  vtkWrite $d:"
+        python3 "$HERE/compare_vtk.py" "${pm}_vela/postProcessing/$d" "$pm/postProcessing/$d" 1e-6 pitzDailyMod_vela pitzDailyMod ||
+            fail=1
+    done
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
+fi
+
+# --- pitzDaily -postProcess: setFlow (mode function; v1912 scales the cells
+# and the flux but not the fixedValue patches, and reverses after
+# reverseTime).
+c="$WORK/pitzDailySetFlow"
+newCase "$WORK/pitzDaily" "$c"
+mkdir -p "$c/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$c/10/"; done
+setFunctions "$c" '    sf { type setFlow; libs ("libfieldFunctionObjects.so"); mode function; scale table ((0 1) (20 0.2)); reverseTime 3; velocity (1 2 0.5); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam -postProcess -latestTime > log.postProcess 2>&1) || { echo "pitzDailySetFlow: failed"; exit 1; }
+echo "== pitzDaily setFlow (-postProcess)"
+if "$BUILD/vela" -strict -postProcess -latestTime -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-12 --time 10 --patch-fields U phi || fail=1
+    python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/10" "$c/10" 1e-12 U phi || fail=1
+else
+    echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- pitzDaily -postProcess: regionSizeDistribution of k (a solver field)
+# and of alpha (a copy of k read from the time directory);
+# stabilityBlendingFactor on checkMesh's quality fields.
+c="$WORK/pitzDailyRegions"
+newCase "$WORK/pitzDaily" "$c"
+for t in 5 10; do
+    mkdir -p "$c/$t" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/$t/$f" "$c/$t/"; done
+    sed 's/object      k;/object      alpha;/' "$c/$t/k" > "$c/$t/alpha"
+done
+(cd "$c" && of checkMesh -writeFields '(nonOrthoAngle skewness faceWeight)' -time '1:' > log.checkMesh 2>&1) ||
+    { echo "pitzDailyRegions: checkMesh failed"; exit 1; }
+setFunctions "$c" '    rsd1 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field k; threshold 0.5; nBins 10; maxDiameter 0.05; setFormat raw; fields (p U k); patches (outlet); }
+    rsd2 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field alpha; threshold 1.2; nBins 6; maxDiameter 0.03; minDiameter 0.001; setFormat raw; fields (U); patches (inlet lowerWall); }
+    rf { type readFields; libs ("libfieldFunctionObjects.so"); fields (nonOrthoAngle skewness faceWeight); }
+    sbf
+    {
+        type stabilityBlendingFactor; libs ("libfieldFunctionObjects.so"); field U; switchResiduals no; switchCo no;
+        switchNonOrtho yes; maxNonOrthogonality 2; minNonOrthogonality 5; switchSkewness yes; minSkewness 0.2; maxSkewness 0.1;
+        switchFaceWeight yes; minFaceWeight 0.5; maxFaceWeight 0.45; switchGradCc yes; minGradCc 2.0003; maxGradCc 1.9999;
+    }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyRegions: failed"; exit 1; }
+echo "== pitzDaily regionSizeDistribution, stabilityBlendingFactor (-postProcess)"
+if "$BUILD/vela" -strict -postProcess -time '1:' -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 || fail=1
+    for t in 5 10; do
+        python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-12 k_liquidCore k_background alpha_liquidCore \
+            alpha_background || fail=1
+    done
+else
+    echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
 # --- pitzDaily SpalartAllmarasDDES (pisoFoam LES tutorial, fixed inlet):
@@ -962,8 +1147,88 @@ PY
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # thermoCoupleProbes: bead temperatures heated by convection (Whitaker
+    # sphere correlation) and by a radiation field G read with readFields.
+    # It executes every third step and writes every second, so the bead is
+    # heated over one time step only in steps where it executes or writes.
+    # Tight RKCK45 tolerances (OpenFOAM's error is then below 1e-9), then a
+    # restart from 0.001 that reads the bead temperatures OpenFOAM stored in
+    # uniform/functionObjects/functionObjectProperties.
+    c="$WORK/rhoCavityThermoCouple"
+    newCase "$WORK/rhoCavity_h" "$c"
+    rm -rf "$c"/0.0* "$c/postProcessing"
+    fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+    fd -entry endTime -set 0.002 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.001 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class volScalarField; object G; }' \
+        'dimensions [1 0 -3 0 0 0 0];' 'internalField uniform 1000;' \
+        'boundaryField { movingWall { type zeroGradient; } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }' \
+        > "$c/0/G"
+    setFunctions "$c" '
+    rf { type readFields; libs ("libfieldFunctionObjects.so"); fields (G); }
+    tcprobes
+    {
+        type thermoCoupleProbes; libs ("libutilityFunctionObjects.so");
+        probeLocations ((0.05 0.05 0.005) (0.02 0.08 0.005) (0.05 0.095 0.005) (0.003 0.003 0.005));
+        fields (T); radiationField G; rho 1000; Cp 100; d 0.001; epsilon 0.8;
+        solver RKCK45; absTol 1e-12; relTol 1e-12;
+        executeControl timeStep; executeInterval 3; writeControl timeStep; writeInterval 2;
+    }'
+    v="${c}_vela"
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    sed -i 's/Cp 100;/Cp 100.1;/' "${v}_control/system/controlDict"
+    (cd "$c" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCouple: rhoPimpleFoam failed"; tail "$c/log.rhoPimpleFoam"; exit 1; }
+    # The restart: OpenFOAM's fields and bead state at 0.001.
+    r="$WORK/rhoCavityThermoCoupleRestart"
+    rm -rf "$r" "${r}_vela" && mkdir "$r" && cp -r "$c"/{0,0.001,constant,system} "$r/" && cp "$c/0/G" "$r/0.001/"
+    cp -r "$r" "${r}_vela"
+    (cd "$r" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCoupleRestart: rhoPimpleFoam failed"; tail "$r/log.rhoPimpleFoam"; exit 1; }
+    echo "== rhoCavityThermoCouple (vela -strict as rhoPimpleFoam): thermoCoupleProbes, run and restart"
+    for pair in "$v:$c" "${r}_vela:$r"; do
+        a=${pair%%:*} b=${pair#*:}
+        if "$BUILD/vela" -strict -case "$a" > "$a/log.vela" 2>&1; then
+            python3 "$HERE/compare_postprocessing.py" "$a" "$b" 1e-9 || fail=1
+            cmp "$a/0.002/uniform/functionObjects/functionObjectProperties" \
+                "$b/0.002/uniform/functionObjects/functionObjectProperties" >/dev/null ||
+                [ "$(grep Tc "$a/0.002/uniform/functionObjects/functionObjectProperties")" = \
+                    "$(grep Tc "$b/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+                { echo "  $(basename "$a"): stored bead temperatures differ at 0.002"; fail=1; }
+        else
+            echo "  vela failed"; tail "$a/log.vela"; fail=1
+        fi
+    done
+    # Must-fail control: the bead Cp x 1.001.
+    if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-9 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead Cp"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
+fi
+
+# --- AMIWeights on the pipeCyclic tutorial (cyclicAMI, refined so that the
+# faces overlap up to several neighbours): weight sums and neighbour counts
+# per side. The counts are exact; the weight sums agree to about 1e-7 (v1912's
+# own sums exceed 1 by up to 7e-7 from its face-intersection round-off).
+source "$HERE/../solvers/cyclic_cases.sh"
+c="$WORK/pipeAMIWeights"
+pipeCase "$c" cyclicAMI refine
+fd -entry endTime -set 2 "$c/system/controlDict"
+setFunctions "$c" '    aw { type AMIWeights; libs ("libfieldFunctionObjects.so"); writeFields no; }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pipeAMIWeights: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+echo "== pipe AMIWeights"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."

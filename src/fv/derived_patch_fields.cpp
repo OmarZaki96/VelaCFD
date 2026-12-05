@@ -21,6 +21,8 @@ namespace {
 VELA_HD inline void setCmpt(scalar& v, int, scalar x) { v = x; }
 VELA_HD inline void setCmpt(Vec3& v, int d, scalar x) { (d == 0 ? v.x : (d == 1 ? v.y : v.z)) = x; }
 VELA_HD inline void setCmpt(Tensor& v, int d, scalar x) { v[d] = x; }
+VELA_HD inline void setCmpt(SymmTensor& v, int d, scalar x) { v[d] = x; }
+VELA_HD inline void setCmpt(SymmTensorGrad& v, int d, scalar x) { FieldTraits<SymmTensorGrad>::setCmpt(v, d, x); }
 }  // namespace
 
 template <class T>
@@ -340,6 +342,16 @@ void contactAngleLimitKernel(const FvMeshView m, label n, label start, const sca
         });
 }
 
+// The fixed-gradient face value: the cell value plus gradient / deltaCoeff.
+void fixedGradientValueKernel(const FvMeshView m, label n, label start, const scalar* internal, const scalar* g,
+                              scalar* b) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            b[i] = internal[m.owner[f]] + g[i] / m.deltaCoeffs[f];
+        });
+}
+
 void clipKernel(label n, scalar* b) {
     parallel_for(n, VELA_LAMBDA(label i) { b[i] = maxS(minS(b[i], scalar(1)), scalar(0)); });
 }
@@ -396,10 +408,18 @@ void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* bound
     // gradient itself each time the condition is evaluated.
     if (size_ > 0 && (limit_ == Limit::gradient || limit_ == Limit::zeroGradient)) {
         auto& self = const_cast<AlphaContactAnglePatchField&>(*this);
+        // The gradient limit measures from the current face value. Before
+        // the first evaluation that is OpenFOAM's constructed value (the
+        // patch-internal value with a zero gradient, or the fixed-gradient
+        // value of a stored gradient); the boundary storage is not set yet.
+        if (!faceValueSet_)
+            fixedGradientValueKernel(ctx_.mesh().view(), size_, start_, internal, self.refGrad().data(),
+                                     boundary + bstart_);
         contactAngleLimitKernel(ctx_.mesh().view(), size_, start_, boundary + bstart_, self.refGrad().data(),
                                 limit_ == Limit::zeroGradient);
     }
     MixedPatchField<scalar>::evaluate(internal, boundary);
+    faceValueSet_ = true;
     if (size_ > 0 && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
 }
 
@@ -655,6 +675,36 @@ void SurfaceNormalFixedValuePatchField::updateCoeffs(const PatchUpdateArgs&) {
                        refValue().data());
 }
 
+// ---------------------------------------------------- rotatingWallVelocity
+namespace {
+void rotatingWallKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar omega, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 up = (-omega) * cross(m.Cf[f] - origin, a);
+            rv[i] = up - nf * dot(nf, up);
+        });
+}
+}  // namespace
+
+RotatingWallVelocityPatchField::RotatingWallVelocityPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "rotatingWallVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "rotatingWallVelocity");
+    origin_ = d.get<Vec3>("origin");
+    axis_ = d.get<Vec3>("axis");
+    if (mag(axis_) == 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": rotatingWallVelocity axis is zero");
+    omega_ = Function1<scalar>::New("omega", d);
+}
+
+void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    rotatingWallKernel(ctx_.mesh().view(), start_, size_, origin_, axis_ / mag(axis_),
+                       omega_->value(ctx_.registry().time()), refValue().data());
+}
+
 // ------------------------------------------------------- uniformFixedValue
 namespace {
 template <class T>
@@ -732,7 +782,11 @@ void gatherKernel(label n, const label* cells, const T* internal, T* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label c = cells[i];
-            if (c >= 0) out[i] = internal[c];
+            if (c >= 0) {
+                out[i] = internal[c];
+            } else if (c == kZeroSample) {
+                out[i] = FieldTraits<T>::uniform(0);
+            }
         });
 }
 template <class T>
@@ -1041,7 +1095,14 @@ void wedgeTransforms(const Vec3& n, Tensor& faceT, Tensor& cellT) {
 
 template <class T>
 WedgePatchField<T>::WedgePatchField(const FvContext& ctx, label patchi) : PatchField<T>(ctx, patchi) {
-    const auto& g = ctx.mesh().hostGeometry().faceAreas;
+    refresh();
+}
+
+template <class T>
+void WedgePatchField<T>::refresh() const {
+    if (moves_ == this->ctx_.meshMoves()) return;
+    moves_ = this->ctx_.meshMoves();
+    const auto& g = this->ctx_.mesh().hostGeometry().faceAreas;
     Vec3 s{0, 0, 0};
     for (label i = 0; i < this->size_; ++i) s = s + g[this->start_ + i] / mag(g[this->start_ + i]);
     const scalar ms = mag(s);
@@ -1121,33 +1182,36 @@ void wedgeGBC(const FvMeshView m, label start, label n, Tensor cT, const T* inte
 
 template <class T>
 void WedgePatchField<T>::snGrad(const T* internal, T* out) const {
-    wedgeSnGrad(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, internal, out + this->bstart_);
+    wedgeSnGrad(this->ctx_.mesh().view(), this->start_, this->size_, cellT(), internal, out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::evaluate(const T* internal, T* boundary) const {
-    wedgeEvaluate(this->ctx_.mesh().view(), this->start_, this->size_, faceT_, internal, boundary + this->bstart_);
+    wedgeEvaluate(this->ctx_.mesh().view(), this->start_, this->size_, faceT(), internal, boundary + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::valueInternalCoeffs(T* out) const {
-    wedgeVIC(this->size_, cellT_, out + this->bstart_);
+    wedgeVIC(this->size_, cellT(), out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* out) const {
-    wedgeVBC(this->ctx_.mesh().view(), this->start_, this->size_, faceT_, cellT_, internal, out + this->bstart_);
+    wedgeVBC(this->ctx_.mesh().view(), this->start_, this->size_, faceT(), cellT(), internal, out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::gradientInternalCoeffs(T* out) const {
-    wedgeGIC(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, out + this->bstart_);
+    wedgeGIC(this->ctx_.mesh().view(), this->start_, this->size_, cellT(), out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::gradientBoundaryCoeffs(const T* internal, const T*, T* out) const {
-    wedgeGBC(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, internal, out + this->bstart_);
+    wedgeGBC(this->ctx_.mesh().view(), this->start_, this->size_, cellT(), internal, out + this->bstart_);
 }
 
 // ---------------------------------------------------------- instantiation
 template std::vector<scalar> readPatchValues<scalar>(const io::Dictionary&, const std::string&, label);
 template std::vector<Vec3> readPatchValues<Vec3>(const io::Dictionary&, const std::string&, label);
 template std::vector<Tensor> readPatchValues<Tensor>(const io::Dictionary&, const std::string&, label);
+template std::vector<SymmTensor> readPatchValues<SymmTensor>(const io::Dictionary&, const std::string&, label);
+template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::Dictionary&, const std::string&,
+                                                                     label);
 template class UniformFixedValuePatchField<scalar>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;

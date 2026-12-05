@@ -10,6 +10,9 @@ fixes only.
    to the next milestone.
 2. Open a release PR titled `chore(release): vX.Y.Z` that:
    - sets `project(VelaCFD VERSION X.Y.Z ...)` in `CMakeLists.txt`;
+   - runs `ci/changelog/collect.py`, which folds every `changelog.d/`
+     fragment into `## [Unreleased]` and deletes the fragment files (the
+     `Release` workflow refuses a tag while fragments are left);
    - renames `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`,
      adds a fresh empty `## [Unreleased]` above it, and updates the compare
      links at the bottom.

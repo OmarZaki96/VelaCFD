@@ -72,12 +72,12 @@ void IncompressibleSolver::refuseRadiation() {
     }
 }
 
-void IncompressibleSolver::makeGh() {
+void IncompressibleSolver::makeGh(bool log) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces(), ni = ctx.nInternalFaces();
     // gh = g.C - ghRef, ghf = g.Cf - ghRef.
-    log_ << "Calculating field g.h\n\n";
+    if (log) log_ << "Calculating field g.h\n\n";
     {
         const scalar magG = std::sqrt(dot(g_, g_));
         scalar ghRef = 0;
@@ -86,8 +86,9 @@ void IncompressibleSolver::makeGh() {
             ghRef = dot(g_, dir * hRef_);
         }
         ctx_->registry().setGravity(g_, ghRef);
-        gh_ = std::make_unique<fv::volScalarField>(calcField(ctx, "gh"));
-        ghf_ = std::make_unique<fv::surfaceScalarField>(ctx, "ghf", scalar(0));
+        // (On a moving mesh the same fields are recomputed.)
+        if (!gh_) gh_ = std::make_unique<fv::volScalarField>(calcField(ctx, "gh"));
+        if (!ghf_) ghf_ = std::make_unique<fv::surfaceScalarField>(ctx, "ghf", scalar(0));
         const Vec3 g = g_;
         scalar* gi = gh_->internal().data();
         scalar* gb = gh_->boundary().data();
@@ -297,7 +298,16 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         }
         const Vec3* uo = U.oldTime().data();
         const Vec3* uob = UoldB_.data();
-        const scalar* po = phiOld_.data();
+        // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
+        // mesh-face velocity through the current faces.
+        Array<scalar> phiUf0;
+        if (meshMoving()) {
+            phiUf0 = Array<scalar>(nf);
+            const Vec3* uf0 = UfOld_.data();
+            scalar* p0 = phiUf0.data();
+            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+        }
+        const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // With MRF zones the correction is zeroed on the zone faces
@@ -352,7 +362,12 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         }
     }
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
-    if (o.adjustPhi && p.needReference()) adjustPhi(phiHbyA);
+    // adjustPhi (on a moving mesh, of the flux relative to the mesh).
+    if (o.adjustPhi && p.needReference()) {
+        if (meshMoving()) makeRelative(phiHbyA);
+        adjustPhi(phiHbyA);
+        if (meshMoving()) makeRelative(phiHbyA, -1);
+    }
 
     // phig = faceForce rAUf |Sf|; phiHbyA += phig.
     out.phig = std::make_unique<fv::surfaceScalarField>(pRghFaceForce());
@@ -479,6 +494,16 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
         }
     }
     continuityErrors();
+    if (motionRAU_) {
+        motionRAU_->internal() = rAU.internal().clone();
+        motionRAU_->boundary() = rAU.boundary().clone();
+        if (ctx.nGhosts() > 0) motionRAU_->updateGhosts();
+    }
+    if (meshMoving()) {
+        // fvc::correctUf, then the flux relative to the mesh motion.
+        correctUf();
+        makeRelative(*phi_);
+    }
     updateStaticPressure(true);
 }
 

@@ -20,5 +20,7 @@ template void fillArray(Array<label>&, label, const label&);
 template void fillArray(Array<scalar>&, label, const scalar&);
 template void fillArray(Array<Vec3>&, label, const Vec3&);
 template void fillArray(Array<Tensor>&, label, const Tensor&);
+template void fillArray(Array<SymmTensor>&, label, const SymmTensor&);
+template void fillArray(Array<SymmTensorGrad>&, label, const SymmTensorGrad&);
 
 }  // namespace vela

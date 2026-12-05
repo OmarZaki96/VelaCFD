@@ -44,11 +44,14 @@ endif()
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
   src/core/profile.cpp
+  src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
+  src/mesh/mesh_to_mesh.cpp
+  src/mesh/cell_volume_weights.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -93,6 +96,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/krylov.cpp
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
+  src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
@@ -107,6 +111,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
+  src/fv/mesh_motion.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
@@ -117,6 +122,10 @@ set(VELA_CUDA_SOURCES
   src/models/k_epsilon_phit_f.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
+  src/models/les_filter.cpp
+  src/models/dynamic_k_eqn.cpp
+  src/models/dynamic_lagrangian.cpp
+  src/models/reynolds_stress.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
   src/models/viscosity.cpp
@@ -126,6 +135,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/simple.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
+  src/solvers/laplacian_motion.cpp
+  src/solvers/moving_mesh.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
@@ -137,9 +148,13 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/radiation.cpp
+  src/solvers/thermal_baffle.cpp
+  src/solvers/solid_displacement.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
+  src/solvers/reacting.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -147,8 +162,11 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/map_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/vtk_write.cpp
+  src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
   src/parallel/ami_halo.cpp
@@ -168,6 +186,9 @@ target_include_directories(vela PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(vela PRIVATE ${PROJECT_SOURCE_DIR}/src/fv ${PROJECT_SOURCE_DIR}/src/fv/coded)
 # codedFixedValue loads the libraries it compiles.
 target_link_libraries(vela PUBLIC ${CMAKE_DL_LIBS})
+# std::thread (host-side mesh geometry on moving meshes).
+find_package(Threads REQUIRED)
+target_link_libraries(vela PUBLIC $<LINK_ONLY:Threads::Threads>)
 target_compile_features(vela PUBLIC cxx_std_17)
 
 set(_vela_warn_cxx -Wall -Wextra -Wpedantic)

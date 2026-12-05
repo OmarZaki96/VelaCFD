@@ -8,6 +8,7 @@
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 
 namespace fs = std::filesystem;
 
@@ -102,13 +103,32 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
 // that is present (offsets, distance, offset).
-void readMapping(const Dictionary& d, PatchMapping& m) {
+void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
     d.readIfPresent("sampleMode", m.sampleMode);
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("samplePatch", m.samplePatch);
     d.readIfPresent("offset", m.offset);
     d.readIfPresent("distance", m.distance);
-    if (d.found("offsets")) m.offsets = d.get<std::vector<Vec3>>("offsets");
+    // offsets: a plain list, or a field value ("uniform (x y z)",
+    // "nonuniform List<vector> N(...)", as decomposePar writes it).
+    if (d.found("offsets")) {
+        TokenStream ts(d.lookupStream("offsets"), d.sourceName() + ": " + d.path() + "/offsets");
+        if (ts.peek().isWord("uniform") || ts.peek().isWord("nonuniform")) {
+            bool uniform = true;
+            std::vector<double> v;
+            readFieldValue(ts, 3, uniform, v);
+            ts.expectEnd();
+            const std::size_t n = uniform ? static_cast<std::size_t>(nFaces) : v.size() / 3;
+            m.offsets.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::size_t k = uniform ? 0 : 3 * i;
+                m.offsets[i] =
+                    Vec3{static_cast<scalar>(v[k]), static_cast<scalar>(v[k + 1]), static_cast<scalar>(v[k + 2])};
+            }
+        } else {
+            m.offsets = d.get<std::vector<Vec3>>("offsets");
+        }
+    }
     if (!d.readIfPresent("offsetMode", m.offsetMode)) {
         m.offsetMode = d.found("offsets") ? "nonuniform" : d.found("distance") ? "normal" : "uniform";
     }
@@ -173,7 +193,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (info.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);
@@ -182,21 +202,28 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     return infos;
 }
 
+std::vector<Vec3> readPoints(const std::string& path, bool* binary) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    const std::vector<double> xyz = lx.readScalarList(3);
+    const std::size_t n = xyz.size() / 3;
+    std::vector<Vec3> points(n);
+    for (std::size_t i = 0; i < n; ++i)
+        points[i] = Vec3(static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
+                         static_cast<scalar>(xyz[3 * i + 2]));
+    if (binary) *binary = h.stream.binary;
+    return points;
+}
+
 PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate) {
     const fs::path base(dir);
     PolyMesh mesh;
 
     // points
     {
-        FileHeader h;
-        Lexer lx = openListFile((base / "points").string(), h);
-        const std::vector<double> xyz = lx.readScalarList(3);
-        const std::size_t n = xyz.size() / 3;
-        mesh.points.resize(n);
-        for (std::size_t i = 0; i < n; ++i)
-            mesh.points[i] = Vec3(static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
-                                  static_cast<scalar>(xyz[3 * i + 2]));
-        if (extras) extras->binary = h.stream.binary;
+        bool binary = false;
+        mesh.points = readPoints((base / "points").string(), &binary);
+        if (extras) extras->binary = binary;
     }
 
     // faces
@@ -317,6 +344,22 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
 
 }  // namespace
 
+void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
+                 const WriteOptions& opts) {
+    std::error_code ec;
+    fs::create_directories(fs::path(dir), ec);
+    std::vector<double> xyz(points.size() * 3);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        xyz[3 * i] = points[i].x;
+        xyz[3 * i + 1] = points[i].y;
+        xyz[3 * i + 2] = points[i].z;
+    }
+    std::string s = fileHeader("vectorField", location, "points", opts);
+    appendScalarList(s, xyz.data(), points.size(), 3, opts);
+    s += fileFooter();
+    writeFileContents((fs::path(dir) / "points").string(), s, opts.compress);
+}
+
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras) {
     const fs::path base(dir);
     std::error_code ec;
@@ -324,18 +367,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     const std::string loc = "constant/polyMesh";
     const std::string note = meshNote(mesh);
 
-    {
-        std::vector<double> xyz(mesh.points.size() * 3);
-        for (std::size_t i = 0; i < mesh.points.size(); ++i) {
-            xyz[3 * i] = mesh.points[i].x;
-            xyz[3 * i + 1] = mesh.points[i].y;
-            xyz[3 * i + 2] = mesh.points[i].z;
-        }
-        std::string s = fileHeader("vectorField", loc, "points", opts);
-        appendScalarList(s, xyz.data(), mesh.points.size(), 3, opts);
-        s += fileFooter();
-        writeFileContents((base / "points").string(), s, opts.compress);
-    }
+    writePoints(mesh.points, dir, loc, opts);
     if (opts.binary) {
         std::string s = fileHeader("faceCompactList", loc, "faces", opts);
         appendLabelList(s, mesh.faceOffsets.data(), mesh.faceOffsets.size(), opts);

@@ -54,14 +54,6 @@ bool addPhaseSources(const fv::FvOptions& opts, fv::FvMatrix<T>& eqn, const std:
     return any;
 }
 
-// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces the Debian
-// OpenFOAM v1912 build's defective tensor & vector product in the velocity
-// reconstruction (see fvc::reconstruct).
-bool emulateV1912Aliasing() {
-    const char* e = std::getenv("VELA_EMULATE_V1912_ALIASING");
-    return e && *e && std::string(e) != "0";
-}
-
 // Value of a plain or dimensioned scalar entry.
 scalar entryValue(const io::Dictionary& d, const std::string& key) {
     const io::Entry* e = d.findEntry(key);

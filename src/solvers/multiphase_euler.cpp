@@ -49,14 +49,6 @@ constexpr scalar kSmall = 1e-15;  // OpenFOAM SMALL (double)
 // finds, and the order the drag models are visited in, follow from it.
 std::uint32_t rot(std::uint32_t x, int k) { return (x << k) | (x >> (32 - k)); }
 
-// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces the Debian
-// OpenFOAM v1912 build's defective tensor & vector product in the velocity
-// reconstruction (see fvc::reconstruct).
-bool emulateV1912Aliasing() {
-    const char* e = std::getenv("VELA_EMULATE_V1912_ALIASING");
-    return e && *e && std::string(e) != "0";
-}
-
 std::uint32_t lookup3(const std::string& s, std::uint32_t seed) {
     std::uint32_t a, b, c;
     std::size_t len = s.size();

@@ -199,6 +199,17 @@ sed -i '/^    inlet$/,/^    }$/{s/nearestCell;/nearestPatchFace;/;s/samplePatch 
     "$c5f/constant/polyMesh/boundary"
 grep -q "nearestPatchFace" "$c5f/constant/polyMesh/boundary" || { echo "pitzDailyMappedPatchFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedPatchFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+# sampleMode nearestFace (as in tests/solvers): outlet and internal faces of
+# processor9; the other ranks' nearest faces lose on distance.
+c5n="$WORK/pitzDailyMappedFace"
+newCase "$c5" "$c5n"
+offs=$(for i in $(seq 0 29); do
+    if [ $(((i / 3) % 2)) -eq 0 ]; then printf '(0.3599 -0.0043 0) '; else printf '(0.3580 -0.0043 0) '; fi
+done)
+sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;/samplePatch     none;/;/offsetMode/d;s/^\( *\)offset \+(.*);/\1offsetMode      nonuniform;\n\1offsets         List<vector> 30($offs);/}" \
+    "$c5n/constant/polyMesh/boundary"
+grep -q "nearestFace;" "$c5n/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
+cases+=("pitzDailyMappedFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
 
 # The pipeCyclic tutorial with its rotational cyclicAMI sides, the cells next
 # to part of side1 refined (non-matching faces), cut so that the two halves of
@@ -279,6 +290,54 @@ if [ -d "$MULTI/laminar/damBreak/damBreak" ]; then
     cases+=("capillaryRise interFoam 0.001 1_4_1 4 alpha.water U p_rgh p phi")
 fi
 
+# Moving meshes: mixerVesselAMI2D (solidBody rotation of the rotor zone,
+# cyclicAMI between rotor and stator), with the AMI pair on one processor
+# and split between processors (the AMI weights and halo rebuilt after each
+# move), 0.1 s at the tutorial's adjustable time step.
+c30="$WORK/mixerVesselAMI2D"
+newCase "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c30"
+(cd "$c30" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1) ||
+    { echo "mixerVesselAMI2D: mesh generation failed"; exit 1; }
+tight "$c30" p pFinal U UFinal '"pcorr.*"'
+fd -entry endTime -set 0.1 "$c30/system/controlDict"
+fd -entry writeInterval -set 0.1 "$c30/system/controlDict"
+cases+=("mixerVesselAMI2D pimpleFoam 0.1 2_1_1 2 U p phi meshPhi")
+cases+=("mixerVesselAMI2D pimpleFoam 0.1 2_2_1 4 U p phi meshPhi")
+
+# movingCone translated as a solid body (the whole mesh, every processor
+# face moving), wedge geometry; p has fixed values, so the decomposed runs
+# must also match the serial one.
+c31="$WORK/movingConeSolidBody"
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c31"
+tight "$c31" p pFinal U UFinal '"pcorr.*"'
+fd -entry functions -remove "$c31/system/controlDict" || true
+fd -entry endTime -set 2e-4 "$c31/system/controlDict"
+fd -entry writeInterval -set 40 "$c31/system/controlDict"
+fd -entry writeFormat -set ascii "$c31/system/controlDict"
+rm -f "$c31/0/pointMotionUx"
+cat > "$c31/constant/dynamicMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    solidBody;
+solidBodyMotionFunction linearMotion;
+linearMotionCoeffs { velocity (1 0.5 0); }
+DICT
+cases+=("movingConeSolidBody pimpleFoam 0.0002 2_1_1 2 U p phi meshPhi")
+cases+=("movingConeSolidBody pimpleFoam 0.0002 3_1_1 3 U p phi meshPhi")
+
+# The deforming channel (tests/solvers/deforming_channel.sh): the top wall
+# moved down by displacementLaplacian, so the cell displacement equation is
+# solved across the processor patches and the points on them take their
+# cells (and boundary faces) from every processor that holds them (without
+# that, U differs by 3e-4 on 4 processors).
+source "$SOLVERS/deforming_channel.sh"
+deformingChannel "$WORK/movingChannelLaminar"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
+cases+=("movingChannelLaminar pimpleFoam 0.02 2_1_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
+cases+=("movingChannelLaminar pimpleFoam 0.02 2_2_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
@@ -308,6 +367,14 @@ serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaS
 # decomposed run differs from its serial one by 1e-4), so after 10
 # iterations the two serial runs are 1e-6 apart.
 velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
+# Cases whose solution depends on the decomposition in OpenFOAM too, so the
+# comparison with the serial run is printed for information. The mixer's
+# walls leave p without a fixed level: pRefCell 0 is a different cell on
+# processor 0 than in the serial mesh, and with the moving mesh's flux
+# round-off the reference cell is not a mere constant (OpenFOAM's
+# decomposed run differs from its serial one by 1e-3 in U, and by 2e-6 when
+# its serial run uses processor 0's first cell as pRefCell).
+decompRef=" mixerVesselAMI2D "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -370,8 +437,26 @@ for entry in "${cases[@]}"; do
         meshIfNeeded "$s"
         velaSerial "$s" || { echo "  serial vela failed"; tail "$s/log.vela"; fail=1; continue; }
     fi
-    echo "  vs VelaCFD serial:"
-    python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
+    if [[ $decompRef == *" $name "* ]]; then
+        echo "  vs VelaCFD serial (information):"
+        python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields | sed 's/FAILED$/differs/' || true
+    else
+        echo "  vs VelaCFD serial:"
+        python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
+    fi
+    # The same run with every linear system gathered onto each process and
+    # solved there (the small-system path of GPU runs, VELA_GATHER_SOLVE_CELLS).
+    # A case whose setup depends on the decomposition is compared with the
+    # distributed run instead of the serial one.
+    vg="$WORK/${tag}_vela_gathered"
+    gref="$s"; [[ $decompRef == *" $name "* ]] && gref="$v"
+    decomposed "$base" "$vg" "$dec" "$n"
+    if VELA_GATHER_SOLVE_CELLS=100000000 velaParallel "$vg" "$n" && reconstruct "$vg"; then
+        echo "  gathered linear solves vs $(basename "$gref"):"
+        python3 "$SOLVERS/compare_fields.py" "$vg/$t" "$gref/$t" 1e-6 $fields || fail=1
+    else
+        echo "  vela -parallel with gathered linear solves failed"; tail -20 "$vg/log.vela" "$vg/log.vela.err"; fail=1
+    fi
     refLog="$ref/log.$ofSolver"
     if [[ $velaRef == *" $name "* ]]; then ref="$s"; refLog="$s/log.vela"; fi
     # mpirun forwards stdout and stderr separately, so a notice (stderr) can

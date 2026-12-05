@@ -1,0 +1,75 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Laplacian mesh-motion solvers of constant/dynamicMeshDict (OpenFOAM's
+// fvMotionSolvers), on the current mesh:
+//
+//   motionSolver    velocityComponentLaplacian;   // one velocity component
+//   component       x;
+//   diffusivity     directional (1 200 0);        // or uniform
+//
+//   motionSolver    displacementLaplacian;        // the displacement vector
+//   displacementLaplacianCoeffs { diffusivity uniform; }
+//
+// Each move solves laplacian(diffusivity, cellMotionUx) = 0 for the cell
+// motion velocity (or laplacian(diffusivity, cellDisplacement) = 0 for the
+// cell displacement), with the values of the point field (pointMotionUx,
+// pointDisplacement) on its fixed patches (face averages of the point
+// values), interpolates the solution to the points (inverse-distance
+// weights: cell centres for internal points, boundary-face centres for
+// boundary points), applies the fixed point values and, for vectors, the
+// point constraints of slip, wedge, symmetry and empty patches. The
+// velocity solver moves the points by deltaT times the point velocity; the
+// displacement solver puts them at their initial positions plus the
+// displacement. Two-dimensional meshes keep their points on the empty or
+// wedge planes (OpenFOAM's twoDPointCorrector).
+
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
+#include "vela/linalg/solver.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::fv {
+class FvContext;
+class MeshMotion;
+}  // namespace vela::fv
+
+namespace vela::solvers {
+
+// What a motion solver needs from the flow solver to solve its equation.
+struct MotionSolveServices {
+    std::function<linalg::LinearSolver&(const std::string&)> solver;
+    std::function<void(const std::vector<linalg::SolverPerformance>&)> log;
+};
+
+class LaplacianMotion {
+public:
+    // The solver selected by `motion` (not a solid-body motion), on the
+    // current mesh (mesh.points, those of the start time); points0 are the
+    // initial points (constant/polyMesh), to which displacements are added.
+    // The point field and, if present, the cell field are read from the
+    // start time.
+    static std::unique_ptr<LaplacianMotion> New(const fv::FvContext& ctx, const PolyMesh& mesh,
+                                                const std::vector<Vec3>& points0, const io::Case& c,
+                                                const std::string& startTime, const fv::MeshMotion& motion);
+    virtual ~LaplacianMotion() = default;
+
+    // Solves for the motion on the current mesh (ctx at the current points,
+    // mesh.points) and returns the new points after a step deltaT ending at
+    // time t. finalIter selects the <field>Final solver settings.
+    virtual std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
+                                        bool finalIter, const MotionSolveServices& services) = 0;
+
+    // The cell and point fields for writing.
+    virtual std::vector<io::FieldData> writeData() const = 0;
+    virtual std::string description() const = 0;
+};
+
+}  // namespace vela::solvers

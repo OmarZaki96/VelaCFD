@@ -61,6 +61,10 @@ public:
     // phase's volumetric flux, whose divergence is the models' div(U)
     // (null otherwise: phi, or phi/interpolate(rho) when compressible).
     virtual const fv::surfaceScalarField* volumetricFlux() const { return nullptr; }
+    // Moving meshes: the mesh flux (device, one value per face), which makes
+    // the relative flux phi absolute (OpenFOAM fvc::absolute); null for a
+    // static mesh.
+    virtual const scalar* meshPhi() const { return nullptr; }
 };
 
 struct ModelContext {
@@ -98,6 +102,10 @@ public:
     virtual void correct(bool /*finalIter*/) {}
     // Start of a new time step: store old-time levels.
     virtual void storeOldTimes() {}
+    // Moving meshes: whether the model follows mesh motion, and the update
+    // of its mesh-dependent data (wall distances) after the points moved.
+    virtual bool supportsMeshMotion() const { return false; }
+    virtual void meshMoved() {}
     // Fields written at output times (nut, k, epsilon, ...).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
     // DES models: writes 1 to out[c] (device, nCells) in the cells of the
@@ -127,7 +135,8 @@ public:
 
     // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
-    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
+    // Reynolds-stress models override it.
+    virtual fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
 
     scalar nu() const { return nu_; }
 
@@ -147,6 +156,7 @@ class LaminarStokes : public IncompressibleMomentumTransport {
 public:
     explicit LaminarStokes(const ModelContext& mc);
     std::string type() const override { return "Stokes"; }
+    bool supportsMeshMotion() const override { return true; }
     const fv::volScalarField& nuEff() const override { return nuField_ ? *nuField_ : nuEff_; }
 
 private:

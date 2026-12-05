@@ -54,7 +54,7 @@ public:
     FvMatrix& operator+=(const FvMatrix& o);
     FvMatrix& operator-=(const FvMatrix& o);
     void negate();
-    // Every coefficient times a (OpenFOAM's dimensionedScalar * fvMatrix).
+    // Every coefficient and source times a.
     void scale(scalar a);
     // source += coeff * V * su   (eqn == su  ->  coeff = +1)
     void addSource(const Array<T>& su, scalar coeff = 1);

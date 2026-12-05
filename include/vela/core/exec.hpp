@@ -237,6 +237,15 @@ inline void* streamHandle() {
 #endif
 }
 
+// Recorded graphs (CapturedGraph, DeviceLoop) are recorded again after
+// invalidateGraphs(): called when structures that their keys do not
+// describe change (the matrix addressing of a moving mesh).
+inline std::uint64_t& graphEpoch() {
+    static std::uint64_t e = 0;
+    return e;
+}
+inline void invalidateGraphs() { ++graphEpoch(); }
+
 inline bool capturing() {
 #if defined(VELA_ENABLE_CUDA)
     return currentStream() != nullptr;
@@ -319,8 +328,8 @@ DeferredQueue& deferredQueue();
 inline constexpr std::size_t maxDeferredLaunches = 128;
 
 inline bool deferring() {
-    return autoGraphEnabled() && !capturing() && !prof::kernelTiming() && !prof::graphsDisabled() && !dist::active() &&
-           !deferredQueue().flushing;
+    return autoGraphEnabled() && !capturing() && !prof::kernelTiming() && !prof::graphsDisabled() &&
+           !dist::hostBound() && !deferredQueue().flushing;
 }
 
 // Lambdas are queued as bytes, so only plain (trivially copyable) ones.
@@ -786,9 +795,10 @@ public:
             record();
             return;
         }
-        if (!exec_ || key != key_) {
+        if (!exec_ || key != key_ || epoch_ != detail::graphEpoch()) {
             capture(std::forward<F>(record));
             key_ = key;
+            epoch_ = detail::graphEpoch();
         }
         detail::profiled<CapturedGraph>([&] { VELA_CUDA_CHECK(cudaGraphLaunch(exec_, nullptr)); });
         ++execCounters().graphs;
@@ -848,6 +858,7 @@ private:
     cudaGraphExec_t exec_ = nullptr;
 #endif
     std::vector<const void*> key_;
+    [[maybe_unused]] std::uint64_t epoch_ = 0;  // graphEpoch() at the last recording (device builds)
 };
 
 // Switch of a DeviceLoop, set at the end of each iteration by one thread
@@ -898,12 +909,13 @@ public:
         if (flag_.size() == 0) flag_ = Array<int>(1);
 #if defined(VELA_CONDITIONAL_GRAPHS)
         if (!prof::graphsDisabled() && !dist::hostBound() && !detail::capturing() && supported()) {
-            if (!exec_ || key != key_) {
+            if (!exec_ || key != key_ || epoch_ != detail::graphEpoch()) {
                 key_.clear();
                 if (!build(body)) {
                     unsupported() = true;
                 } else {
                     key_ = key;
+                    epoch_ = detail::graphEpoch();
                 }
             }
             if (exec_) {
@@ -943,6 +955,7 @@ public:
 private:
     Array<int> flag_;
     std::vector<const void*> key_;
+    [[maybe_unused]] std::uint64_t epoch_ = 0;  // graphEpoch() at the last recording (device builds)
     CapturedGraph bodyGraph_;  // body of the host-driven loop
 #if defined(VELA_CONDITIONAL_GRAPHS)
     cudaGraphExec_t exec_ = nullptr;

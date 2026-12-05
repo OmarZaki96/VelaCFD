@@ -17,6 +17,8 @@
 #include <string>
 
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/radiation.hpp"
+#include "vela/solvers/thermal_baffle.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -87,8 +89,12 @@ class CompressibleSolver : public IncompressibleSolver {
 public:
     // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
     // p_rgh and keep the thermodynamic pressure p in pStatic_.
+    // rhoIO false: the density is neither read nor written (reactingFoam).
+    // movingMesh: the solver moves the mesh of a dynamicMeshDict
+    // (rhoPimpleFoam).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                       bool buoyant = false, const std::string& region = "");
+                       bool buoyant = false, const std::string& region = "", bool rhoIO = true,
+                       bool movingMesh = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -135,6 +141,9 @@ public:
     // fvc::ddt(rho) per cell and psi*correction(fvm::ddt(p_)) as diagonal
     // and source coefficients.
     void pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
+    // reactingFoam's transient part fvm::ddt(psi, p) in the same form
+    // (ddtRho zero).
+    void legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
     // fvc::ddtCorr(rho, U, phi) weighted by rhorAUf, added to phiHbyA (with
     // MRF zones, zeroed on their faces first).
     void addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA);
@@ -186,6 +195,25 @@ public:
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
+    // The radiation model (null without one).
+    const Radiation* radiationModel() const { return radiation_.get(); }
+    // Further fields written at output times (reactingFoam: Qdot).
+    virtual void addWriteData(std::vector<io::FieldData>& /*data*/) const {}
+
+    // ---- moving mesh (rhoPimpleFoam with a dynamicMeshDict) ----
+    // createRhoUfIfPresent.H: rhoUf from the file, else interpolate(rho*U).
+    void setupMeshMotionRho();
+    // divrhoU = div(absolute(phi)) on the mesh before the move (the source
+    // of the compressible CorrectPhi).
+    void storeDivRhoU();
+    // Compressible CorrectPhi: correctUphiBCs with rho, then
+    // ddt(psi, pcorr) + div(phi) - laplacian(1, pcorr) = divrhoU.
+    void correctPhiAfterMotion() override;
+    // phi -= interpolate(rho)*meshPhi (fvc::makeRelative(phi, rho, U)).
+    void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) override;
+    // fvc::correctRhoUf: rhoUf = interpolate(rho*U) with its normal part
+    // from the absolute mass flux.
+    void correctRhoUf();
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -203,6 +231,7 @@ protected:
 
     bool transient_ = false;
     bool buoyant_ = false;
+    bool rhoIO_ = true;
     fv::volScalarField* pt_ = nullptr;  // thermodynamic pressure
     io::FieldData ptData_;              // buoyant: p as read
     TimeLevels<scalar> pt0_;            // buoyant: old levels of p
@@ -216,15 +245,24 @@ protected:
     std::map<std::string, CnDdt0<scalar>> cnScalar_;
     std::map<std::string, CnDdt0<Vec3>> cnVector_;
     std::unique_ptr<thermo::FluidThermo> thermo_;
+    // Thermal radiation (buoyant solvers; null without a model).
+    std::unique_ptr<Radiation> radiation_;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
-    TimeLevels<scalar> rho0_, K0_, he0_, p0_;
+    TimeLevels<scalar> rho0_, K0_, he0_, p0_, psi0_;
+    // reactingFoam's pressure corrector (pEqn.H of v1912 reactingFoam):
+    // phiHbyA = flux(rho*HbyA), fvm::ddt(psi, p), rhoEqn after the solve.
+    bool legacyPressure_ = false;
+    // Face weights of the energy convection (a multivariate scheme); null:
+    // the div(phi,he) scheme.
+    const Array<scalar>* heConvectionWeights_ = nullptr;
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
+    Array<scalar> divRhoU_;  // moving mesh with correctPhi
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
     // pressureControl.
@@ -240,6 +278,8 @@ protected:
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
     std::function<void()> beforeEnergy_;
+    // thermalBaffle1D patches of T (null when there are none).
+    std::unique_ptr<ThermalBaffles1D> baffles_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
     // compressible::alphatJayatillekeWallFunction patches and their

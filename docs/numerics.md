@@ -62,7 +62,9 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
 
 `fixedValue`, `zeroGradient`, `fixedGradient`, `mixed`,
 `calculated`, `extrapolatedCalculated`, `noSlip`, `movingWallVelocity` (as
-fixedValue), `inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
+fixedValue on a static mesh; the wall's motion on a moving mesh),
+`rotatingWallVelocity` (`origin`, `axis`, `omega` as a function of time),
+`inletOutlet`, `outletInlet`, `fixedFluxPressure` (gradient set by
 the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
 `symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
@@ -101,9 +103,15 @@ OpenFOAM v1912 unless noted:
   (`setAverage`). With `sampleMode nearestPatchFace` each face takes the
   boundary value of the `samplePatch` face nearest to its sample point
   (distance to the face polygon), so points past the patch take its edge
-  faces. The samples are found once at start-up. Checked on the
-  pitzDailyMapped LES tutorial, with nearestCell and with the inlet sampling
-  the outlet faces (serial and on 10 processors). As in OpenFOAM, the
+  faces. With `sampleMode nearestFace` (no `samplePatch`) each face takes,
+  among the faces of the cell whose centre is nearest its sample point, the
+  one whose centre is nearest: a patch face gives its boundary value, an
+  internal or `empty` face zero, as in OpenFOAM (a face of a cyclic or AMI
+  patch is refused). `offsets` may also be written as a field value
+  (`nonuniform List<vector>`, as decomposePar writes it). The samples are
+  found once at start-up. Checked on the pitzDailyMapped LES tutorial, with
+  nearestCell, with the inlet sampling the outlet faces, and with
+  nearestFace over outlet and internal faces (serial and on 10 processors). As in OpenFOAM, the
   momentum corrector assigns `HbyA - rAU grad(p)` to the boundary values of
   U's assignable patches (`inletOutlet` keeps its inlet value where the flux
   enters, `pressureInletOutletVelocity` its tangential value) before they
