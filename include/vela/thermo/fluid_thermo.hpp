@@ -7,7 +7,7 @@
 // constant/thermophysicalProperties:
 //
 //   type             hePsiThermo | heRhoThermo | heSolidThermo
-//   mixture          pureMixture
+//   mixture          pureMixture | multiComponentMixture | reactingMixture
 //   transport        const | sutherland | constIso (solids)
 //   thermo           hConst | eConst | janaf
 //   equationOfState  perfectGas
@@ -63,12 +63,9 @@ struct ThermoProperties {
     int transport = constTransport;
     int eos = perfectGas;
     scalar R = 0;       // specific gas constant RR/W [J/(kg K)]
+    scalar W = 0;       // molecular weight [kg/kmol] (species of a mixture)
+    scalar RR = 0;      // universal gas constant [J/(kmol K)] (species of a mixture)
     scalar c = 0;       // Cp (hConst) or Cv (eConst) [J/(kg K)]
-    // janaf: NASA 7-coefficient polynomials, mass basis (OpenFOAM multiplies
-    // the file's molar coefficients by R), below / above Tcommon.
-    scalar lowCp[7] = {0, 0, 0, 0, 0, 0, 0};
-    scalar highCp[7] = {0, 0, 0, 0, 0, 0, 0};
-    scalar Tlow = 0, Thigh = 0, Tcommon = 0;
     scalar Hf = 0;      // heat of formation [J/kg]
     scalar mu0 = 0;     // const: dynamic viscosity [kg/(m s)]
     scalar rPr = 1;     // const: 1/Pr
@@ -80,6 +77,40 @@ struct ThermoProperties {
 
     // rPolynomial coefficients C0..C4.
     scalar C[5] = {0, 0, 0, 0, 0};
+    // janaf: NASA 7-coefficient polynomials, times R (per unit mass, as
+    // OpenFOAM stores them), below (lo) and above (hi) Tcommon, and the
+    // valid range [Tlow, Thigh] the temperature is clamped to.
+    scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
+    scalar hi[7] = {0, 0, 0, 0, 0, 0, 0};
+    scalar Tlow = 0, Thigh = 0, Tcommon = 0;
+
+    VELA_HD const scalar* janafCoeffs(scalar T) const { return T < Tcommon ? lo : hi; }
+    // janaf: Cp, absolute enthalpy and the enthalpy at standard temperature
+    // (Hc, subtracted to give the sensible enthalpy).
+    VELA_HD scalar janafCp(scalar T) const {
+        const scalar* a = janafCoeffs(T);
+        return (((a[4] * T + a[3]) * T + a[2]) * T + a[1]) * T + a[0];
+    }
+    VELA_HD scalar janafHa(scalar T) const {
+        const scalar* a = janafCoeffs(T);
+        return ((((a[4] / scalar(5) * T + a[3] / scalar(4)) * T + a[2] / scalar(3)) * T + a[1] / scalar(2)) * T +
+                a[0]) *
+                   T +
+               a[5];
+    }
+    VELA_HD scalar janafHc() const {
+        const scalar Ts = scalar(298.15);
+        const scalar* a = lo;
+        return ((((a[4] / scalar(5) * Ts + a[3] / scalar(4)) * Ts + a[2] / scalar(3)) * Ts + a[1] / scalar(2)) * Ts +
+                a[0]) *
+                   Ts +
+               a[5];
+    }
+    // The temperature clamped to the valid range (janaf; others: as is).
+    VELA_HD scalar limit(scalar T) const {
+        if (capacity != janaf || (T >= Tlow && T <= Thigh)) return T;
+        return T < Tlow ? Tlow : Thigh;
+    }
 
     // perfectGas rho = p/(R T); rhoConst rho = rho0; incompressiblePerfectGas
     // rho = pRef/(R T); perfectFluid rho = rho0 + p/(R T) (R its own
@@ -112,36 +143,15 @@ struct ThermoProperties {
 
     // hConst (Cp given) / eConst (Cv given), with OpenFOAM's H <-> E
     // conversions through the equation of state.
-    // janaf (OpenFOAM janafThermo): Cp = a0 + a1 T + ... + a4 T^4, the
-    // sensible enthalpy Ha(T) - Ha(Tstd) with the low coefficients at Tstd.
-    VELA_HD const scalar* janafCoeffs(scalar T) const { return T < Tcommon ? lowCp : highCp; }
-    VELA_HD static scalar janafHa(const scalar* a, scalar T) {
-        return ((((a[4] / scalar(5) * T + a[3] / scalar(4)) * T + a[2] / scalar(3)) * T + a[1] / scalar(2)) * T +
-                a[0]) *
-                   T +
-               a[5];
-    }
+    // janaf (Cp polynomial) behaves as hConst: E = H - p/rho.
     VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == eConst ? c : Cp(p, T) - CpMCv(p, T); }
     VELA_HD scalar Cp(scalar p, scalar T) const {
-        if (capacity == janaf) {
-            const scalar* a = janafCoeffs(T);
-            return (((a[4] * T + a[3]) * T + a[2]) * T + a[1]) * T + a[0];
-        }
-        return capacity == hConst ? c : c + CpMCv(p, T);
-    }
-    VELA_HD scalar Es(scalar p, scalar T) const {
-        if (capacity == janaf) return Hs(p, T) - p / rho(p, T);
-        return capacity == hConst ? c * T - p / rho(p, T) : c * T;
+        return capacity == hConst ? c : capacity == janaf ? janafCp(T) : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
-        if (capacity == janaf) return janafHa(janafCoeffs(T), T) - janafHa(lowCp, scalar(298.15));
-        return capacity == hConst ? c * T : c * T + p / rho(p, T);
+        return capacity == hConst ? c * T : capacity == janaf ? janafHa(T) - janafHc() : c * T + p / rho(p, T);
     }
-    // OpenFOAM's limit(T): janaf clamps to [Tlow, Thigh] (with a warning).
-    VELA_HD scalar limitT(scalar T) const {
-        if (capacity != janaf) return T;
-        return T < Tlow ? Tlow : (T > Thigh ? Thigh : T);
-    }
+    VELA_HD scalar Es(scalar p, scalar T) const { return capacity == eConst ? c * T : Hs(p, T) - p / rho(p, T); }
     VELA_HD scalar gamma(scalar p, scalar T) const {
         const scalar cp = Cp(p, T);
         return cp / (cp - CpMCv(p, T));
@@ -179,17 +189,63 @@ struct ThermoProperties {
         int iter = 0;
         do {
             Test = Tnew;
-            Tnew = limitT(Test - (HE(p, Test) - he) / Cpv(p, Test));
+            Tnew = limit(Test - (HE(p, Test) - he) / Cpv(p, Test));
             if (iter++ > 100) return scalar(-1);
         } while ((Tnew - Test > 0 ? Tnew - Test : Test - Tnew) > Ttol);
         return Tnew;
     }
 };
 
+// The mixture of a cell or face (OpenFOAM multiComponentMixture::cellMixture
+// and patchFaceMixture): Y[0]*species[0], then += Y[k]*species[k] for each
+// further specie, with the += rules of specie (molecular weight), janaf
+// (coefficients and range) and sutherland (As, Ts): mass-fraction weighted
+// with the accumulated mass fraction. Y[k] points to specie k's values; i
+// is the cell or boundary face.
+VELA_HD inline ThermoProperties mixSpecies(const ThermoProperties* sp, int n, const scalar* const* Y, label i) {
+    constexpr scalar small = scalar(1e-15);
+    ThermoProperties m = sp[0];
+    scalar Ym = Y[0][i];
+    for (int k = 1; k < n; ++k) {
+        const ThermoProperties& s = sp[k];
+        const scalar Yk = Y[k][i];
+        const scalar Y1 = Ym;
+        // specie::operator+=
+        const scalar sumY = Ym + Yk;
+        if ((sumY < 0 ? -sumY : sumY) > small) m.W = sumY / (Ym / m.W + Yk / s.W);
+        Ym = sumY;
+        if ((Ym < 0 ? -Ym : Ym) > small) {
+            const scalar a = Y1 / Ym, b = Yk / Ym;
+            // janafThermo::operator+=
+            m.Tlow = m.Tlow > s.Tlow ? m.Tlow : s.Tlow;
+            m.Thigh = m.Thigh < s.Thigh ? m.Thigh : s.Thigh;
+            for (int j = 0; j < 7; ++j) {
+                m.hi[j] = a * m.hi[j] + b * s.hi[j];
+                m.lo[j] = a * m.lo[j] + b * s.lo[j];
+            }
+            // sutherlandTransport::operator+=
+            m.As = a * m.As + b * s.As;
+            m.Ts = a * m.Ts + b * s.Ts;
+        }
+    }
+    m.R = m.RR / m.W;
+    return m;
+}
+
 // constant/thermophysicalProperties.
 struct ThermoSettings {
-    std::string type;  // hePsiThermo | heRhoThermo
+    std::string type;     // hePsiThermo | heRhoThermo
+    std::string mixture;  // pureMixture | multiComponentMixture | reactingMixture
+    // The pure mixture's properties (multi-component: the first specie's).
     ThermoProperties props;
+    // Multi-component mixtures: species names and properties (janaf,
+    // sutherland, perfectGas), the inert specie and, for reactingMixture,
+    // the foamChemistryFile (elements, species, reactions).
+    std::vector<std::string> species;
+    std::vector<ThermoProperties> speciesProps;
+    std::string inertSpecie;
+    io::Dictionary reactions;
+    bool multiComponent() const { return !species.empty(); }
     bool dpdt = true;     // include dp/dt in the enthalpy equation
     bool updateT = true;  // OpenFOAM updateT (T owned by the thermo)
     // heSolidThermo with transport constAnIso: the conductivity tensor in
@@ -223,7 +279,10 @@ public:
     FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, fv::volScalarField& p);
     // The thermo of one phase of a multiphase mixture: the given settings
     // and initial temperature field (OpenFOAM's T.<phase>, a copy of T).
-    FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::FieldData Tdata, fv::volScalarField& p);
+    // Multi-component mixtures take the mass fraction fields, one per
+    // specie in settings.species order.
+    FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::FieldData Tdata, fv::volScalarField& p,
+                std::vector<io::FieldData> Ydata = {});
     ~FluidThermo();
 
     const ThermoSettings& settings() const { return settings_; }
@@ -244,6 +303,28 @@ public:
     const fv::volScalarField& mu() const { return *mu_; }
     const fv::volScalarField& alpha() const { return *alpha_; }
     const io::FieldData& Tdata() const { return Tdata_; }
+
+    // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
+    // fractions, one per specie; empty for a pure mixture.
+    bool multiComponent() const { return !Y_.empty(); }
+    label nSpecies() const { return static_cast<label>(Y_.size()); }
+    fv::volScalarField& Y(label i) { return *Y_[static_cast<std::size_t>(i)]; }
+    const fv::volScalarField& Y(label i) const { return *Y_[static_cast<std::size_t>(i)]; }
+    const io::FieldData& Ydata(label i) const { return Ydata_[static_cast<std::size_t>(i)]; }
+    // Index of the inert specie, or -1.
+    label inertIndex() const;
+    // The properties at each cell or boundary face: the pure mixture's, or
+    // the mixture of the species at the local composition.
+    struct MixtureView {
+        ThermoProperties pure;
+        const ThermoProperties* species = nullptr;
+        int n = 0;
+        const scalar* const* Yc = nullptr;  // per specie: cell values
+        const scalar* const* Yb = nullptr;  // per specie: boundary-face values
+        VELA_HD ThermoProperties cell(label c) const { return n ? mixSpecies(species, n, Yc, c) : pure; }
+        VELA_HD ThermoProperties face(label b) const { return n ? mixSpecies(species, n, Yb, b) : pure; }
+    };
+    MixtureView mixtureView() const;
 
     // Updates T (from he), psi, mu, alpha (and rho for heRhoThermo) on cells
     // and boundary faces (OpenFOAM thermo.correct()).
@@ -291,11 +372,22 @@ public:
     void initEnergy();
 
 private:
+    FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, fv::volScalarField& p,
+                const ThermoSettings& s);
+    static std::vector<io::FieldData> readMassFractions(const io::Case& c, const std::string& startTime,
+                                                        const ThermoSettings& s);
+
     ThermoSettings settings_;
     const fv::FvContext& ctx_;
     fv::volScalarField& p_;
     io::FieldData Tdata_;
     std::unique_ptr<fv::volScalarField> T_, he_, psi_, mu_, alpha_, rho_;
+    // Multi-component mixtures: mass fractions, their file data, the
+    // species properties and the device arrays of the Y value pointers.
+    std::vector<std::unique_ptr<fv::volScalarField>> Y_;
+    std::vector<io::FieldData> Ydata_;
+    Array<ThermoProperties> speciesDev_;
+    Array<const scalar*> YcPtr_, YbPtr_;
     // Energy patch kinds, per patch: 0 = other, 1 = fixedEnergy,
     // 2 = gradientEnergy, 3 = mixedEnergy.
     std::vector<int> heKind_;

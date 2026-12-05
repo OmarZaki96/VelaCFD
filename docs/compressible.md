@@ -74,7 +74,7 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | Entry | Supported |
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
-| `mixture` | `pureMixture` |
+| `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
 | `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration) |
 | `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |

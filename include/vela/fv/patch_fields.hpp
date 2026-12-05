@@ -112,6 +112,11 @@ public:
     // then evaluates this patch right after the update, so explicit terms
     // assembled next already see the new values.
     virtual bool valueSetOnUpdate() const { return false; }
+    // True for conditions whose updateCoeffs() ends by evaluating the patch
+    // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
+    // updated flag, so the next correctBoundaryConditions() updates again
+    // with the current flux.
+    virtual bool evaluatesOnUpdate() const { return false; }
     // True for conditions whose initial value needs updateCoeffs() with the
     // internal field (OpenFOAM evaluates them in the constructor).
     virtual bool updateOnConstruction() const { return false; }

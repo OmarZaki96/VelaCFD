@@ -6,6 +6,8 @@
 #include <cmath>
 #include <limits>
 
+#include "vela/core/host_parallel.hpp"
+
 namespace vela {
 
 namespace {
@@ -54,8 +56,7 @@ namespace {
 // integral over the motion of the (linear) velocity's flux through the
 // triangle. The area vector is quadratic in the motion parameter, so
 // Simpson's rule integrates it exactly.
-scalar triangleSweptVolume(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& A, const Vec3& B,
-                           const Vec3& C) {
+scalar triangleSweptVolume(const Vec3& a, const Vec3& b, const Vec3& c, const Vec3& A, const Vec3& B, const Vec3& C) {
     const Vec3 am = scalar(0.5) * (a + A), bm = scalar(0.5) * (b + B), cm = scalar(0.5) * (c + C);
     const Vec3 n0 = cross(b - a, c - a);
     const Vec3 nh = cross(bm - am, cm - am);
@@ -70,13 +71,13 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
                                      const std::vector<Vec3>& newPoints) {
     const label nF = mesh.nFaces();
     std::vector<scalar> sv(static_cast<std::size_t>(nF), scalar(0));
-    for (label f = 0; f < nF; ++f) {
+    hostParallelFor(nF, [&](label f) {
         const label n = mesh.faceSize(f);
         const label* v = mesh.face(f);
         if (n == 3) {
             sv[f] = triangleSweptVolume(oldPoints[v[0]], oldPoints[v[1]], oldPoints[v[2]], newPoints[v[0]],
                                         newPoints[v[1]], newPoints[v[2]]);
-            continue;
+            return;
         }
         Vec3 c0{}, c1{};
         for (label k = 0; k < n; ++k) {
@@ -91,7 +92,7 @@ std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec
             s += triangleSweptVolume(oldPoints[p], oldPoints[q], c0, newPoints[p], newPoints[q], c1);
         }
         sv[f] = s;
-    }
+    });
     return sv;
 }
 
@@ -111,7 +112,7 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     // (checked against its writeCellCentres/writeCellVolumes output):
     // gradients of nearly uniform fields are differences of these values,
     // and their round-off decides the TVD limiters where the field is flat.
-    for (label f = 0; f < nF; ++f) faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]);
+    hostParallelFor(nF, [&](label f) { faceCentreAndArea(mesh, f, g.faceCentres[f], g.faceAreas[f]); });
 
     // cyclicACMI: each coupled face and its blockage duplicate share the
     // face area by the overlap fraction, before the cells are built (as
@@ -132,18 +133,31 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     }
     for (label c = 0; c < nC; ++c) cEst[c] /= scalar(std::max<label>(nCellFaces[c], 1));
 
-    auto addPyramid = [&](label c, scalar pyr3Vol, const Vec3& Cf) {
-        const Vec3 pc = scalar(0.75) * Cf + scalar(0.25) * cEst[c];
-        g.cellCentres[c] += pyr3Vol * pc;
-        g.cellVolumes[c] += pyr3Vol;
-    };
+    // Each face's two pyramids (owner, neighbour) in parallel, then summed
+    // into the cells in face order, as one loop over the faces would.
+    const label nIF = mesh.nInternalFaces();
+    std::vector<scalar> pyrO(static_cast<std::size_t>(nF)), pyrN(static_cast<std::size_t>(nIF));
+    std::vector<Vec3> pcO(static_cast<std::size_t>(nF)), pcN(static_cast<std::size_t>(nIF));
+    hostParallelFor(nF, [&](label f) {
+        const Vec3& Cf = g.faceCentres[f];
+        const label o = mesh.owner[f];
+        pyrO[f] = std::max(dot(g.faceAreas[f], Cf - cEst[o]), vSmall);
+        pcO[f] = scalar(0.75) * Cf + scalar(0.25) * cEst[o];
+        if (f < nIF) {
+            const label n = mesh.neighbour[f];
+            pyrN[f] = std::max(dot(g.faceAreas[f], cEst[n] - Cf), vSmall);
+            pcN[f] = scalar(0.75) * Cf + scalar(0.25) * cEst[n];
+        }
+    });
     for (label f = 0; f < nF; ++f) {
         const label o = mesh.owner[f];
-        addPyramid(o, std::max(dot(g.faceAreas[f], g.faceCentres[f] - cEst[o]), vSmall), g.faceCentres[f]);
+        g.cellCentres[o] += pyrO[f] * pcO[f];
+        g.cellVolumes[o] += pyrO[f];
     }
-    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+    for (label f = 0; f < nIF; ++f) {
         const label n = mesh.neighbour[f];
-        addPyramid(n, std::max(dot(g.faceAreas[f], cEst[n] - g.faceCentres[f]), vSmall), g.faceCentres[f]);
+        g.cellCentres[n] += pyrN[f] * pcN[f];
+        g.cellVolumes[n] += pyrN[f];
     }
     for (label c = 0; c < nC; ++c) {
         if (std::abs(g.cellVolumes[c]) > vSmall) {
