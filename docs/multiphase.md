@@ -501,7 +501,7 @@ thermophysical model, one dispersed in the other
   `sensibleInternalEnergy`, a `residualAlpha`, an optional `alphaMax` and a
   diameter (`constant` d, or `isothermal` d0 (p0/p)^(1/3)). The momentum
   transport of each phase (`constant/turbulenceProperties.<phase>`) is
-  laminar (Stokes) or a RAS model, see Turbulence below. Fields: `alpha.<phase1>`
+  laminar (Stokes), a RAS or an LES model, see Turbulence below. Fields: `alpha.<phase1>`
   (`alpha.<phase2>` is 1 - alpha1), `U.<phase>`, `T.<phase>`, `p`, `p_rgh`
   and, when present, `phi.<phase>` and `dgdt`. The mixture `U` and `phi`
   are computed, not read.
@@ -550,7 +550,7 @@ thermophysical model, one dispersed in the other
   v1912, a mass source enters only the continuity error (so the momentum
   and energy `- Sp(contErr)` terms), not the phase-fraction equation. The
   options may sit in an `options` sub-dictionary, as OpenFOAM reads them.
-- **Turbulence** (RAS), corrected once per time step on the final outer
+- **Turbulence** (RAS and LES), corrected once per time step on the final outer
   corrector, after `DDtU`. As v1912, the phase models are never validated
   at the start, so `nut.<phase>` keeps its file values until the first
   correction; the stress is `alpha rho (nut + nu)`, the energy diffusivity
@@ -570,9 +570,20 @@ thermophysical model, one dispersed in the other
     types (a fixed value where epsilon has a wall function, inletOutlet on
     the mixture flux `phi`); start-time `km` and `epsilonm` files are not
     read. `km`, `epsilonm`, `Ct2` and `rhom` are written.
+  - LES `continuousGasKEqn` (the gas) and `NicenoKEqn` (the liquid):
+    OpenFOAM's one-equation `kEqn` in each phase, with k relaxed towards
+    the other phase's where the phase's own fraction is below
+    `alphaInversion` (0.7 gas, 0.3 liquid), at the rate `(alphaInversion -
+    alpha) rho min(Ce sqrt(k_other)/delta, 1/deltaT)`; Niceno adds the
+    bubble-induced source `alpha rho Cp |Ur|^2 K/rho` (K of the gas-in-liquid
+    drag) and the viscosity `Cmub d_gas alpha_gas |Ur|`. Each needs a model
+    with k in the other phase. The gas is corrected first, so it sees the
+    liquid's k of the previous step.
+  - LES `Smagorinsky` in a phase, and `SmagorinskyZhang` (Smagorinsky
+    plus Niceno's `Cmub d_gas alpha_gas |Ur|` viscosity) for the liquid.
 
-Refused: other phase turbulence models (LES, kinetic theory, phase
-pressure), lift, wall lubrication and
+Refused: other phase turbulence models (other LES models, kinetic theory,
+phase pressure), lift, wall lubrication and
 turbulent dispersion, other drag, virtual mass, heat transfer, blending
 and diameter models, `implicitPhasePressure` (the kinetic-theory particle
 pressure), `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
@@ -592,6 +603,8 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |
 | bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
 | bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
+| bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
+| bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air`, `phi.water` and `dgdt`

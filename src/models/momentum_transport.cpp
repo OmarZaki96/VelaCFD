@@ -143,9 +143,18 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
             "kEpsilonPhitF", "kOmegaSSTLM",     "mixtureKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
-        static const char* const les[] = {
-            "Smagorinsky",          "WALE",         "kEqn",          "SpalartAllmarasDES", "SpalartAllmarasDDES",
-            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES"};
+        static const char* const les[] = {"Smagorinsky",
+                                          "WALE",
+                                          "kEqn",
+                                          "SpalartAllmarasDES",
+                                          "SpalartAllmarasDDES",
+                                          "SpalartAllmarasIDDES",
+                                          "kOmegaSSTDES",
+                                          "kOmegaSSTDDES",
+                                          "kOmegaSSTIDDES",
+                                          "continuousGasKEqn",
+                                          "NicenoKEqn",
+                                          "SmagorinskyZhang"};
         bool foundLes = false;
         for (const char* m : les) foundLes = foundLes || props.model == m;
         if (!(props.simulationType == "RAS" && found) && !(props.simulationType == "LES" && foundLes))
@@ -213,6 +222,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "LES" && props.model == "kEqn") {
         return std::make_unique<KEqn>(mc, props);
     }
+    if (props.simulationType == "LES" && props.model == "SmagorinskyZhang") {
+        return std::make_unique<SmagorinskyZhang>(mc, props);
+    }
+    if (props.simulationType == "LES" && (props.model == "continuousGasKEqn" || props.model == "NicenoKEqn")) {
+        return std::make_unique<PhaseKEqn>(mc, props, props.model);
+    }
     if (props.simulationType == "LES" && (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES" ||
                                           props.model == "SpalartAllmarasIDDES")) {
         return std::make_unique<SpalartAllmarasDES>(mc, props, desMode(props.model));
@@ -243,6 +258,9 @@ std::vector<std::string> availableMomentumTransportModels() {
             "LES Smagorinsky",
             "LES WALE",
             "LES kEqn",
+            "LES continuousGasKEqn",
+            "LES NicenoKEqn",
+            "LES SmagorinskyZhang",
             "LES SpalartAllmarasDES",
             "LES SpalartAllmarasDDES",
             "LES SpalartAllmarasIDDES",

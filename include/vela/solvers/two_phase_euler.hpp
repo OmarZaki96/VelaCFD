@@ -139,6 +139,11 @@ public:
     void mixtureCt2(fv::volScalarField& out);
     // The Lahey bubble-induced production, per cell.
     void mixtureBubbleG(Array<scalar>& out) const;
+    // continuousGasKEqn / NicenoKEqn of phase i: the k equation's coupling
+    // source and the added viscosity of NicenoKEqn and SmagorinskyZhang
+    // (cells and boundary faces).
+    void phaseKEqnSource(int i, Array<scalar>& su, Array<scalar>& sp) const;
+    void nicenoNutExtra(int i, fv::volScalarField& extra) const;
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
