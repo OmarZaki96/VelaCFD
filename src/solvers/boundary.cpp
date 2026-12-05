@@ -62,6 +62,11 @@ label faceOwner(const fv::FvView v, label f) {
     return o.toHost()[0];
 }
 
+// A free function: nvcc refuses extended lambdas inside constructors.
+void zeroFlux(label n, scalar* ph) {
+    parallel_for(n, VELA_LAMBDA(label f) { ph[f] = 0; });
+}
+
 }  // namespace
 
 BoundarySolver::BoundarySolver(const std::string& caseDir, std::ostream& log)
@@ -73,10 +78,7 @@ BoundarySolver::BoundarySolver(const std::string& caseDir, std::ostream& log)
       }()) {
     if (parallel::nRanks() > 1) io::refuse("parallel", "boundaryFoam in a decomposed run is not implemented");
     // phi is zero (boundaryFoam's face flux is never set).
-    {
-        scalar* ph = phi_->values().data();
-        parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { ph[f] = 0; });
-    }
+    zeroFlux(ctx_->nFaces(), phi_->values().data());
     const io::Dictionary& tp = transportProps_->dict;
     const io::Entry* ub = tp.findEntry("Ubar");
     if (!ub) throw std::runtime_error("transportProperties: no entry Ubar");
