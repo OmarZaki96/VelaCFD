@@ -117,6 +117,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
     }
+    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
     if (laplacianMotion_) {
         MotionSolveServices services;
         services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
@@ -124,7 +125,15 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
     } else {
-        movedMesh_->points = motion_->points(time_->value());
+        std::vector<Vec3> p = motion_->points(time_->value());
+        movedMesh_->points.swap(p);
+    }
+    if (ctx_->overset()) {
+        // dynamicOversetFvMesh (a dynamicMotionSolverListFvMesh) moves the
+        // points by the displacement: old + (new - old), which can differ
+        // from new in the last bit.
+        std::vector<Vec3>& p = movedMesh_->points;
+        for (std::size_t i = 0; i < p.size(); ++i) p[i] = oldPoints[i] + (p[i] - oldPoints[i]);
     }
     if (decomposedCouplings_) {
         std::shared_ptr<const parallel::AmiHalo> amiHalo;

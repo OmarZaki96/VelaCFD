@@ -192,8 +192,7 @@ void oversetNorm(const FvView v, const scalar* diag0, const T* ic, scalar* norm)
 // Base faces into the extended addressing: rows of interpolated cells
 // scaled by 1 - f, hole rows zero (the extra faces start at zero).
 void oversetOffDiag(label nFaces, const label* lowerAddr, const label* upperAddr, const label* faceMap,
-                    const scalar* u0, const scalar* l0, const label* type, const scalar* factor, scalar* u,
-                    scalar* l) {
+                    const scalar* u0, const scalar* l0, const label* type, const scalar* factor, scalar* u, scalar* l) {
     parallel_for(
         nFaces, VELA_LAMBDA(label f) {
             const label o = lowerAddr[f], nb = upperAddr[f];
@@ -233,9 +232,8 @@ void oversetInterpRows(label nI, const label* cells, const label* offs, const sc
 // coefficients of the overset rows: holes norm psi = norm psi_old and no
 // boundary coefficients; interpolated rows scaled by 1 - f.
 template <class T>
-void oversetRowsAndBoundary(const FvView v, const label* type, const scalar* factor, const scalar* norm,
-                            const T* psi, const T* source, const T* su, const T* ic, const T* bc, scalar* d,
-                            T* src, T* icM, T* bcM) {
+void oversetRowsAndBoundary(const FvView v, const label* type, const scalar* factor, const scalar* norm, const T* psi,
+                            const T* source, const T* su, const T* ic, const T* bc, scalar* d, T* src, T* icM, T* bcM) {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             T b = source[c];
@@ -780,8 +778,7 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
         linalg::fill(u, scalar(0));
         linalg::fill(l, scalar(0));
         oversetOffDiag(A_.nFaces(), bv.lowerAddr, bv.upperAddr, ov.faceMap().data(), std::as_const(A_).upper().data(),
-                       std::as_const(A_).lower().data(), ov.cellTypes().data(), ov.factor().data(), u.data(),
-                       l.data());
+                       std::as_const(A_).lower().data(), ov.cellTypes().data(), ov.factor().data(), u.data(), l.data());
         oversetRowsAndBoundary(v, ov.cellTypes().data(), ov.factor().data(), norm.data(), psi_->internal().data(),
                                source_.data(), su ? su->data() : nullptr, internalCoeffs_.data(),
                                boundaryCoeffs_.data(), dMod.data(), srcMod.data(), icMod.data(), bcMod.data());

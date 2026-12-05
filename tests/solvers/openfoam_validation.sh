@@ -1066,6 +1066,29 @@ fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
 fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 cases+=("simpleRotor overPimpleDyMFoam vela 0.1 U p phi Uf meshPhi cellTypes")
 tolerance[simpleRotor]=1e-9
+# twoSimpleRotors (overPimpleDyMFoam): two rotors turning in opposite
+# directions over a background mesh and over each other, with the
+# cellVolumeWeight stencil (donors are the overlapping cells of the other
+# zones, weighted by the overlap volume of their tet decompositions; holes
+# where a cell overlaps a wall cell of another zone) recomputed every step.
+c=$WORK/twoSimpleRotors
+newCase "$TUT/incompressible/overPimpleDyMFoam/twoSimpleRotors" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "twoSimpleRotors: mesh preparation failed"; exit 1; }
+fd -entry solvers -set "{ p { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+    pFinal { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; } }" "$c/system/fvSolution"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry DebugSwitches -remove "$c/system/controlDict"
+fd -entry DT -remove "$c/constant/transportProperties"
+fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+cases+=("twoSimpleRotors overPimpleDyMFoam vela 0.01 U p phi Uf meshPhi cellTypes")
+tolerance[twoSimpleRotors]=1e-9
 # The overPimpleDyMFoam cylinder tutorial: a static cylinder mesh merged into
 # a background mesh, kEpsilon (k, epsilon and nut interpolated with the other
 # fields at every mesh update, nut also at validate), oversetAdjustPhi on the

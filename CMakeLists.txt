@@ -52,6 +52,7 @@ set(VELA_HOST_SOURCES
   src/mesh/mesh_to_mesh.cpp
   src/mesh/cell_volume_weights.cpp
   src/mesh/overset.cpp
+  src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp

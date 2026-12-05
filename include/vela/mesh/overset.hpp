@@ -26,6 +26,7 @@ enum CellType : label { calculated = 0, interpolated = 1, hole = 2 };
 
 // The oversetInterpolation dictionary of system/fvSchemes.
 struct InverseDistanceSettings {
+    std::string method{"inverseDistance"};  // or "cellVolumeWeight"
     scalar layerRelax{1};
     scalar tolerance{1e-10};
     bool hasSearchBox{false};
@@ -37,13 +38,13 @@ struct InverseDistanceSettings {
 
 // The result of a stencil update.
 struct CellCellStencil {
-    std::vector<label> cellTypes;                // CellType per cell
-    std::vector<label> interpolationCells;       // interpolated cells, increasing
-    std::vector<label> stencilOffsets;           // nCells+1 (CSR over cells)
-    std::vector<label> stencilCells;             // donor cells
-    std::vector<scalar> stencilWeights;          // donor weights (sum 1)
-    std::vector<scalar> interpolationWeight;     // cellInterpolationWeight
-    std::array<label, 3> voxels{1, 1, 1};        // search-box divisions used
+    std::vector<label> cellTypes;             // CellType per cell
+    std::vector<label> interpolationCells;    // interpolated cells, increasing
+    std::vector<label> stencilOffsets;        // nCells+1 (CSR over cells)
+    std::vector<label> stencilCells;          // donor cells
+    std::vector<scalar> stencilWeights;       // donor weights (sum 1)
+    std::vector<scalar> interpolationWeight;  // cellInterpolationWeight
+    std::array<label, 3> voxels{1, 1, 1};     // search-box divisions used
     label nZones{0};
     std::vector<label> nCellsPerZone;
 
@@ -57,8 +58,12 @@ bool constraintPatchType(const std::string& type);
 // inverseDistance stencil update. previousCellTypes is the result of the
 // previous update (or the cellTypes field read at start-up); empty = all
 // calculated. Serial meshes only.
-CellCellStencil inverseDistance(const PolyMesh& mesh, const MeshGeometry& geometry,
-                                const std::vector<label>& zoneID, const std::vector<label>& previousCellTypes,
-                                const InverseDistanceSettings& settings);
+CellCellStencil inverseDistance(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>& zoneID,
+                                const std::vector<label>& previousCellTypes, const InverseDistanceSettings& settings);
+
+// cellVolumeWeight stencil update (donors: the overlapping cells of other
+// zones, weighted by overlap volume). Serial meshes only.
+CellCellStencil cellVolumeWeight(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>& zoneID,
+                                 const std::vector<label>& previousCellTypes, scalar layerRelax);
 
 }  // namespace vela::overset

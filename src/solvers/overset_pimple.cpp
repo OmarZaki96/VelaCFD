@@ -98,8 +98,7 @@ void reciprocalKernel(label n, const scalar* a, scalar* r) {
 // boundary from before the interpolation).
 void hbyaKernel(const fv::FvView v, const scalar* ri, const scalar* rb, const Vec3* h, Vec3* hb, Vec3* hbb) {
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { hb[c] = ri[c] * h[c]; });
-    parallel_for(
-        v.nBoundaryFaces, VELA_LAMBDA(label b) { hbb[b] = rb[b] * h[v.m.owner[v.m.nInternalFaces + b]]; });
+    parallel_for(v.nBoundaryFaces, VELA_LAMBDA(label b) { hbb[b] = rb[b] * h[v.m.owner[v.m.nInternalFaces + b]]; });
 }
 
 void copyBoundaryKernel(label n, label b0, const Vec3* src, Vec3* dst) {
@@ -141,9 +140,8 @@ void correctUKernel(const fv::FvView v, const scalar* cm, const Vec3* hb, const 
                     const Vec3* hbb, const scalar* rb, const Vec3* gb, Vec3* rhs) {
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { u[c] = cm[c] * (hb[c] - ri[c] * g[c]); });
     parallel_for(
-        v.nBoundaryFaces, VELA_LAMBDA(label b) {
-            rhs[b] = cm[v.m.owner[v.m.nInternalFaces + b]] * (hbb[b] - rb[b] * gb[b]);
-        });
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { rhs[b] = cm[v.m.owner[v.m.nInternalFaces + b]] * (hbb[b] - rb[b] * gb[b]); });
 }
 
 void negScaleKernel(label n, const scalar* m, Vec3* g) {
@@ -158,11 +156,14 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
     const io::Dictionary* d = schemes.findDict("oversetInterpolation");
     if (!d) throw std::runtime_error("system/fvSchemes: no oversetInterpolation dictionary");
     const std::string method = d->get<std::string>("method");
-    if (method != "inverseDistance") {
-        io::refuse("overset", d->path() + "/method: " + method + " is not supported yet (inverseDistance is)");
+    if (method != "inverseDistance" && method != "cellVolumeWeight") {
+        io::refuse("overset", d->path() + "/method: " + method +
+                                  " is not supported yet (inverseDistance and cellVolumeWeight are)");
     }
     overset::InverseDistanceSettings s;
+    s.method = method;
     s.layerRelax = d->getOrDefault<scalar>("layerRelax", 1);
+    if (method == "cellVolumeWeight") return s;
     s.tolerance = d->getOrDefault<scalar>("tolerance", 1e-10);
     if (d->found("searchBox")) {
         io::TokenStream ts(d->lookupStream("searchBox"), d->path() + "/searchBox");
@@ -208,7 +209,10 @@ std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext&
     ov->suppress("div(phi)");
     ov->suppress("div(phiHbyA)");
     if (const io::Dictionary* sup = schemes.findDict("oversetInterpolationSuppressed")) {
-        for (const std::string& k : sup->keys()) ov->suppress(k);
+        for (const std::string& k : sup->keys()) {
+            sup->findEntry(k);  // marks the name read
+            ov->suppress(k);
+        }
     }
     return ov;
 }
@@ -294,7 +298,7 @@ void OversetPimpleSolver::updateOverset() {
     const MeshGeometry g = computeGeometry(*movedMesh_);
     overset_->update(*movedMesh_, g);
     const overset::CellCellStencil& st = overset_->stencil();
-    log_ << "inverseDistance : detected " << st.nZones << " mesh regions\n";
+    log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
     log_ << "Overset analysis : nCells : " << nc << "\n"
          << "    calculated   : " << st.count(overset::calculated) << "\n"
          << "    interpolated : " << st.count(overset::interpolated) << "\n"
@@ -408,9 +412,9 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
             fixMask.assign(h);
         }
         const Array<scalar> fmo = faceMask(cellMaskOld_);
-        ddtCorrKernel(v, UfOld_.data(), U.oldTime().data(), UoldB_.data(), rAU.internal().data(),
-                      rAU.boundary().data(), fmo.data(), fixMask.data(),
-                      scalar(1) / static_cast<scalar>(time_->deltaT()), phiHbyA.values().data());
+        ddtCorrKernel(v, UfOld_.data(), U.oldTime().data(), UoldB_.data(), rAU.internal().data(), rAU.boundary().data(),
+                      fmo.data(), fixMask.data(), scalar(1) / static_cast<scalar>(time_->deltaT()),
+                      phiHbyA.values().data());
     }
 
     if (p.needReference()) {
@@ -492,7 +496,6 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     const Array<scalar> fm = faceMask(cellMask_);
     scaleKernel(nf, fm.data(), phi_->values().data());
 }
-
 
 void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
@@ -578,8 +581,8 @@ namespace {
 
 // HbyA = cellMask rAU H; boundary cellMask_owner rAU_b H_owner (H and
 // cellMask extrapolated).
-void maskedHbyAKernel(const fv::FvView v, const scalar* cm, const scalar* ri, const scalar* rb, const Vec3* h,
-                      Vec3* hb, Vec3* hbb) {
+void maskedHbyAKernel(const fv::FvView v, const scalar* cm, const scalar* ri, const scalar* rb, const Vec3* h, Vec3* hb,
+                      Vec3* hbb) {
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { hb[c] = (cm[c] * ri[c]) * h[c]; });
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
@@ -608,9 +611,8 @@ void correctUSimpleKernel(const fv::FvView v, const scalar* cm, const Vec3* hb, 
                           Vec3* u, const Vec3* hbb, const scalar* rb, const Vec3* gb, Vec3* rhs) {
     parallel_for(v.m.nCells, VELA_LAMBDA(label c) { u[c] = hb[c] - (ri[c] * cm[c]) * g[c]; });
     parallel_for(
-        v.nBoundaryFaces, VELA_LAMBDA(label b) {
-            rhs[b] = hbb[b] - (rb[b] * cm[v.m.owner[v.m.nInternalFaces + b]]) * gb[b];
-        });
+        v.nBoundaryFaces,
+        VELA_LAMBDA(label b) { rhs[b] = hbb[b] - (rb[b] * cm[v.m.owner[v.m.nInternalFaces + b]]) * gb[b]; });
 }
 
 void relaxKernel(label n, const scalar* prev, scalar a, scalar* x) {
@@ -648,7 +650,7 @@ OversetSimpleSolver::OversetSimpleSolver(const std::string& caseDir, std::ostrea
     overset_->setSolving(false);
     overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
     const overset::CellCellStencil& st = overset_->stencil();
-    log_ << "inverseDistance : detected " << st.nZones << " mesh regions\n";
+    log_ << overset_->method() << " : detected " << st.nZones << " mesh regions\n";
     log_ << "Overset analysis : nCells : " << ctx_->nCells() << "\n"
          << "    calculated   : " << st.count(overset::calculated) << "\n"
          << "    interpolated : " << st.count(overset::interpolated) << "\n"
@@ -782,9 +784,9 @@ void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label
     {
         const auto gp = fv::fvc::grad(p, gradS);
         Array<Vec3> rhs(nb);
-        correctUSimpleKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(),
-                             gp.internal().data(), U.internal().data(), HbyA.boundary().data(),
-                             rAU.boundary().data(), gp.boundary().data(), rhs.data());
+        correctUSimpleKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(), gp.internal().data(),
+                             U.internal().data(), HbyA.boundary().data(), rAU.boundary().data(), gp.boundary().data(),
+                             rhs.data());
         Vec3* ub = U.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);

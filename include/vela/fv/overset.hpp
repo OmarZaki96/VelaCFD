@@ -47,6 +47,7 @@ public:
 
     const overset::CellCellStencil& stencil() const { return stencil_; }
     const std::vector<label>& zoneID() const { return zoneID_; }
+    const std::string& method() const { return settings_.method; }
 
     // Field names that are never interpolated (OpenFOAM's
     // nonInterpolatedFields and oversetInterpolationSuppressed).

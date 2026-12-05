@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `overSimpleFoam` cases: steady incompressible SIMPLE on overset meshes
   (inverseDistance, laminar or `kEpsilon`), validated against OpenFOAM v1912
   on the aeroFoil tutorial (identical cell types, fields to about 1e-9).
+- Overset `method cellVolumeWeight` (donors weighted by cell overlap volume),
+  validated against OpenFOAM v1912 on the twoSimpleRotors tutorial
+  (identical stencils and time steps, fields to about 1e-10). Overset meshes
+  now move by displacement as dynamicOversetFvMesh does.
 - Wildcard (`".*"`) boundary entries give empty patches the empty
   condition, as OpenFOAM does; trailing tokens after a mesh-motion
   `diffusivity` are reported as ignored instead of refused.

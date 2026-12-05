@@ -5,8 +5,8 @@
 #include <algorithm>
 #include <cmath>
 #include <ostream>
-#include <vector>
 #include <stdexcept>
+#include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fv_context.hpp"
@@ -49,10 +49,14 @@ Overset::Overset(const FvContext& ctx, std::vector<label> zoneID, overset::Inver
     if (ctx.nGhosts() > 0) {
         throw std::runtime_error("overset: coupled patches (cyclic, AMI, processor) are not supported yet");
     }
-    // OpenFOAM's inverseDistance nonInterpolatedFields.
-    for (const char* n : {"cellInterpolationWeight", "cellTypes", "maxMagWeight", "cellDisplacement",
-                          "grad(cellDisplacement)"}) {
+    // OpenFOAM's nonInterpolatedFields of the stencil method.
+    for (const char* n : {"cellInterpolationWeight", "cellTypes", "cellDisplacement", "grad(cellDisplacement)"}) {
         suppressed_.insert(n);
+    }
+    if (settings_.method == "cellVolumeWeight") {
+        suppressed_.insert("surfaceIntegrate((((viscosity*faceDiffusivity)*magSf)*snGradCorr(cellDisplacement)))");
+    } else {
+        suppressed_.insert("maxMagWeight");
     }
 }
 
@@ -64,7 +68,9 @@ bool Overset::suppressed(const std::string& name) const {
 
 void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     const std::vector<label> previous = updated_ ? stencil_.cellTypes : std::vector<label>{};
-    stencil_ = overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
+    stencil_ = settings_.method == "cellVolumeWeight"
+                   ? overset::cellVolumeWeight(mesh, geometry, zoneID_, previous, settings_.layerRelax)
+                   : overset::inverseDistance(mesh, geometry, zoneID_, previous, settings_);
     updated_ = true;
     const label n = ctx_.nCells();
     std::vector<scalar> factor(static_cast<std::size_t>(n), scalar(0));
