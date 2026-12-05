@@ -406,7 +406,11 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         }
         updateAlphat();
     }
-    if (meshMoving()) setupMeshMotionRho();
+    baffles_ = ThermalBaffles1D::New(ctx, case_, *thermo_, log_);
+    if (meshMoving()) {
+        if (baffles_) io::refuse("dynamicMesh", "thermal baffles on a moving mesh are not supported yet");
+        setupMeshMotionRho();
+    }
     // Read now so that the unread-keyword scan sees them.
     if (!buoyant_) d.getOrDefault<bool>("SIMPLErho", false);
     reportNotices(false);
@@ -693,6 +697,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     const fv::FvContext& ctx = *ctx_;
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const FvMeshView m = ctx.mesh().view();
+    if (baffles_) baffles_->update(alphat_.get());
     if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();

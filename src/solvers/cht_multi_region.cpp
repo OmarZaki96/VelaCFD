@@ -280,6 +280,12 @@ void boundaryKappaKernel(label nb, thermo::ThermoProperties tp, const scalar* pB
         });
 }
 
+// kappa/Cp(p, T) with a tensor conductivity.
+void anisotropicAlphaKernel(label n, thermo::ThermoProperties tp, SymmTensor K, const scalar* p, const scalar* T,
+                            SymmTensor* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = K / tp.Cp(p[i], T[i]); });
+}
+
 // fvm::ddt(rho, h), Euler: diag += rDt*rho*V, source += rDt*rho0*h0*V.
 void solidDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const scalar* h0, scalar* diag, scalar* src) {
     parallel_for(
@@ -769,6 +775,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // fluid regions they are updated whenever the energy equation is
     // assembled.
     for (auto& rp : regions_) {
+        if (rp->fluid) continue;
+        const fv::volScalarField& T = rp->thermo->T();
+        for (label i = 0; i < T.nPatches(); ++i)
+            if (ThermalBaffles1D::isBaffleType(T.patchField(i).type()))
+                io::refuse("thermalBaffle1D", "region " + rp->name + ", patch " + rp->ctx->patches()[i].name +
+                                                  ": thermalBaffle1D in a solid region is not supported");
+    }
+    for (auto& rp : regions_) {
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
         if (r->fluid) r->fluid->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });
@@ -843,6 +857,17 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r) {
     }
 }
 
+// constAnIso solids: kappa/Cp as a tensor, on cells and boundary faces.
+fv::volSymmTensorField ChtMultiRegionSolver::anisotropicAlpha(Region& r) {
+    const thermo::FluidThermo& th = *r.thermo;
+    fv::volSymmTensorField a(*r.ctx, "taniAlpha", SymmTensor{}, "calculated");
+    anisotropicAlphaKernel(r.ctx->nCells(), th.properties(), th.settings().kappaTensor, r.p->internal().data(),
+                           th.T().internal().data(), a.internal().data());
+    anisotropicAlphaKernel(r.ctx->nBoundaryFaces(), th.properties(), th.settings().kappaTensor, r.p->boundary().data(),
+                           th.T().boundary().data(), a.boundary().data());
+    return a;
+}
+
 void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     thermo::FluidThermo& th = *r.thermo;
     fv::volScalarField& h = th.he();
@@ -855,9 +880,12 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
         // when the equation is assembled (OpenFOAM updateCoeffs).
         updateCoupledTemperature(r);
         th.updateEnergyBoundaries();
-        const fv::volScalarField& alpha = th.alpha();
         fv::fvScalarMatrix E =
-            fv::fvm::laplacian(alpha, h, r.schemes->laplacian("laplacian(alpha,h)"), r.schemes->grad("grad(h)"));
+            th.settings().anisotropic
+                ? fv::fvm::laplacian(anisotropicAlpha(r), h, r.schemes->laplacian("laplacian(alpha,h)"),
+                                     r.schemes->grad("grad(h)"))
+                : fv::fvm::laplacian(th.alpha(), h, r.schemes->laplacian("laplacian(alpha,h)"),
+                                     r.schemes->grad("grad(h)"));
         E.negate();
         if (transient_) {
             solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), r.rho->internal().data(),
