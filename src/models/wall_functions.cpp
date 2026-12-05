@@ -444,6 +444,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     if (withNormals) {
         d.normals.resize(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c) d.normals[c] = cellInfo[c].normal;
+        // Boundary faces: the wave's face data (OpenFOAM's patch values of
+        // wallDist n; zero where the wave did not reach).
+        d.boundaryNormals.resize(static_cast<std::size_t>(nF - nIn));
+        for (label f = nIn; f < nF; ++f) d.boundaryNormals[f - nIn] = faceInfo[f].valid() ? faceInfo[f].normal : Vec3{};
     }
     if (wallData) {
         d.data.resize(static_cast<std::size_t>(nC));

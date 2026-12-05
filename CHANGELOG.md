@@ -23,8 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `twoPhaseEulerFoam` cases: two compressible phases, each with its own
   velocity and temperature, coupled by blended interfacial drag
   (SchillerNaumann, Ergun, WenYu, GidaspowErgunWenYu, segregated; linear
-  or no blending), virtual mass (constantCoefficient) and
-  heat transfer (RanzMarshall); explicit MULES for the fraction with the
+  or no blending), virtual mass (constantCoefficient),
+  heat transfer (RanzMarshall), lift (constantCoefficient, Tomiyama), wall
+  lubrication (Antal, Frank, Tomiyama) and turbulent dispersion
+  (constantCoefficient, LopezDeBertodano, Burns, Gosman); explicit MULES for the fraction with the
   relative flux and compressibility source, the partial-elimination
   pressure corrector, constant, isothermal or IATE bubble diameters,
   laminar or turbulent phases (RAS `kEpsilon` per phase or
@@ -35,8 +37,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   fvOptions sources of phase mass, momentum and energy. Validated against
   OpenFOAM v1912 on the laminar, RAS and LES bubbleColumn, the
   bubbleColumnIATE and the laminar and RAS fluidisedBed tutorials
-  (thirteen variants, ~1e-8, the laminar fluidised bed 1.5e-7 after 10
-  steps; the injection
+  plus bubble columns with the lift, wall-lubrication and
+  turbulent-dispersion models switched on (seventeen variants, ~1e-8, the
+  laminar fluidised bed 1.5e-7 after 10 steps; the injection
   sources and an MRF zone in the L2 norm) in
   `tests/multiphase/two_phase_euler_openfoam_validation.sh`.
 - Field files: `referenceLevel` is now applied (added to the internal and

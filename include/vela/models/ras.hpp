@@ -89,6 +89,7 @@ struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
     std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<Vec3> boundaryNormals;  // [nBoundaryFaces] the same for boundary faces (if requested)
     std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
 };
 // withNormals: also carry the wall-face normals (OpenFOAM wallDist n).

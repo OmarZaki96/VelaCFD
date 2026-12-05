@@ -375,19 +375,27 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         if (!d) throw std::runtime_error(src + ": blending: no " + modelNames[m] + " or default method");
         blending_[static_cast<std::size_t>(m)] = readBlending(*d);
     }
-    for (const char* other : {"lift", "wallLubrication", "turbulentDispersion"}) {
-        if (const io::Dictionary* d = bd->findDict(other)) (void)d->get<std::string>("type");
+    // Lift, wall lubrication and turbulent dispersion: their own method or
+    // the default (needed only when the model table has entries).
+    const char* forceNames[3] = {"lift", "wallLubrication", "turbulentDispersion"};
+    std::array<bool, 3> forceBlending{false, false, false};
+    for (int m = 0; m < 3; ++m) {
+        const io::Dictionary* d = bd->findDict(forceNames[m]);
+        if (!d) d = def;
+        if (!d) continue;
+        blending_[static_cast<std::size_t>(3 + m)] = readBlending(*d);
+        forceBlending[static_cast<std::size_t>(m)] = true;
     }
 
-    // Surface tension and aspect ratio enter models not implemented here;
-    // they are read for completeness.
+    // Surface tension (IATE, Eotvos numbers) and the aspect ratio (Tomiyama
+    // lift).
     for (const PairEntry& p : pairTable(pp, "sigma", true)) sigma_ = static_cast<scalar>(p.value);
     for (const PairEntry& p : pairTable(pp, "aspectRatio", false)) {
-        (void)orderedIndex(p);
+        const int k = orderedIndex(p);
         const std::string type = p.dict.get<std::string>("type");
         if (type != "constant")
             io::refuse("aspectRatioModel", src + ": aspect ratio model " + type + " is not implemented (constant)");
-        (void)entryValue(p.dict, "E0");
+        aspectE0_[static_cast<std::size_t>(k)] = entryValue(p.dict, "E0");
     }
 
     const auto noSwarm = [&](const io::Dictionary& d) {
@@ -455,12 +463,68 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     // fluidisedBed tutorial has an empty one); an entry there changes
     // nothing, so it is accepted as OpenFOAM does.
     (void)pp.findEntry("phaseTransfer");
-    for (const char* key : {"lift", "wallLubrication", "turbulentDispersion"}) {
-        const auto t = pairTable(pp, key, false);
-        if (!t.empty())
-            io::refuse(std::string(key) + "Model",
-                       src + ": " + key + " models in twoPhaseEulerFoam cases are not implemented yet");
-    }
+    // Lift: constantCoefficient (Cl), Tomiyama.
+    // Wall lubrication: Antal (Cw1, Cw2), Frank (Cwd, Cwc, p),
+    // Tomiyama (v1912 reads its D from "Cwd").
+    // Turbulent dispersion: constantCoefficient (Ctd), LopezDeBertodano (Ctd),
+    // Burns (sigma, residualAlpha), Gosman (sigma).
+    const auto forceTable = [&](int which, const char* key, std::array<ForceModel, 2>& out,
+                                const std::vector<std::string>& types) {
+        for (const PairEntry& p : pairTable(pp, key, false)) {
+            const std::string type = p.dict.get<std::string>("type");
+            if (type == "none") continue;
+            int t = -1;
+            for (std::size_t j = 0; j < types.size(); ++j)
+                if (types[j] == type) t = static_cast<int>(j);
+            std::string list;
+            for (const auto& n : types) list += (list.empty() ? "" : ", ") + n;
+            if (isUnordered(p) || t < 0)
+                io::refuse(std::string(key) + "Model", src + ": " + key + " model " + type + " for (" + p.first +
+                                                           " " + p.kind + " " + p.second + ") is not implemented (" +
+                                                           list + " for an ordered pair)");
+            if (!forceBlending[static_cast<std::size_t>(which)])
+                throw std::runtime_error(src + ": blending: no " + key + " or default method");
+            const int k = orderedIndex(p);
+            ForceModel& m = out[static_cast<std::size_t>(k)];
+            m.present = true;
+            m.type = t;
+            const std::string& disp = phases_[static_cast<std::size_t>(k)].name;
+            if (which == 0) {
+                if (t == 0) m.c1 = entryValue(p.dict, "Cl");
+                if (t == 1 && aspectE0_[static_cast<std::size_t>(k)] <= 0)
+                    throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for (" + disp + " in " +
+                                             p.second + ")");
+            } else if (which == 1) {
+                if (t == 0) {
+                    m.c1 = entryValue(p.dict, "Cw1");
+                    m.c2 = entryValue(p.dict, "Cw2");
+                } else if (t == 1) {
+                    m.c1 = entryValue(p.dict, "Cwd");
+                    m.c2 = entryValue(p.dict, "Cwc");
+                    m.c3 = entryValue(p.dict, "p");
+                } else {
+                    m.c1 = entryValue(p.dict, "Cwd");
+                }
+            } else {
+                if (t <= 1) {
+                    m.c1 = entryValue(p.dict, "Ctd");
+                } else {
+                    m.c1 = entryValue(p.dict, "sigma");
+                    if (t == 2)
+                        m.c2 = p.dict.findEntry("residualAlpha")
+                                   ? entryValue(p.dict, "residualAlpha")
+                                   : phases_[static_cast<std::size_t>(k)].residualAlpha;
+                    if (!drag_[static_cast<std::size_t>(k)].present)
+                        throw std::runtime_error(src + ": " + type + " turbulent dispersion needs a drag model for (" +
+                                                 disp + " in " + p.second + ")");
+                }
+            }
+        }
+    };
+    forceTable(0, "lift", lift_, {"constantCoefficient", "Tomiyama"});
+    forceTable(1, "wallLubrication", wallLub_, {"Antal", "Frank", "Tomiyama"});
+    forceTable(2, "turbulentDispersion", turbDisp_,
+               {"constantCoefficient", "LopezDeBertodano", "Burns", "Gosman"});
 }
 
 void TwoPhaseEulerSolver::initFields() {
@@ -1762,7 +1826,11 @@ void TwoPhaseEulerSolver::blending(int model, fv::volScalarField& f1, fv::volSca
         });
 }
 
-void TwoPhaseEulerSolver::dispersedDrag(int disp, fv::volScalarField& K) const {
+void TwoPhaseEulerSolver::dispersedDrag(int disp, fv::volScalarField& K) const { dragOrCdRe(disp, K, false); }
+
+void TwoPhaseEulerSolver::dispersedCdRe(int disp, fv::volScalarField& CdRe) const { dragOrCdRe(disp, CdRe, true); }
+
+void TwoPhaseEulerSolver::dragOrCdRe(int disp, fv::volScalarField& K, bool cdReOnly) const {
     // SchillerNaumann (no swarm correction):
     //   Re = |Ur| d/nu_c, CdRe = 24 (1 + 0.15 Re^0.687) below Re 1000,
     //   0.44 max(Re, residualRe) above;
@@ -1820,10 +1888,280 @@ void TwoPhaseEulerSolver::dispersedDrag(int disp, fv::volScalarField& K) const {
                 CdRe = neg * scalar(24.0) * (scalar(1.0) + scalar(0.15) * powS(Re, scalar(0.687))) +
                        pos0 * scalar(0.44) * maxS(Re, resRe);
             }
+            if (cdReOnly) {
+                o(k, b) = CdRe;
+                return;
+            }
             const scalar Cs = 1;
             const scalar Ki = scalar(0.75) * CdRe * Cs * rc(k, b) * nu(k, b) / sqrS(dd(k, b));
             o(k, b) = maxS(ad(k, b), resA) * Ki;
         });
+}
+
+bool TwoPhaseEulerSolver::hasInterfacialForce() const {
+    for (int k = 0; k < 2; ++k)
+        if (lift_[static_cast<std::size_t>(k)].present || wallLub_[static_cast<std::size_t>(k)].present) return true;
+    return false;
+}
+
+bool TwoPhaseEulerSolver::hasTurbulentDispersion() const {
+    return turbDisp_[0].present || turbDisp_[1].present;
+}
+
+void TwoPhaseEulerSolver::eotvos(int disp, const fv::volScalarField& dd, fv::volScalarField& Eo) const {
+    const SP rd_ = rd(*phases_[static_cast<std::size_t>(disp)].thermo->rhoField());
+    const SP rc = rd(*phases_[static_cast<std::size_t>(1 - disp)].thermo->rhoField());
+    const SP d = rd(dd);
+    const scalar magG = magV(g_), sig = sigma_;
+    const SW o = wr(Eo);
+    cellsAndFaces(
+        *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = absS(rd_(k, b) - rc(k, b)) * magG * sqrS(d(k, b)) / sig; });
+}
+
+void TwoPhaseEulerSolver::interfacialForce(fv::volVectorField& F) {
+    // twoPhaseSystem::F() = lift F + wall lubrication F, each blended as
+    // BlendedInterfacialModel::F: x += F_(1 in 2) (1 - f1); x -= F_(2 in 1) f2;
+    // the model F = alpha_d Fi.
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    {
+        Vec3* fi = F.internal().data();
+        Vec3* fb = F.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { fi[c] = Vec3{}; });
+        if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { fb[b] = Vec3{}; });
+    }
+    fv::volVectorField L = calculatedV(ctx, "lift");
+    fv::volVectorField W = calculatedV(ctx, "wallLubrication");
+    const bool anyL = blendedForce(3, L);
+    const bool anyW = blendedForce(4, W);
+    // correctFixedFluxBCs: zero where phase 1's flux is fixed.
+    const scalar* fx = phases_[0].phiFixed.data();
+    for (auto* x : {&L, &W}) {
+        if ((x == &L && !anyL) || (x == &W && !anyW)) continue;
+        Vec3* xb = x->boundary().data();
+        if (nb > 0)
+            parallel_for(
+                nb, VELA_LAMBDA(label b) {
+                    if (fx[b] != 0) xb[b] = Vec3{};
+                });
+    }
+    const VP l = rd(L);
+    const VP w = rd(W);
+    const VW o = wr(F);
+    cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = l(k, b) + w(k, b); });
+}
+
+bool TwoPhaseEulerSolver::blendedForce(int model, fv::volVectorField& x) {
+    const fv::FvContext& ctx = *ctx_;
+    const std::array<ForceModel, 2>& ms = model == 3 ? lift_ : wallLub_;
+    {
+        bool any = false;
+        fv::volScalarField f1 = calculated(ctx, "f1");
+        fv::volScalarField f2 = calculated(ctx, "f2");
+        blending(model, f1, f2);
+        const SP bf1 = rd(f1);
+        const SP bf2 = rd(f2);
+        for (int k = 0; k < 2; ++k) {
+            const ForceModel& m = ms[static_cast<std::size_t>(k)];
+            if (!m.present) continue;
+            any = true;
+            const Phase& pd = phases_[static_cast<std::size_t>(k)];
+            const Phase& pc = phases_[static_cast<std::size_t>(1 - k)];
+            fv::volScalarField d = calculated(ctx, "d");
+            phaseDiameter(k, d);
+            fv::volScalarField Eo = calculated(ctx, "Eo");
+            const SP dd = rd(d);
+            const SP ad = rd(*pd.alpha);
+            const SP rc = rd(*pc.thermo->rhoField());
+            const VP Ud = rd(*pd.U);
+            const VP Uc = rd(*pc.U);
+            const VW o = wr(x);
+            const bool first = k == 0;
+            const int type = m.type;
+            const scalar c1 = m.c1, c2 = m.c2, c3 = m.c3;
+            if (model == 3) {
+                // Fi = Cl rho_c (Ur ^ curl(U_c)); curl = 2 *skew(grad(U_c)).
+                const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("curl(" + pc.U->name() + ")"));
+                const fv::volTensorField& gU = *gUp;
+                fv::volScalarField Cl = calculated(ctx, "Cl");
+                if (type == 0) {
+                    const SW w = wr(Cl);
+                    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { w(kk, b) = c1; });
+                } else {
+                    // Tomiyama: EoH2 = EoH(d/cbrt(E)), Re = |Ur| d/nu_c.
+                    fv::volScalarField dh = calculated(ctx, "dH");
+                    const scalar E0 = aspectE0_[static_cast<std::size_t>(k)];
+                    {
+                        const SW w = wr(dh);
+                        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { w(kk, b) = dd(kk, b) / cbrtS(E0); });
+                    }
+                    eotvos(k, dh, Eo);
+                    fv::volScalarField nuc = calculated(ctx, "nu");
+                    phaseNu(1 - k, nuc);
+                    const SP eo = rd(Eo);
+                    const SP nu = rd(nuc);
+                    const SW w = wr(Cl);
+                    cellsAndFaces(
+                        ctx, VELA_LAMBDA(label kk, bool b) {
+                            const scalar EoH = eo(kk, b);
+                            const scalar f = ((scalar(0.0010422) * (EoH * EoH * EoH) - scalar(0.0159) * sqrS(EoH)) -
+                                              scalar(0.0204) * EoH) +
+                                             scalar(0.474);
+                            const scalar Re = magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b);
+                            const scalar x4 = EoH - scalar(4);
+                            const scalar x10 = EoH - scalar(10.7);
+                            const scalar a = (x4 < 0 ? scalar(1) : scalar(0)) *
+                                             minS(scalar(0.288) * std::tanh(scalar(0.121) * Re), f);
+                            const scalar bb = (x4 >= 0 ? scalar(1) : scalar(0)) * (x10 < 0 ? scalar(1) : scalar(0)) * f;
+                            const scalar cc = (x10 >= 0 ? scalar(1) : scalar(0)) * scalar(-0.288);
+                            w(kk, b) = (a + bb) + cc;
+                        });
+                }
+                const SP cl = rd(Cl);
+                const Tensor* gi = gU.internal().data();
+                const Tensor* gb = gU.boundary().data();
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label kk, bool b) {
+                        const Tensor& G = b ? gb[kk] : gi[kk];
+                        // skew, then the Hodge dual (yz, -xz, xy), times 2.
+                        const scalar syz = scalar(0.5) * (G.yz - G.zy);
+                        const scalar sxz = scalar(0.5) * (G.xz - G.zx);
+                        const scalar sxy = scalar(0.5) * (G.xy - G.yx);
+                        const Vec3 curl{scalar(2.0) * syz, scalar(2.0) * (-sxz), scalar(2.0) * sxy};
+                        const Vec3 Ur = Ud(kk, b) - Uc(kk, b);
+                        const Vec3 cr = cross(Ur, curl);
+                        const Vec3 Fi = (cl(kk, b) * rc(kk, b)) * cr;
+                        const Vec3 Fm = ad(kk, b) * Fi;
+                        if (first)
+                            o(kk, b) = o(kk, b) + Fm * (scalar(1) - bf1(kk, b));
+                        else
+                            o(kk, b) = o(kk, b) - Fm * bf2(kk, b);
+                    });
+            } else {
+                // Wall lubrication: coefficient rho_c |Ur - (Ur & n) n|^2 n.
+                if (!yWall_) {
+                    PhaseServices svc(*this, 0);
+                    models::ModelContext mc{*phases_[0].U, *phases_[0].alphaRhoPhi, scalar(0), schemes_, svc,
+                                            case_,          startTimeName_,           *polyMesh_};
+                    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true);
+                    yWall_ = std::make_unique<fv::volScalarField>(calculated(ctx, "yWall"));
+                    nWall_ = std::make_unique<fv::volVectorField>(calculatedV(ctx, "nWall"));
+                    yWall_->internal() = Array<scalar>(w.cells);
+                    yWall_->boundary() = Array<scalar>(w.boundary);
+                    nWall_->internal() = Array<Vec3>(w.normals);
+                    nWall_->boundary() = Array<Vec3>(w.boundaryNormals);
+                }
+                if (type != 0) eotvos(k, d, Eo);
+                const SP y = rd(*yWall_);
+                const VP n = rd(*nWall_);
+                const SP eo = rd(Eo);
+                cellsAndFaces(
+                    ctx, VELA_LAMBDA(label kk, bool b) {
+                        const Vec3 Ur = Ud(kk, b) - Uc(kk, b);
+                        const Vec3 nn = n(kk, b);
+                        const Vec3 t = Ur - dot(Ur, nn) * nn;
+                        const scalar yy = y(kk, b);
+                        scalar coeff;
+                        if (type == 0) {
+                            coeff = maxS(scalar(0), c1 / dd(kk, b) + c2 / yy);
+                        } else {
+                            const scalar e = eo(kk, b);
+                            const scalar fEo =
+                                ((e - scalar(1.0) >= 0 ? scalar(1) : scalar(0)) * (e - scalar(5.0) < 0 ? scalar(1) : scalar(0)) *
+                                     std::exp(scalar(-0.933) * e + scalar(0.179)) +
+                                 (e - scalar(5.0) >= 0 ? scalar(1) : scalar(0)) * (e - scalar(33.0) < 0 ? scalar(1) : scalar(0)) *
+                                     (scalar(0.00599) * e - scalar(0.0187))) +
+                                (e - scalar(33.0) >= 0 ? scalar(1) : scalar(0)) * scalar(0.179);
+                            if (type == 1) {
+                                const scalar yT = yy / (c2 * dd(kk, b));
+                                coeff = fEo * maxS(scalar(0), (scalar(1.0) - yT) / (c1 * yy * powS(yT, c3 - scalar(1.0))));
+                            } else {
+                                coeff = fEo * scalar(0.5) * dd(kk, b) *
+                                        (scalar(1) / sqrS(yy) - scalar(1) / sqrS(c1 - yy));
+                            }
+                        }
+                        const Vec3 Fi = ((coeff * rc(kk, b)) * dot(t, t)) * nn;
+                        const Vec3 Fm = ad(kk, b) * Fi;
+                        if (first)
+                            o(kk, b) = o(kk, b) + Fm * (scalar(1) - bf1(kk, b));
+                        else
+                            o(kk, b) = o(kk, b) - Fm * bf2(kk, b);
+                    });
+            }
+        }
+        return any;
+    }
+}
+
+void TwoPhaseEulerSolver::turbulentDispersion(fv::volScalarField& D) const {
+    // BlendedInterfacialModel::D: x += D_(1 in 2) (1 - f1) + D_(2 in 1) f2,
+    // then zero where phase 1's flux is fixed.
+    const fv::FvContext& ctx = *ctx_;
+    const label nb = ctx.nBoundaryFaces();
+    {
+        const SW o = wr(D);
+        cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = 0; });
+    }
+    if (!hasTurbulentDispersion()) return;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    blending(5, f1, f2);
+    const SP bf1 = rd(f1);
+    const SP bf2 = rd(f2);
+    for (int k = 0; k < 2; ++k) {
+        const ForceModel& m = turbDisp_[static_cast<std::size_t>(k)];
+        if (!m.present) continue;
+        const Phase& pd = phases_[static_cast<std::size_t>(k)];
+        const Phase& pc = phases_[static_cast<std::size_t>(1 - k)];
+        const fv::volScalarField* kc = pc.turbulence ? pc.turbulence->findField("k") : nullptr;
+        const fv::volScalarField* nutc = pc.turbulence ? pc.turbulence->findField("nut") : nullptr;
+        if (m.type <= 1 && !kc)
+            throw std::runtime_error("turbulentDispersion: the continuous phase " + pc.name + " has no k");
+        if (m.type >= 2 && !nutc)
+            throw std::runtime_error("turbulentDispersion: the continuous phase " + pc.name + " has no nut");
+        const SP ad = rd(*pd.alpha);
+        const SP ac = rd(*pc.alpha);
+        const SP rc = rd(*pc.thermo->rhoField());
+        const SP kk = kc ? rd(*kc) : rc;
+        const SP nt = nutc ? rd(*nutc) : rc;
+        fv::volScalarField cd = calculated(ctx, "CdRe");
+        fv::volScalarField nuc = calculated(ctx, "nu");
+        fv::volScalarField d = calculated(ctx, "d");
+        if (m.type >= 2) {
+            dispersedCdRe(k, cd);
+            phaseNu(1 - k, nuc);
+            phaseDiameter(k, d);
+        }
+        const SP cdre = rd(cd);
+        const SP nu = rd(nuc);
+        const SP dd = rd(d);
+        const int type = m.type;
+        const scalar c1 = m.c1, c2 = m.c2;
+        const bool first = k == 0;
+        const SW o = wr(D);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label j, bool b) {
+                scalar x;
+                if (type == 0) {
+                    x = c1 * ad(j, b) * rc(j, b) * kk(j, b);
+                } else if (type == 1) {
+                    x = c1 * rc(j, b) * kk(j, b);
+                } else if (type == 2) {
+                    x = scalar(0.75) * cdre(j, b) * nu(j, b) * nt(j, b) / (c1 * sqrS(dd(j, b))) * rc(j, b) * ad(j, b) *
+                        (scalar(1.0) / maxS(ad(j, b), c2) + scalar(1.0) / maxS(ac(j, b), c2));
+                } else {
+                    x = scalar(0.75) * cdre(j, b) * ad(j, b) * nu(j, b) * nt(j, b) / (c1 * sqrS(dd(j, b))) * rc(j, b);
+                }
+                o(j, b) = o(j, b) + x * (first ? scalar(1) - bf1(j, b) : bf2(j, b));
+            });
+    }
+    const scalar* fx = phases_[0].phiFixed.data();
+    scalar* db = D.boundary().data();
+    if (nb > 0)
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fx[b] != 0) db[b] = 0;
+            });
 }
 
 void TwoPhaseEulerSolver::segregatedDrag(fv::volScalarField& K) const {
@@ -2758,7 +3096,11 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
     // implicit phase-pressure term of the next phase-fraction solve.
     std::array<fv::surfaceScalarField, 2> phiF = {fv::surfaceScalarField(ctx, "phiF1", scalar(0)),
                                                   fv::surfaceScalarField(ctx, "phiF2", scalar(0))};
-    if (hasPhasePressure()) {
+    const bool forces = hasInterfacialForce();
+    if (hasPhasePressure() || hasTurbulentDispersion() || forces) {
+        // Df_i = interpolate(rAU_i (D + pPrime_i)).
+        fv::volScalarField D = calculated(ctx, "D");
+        turbulentDispersion(D);
         std::array<std::unique_ptr<fv::surfaceScalarField>, 2> Df;
         for (int i = 0; i < 2; ++i) {
             fv::volScalarField pp = calculated(ctx, "pPrime");
@@ -2766,10 +3108,28 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             fv::volScalarField x = calculated(ctx, "rAUpPrime");
             const SP r = rd(*rAU[static_cast<std::size_t>(i)]);
             const SP q = rd(pp);
+            const SP dd = rd(D);
             const SW o = wr(x);
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = r(k, b) * q(k, b); });
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = r(k, b) * (dd(k, b) + q(k, b)); });
             Df[static_cast<std::size_t>(i)] = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(x));
         }
+        // flux(rAU_i F), the lift and wall-lubrication fluxes.
+        std::array<fv::surfaceScalarField, 2> phiFF = {fv::surfaceScalarField(ctx, "flF1", scalar(0)),
+                                                       fv::surfaceScalarField(ctx, "flF2", scalar(0))};
+        if (forces) {
+            fv::volVectorField F = calculatedV(ctx, "F");
+            interfacialForce(F);
+            for (int i = 0; i < 2; ++i) {
+                fv::volVectorField x = calculatedV(ctx, "rAUF");
+                const SP r = rd(*rAU[static_cast<std::size_t>(i)]);
+                const VP f = rd(F);
+                const VW o = wr(x);
+                cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = r(k, b) * f(k, b); });
+                phiFF[static_cast<std::size_t>(i)] = fv::fvc::flux(x);
+            }
+        }
+        const scalar* ff1 = phiFF[0].values().data();
+        const scalar* ff2 = phiFF[1].values().data();
         const fv::surfaceScalarField sn =
             fv::fvc::snGrad(*p1.alpha, schemes_.snGrad("snGrad(" + p1.alpha->name() + ")"),
                             schemes_.grad("grad(" + p1.alpha->name() + ")"));
@@ -2782,8 +3142,8 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             nf, VELA_LAMBDA(label f) {
                 if (v.active(f) == 0) return;
                 const scalar sa = g[f] * v.m.magSf[f];
-                o1[f] = d1[f] * sa;
-                o2[f] = -(d2[f] * sa);
+                o1[f] = d1[f] * sa + ff1[f];
+                o2[f] = -(d2[f] * sa) - ff2[f];
             });
         if (implicitPhasePressure_) {
             if (!pPrimeByA_) pPrimeByA_ = std::make_unique<fv::surfaceScalarField>(ctx, "pPrimeByA", scalar(0));

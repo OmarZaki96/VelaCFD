@@ -105,6 +105,22 @@ public:
     // coefficients (cells).
     void dragCoefficient(fv::volScalarField& Kd) const;
     void dispersedDrag(int disp, fv::volScalarField& K) const;
+    // The drag model's CdRe of the pair with phase disp dispersed.
+    void dispersedCdRe(int disp, fv::volScalarField& CdRe) const;
+    void dragOrCdRe(int disp, fv::volScalarField& out, bool cdReOnly) const;
+    // Lift plus wall lubrication (blended, zero on the faces where phase
+    // 1's flux is fixed), the force on phase 1 (twoPhaseSystem::F).
+    void interfacialForce(fv::volVectorField& F);
+    // One of them (model 3 lift, 4 wall lubrication) into x; false if no
+    // pair has the model.
+    bool blendedForce(int model, fv::volVectorField& x);
+    // Turbulent dispersion diffusivity D (twoPhaseSystem::D).
+    void turbulentDispersion(fv::volScalarField& D) const;
+    bool hasInterfacialForce() const;
+    bool hasTurbulentDispersion() const;
+    // Eo = |rho_d - rho_c| |g| d^2/sigma of the pair with phase disp
+    // dispersed, for the diameter dd (cells and boundary faces).
+    void eotvos(int disp, const fv::volScalarField& dd, fv::volScalarField& Eo) const;
     void segregatedDrag(fv::volScalarField& K) const;
     void virtualMassCoefficient(Array<scalar>& Vm) const;
     void heatTransferCoefficient(Array<scalar>& Kh) const;
@@ -206,8 +222,9 @@ private:
         bool none = false;
         scalar f1 = 0, f2 = 0;
     };
-    // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer.
-    std::array<Blending, 3> blending_;
+    // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
+    // 4 wall lubrication, 5 turbulent dispersion.
+    std::array<Blending, 6> blending_;
     struct DragModel {
         bool present = false;
         // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
@@ -230,6 +247,22 @@ private:
     };
     MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};
+    // Aspect ratio E0 per ordered pair (constant model; 0 when absent).
+    std::array<scalar, 2> aspectE0_{0, 0};
+    // Lift (0 constantCoefficient, 1 Tomiyama), wall lubrication (0 Antal,
+    // 1 Frank, 2 TomiyamaWallLubrication) and turbulent dispersion (0
+    // constantCoefficient, 1 LopezDeBertodano, 2 Burns, 3 Gosman) per
+    // ordered pair.
+    struct ForceModel {
+        bool present = false;
+        int type = 0;
+        scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
+    };
+    std::array<ForceModel, 2> lift_, wallLub_, turbDisp_;
+    // Wall distance and nearest-wall normal (cells, then boundary faces),
+    // for wall lubrication.
+    std::unique_ptr<fv::volScalarField> yWall_;
+    std::unique_ptr<fv::volVectorField> nWall_;
     // implicitPhasePressure: the particle-pressure diffusivity
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;

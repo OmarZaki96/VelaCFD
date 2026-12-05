@@ -22,6 +22,9 @@
 #                           flow amplifies round-off, and OpenFOAM's own
 #                           result moves by 5e-5 at 0.1 s when the water
 #                           density changes by one unit in the last place
+# and further variants for MRF, fvOptions, phase turbulence, IATE, fluidised
+# beds and the lift, wall-lubrication and turbulent-dispersion forces (see
+# each case below).
 # The linear solvers are converged to 1e-13 so that the comparison checks
 # the discretisation and the algorithm rather than solver iteration paths.
 #
@@ -103,6 +106,12 @@ linearEnergy() { sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvS
 emptyTable() {
     python3 -c 'import re,sys; f,k=sys.argv[1],sys.argv[2]; s=open(f).read(); s=re.sub(r"\n"+k+r"\n\(.*?\n\);", "\n"+k+"\n(\n);", s, flags=re.S); open(f,"w").write(s)' "$1" "$2"
 }
+
+# Fills a phase-pair table of phaseProperties.
+setTable() {
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
+wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
@@ -189,6 +198,29 @@ EOD
 cases+=("bubbleColumnMRF 0.01")
 gate[bubbleColumnMRF]="--l2:1e-6"
 
+# Lift and wall lubrication (no v1912 tutorial uses them): bubbleColumnLinear
+# to 0.02 s with constantCoefficient lift and Antal wall lubrication on the
+# air bubbles; bubbleColumnTomiyama with Tomiyama lift and Frank wall
+# lubrication on the bubbles, and constantCoefficient lift and Tomiyama wall
+# lubrication on the water droplets. Both change the velocities by 2-20%.
+c="$WORK/bubbleColumnLift"
+columnCase "$c" 0.02
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type constantCoefficient; Cl 0.5; }'
+setTable "$(pp "$c")" wallLubrication '    (air in water) { type Antal; Cw1 -0.01; Cw2 0.05; }'
+cases+=("bubbleColumnLift 0.02")
+
+c="$WORK/bubbleColumnTomiyama"
+columnCase "$c" 0.02
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; } (water in air) { type constantCoefficient; Cl 0.25; }'
+setTable "$(pp "$c")" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; } (water in air) { type Tomiyama; Cwd 1; }'
+cases+=("bubbleColumnTomiyama 0.02")
+
 # Phase turbulence: the RAS tutorial with plain kEpsilon in both phases.
 # OpenFOAM's per-phase kEpsilon divides by zero where a phase is absent
 # (its equation vanishes with alpha), so the column starts with 1% air in
@@ -217,6 +249,24 @@ linearEnergy "$c"
 for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/' "$c/constant/turbulenceProperties.$ph"; done
 grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
 cases+=("bubbleColumnKEpsilon 0.015")
+
+# Turbulent dispersion (no v1912 tutorial uses it): bubbleColumnKEpsilon
+# to 0.01 s with Burns on the air bubbles and LopezDeBertodano on the water
+# droplets (bubbleColumnBurns), and Gosman and constantCoefficient
+# (bubbleColumnGosman). Its diffusion of the phase fraction enters the
+# pressure equation as the particle pressure does.
+for td in Burns Gosman; do
+    c="$WORK/bubbleColumn$td"
+    rm -rf "$c"
+    cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+    fd -entry endTime -set 0.01 "$c/system/controlDict"
+    cases+=("bubbleColumn$td 0.01")
+    extraFields[bubbleColumn$td]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
+done
+setTable "$(pp "$WORK/bubbleColumnBurns")" turbulentDispersion \
+    '    (air in water) { type Burns; sigma 0.7; } (water in air) { type LopezDeBertodano; Ctd 0.5; }'
+setTable "$(pp "$WORK/bubbleColumnGosman")" turbulentDispersion \
+    '    (air in water) { type Gosman; sigma 0.7; } (water in air) { type constantCoefficient; Ctd 1.0; }'
 
 # The RAS tutorial's own model: mixtureKEpsilon (Behzadi et al.), one k and
 # epsilon equation for the mixture, the phases' fields from it. Linear

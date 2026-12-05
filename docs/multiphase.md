@@ -617,6 +617,26 @@ thermophysical model, one dispersed in the other
     phasePressure's. Submodels: viscosity and conductivity `Gidaspow`,
     `Lun` granular pressure, `SinclairJackson` radial distribution,
     `JohnsonJackson` friction; others are refused.
+- **Lift, wall lubrication and turbulent dispersion** (no v1912 tutorial
+  uses them), each per ordered pair and blended as the drag is (the
+  `lift`, `wallLubrication` and `turbulentDispersion` blending entries, or
+  `default`). The lift and wall-lubrication force densities `F` (with
+  `F = alpha_d Fi`, blended as `F12 (1 - f1) - F21 f2`) enter the pressure
+  corrector as the fluxes `flux(rAU1 F)` and `-flux(rAU2 F)`; turbulent
+  dispersion is a diffusivity `D` of the phase fraction (blended `D12 (1 -
+  f1) + D21 f2`) added to the particle pressure's, `interpolate(rAU_i (D +
+  pPrime_i)) snGrad(alpha1) |Sf|`.
+  - Lift `constantCoefficient` (`Cl`) and `Tomiyama` (from the Eotvos
+    number of the bubble's `d/cbrt(E)`, E from the pair's aspect ratio):
+    `Fi = Cl rho_c (Ur x curl(U_c))`, the curl from the `curl(U.<phase>)`
+    gradient scheme.
+  - Wall lubrication `Antal` (`Cw1`, `Cw2`), `Frank` (`Cwd`, `Cwc`, `p`) and
+    `Tomiyama` (v1912 reads its `D` from `Cwd`), with the wall distance and
+    normal of `wallDist` (`method meshWave; nRequired yes;` in fvSchemes).
+  - Turbulent dispersion `constantCoefficient` and `LopezDeBertodano`
+    (`Ctd`), `Burns` (`sigma`, `residualAlpha`) and `Gosman` (`sigma`), from
+    the continuous phase's `k` (and `nut`; Burns and Gosman also the pair's
+    drag), so they need a RAS or LES model in that phase.
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
@@ -624,8 +644,7 @@ thermophysical model, one dispersed in the other
 
 Refused: other phase turbulence models (other LES models, other kinetic
 theory submodels and `equilibrium on`),
-lift, wall lubrication and
-turbulent dispersion, other drag, virtual mass, heat transfer, blending
+other lift, wall-lubrication and turbulent-dispersion models, other drag, virtual mass, heat transfer, blending
 and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
 ddt schemes other than Euler, coupled patches and decomposed runs.
 
@@ -646,6 +665,10 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
+| bubbleColumnLift | as bubbleColumnLinear with constantCoefficient lift and Antal wall lubrication on the air bubbles | 0.02 | ~1.3e-8 |
+| bubbleColumnTomiyama | as bubbleColumnLinear with Tomiyama lift and Frank wall lubrication on the bubbles, constantCoefficient lift and Tomiyama wall lubrication on the water droplets | 0.02 | ~8e-9 |
+| bubbleColumnBurns | as bubbleColumnKEpsilon with Burns (air in water) and LopezDeBertodano (water in air) turbulent dispersion | 0.01 | ~8e-10 |
+| bubbleColumnGosman | as bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) turbulent dispersion | 0.01 | ~1e-9 |
 | fluidisedBedKineticTheory | RAS fluidisedBed tutorial (particles kineticTheory, air kEpsilon), linear energy, Theta solved to 1e-18 | 0.001 | ~2e-8 |
 | fluidisedBed | laminar fluidisedBed tutorial (particles with phasePressure and implicitPhasePressure, GidaspowErgunWenYu drag, no blending, interstitialInletVelocity inlet), linear energy | 0.002 | ~1.5e-7 (dgdt; the rest ~2e-8) |
 

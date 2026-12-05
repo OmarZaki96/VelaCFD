@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <sstream>
 
 #include "solver_test_util.hpp"
@@ -242,11 +244,33 @@ void testRefusesUnknownDrag() {
     CHECK(refused);
 }
 
+// An interfacial force model Vela does not have is refused by name.
+void testRefusesUnknownLift() {
+    TempDir d("euler5");
+    writeBox(d.str(), "1027", "SchillerNaumann");
+    const std::string f = d.str() + "/constant/phaseProperties";
+    std::ifstream in(f);
+    std::string s((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    in.close();
+    const std::string empty = "lift ( );";
+    s.replace(s.find(empty), empty.size(), "lift ( (air in water) { type Moraga; } );");
+    writeText(f, s);
+    std::ostringstream log;
+    bool refused = false;
+    try {
+        solvers::TwoPhaseEulerSolver s2(d.str(), log);
+    } catch (const io::UnsupportedError& e) {
+        refused = std::string(e.what()).find("Moraga") != std::string::npos;
+    }
+    CHECK(refused);
+}
+
 }  // namespace
 
 static void run() {
     testDamBreak();
     testRefusesUnknownDrag();
+    testRefusesUnknownLift();
 }
 
 VELA_TEST_MAIN(run)
