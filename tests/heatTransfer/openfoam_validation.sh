@@ -54,6 +54,10 @@
 #                        files)
 #   thermocouple2DFvDOM  the same case on a 2-D mesh (empty front and back:
 #                        12 rays in the x-y plane)
+#   circuitBoardBaffle1D buoyantSimpleFoam circuitBoardCooling with its 1D
+#                        thermal baffle (thermalBaffle1D, a heat flux in the
+#                        sheet), kEpsilon; the 3D baffle region is left out.
+#                        Its control scales the baffle's conductivity
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -120,7 +124,7 @@ tutorialCase() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=()
+declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=()
 turbFields="U p_rgh p T phi alphat nut k epsilon"
 
 c="$WORK/hotRoomSimple"
@@ -304,6 +308,29 @@ app[thermocouple2DFvDOM]=buoyantPimpleFoam
 fieldList[thermocouple2DFvDOM]="U p_rgh p T phi G ILambda_0_0 ILambda_5_0 ILambda_11_0"
 qrPatches[thermocouple2DFvDOM]="walls"
 
+# 1D thermal baffle: buoyantSimpleFoam circuitBoardCooling with its
+# thermalBaffle1D (thickness 5 mm, kappa 1, qs = 100 W/m2), made by
+# createBaffles; the tutorial's 3D baffle (a thermalBaffle region model) is
+# left out. The control scales the baffle's conductivity.
+c="$WORK/circuitBoardBaffle1D"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 20 10
+python3 - "$c/system/createBafflesDict" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('#include "./0/include/baffle3DSetup"')
+j = t.index("// ****", t.index("baffleFacesThermoBaffle3D"))
+open(p, "w").write(t[:i] + "\n}\n" + t[j:])
+PYEOF
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+rm -rf "$c/0/baffle3DRegion"
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("circuitBoardBaffle1D 20")
+app[circuitBoardBaffle1D]=buoyantSimpleFoam
+fieldList[circuitBoardBaffle1D]="U p_rgh p T phi alphat nut k epsilon"
+baffleControl[circuitBoardBaffle1D]=1
+
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
@@ -362,6 +389,10 @@ for entry in "${cases[@]}"; do
     # Must-fail control: nu (mu) x 1.001; absorptivity x 1.001 with radiation.
     if [ -n "${qrPatches[$name]:-}" ]; then
         perturbAbsorptivity "${v}_control" 1.001
+    elif [ -n "${baffleControl[$name]:-}" ]; then
+        # The baffle's conductivity (kappa of its transport sub-dictionary).
+        sed -i -E '0,/^( +kappa +)1;/s//\11.001;/' "${v}_control/0/T"
+        grep -q "kappa *1.001;" "${v}_control/0/T" || { echo "$name: baffle kappa not scaled"; exit 1; }
     else
         python3 "$pt" "${v}_control" 1.001 > /dev/null
     fi
