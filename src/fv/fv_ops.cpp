@@ -315,6 +315,20 @@ VELA_HD inline Vec3 gradColumn(const Tensor& g, int c) {
     return c == 0 ? Vec3{g.xx, g.yx, g.zx} : c == 1 ? Vec3{g.xy, g.yy, g.zy} : Vec3{g.xz, g.yz, g.zz};
 }
 
+// The correction of one face (overloads: CUDA device lambdas cannot use
+// if constexpr on their captures).
+VELA_HD inline scalar cubicFace(const scalar* vi, const Vec3* g, label o, label n, scalar w, const Vec3& Sf,
+                                scalar ms, scalar dc) {
+    return cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc);
+}
+VELA_HD inline Vec3 cubicFace(const Vec3* vi, const Tensor* g, label o, label n, scalar w, const Vec3& Sf, scalar ms,
+                              scalar dc) {
+    const Vec3 a = vi[o], b = vi[n];
+    return Vec3{cubicCorrComponent(a.x, b.x, gradColumn(g[o], 0), gradColumn(g[n], 0), w, Sf, ms, dc),
+                cubicCorrComponent(a.y, b.y, gradColumn(g[o], 1), gradColumn(g[n], 1), w, Sf, ms, dc),
+                cubicCorrComponent(a.z, b.z, gradColumn(g[o], 2), gradColumn(g[n], 2), w, Sf, ms, dc)};
+}
+
 template <class T>
 void cubicCorr(const FvView v, const T* vi, const GradType<T>* g, T* corr) {
     parallel_for(
@@ -324,19 +338,8 @@ void cubicCorr(const FvView v, const T* vi, const GradType<T>* g, T* corr) {
                 return;
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
-            const scalar w = v.m.weights[f];
             const Vec3 d = v.m.C[n] - v.m.C[o];
-            const scalar dc = scalar(1) / mag(d);
-            const Vec3 Sf = v.m.Sf[f];
-            const scalar ms = v.m.magSf[f];
-            if constexpr (std::is_same_v<T, scalar>) {
-                corr[f] = cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc);
-            } else {
-                const Vec3 a = vi[o], b = vi[n];
-                corr[f] = Vec3{cubicCorrComponent(a.x, b.x, gradColumn(g[o], 0), gradColumn(g[n], 0), w, Sf, ms, dc),
-                               cubicCorrComponent(a.y, b.y, gradColumn(g[o], 1), gradColumn(g[n], 1), w, Sf, ms, dc),
-                               cubicCorrComponent(a.z, b.z, gradColumn(g[o], 2), gradColumn(g[n], 2), w, Sf, ms, dc)};
-            }
+            corr[f] = cubicFace(vi, g, o, n, v.m.weights[f], v.m.Sf[f], v.m.magSf[f], scalar(1) / mag(d));
         });
 }
 

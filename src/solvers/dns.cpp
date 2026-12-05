@@ -9,6 +9,7 @@
 // the spectrum are computed on the host.
 #include "vela/solvers/dns.hpp"
 
+#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
@@ -101,7 +102,8 @@ namespace {
 
 WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vector<Vec3>& centres) {
     WaveNumberMesh m;
-    Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300}, corner{-1e300, -1e300, -1e300};
+    const scalar big = std::numeric_limits<scalar>::max();
+    Vec3 lo{big, big, big}, hi{-big, -big, -big}, corner{-big, -big, -big};
     for (const Vec3& p : points) {
         lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
         hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
@@ -178,7 +180,7 @@ DnsSolver::DnsSolver(const std::string& caseDir, std::ostream& log)
         const scalar sqrK = magSqr(K_.K[i]);
         if (sqrK < sqrKupper && sqrK > sqrKlower) {
             const cvec w = weinerProcess();
-            for (int c = 0; c < 3; ++c) uo_[i][c] = (scale_ * sigma_) * w[c];
+            for (int c = 0; c < 3; ++c) uo_[i][c] = double(scale_ * sigma_) * w[c];
         }
     }
     force_ = Array<Vec3>(static_cast<std::size_t>(ctx_->nCells()));
@@ -191,7 +193,7 @@ DnsSolver::cvec DnsSolver::weinerProcess() {
     double g[6];
     for (int n = 5; n >= 0; --n) g[n] = random_.gaussNormal();
     cvec w;
-    for (int c = 0; c < 3; ++c) w[c] = rootDeltaT_ * std::complex<double>(g[2 * c], g[2 * c + 1]);
+    for (int c = 0; c < 3; ++c) w[c] = double(rootDeltaT_) * std::complex<double>(g[2 * c], g[2 * c + 1]);
     return w;
 }
 
@@ -203,7 +205,7 @@ void DnsSolver::advanceForcing() {
         if (sqrK < sqrKupper && sqrK > sqrKlower) {
             ++count;
             const cvec w = weinerProcess();
-            for (int c = 0; c < 3; ++c) uo_[i][c] = (1.0 - alpha_ * deltaT_) * uo_[i][c] + (scale_ * sigma_) * w[c];
+            for (int c = 0; c < 3; ++c) uo_[i][c] = double(1.0 - alpha_ * deltaT_) * uo_[i][c] + double(scale_ * sigma_) * w[c];
         }
     }
     log_ << "    Number of forced K = " << count << "\n";
@@ -222,16 +224,16 @@ void DnsSolver::addMomentumResistance(fv::fvVectorMatrix& UEqn) {
             const scalar m = mag(k) + 1.0e-6;
             const Vec3 h{k.x / m, k.y / m, k.z / m};
             const cvec& u = uo_[i];
-            f[0][i] = h.y * u[2] - h.z * u[1];
-            f[1][i] = h.z * u[0] - h.x * u[2];
-            f[2][i] = h.x * u[1] - h.y * u[0];
+            f[0][i] = double(h.y) * u[2] - double(h.z) * u[1];
+            f[1][i] = double(h.z) * u[0] - double(h.x) * u[2];
+            f[2][i] = double(h.x) * u[1] - double(h.y) * u[0];
         }
         const scalar recRootN = 1.0 / std::sqrt(scalar(N));
         std::vector<Vec3> force(N);
         for (int c = 0; c < 3; ++c) {
             dnsTransform(f[c], K_.nn, +1);
             for (std::size_t i = 0; i < N; ++i) {
-                const std::complex<double> v = f[c][i] * recRootN;
+                const std::complex<double> v = f[c][i] * double(recRootN);
                 (c == 0 ? force[i].x : c == 1 ? force[i].y : force[i].z) = v.real() + v.imag();
             }
         }
@@ -283,7 +285,7 @@ void DnsSolver::extraWriteData(std::vector<io::FieldData>& /*data*/) const {
         for (long a = 0; a < nSub; ++a) {
             if (kmag <= ((a + 1) * dk + dk / 2.0) && kmag > ((a + 1) * dk - dk / 2.0)) {
                 const scalar dist = dk / 2.0 - std::abs((a + 1) * dk - kmag);
-                const Vec3 e{std::abs(f[0][l]), std::abs(f[1][l]), std::abs(f[2][l])};
+                const Vec3 e{scalar(std::abs(f[0][l])), scalar(std::abs(f[1][l])), scalar(std::abs(f[2][l]))};
                 y[a] += dist * magSqr(e);
                 weight[a] += dist;
             }
