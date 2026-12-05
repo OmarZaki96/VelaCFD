@@ -78,7 +78,9 @@ void checkUniform(const std::string& name, const std::string& c, const std::stri
     const auto U = s.U().internalToHost();
     const auto p = s.p().internalToHost();
     double du = 0, dp = 0;
-    for (const auto& u : U) du = std::max(du, std::abs(u.x - 1) + std::abs(u.y) + std::abs(u.z));
+    for (const auto& u : U)
+        du = std::max(du, std::abs(static_cast<double>(u.x) - 1) + std::abs(static_cast<double>(u.y)) +
+                              std::abs(static_cast<double>(u.z)));
     for (const auto& v : p) dp = std::max(dp, std::abs(static_cast<double>(v)));
     const double t = vela::test::tol(1e-9, 2e-4);
     if (!(du < t && dp < t)) std::fprintf(stderr, "%s: max |U - (1 0 0)| = %g, max |p| = %g\n", name.c_str(), du, dp);
