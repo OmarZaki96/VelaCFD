@@ -80,7 +80,8 @@ named error and exit code 2: `unsupported [fvOptions]` (option types or
 settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 `[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
 (unsupported MRF settings), `[dynamicMesh]` (a
-moving or changing mesh), `[decomposedCase]` (only `processor*`
+moving or changing mesh other than the solid-body and Laplacian motions of
+`pimpleFoam` cases, see [Moving meshes](#moving-meshes)), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
 `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
@@ -134,18 +135,119 @@ Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
 
+## Moving meshes
+
+`pimpleFoam` cases with a `constant/dynamicMeshDict` that selects
+`dynamicMotionSolverFvMesh` with the `solidBody` motion solver move their
+mesh (OpenFOAM v1912's pimpleFoam algorithm):
+
+```
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolver    solidBody;
+cellZone        rotor;          // or none: the whole mesh
+solidBodyMotionFunction  rotatingMotion;
+origin (0 0 0); axis (0 0 1); omega 6.2832;
+```
+
+Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
+(`velocity`) and `oscillatingLinearMotion` (`amplitude`, `omega`); the
+coefficients may sit in a `<function>Coeffs` sub-dictionary.
+
+Each time step, at the first outer corrector (every one with
+`moveMeshOuterCorrectors yes`), the points of the zone's cells are moved
+rigidly from their initial positions to those of the new time. The face
+and cell geometry, the `cyclicAMI` weights (on curved sliding interfaces
+too) and the matrix addressing are rebuilt, and each face's swept volume
+over the step gives the mesh flux `meshPhi`. With `correctPhi` (default on)
+the flux becomes that of the mesh-face velocity `Uf` through the moved
+faces, made divergence free by a `pcorr` Laplacian (solver settings
+`pcorr`), and then relative to the mesh motion. `ddt` uses the old cell
+volumes, the pressure equation's flux correction uses `Uf`'s old time level
+and, after each pressure correction, `Uf` takes its normal part from the new
+flux (`fvc::correctUf`). `movingWallVelocity` walls move with the mesh.
+The moved points are bit-identical to OpenFOAM's (the rotation is built
+from the same quaternion).
+
+The `velocityComponentLaplacian` motion solver moves the points with one
+velocity component found from a Laplace equation on the current mesh:
+
+```
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolver    velocityComponentLaplacian;
+component       x;
+diffusivity     directional (1 200 0);   // or uniform
+```
+
+Each move solves `laplacian(diffusivity, cellMotionUx) = 0` (scheme
+`laplacian(diffusivity,cellMotionU)`, solver `cellMotionUx`, or
+`cellMotionUxFinal` when the move falls in the final outer corrector). Its
+fixed patches take the average of the point values of `0/pointMotionUx`
+(`fixedValue`, `uniformFixedValue`); `slip` and the other point patches
+leave it free. The directional diffusivity of a face is `n & (d * n)` for
+its unit normal `n`. The solution is interpolated to the points with
+inverse-distance weights (cell centres for internal points, boundary-face
+centres for points on non-empty patches), the fixed point values are
+applied and the points move by `deltaT` times the point velocity. Wedge
+and planar two-dimensional meshes keep their points on the wedge or empty
+planes (OpenFOAM's `twoDPointCorrector`), and the wedge patch transforms
+follow the moved points. `cellMotionUx`, `pointMotionUx` and `Uf` are
+written with the other fields.
+
+`displacementLaplacian` solves `laplacian(diffusivity, cellDisplacement) = 0`
+(scheme `laplacian(diffusivity,cellDisplacement)`, solver
+`cellDisplacement`) with the fixed values of `0/pointDisplacement`,
+interpolates it to the points the same way, applies the fixed values and
+the point constraints (slip patches: no displacement along the point
+normal; wedge, symmetryPlane and empty patches: none along the patch
+normal; points on two or three such patches keep only the line or no
+displacement), and puts the points at their initial positions plus the
+displacement:
+
+```
+motionSolver    displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
+```
+
+Diffusivities: `uniform`, `directional (dx dy dz)` and
+`inverseDistance (patches)`, one over the meshWave distance to the listed
+patches (exact near the patches, interpolated linearly to the faces; the
+patches' own faces get 1/SMALL, which makes the solver's normalised
+residual tiny from the first iteration, in OpenFOAM too, so give the
+`cellDisplacement` solver a `minIter` when the motion matters). A restart
+from a later time, `moveMeshOuterCorrectors`, `frozenPointsZone` and
+`fvOptions` are refused with the Laplacian solvers for now.
+
+Turbulence: `kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and
+`kOmegaSST` follow the mesh: the wall-function near-wall distances and the
+wall distance are recomputed after each move, and `divU` in the k and
+epsilon sources uses the absolute flux. The other models (low-Re, LES,
+DES, SAS, Spalart-Allmaras, transition) are refused on a moving mesh for now.
+
+The moved points are written to `<time>/polyMesh/points` and the mesh flux
+to `<time>/meshPhi`.
+
+Not yet: the turbulence models listed above as refused,
+the other mesh-motion solvers and diffusivities, coupled patches with the
+Laplacian solvers, other motion
+functions, time-varying `omega`, `backward` and `CrankNicolson`
+time schemes, MRF zones, `cyclicACMI` patches and decomposed runs on a moving
+mesh, restarting from a written `Uf`, and moving meshes in solvers other than
+`pimpleFoam` (each refused with `[dynamicMesh]`).
+
 ## Turbulence models
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
 kEpsilon, buoyantKEpsilon (driftFluxFoam), RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
-kOmegaSSTSAS, kOmegaSSTLM or SpalartAllmaras; or
-`simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn,
+kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, or the Reynolds-stress models
+LRR and SSG; or
+`simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
+dynamicLagrangian, DeardorffDiffStress,
 SpalartAllmarasDES, SpalartAllmarasDDES, SpalartAllmarasIDDES, kOmegaSSTDES,
 kOmegaSSTDDES or kOmegaSSTIDDES. `<model>Coeffs`
 overrides the coefficients. The model's fields are read from the start time
-(`nut`, `k`, `epsilon`, `omega` or `nuTilda`) with their boundary conditions
-and written at output times.
+(`nut`, `k`, `epsilon`, `omega`, `nuTilda` or `R`) with their boundary
+conditions and written at output times.
 
 **kEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
 `kEpsilon::correct()`: G = nut (grad(U) && dev(twoSymm(grad(U)))), the
@@ -260,6 +362,34 @@ sigmaNut 0.66666, kappa 0.41, Cb1 0.1355, Cb2 0.622, Cw2 0.3, Cw3 2, Cv1
 7.1, Cs 0.3. The model defines no k, so `nutkWallFunction` gives nut_w = 0, as
 in OpenFOAM; use `nutUSpaldingWallFunction` or `nutLowReWallFunction`.
 
+**LRR and SSG** (`src/models/reynolds_stress.cpp`) follow OpenFOAM v1912
+`ReynoldsStress`, `LRR` (Launder, Reece and Rodi) and `SSG` (Speziale, Sarkar
+and Gatski). The Reynolds stress R (`volSymmTensorField`, read from the start
+time with `kqRWallFunction` on walls) and epsilon are solved; k = tr(R)/2 is
+written. Production P = -twoSymm(R & grad U), G = |tr P|/2; epsilon has
+the source Ceps1 G epsilon/k, destruction Ceps2 epsilon/k and the anisotropic
+diffusivity Ceps (k/epsilon) R + nu I (tensor `gaussLaplacian`: the
+face-normal part implicit, the tangential part explicit), with
+`epsilonWallFunction`. P is limited by G in wall cells, the R equation uses
+the diffusivity Cs (k/epsilon) R + nu I, and LRR adds the Gibson-Launder wall
+reflection (`wallReflection`, default on, with the wall distance and
+normals). After the solve the normal stresses are bounded at kMin, nut =
+Cmu k^2/epsilon with the nut wall functions, and R on walls is set to
+-2 nut_w dev(symm(n snGrad U)). The momentum equation gets laplacian(nut, U)
++ div(R) - div(nu dev2(T(grad U))) explicitly and -laplacian(nuEff, U)
+implicitly; `divSchemes` `div(R)` and `div((nu*dev2(T(grad(U)))))` must be
+`Gauss linear`. A `couplingFactor` cf (0 to 1) moves cf nut grad U from the
+explicit laplacian into the divergence term (`div(devRhoReff)`). LRR coefficients Cmu 0.09,
+C1 1.8, C2 0.6, Ceps1 1.44, Ceps2 1.92, Cs 0.25, Ceps 0.15, kappa 0.41,
+Cref1 0.5, Cref2 0.3; SSG Cmu 0.09, C1 3.4, C1s 1.8, C2 4.2, C3 0.8, C3s
+1.3, C4 1.25, C5 0.4, Ceps1 1.44, Ceps2 1.92, Cs 0.25, Ceps 0.15.
+Limited schemes (`limitedLinear`, ...) limit R on tr(R), as OpenFOAM's
+`limitFuncs::magSqr` does for tensors. VelaCFD's `smoothSolver` uses
+multi-colour Gauss-Seidel: on an R matrix that is not diagonally dominant
+(limited convection without relaxation in a transient run) it can diverge
+where OpenFOAM's sequential sweep still converges; use relaxation or
+upwind for R there.
+
 **LES** (`src/models/les.cpp`) follows OpenFOAM v1912 `LESeddyViscosity`
 (Ce 1.048) and its models:
 
@@ -270,6 +400,28 @@ in OpenFOAM; use `nutUSpaldingWallFunction` or `nutLowReWallFunction`.
   gradient, Ck 0.094, Cw 0.325.
 - `kEqn`: the subgrid k equation with production G, dissipation Ce
   k^1.5/delta and diffusivity nut + nu; nut = Ck sqrt(k) delta.
+- `dynamicKEqn`: kEqn with Ck and Ce computed in every cell and time step
+  from the resolved field (Kim and Menon): KK = (filter(|U|^2) -
+  |filter(U)|^2)/2, Ck from LL = dev(filter(UU) - filter(U)filter(U)) and
+  MM = -2 delta sqrt(KK) filter(D), Ce from the filtered dissipation, both
+  clipped at 0. `filter simple` (the face-area weighted mean of the face
+  values over the cell's faces) is the only test filter so far; `laplace`
+  and `anisotropic` are refused, as are meshes with coupled patches. The
+  filters run as cell gathers on the device; their boundary values follow
+  OpenFOAM's (see the source for the rule), which matters next to walls and
+  inlets.
+- `dynamicLagrangian` (Meneveau, Lund and Cabot): flm and fmm, read from the
+  start time, are Lagrangian averages of L && M and M && M, transported by
+  ddt + div(phi) with relaxation rate (flm fmm)^(1/8)/(theta delta), theta
+  1.5; flm is bounded at 0. nut = flm/fmm delta^2 |dev(symm(grad U))|.
+  Same filter support as dynamicKEqn.
+- `DeardorffDiffStress` (Reynolds-stress LES, `src/models/reynolds_stress.cpp`):
+  the subgrid stress R (read from the start time) is transported with
+  diffusivity nu I + Cs (k/epsilon) R, return to isotropy Cm sqrt(k)/delta,
+  production P + 4/5 k symm(grad U) and dissipation (2/3)(1 - Cm/Ce) epsilon
+  I, with k = tr(R)/2 and epsilon = Ce k^1.5/delta; nut = Ck sqrt(k) delta.
+  The momentum stress term is that of LRR and SSG. Coefficients Ck 0.094,
+  Cm 4.13, Ce 1.05, Cs 0.25.
 
 The filter width `delta` is a property of the mesh, computed once on the
 host: `cubeRootVol` (deltaCoeff V^(1/3); on 2-D meshes deltaCoeff sqrt(V/
@@ -488,10 +640,19 @@ in solver iteration paths do not hide discretisation differences:
 | 5° wedge pipe, simpleFoam, laminar | wedge patches, fixedMean outlet pressure; 30 iterations | fields agree to about 1e-11 |
 | T3A flat plate, simpleFoam, kOmegaSSTLM | tutorial, 10 iterations, PCG p at 1e-15 | fields (with ReThetat and gammaInt) agree to about 4e-9 |
 | pitzDaily LES, pisoFoam | Smagorinsky and kEqn with vanDriest, WALE with smooth, Smagorinsky with maxDeltaxyzCubeRoot; 20 steps from the kEqn start | identical time steps; fields agree to about 6e-10 |
+| pitzDaily LES, pisoFoam | dynamicKEqn (the tutorial's model, simple filter) with cubeRootVol, Prandtl and vanDriest; 20 steps from the kEqn start | identical time steps; fields agree to about 3e-10 |
+| pitzDaily LES, pisoFoam | dynamicLagrangian from a 20-step dynamicLagrangian start: 1 step (all fields) and 20 steps (U, p, phi) | 1 step: about 1e-8 (nut), 1e-11 (others); 20 steps: about 1e-6 (round-off in flm near 0 is amplified by (flm fmm)^(1/8)) |
+| pitzDaily, simpleFoam, LRR and SSG | R = 2/3 k I from the k-epsilon non-uniform start, limitedLinear for R, LRR with wall reflection, and LRR with couplingFactor 0.5; 10 iterations | fields agree to about 1e-9 |
+| pitzDaily, pimpleFoam, LRR | the LRR start with the pimpleFoam tutorial settings, upwind R; 11 steps | identical time steps; fields agree to about 1e-9 |
+| pitzDaily LES, pisoFoam | DeardorffDiffStress from the kEqn start (R = 2/3 k I, R = 0 on walls), limitedLinear R, cubeRootVol and vanDriest; 20 steps | identical time steps; fields agree to about 3e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasIDDES and kOmegaSSTIDDES with IDDESDelta; 20 steps from a 20-step DES start | identical time steps; fields agree to about 5e-10 |
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
+| mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
+| movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
+| movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
+| mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations, a developed and non-uniform state. On a uniform field the
@@ -585,6 +746,8 @@ To see where the time goes, set `VELA_PROFILE`:
   both codes (the right-hand side is ~1e-18), so it differs between them.
 - fvOptions and MRF: see [fv-options.md](fv-options.md).
 - Not yet implemented: other turbulence models, LES,
-  moving meshes, decomposed (multi-GPU) cases. Function objects: see
+  mesh motion other than solid-body, velocityComponentLaplacian and
+  displacementLaplacian (see [Moving meshes](#moving-meshes)),
+  decomposed (multi-GPU) cases. Function objects: see
   [function-objects.md](function-objects.md). See the
   [roadmap](roadmap.md).

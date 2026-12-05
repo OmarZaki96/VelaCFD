@@ -29,6 +29,15 @@ MeshGeometry computeGeometry(const PolyMesh& mesh);
 // Centre and area vector of one face (computeGeometry's face part).
 void faceCentreAndArea(const PolyMesh& mesh, label face, Vec3& centre, Vec3& area);
 
+// Volume swept by each face of `mesh` when its points move linearly from
+// oldPoints to newPoints (the mesh's own points are not used). Positive
+// when the face moves along its normal. Each face is fanned into triangles
+// around its vertex average, and each triangle's swept volume is exact for
+// linear vertex motion, so a rigid motion gives every closed cell a total
+// of zero to round-off.
+std::vector<scalar> faceSweptVolumes(const PolyMesh& mesh, const std::vector<Vec3>& oldPoints,
+                                     const std::vector<Vec3>& newPoints);
+
 // The face-area factors of the cyclicACMI patches (mask, from the overlap
 // with the neighbour patch) and of their nonOverlapPatch faces (1 - mask),
 // from the unscaled face geometry; empty without cyclicACMI patches.

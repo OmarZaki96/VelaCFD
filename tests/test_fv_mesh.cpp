@@ -5,11 +5,13 @@
 // the cell-gather addressing. For a linear field on a uniform mesh the result
 // must be exact, which exercises owner/neighbour, Sf, weights, V and the
 // cellFaces CSR end to end on the active backend.
+#include <cmath>
 #include <vector>
 
 #include "test_util.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/mesh/box_mesh.hpp"
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 
 using namespace vela;
@@ -75,4 +77,77 @@ static void run() {
     CHECK_NEAR(vol, 1.0 * 0.7 * 0.3, tol(1e-13, 1e-5));
 }
 
-VELA_TEST_MAIN(run)
+// FvMesh::movePoints: swept volumes and the space conservation law (the
+// swept volumes of each cell's faces add up to its change of volume).
+static void moving() {
+    const PolyMesh poly = makeBoxMesh(4, 3, 2, {1.0, 0.6, 0.4});
+    FvMesh mesh(poly);
+    CHECK(!mesh.moving());
+    const std::vector<scalar> V0 = mesh.hostGeometry().cellVolumes;
+    auto cellSums = [&](const FvMesh& m) {
+        const std::vector<scalar> sv = m.sweptVolumes().toHost();
+        std::vector<scalar> s(static_cast<std::size_t>(poly.nCells), 0);
+        for (label f = 0; f < poly.nFaces(); ++f) {
+            s[poly.owner[f]] += sv[f];
+            if (f < poly.nInternalFaces()) s[poly.neighbour[f]] -= sv[f];
+        }
+        return s;
+    };
+
+    // Translation by (0.1, 0.05, 0): every cell keeps its volume; a face
+    // normal to x sweeps its area times 0.1.
+    PolyMesh moved = poly;
+    for (Vec3& x : moved.points) x += Vec3{0.1, 0.05, 0};
+    mesh.movePoints(moved, poly.points);
+    CHECK(mesh.moving());
+    {
+        const std::vector<scalar> s = cellSums(mesh);
+        for (label c = 0; c < poly.nCells; ++c) CHECK(std::abs(s[c]) < tol(1e-16, 1e-7));
+        const std::vector<scalar> sv = mesh.sweptVolumes().toHost();
+        const MeshGeometry& g = mesh.hostGeometry();
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            const Vec3 S = g.faceAreas[f];
+            CHECK_NEAR(sv[f], dot(S, Vec3{0.1, 0.05, 0}), tol(1e-16, 1e-7));
+        }
+        // V0 holds the volumes before the move.
+        const FvMeshView v = mesh.view();
+        std::vector<scalar> v0(static_cast<std::size_t>(v.nCells));
+        mem::copyBackendToHost(v0.data(), v.V0, sizeof(scalar) * v0.size());
+        for (label c = 0; c < v.nCells; ++c) CHECK(v0[c] == V0[c]);
+    }
+
+    // Stretch in x by 1.25 from the moved mesh: each cell's swept volumes
+    // add up to its new volume minus its old one.
+    PolyMesh stretched = moved;
+    for (Vec3& x : stretched.points) x.x *= 1.25;
+    const std::vector<scalar> before = mesh.hostGeometry().cellVolumes;
+    mesh.movePoints(stretched, moved.points);
+    {
+        const std::vector<scalar> s = cellSums(mesh);
+        const std::vector<scalar>& after = mesh.hostGeometry().cellVolumes;
+        for (label c = 0; c < poly.nCells; ++c) CHECK_NEAR(s[c], after[c] - before[c], tol(1e-16, 1e-7));
+    }
+
+    // A rotation about an oblique axis: volumes kept, closed cells sweep
+    // nothing in total.
+    PolyMesh turned = poly;
+    const Tensor R = rotationAbout(Vec3{0.3, 0.4, 1.0}, scalar(0.2));
+    for (Vec3& x : turned.points) x = dot(R, x - Vec3{0.5, 0.3, 0.2}) + Vec3{0.5, 0.3, 0.2};
+    FvMesh m2(poly);
+    m2.movePoints(turned, poly.points);
+    {
+        const std::vector<scalar> s = cellSums(m2);
+        const std::vector<scalar>& after = m2.hostGeometry().cellVolumes;
+        for (label c = 0; c < poly.nCells; ++c) {
+            CHECK(std::abs(s[c]) < tol(1e-15, 1e-7));
+            CHECK_NEAR(after[c], V0[c], tol(1e-15, 1e-7));
+        }
+    }
+}
+
+static void all() {
+    run();
+    moving();
+}
+
+VELA_TEST_MAIN(all)

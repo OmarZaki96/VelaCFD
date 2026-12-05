@@ -47,6 +47,7 @@ VELA_HD inline void scaleGradCmpt(Tensor& g, int j, scalar s) {
     g[3 + j] *= s;
     g[6 + j] *= s;
 }
+VELA_HD inline void scaleGradCmpt(SymmTensorGrad& g, int j, scalar s) { g.c[j] *= s; }
 
 // ------------------------------------------------------- interpolation
 template <class T>
@@ -295,13 +296,18 @@ void linearUpwindVCorr(const FvView v, const scalar* phi, const Vec3* vi, const 
         });
 }
 
-void magSqrField(const volVectorField& U, volScalarField& out) {
-    const Vec3* ui = U.internal().data();
-    const Vec3* ub = U.boundary().data();
+// OpenFOAM limitFuncs::magSqr: magSqr for vectors, the trace for tensors.
+VELA_HD inline scalar limitFunc(const Vec3& v) { return magSqr(v); }
+VELA_HD inline scalar limitFunc(const SymmTensor& t) { return tr(t); }
+
+template <class T>
+void magSqrField(const VolField<T>& U, volScalarField& out) {
+    const T* ui = U.internal().data();
+    const T* ub = U.boundary().data();
     scalar* oi = out.internal().data();
     scalar* ob = out.boundary().data();
-    parallel_for(U.internal().size(), VELA_LAMBDA(label i) { oi[i] = magSqr(ui[i]); });
-    parallel_for(U.boundary().size(), VELA_LAMBDA(label i) { ob[i] = magSqr(ub[i]); });
+    parallel_for(U.internal().size(), VELA_LAMBDA(label i) { oi[i] = limitFunc(ui[i]); });
+    parallel_for(U.boundary().size(), VELA_LAMBDA(label i) { ob[i] = limitFunc(ub[i]); });
 }
 
 // Weights (and optional explicit correction) of a convection scheme.
@@ -345,20 +351,26 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         const auto gp = fvc::gradShared(vf, gs);
         const auto& g = *gp;
         tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
-    } else if constexpr (std::is_same_v<T, Vec3>) {
-        if (s.vectorLimiter) {
-            const auto gp = fvc::gradShared(vf, gs);
-            const auto& g = *gp;
-            tvdWeightsVector(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
-        } else {
-            // OpenFOAM limits vector fields on magSqr(U) by default.
-            auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
-            magSqrField(vf, l);
-            const auto g = fvc::grad(l, gs);
-            tvdWeightsScalar(v, pphi, l.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
+    } else if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) {
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (s.vectorLimiter) {
+                const auto gp = fvc::gradShared(vf, gs);
+                const auto& g = *gp;
+                tvdWeightsVector(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
+                return;
+            }
+        } else if (s.vectorLimiter) {
+            throw std::runtime_error("vector-limited (V) schemes apply to vector fields only (field " + vf.name() +
+                                     ")");
         }
+        // OpenFOAM limits vector fields on magSqr(vf) and tensor fields on
+        // tr(vf) by default (limitFuncs::magSqr).
+        auto l = derivedField<scalar>(ctx, "magSqr(" + vf.name() + ")");
+        magSqrField(vf, l);
+        const auto g = fvc::grad(l, gs);
+        tvdWeightsScalar(v, pphi, l.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
     } else {
-        throw std::runtime_error("TVD schemes are implemented for scalar and vector fields");
+        throw std::runtime_error("TVD schemes are implemented for scalar, vector and symmTensor fields");
     }
 }
 
@@ -527,7 +539,7 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
 // --------------------------------------------------- implicit kernels
 template <class T>
 FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const LaplacianScheme& s,
-                              const GradScheme& gs) {
+                              const GradScheme& gs, const Array<T>* extraFlux = nullptr) {
     psi.updateGhosts();
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
@@ -561,16 +573,55 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
     }
 
     auto corr = snGradCorrection(psi, s.snGrad, gs);
-    if (corr) {
+    if (corr || extraFlux) {
         Array<T>& ffc = M.faceFluxCorrection();
         T* pf = ffc.data();
-        const T* pc = corr->data();
+        const T* pc = corr ? corr->data() : nullptr;
+        const T* pe = extraFlux ? extraFlux->data() : nullptr;
         const scalar* pg = gms.data();
-        parallel_for(v.nActiveFaces, VELA_LAMBDA(label f) { pf[f] = pg[f] * pc[f]; });
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                if (pe && pc) {
+                    pf[f] = pe[f] + pg[f] * pc[f];
+                } else if (pe) {
+                    pf[f] = pe[f];
+                } else {
+                    pf[f] = pg[f] * pc[f];
+                }
+            });
         // source -= V * div(faceFluxCorrection)
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
     return M;
+}
+
+// Sf & gamma_f & n (implicit part) and (Sf & gamma_f) - that n (tangential
+// part) per face.
+void anisotropicGammaKernel(const FvView v, const SymmTensor* gf, scalar* gms, Vec3* corrV) {
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            const Vec3 Sn = v.m.Sf[f] / v.m.magSf[f];
+            const Vec3 SfGamma = dot(v.m.Sf[f], gf[f]);
+            const scalar s = dot(SfGamma, Sn);
+            gms[f] = s;
+            corrV[f] = SfGamma - s * Sn;
+        });
+}
+
+// corrV & grad(psi)_f with the gradient linearly interpolated (boundary
+// faces: the gradient's boundary value).
+template <class T>
+void tangentialFluxKernel(const FvView v, const Vec3* corrV, const GradType<T>* gi, const GradType<T>* gb, T* out) {
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                const GradType<T> g = w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]];
+                out[f] = dotGrad(corrV[f], g);
+            } else {
+                out[f] = dotGrad(corrV[f], gb[f - v.m.nInternalFaces]);
+            }
+        });
 }
 
 }  // namespace
@@ -838,6 +889,24 @@ FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const Lapla
 }
 
 template <class T>
+FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& s,
+                      const GradScheme& gs) {
+    gamma.updateGhosts();
+    psi.updateGhosts();
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    Array<SymmTensor> gf(ctx.nFaces());
+    interpLinear(v, gamma.internal().data(), gamma.boundary().data(), gf.data());
+    Array<scalar> gms(ctx.nFaces());
+    Array<Vec3> corrV(ctx.nFaces());
+    anisotropicGammaKernel(v, gf.data(), gms.data(), corrV.data());
+    const auto g = fvc::grad(psi, gs);
+    Array<T> flux(ctx.nFaces());
+    tangentialFluxKernel<T>(v, corrV.data(), g.internal().data(), g.boundary().data(), flux.data());
+    return laplacianImplicit(gms, psi, s, gs, &flux);
+}
+
+template <class T>
 FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& s, const GradScheme& gs) {
     psi.updateGhosts();
     const FvContext& ctx = psi.context();
@@ -1007,6 +1076,10 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
                                          "and rhoPimpleFoam cases so far");
     }
     if (psi.nOldTimes() < 1) throw std::runtime_error("ddt(" + psi.name() + "): no old-time level stored");
+    if (psi.context().mesh().moving() &&
+        (s.kind != DdtScheme::Kind::Euler || rDeltaT)) {
+        io::refuse("dynamicMesh", "ddt(" + psi.name() + "): only the Euler scheme is supported on a moving mesh so far");
+    }
     const FvView v = psi.context().view();
     scalar* d = M.ldu().diag().data();
     T* src = M.source().data();
@@ -1048,11 +1121,12 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
                 src[i] = Vr * (c0 * o[i] - c00 * oo[i]);
             });
     } else {
+        // Moving mesh: the old value fills the old volume (V0 is V on a
+        // static mesh).
         parallel_for(
             v.m.nCells, VELA_LAMBDA(label i) {
-                const scalar Vr = rDt * v.m.V[i];
-                d[i] = Vr;
-                src[i] = Vr * o[i];
+                d[i] = rDt * v.m.V[i];
+                src[i] = (rDt * v.m.V0[i]) * o[i];
             });
     }
     return M;
@@ -1081,6 +1155,8 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
                                            const GradScheme&);                                                       \
     template FvMatrix<T> fvm::laplacian<T>(const volScalarField&, VolField<T>&, const LaplacianScheme&,              \
                                            const GradScheme&);                                                       \
+    template FvMatrix<T> fvm::laplacian<T>(const VolField<SymmTensor>&, VolField<T>&, const LaplacianScheme&,         \
+                                           const GradScheme&);                                                       \
     template FvMatrix<T> fvm::div<T>(const surfaceScalarField&, VolField<T>&, const DivScheme&, const GradScheme&);  \
     template FvMatrix<T> fvm::Sp<T>(scalar, VolField<T>&);                                                           \
     template FvMatrix<T> fvm::Sp<T>(const Array<scalar>&, VolField<T>&);                                             \
@@ -1091,6 +1167,7 @@ FvMatrix<T> ddt(VolField<T>& psi, scalar dt, const DdtScheme& s, scalar dt0) {
 
 VELA_FV_INSTANTIATE(scalar)
 VELA_FV_INSTANTIATE(Vec3)
+VELA_FV_INSTANTIATE(SymmTensor)
 #undef VELA_FV_INSTANTIATE
 
 }  // namespace vela::fv

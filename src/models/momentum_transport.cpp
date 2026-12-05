@@ -200,6 +200,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "LRR") {
+        return std::make_unique<LRR>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "SSG") {
+        return std::make_unique<SSG>(mc, props.coeffs);
+    }
     if (props.simulationType == "LES" && props.model == "Smagorinsky") {
         return std::make_unique<Smagorinsky>(mc, props);
     }
@@ -208,6 +214,15 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "LES" && props.model == "kEqn") {
         return std::make_unique<KEqn>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "dynamicKEqn") {
+        return std::make_unique<DynamicKEqn>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "DeardorffDiffStress") {
+        return std::make_unique<DeardorffDiffStress>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "dynamicLagrangian") {
+        return std::make_unique<DynamicLagrangian>(mc, props);
     }
     if (props.simulationType == "LES" && (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES" ||
                                           props.model == "SpalartAllmarasIDDES")) {
@@ -236,9 +251,14 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS v2f",
             "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",
+            "RAS LRR",
+            "RAS SSG",
             "LES Smagorinsky",
             "LES WALE",
             "LES kEqn",
+            "LES dynamicKEqn",
+            "LES dynamicLagrangian",
+            "LES DeardorffDiffStress",
             "LES SpalartAllmarasDES",
             "LES SpalartAllmarasDDES",
             "LES SpalartAllmarasIDDES",

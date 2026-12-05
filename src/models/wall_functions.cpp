@@ -551,6 +551,11 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     return d;
 }
 
+void EddyViscosity::meshMoved() {
+    if (wall_.y.size() == 0) return;
+    wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+}
+
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
                       const std::vector<bool>& wallFunctionPatch) {
     WallData w;
