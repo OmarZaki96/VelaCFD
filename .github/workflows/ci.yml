@@ -41,7 +41,9 @@ jobs:
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_SINGLE_PRECISION=$SP \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
       - name: Build
-        run: cmake --build build -j
+        # One job per core: an unbounded -j runs every compile at once and
+        # can exhaust the runner's memory (the runner then stops responding).
+        run: cmake --build build -j "$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
 
