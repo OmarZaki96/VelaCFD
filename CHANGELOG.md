@@ -649,6 +649,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
+  `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
+  read unset wall values in their first evaluation; they now start from
+  OpenFOAM's constructed value (the cell value plus the stored gradient).
+  Volume fields' boundary values start at zero. The interFoam
+  capillaryRiseDynamic gate runs with 4 OpenMP threads, since its
+  noise-decided contact angle makes the result depend on the order of the
+  parallel sums.
 - `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
   the front and the back plane: the points are held in the plane of their
   own faces (the patch's mean normal was zero and the points became NaN).
