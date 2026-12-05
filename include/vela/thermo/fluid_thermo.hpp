@@ -192,6 +192,12 @@ struct ThermoSettings {
     ThermoProperties props;
     bool dpdt = true;     // include dp/dt in the enthalpy equation
     bool updateT = true;  // OpenFOAM updateT (T owned by the thermo)
+    // heSolidThermo with transport constAnIso: the conductivity tensor in
+    // global axes, R diag(kappa) R^T with R the coordinateSystem's axes;
+    // props.kappa0 then holds |kappa| (the scalar kappa of the boundary
+    // conditions, as v1912).
+    bool anisotropic = false;
+    SymmTensor kappaTensor;
     std::string file;
     io::Dictionary dict;
 };

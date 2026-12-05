@@ -33,6 +33,73 @@ const std::vector<io::UnreadRule> thermoRules = {
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
 
+// constAnIso: kappa (k1 k2 k3) along the axes e1, e2, e3 of the file's
+// cartesian coordinateSystem; returns sum k_i e_i e_i^T in global axes.
+// The rotation is given by two orthogonal axes (rotation or
+// coordinateRotation, type axes or axesRotation) or is none.
+SymmTensor anisotropicKappa(const io::Dictionary& d, const Vec3& k, const std::string& file) {
+    const auto refuse = [&](const std::string& what) {
+        io::refuse("thermophysicalProperties", file + ": constAnIso " + what);
+    };
+    if (!d.isDict("coordinateSystem"))
+        throw std::runtime_error(file + ": transport constAnIso needs a coordinateSystem dictionary");
+    const io::Dictionary& cs = d.subDict("coordinateSystem");
+    const std::string type = cs.getOrDefault<std::string>("type", "cartesian");
+    if (type != "cartesian") refuse("coordinateSystem type " + type + " (cartesian is supported)");
+    if (cs.found("origin")) cs.findEntry("origin")->markUsed();  // a translation: no effect on kappa
+    Vec3 e[3] = {Vec3{1, 0, 0}, Vec3{0, 1, 0}, Vec3{0, 0, 1}};
+    const io::Dictionary* rd = cs.isDict("rotation")             ? &cs.subDict("rotation")
+                               : cs.isDict("coordinateRotation") ? &cs.subDict("coordinateRotation")
+                                                                 : nullptr;
+    const io::Dictionary& axes = rd ? *rd : cs;
+    if (rd) {
+        const std::string rt = rd->getOrDefault<std::string>("type", "axes");
+        if (rt == "none") return SymmTensor(k.x, 0, 0, k.y, 0, k.z);
+        if (rt != "axes" && rt != "axesRotation")
+            refuse("rotation type " + rt + " (axes, axesRotation and none are supported)");
+    }
+    const bool h1 = axes.found("e1"), h2 = axes.found("e2"), h3 = axes.found("e3");
+    if (h1 + h2 + h3 == 0 && !rd) return SymmTensor(k.x, 0, 0, k.y, 0, k.z);
+    if (h1 + h2 + h3 != 2) refuse("rotation: give exactly two of e1, e2, e3");
+    const auto unit = [&](const char* key) {
+        const Vec3 v = axes.get<Vec3>(key);
+        const scalar m = mag(v);
+        if (!(m > 0)) throw std::runtime_error(file + ": coordinate axis " + key + " is zero");
+        return v / m;
+    };
+    const auto cross = [](const Vec3& a, const Vec3& b) {
+        return Vec3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x};
+    };
+    Vec3 a, b;
+    if (h1 && h3) {
+        a = unit("e1");
+        b = unit("e3");
+        e[0] = a, e[2] = b, e[1] = cross(b, a);
+    } else if (h1 && h2) {
+        a = unit("e1");
+        b = unit("e2");
+        e[0] = a, e[1] = b, e[2] = cross(a, b);
+    } else {
+        a = unit("e2");
+        b = unit("e3");
+        e[1] = a, e[2] = b, e[0] = cross(a, b);
+    }
+    const scalar ab = a.x * b.x + a.y * b.y + a.z * b.z;
+    if (ab > scalar(1e-9) || ab < scalar(-1e-9)) refuse("rotation: axes that are not orthogonal");
+    const scalar kk[3] = {k.x, k.y, k.z};
+    SymmTensor K;
+    for (int i = 0; i < 3; ++i) {
+        const Vec3& v = e[i];
+        K.xx += kk[i] * v.x * v.x;
+        K.xy += kk[i] * v.x * v.y;
+        K.xz += kk[i] * v.x * v.z;
+        K.yy += kk[i] * v.y * v.y;
+        K.yz += kk[i] * v.y * v.z;
+        K.zz += kk[i] * v.z * v.z;
+    }
+    return K;
+}
+
 }  // namespace
 
 ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
@@ -66,7 +133,8 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
     if (solid) {
         // Isotropic solid with constant properties (the multi-region
         // tutorials' form).
-        if (transport != "constIso") refuseModel("transport", transport, "constIso for heSolidThermo");
+        if (transport != "constIso" && transport != "constAnIso")
+            refuseModel("transport", transport, "constIso, constAnIso for heSolidThermo");
         if (word(tt, "thermo") != "hConst") refuseModel("thermo", word(tt, "thermo"), "hConst for heSolidThermo");
         if (word(tt, "equationOfState") != "rhoConst")
             refuseModel("equationOfState", word(tt, "equationOfState"), "rhoConst for heSolidThermo");
@@ -134,7 +202,13 @@ ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string
         p.Hf = static_cast<scalar>(td.get<double>("Hf"));
     }
     const io::Dictionary& tr = mix.subDict("transport");
-    if (solid) {
+    if (solid && transport == "constAnIso") {
+        p.transport = ThermoProperties::constIso;
+        const Vec3 k = tr.get<Vec3>("kappa");
+        p.kappa0 = mag(k);
+        s.anisotropic = true;
+        s.kappaTensor = anisotropicKappa(s.dict, k, s.file);
+    } else if (solid) {
         p.transport = ThermoProperties::constIso;
         p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
     } else if (transport == "const") {
