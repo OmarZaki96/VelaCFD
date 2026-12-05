@@ -361,7 +361,23 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
 
     // Function objects are read (and unknown types reported) by
     // functionObjects::FunctionObjectList when the time loop starts.
-    notices().ignored(control, "libs", "OpenFOAM libraries cannot be loaded; VelaCFD has its own implementations");
+    // libs: nothing to load. Libraries whose models VelaCFD implements
+    // itself (and refuses by name where it does not) are accepted quietly.
+    if (const Entry* e = control.findEntry("libs", false, false)) {
+        bool allKnown = true;
+        for (const Token& t : e->stream()) {
+            if (t.type == Token::Type::Punctuation) continue;
+            std::string lib = t.text;
+            if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
+            if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
+            if (lib != "thermalBaffleModels") allKnown = false;
+        }
+        if (allKnown)
+            e->markUsed();
+        else
+            notices().ignored(control, "libs",
+                              "OpenFOAM libraries cannot be loaded; VelaCFD has its own implementations");
+    }
 }
 
 }  // namespace vela::io

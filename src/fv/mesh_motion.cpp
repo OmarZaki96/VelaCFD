@@ -36,9 +36,7 @@ struct Quat {
     Vec3 v{};
 };
 
-Quat qmul(const Quat& a, const Quat& b) {
-    return {a.w * b.w - dot(a.v, b.v), a.w * b.v + b.w * a.v + cross(a.v, b.v)};
-}
+Quat qmul(const Quat& a, const Quat& b) { return {a.w * b.w - dot(a.v, b.v), a.w * b.v + b.w * a.v + cross(a.v, b.v)}; }
 Quat conj(const Quat& q) { return {q.w, -q.v}; }
 Quat mulq0v(const Quat& q, const Vec3& u) { return {-dot(q.v, u), q.w * u + cross(q.v, u)}; }
 Vec3 invTransform(const Quat& q, const Vec3& u) { return qmul(mulq0v(conj(q), u), q).v; }
@@ -423,7 +421,8 @@ std::vector<Vec3> MeshMotion::points(double t) const {
     for (label i : moving_) p[static_cast<std::size_t>(i)] = r.apply(points0_[static_cast<std::size_t>(i)]);
     for (std::size_t z = 0; z < extraMoving_.size(); ++z) {
         const RigidTransform rz = extraFunctions_[z]->transformation(t);
-        for (label i : extraMoving_[z]) p[static_cast<std::size_t>(i)] = rz.apply(points0_[static_cast<std::size_t>(i)]);
+        for (label i : extraMoving_[z])
+            p[static_cast<std::size_t>(i)] = rz.apply(points0_[static_cast<std::size_t>(i)]);
     }
     return p;
 }

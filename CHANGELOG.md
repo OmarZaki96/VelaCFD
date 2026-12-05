@@ -29,6 +29,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Wildcard (`".*"`) boundary entries give empty patches the empty
   condition, as OpenFOAM does; trailing tokens after a mesh-motion
   `diffusivity` are reported as ignored instead of refused.
+- `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` temperature
+  baffles (thin conducting sheets with a heat flux `qs`) in the compressible
+  and buoyant solvers and CHT fluid regions; `libs (thermalBaffleModels)` is
+  accepted. Validated against OpenFOAM v1912 on the circuitBoardCooling
+  tutorial's 1D baffle.
 - fvDOM radiation (discrete ordinates) in `buoyantSimpleFoam`,
   `buoyantPimpleFoam` and CHT fluid regions: 3-D and x-y 2-D ray sets,
   `greyDiffusiveRadiation` walls with reflection, emission `E`, ray
