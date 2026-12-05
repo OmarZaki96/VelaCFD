@@ -3,6 +3,7 @@
 #include "vela/solvers/radiation.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <stdexcept>
@@ -12,6 +13,7 @@
 #include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/solver.hpp"
@@ -899,6 +901,502 @@ void ViewFactor::calculate(bool /*finalIter*/) {
     qr_->boundary().assign(qb);
 }
 
+// ---------------------------------------------------------------------------
+// solarLoad: direct, diffuse and ground-reflected solar flux on the walls
+// (behaviour decoded by experiment against v1912; see docs/heat-transfer.md).
+
+// Sun altitude and direction from the calendar: Cooper's declination, an
+// equation of time in minutes, the hour angle from the local standard time.
+struct SunPosition {
+    double sinBeta = 0;
+    Vec3 dir;  // direction the sunlight travels (unit)
+};
+
+SunPosition sunPosition(double day, double hour, double meridian, double longitude, double latitude, Vec3 up,
+                        Vec3 east) {
+    const double pi = 3.14159265358979323846, deg = pi / 180.0;
+    const double D = 6.24004 + 0.0172 * day;
+    const double ET = -7.659 * std::sin(D) + 9.863 * std::sin(2.0 * D + 3.5932);
+    const double decl = 23.45 * std::sin(360.0 * (284.0 + day) / 365.0 * deg) * deg;
+    const double Hd = 15.0 * (hour + ET / 60.0 + (longitude - 15.0 * meridian) / 15.0 - 12.0);
+    const double H = Hd * deg, L = latitude * deg;
+    SunPosition sp;
+    sp.sinBeta = std::cos(L) * std::cos(decl) * std::cos(H) + std::sin(L) * std::sin(decl);
+    const double beta = std::asin(sp.sinBeta);
+    double cphi = (sp.sinBeta * std::sin(L) - std::sin(decl)) / (std::cos(beta) * std::cos(L));
+    cphi = std::max(-1.0, std::min(1.0, cphi));
+    const double phi = std::acos(cphi);  // azimuth from south
+    const Vec3 u = up / mag(up), e = east / mag(east);
+    const Vec3 north = cross(u, e);
+    const double toEast = Hd < 0 ? 1.0 : -1.0;  // morning: the sun is east
+    const Vec3 towardSun = static_cast<scalar>(-std::cos(beta) * std::cos(phi)) * north +
+                           static_cast<scalar>(toEast * std::cos(beta) * std::sin(phi)) * e +
+                           static_cast<scalar>(sp.sinBeta) * u;
+    sp.dir = -towardSun;
+    return sp;
+}
+
+// Bounding-volume hierarchy of triangles for the shading rays.
+class TriangleBVH {
+public:
+    void add(const Vec3& a, const Vec3& b, const Vec3& c, label owner) {
+        tris_.push_back({toD(a), toD(b), toD(c), owner});
+    }
+    void build() {
+        order_.resize(tris_.size());
+        for (std::size_t i = 0; i < order_.size(); ++i) order_[i] = i;
+        nodes_.clear();
+        if (!tris_.empty()) buildNode(0, order_.size());
+    }
+    // Whether the ray o + t*d, t >= 0, crosses a triangle not owned by self.
+    bool blocked(const std::array<double, 3>& o, const std::array<double, 3>& d, label self) const {
+        if (nodes_.empty()) return false;
+        std::vector<std::size_t> stack{0};
+        while (!stack.empty()) {
+            const Node& n = nodes_[stack.back()];
+            stack.pop_back();
+            if (!boxHit(n, o, d)) continue;
+            if (n.left == npos) {
+                for (std::size_t k = n.begin; k < n.end; ++k) {
+                    const Tri& t = tris_[order_[k]];
+                    if (t.owner == self) continue;
+                    if (triHit(t, o, d) >= 0) return true;
+                }
+            } else {
+                stack.push_back(n.left);
+                stack.push_back(n.right);
+            }
+        }
+        return false;
+    }
+
+private:
+    using P = std::array<double, 3>;
+    struct Tri {
+        P a, b, c;
+        label owner;
+    };
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+    struct Node {
+        P lo, hi;
+        std::size_t begin = 0, end = 0, left = npos, right = npos;
+    };
+    static P toD(const Vec3& v) {
+        return {static_cast<double>(v.x), static_cast<double>(v.y), static_cast<double>(v.z)};
+    }
+    std::size_t buildNode(std::size_t b, std::size_t e) {
+        Node n;
+        n.begin = b;
+        n.end = e;
+        n.lo = {1e300, 1e300, 1e300};
+        n.hi = {-1e300, -1e300, -1e300};
+        for (std::size_t k = b; k < e; ++k)
+            for (const P* p : {&tris_[order_[k]].a, &tris_[order_[k]].b, &tris_[order_[k]].c})
+                for (int i = 0; i < 3; ++i) {
+                    n.lo[i] = std::min(n.lo[i], (*p)[i]);
+                    n.hi[i] = std::max(n.hi[i], (*p)[i]);
+                }
+        const std::size_t id = nodes_.size();
+        nodes_.push_back(n);
+        if (e - b > 8) {
+            int axis = 0;
+            for (int i = 1; i < 3; ++i)
+                if (n.hi[i] - n.lo[i] > n.hi[axis] - n.lo[axis]) axis = i;
+            const std::size_t mid = b + (e - b) / 2;
+            auto key = [&](std::size_t k) {
+                const Tri& t = tris_[k];
+                return t.a[axis] + t.b[axis] + t.c[axis];
+            };
+            std::nth_element(order_.begin() + static_cast<std::ptrdiff_t>(b),
+                             order_.begin() + static_cast<std::ptrdiff_t>(mid),
+                             order_.begin() + static_cast<std::ptrdiff_t>(e),
+                             [&](std::size_t x, std::size_t y) { return key(x) < key(y); });
+            const std::size_t l = buildNode(b, mid);
+            const std::size_t r = buildNode(mid, e);
+            nodes_[id].left = l;
+            nodes_[id].right = r;
+        }
+        return id;
+    }
+    static bool boxHit(const Node& n, const P& o, const P& d) {
+        double t0 = 0, t1 = 1e300;
+        for (int i = 0; i < 3; ++i) {
+            if (d[i] == 0) {
+                if (o[i] < n.lo[i] || o[i] > n.hi[i]) return false;
+                continue;
+            }
+            double a = (n.lo[i] - o[i]) / d[i], b = (n.hi[i] - o[i]) / d[i];
+            if (a > b) std::swap(a, b);
+            // Widen a little so that rays along a box face are kept.
+            const double w = 1e-9 * (std::abs(a) + std::abs(b) + 1);
+            t0 = std::max(t0, a - w);
+            t1 = std::min(t1, b + w);
+            if (t0 > t1) return false;
+        }
+        return true;
+    }
+    // Ray parameter of the crossing, or -1.
+    static double triHit(const Tri& t, const P& o, const P& d) {
+        const P e1{t.b[0] - t.a[0], t.b[1] - t.a[1], t.b[2] - t.a[2]};
+        const P e2{t.c[0] - t.a[0], t.c[1] - t.a[1], t.c[2] - t.a[2]};
+        const P p{d[1] * e2[2] - d[2] * e2[1], d[2] * e2[0] - d[0] * e2[2], d[0] * e2[1] - d[1] * e2[0]};
+        const double det = e1[0] * p[0] + e1[1] * p[1] + e1[2] * p[2];
+        if (det == 0) return -1;
+        const double inv = 1.0 / det;
+        const P tv{o[0] - t.a[0], o[1] - t.a[1], o[2] - t.a[2]};
+        const double u = (tv[0] * p[0] + tv[1] * p[1] + tv[2] * p[2]) * inv;
+        if (u < 0 || u > 1) return -1;
+        const P q{tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]};
+        const double v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
+        if (v < 0 || u + v > 1) return -1;
+        const double tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
+        return tt >= 0 ? tt : -1;
+    }
+    std::vector<Tri> tris_;
+    std::vector<std::size_t> order_;
+    std::vector<Node> nodes_;
+};
+
+class SolarLoad final : public Radiation {
+public:
+    SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
+              long long solverFreq);
+
+    void addSh(fv::fvScalarMatrix& /*E*/) const override {}
+    std::vector<io::FieldData> writeData() const override {
+        std::vector<io::FieldData> out;
+        out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
+        for (const auto& q : qprimary_) out.push_back(toFieldData(*q, dimensions(1, 0, -3)));
+        return out;
+    }
+    const fv::volScalarField& qr() const override { return *qr_; }
+
+protected:
+    void calculate(bool finalIter) override;
+
+private:
+    enum class Load { constant, fairWeather, theoreticalMaximum };
+    struct Surface {
+        label patch = -1;
+        bool wall = false;
+        std::vector<double> absorptivity;  // per band
+    };
+    void updateSun(double t);
+    void shade();
+
+    const fv::FvContext& ctx_;
+    std::ostream& log_;
+    std::unique_ptr<fv::volScalarField> qr_;
+    std::vector<std::unique_ptr<fv::volScalarField>> qprimary_;
+    std::vector<double> spectral_;
+    std::vector<Surface> surfaces_;
+    Load load_ = Load::constant;
+    double directRad_ = 0, diffuseRad_ = 0, A_ = 0, B_ = 0, C_ = 0, Setrn_ = 0, SunPrime_ = 0, rhoGround_ = 0;
+    double day_ = 0, hour_ = 0, meridian_ = 0, longitude_ = 0, latitude_ = 0;
+    Vec3 up_, east_;
+    bool tracking_ = false, wallCoupled_ = false;
+    double interval_ = 0, lastUpdate_ = 0;
+    SunPosition sun_;
+    double Edn_ = 0;
+    TriangleBVH bvh_;
+    std::vector<Vec3> faceCentre_, faceNormal_;  // boundary faces
+    double rayStart_ = 0;                        // shading rays start this far from the face centre
+    std::vector<char> lit_;                      // boundary faces
+    bool computed_ = false;
+};
+
+SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
+                     long long solverFreq)
+    : Radiation(solverFreq), ctx_(ctx), log_(log) {
+    log_ << "Selecting radiationModel solarLoad\n";
+    if (parallel::active())
+        io::refuse("radiation", "solarLoad radiation in decomposed runs is not supported yet; run the case serially");
+    if (!c.region().empty())
+        io::refuse("radiation", "solarLoad radiation in region " + c.region() +
+                                    " of a multi-region case (single-region buoyant solvers only)");
+    for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
+        const std::string m = dict.getOrDefault<std::string>(key, "none");
+        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " with solarLoad (none is supported)");
+    }
+    const io::Dictionary* sc = dict.findDict("solarLoadCoeffs");
+    if (!sc) throw std::runtime_error("radiationProperties: solarLoadCoeffs not found");
+    const io::Dictionary& d = *sc;
+    for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
+        const std::string m = d.getOrDefault<std::string>(key, "none");
+        if (m != "none")
+            io::refuse("radiation", std::string("solarLoadCoeffs ") + key + " " + m + " (none is supported)");
+    }
+    if (d.getOrDefault<bool>("useReflectedRays", false))
+        io::refuse("radiation", "solarLoadCoeffs useReflectedRays true (reflected rays are not supported yet)");
+    if (const io::Entry* e = d.findEntry("reflecting")) {
+        e->markUsed();
+        if (e->isDict())
+            for (const io::Entry* x : e->dict().entries()) x->markUsed();
+    }
+    spectral_ = d.get<std::vector<double>>("spectralDistribution");
+    if (spectral_.empty()) throw std::runtime_error("solarLoadCoeffs: empty spectralDistribution");
+    double sum = 0;
+    for (double v : spectral_) sum += v;
+    for (double& v : spectral_) v /= sum;
+    // Sun position.
+    const std::string dirModel = d.get<std::string>("sunDirectionModel");
+    meridian_ = d.get<double>("localStandardMeridian");
+    day_ = d.get<double>("startDay");
+    hour_ = d.get<double>("startTime");
+    longitude_ = d.get<double>("longitude");
+    latitude_ = d.get<double>("latitude");
+    up_ = d.get<Vec3>("gridUp");
+    east_ = d.get<Vec3>("gridEast");
+    if (dirModel == "sunDirConstant") {
+        tracking_ = false;
+    } else if (dirModel == "sunDirTracking") {
+        tracking_ = true;
+        interval_ = d.get<double>("sunTrackingUpdateInterval");
+        // As v1912: the sun is tracked in transient runs only.
+        const io::Dictionary* ddt = c.fvSchemes().findDict("ddtSchemes");
+        if (ddt && ddt->found("default") && !ddt->lookupStream("default").empty() &&
+            ddt->lookupStream("default").front().type == io::Token::Type::Word &&
+            ddt->lookupStream("default").front().text == "steadyState")
+            throw std::runtime_error("solarLoadCoeffs: sunDirTracking needs a transient case (ddtSchemes steadyState)");
+    } else {
+        io::refuse("radiation", "solarLoadCoeffs sunDirectionModel " + dirModel +
+                                    " (sunDirConstant and sunDirTracking are supported)");
+    }
+    sun_ = sunPosition(day_, hour_, meridian_, longitude_, latitude_, up_, east_);
+    if (!tracking_) {
+        const Vec3 sd = d.get<Vec3>("sunDirection");
+        sun_.dir = sd / mag(sd);
+    }
+    // Sun load.
+    const std::string lm = d.get<std::string>("sunLoadModel");
+    if (lm == "sunLoadConstant") {
+        load_ = Load::constant;
+        directRad_ = d.get<double>("directSolarRad");
+        diffuseRad_ = d.get<double>("diffuseSolarRad");
+    } else if (lm == "sunLoadFairWeatherConditions") {
+        load_ = Load::fairWeather;
+        if (d.found("beta")) io::refuse("radiation", "solarLoadCoeffs beta (the altitude comes from the calendar)");
+        A_ = d.get<double>("A");
+        B_ = d.get<double>("B");
+        C_ = d.get<double>("C");
+        rhoGround_ = d.get<double>("groundReflectivity");
+    } else if (lm == "sunLoadTheoreticalMaximum") {
+        load_ = Load::theoreticalMaximum;
+        Setrn_ = d.get<double>("Setrn");
+        SunPrime_ = d.get<double>("SunPrime");
+        C_ = d.get<double>("C");
+        rhoGround_ = d.get<double>("groundReflectivity");
+    } else {
+        io::refuse("radiation", "solarLoadCoeffs sunLoadModel " + lm +
+                                    " (sunLoadConstant, sunLoadFairWeatherConditions and "
+                                    "sunLoadTheoreticalMaximum are supported)");
+    }
+    wallCoupled_ = d.getOrDefault<bool>("wallCoupled", false);
+    d.getOrDefault<bool>("solidCoupled", true);
+    for (const char* k : {"directSolarRad", "diffuseSolarRad", "A", "B", "C", "groundReflectivity", "Setrn", "SunPrime",
+                          "sunDirection", "sunTrackingUpdateInterval"})
+        if (const io::Entry* e = d.findEntry(k)) e->markUsed();
+
+    // Surfaces: constant/boundaryRadiationProperties.
+    const std::string brp = c.constantDir() + "/boundaryRadiationProperties";
+    if (!io::fileExists(brp)) throw std::runtime_error("solarLoad needs " + brp);
+    static std::vector<std::unique_ptr<io::Dictionary>> keep;  // the notices watch the dictionary
+    keep.push_back(std::make_unique<io::Dictionary>(io::readDictionary(brp, c.parseOptions())));
+    const io::Dictionary& bdict = *keep.back();
+    const auto& patches = ctx.patches();
+    const std::size_t nB = static_cast<std::size_t>(ctx.nBoundaryFaces());
+    const label nInt = ctx.nInternalFaces();
+    const PolyMesh pm = io::readPolyMesh(c.constantDir() + "/polyMesh", nullptr, false);
+    const label pmInt = pm.nInternalFaces();
+    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
+    const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
+    faceCentre_.assign(nB, Vec3{});
+    faceNormal_.assign(nB, Vec3{});
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        const Patch& p = patches[i];
+        if (p.type == "empty" || fv::isConstraintPatchType(p.type) || ctx.mesh().coupledPatch(static_cast<label>(i)))
+            continue;
+        const io::Dictionary* pd = io::findPatchEntry(bdict, c.meshExtras().patches[i]);
+        if (!pd) throw std::runtime_error(brp + ": no entry for patch " + p.name + " (solarLoad needs every patch)");
+        const std::string type = pd->getOrDefault<std::string>("type", "lookup");
+        const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
+        if (wm)
+            for (const io::Entry* x : wm->entries()) x->markUsed();
+        if (type == "transparent") continue;
+        if (type != "opaqueDiffusive" && type != "opaqueReflective")
+            io::refuse("radiation", brp + ", patch " + p.name + ": type " + type +
+                                        " with solarLoad (transparent, opaqueDiffusive and opaqueReflective are "
+                                        "supported)");
+        if (type == "opaqueReflective" && pd->found("fd")) pd->findEntry("fd")->markUsed();
+        const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
+        if (wt != "multiBandAbsorption")
+            io::refuse("radiation", brp + ", patch " + p.name + ": wallAbsorptionEmissionModel " + wt +
+                                        " with solarLoad (multiBandAbsorption is supported)");
+        Surface s;
+        s.patch = static_cast<label>(i);
+        s.wall = p.type == "wall";
+        if (p.type == "mappedWall")
+            io::refuse("radiation", "solarLoad on the mapped wall " + p.name + " of a multi-region case");
+        s.absorptivity = wm->get<std::vector<double>>("absorptivity");
+        if (s.absorptivity.size() != spectral_.size())
+            throw std::runtime_error(brp + ", patch " + p.name + ": " + std::to_string(s.absorptivity.size()) +
+                                     " absorptivities for " + std::to_string(spectral_.size()) + " bands");
+        surfaces_.push_back(std::move(s));
+        // Shading surface: the patch's faces, each split into triangles
+        // around its centre.
+        const Patch& pp = pm.patches[i];
+        for (label k = 0; k < p.size; ++k) {
+            const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+            const std::size_t f = static_cast<std::size_t>(p.start + k);
+            faceCentre_[b] = Cf[f];
+            faceNormal_[b] = Sf[f] / mag(Sf[f]);
+            const label pf = pp.start + k;
+            const label nv = pm.faceSize(pf);
+            const label* v = pm.face(pf);
+            const auto pt = [&](label j) { return pm.points[static_cast<std::size_t>(v[j % nv])]; };
+            if (nv == 4) {
+                // As v1912 a quad is split along its shorter diagonal (the
+                // 0-2 one on a tie), which matters for warped faces.
+                const label s0 = mag(pt(3) - pt(1)) < mag(pt(2) - pt(0)) ? 1 : 0;
+                bvh_.add(pt(s0), pt(s0 + 1), pt(s0 + 2), static_cast<label>(b));
+                bvh_.add(pt(s0), pt(s0 + 2), pt(s0 + 3), static_cast<label>(b));
+            } else if (nv == 3) {
+                bvh_.add(pt(0), pt(1), pt(2), static_cast<label>(b));
+            } else {
+                for (label j = 0; j < nv; ++j) bvh_.add(Cf[f], pt(j), pt(j + 1), static_cast<label>(b));
+            }
+        }
+    }
+    (void)pmInt;
+    bvh_.build();
+    {
+        Vec3 lo = pm.points.front(), hi = pm.points.front();
+        for (const Vec3& x : pm.points) {
+            lo = Vec3{std::min(lo.x, x.x), std::min(lo.y, x.y), std::min(lo.z, x.z)};
+            hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
+        }
+        rayStart_ = 0.005 * static_cast<double>(mag(hi - lo));
+    }
+    lit_.assign(nB, 0);
+
+    qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
+    for (std::size_t b = 0; b < spectral_.size(); ++b)
+        qprimary_.push_back(
+            std::make_unique<fv::volScalarField>(ctx, "qprimaryRad_" + std::to_string(b), scalar(0), "calculated"));
+}
+
+void SolarLoad::shade() {
+    const std::array<double, 3> back{-static_cast<double>(sun_.dir.x), -static_cast<double>(sun_.dir.y),
+                                     -static_cast<double>(sun_.dir.z)};
+    long long potential = 0;
+    std::fill(lit_.begin(), lit_.end(), 0);
+    const auto& patches = ctx_.patches();
+    const label nInt = ctx_.nInternalFaces();
+    for (const Surface& s : surfaces_) {
+        const Patch& p = patches[static_cast<std::size_t>(s.patch)];
+        for (label k = 0; k < p.size; ++k) {
+            const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+            const Vec3& n = faceNormal_[b];
+            if (static_cast<double>(dot(sun_.dir, n)) <= 0) continue;
+            ++potential;
+            const Vec3& c = faceCentre_[b];
+            // As v1912 the ray towards the sun starts a little way off the
+            // face (half a percent of the mesh's bounding-box diagonal) and
+            // any opaque face it crosses shades this one.
+            const std::array<double, 3> o{static_cast<double>(c.x) + rayStart_ * back[0],
+                                          static_cast<double>(c.y) + rayStart_ * back[1],
+                                          static_cast<double>(c.z) + rayStart_ * back[2]};
+            if (!bvh_.blocked(o, back, static_cast<label>(b))) lit_[b] = 1;
+        }
+    }
+    log_ << "Number of 'potential' direct hits : " << potential << "\n";
+}
+
+void SolarLoad::updateSun(double t) {
+    // The calendar clock advances with the simulated time.
+    const SunPosition sp =
+        sunPosition(day_ + t / 86400.0, hour_ + t / 3600.0, meridian_, longitude_, latitude_, up_, east_);
+    if (tracking_) sun_ = sp;
+    switch (load_) {
+        case Load::constant:
+            Edn_ = directRad_;
+            break;
+        case Load::fairWeather:
+            Edn_ = A_ / std::exp(B_ / sp.sinBeta);
+            break;
+        case Load::theoreticalMaximum:
+            Edn_ = Setrn_ * SunPrime_;
+            break;
+    }
+    if (!tracking_) sun_.sinBeta = sp.sinBeta;
+}
+
+void SolarLoad::calculate(bool /*finalIter*/) {
+    const double t = ctx_.registry().time();
+    if (!computed_) {
+        updateSun(0.0);
+        shade();
+        lastUpdate_ = 0;
+    } else if (tracking_ && t - lastUpdate_ >= interval_) {
+        log_ << "Updating Sun position...\n";
+        updateSun(t);
+        shade();
+        lastUpdate_ = t;
+    } else {
+        return;  // the solar flux does not depend on the flow
+    }
+    computed_ = true;
+    const std::size_t nB = static_cast<std::size_t>(ctx_.nBoundaryFaces());
+    const std::size_t nb = spectral_.size();
+    std::vector<scalar> qr(nB, scalar(0));
+    std::vector<std::vector<scalar>> qp(nb, std::vector<scalar>(nB, scalar(0)));
+    const auto& patches = ctx_.patches();
+    const label nInt = ctx_.nInternalFaces();
+    const Vec3 up = up_ / mag(up_);
+    // v1912 leaves the sun altitude at zero for a fixed sun direction under
+    // the theoretical-maximum load (it is set only by sun tracking or the
+    // fair-weather load), which drops the direct part of the ground term.
+    const double sinB = load_ == Load::theoreticalMaximum && !tracking_ ? 0.0 : sun_.sinBeta;
+    for (const Surface& s : surfaces_) {
+        const Patch& p = patches[static_cast<std::size_t>(s.patch)];
+        double weight = 0;  // sum over bands of spectral fraction x absorptivity
+        for (std::size_t j = 0; j < nb; ++j) weight += spectral_[j] * s.absorptivity[j];
+        for (label k = 0; k < p.size; ++k) {
+            const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+            const Vec3& n = faceNormal_[b];
+            const double cosTheta = static_cast<double>(dot(sun_.dir, n));
+            double q = 0;
+            if (lit_[b]) {
+                for (std::size_t j = 0; j < nb; ++j) {
+                    const double v = Edn_ * cosTheta * spectral_[j] * s.absorptivity[j];
+                    qp[j][b] = static_cast<scalar>(v);
+                    q += v;
+                }
+            }
+            // Diffuse sky and ground-reflected radiation.
+            double diffuse = 0;
+            if (load_ == Load::constant) {
+                diffuse = diffuseRad_;
+            } else {
+                const double cosEps = -static_cast<double>(dot(n, up));
+                const double Edh = C_ * Edn_;
+                if (cosEps == 0) {
+                    const double c = -cosTheta;
+                    const double Y = c > -0.2 ? 0.55 + 0.437 * c + 0.313 * c * c : 0.45;
+                    diffuse = Edh * Y;
+                } else {
+                    diffuse = Edh * (1.0 + cosEps) / 2.0;
+                }
+                diffuse += rhoGround_ * (Edn_ * sinB + Edh) * (1.0 - cosEps) / 2.0;
+            }
+            q += diffuse * weight;
+            if (s.wall && wallCoupled_) qr[b] = static_cast<scalar>(q);
+        }
+    }
+    qr_->boundary().assign(qr);
+    for (std::size_t j = 0; j < nb; ++j) qprimary_[j]->boundary().assign(qp[j]);
+}
+
 }  // namespace
 
 std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes,
@@ -916,9 +1414,11 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         log << "Radiation model not active: radiation off\nSelecting radiationModel none\n";
         return nullptr;
     }
-    if (model != "P1" && model != "fvDOM" && model != "viewFactor")
-        io::refuse("radiation", file + ": radiation model " + model + " (P1, fvDOM and viewFactor are supported)");
+    if (model != "P1" && model != "fvDOM" && model != "viewFactor" && model != "solarLoad")
+        io::refuse("radiation",
+                   file + ": radiation model " + model + " (P1, fvDOM, viewFactor and solarLoad are supported)");
     const long long freq = d.getOrDefault<std::int64_t>("solverFreq", 1);
+    if (model == "solarLoad") return std::make_unique<SolarLoad>(ctx, c, log, d, std::max<long long>(1, freq));
     if (model == "viewFactor")
         return std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, std::max<long long>(1, freq));
     if (model == "fvDOM")

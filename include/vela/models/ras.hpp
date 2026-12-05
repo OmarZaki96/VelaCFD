@@ -115,6 +115,8 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    // Keeps the mapped nut (cells and patches) over validate().
+    void validateMapped() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "nut" ? &nut_ : IncompressibleMomentumTransport::findField(name);
     }
@@ -228,6 +230,9 @@ public:
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
+    // buoyantKEpsilon: per cell, Gcoef (k equation) or
+    // C1 tanh(|v|/u) Gcoef (epsilon equation); empty without gravity.
+    Array<scalar> buoyancyCoeff(bool epsilonEqn) const;
 
 protected:
     // Fields and wall-function setup only (for derived k-epsilon models).
@@ -238,6 +243,11 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
+    // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
+    // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
+    // /(epsilon + epsilonMin), v the velocity along g and u across it.
+    bool buoyant_ = false;
+    scalar Cg_ = 1;
     scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
@@ -249,6 +259,14 @@ class RNGkEpsilon : public KEpsilon {
 public:
     RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "RNGkEpsilon"; }
+};
+
+// k-epsilon with buoyancy production from the density gradient, OpenFOAM
+// buoyantKEpsilon (compressible models only).
+class BuoyantKEpsilon : public KEpsilon {
+public:
+    BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "buoyantKEpsilon"; }
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,

@@ -109,13 +109,21 @@ its source.
   flux. Alpha sub-cycling works on a moving mesh (each sub-cycle with the
   step's old and new cell volumes, as interFoam). Euler time stepping
   only; local time stepping is refused on a moving mesh.
+- **Adaptive refinement** (`dynamicRefineFvMesh`, see
+  [solvers.md](solvers.md#adaptive-mesh-refinement)): after each mesh change
+  the flux is rebuilt from the mapped `Uf`, corrected with the mapped `rAU`
+  and the mixture is updated. Validated against OpenFOAM v1912 on
+  damBreakWithObstacle (16^3, 50 steps with refinement and unrefinement,
+  2e-10).
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.
 
 ## Refused (with an error, or with -strict)
 
-- `temperatureDependentAlphaContactAngle`, waves and adaptive refinement.
+- `temperatureDependentAlphaContactAngle` and waves. Adaptive refinement
+  (`dynamicRefineFvMesh`) works in `interFoam` only; see
+  [Adaptive mesh refinement](solvers.md#adaptive-mesh-refinement).
 - Mesh motion with local time stepping or a ddt scheme other than Euler, and mesh motion in compressibleInterFoam,
   multiphaseInterFoam and interPhaseChangeFoam.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges
@@ -407,3 +415,115 @@ one-ULP change of the mercury density must change them.
 `tests/solvers/test_multiphase_inter.cpp` collapses water and oil columns in
 a closed box (fractions bounded and summing to one, each phase's volume kept,
 the same determinism checks).
+
+## driftFluxFoam cases
+
+A case whose `system/controlDict` names `application driftFluxFoam;` runs
+two incompressible phases as one mixture whose dispersed phase (sludge)
+settles through the continuous one (water) with a drift-flux relative
+velocity (`src/solvers/drift_flux.cpp`), as OpenFOAM's `driftFluxFoam`
+(v1912) does on a static mesh:
+
+- **Phases.** `constant/transportProperties` lists `phases (<dispersed>
+  <continuous>)`; the dispersed phase's dictionary names the mixture
+  viscosity model (`transportModel`) and its density, the continuous phase
+  is Newtonian (`nu`, `rho`). Only `alpha.<dispersed>` is read.
+- **Relative velocity** `Udm` of the dispersed phase, `simple`
+  (`(rhoc/rho) V0 10^(-a max(alpha, 0))`) or `general`
+  (`(rhoc/rho) V0 (exp(-a m) - exp(-a1 m))`, `m = max(alpha -
+  residualAlpha, 0)`), from `<model>Coeffs` (or a shared
+  `"(simple|general)Coeffs"`). `Udm` is zero on patches where `U` is
+  fixed, slips or partially slips. It is written with the fields.
+- **Phase fraction** by MULES, explicit or semi-implicit (`MULESCorr`),
+  with sub-cycles, bounded by 0 and `alphaMax` of the viscosity model's
+  coefficients (1 when absent). The flux is the mixture flux's scheme
+  (`div(phi,alpha)`) plus the relative flux `phir = flux(Udm)`
+  (`div(phirb,alpha)`); no interface compression. The eddy viscosity then
+  diffuses it (`laplacian(nut, alpha)`, solver `"alpha.*Diffusion"`).
+- **Mixture viscosity** from `plastic` (`min(muc + coeff (10^(exponent
+  alpha) - 1), muMax)`), `BinghamPlastic` (plastic plus a yield stress
+  over the strain rate) or `slurry` (Thomas), on the continuous phase's
+  viscosity.
+- **Momentum** on the mixture density with the diffusion stress
+  `div(tauDm)`, `tauDm = betad Udm Udm + betac Ucm Ucm`; `p_rgh` as
+  interFoam's without surface tension.
+- **Turbulence**: laminar, or one compressible model on the mixture
+  (`kEpsilon`, `buoyantKEpsilon`; `Smagorinsky` and `kEqn` for LES), the
+  models OpenFOAM builds for driftFluxFoam.
+- **Time step** limited by the flow Courant number `maxCo` only; unlike
+  interFoam there is no initial time step from `maxCo`.
+
+Refused: MRF (so the mixerVessel2D tutorial does not run; OpenFOAM v1912's
+driftFluxFoam stops on it with a floating-point exception anyway), fvOptions,
+local time stepping and ddt schemes other than Euler.
+
+`tests/multiphase/drift_flux_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `driftFluxFoam` and `vela -strict` on the dahl tutorial (8000
+cells), with linear solvers at 1e-13, writing every step:
+
+| case | settings | steps | largest difference |
+|---|---|---|---|
+| dahl | tutorial (BinghamPlastic, simple, buoyantKEpsilon, semi-implicit MULES, PIMPLE 3) | 20 | ~1e-10 |
+| dahlAdjustable | adjustTimeStep, maxCo 5 to t = 40; identical deltaT sequence | 66 | ~3e-12 |
+| dahlKEpsilon | plain kEpsilon | 20 | ~1e-10 |
+| dahlLaminar | laminar | 20 | ~8e-13 |
+| dahlPlastic | plastic viscosity, laminar | 20 | ~3e-12 |
+| dahlSlurry | slurry viscosity, laminar | 20 | ~3e-12 |
+| dahlGeneral | general relative velocity (residualAlpha 5e-4) | 20 | ~3e-10 |
+| dahlExplicit | explicit MULES, 3 alpha sub-cycles | 20 | ~3e-10 |
+| dahlPredictor | momentum predictor, 2 outer correctors | 20 | ~8e-12 |
+
+The numbers are the largest difference of `alpha.sludge`, `p_rgh`, `p`, `U`,
+`phi`, `Udm` (and `k`, `epsilon`, `nut` when turbulent) relative to their
+largest values, over all written times. Every time is held to 1e-8.
+Must-fail controls raise the sludge density by 0.1%, and each must fail. A
+determinism gate runs dahl twice with binary output and requires identical
+bytes, and a one-ULP change of the sludge density must change them.
+
+## twoLiquidMixingFoam cases
+
+A case whose `system/controlDict` names `application twoLiquidMixingFoam;`
+runs two miscible incompressible liquids
+(`src/solvers/two_liquid_mixing.cpp`), as OpenFOAM's `twoLiquidMixingFoam`
+(v1912) does on a static mesh:
+
+- **Phases.** `constant/transportProperties` lists `phases (<phase1>
+  <phase2>)`, each Newtonian (`nu`, `rho`), and the diffusivity `Dab` with
+  the turbulent factor `alphatab`. Only `alpha.<phase1>` is read.
+- **Fraction** by explicit MULES only, with sub-cycles (`nAlphaSubCycles`),
+  bounded by 0 and 1; the flux is `div(phi,alpha)` alone (no interface
+  compression). It is then diffused once per time step,
+  `ddt(alpha) - fvc::ddt(alpha) - laplacian(Dab + alphatab nut, alpha) = 0`,
+  with the linear solver of the `alpha.<phase1>` dictionary, and the
+  diffusive flux joins `rhoPhi`. As OpenFOAM, `nAlphaCorr` is not read.
+- **Mixture** density from the fractions; viscosity as interFoam's, but
+  formed once per time step from the fraction at its start (before the
+  alpha equation), as twoLiquidMixingFoam does.
+- **Momentum and `p_rgh`** as interFoam's without surface tension; the
+  closed lockExchange tank sets its reference with `pRefPoint`.
+- **Turbulence**: laminar, or an incompressible RAS or LES model on the
+  mixture viscosity.
+- **Time step** from `maxCo` and `maxAlphaCo` (interface cells between
+  0.01 and 0.99), with interFoam's initial time step.
+
+Refused: fvOptions (OpenFOAM's solver has none), local time stepping and ddt
+schemes other than Euler.
+
+`tests/multiphase/two_liquid_openfoam_validation.sh <build-dir>` runs
+OpenFOAM v1912 `twoLiquidMixingFoam` and `vela -strict` on the lockExchange
+tutorial (8000 cells), with linear solvers at 1e-13, writing every step:
+
+| case | settings | steps | largest difference |
+|---|---|---|---|
+| lockExchange | tutorial (laminar, 2 alpha sub-cycles, momentum predictor) to t = 1 | 20 | ~4e-13 |
+| lockExchangeAdjustable | adjustTimeStep, maxCo/maxAlphaCo 0.5 to t = 10; identical deltaT sequence | 125 | ~9e-12 |
+| lockExchangeOuter | no sub-cycles, no momentum predictor, 2 outer correctors | 20 | ~4e-13 |
+| lockExchangeViscous | heavy liquid 100 times more viscous, Dab 1e-4 | 20 | ~1.4e-11 |
+| lockExchangeRAS | kEpsilon with wall functions, alphatab 1 | 20 | ~5e-10 |
+
+The numbers are the largest difference of `alpha.sludge`, `p_rgh`, `p`, `U`
+and `phi` (and `k`, `epsilon`, `nut` with RAS) relative to their largest
+values, over all written times. Every time is held to 1e-8. Must-fail
+controls raise the heavy liquid's density by 0.1%, and each must fail. A
+determinism gate runs lockExchange twice with binary output and requires
+identical bytes, and a one-ULP change of that density must change them.

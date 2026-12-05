@@ -61,15 +61,19 @@ void IncompressibleSolver::createMeshMotion(double t0) {
 }
 
 void IncompressibleSolver::setupMeshMotion() {
-    if (!motion_) return;
+    if (!meshDynamic()) return;
     if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
-    if (turbulence_ && !turbulence_->supportsMeshMotion()) {
-        io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+    if (motion_) {
+        if (turbulence_ && !turbulence_->supportsMeshMotion()) {
+            io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+        }
+        if (!motion_->solidBody()) {
+            laplacianMotion_ =
+                LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
+        }
+        log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
+             << "\n\n";
     }
-    if (!motion_->solidBody()) {
-        laplacianMotion_ = LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
-    }
-    log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description()) << "\n\n";
     meshPhi_ = Array<scalar>(ctx_->nFaces());
     {
         scalar* m = meshPhi_.data();
@@ -82,9 +86,12 @@ void IncompressibleSolver::setupMeshMotion() {
         meshPhiHost_ = m.values().toHost();
         meshPhi_.assign(meshPhiHost_);
     }
-    // createUfIfPresent.H: Uf from the file, else interpolate(U).
+    // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
+    // compressible solvers create rhoUf themselves.)
     Uf_ = Array<Vec3>(ctx_->nFaces());
-    if (case_.hasField("Uf", startTimeName_)) {
+    if (momentumUf_) {
+        // filled by the solver
+    } else if (case_.hasField("Uf", startTimeName_)) {
         Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
     } else {
         const fv::FvView v = ctx_->view();
@@ -178,7 +185,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         // evaluated with this absolute flux.
         U.correctFixedValueBoundaries();
         correctPhiAfterMotion();
-        makeRelative(*phi_);
+        makeFluxRelative(*phi_);
     }
 }
 
@@ -241,6 +248,29 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         }
     }
     continuityErrors();
+}
+
+void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
+    if (!meshDynamic()) return;
+    if (meshMoving()) {
+        fv::surfaceScalarField mp(*ctx_, "meshPhi");
+        mp.values() = meshPhi_.clone();
+        data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    }
+    if (momentumUf_)
+        data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
+    else
+        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+    if (laplacianMotion_)
+        for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+}
+
+void IncompressibleSolver::writeMovedPoints() const {
+    if (!meshMoving()) return;
+    // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
+    const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
+    io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
+                    case_.control().writeOptions());
 }
 
 void IncompressibleSolver::correctUf() {
