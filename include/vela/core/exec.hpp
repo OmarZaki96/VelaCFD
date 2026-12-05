@@ -858,7 +858,7 @@ private:
     cudaGraphExec_t exec_ = nullptr;
 #endif
     std::vector<const void*> key_;
-    std::uint64_t epoch_ = 0;
+    [[maybe_unused]] std::uint64_t epoch_ = 0;  // graphEpoch() at the last recording (device builds)
 };
 
 // Switch of a DeviceLoop, set at the end of each iteration by one thread
@@ -955,7 +955,7 @@ public:
 private:
     Array<int> flag_;
     std::vector<const void*> key_;
-    std::uint64_t epoch_ = 0;
+    [[maybe_unused]] std::uint64_t epoch_ = 0;  // graphEpoch() at the last recording (device builds)
     CapturedGraph bodyGraph_;  // body of the host-driven loop
 #if defined(VELA_CONDITIONAL_GRAPHS)
     cudaGraphExec_t exec_ = nullptr;
