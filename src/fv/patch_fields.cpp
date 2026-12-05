@@ -270,6 +270,12 @@ void MixedPatchField<T>::assign(const T* values, T* boundary) const {
         PatchField<T>::assign(values, boundary);
         return;
     }
+    // Never updated with a flux: OpenFOAM's valueFraction is still the
+    // constructor's 0, so the values are taken as they are.
+    if (!fluxSeen_) {
+        PatchField<T>::assign(values, boundary);
+        return;
+    }
     const label b0 = this->bstart_;
     const T* rv = refValue_.data();
     const scalar* vf = valueFraction_.data();

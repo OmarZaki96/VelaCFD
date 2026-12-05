@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `reactingFoam` cases with the chemistry switched off: multi-species
+  compressible flow (`hePsiThermo` with `multiComponentMixture` or
+  `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
+  equation per specie but the inert one, the multivariate convection scheme
+  `div(phi,Yi_h)` shared by the species and the energy, and reactingFoam's
+  pressure corrector (`fvm::ddt(psi, p)`, `flux(rho*HbyA)`). Laminar, RAS and
+  LES. Validated against OpenFOAM v1912 on counterFlowFlame2D (upwind
+  species to 1e-8 with adjustTimeStep, limitedLinear to 1e-5).
+  Finite-rate chemistry is refused by name until it lands.
 - `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
   on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
   GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
@@ -529,6 +538,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `pressureInletOutletVelocity` now re-reads the flux sign at every
+  boundary update, as OpenFOAM (whose update evaluates the patch and so
+  clears its updated flag). Before, the inflow mask set when the momentum
+  equation was assembled was kept until the next assembly, so a face whose
+  flux turned to inflow in one pressure corrector kept zero gradient in the
+  next (and `totalPressure` saw that velocity).
 - Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
   corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
   values before re-evaluating them, as OpenFOAM does, so a mapped patch

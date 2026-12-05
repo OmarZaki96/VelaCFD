@@ -94,6 +94,7 @@ public:
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
+    bool evaluatesOnUpdate() const override { return true; }
     // valueFraction.refValue + (I - valueFraction).value (OpenFOAM's
     // operator=).
     void assign(const Vec3* values, Vec3* boundary) const override;

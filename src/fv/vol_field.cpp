@@ -165,7 +165,10 @@ void VolField<T>::updateCoeffs(const PatchUpdateArgs& argsIn) {
     for (auto& p : patches_) {
         if (p->updated()) continue;
         p->update(args);
-        if (p->updated() && p->valueSetOnUpdate()) p->evaluate(internal_.data(), boundary_.data());
+        if (p->updated() && p->valueSetOnUpdate()) {
+            p->evaluate(internal_.data(), boundary_.data());
+            if (p->evaluatesOnUpdate()) p->clearUpdated();
+        }
     }
 }
 

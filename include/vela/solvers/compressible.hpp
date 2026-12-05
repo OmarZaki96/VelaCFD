@@ -87,8 +87,9 @@ class CompressibleSolver : public IncompressibleSolver {
 public:
     // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
     // p_rgh and keep the thermodynamic pressure p in pStatic_.
+    // rhoIO false: the density is neither read nor written (reactingFoam).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                       bool buoyant = false, const std::string& region = "");
+                       bool buoyant = false, const std::string& region = "", bool rhoIO = true);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -135,6 +136,9 @@ public:
     // fvc::ddt(rho) per cell and psi*correction(fvm::ddt(p_)) as diagonal
     // and source coefficients.
     void pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
+    // reactingFoam's transient part fvm::ddt(psi, p) in the same form
+    // (ddtRho zero).
+    void legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource);
     // fvc::ddtCorr(rho, U, phi) weighted by rhorAUf, added to phiHbyA (with
     // MRF zones, zeroed on their faces first).
     void addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv::surfaceScalarField& phiHbyA);
@@ -186,6 +190,8 @@ public:
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
+    // Further fields written at output times (reactingFoam: Qdot).
+    virtual void addWriteData(std::vector<io::FieldData>& /*data*/) const {}
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
@@ -203,6 +209,7 @@ protected:
 
     bool transient_ = false;
     bool buoyant_ = false;
+    bool rhoIO_ = true;
     fv::volScalarField* pt_ = nullptr;  // thermodynamic pressure
     io::FieldData ptData_;              // buoyant: p as read
     TimeLevels<scalar> pt0_;            // buoyant: old levels of p
@@ -221,7 +228,13 @@ protected:
     bool writePhi_ = true;  // rhoCentralFoam does not write phi
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
-    TimeLevels<scalar> rho0_, K0_, he0_, p0_;
+    TimeLevels<scalar> rho0_, K0_, he0_, p0_, psi0_;
+    // reactingFoam's pressure corrector (pEqn.H of v1912 reactingFoam):
+    // phiHbyA = flux(rho*HbyA), fvm::ddt(psi, p), rhoEqn after the solve.
+    bool legacyPressure_ = false;
+    // Face weights of the energy convection (a multivariate scheme); null:
+    // the div(phi,he) scheme.
+    const Array<scalar>* heConvectionWeights_ = nullptr;
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
