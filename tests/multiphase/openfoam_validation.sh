@@ -277,14 +277,15 @@ cases+=("capillaryRiseTimeVarying 0.003")
 # The dynamic angle is decided by round-off where alpha is uniform: there the
 # phase-fraction gradient is ~1e-12, its direction is noise, and the angle
 # changes by (thetaA - thetaR) tanh(u/uTheta) with the sign of that noise.
-# The codes agree to round-off for 160 steps; after one differing bit the
-# runs separate (to ~1e-4), so the gate stops at 0.0009 (~140 steps).
+# One differing bit grows by about 10x every 10 steps (1e-8 after 25 steps,
+# 1e-3 after 140), and which bits agree depends on the time-step sequence
+# (the write times adjust it), so the gate stops at 0.0003 (~25 steps).
 c="$WORK/capillaryRiseDynamic"
-tutorialCase capillaryRise "$c" 0.0009 1e-5 yes 0.0009
+tutorialCase capillaryRise "$c" 0.0003 1e-5 yes 0.0003
 fd -entry boundaryField/walls -set \
     '{ type dynamicAlphaContactAngle; theta0 45; uTheta 0.1; thetaA 70; thetaR 20; limit gradient; value uniform 0; }' \
     "$c/0/alpha.water"
-cases+=("capillaryRiseDynamic 0.0009")
+cases+=("capillaryRiseDynamic 0.0003")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
