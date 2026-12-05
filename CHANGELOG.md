@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- LES model `dynamicKEqn` (dynamic one-equation model with locally computed
+  Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
+  fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
+  tutorial (fields agree to about 3e-10). Adds a `SymmTensor` type with
+  OpenFOAM's summation order.
+- LES model `dynamicLagrangian` (Lagrangian-averaged dynamic Smagorinsky,
+  with transported flm and fmm), validated against OpenFOAM v1912 on the
+  pisoFoam LES pitzDaily case.
 - `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
   on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
   GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
@@ -237,6 +245,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.
+- Reynolds-stress models: RAS `LRR` (with wall reflection) and `SSG`, LES
+  `DeardorffDiffStress`. The symmTensor R equation with anisotropic
+  diffusivity, epsilonWallFunction, kqRWallFunction, the wall shear stress
+  and the div(R) momentum term; validated against OpenFOAM v1912 on steady
+  and transient pitzDaily cases and the pisoFoam LES pitzDaily case (fields
+  agree to about 1e-9). Limited convection schemes now apply to symmTensor
+  fields (limited on the trace, as OpenFOAM).
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -626,6 +641,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
+- GAMG: the coarsest-level inverse no longer writes past its workspace when
+  the matrix holds NaN (it now reports a zero pivot).
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,
