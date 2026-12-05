@@ -628,12 +628,15 @@ from its first step. Other condition types are refused.
   `calculated`) are the cellPoint values at `distance` inside the domain
   along the inward face normal from each face centre, tracked through the
   cells and stopped at the boundary; other patches keep the source field's
-  conditions, as v1912. Serial runs only.
+  conditions, as v1912. In decomposed runs the tracks go on across processor
+  patches.
 - `streamFunction` (`phi`, `result`): the 2-D stream function, a
   `pointScalarField` with the dimensions of `phi` (flux per unit depth):
   zero at the first point of the first boundary face without flux, and
   changing by the flux of each face along the mesh edges, as v1912. Needs
-  a 2-D mesh (an `empty` direction); serial runs only.
+  a 2-D mesh (an `empty` direction); serial runs only (v1912's decomposed
+  result is not a stream function: the processors' values are offset from
+  each other, and the offset varies within a processor).
 
 ## vtkWrite
 
@@ -692,7 +695,9 @@ values from each processor's own faces.
   the arithmetic mean over each column of cells extruded from a patch face
   (found by walking to the opposite face of each cell up to the boundary).
   Cells in no column count to the first column, as v1912. Needs a mesh
-  layered from the patches (else refused); serial runs only.
+  layered from the patches (else refused). The values on `zeroGradient` and
+  `kqRWallFunction` patches follow the new cell values. In decomposed runs
+  the columns go on across processor patches.
 - `energyTransport` (`field`, default T, `Cp`, `kappa`, `rhoInf`, `Prt`,
   `phases ()`): solves `rhoCp (ddt(T) + div(phi, T)) - laplacian(kappa +
   rhoCp nut/Prt, T) = 0` with `rhoCp = rhoInf Cp`, like scalarTransport.

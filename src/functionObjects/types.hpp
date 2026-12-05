@@ -1052,7 +1052,9 @@ private:
     std::vector<Pair> pairs_;
     std::vector<label> patchIds_;
     std::vector<label> bFaces_;  // boundary-array index of each sampled face
-    std::vector<label> cells_;
+    // The tracks ending on this processor: the sampled face's processor and
+    // entry in its bFaces_, and the interpolation weights at the end point.
+    std::vector<long long> endOrigin_, endIndex_;
     std::vector<CellPointInterpolation::Weights> weights_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
 };

@@ -713,6 +713,14 @@ if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && comman
                     python3 "$HERE/compare_ensight.py" "${p}_vela/postProcessing/$d" "$p/postProcessing/$d" 1e-6 || fail=1
                 fi
             done
+            # The solver's fields: processor patches hold the values of the
+            # cells across (as v1912 writes them).
+            if [ $variant = vtk ]; then
+                for i in 0 1; do
+                    python3 "$HERE/compare_postprocessing.py" "${p}_vela/processor$i" "$p/processor$i" 1e-6 --time 0.01 \
+                        --patch-fields p U phi || fail=1
+                done
+            fi
         else
             echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
         fi
@@ -949,6 +957,38 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${pm}_vela" > "${pm}_vel
     done
 else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
+fi
+
+# Decomposed (4 processors, 2 x 2): nearWallFields tracks and columnAverage
+# columns that cross processor patches, and the processor-patch values of
+# the results (the cells across, as v1912 writes every field there).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    p="$WORK/pitzDailyColumnsParallel"
+    newCase "$WORK/pitzDaily" "$p"
+    mkdir -p "$p/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$p/10/"; done
+    setFunctions "$p" '    nw { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((U UNear) (p pNear)); patches (lowerWall); distance 0.002; }
+    nw2 { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((k kN) (U UN2)); patches ("(upper|lower)Wall" outlet); distance 0.02; }
+    ca1 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (inlet); fields (p U); }
+    ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }'
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\nsimpleCoeffs { n (2 2 1); delta 0.001; }\n' \
+        > "$p/system/decomposeParDict"
+    (cd "$p" && decomposePar -time '0:' > log.decomposePar 2>&1) || { echo "pitzDailyColumnsParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 4 -x LD_PRELOAD="$PRELOAD" simpleFoam -postProcess -time 10 -parallel > log.postProcess 2>&1) ||
+        { echo "pitzDailyColumnsParallel: simpleFoam -postProcess -parallel failed"; exit 1; }
+    echo "== pitzDaily nearWallFields, columnAverage (-postProcess, 4 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -strict -postProcess -time 10 -parallel > log.vela 2>&1); then
+        for i in 0 1 2 3; do
+            fs=(UNear pNear kN UN2 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)')
+            python3 "$HERE/../solvers/compare_fields.py" "${p}_vela/processor$i/10" "$p/processor$i/10" 1e-9 "${fs[@]}" || fail=1
+            python3 "$HERE/compare_postprocessing.py" "${p}_vela/processor$i" "$p/processor$i" 1e-9 --time 10 \
+                --patch-fields "${fs[@]}" || fail=1
+        done
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
 fi
 
 # --- pitzDaily -postProcess: setFlow (mode function; v1912 scales the cells
