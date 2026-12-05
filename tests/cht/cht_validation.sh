@@ -198,7 +198,7 @@ cases=()
 kappaCtl="constant/rightSolid/thermophysicalProperties kappa 1.001"
 voltCtl="0/solid/jouleHeatingSource:V value 1.001"
 TUT=${FOAM_TUTORIALS:-/usr/share/doc/openfoam-examples/examples}
-declare -A warm=() slave=()
+declare -A warm=() slave=() velaEnv=()
 newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 
 c="$WORK/steadySolids"
@@ -413,6 +413,27 @@ fd -entry relaxationFactors -set \
     '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|h|k|epsilon)" 0.7; ".*Final" 1; } }' \
     "$c/system/air/fvSolution"
 cases+=("fluidRoomOuter chtMultiRegionFoam 20 $muCtl")
+# Polynomial air (heRhoThermo with icoPolynomial, hPolynomial and
+# polynomial transport: the heatExchanger tutorial's coefficients).
+c="$WORK/fluidRoomPolynomial"
+newCase "$WORK/fluidRoom" "$c"
+cat > "$c/constant/air/thermophysicalProperties" <<EOF
+$H
+thermoType { type heRhoThermo; mixture pureMixture; transport polynomial; thermo hPolynomial;
+    equationOfState icoPolynomial; specie specie; energy sensibleEnthalpy; }
+mixture
+{
+    specie { molWeight 28.85; }
+    equationOfState { rhoCoeffs<8> (4.0097 -0.016954 3.3057e-05 -3.0042e-08 1.0286e-11 0 0 0); }
+    thermodynamics { Hf 0; Sf 0; CpCoeffs<8> (948.76 0.39171 -0.00095999 1.393e-06 -6.2029e-10 0 0 0); }
+    transport
+    {
+        muCoeffs<8> (1.5061e-06 6.16e-08 -1.819e-11 0 0 0 0 0);
+        kappaCoeffs<8> (0.0025219 8.506e-05 -1.312e-08 0 0 0 0 0);
+    }
+}
+EOF
+cases+=("fluidRoomPolynomial chtMultiRegionFoam 20 constant/air/thermophysicalProperties muCoeffs<8> 1.001")
 # P1 radiation in the air (MarshakRadiation walls, emission, a ceiling at a
 # fixed radiation temperature, solverFreq 2, G and GFinal solvers).
 c="$WORK/fluidRoomRadiation"
@@ -504,6 +525,34 @@ for r in bottomAir topAir; do
     fd -entry solverFreq -set 2 "$c/constant/$r/radiationProperties"
 done
 cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
+
+# The heatExchanger tutorial on a coarser mesh (air 10^3 cells per block,
+# porous 20x15x15), one iteration: polynomial air and water, MRF in the
+# air, constantHeatTransfer between the overlapping regions (air cells
+# that only touch the porous block take no heat). Its
+# interRegionExplicitPorositySource is not supported yet and removed; with
+# tight tolerances v1912 diverges from the second iteration. The air mesh
+# has curved cells, where v1912's reconstruct aliasing (see
+# tests/solvers/openfoam_validation.sh) changes U: Vela emulates it.
+c="$WORK/heatExchanger"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/heatExchanger" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+sed -i 's/(30 30 30)/(10 10 10)/' "$c/system/air/blockMeshDict"
+sed -i 's/(40 30 30)/(20 15 15)/' "$c/system/porous/blockMeshDict"
+(
+    cd "$c" && blockMesh -region air > log.blockMesh.air 2>&1 && blockMesh -region porous > log.blockMesh.porous 2>&1 &&
+        topoSet -region air -dict system/topoSetDict.1 > log.topoSet.1 2>&1 &&
+        createBaffles -region air -overwrite > log.createBaffles 2>&1 &&
+        topoSet -region air -dict system/topoSetDict.2 > log.topoSet.2 2>&1 &&
+        rm -rf constant/air/polyMesh/sets && cp -r 0.orig 0
+) || { echo "heatExchanger: case setup failed"; exit 1; }
+fd -entry porosityBlockage -remove "$c/constant/air/fvOptions"
+fd -entry endTime -set 1 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in air porous; do tightSolvers "$c/system/$r/fvSolution"; done
+velaEnv[heatExchanger]="VELA_EMULATE_V1912_ALIASING=1"
+cases+=("heatExchanger chtMultiRegionSimpleFoam 1 0/porous/htcConst internalField 1.1")
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
@@ -705,7 +754,14 @@ PYEOF
         { kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
     wait "$pid"
 }
-vela() { runCase "$(dirname "$2")" "$2" "$BUILD/vela" -strict -case "$1"; }
+vela() {
+    local n
+    n=$(basename "$(dirname "$2")")
+    n=${n%_control}
+    n=${n%_vela}
+    # shellcheck disable=SC2086 # velaEnv holds NAME=value words
+    runCase "$(dirname "$2")" "$2" env ${velaEnv[$n]:-} "$BUILD/vela" -strict -case "$1"
+}
 compareRegions() {  # vela-time-dir openfoam-time-dir
     local ok=0 r f
     for r in $(cd "$2" && ls -d -- */ | tr -d / | grep -v '^uniform$'); do
