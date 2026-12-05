@@ -829,8 +829,6 @@ void SystemCall::run(const std::vector<std::string>& calls) const {
 
 StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": stabilityBlendingFactor in parallel runs");
     field_ = dict.get<std::string>("field");
     dict.readIfPresent("tolerance", tolerance_);
     // The face field `result` is for localBlended schemes, which Vela does
@@ -895,7 +893,7 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
     const auto extreme = [&](const std::string& f, bool max) {
         double v = max ? -kGreatExt : kGreatExt;
         for (scalar x : scalarField(f)->internalToHost()) v = max ? std::max(v, double(x)) : std::min(v, double(x));
-        return v;
+        return parallel::nRanks() > 1 ? double(max ? parallel::max(scalar(v)) : parallel::min(scalar(v))) : v;
     };
     if (nonOrtho) log << "    Max non-orthogonality :  " << g(extreme("nonOrthoAngle", true)) << "\n";
     if (skewness) log << "    Max skewness :  " << g(extreme("skewness", true)) << "\n";
@@ -910,7 +908,7 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
             std::vector<scalar> x(cc.size());
             for (std::size_t c = 0; c < cc.size(); ++c) x[c] = d == 0 ? cc[c].x : d == 1 ? cc[c].y : cc[c].z;
             fv::volScalarField comp(host.context(), "Cc", scalar(0), "zeroGradient");
-            comp.internal().assign(x);
+            comp.setInternal(x);
             comp.correctBoundaryConditions();
             const auto G = fv::fvc::grad(comp, host.schemes().grad("grad(Cc)")).internalToHost();
             for (std::size_t c = 0; c < cc.size(); ++c) {
@@ -920,6 +918,7 @@ StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, c
         }
         double m = -kGreatExt;
         for (scalar v : magGradCc_) m = std::max(m, double(v));
+        if (parallel::nRanks() > 1) m = double(parallel::max(scalar(m)));
         log << "    Max magGradCc :  " << g(m) << "\n";
     }
     log << "\n\n";
@@ -948,6 +947,9 @@ void StabilityBlendingFactor::execute() {
         else
             ++blended;
     }
+    one = parallel::sum(one);
+    zero = parallel::sum(zero);
+    blended = parallel::sum(blended);
     if (log_) {
         host_.log() << name_ << " execute :\n    scheme 1 cells :  " << one << "\n    scheme 2 cells :  " << zero
                     << "\n    blended cells  :  " << blended << "\n\n";
@@ -961,17 +963,29 @@ void StabilityBlendingFactor::execute() {
 std::vector<io::FieldData> StabilityBlendingFactor::writeData() const {
     if (!active_ || indicator_.empty()) return {};
     fv::volScalarField out(host_.context(), "blendedIndicator" + field_, scalar(0), "zeroGradient");
-    out.internal().assign(indicator_);
+    out.setInternal(indicator_);
     out.correctBoundaryConditions();
     return {solvers::toFieldData(out, io::DimensionSet{}, "zeroGradient")};
 }
 
 // ============================================================== regionSizeDistribution
 
+namespace {
+
+// Decomposed runs: the element-wise sum over the processors (in double
+// precision; every processor's vector the same length). Collective.
+std::vector<double> sumOverProcessors(const std::vector<double>& v) {
+    if (parallel::nRanks() == 1 || v.empty()) return v;
+    const std::vector<double> all = parallel::allGathervOf(v);
+    std::vector<double> out(v.size(), 0.0);
+    for (std::size_t i = 0; i < all.size(); ++i) out[i % v.size()] += all[i];
+    return out;
+}
+
+}  // namespace
+
 RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1)
-        io::refuse("functionObjects", dict.path() + ": regionSizeDistribution in parallel runs");
     field_ = dict.get<std::string>("field");
     threshold_ = dict.get<double>("threshold");
     maxDiameter_ = dict.get<double>("maxDiameter");
@@ -990,7 +1004,7 @@ RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, con
     if (iso) io::refuse("functionObjects", dict.path() + ": isoPlanes");
     const PolyMesh& mesh = host.polyMesh();
     for (const Patch& q : mesh.patches) {
-        if (q.type.rfind("cyclic", 0) == 0 || q.type == "processor")
+        if (q.type.rfind("cyclic", 0) == 0 || q.type == "processorCyclic")
             io::refuse("functionObjects",
                        dict.path() + ": regionSizeDistribution on a mesh with " + q.type + " patches");
     }
@@ -1002,6 +1016,7 @@ RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, con
         }
     }
     volumes_ = computeGeometry(mesh).cellVolumes;
+    if (parallel::nRanks() > 1) procs_ = parallel::processorPatches(mesh, host.caseRef().meshExtras());
 }
 
 void RegionSizeDistribution::write() {
@@ -1066,6 +1081,64 @@ void RegionSizeDistribution::write() {
         }
         ++nRegions;
     }
+    // Decomposed runs: the regions of all processors, joined across the
+    // processor faces by the same rule, numbered by their first cell in
+    // rank order.
+    if (parallel::nRanks() > 1) {
+        const std::vector<long long> counts = parallel::allGather(static_cast<long long>(nRegions));
+        long long first = 0, total = 0;
+        for (std::size_t r = 0; r < counts.size(); ++r) {
+            if (static_cast<int>(r) < parallel::myRank()) first += counts[r];
+            total += counts[r];
+        }
+        // Per processor face: which side of the threshold, and the global region.
+        std::vector<Vec3> mine;
+        for (const parallel::ProcessorPatch& pp : procs_) {
+            for (label i = 0; i < pp.size; ++i) {
+                const label c = mesh.owner[sz(pp.start + i)];
+                const double a = double(alpha[sz(c)]) - thr;
+                mine.push_back(Vec3{scalar(a > 0 ? 1 : a < 0 ? -1 : 0), 0, 0});
+            }
+        }
+        std::vector<long long> ids;
+        for (const parallel::ProcessorPatch& pp : procs_)
+            for (label i = 0; i < pp.size; ++i) ids.push_back(first + region[sz(mesh.owner[sz(pp.start + i)])]);
+        const std::vector<Vec3> side = parallel::exchangeFaceVectors(procs_, mine);
+        std::vector<label> idLabels(ids.size());
+        // Region numbers cross as labels (exact).
+        for (std::size_t k = 0; k < ids.size(); ++k) idLabels[k] = static_cast<label>(ids[k]);
+        const std::vector<label> otherIds = parallel::exchangeFaceLabels(procs_, idLabels);
+        std::vector<long long> pairs;
+        for (std::size_t k = 0; k < mine.size(); ++k) {
+            const double a = double(mine[k].x), b = double(side[k].x);
+            if ((a > 0 && b < 0) || (a < 0 && b > 0)) continue;
+            pairs.push_back(ids[k]);
+            pairs.push_back(static_cast<long long>(otherIds[k]));
+        }
+        pairs = parallel::allGathervOf(pairs);
+        std::vector<long long> root(static_cast<std::size_t>(total));
+        for (long long i = 0; i < total; ++i) root[static_cast<std::size_t>(i)] = i;
+        const auto find = [&](long long x) {
+            while (root[static_cast<std::size_t>(x)] != x) {
+                root[static_cast<std::size_t>(x)] = root[static_cast<std::size_t>(root[static_cast<std::size_t>(x)])];
+                x = root[static_cast<std::size_t>(x)];
+            }
+            return x;
+        };
+        for (std::size_t k = 0; k + 1 < pairs.size(); k += 2) {
+            const long long a = find(pairs[k]), b = find(pairs[k + 1]);
+            if (a != b) root[static_cast<std::size_t>(std::max(a, b))] = std::min(a, b);
+        }
+        std::vector<label> number(static_cast<std::size_t>(total), -1);
+        label n = 0;
+        for (long long i = 0; i < total; ++i) {
+            const long long r = find(i);
+            if (number[static_cast<std::size_t>(r)] < 0) number[static_cast<std::size_t>(r)] = n++;
+            number[static_cast<std::size_t>(i)] = number[static_cast<std::size_t>(r)];
+        }
+        for (label& r : region) r = number[static_cast<std::size_t>(first + r)];
+        nRegions = n;
+    }
     const std::size_t nR = sz(nRegions);
     std::vector<double> meshVol(nR, 0), alphaVol(nR, 0);
     double totalAlpha = 0, totalMesh = 0;
@@ -1076,11 +1149,24 @@ void RegionSizeDistribution::write() {
         totalAlpha += av;
         totalMesh += v;
     }
+    if (parallel::nRanks() > 1) {
+        meshVol = sumOverProcessors(meshVol);
+        alphaVol = sumOverProcessors(alphaVol);
+        const std::vector<double> t = sumOverProcessors(std::vector<double>{totalAlpha, totalMesh});
+        totalAlpha = t[0];
+        totalMesh = t[1];
+    }
     // v1912 takes d^3/6 (no pi) as the largest droplet volume.
     const double maxDropletVol = maxDiameter_ * maxDiameter_ * maxDiameter_ / 6;
     enum Kind : char { droplet, core, background, other };
     std::vector<char> kind(nR, other);
-    for (label c : patchCells_) kind[sz(region[sz(c)])] = core;
+    {
+        std::vector<double> touches(nR, 0.0);  // regions of the patch cells, on any processor
+        for (label c : patchCells_) touches[sz(region[sz(c)])] = 1;
+        touches = sumOverProcessors(touches);
+        for (std::size_t r = 0; r < nR; ++r)
+            if (touches[r] > 0) kind[r] = core;
+    }
     for (std::size_t r = 0; r < nR; ++r) {
         if (kind[r] == core) continue;
         if (meshVol[r] > maxDropletVol)
@@ -1129,7 +1215,7 @@ void RegionSizeDistribution::write() {
         for (std::size_t c = 0; c < nCells; ++c)
             if (kind[sz(region[c])] == which) y[c] = alpha[c];
         fv::volScalarField out(host_.context(), field_ + suffix, scalar(0), "calculated");
-        out.internal().assign(y);
+        out.setInternal(y);
         out.boundary().assign(boundary);
         if (log_) {
             log << "    Writing " << (which == core ? "liquid-core" : "background") << " field to " << field_ + suffix
@@ -1206,6 +1292,7 @@ void RegionSizeDistribution::write() {
             const long long i = slot[sz(region[c])];
             if (i >= 0) v[static_cast<std::size_t>(i)] += cellValue(c) * static_cast<double>(alpha[c]) * volumes_[c];
         }
+        v = sumOverProcessors(v);
         for (std::size_t i = 0; i < drops.size(); ++i) v[i] /= alphaVol[drops[i]];
         return v;
     };

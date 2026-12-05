@@ -744,8 +744,9 @@ are skipped). A droplet goes in bin `(d - minDiameter)/delta`, truncated
 towards zero, and the bins are written at `(i + 1/2) delta` without
 `minDiameter`, as v1912 does; a droplet outside the bins is an error (v1912
 aborts). The field is looked up, else read from the time directory.
-Output files and fields are identical to v1912's. `isoPlanes`, field name
-patterns, cyclic patches and parallel runs are refused.
+Output files and fields are identical to v1912's, also in decomposed runs
+(regions joined across processor patches). `isoPlanes`, field name
+patterns and cyclic patches are refused.
 
 ## stabilityBlendingFactor
 
@@ -766,7 +767,7 @@ write times (not with `-postProcess`, as in v1912). A quality field that is
 not loaded when the object is made leaves it unused, with v1912's warning.
 Counts and field are identical to v1912's. The face field `result`, which
 only localBlended schemes read, is not made; `switchResiduals`,
-`switchCo` and parallel runs are refused.
+`switchCo` are refused. Decomposed runs count over all processors.
 
 ## writeObjects
 

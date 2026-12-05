@@ -1041,6 +1041,37 @@ else
     echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# Decomposed (4 processors, 2 x 2): regions joined across processor patches
+# (the distributions are identical to the serial ones, as v1912's).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    p="${c}Parallel"
+    newCase "$c" "$p"
+    for t in 5 10; do
+        mkdir -p "$p/$t" && for f in p U k epsilon nut phi alpha nonOrthoAngle skewness faceWeight; do
+            [ -f "$c/$t/$f" ] && cp "$c/$t/$f" "$p/$t/"; done
+    done
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\nsimpleCoeffs { n (2 2 1); delta 0.001; }\n' \
+        > "$p/system/decomposeParDict"
+    (cd "$p" && decomposePar -time '0:' > log.decomposePar 2>&1) || { echo "pitzDailyRegionsParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 4 -x LD_PRELOAD="$PRELOAD" simpleFoam -postProcess -time '1:' -parallel > log.postProcess 2>&1) ||
+        { echo "pitzDailyRegionsParallel: simpleFoam -postProcess -parallel failed"; exit 1; }
+    echo "== pitzDaily regionSizeDistribution, stabilityBlendingFactor (-postProcess, 4 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -strict -postProcess -time '1:' -parallel > log.vela 2>&1); then
+        python3 "$HERE/compare_postprocessing.py" "${p}_vela" "$p" 1e-9 || fail=1
+        for t in 5 10; do
+            for i in 0 1 2 3; do
+                python3 "$HERE/../solvers/compare_fields.py" "${p}_vela/processor$i/$t" "$p/processor$i/$t" 1e-12 \
+                    k_liquidCore k_background alpha_liquidCore alpha_background || fail=1
+            done
+        done
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
+fi
+
 # --- pitzDaily SpalartAllmarasDDES (pisoFoam LES tutorial, fixed inlet):
 # DESModelRegions with -postProcess on the fields OpenFOAM wrote.
 c="$WORK/pitzDailyDES"

@@ -399,9 +399,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `AMIWeights` function object (cyclicAMI weight-sum and neighbour-count
   statistics): counts identical to OpenFOAM v1912, weight sums to 1e-7.
 - `systemCall`, `thermoCoupleProbes`, `vtkWrite`, `ensightWrite`,
-  `AMIWeights`, `mapFields`, `nearWallFields` and `columnAverage` in
-  decomposed runs, as OpenFOAM v1912 (the same files as v1912's decomposed
-  run).
+  `AMIWeights`, `mapFields`, `nearWallFields`, `columnAverage`,
+  `regionSizeDistribution` and `stabilityBlendingFactor` in decomposed runs,
+  as OpenFOAM v1912 (the same files as v1912's decomposed run).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -599,6 +599,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Function objects and solvers that set a field's cell values no longer
+  drop its ghost-cell slots (`VolField::setInternal`): with cyclic or
+  processor patches the next ghost update wrote past the end of the array.
 - Decomposed runs write the values of the cells across on processor patches
   (OpenFOAM's `patchNeighbourField`), not the interpolated face values.
 - `columnAverage`: `kqRWallFunction` patches follow the averaged cell

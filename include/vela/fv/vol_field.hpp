@@ -51,6 +51,10 @@ public:
 
     Array<T>& internal() { return internal_; }
     const Array<T>& internal() const { return internal_; }
+    // Sets the owned cells' values (nCells entries; the ghost slots are
+    // kept, filled by the next operator or updateGhosts()). Use this, not
+    // internal().assign(), which would drop the ghost slots.
+    void setInternal(const std::vector<T>& owned);
     Array<T>& boundary() { return boundary_; }
     const Array<T>& boundary() const { return boundary_; }
 

@@ -872,7 +872,7 @@ SurfaceDistance::SurfaceDistance(Host& host, std::string name, const io::Diction
 }
 
 void SurfaceDistance::execute() {
-    if (calculateCells_) field_->internal().assign(cells_);
+    if (calculateCells_) field_->setInternal(cells_);
     field_->boundary().assign(faces_);
 }
 
@@ -1140,7 +1140,7 @@ void sampleNearWall(const fv::VolField<T>& src, fv::VolField<T>& out, const Cell
     const long long me = parallel::myRank();
     for (const Sample& x : all)
         if (x.origin == me) b[static_cast<std::size_t>(bFaces[static_cast<std::size_t>(x.index)])] = x.value;
-    out.internal().assign(c);
+    out.setInternal(c);
     out.boundary().assign(b);
 }
 
@@ -1172,7 +1172,11 @@ StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionar
     : FunctionObject(host, std::move(name), dict) {
     phi_ = dict.getOrDefault<std::string>("phi", "phi");
     result_ = dict.getOrDefault<std::string>("result", "streamFunction");
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": streamFunction in parallel runs");
+    if (parallel::nRanks() > 1) {
+        io::refuse("functionObjects", dict.path() +
+                                          ": streamFunction in parallel runs (OpenFOAM v1912's decomposed result is "
+                                          "not a stream function: the processors' values are offset from each other)");
+    }
     const PolyMesh& mesh = host.polyMesh();
     bool empty = false;
     for (const Patch& p : mesh.patches) {
@@ -1297,7 +1301,7 @@ void SetFlow::execute() {
     const Vec3 v = velocity_->value(t);
     const Vec3 Uc = (sign * scale_->value(t)) * v;
     auto& U = const_cast<fv::volVectorField&>(host_.U());
-    U.internal().assign(std::vector<Vec3>(static_cast<std::size_t>(U.internal().size()), Uc));
+    U.setInternal(std::vector<Vec3>(static_cast<std::size_t>(U.internal().size()), Uc));
     const auto& pl = host_.context().patches();
     for (std::size_t i = 0; i < pl.size(); ++i) {
         fv::PatchField<Vec3>& pf = U.patchField(static_cast<label>(i));
@@ -1521,7 +1525,7 @@ void Curle::compute() {
     std::vector<scalar> in(field_->internal().size()), bd(field_->boundary().size());
     for (std::size_t c = 0; c < in.size(); ++c) in[c] = value(geo.cellCentres[c]);
     for (std::size_t i = 0; i < bd.size(); ++i) bd[i] = value(geo.faceCentres[static_cast<std::size_t>(nInt) + i]);
-    field_->internal().assign(in);
+    field_->setInternal(in);
     field_->boundary().assign(bd);
 }
 
@@ -1592,7 +1596,7 @@ void Randomise::execute() {
             dims_ = dimensionsOf(field_);
             publish(*s_, &dims_);
         }
-        s_->internal().assign(c);
+        s_->setInternal(c);
         s_->boundary().assign(x->boundaryToHost());
     } else if (const fv::volVectorField* x = vectorField(field_)) {
         std::vector<Vec3> c = x->internalToHost();
@@ -1609,7 +1613,7 @@ void Randomise::execute() {
             dims_ = dimensionsOf(field_);
             publish(*v_, &dims_);
         }
-        v_->internal().assign(c);
+        v_->setInternal(c);
         v_->boundary().assign(x->boundaryToHost());
     } else {
         host_.log() << "--> FOAM Warning :     functionObjects::randomise " << name_ << " failed to execute.\n";
@@ -1805,7 +1809,7 @@ void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, co
                     y[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q.start + j)])];
         }
     }
-    out.internal().assign(y);
+    out.setInternal(y);
     out.boundary().assign(b);
 }
 

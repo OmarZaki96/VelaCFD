@@ -788,6 +788,7 @@ private:
     std::vector<std::string> fields_;
     std::vector<label> patchCells_;  // owner cells of the faces of `patches`
     std::vector<scalar> volumes_;
+    std::vector<parallel::ProcessorPatch> procs_;  // decomposed runs
 };
 
 // stabilityBlendingFactor: a cell indicator (0..1) from mesh quality
