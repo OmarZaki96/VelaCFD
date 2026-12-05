@@ -4,6 +4,8 @@
 // Steady SIMPLE / SIMPLEC loop (OpenFOAM simpleFoam).
 #include <ostream>
 
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/solvers/incompressible.hpp"
 
@@ -25,8 +27,14 @@ void SimpleSolver::iterate() {
     clearSolverRecords();
     const io::Dictionary& d = dict();
     auto UEqn = assembleMomentum(false, false);
-    if (porous_ || d.getOrDefault<bool>("momentumPredictor", true)) solveMomentum(*UEqn, false);
     PressureCorrectorOptions o;
+    o.porous = porous_;
+    if (nUCorr_ > 0) {
+        correctVelocityImplicit(*UEqn);
+        o.trTU = trTU_.get();
+    } else if (porous_ || d.getOrDefault<bool>("momentumPredictor", true)) {
+        solveMomentum(*UEqn, false);
+    }
     o.consistent = !porous_ && d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
@@ -34,6 +42,34 @@ void SimpleSolver::iterate() {
     turbulence_->correctViscosity();
     turbulence_->correct(false);
     profileMark("turbulence");
+}
+
+namespace {
+// u = trTU & (H - gradp) (a free function: CUDA device lambdas cannot sit in
+// a protected member function).
+void trTUDotKernel(label nc, const SymmTensor* t, const Vec3* h, const Vec3* g, bool alias, Vec3* u) {
+    parallel_for(nc, VELA_LAMBDA(label c) { u[c] = tensorDotV1912(t[c], h[c] - g[c], alias && c % 2 == 1); });
+}
+}  // namespace
+
+// porousSimpleFoam's pressure-implicit porosity: no momentum solve, but
+// U = trTU & (H - grad(p)) nUCorrectors times (H with the updated U).
+void SimpleSolver::correctVelocityImplicit(fv::fvVectorMatrix& UEqn) {
+    fv::volVectorField& U = *U_;
+    const label nc = ctx_->nCells();
+    const auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
+    const Vec3* g = gradp.internal().data();
+    const SymmTensor* t = trTU_->internal().data();
+    const bool alias = emulateV1912Aliasing();
+    for (label k = 0; k < nUCorr_; ++k) {
+        const Array<Vec3> H = UEqn.H();
+        trTUDotKernel(nc, t, H.data(), g, alias, U.internal().data());
+    }
+    // The assigned boundary values (OpenFOAM's operator=) are re-evaluated
+    // on every non-coupled patch, and the meshes have no coupled ones.
+    U.correctBoundaryConditions();
+    fvOptions_->correct(U);
+    profileMark("momentum solve");
 }
 
 bool SimpleSolver::converged() const {

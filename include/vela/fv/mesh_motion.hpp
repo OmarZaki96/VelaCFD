@@ -38,7 +38,13 @@ struct RigidTransform {
     Tensor R{1, 0, 0, 0, 1, 0, 0, 0, 1};
     bool rotate = false;
     Vec3 t{};
+    // The general form, for motions not built from OpenFOAM septernions:
+    // x -> R (x - origin) + origin + translation.
+    bool general = false;
+    Vec3 origin{};
+    Vec3 translation{};
     Vec3 apply(const Vec3& x) const {
+        if (general) return transform(R, x - origin) + origin + translation;
         Vec3 y = mag(t) > 1e-300 ? x - t : x;
         return rotate ? transform(R, y) : y;
     }

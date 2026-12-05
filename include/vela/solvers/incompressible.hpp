@@ -99,7 +99,30 @@ struct PressureCorrectorOptions {
     // (interFoam and buoyantBoussinesqSimpleFoam do, buoyantBoussinesqPimpleFoam
     // does not).
     bool adjustPhi = true;
+    // porousSimpleFoam's pressure-implicit porosity: trTU = inv(I*A + the
+    // zones' resistance) replaces rAU in HbyA, the pressure laplacian
+    // (scheme laplacian(rAU,p)) and the momentum corrector.
+    const fv::VolField<SymmTensor>* trTU = nullptr;
+    // porousSimpleFoam: its rAU (or trTU) is named "rAU" (scheme
+    // laplacian(rAU,p)).
+    bool porous = false;
 };
+
+// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the
+// Debian OpenFOAM v1912 build, whose `tmp<tensorField> & tmp<vectorField>`
+// writes the result into the vector's storage and, in every odd cell, reads
+// the already-updated x (and y) components back (see docs/solvers.md).
+bool emulateV1912Aliasing();
+
+// T & v; with `aliased`, as that defective product computes it.
+VELA_HD inline Vec3 tensorDotV1912(const SymmTensor& t, const Vec3& v, bool aliased) {
+    const scalar x = t.xx * v.x + t.xy * v.y + t.xz * v.z;
+    if (aliased) {
+        const scalar y = t.xy * x + t.yy * v.y + t.yz * v.z;
+        return Vec3{x, y, t.xz * x + t.yz * y + t.zz * v.z};
+    }
+    return Vec3{x, t.xy * v.x + t.yy * v.y + t.yz * v.z, t.xz * v.x + t.yz * v.y + t.zz * v.z};
+}
 
 // The fluxes of a p_rgh corrector before the pressure solve: rAU = 1/A,
 // rAUf, HbyA = constrainHbyA(rAU H), phig = rAUf faceForce |Sf| and
@@ -173,7 +196,7 @@ public:
     // The p_rgh formulation of the solvers with gravity (p_rgh.cpp):
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
-    void makeGh();
+    void makeGh(bool log = true);
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.
     void refuseRadiation();
@@ -335,6 +358,9 @@ protected:
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
     Array<scalar> meshPhi_;              // swept volume / deltaT per face
+    // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
+    // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
+    std::unique_ptr<fv::volScalarField> motionRAU_;
     std::vector<scalar> meshPhiHost_;
 
     class SolverServices;
@@ -437,6 +463,11 @@ protected:
     // porousSimpleFoam: always solves the momentum predictor, no SIMPLEC.
     bool porous_ = false;
     const io::Dictionary& dict() const;
+    // Pressure-implicit porosity: trTU (set by the momentum assembly) and
+    // the number of U = trTU & (H - grad(p)) updates replacing the solve.
+    std::unique_ptr<fv::VolField<SymmTensor>> trTU_;
+    label nUCorr_ = 0;
+    void correctVelocityImplicit(fv::fvVectorMatrix& UEqn);
 };
 
 // overSimpleFoam: steady SIMPLE on an overset mesh. The mesh is updated
@@ -463,7 +494,8 @@ private:
 
 // porousSimpleFoam: simpleFoam with the porosity zones of
 // constant/porosityProperties, whose resistance is added to the relaxed
-// momentum matrix (pressure-explicit porosity).
+// momentum matrix (pressure-explicit porosity) or, with SIMPLE/nUCorrectors
+// > 0, to its tensorial diagonal (pressure-implicit porosity).
 class PorousSimpleSolver : public SimpleSolver {
 public:
     PorousSimpleSolver(const std::string& caseDir, std::ostream& log);

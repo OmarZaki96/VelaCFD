@@ -110,7 +110,11 @@ VELA_HD inline Tensor muDev2T(scalar mu, const Tensor& g) {
 // ============================================================== set-up
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", Setup{"p_rgh", true}) {
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+          Setup s{"p_rgh", true};
+          s.movingMesh = true;
+          return s;
+      }()) {
     checkSupport();
     readProperties();
     initFields();
@@ -124,6 +128,22 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     }
     createTurbulence();
     correctPhiInitial();
+    if (meshMoving()) {
+        // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
+        // stored rAU (1 until the first pressure corrector).
+        setupMeshMotion();
+        if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
+        for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
+            if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
+                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
+                                              ": only Euler is supported on a moving mesh so far");
+            }
+        }
+        const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+        if (!pd || pd->getOrDefault<bool>("correctPhi", true)) {
+            motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
+        }
+    }
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -650,7 +670,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     const scalar r = rdc ? rdc[c] : rDt;
                     const scalar V = v.m.V[c];
                     D[c] += r * V;
-                    S[c] += r * a0[c] * V;
+                    S[c] += r * a0[c] * v.m.V0[c];  // V0 is V on a static mesh
                     if (sp) {
                         D[c] -= (sp[c] + du[c]) * V;
                         S[c] += V * su[c];
@@ -975,7 +995,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                     const scalar V = v.m.V[c];
                     const scalar rd = rdc ? rdc[c] : rDt;
                     D[c] += rd * r[c] * V;
-                    S[c] += rd * r0[c] * u0[c] * V;
+                    S[c] += rd * r0[c] * u0[c] * v.m.V0[c];  // V0 is V on a static mesh
                     // - fvm::Sp(contErr, U)
                     if (msp) D[c] -= msp[c] * V;
                 });
@@ -1238,12 +1258,24 @@ void InterSolver::step() {
     const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative, then the mixture.
+            moveMesh(correctPhi, final);
+            makeGh(false);
+            if (correctPhi) correctMixture();
+            profileMark("mesh motion");
+        }
         storePrevIter();
         solveAlpha(final);
         // interFoam corrects the mixture once more after the alpha
