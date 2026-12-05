@@ -63,7 +63,7 @@ IcoUncoupledKinematicParcelSolver::IcoUncoupledKinematicParcelSolver(const std::
     log_ << "Constructing kinematicCloud " << cloudName() << "\n";
     cloud_ = std::make_unique<lagrangian::KinematicCloud>(cloudName(), case_, *trackMesh_, g_, log_);
     cloud_->readRestart(case_.dir() + "/" + startTimeName_);
-    cloud_->setCarrier(&rho_->internal(), &U_->internal(), &mu_->internal());
+    cloud_->setCarrier(&rho_->internal(), &U_->internal(), &mu_->internal(), &U_->boundary());
     if (cloud_->needsPointValues("rho") || cloud_->needsPointValues("U") || cloud_->needsPointValues("mu")) {
         pointInterp_ = std::make_unique<lagrangian::PointInterpolation>(*polyMesh_, polyGeometry_);
         if (cloud_->needsPointValues("U") && pointInterp_->hasConstraintPatches())

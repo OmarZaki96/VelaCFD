@@ -32,6 +32,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
+| `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud (with soft-sphere collisions) carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |

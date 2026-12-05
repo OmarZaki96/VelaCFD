@@ -228,3 +228,26 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/parallel/parallel_validation.sh build "$RUNNER_TEMP/parallel"
+
+  lagrangian-collisions:
+    # Particle collisions (pairCollision) on the hopperInitialState tutorial
+    # against OpenFOAM: parcel by parcel early on, then statistically within
+    # OpenFOAM's own scatter (tests/lagrangian/collision_validation.sh).
+    # A job of its own: OpenFOAM and VelaCFD both run 5000 steps.
+    name: Particle collision validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenFOAM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build --target vela_cli -j 3
+      - name: Particle collision validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/collision_validation.sh build "$RUNNER_TEMP/collisions"

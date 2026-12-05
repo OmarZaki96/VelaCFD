@@ -145,11 +145,12 @@ case-setup utilities that cases commonly call (`setFields` is done).
 
 - GPU barycentric particle tracking and `icoUncoupledKinematicParcelFoam`
   cases (kinematic cloud: manual injection, sphere drag, gravity, wall
-  rebound, stick and escape, restarts): done, without collisions;
-  validated parcel by parcel on the hopper tutorial (see
-  [lagrangian.md](lagrangian.md)).
-- Next: the pair collision model (`pairCollision`, the hopper tutorials as
-  they are), then `DPMFoam` and `MPPICFoam` (statistical validation where
+  rebound, stick and escape, restarts): done; validated parcel by parcel
+  on the hopper tutorial (see [lagrangian.md](lagrangian.md)).
+- Pair collisions (`pairCollision` with `pairSpringSliderDashpot` and
+  `wallLocalSpringSliderDashpot`): done; the hopper tutorial as it is,
+  exact early on and statistically after that.
+- Next: `DPMFoam` and `MPPICFoam` (statistical validation where
   random numbers differ), then `sprayFoam` after the reacting solvers.
 
 ## Release cadence

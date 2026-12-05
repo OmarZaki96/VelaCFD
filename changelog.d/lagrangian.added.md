@@ -6,3 +6,10 @@
   rebound, stick and escape, and restarts from OpenFOAM's cloud files.
   Validated parcel by parcel against OpenFOAM v1912 on the hopper tutorial
   without collisions (new gate `tests/lagrangian/kinematic_validation.sh`).
+- Particle collisions (`collisionModel pairCollision`: soft-sphere
+  `pairSpringSliderDashpot` between parcels, `wallLocalSpringSliderDashpot`
+  at walls, move-collide sub-cycles, collision records kept and restarted),
+  so the hopper tutorials run as they are. Matches OpenFOAM v1912 to
+  round-off for the first 0.02 s and stays within OpenFOAM's own scatter
+  after that, when the granular flow turns chaotic (new gate
+  `tests/lagrangian/collision_validation.sh`).

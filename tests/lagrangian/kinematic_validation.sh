@@ -5,8 +5,9 @@
 # Validation gate of the kinematic particle cloud: VelaCFD (the `vela`
 # command, as icoUncoupledKinematicParcelFoam) against a real OpenFOAM
 # installation, on the hopperInitialState tutorial (3300 glass beads falling
-# in a 2-D hopper) with the collision model switched off (collisions are not
-# implemented yet) and the walls rebounding the parcels instead. Parcels are matched by origId and every one is compared
+# in a 2-D hopper) with the collision model switched off (collisions have
+# their own gate, collision_validation.sh) and the walls rebounding the
+# parcels instead. Parcels are matched by origId and every one is compared
 # (position, velocity, diameter, age); the parcel sets must be equal. The
 # cloud is deterministic (manual injection, no random numbers), so the match
 # is to round-off.

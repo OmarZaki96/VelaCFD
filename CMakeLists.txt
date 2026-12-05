@@ -169,6 +169,7 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/track_mesh.cpp
   src/lagrangian/kinematic_cloud.cpp
   src/lagrangian/point_interpolation.cpp
+  src/lagrangian/pair_collision.cpp
   src/solvers/lagrangian.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
