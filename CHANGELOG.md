@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvDOM radiation (discrete ordinates) in `buoyantSimpleFoam`,
+  `buoyantPimpleFoam` and CHT fluid regions: 3-D and x-y 2-D ray sets,
+  `greyDiffusiveRadiation` walls with reflection, emission `E`, ray
+  relaxation and v1912's per-ray convergence, writing `G`, `qr`, `qin` and
+  the ray fields. Validated against OpenFOAM v1912 on the
+  hotRadiationRoomFvDOM and thermocoupleTestCase tutorials (also restarted
+  and on a 2-D mesh), a grey-wall variant and a CHT fluid region.
+- `porousSimpleFoam` pressure-implicit porosity (`SIMPLE/nUCorrectors` >
+  0): the zones' resistance tensor in the momentum diagonal, U updated as
+  inv(TU) & (H - grad(p)) without a momentum solve, and an anisotropic
+  pressure laplacian. Validated against OpenFOAM v1912 on the angledDuct
+  implicit tutorial (1e-11).
 - `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
   displacement through a `Dcorr` correction with `accelerationFactor`.
   Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
@@ -43,6 +55,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
+- interFoam on moving meshes (`dynamicMotionSolverFvMesh` with solidBody,
+  displacementLaplacian or velocityComponentLaplacian motion, including
+  `correctPhi` with the stored rAU, MULES on changing cell volumes, and
+  turbulence models), validated against OpenFOAM v1912 on a shaken closed
+  tank and a stretched open tank, laminar and kEpsilon (about 2e-8), and on
+  the sloshingTank2D and testTubeMixer tutorials. Alpha sub-cycling works
+  on moving meshes.
+- Solid-body motion functions `oscillatingRotatingMotion`, `SDA` and
+  `multiMotion`.
 - The Laplacian mesh-motion solvers through translational cyclic patches
   (and the inverseVolume diffusivity across them) and in decomposed runs,
   validated against OpenFOAM v1912 on a periodic deforming channel and on
@@ -658,10 +679,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `alphaContactAngle` with `limit gradient`, `zeroGradient` or `alpha` no
-  longer applies its limit in the field's constructor, as OpenFOAM: it
-  read face values that were not set yet, which gave NaN in some
-  decomposed runs (capillaryRise on 4 processes).
+- Laplacian mesh motion now evaluates fixed-value and slip point
+  conditions in patch order, as OpenFOAM does: where a slip wall meets a
+  later fixed-value patch (a sliding lid's corner points), the fixed value
+  wins instead of being projected onto the wall.
 - pimpleFoam on a moving mesh without a fixed pressure level: the flux
   balance (adjustPhi) uses the flux relative to the mesh, as OpenFOAM
   does; a moving wall no longer stops the run.
@@ -801,6 +822,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about one number in 15000). The geometry now agrees with OpenFOAM's
   `writeCellCentres`/`writeCellVolumes` output bit for bit. The solver
   validation adds the RAS cavity and pitzDaily from their uniform starts.
+- `alphaContactAngle` with `limit gradient`, `zeroGradient` or `alpha` no
+  longer applies its limit in the field's constructor, as OpenFOAM: it
+  read face values that were not set yet, which gave NaN in some
+  decomposed runs (capillaryRise on 4 processes).
 
 ## [0.2.0] - 2026-12-03
 

@@ -164,7 +164,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         mp->refValue().assign(up);
         walls = true;
     }
-    if (walls || correctPhi) U.correctBoundaryConditions();
+    // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
+    // (the others when U is next corrected).
+    if (walls && !correctPhi) U.correctFixedValueBoundaries();
 
     if (correctPhi) {
         // phi = Sf & Uf: the absolute flux through the moved faces.
@@ -172,6 +174,9 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         scalar* ph = phi_->values().data();
         parallel_for(
             v.m.nFaces, VELA_LAMBDA(label f) { ph[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf[f]) : scalar(0); });
+        // correctUphiBCs (inside CorrectPhi): the patches that fix U are
+        // evaluated with this absolute flux.
+        U.correctFixedValueBoundaries();
         correctPhiAfterMotion();
         makeRelative(*phi_);
     }
@@ -214,7 +219,8 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         adjustPhi(*phi_);
         makeRelative(*phi_, -1);
     }
-    const fv::volScalarField rAUf(ctx, "rAUf", scalar(1), "calculated");
+    const fv::surfaceScalarField rAUf =
+        motionRAU_ ? fv::fvc::interpolate(*motionRAU_) : fv::surfaceScalarField(ctx, "rAUf", scalar(1));
     const std::string lapName = "laplacian(rAUf,pcorr)";
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");

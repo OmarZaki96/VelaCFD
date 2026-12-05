@@ -736,6 +736,24 @@ fd -entry writeInterval -set 10 "$cpor/system/controlDict"
 fd -entry writeFormat -set ascii "$cpor/system/controlDict"
 fd -entry writePrecision -set 15 "$cpor/system/controlDict"
 cases+=("angledDuctPorous porousSimpleFoam vela 10 U p phi k epsilon nut")
+# The same with pressure-implicit porosity (the implicit tutorial:
+# SIMPLE/nUCorrectors 2, U = trTU & (H - grad(p)) without a momentum solve,
+# laplacian(trTU, p)). The Debian v1912 build's aliased tensor & tmp<vector>
+# product (see offsetCylinderNonNewtonian) hits the rotated zone's odd
+# cells, so Vela emulates it there; the aligned variant (diagonal
+# resistance, with a Forchheimer term) needs no emulation.
+cpi="$WORK/angledDuctPorousImplicit"
+newCase "$cpor" "$cpi"
+cp "$TUT/incompressible/porousSimpleFoam/angledDuct/implicit/system/fvSchemes" "$cpi/system/"
+fd -entry SIMPLE/nUCorrectors -set 2 "$cpi/system/fvSolution"
+cases+=("angledDuctPorousImplicit porousSimpleFoam vela 10 U p phi k epsilon nut")
+velaEnv[angledDuctPorousImplicit]="VELA_EMULATE_V1912_ALIASING=1"
+cpa="$WORK/angledDuctPorousImplicitAligned"
+newCase "$cpi" "$cpa"
+fd -entry porosity1/coordinateSystem/e1 -set "(1 0 0)" "$cpa/constant/porosityProperties"
+fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpa/constant/porosityProperties"
+fd -entry porosity1/f -set "(20 10 5)" "$cpa/constant/porosityProperties"
+cases+=("angledDuctPorousImplicitAligned porousSimpleFoam vela 10 U p phi k epsilon nut")
 
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
