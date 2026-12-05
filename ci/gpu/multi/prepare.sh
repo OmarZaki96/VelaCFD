@@ -14,7 +14,7 @@
 # The tolerance (1e-10) is one the pressure solve reaches: an unreachable one
 # ends every solve at maxIter with a slightly different residual in each run.
 #   pitzDaily_k<k>_np<n>: the tutorial's own solver settings on a finer
-#   blockMesh (SIZES, see below), 100 iterations, decomposed for NPROCS
+#   blockMesh (SIZES, see below), 100 iterations, decomposed for each process count in NPROCS (e.g. "2 4")
 #   GPUs, for timing only. Written in binary; the gated case stays ASCII
 #   for compare_decomposed.py.
 # run.sh runs each case with one GPU per processor and on one GPU, and
@@ -96,7 +96,9 @@ echo "prepared $c"
 # ~5.4M), decomposed in NPROCS slabs along x. SIZES lists the k values.
 NPROCS=${NPROCS:-2}
 for k in ${SIZES:-8}; do
-    c="$OUT/pitzDaily_k${k}_np${NPROCS}"
+  first=1
+  for np in $NPROCS; do
+    c="$OUT/pitzDaily_k${k}_np${np}"
     cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$c"
     chmod -R u+w "$c"
     fd -entry functions -remove "$c/system/controlDict" || true
@@ -108,11 +110,16 @@ for k in ${SIZES:-8}; do
         "$c/system/blockMeshDict"
     cat > "$c/system/decomposeParDict" <<DICT
 FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
-numberOfSubdomains $NPROCS;
+numberOfSubdomains $np;
 method simple;
-simpleCoeffs { n ($NPROCS 1 1); delta 0.001; }
+simpleCoeffs { n ($np 1 1); delta 0.001; }
 DICT
     (cd "$c" && blockMesh > log.blockMesh && decomposePar > log.decomposePar)
     grep -m1 "nCells:" "$c/log.blockMesh" || true
+    # Only the first decomposition of a size keeps the whole mesh (run.sh
+    # runs the serial reference once per size): smaller to ship.
+    [ $first = 1 ] || rm -rf "$c/constant/polyMesh"
+    first=0
     echo "prepared $c"
+  done
 done

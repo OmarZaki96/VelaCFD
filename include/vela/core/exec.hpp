@@ -319,8 +319,8 @@ DeferredQueue& deferredQueue();
 inline constexpr std::size_t maxDeferredLaunches = 128;
 
 inline bool deferring() {
-    return autoGraphEnabled() && !capturing() && !prof::kernelTiming() && !prof::graphsDisabled() && !dist::active() &&
-           !deferredQueue().flushing;
+    return autoGraphEnabled() && !capturing() && !prof::kernelTiming() && !prof::graphsDisabled() &&
+           !dist::hostBound() && !deferredQueue().flushing;
 }
 
 // Lambdas are queued as bytes, so only plain (trivially copyable) ones.
