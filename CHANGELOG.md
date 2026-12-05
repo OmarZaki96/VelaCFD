@@ -24,6 +24,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
   on the mixture viscosity. Validated with kEpsilon against OpenFOAM v1912
   (depthCharge2DRAS and damBreak4phaseRAS, ~4e-9).
+- `sampleMode nearestPatchFace` for `mappedPatch`/`mappedWall` patches and
+  the `mapped` condition: each face samples the boundary value of the
+  nearest face of `samplePatch`, also across processors. Validated against
+  OpenFOAM v1912 on pitzDailyMapped with the inlet sampling the outlet
+  (serial and on 10 processors).
 - `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
   by the translation of a `periodicPatch` cyclic until every face is
   covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
@@ -514,6 +519,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The incompressible momentum corrector now assigns `HbyA - rAU grad(p)` to
+  the boundary values of U's assignable patches before re-evaluating them,
+  as OpenFOAM's `U = HbyA - rAU*fvc::grad(p)` (with the blending of
+  `inletOutlet` and `pressureInletOutletVelocity`). A patch whose condition
+  reads another patch evaluated after it saw that patch's previous values.
 - `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
   interpolation weight and the patch-normal boundary delta); they used
   plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.
