@@ -782,6 +782,44 @@ if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
 else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
+# Decomposed (2 processors; the skewed region decomposed across the other
+# direction): every processor maps its part of each region from the whole
+# mesh, and the region's processor patches take the mapped values of the
+# cells across them, as v1912.
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    p="${c}Parallel"
+    newCase "$c" "$p"
+    rm -rf "$p"/0/{skewed,graded,renamed}
+    dec() { printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (%s); delta 0.001; }\n' "$1"; }
+    dec "2 1 1" > "$p/system/decomposeParDict"
+    dec "1 2 1" > "$p/system/skewed/decomposeParDict"
+    dec "2 1 1" > "$p/system/graded/decomposeParDict"
+    dec "2 1 1" > "$p/system/renamed/decomposeParDict"
+    (cd "$p" && decomposePar > log.decomposePar 2>&1 && for r in skewed graded renamed; do
+        decomposePar -region $r > log.decomposePar.$r 2>&1 || exit 1; done) ||
+        { echo "cavityMapFieldsParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "cavityMapFieldsParallel: pimpleFoam -parallel failed"; exit 1; }
+    echo "== cavity mapFields (2 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        for t in 0.01 0.02; do
+            for i in 0 1; do
+                proc="procBoundary${i}to$((1 - i))"
+                for r in skewed graded renamed; do
+                    a="${p}_vela/processor$i/$t/$r" b="$p/processor$i/$t/$r"
+                    python3 "$HERE/../solvers/compare_fields.py" "$a" "$b" 1e-9 p U || fail=1
+                    if [ $r = renamed ]; then patches="lid walls"; else patches="movingWall fixedWalls"; fi
+                    python3 "$HERE/compare_patch_values.py" "$a" "$b" 1e-9 p $patches $proc || fail=1
+                done
+            done
+        done
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
+fi
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
 # not round).

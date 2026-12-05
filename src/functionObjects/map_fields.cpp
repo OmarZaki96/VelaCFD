@@ -19,6 +19,7 @@
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -26,9 +27,96 @@ namespace vela::functionObjects {
 
 namespace fs = std::filesystem;
 
+namespace {
+
+// Decomposed runs: every processor's part of the mesh gathered as one
+// (disconnected) mesh: the cells in rank order; internal faces first, then
+// the faces of each non-processor patch in rank order (the patches keep
+// their indices), then every processor-patch face in one last patch (each
+// side owned by its own cell). The geometry is each processor's own.
+// Collective.
+void gatherMesh(const PolyMesh& m, const MeshGeometry& g, PolyMesh& out, MeshGeometry& go) {
+    label nPatches = 0;  // non-processor patches (the same list on every processor)
+    while (nPatches < static_cast<label>(m.patches.size()) &&
+           m.patches[static_cast<std::size_t>(nPatches)].type != "processor")
+        ++nPatches;
+    std::vector<label> head{m.nCells, m.nPoints(), m.nFaces(), m.nInternalFaces()};
+    for (label p = 0; p < nPatches; ++p) head.push_back(m.patches[static_cast<std::size_t>(p)].size);
+    const std::vector<label> heads = parallel::allGathervOf(head);
+    const std::size_t hs = head.size();
+    const int nr = parallel::nRanks();
+    std::vector<label> sizes(static_cast<std::size_t>(m.nFaces()));
+    for (label f = 0; f < m.nFaces(); ++f) sizes[static_cast<std::size_t>(f)] = m.faceSize(f);
+    const std::vector<Vec3> points = parallel::allGathervOf(m.points);
+    const std::vector<label> faceSizes = parallel::allGathervOf(sizes);
+    const std::vector<label> verts = parallel::allGathervOf(m.faceVertices);
+    const std::vector<label> owner = parallel::allGathervOf(m.owner);
+    const std::vector<label> neighbour = parallel::allGathervOf(m.neighbour);
+    const std::vector<Vec3> fc = parallel::allGathervOf(g.faceCentres), fa = parallel::allGathervOf(g.faceAreas);
+    go.cellCentres = parallel::allGathervOf(g.cellCentres);
+    go.cellVolumes = parallel::allGathervOf(g.cellVolumes);
+    // Per rank: first cell, point, face, internal face and vertex.
+    std::vector<std::size_t> c0(nr + 1, 0), p0(c0), f0(c0), i0(c0), v0(c0);
+    for (int r = 0; r < nr; ++r) {
+        const label* h = &heads[hs * static_cast<std::size_t>(r)];
+        c0[r + 1] = c0[r] + static_cast<std::size_t>(h[0]);
+        p0[r + 1] = p0[r] + static_cast<std::size_t>(h[1]);
+        f0[r + 1] = f0[r] + static_cast<std::size_t>(h[2]);
+        i0[r + 1] = i0[r] + static_cast<std::size_t>(h[3]);
+        std::size_t nv = 0;
+        for (std::size_t f = f0[r]; f < f0[r + 1]; ++f) nv += static_cast<std::size_t>(faceSizes[f]);
+        v0[r + 1] = v0[r] + nv;
+    }
+    std::vector<std::size_t> vStart(f0[nr] + 1, 0);  // gathered face -> first vertex
+    for (std::size_t f = 0; f < f0[nr]; ++f) vStart[f + 1] = vStart[f] + static_cast<std::size_t>(faceSizes[f]);
+    out = PolyMesh{};
+    out.points = points;
+    out.nCells = static_cast<label>(c0[nr]);
+    out.faceOffsets.push_back(0);
+    auto addFace = [&](int r, std::size_t f) {  // f: gathered face index of rank r
+        for (std::size_t k = vStart[f]; k < vStart[f + 1]; ++k)
+            out.faceVertices.push_back(verts[k] + static_cast<label>(p0[r]));
+        out.faceOffsets.push_back(static_cast<label>(out.faceVertices.size()));
+        out.owner.push_back(owner[f] + static_cast<label>(c0[r]));
+        go.faceCentres.push_back(fc[f]);
+        go.faceAreas.push_back(fa[f]);
+    };
+    for (int r = 0; r < nr; ++r) {
+        for (std::size_t i = 0; i < i0[r + 1] - i0[r]; ++i) {
+            addFace(r, f0[r] + i);
+            out.neighbour.push_back(neighbour[i0[r] + i] + static_cast<label>(c0[r]));
+        }
+    }
+    for (label p = 0; p < nPatches; ++p) {
+        Patch q = m.patches[static_cast<std::size_t>(p)];
+        q.start = out.nFaces();
+        for (int r = 0; r < nr; ++r) {
+            const label* h = &heads[hs * static_cast<std::size_t>(r)];
+            label start = h[3];
+            for (label k = 0; k < p; ++k) start += h[4 + k];
+            for (label k = 0; k < h[4 + p]; ++k) addFace(r, f0[r] + static_cast<std::size_t>(start + k));
+        }
+        q.size = out.nFaces() - q.start;
+        out.patches.push_back(std::move(q));
+    }
+    Patch proc;
+    proc.name = "processorFaces";
+    proc.type = "processor";
+    proc.start = out.nFaces();
+    for (int r = 0; r < nr; ++r) {
+        const label* h = &heads[hs * static_cast<std::size_t>(r)];
+        label start = h[3];
+        for (label k = 0; k < nPatches; ++k) start += h[4 + k];
+        for (label f = start; f < h[2]; ++f) addFace(r, f0[r] + static_cast<std::size_t>(f));
+    }
+    proc.size = out.nFaces() - proc.start;
+    out.patches.push_back(std::move(proc));
+}
+
+}  // namespace
+
 MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": mapFields in parallel runs");
     region_ = dict.get<std::string>("mapRegion");
     const std::string method = dict.get<std::string>("mapMethod");
     if (method != "cellVolumeWeight" && method != "correctedCellVolumeWeight") {
@@ -70,11 +158,24 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
                                      " (OpenFOAM v1912 drops the function object without it)");
         }
     }
-    targetMesh_ = io::readPolyMesh(host.caseRef().dir() + "/constant/" + region_ + "/polyMesh");
+    // Decomposed runs: this processor's part of the region's (decomposed)
+    // mesh, mapped from the whole of this mesh (gathered on every
+    // processor), as OpenFOAM v1912's decomposed run.
+    io::MeshExtras extras;
+    targetMesh_ = io::readPolyMesh(host.caseRef().dataDir() + "/constant/" + region_ + "/polyMesh", &extras);
+    tgtProc_ = parallel::processorPatches(targetMesh_, extras);
     const PolyMesh& tgt = targetMesh_;
     tgtCells_ = tgt.nCells;
-    const PolyMesh& src = host.polyMesh();
-    const MeshGeometry gs = computeGeometry(src), gt = computeGeometry(tgt);
+    const bool par = parallel::nRanks() > 1;
+    MeshGeometry gs = computeGeometry(host.polyMesh());
+    PolyMesh gathered;
+    if (par) {
+        MeshGeometry gg;
+        gatherMesh(host.polyMesh(), gs, gathered, gg);
+        gs = std::move(gg);
+    }
+    const PolyMesh& src = par ? gathered : host.polyMesh();
+    const MeshGeometry gt = computeGeometry(tgt);
     if (log_) {
         log << "    Creating mesh to mesh interpolation\nCreating mesh-to-mesh addressing for " << region_
             << " and region0 regions using " << method << "\n";
@@ -87,6 +188,7 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
     }
     double total = 0;
     for (double v : cells_.amounts) total += v;
+    if (par) total = double(parallel::sum(scalar(total)));
     if (log_) log << "    Overlap volume: " << host.num(total) << "\n";
 
     // Each patch of the mapped region from the patch of the same name here.
@@ -96,7 +198,12 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
         pm.size = pt.size;
         pm.start = pt.start;
         pm.empty = pt.type == "empty";
-        if (isCoupledPatchType(pt.type)) {
+        if (pt.type == "processor") {  // the mapped values of the neighbour cells
+            pm.processor = true;
+            patches_.push_back(std::move(pm));
+            continue;
+        }
+        if (isCoupledPatchType(pt.type) || pt.type == "processorCyclic") {
             io::refuse("functionObjects", dict.path() + ": mapFields onto the coupled patch " + pt.name);
         }
         std::string from = pt.name;
@@ -127,9 +234,10 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
         if (!pm.empty && isCoupledPatchType(it->type)) {
             io::refuse("functionObjects", dict.path() + ": mapFields from the coupled patch " + pt.name);
         }
+        const long long nTgtFaces = par ? parallel::sum(static_cast<long long>(pt.size)) : pt.size;
         if (log_) {
             log << "Creating AMI between source patch " << pt.name << " and target patch " << from
-                << " using faceAreaWeightAMI\n    AMI: Creating addressing and weights between " << pt.size
+                << " using faceAreaWeightAMI\n    AMI: Creating addressing and weights between " << nTgtFaces
                 << " source faces and " << it->size << " target faces\n";
         }
         pm.overlaps = patchOverlapAreas(tgt, gt, pt, src, gs, *it);
@@ -151,9 +259,17 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
             mx = std::max(mx, s);
             sum += s;
         }
-        if (log_ && pt.size > 0 && it->size > 0) {
+        if (par) {
+            mn = double(parallel::min(scalar(mn)));
+            mx = double(parallel::max(scalar(mx)));
+            sum = double(parallel::sum(scalar(sum)));
+            std::vector<scalar> t(tgtSum.begin(), tgtSum.end());
+            parallel::sum(t.data(), static_cast<int>(t.size()));
+            tgtSum.assign(t.begin(), t.end());
+        }
+        if (log_ && nTgtFaces > 0 && it->size > 0) {
             log << "    AMI: Patch source sum(weights) min:" << host.num(mn) << " max:" << host.num(mx)
-                << " average:" << host.num(sum / pt.size) << "\n";
+                << " average:" << host.num(sum / double(nTgtFaces)) << "\n";
             const auto [tmn, tmx] = std::minmax_element(tgtSum.begin(), tgtSum.end());
             double tsum = 0;
             for (double v : tgtSum) tsum += v;
@@ -168,8 +284,11 @@ MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
 template <class T>
 io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
     const fv::FvContext& ctx = f.context();
-    const std::vector<T> in = f.internalToHost(), bnd = f.boundaryToHost();
+    const bool par = parallel::nRanks() > 1;
+    std::vector<T> in = f.internalToHost();
+    const std::vector<T> bnd = f.boundaryToHost();
     const label nInt = ctx.mesh().nInternalFaces();
+    if (par) in = parallel::allGathervOf(in);  // the gathered mesh's cells
     auto comps = [](const T& x, double* out) {
         if constexpr (std::is_same_v<T, Vec3>) {
             out[0] = x.x;
@@ -189,7 +308,10 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
     // correctedCellVolumeWeight: each overlap takes the source value
     // extrapolated with its gradient to the overlap centroid.
     std::vector<GradType<T>> grad;
-    if (corrected_) grad = fv::fvc::grad(f, host_.schemes().grad("grad(" + f.name() + ")")).internalToHost();
+    if (corrected_) {
+        grad = fv::fvc::grad(f, host_.schemes().grad("grad(" + f.name() + ")")).internalToHost();
+        if (par) grad = parallel::allGathervOf(grad);
+    }
     double x[3];
     for (label c = 0; c < tgtCells_; ++c) {
         double vs = 0, acc[3] = {0, 0, 0};
@@ -216,9 +338,36 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
         if (vs > 0)
             for (int j = 0; j < nc; ++j) d.internal[static_cast<std::size_t>(c) * nc + j] = acc[j] / vs;
     }
+    // Processor patches: the mapped values of the cells across them.
+    std::vector<Vec3> across;
+    if (!tgtProc_.empty()) {
+        std::vector<Vec3> own;
+        for (const parallel::ProcessorPatch& pp : tgtProc_) {
+            for (label i = 0; i < pp.size; ++i) {
+                const std::size_t c = static_cast<std::size_t>(targetMesh_.owner[pp.start + i]) * nc;
+                own.push_back(Vec3{scalar(d.internal[c]), nc == 3 ? scalar(d.internal[c + 1]) : scalar(0),
+                                   nc == 3 ? scalar(d.internal[c + 2]) : scalar(0)});
+            }
+        }
+        across = parallel::exchangeFaceVectors(tgtProc_, own);
+    }
     for (const PatchMap& pm : patches_) {
         io::PatchFieldData p;
         p.name = pm.name;
+        if (pm.processor) {
+            p.type = "processor";
+            p.hasValue = true;
+            p.valueUniform = false;
+            const auto it = std::find_if(tgtProc_.begin(), tgtProc_.end(),
+                                         [&](const parallel::ProcessorPatch& q) { return q.start == pm.start; });
+            for (label i = 0; i < pm.size; ++i) {
+                const Vec3& v = across[static_cast<std::size_t>(it->ghostStart + i)];
+                p.value.push_back(double(v.x));
+                if (nc == 3) p.value.insert(p.value.end(), {double(v.y), double(v.z)});
+            }
+            d.patches.push_back(std::move(p));
+            continue;
+        }
         if (pm.cutting) {
             // A cutting patch: the mapped values of its cells.
             p.type = "calculated";
@@ -242,9 +391,11 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
         p.value.assign(static_cast<std::size_t>(pm.size) * nc, 0.0);
         const Patch& sp = ctx.patches()[static_cast<std::size_t>(pm.sourcePatch)];
         const label b0 = sp.start - nInt;
+        std::vector<T> src(bnd.begin() + b0, bnd.begin() + b0 + sp.size);
+        if (par) src = parallel::allGathervOf(src);  // the gathered patch's faces
         for (label i = 0; i < pm.size; ++i) {
             for (label k = pm.overlaps.offsets[i]; k < pm.overlaps.offsets[i + 1]; ++k) {
-                comps(bnd[static_cast<std::size_t>(b0 + pm.overlaps.items[k])], x);
+                comps(src[static_cast<std::size_t>(pm.overlaps.items[k])], x);
                 for (int j = 0; j < nc; ++j)
                     p.value[static_cast<std::size_t>(i) * nc + j] += pm.overlaps.amounts[k] * x[j];
             }

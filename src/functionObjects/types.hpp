@@ -865,7 +865,8 @@ private:
         label size = 0;
         label start = 0;
         bool empty = false;
-        bool cutting = false;  // values of the patch cells
+        bool cutting = false;    // values of the patch cells
+        bool processor = false;  // values of the cells across (decomposed runs)
         label sourcePatch = -1;
         MeshOverlaps overlaps;  // weights: overlap area / face area
     };
@@ -880,6 +881,7 @@ private:
     MeshOverlaps cells_;
     std::vector<double> srcCentres_;  // correctedCellVolumeWeight
     std::vector<PatchMap> patches_;
+    std::vector<parallel::ProcessorPatch> tgtProc_;  // the mapped region's processor patches
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two
