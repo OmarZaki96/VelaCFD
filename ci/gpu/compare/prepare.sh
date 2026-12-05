@@ -151,6 +151,35 @@ for spec in ${MORE_CASES:-}; do
         (cd "$c" && LD_PRELOAD="$SHIM" $u > log.$u 2>&1) || { echo "WARNING: $u failed for $name"; tail -5 "$c/log.$u"; }
       done
       echo "$name cli $((n + 2))" >> "$OUT/cases.txt.tmp" ;;
+    mixerAMI)  # mixerAMI:N  pimpleFoam laminar mixerVesselAMI2D, m4 counts x N (N=6: 110,592 cells),
+               # deltaT 1e-4, 20 steps, run by the vela CLI; OpenFOAM pimpleFoam (CPU) timed here too.
+      name=mixerVesselAMI2D_r$f; c="$OUT/$name"
+      cp -r "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"; chmod -R u+w "$c"
+      command -v m4 >/dev/null || apt-get install -y -qq --no-install-recommends m4 >/dev/null
+      m=$c/system/blockMeshDict.m4
+      perl -pi -e "s/define\((Nr|Ni|NR|Na),\s*\d+\)/'define('.\$1.', '.({Nr=>12,Ni=>4,NR=>12,Na=>12}->{\$1}*$f).')'/ge" "$m"
+      grep -E 'define\((Nr|Ni|NR|Na),' "$m"
+      [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+      if [ -z "$SHIM" ]; then
+        printf '%s\n' '#include <string.h>' \
+          'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' > /tmp/digest.c
+        cc -shared -fPIC -O2 -o /tmp/libdigest.so /tmp/digest.c && SHIM=/tmp/libdigest.so
+      fi
+      (cd "$c" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/topoSetDict ] || LD_PRELOAD="$SHIM" topoSet > log.topoSet 2>&1; } &&
+        { [ ! -f system/topoSetDict ] || setsToZones -noFlipMap > log.setsToZones 2>&1; }) ||
+        { tail -5 "$c"/log.*; exit 1; }
+      echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
+      fd -entry deltaT -set 1e-4 "$c/system/controlDict"
+      fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
+      common "$c" 2e-3
+      fd -entry startTime -set 0 "$c/system/controlDict"
+      echo "== OpenFOAM v1912 pimpleFoam (CPU, 1 core of the build runner) on $name"
+      cp -r "$c" /tmp/of-$name
+      (cd /tmp/of-$name && LD_PRELOAD="$SHIM" timeout 1500 pimpleFoam > log.pimpleFoam 2>&1) || echo "pimpleFoam exit $?"
+      grep -E '^ExecutionTime' /tmp/of-$name/log.pimpleFoam | awk '{print NR, $3}' | tr '\n' ' '; echo
+      tail -20 /tmp/of-$name/log.pimpleFoam
+      echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
     *) echo "unknown MORE_CASES entry $spec"; exit 1 ;;
   esac
 done
