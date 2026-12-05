@@ -159,6 +159,7 @@ public:
     void meshMoved() override {
         LESEddyViscosity::meshMoved();
         simpleFilter_.meshMoved();
+        filter_.meshMoved();
     }
     void correct(bool finalIter) override;
     // nut with the dynamic Ck from symm(grad U) (no dev) and KK without its
@@ -172,10 +173,11 @@ public:
 
     // Public for nvcc. The test-filtered resolved fields shared by Ck and Ce.
     struct Resolved {
-        CellBoundary<SymmTensor> D;  // the strain tensor and its boundary values
-        Array<Vec3> fU;              // filter(U)
-        Array<SymmTensor> fD;        // filter(D)
-        Array<scalar> KK;            // 0.5 (filter(|U|^2) - |filter(U)|^2)
+        CellBoundary<SymmTensor> D;   // the strain tensor and its boundary values
+        CellBoundary<Vec3> fU;        // filter(U)
+        CellBoundary<SymmTensor> fD;  // filter(D)
+        CellBoundary<scalar> KK;      // 0.5 (filter(|U|^2) - |filter(U)|^2)
+        std::string DName;            // OpenFOAM's name of D (scheme lookups)
     };
     Resolved resolve(const fv::volTensorField& gradU, bool devD, bool boundKK) const;
     Array<scalar> Ck(const Resolved& r) const;
@@ -186,6 +188,7 @@ private:
     io::FieldData kData_;
     fv::volScalarField k_;
     SimpleFilter simpleFilter_;
+    LESFilter filter_;
 };
 
 // Lagrangian-averaged dynamic Smagorinsky model (Meneveau, Lund & Cabot
@@ -198,7 +201,7 @@ public:
     std::string type() const override { return "dynamicLagrangian"; }
     void meshMoved() override {
         LESEddyViscosity::meshMoved();
-        simpleFilter_.meshMoved();
+        filter_.meshMoved();
     }
     void correct(bool finalIter) override;
     void correctNut() override;
@@ -225,7 +228,7 @@ private:
     io::FieldData flmData_, fmmData_;
     fv::volScalarField flm_, fmm_;
     fv::volScalarField k_;  // subgrid k (cells), for wall functions
-    SimpleFilter simpleFilter_;
+    LESFilter filter_;
 };
 
 // DeardorffDiffStress (OpenFOAM v1912): the subgrid stress R from its own

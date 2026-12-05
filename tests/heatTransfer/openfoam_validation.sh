@@ -32,6 +32,7 @@
 #                        (not implemented) is a fixed 300 K
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
+#   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
 #   hotRadiationRoom     buoyantSimpleFoam hotRadiationRoom (P1 radiation,
 #                        constantAbsorptionEmission, MarshakRadiation walls,
 #                        kEpsilon), 3 iterations; G is compared too
@@ -165,6 +166,15 @@ cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
 
+# buoyantKEpsilon (compressible library): the same hotRoom with the buoyancy
+# sources of k and epsilon from g & grad(rho).
+c="$WORK/hotRoomBuoyantKEpsilon"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry RAS/RASModel -set buoyantKEpsilon "$c/constant/turbulenceProperties"
+cases+=("hotRoomBuoyantKEpsilon 20")
+app[hotRoomBuoyantKEpsilon]=buoyantPimpleFoam
+fieldList[hotRoomBuoyantKEpsilon]=${fieldList[hotRoomCompressible]}
+
 c="$WORK/hotRadiationRoom"
 tutorialCase buoyantSimpleFoam/hotRadiationRoom "$c" 3 1
 cases+=("hotRadiationRoom 3")
@@ -217,7 +227,7 @@ app[radiationRoom]=buoyantPimpleFoam
 fieldList[radiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
 qrPatches[radiationRoom]="floor ceiling fixedWalls"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom; do
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
 done

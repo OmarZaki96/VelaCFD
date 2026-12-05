@@ -77,8 +77,8 @@ void LaunderSharmaKE::correctNutLS() {
     updateNuEff();
 }
 
-void LaunderSharmaKE::magSqrGradGradU(Array<scalar>& out) const {
-    const fv::FvContext& ctx = k_.context();
+void magSqrGradGrad(const fv::volVectorField& U_, const fv::FvSchemes& schemes_, Array<scalar>& out) {
+    const fv::FvContext& ctx = U_.context();
     const fv::FvView v = ctx.view();
     const label nc = v.m.nCells;
     scalar* o = out.data();
@@ -110,7 +110,7 @@ void LaunderSharmaKE::correct(bool finalIter) {
 
     // E = 2 nu nut |grad grad U|^2 and D = 2 nu |grad sqrt(k)|^2.
     Array<scalar> E(nc), Dk(nc);
-    magSqrGradGradU(E);
+    magSqrGradGrad(U_, schemes_, E);
     {
         fv::volScalarField sqrtK(ctx, "sqrt(" + k_.name() + ")", scalar(0), "calculated");
         const scalar* ki = k_.internal().data();

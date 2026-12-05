@@ -238,6 +238,13 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
+    // buoyantKEpsilon: buoyancy sources -SuSp(Gcoef, k) and
+    // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))/(epsilon + epsilonMin).
+    bool buoyant_ = false;
+    scalar Cg_ = 1;
+    Vec3 g_{};
+    // Gcoef on cells (buoyantKEpsilon).
+    void buoyancyCoeff(const fv::volVectorField& gradRho, Array<scalar>& out) const;
     scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
@@ -249,6 +256,15 @@ class RNGkEpsilon : public KEpsilon {
 public:
     RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "RNGkEpsilon"; }
+};
+
+// OpenFOAM v1912's compressible buoyantKEpsilon: kEpsilon with buoyancy
+// production/destruction of k and epsilon from the density gradient along
+// gravity (constant/g). Compressible solvers only.
+class BuoyantKEpsilon : public KEpsilon {
+public:
+    BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "buoyantKEpsilon"; }
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
@@ -494,9 +510,151 @@ public:
     // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
     // wall functions.
     void correctNutLS();
-    // Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
-    // fvc::magSqrGradGrad), on cells.
-    void magSqrGradGradU(Array<scalar>& out) const;
+};
+
+// Sum over the components of |grad(grad(U_i))|^2 (OpenFOAM
+// fvc::magSqrGradGrad), on cells.
+void magSqrGradGrad(const fv::volVectorField& U, const fv::FvSchemes& schemes, Array<scalar>& out);
+
+// Low-Reynolds k-epsilon models of OpenFOAM v1912's incompressible library
+// with wall-distance damping: LamBremhorstKE (Lam & Bremhorst 1981) and
+// LienLeschziner (Lien & Leschziner 1993). Production is
+// nut (twoSymm(grad U) && grad U) (no dev, no div(U) terms), as in
+// OpenFOAM's incompressible-only models.
+class LowReKEpsilon : public KEpsilon {
+public:
+    enum class Kind { LamBremhorst, LienLeschziner };
+    LowReKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, Kind kind);
+    std::string type() const override { return kind_ == Kind::LamBremhorst ? "LamBremhorstKE" : "LienLeschziner"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
+    // wall functions.
+    void correctNutLowRe();
+    // Epsilon sources on cells from G: explicit su, implicit sp, and the
+    // LienLeschziner extra source E (added separately, as OpenFOAM does).
+    void epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp, Array<scalar>& e) const;
+
+private:
+    Kind kind_;
+    scalar kappa_ = 0.41, Anu_ = 0.016, Aeps_ = 0.263, AE_ = 0.00222;
+    Array<scalar> yCells_, yBoundary_;
+};
+
+// Nonlinear (quadratic and cubic) eddy-viscosity k-epsilon models of
+// OpenFOAM v1912's incompressible library: ShihQuadraticKE (Shih, Zhu &
+// Lumley 1993) and LienCubicKE (Lien, Chen & Leschziner 1996, with wall
+// damping). The anisotropic nonlinearStress adds fvc::div(nonlinearStress)
+// to the momentum equation and enters the production G.
+class NonlinearKEpsilon : public KEpsilon {
+public:
+    enum class Kind { ShihQuadratic, LienCubic };
+    NonlinearKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs, Kind kind);
+    std::string type() const override { return kind_ == Kind::ShihQuadratic ? "ShihQuadraticKE" : "LienCubicKE"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+
+    // Public for nvcc (device lambdas).
+    // nut and nonlinearStress from grad(U) on cells and boundary faces,
+    // then the nut wall functions.
+    void correctNonlinearStress(const fv::volTensorField& gradU);
+    // G = (nut twoSymm(grad U) - nonlinearStress) && grad U on cells.
+    void production(const fv::volTensorField& gradU, Array<scalar>& G) const;
+    // Epsilon sources on cells (as LowReKEpsilon::epsilonSources).
+    void epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp, Array<scalar>& e) const;
+
+private:
+    Kind kind_;
+    scalar Cmu1_ = 1.25, Cmu2_ = 0.9, Cbeta_ = 1000.0, Cbeta1_ = 3.0, Cbeta2_ = 15.0, Cbeta3_ = -19.0;
+    scalar Cgamma1_ = 16.0, Cgamma2_ = 16.0, Cgamma4_ = -80.0, kappa_ = 0.41, Anu_ = 0.0198, AE_ = 0.00375;
+    fv::VolField<SymmTensor> nonlinearStress_;
+    Array<scalar> yCells_, yBoundary_;
+};
+
+// q-zeta low-Reynolds model (Gibson & Dafa'Alla 1995), OpenFOAM v1912
+// incompressible qZeta: transports q = sqrt(k) and zeta = epsilon/(2q),
+// whose boundary conditions take the types of k and epsilon. k, epsilon
+// and nut follow from q and zeta.
+class QZeta : public KEpsilon {
+public:
+    QZeta(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "qZeta"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "q") return &q_;
+        if (name == "zeta") return &zeta_;
+        return KEpsilon::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu fMu k^2/epsilon on cells and boundary faces, then the nut
+    // wall functions.
+    void correctNutQZeta();
+    // q = sqrt(k) and zeta = epsilon/(2q) data with k's and epsilon's patch
+    // types (inletOutlet with inletValue 0, as OpenFOAM's by-type patches).
+    io::FieldData derivedData(const io::FieldData& from, const std::string& name, bool isQ) const;
+    // k = q^2 and epsilon = 2 q zeta (cells and boundary faces).
+    void updateKEpsilon();
+
+private:
+    scalar sigmaZeta_ = 1.3;
+    bool anisotropic_ = false;
+    scalar qMin_, zetaMin_;
+    io::FieldData qData_, zetaData_;
+    fv::volScalarField q_, zeta_;
+};
+
+// k-kl-omega transitional model (Walters & Cokljat 2008), OpenFOAM v1912
+// incompressible kkLOmega: turbulent (kt) and laminar (kl) kinetic energy
+// and omega, with bypass and natural transition sources. nut starts from
+// the nut file (OpenFOAM does not evaluate it on start).
+class KkLOmega : public EddyViscosity {
+public:
+    KkLOmega(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kkLOmega"; }
+    void validate() override;
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "kt") return &kt_;
+        if (name == "kl") return &kl_;
+        if (name == "omega") return &omega_;
+        return EddyViscosity::findField(name);
+    }
+
+    struct Coeffs {
+        scalar A0 = 4.04, As = 2.12, Av = 6.75, Abp = 0.6, Anat = 200, Ats = 200, CbpCrit = 1.2, Cnc = 0.1,
+               CnatCrit = 1250, Cint = 0.75, CtsCrit = 1000, CrNat = 0.02, C11 = 3.4e-6, C12 = 1.0e-10, CR = 0.12,
+               CalphaTheta = 0.035, Css = 1.5, CtauL = 4360, Cw1 = 0.44, Cw2 = 0.92, Cw3 = 0.3, CwR = 1.5,
+               Clambda = 2.495, CmuStd = 0.09, Prtheta = 0.85, Sigmak = 1, Sigmaw = 1.17;
+        scalar kMin = 1e-15, omegaMin = 1e-15;
+    };
+
+    // Public for nvcc (device lambdas).
+    // Model terms from the current kt, kl, omega and grad(U): on cells and
+    // boundary faces nutNew = nuts + nutl and alphaTEff; on cells the
+    // production and transition terms (Pkt, Pkl, Rbp, Rnat), the omega
+    // sources (su, sp, susp) and the omega wall term.
+    void modelTerms(const fv::volTensorField& gradU, fv::volScalarField& alphaT, fv::volScalarField& nutNew,
+                    Array<scalar>& Pkt, Array<scalar>& Pkl, Array<scalar>& R, Array<scalar>& omegaSu,
+                    Array<scalar>& omegaSp, Array<scalar>& omegaSuSp, Array<scalar>& omegaWall) const;
+    // alphaT/sigma + nu on cells and boundary faces.
+    fv::volScalarField alphaDiffusivity(const std::string& name, const fv::volScalarField& alphaT, scalar sigma) const;
+    // nu |grad(sqrt(k))|^2 on cells.
+    void dissipationD(const fv::volScalarField& k, Array<scalar>& D) const;
+
+private:
+    Coeffs c_;
+    io::FieldData ktData_, klData_, omegaData_;
+    fv::volScalarField kt_, kl_, omega_;
+    Array<scalar> yCells_, yBoundary_;
 };
 
 // Spalart-Allmaras one-equation model (without the ft2 term), OpenFOAM
@@ -550,7 +708,9 @@ protected:
 class ReynoldsStress : public EddyViscosity {
 public:
     ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
+    // Compressible: OpenFOAM's DivDevRhoReff (every term weighted by rho).
     fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    bool modelStress() const override { return true; }
     const fv::VolField<SymmTensor>& R() const { return R_; }
     const fv::volScalarField& k() const { return k_; }
     const fv::volScalarField* findField(const std::string& name) const override {
@@ -574,8 +734,9 @@ public:
     fv::FvMatrix<SymmTensor> transportMatrixR(const fv::VolField<SymmTensor>& D);
     // (C (k/epsilon)) R + nu I on cells and boundary faces (OpenFOAM's DREff,
     // DepsilonEff and the DeardorffDiffStress diffusivity).
-    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C,
-                                               const fv::volScalarField& epsilon) const;
+    // rhoWeighted: alpha*rho times that when compressible, named (rho*<name>).
+    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C, const fv::volScalarField& epsilon,
+                                               bool rhoWeighted = false) const;
 
 protected:
     io::FieldData RData_;

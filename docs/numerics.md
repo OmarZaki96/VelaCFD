@@ -264,5 +264,14 @@ These change iteration counts slightly but not the converged solution:
 5. **Least-squares gradient** uses the full `Cf - C` vector on boundary faces
    (exact for linear fields); OpenFOAM uses the patch-normal part.
 
+Items 1 and 2 change the answer of a loosely converged solve. With a
+tutorial's own tolerances, a transient run therefore differs from
+OpenFOAM by about what those tolerances allow: the pisoFoam LES pitzDaily
+tutorial (U `smoothSolver` to 1e-5, p GAMG with relTol 0.1, fixed inlet)
+differs by 8e-4 in U after 20 steps, identically for `laminar` and
+`SpalartAllmarasDDES`. Most of it comes from the U solve (with p at 1e-12 the
+gap is still 8e-4; with U at 1e-12 it is 2e-4). With every solver at
+1e-12 the same run matches to 1e-10, which the validation gates check.
+
 Boundary `deltaCoeffs` follow OpenFOAM's `fvPatch::delta()` (normal distance
 from the cell centre to the face).

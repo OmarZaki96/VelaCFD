@@ -9,6 +9,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compressible flow with the Reynolds-stress models `LRR` and `SSG` and the
+  LES models `dynamicKEqn` and `dynamicLagrangian` (rho-weighted equations
+  and OpenFOAM's `divDevRhoReff` momentum stress), validated against
+  OpenFOAM v1912 on the rhoPimpleFoam cavity. Vela now has every model of
+  OpenFOAM v1912's compressible turbulence library that runs there
+  (v1912's compressible `DeardorffDiffStress` stops with a dimension error,
+  so Vela refuses it).
+- RAS model `buoyantKEpsilon` (OpenFOAM v1912's compressible library:
+  k-epsilon with buoyancy sources from g & grad(rho)) for the compressible
+  and buoyant solvers, validated against OpenFOAM v1912 on the
+  buoyantPimpleFoam hotRoom case with a must-fail control.
+- RAS models of OpenFOAM v1912's incompressible library: `LamBremhorstKE`
+  and `LienLeschziner` (wall-damped low-Reynolds k-epsilon),
+  `ShihQuadraticKE` and `LienCubicKE` (nonlinear eddy viscosity, adding
+  `div(nonlinearStress)` to the momentum equation), `qZeta` and the
+  `kkLOmega` transition model. Each is validated against OpenFOAM v1912 on
+  pitzDaily with a must-fail control. Vela now has every incompressible RAS
+  and LES model of OpenFOAM v1912.
+- The `laplace` LES test filter for `dynamicKEqn` and `dynamicLagrangian`,
+  validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily case
+  (fields agree to about 1e-10).
 - `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
   displacement through a `Dcorr` correction with `accelerationFactor`.
   Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
