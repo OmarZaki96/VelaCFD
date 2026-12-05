@@ -86,13 +86,14 @@ void PimpleSolver::step() {
         const bool finalU = final && algorithm_ == "PIMPLE";
         storePrevIter();
         auto UEqn = assembleMomentum(true, finalU);
-        if (momentumPredictor) solveMomentum(*UEqn, finalU);
+        if (momentumPredictor || alwaysSolveMomentum_) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
+        updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
             turbulence_->correct(finalU);

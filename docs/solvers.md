@@ -20,6 +20,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
+| `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
+| `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
@@ -118,7 +120,8 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
 2. `phiHbyA = flux(HbyA)`, plus `interpolate(rAU)*ddtCorr(U, phi)` for
    transient runs (Euler and backward forms, with OpenFOAM's
    `ddtCouplingCoeff`, zero on fixed-value patches).
-3. `adjustPhi` when p has no fixed level.
+3. `adjustPhi` when p has no fixed level (outflow through `inletOutlet`
+   patches is adjustable, as OpenFOAM's).
 4. SIMPLEC: `rAtU = 1/(1/rAU - H1)` (PIMPLE limits it to `0.1/rAU`), with the
    matching `phiHbyA` and `HbyA` corrections.
 5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`.
@@ -273,7 +276,7 @@ decomposed runs with the Laplacian solvers, and moving meshes in solvers other t
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
+kEpsilon, buoyantKEpsilon (driftFluxFoam), RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, or the Reynolds-stress models
 LRR and SSG; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
@@ -363,6 +366,14 @@ sigmaEps 1.3, sigmaPhit 1.
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**buoyantKEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
+`buoyantKEpsilon`, for solvers with a density field (driftFluxFoam): the
+kEpsilon equations with the buoyancy coefficient Gcoef = Cg Cmu k (g &
+grad(rho))/(epsilon + epsilonMin) as an implicit-or-explicit source
+(`SuSp`), -Gcoef in the k equation and -C1 tanh(|v|/|u|) Gcoef in the
+epsilon equation, v the velocity along gravity and u the rest. Cg defaults to
+1 (the dahl tutorial sets 0.85); the other coefficients are kEpsilon's.
 
 **kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
 `kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =
@@ -584,6 +595,62 @@ The rotated implicit case needs `VELA_EMULATE_V1912_ALIASING=1`: the Debian
 v1912 build's aliased `tensor & tmp<vector>` product (see nonNewtonianIcoFoam)
 changes the odd porous cells there; Vela computes the correct product
 otherwise.
+
+## Single rotating frame: SRFSimpleFoam and SRFPimpleFoam
+
+The solved velocity is `Urel`, relative to the frame of
+`constant/SRFProperties` (`SRFModel rpm`, `origin`, `axis`,
+`rpmCoeffs/rpm`; omega = axis 2 pi rpm/60). The momentum equation adds the
+Coriolis and centrifugal forces, `2 omega ^ Urel + omega ^ (omega ^ (C -
+origin))`, and its scheme names use `Urel` (`div(phi,Urel)`,
+`div((nuEff*dev2(T(grad(Urel)))))`, ...). The absolute velocity `U = Urel +
+omega ^ r` (r measured from the axis) is updated after each pressure
+correction and written; the turbulence model sees `U`. As OpenFOAM v1912's
+solvers, `HbyA` is a copy of `Urel` with its boundary conditions (no
+`constrainHbyA`), SRFPimpleFoam always solves the momentum predictor, and
+SRFSimpleFoam supports SIMPLEC (`consistent`). MRF zones and fvOptions are
+not combined with SRF.
+
+Boundary conditions:
+
+- `SRFVelocity`: `inletValue`, minus the frame velocity at the face centres
+  unless `relative yes`. Until its first update the patch holds the file's
+  `value`, which the initial flux and turbulence fields see (as OpenFOAM).
+- `SRFFreestreamVelocity`: an inletOutlet condition with refValue `UInf`
+  (rotated by omega t in transient runs) minus the frame velocity, and
+  valueFraction `1 - pos0(refValue & Sf)`.
+- `SRFWallVelocity`: minus the frame velocity at the face centres, without
+  its component normal to the face.
+
+Validation: the mixer tutorial (SRFSimpleFoam, cyclic 60-degree sector, 5000
+rpm, kOmegaSST, SIMPLEC) matches v1912 to 1e-11 after 20 iterations; the
+rotor2D tutorial (SRFPimpleFoam, 60 rpm, k-epsilon, SRFFreestreamVelocity)
+to 2e-12 after 20 steps.
+
+## adjointShapeOptimizationFoam
+
+As OpenFOAM v1912's solver, each SIMPLE iteration
+
+1. relaxes the porosity towards the sensitivity: `alpha += r (min(max(alpha +
+   lambda (Ua & U), 0), alphaMax) - alpha)` with `r` the field relaxation
+   factor of `alpha`, and `alpha = 0` in the cells next to the patch
+   `inlet`;
+2. runs the primal SIMPLE corrector with the blockage `Sp(alpha, U)` (the
+   predictor is always solved, no SIMPLEC);
+3. runs the adjoint corrector on `Ua`, `pa` and `phia`: `div(-phi,Ua) -
+   (grad(Ua) & U) + divDevReff(Ua) + Sp(alpha, Ua) == -grad(pa)` (the
+   transposed convection is zero next to `inlet`), with `HbyAa` a copy of
+   `Ua` and its own `pa` relaxation;
+4. corrects the turbulence model (on `U`).
+
+`lambda` and `alphaMax` come from `transportProperties`; `alpha` is read
+from the start time if present, else `lambda max(Ua & U, 0)`. The outlet
+conditions `adjointOutletPressure` (`(phia/|Sf| - 1) phi/|Sf| + U & Ua`) and
+`adjointOutletVelocity` (`phia Sf/|Sf|^2 + (U - n |n & U|)/(|n & U| +
+SMALL)`) are supported. A `pa` that needs a reference level is refused.
+
+Validation: the pitzDaily tutorial (k-epsilon) matches v1912 to 2e-10 after
+10 iterations.
 
 ## nonNewtonianIcoFoam
 

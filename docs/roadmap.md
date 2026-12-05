@@ -139,6 +139,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
 - Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
   `interPhaseChangeFoam` and `multiphaseInterFoam`.
+- Done: `driftFluxFoam` cases (settling of a dispersed phase: simple and
+  general relative velocity, plastic, BinghamPlastic and slurry mixture
+  viscosity, kEpsilon and buoyantKEpsilon), validated against OpenFOAM on
+  the dahl tutorial.
+- Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
+  against OpenFOAM on the lockExchange tutorial.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's
@@ -161,8 +167,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM and viewFactor
-  radiation; next solarLoad radiation,
+  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM, viewFactor and
+  solarLoad radiation; next solarLoad's reflected rays,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid

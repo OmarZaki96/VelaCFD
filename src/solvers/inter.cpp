@@ -8,7 +8,6 @@
 
 #include <cmath>
 #include <optional>
-#include <cstdio>
 #include <ostream>
 #include <stdexcept>
 
@@ -151,8 +150,12 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
 }
 
-InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", Setup{"p_rgh", true, true}) {
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
+          Setup s{"p_rgh", true, d.compressible};
+          s.pressureReference = d.pressureReference;
+          return s;
+      }()) {
     checkSupport();
 }
 
@@ -371,7 +374,6 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(std::move(ap));
 }
 
-
 // ============================================================== mixture
 
 void InterSolver::updateRho() {
@@ -579,7 +581,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // Interface compression coefficient phic = cAlpha |phi/|Sf|| (+ the
     // optional isotropic and shear parts), zero on boundary faces.
     fv::surfaceScalarField phic(ctx, "phic", scalar(0));
-    {
+    if (!driftPhir_ && !noRelativeFlux_) {
         scalar* pc = phic.values().data();
         const scalar* ph = phi.values().data();
         const scalar cA = cAlpha_;
@@ -685,7 +687,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         if (alphaApplyPrevCorr_ && hasAlphaPhiCorr0_) {
             log_ << "Applying the previous iteration compression flux\n";
             log_ << "MULES: Correcting " << aName << "\n";
-            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, 1, 0, mulesControls_, alphaRDeltaT());
+            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, alphaMax_, 0, mulesControls_,
+                               alphaRDeltaT());
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c0 = alphaPhiCorr0_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c0[f]; });
@@ -702,7 +705,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     }
 
     const fv::DivScheme alphaScheme = schemes_.div("div(phi,alpha)");
-    const fv::DivScheme alpharScheme = schemes_.div("div(phirb,alpha)");
+    const fv::DivScheme alpharScheme = noRelativeFlux_ ? fv::DivScheme{} : schemes_.div("div(phirb,alpha)");
     const fv::GradScheme gradA1 = schemes_.grad("grad(" + aName + ")");
     const fv::GradScheme gradA2 = schemes_.grad("grad(" + alpha2_->name() + ")");
     // interPhaseChangeFoam's alpha10 / alpha100 (alpha1 before this and
@@ -712,23 +715,27 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     for (label aCorr = 0; aCorr < nAlphaCorr_; ++aCorr) {
         const bool src = alphaSources(phiCN, Sp, Su, divU);
         // phir = phic nHatf; alphaPhiUn = flux(phi, alpha1) +
-        // flux(-flux(-phir, alpha2), alpha1).
+        // flux(-flux(-phir, alpha2), alpha1). driftFluxFoam:
+        // flux(phi, alpha1) + flux(phir, alpha1) with phir = flux(Udm).
         fv::surfaceScalarField mphir(ctx, "-phir");
-        {
+        if (!driftPhir_ && !noRelativeFlux_) {
             scalar* m = mphir.values().data();
             const scalar* pc = phic.values().data();
             const scalar* nh = nHatf_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = -(pc[f] * nh[f]); });
         }
-        const auto a2f = fv::fvc::interpolate(mphir, *alpha2_, alpharScheme.interp, gradA2);
-        fv::surfaceScalarField mflux2(ctx, "-flux(-phir,alpha2)");
-        {
+        fv::surfaceScalarField mflux2(ctx, "-flux(-phir,alpha2)", scalar(0));
+        if (driftPhir_) {
+            mflux2.values() = driftPhir_->values().clone();
+        } else if (!noRelativeFlux_) {
+            const auto a2f = fv::fvc::interpolate(mphir, *alpha2_, alpharScheme.interp, gradA2);
             scalar* m = mflux2.values().data();
             const scalar* p = mphir.values().data();
             const scalar* a = a2f.values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? -(p[f] * a[f]) : scalar(0); });
         }
-        const auto a1r = fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1);
+        std::optional<fv::surfaceScalarField> a1r;
+        if (!noRelativeFlux_) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
         std::unique_ptr<fv::volScalarField> alphaCN;
         if (oc > 0) {
             // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
@@ -751,9 +758,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const scalar* ph = phiCN.values().data();
             const scalar* af = a1f.values().data();
             const scalar* m2 = mflux2.values().data();
-            const scalar* ar = a1r.values().data();
+            const scalar* ar = a1r ? a1r->values().data() : nullptr;
             parallel_for(
-                nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ph[f] * af[f] + m2[f] * ar[f] : scalar(0); });
+                nf, VELA_LAMBDA(label f) {
+                    o[f] = v.active(f) != 0 ? ph[f] * af[f] + (ar ? m2[f] * ar[f] : scalar(0)) : scalar(0);
+                });
         }
 
         if (MULESCorr_) {
@@ -782,10 +791,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
                 }
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_, alphaRDeltaT(), Sp.data(),
-                                   SuC.data());
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
+                                   Sp.data(), SuC.data());
             } else {
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_, alphaRDeltaT());
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT());
             }
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c = corr.values().data();
@@ -818,10 +827,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = su[c] + du[c] * minS(ai[c], scalar(1)); });
                 }
-                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, 1, 0, mulesControls_,
+                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, alphaMax_, 0, mulesControls_,
                                          alphaRDeltaT(), Sp.data(), SuE.data());
             } else {
-                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, 1, 0, mulesControls_,
+                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, alphaMax_, 0, mulesControls_,
                                          alphaRDeltaT());
             }
         }
@@ -1002,6 +1011,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
         }
         // + MRF.DDt(rho, U)
         if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);
+        addMomentumTerms(*M);
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
@@ -1030,9 +1040,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     return M;
 }
 
-
 // ============================================================== pressure
-
 
 void InterSolver::correctPhiInitial() {
     // CorrectPhi(U, phi, p_rgh, rAUf = 1, divU = 0): pcorr is fixed (zero)
@@ -1071,8 +1079,6 @@ void InterSolver::correctPhiInitial() {
     }
     continuityErrors();
 }
-
-
 
 // ============================================================== time loop
 
@@ -1304,7 +1310,7 @@ int InterSolver::run() {
     if (!lts_) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(true, co, 0);
+        if (initialDeltaT_) setDeltaT(true, co, 0);
     }
     log_ << "\nStarting time loop\n\n" << std::flush;
     startFunctionObjects();

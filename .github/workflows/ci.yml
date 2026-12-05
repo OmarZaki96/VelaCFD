@@ -156,6 +156,14 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/multiphase_openfoam_validation.sh build "$RUNNER_TEMP/multiphaseN"
+      - name: Drift-flux (driftFluxFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/drift_flux_openfoam_validation.sh build "$RUNNER_TEMP/driftFlux"
+      - name: Two-liquid mixing (twoLiquidMixingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/two_liquid_openfoam_validation.sh build "$RUNNER_TEMP/twoLiquid"
       - name: Stress-analysis validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -164,6 +172,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/heatTransfer/openfoam_validation.sh build "$RUNNER_TEMP/heatTransfer"
+      - name: Solar radiation validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/heatTransfer/solar_validation.sh build "$RUNNER_TEMP/solar"
       - name: Decomposed-run validation against OpenFOAM -parallel
         run: |
           source /usr/share/openfoam/etc/bashrc || true

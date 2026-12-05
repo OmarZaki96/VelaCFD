@@ -26,6 +26,7 @@ const io::Dictionary& SimpleSolver::dict() const {
 void SimpleSolver::iterate() {
     clearSolverRecords();
     const io::Dictionary& d = dict();
+    beginIteration();
     auto UEqn = assembleMomentum(false, false);
     PressureCorrectorOptions o;
     o.porous = porous_;
@@ -39,6 +40,7 @@ void SimpleSolver::iterate() {
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     correctPressure(*UEqn, o);
     profileMark("pressure correction");
+    updateDerivedVelocity();
     turbulence_->correctViscosity();
     turbulence_->correct(false);
     profileMark("turbulence");

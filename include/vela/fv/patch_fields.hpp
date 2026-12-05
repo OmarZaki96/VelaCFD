@@ -255,6 +255,12 @@ public:
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
 
+protected:
+    // For derived conditions that set their coefficients in updateCoeffs
+    // and start from the file's value (initialValueFromFile): from now on,
+    // until the first evaluation, snGrad comes from the coefficients.
+    void markCoeffsSet() { fluxSeen_ = true; }
+
 private:
     Kind kind_;
     // inletOutlet/outletInlet holding the file's value (not yet evaluated).

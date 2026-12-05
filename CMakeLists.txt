@@ -102,6 +102,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
@@ -136,6 +137,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/srf.cpp
+  src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
@@ -145,6 +148,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/multiphase_inter.cpp
+  src/solvers/drift_flux.cpp
+  src/solvers/two_liquid_mixing.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
