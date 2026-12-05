@@ -83,6 +83,14 @@ Array<T> boundaryFromCells(const fv::FvContext& ctx, const T* cells) {
     return out;
 }
 
+namespace {
+// coeff = V^(2/3)/widthCoeff (a free function: CUDA device lambdas cannot sit
+// in a constructor).
+void laplaceCoeffKernel(const fv::FvView v, scalar rw, scalar* ci) {
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ci[c] = std::pow(v.m.V[c], scalar(2.0 / 3.0)) / rw; });
+}
+}  // namespace
+
 LESFilter::LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, const io::Dictionary& coeffs,
                      const std::string& model)
     : kind_(Kind::Simple), ctx_(ctx), schemes_(schemes), simple_(ctx, model) {
@@ -98,10 +106,7 @@ LESFilter::LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, con
     const io::Dictionary* sub = coeffs.findDict("laplaceCoeffs");
     const double w = (sub ? *sub : coeffs).get<double>("widthCoeff");
     coeff_ = std::make_unique<fv::volScalarField>(ctx, "laplaceFilterCoeff", scalar(0), "calculated");
-    const fv::FvView v = ctx.view();
-    const scalar rw = static_cast<scalar>(w);
-    scalar* ci = coeff_->internal().data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ci[c] = std::pow(v.m.V[c], scalar(2.0 / 3.0)) / rw; });
+    laplaceCoeffKernel(ctx.view(), static_cast<scalar>(w), coeff_->internal().data());
 }
 
 template <class T>
