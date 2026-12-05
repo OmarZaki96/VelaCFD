@@ -169,14 +169,13 @@ io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
     const fv::FvContext& ctx = f.context();
     const std::vector<T> in = f.internalToHost(), bnd = f.boundaryToHost();
     const label nInt = ctx.mesh().nInternalFaces();
-    auto comps = [nc](const T& x, double* out) {
+    auto comps = [](const T& x, double* out) {
         if constexpr (std::is_same_v<T, Vec3>) {
             out[0] = x.x;
             out[1] = x.y;
             out[2] = x.z;
         } else {
             out[0] = double(x);
-            (void)nc;
         }
     };
     io::FieldData d;
