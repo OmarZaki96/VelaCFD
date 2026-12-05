@@ -503,7 +503,9 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         }
     }
     if (!dict.getOrDefault<bool>("fixedLocations", true)) {
-        io::notices().ignored(file, scope + "/fixedLocations", "the mesh does not move, so probes stay where they are");
+        io::notices().ignored(file, scope + "/fixedLocations",
+                              "probes keep the cells found at the start (they move with a moving mesh, but interpolate "
+                              "as on the initial mesh)");
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
