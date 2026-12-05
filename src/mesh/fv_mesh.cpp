@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela {
@@ -24,7 +25,7 @@ FvMesh::FvMesh(const PolyMesh& mesh, Couplings couplings)
     build(mesh);
 }
 
-void FvMesh::build(const PolyMesh& mesh) {
+void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     const Couplings& cp = couplings_;
     for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
         // Processor patches are coupled by the decomposed-run setup
@@ -57,10 +58,10 @@ void FvMesh::build(const PolyMesh& mesh) {
     geometry_.cellVolumes = pg.cellVolumes;
     geometry_.faceAreas.resize(nFaces_);
     geometry_.faceCentres.resize(nFaces_);
-    for (label f = 0; f < nFaces_; ++f) {
+    hostParallelFor(nFaces_, [&](label f) {
         geometry_.faceAreas[f] = pg.faceAreas[polyFace[f]];
         geometry_.faceCentres[f] = pg.faceCentres[polyFace[f]];
-    }
+    });
     const MeshGeometry& g = geometry_;
 
     std::vector<label> owner(nFaces_), neighbour(nInternalFaces_);
@@ -77,7 +78,7 @@ void FvMesh::build(const PolyMesh& mesh) {
     }
 
     std::vector<scalar> magSf(nFaces_), w(nFaces_), dc(nFaces_), ndc(nFaces_);
-    for (label f = 0; f < nFaces_; ++f) {
+    hostParallelFor(nFaces_, [&](label f) {
         magSf[f] = mag(g.faceAreas[f]);
         const Vec3 nf = g.faceAreas[f] / std::max(magSf[f], scalar(1e-300));
         const Vec3& Co = g.cellCentres[owner[f]];
@@ -102,36 +103,39 @@ void FvMesh::build(const PolyMesh& mesh) {
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;
         ndc[f] = 1 / std::max(dot(nf, d), scalar(0.05) * magD);
-    }
+    });
 
-    // Cell -> faces CSR, faces of each cell in increasing face order.
-    // Faces of empty patches are left out: they carry no flux and every
-    // consumer weighted them by zero (FvView::boundaryActive), so dropping
-    // them only saves work (2D cases have about as many empty faces as
-    // internal ones). The boundary copies of coupled faces are left out
-    // the same way; ghost cells have no face lists.
-    std::vector<char> listed(nFaces_, 1);
-    for (label pi = 0; pi < static_cast<label>(patches_.size()); ++pi) {
-        const Patch& p = patches_[pi];
-        if (p.type != "empty" && cp.patchGhostStart[pi] < 0) continue;
-        for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
+    if (!sameTopology) {
+        // Cell -> faces CSR, faces of each cell in increasing face order.
+        // Faces of empty patches are left out: they carry no flux and every
+        // consumer weighted them by zero (FvView::boundaryActive), so dropping
+        // them only saves work (2D cases have about as many empty faces as
+        // internal ones). The boundary copies of coupled faces are left out
+        // the same way; ghost cells have no face lists.
+        std::vector<char> listed(nFaces_, 1);
+        for (label pi = 0; pi < static_cast<label>(patches_.size()); ++pi) {
+            const Patch& p = patches_[pi];
+            if (p.type != "empty" && cp.patchGhostStart[pi] < 0) continue;
+            for (label i = 0; i < p.size; ++i) listed[p.start + i] = 0;
+        }
+        std::vector<label> offsets(nCells_ + 1, 0);
+        for (label f = 0; f < nFaces_; ++f) {
+            if (listed[f]) ++offsets[owner[f] + 1];
+        }
+        for (label f = 0; f < nPI; ++f) ++offsets[neighbour[f] + 1];
+        for (label c = 0; c < nCells_; ++c) offsets[c + 1] += offsets[c];
+        std::vector<label> cellFaces(offsets.back());
+        std::vector<label> fill(offsets.begin(), offsets.end() - 1);
+        for (label f = 0; f < nFaces_; ++f) {
+            if (!listed[f]) continue;
+            cellFaces[fill[owner[f]]++] = f;
+            if (f < nPI) cellFaces[fill[neighbour[f]]++] = f;
+        }
+        owner_.assign(owner);
+        neighbour_.assign(neighbour);
+        cellFaceOffsets_.assign(offsets);
+        cellFaces_.assign(cellFaces);
     }
-    std::vector<label> offsets(nCells_ + 1, 0);
-    for (label f = 0; f < nFaces_; ++f) {
-        if (listed[f]) ++offsets[owner[f] + 1];
-    }
-    for (label f = 0; f < nPI; ++f) ++offsets[neighbour[f] + 1];
-    for (label c = 0; c < nCells_; ++c) offsets[c + 1] += offsets[c];
-    std::vector<label> cellFaces(offsets.back());
-    std::vector<label> fill(offsets.begin(), offsets.end() - 1);
-    for (label f = 0; f < nFaces_; ++f) {
-        if (!listed[f]) continue;
-        cellFaces[fill[owner[f]]++] = f;
-        if (f < nPI) cellFaces[fill[neighbour[f]]++] = f;
-    }
-
-    owner_.assign(owner);
-    neighbour_.assign(neighbour);
     Sf_.assign(g.faceAreas);
     Cf_.assign(g.faceCentres);
     C_.assign(C);
@@ -140,8 +144,6 @@ void FvMesh::build(const PolyMesh& mesh) {
     weights_.assign(w);
     deltaCoeffs_.assign(dc);
     nonOrthDeltaCoeffs_.assign(ndc);
-    cellFaceOffsets_.assign(offsets);
-    cellFaces_.assign(cellFaces);
     if (nG > 0) {
         donorOffsets_.assign(cp.donorOffsets);
         if (!cp.donorCells.empty()) {
@@ -173,15 +175,19 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
 
     const std::vector<scalar> sv = faceSweptVolumes(moved, oldPoints, moved.points);
     geometry_ = computeGeometry(moved);
+    // The faces and their cells stay; coupled (AMI) faces change only their
+    // donors and transforms, which build() uploads again.
+    const std::vector<label> ghostFaces = std::move(couplings_.ghostFace);
+    const label nGhosts = couplings_.nGhosts;
     if (couplings) {
-        if (couplings->nGhosts != couplings_.nGhosts) {
+        if (couplings->nGhosts != nGhosts) {
             throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts");
         }
         couplings_ = *couplings;
     } else {
         couplings_ = buildCouplings(moved, geometry_);
     }
-    build(moved);
+    build(moved, couplings_.ghostFace == ghostFaces);
     std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
     for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];
     sweptVolumes_.assign(swept);

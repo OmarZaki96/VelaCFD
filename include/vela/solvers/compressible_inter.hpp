@@ -92,6 +92,7 @@ private:
     std::unique_ptr<fv::volScalarField> T_, KE_, alphat_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;  // per boundary face, 0 where not a wall function
+    Array<scalar> pAssignable_;    // per boundary face, 0 where p_rgh's value is fixed and kept
     std::unique_ptr<thermo::FluidThermo> thermo1_, thermo2_;
     scalar pMin_ = 0;
     // Per cell: the dilatation of the last pressure corrector, the

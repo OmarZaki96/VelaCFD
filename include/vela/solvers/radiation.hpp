@@ -22,6 +22,11 @@
 // fvDOM (radiationModel fvDOM; fvDOMCoeffs { nPhi; nTheta; tolerance;
 // maxIter; }): discrete ordinates, one intensity field ILambda_<i>_0 per
 // ray with greyDiffusiveRadiation walls; see docs/heat-transfer.md.
+//
+// viewFactor: grey surface-to-surface exchange between the agglomerated
+// walls (constant[/<region>]/finalAgglom, globalFaceFaces, F of OpenFOAM's
+// faceAgglomerate and viewFactorsGen); qr on greyDiffusiveRadiationViewFactor
+// patches, no gas source.
 
 #include <functional>
 #include <memory>

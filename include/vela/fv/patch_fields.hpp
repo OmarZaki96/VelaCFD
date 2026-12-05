@@ -351,5 +351,10 @@ bool isConstraintPatchType(const std::string& patchType);
 // refuse it. The multi-region solver turns this on before reading fields.
 void setRegionCouplingActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
+// The same with radiative fluxes (qr, qrNbr) in the energy balance.
+inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
+inline bool isCoupledTemperatureType(const std::string& t) {
+    return t == coupledTemperatureType() || t == radCoupledTemperatureType();
+}
 
 }  // namespace vela::fv
