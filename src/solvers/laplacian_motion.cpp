@@ -384,7 +384,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
         }
         if (pp.type == "fixedValue") {
             const std::vector<double> v = pointData_.patchValues(i, pp.points.size());
-            if (v.empty() && !pp.points.empty()) throw std::runtime_error(path + ": patch " + patches[i].name + ": fixedValue needs a value");
+            if (v.empty() && !pp.points.empty())
+                throw std::runtime_error(path + ": patch " + patches[i].name + ": fixedValue needs a value");
             pp.value.resize(pp.points.size());
             for (std::size_t k = 0; k < pp.value.size(); ++k) pp.value[k] = fromDoubles<T>(v, k);
         } else if (pp.type == "uniformFixedValue") {
@@ -742,11 +743,45 @@ void LaplacianMotionImpl<T>::interpolateToPoints(const PolyMesh& mesh, const Mes
 template <class T>
 void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeometry& g) {
     if constexpr (kVector) {
-        // Constraint patches constrain their points to the patch plane
-        // (wedge, symmetryPlane: the patch's mean normal) and slip and empty
-        // patches to the plane normal to the point normal (an empty patch
-        // usually holds both the front and the back planes). Applied after
-        // the fixed values, to every point of the patch.
+        // The point normals of a patch (sum of its unit face normals).
+        const auto pointNormals = [&](const Patch& p) {
+            std::vector<Vec3> pn(static_cast<std::size_t>(mesh.nPoints()), Vec3{});
+            for (label f = p.start; f < p.start + p.size; ++f) {
+                const scalar a = mag(g.faceAreas[f]);
+                if (a <= 0) continue;  // degenerate (wedge axis) faces
+                const Vec3 n = g.faceAreas[f] / a;
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) pn[v[k]] = pn[v[k]] + n;
+            }
+            return pn;
+        };
+        // The fixed-value and slip conditions in patch order, as OpenFOAM
+        // evaluates them: on a point shared by two such patches the later
+        // patch wins (a slip wall projects the value it finds, a fixed
+        // value overwrites it).
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+            const Patch& p = mesh.patches[i];
+            const PointPatch& pp = pointPatches_[i];
+            if (p.size == 0 || isConstraintType(p.type)) continue;
+            if (pp.fixed()) {
+                for (std::size_t k = 0; k < pp.points.size(); ++k)
+                    pointValues_[static_cast<std::size_t>(pp.points[k])] = pp.value[k];
+            } else if (pp.type == "slip") {
+                const std::vector<Vec3> pn = pointNormals(p);
+                for (label q : pp.points) {
+                    const Vec3 n = pn[static_cast<std::size_t>(q)];
+                    if (mag(n) <= 0) continue;
+                    const Vec3 u = unit(n);
+                    Vec3& v = pointValues_[static_cast<std::size_t>(q)];
+                    v = v - u * dot(u, v);
+                }
+            }
+        }
+        // Constraint patches then constrain their points to the patch plane
+        // (wedge, symmetryPlane: the patch's mean normal; symmetry and empty:
+        // the plane normal to the point normal, as an empty patch usually
+        // holds both the front and the back planes), to every point of the
+        // patch, fixed ones included.
         std::vector<PointConstraint> pc(static_cast<std::size_t>(mesh.nPoints()));
         bool any = false;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
@@ -754,7 +789,7 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
             const PointPatch& pp = pointPatches_[i];
             if (p.size == 0) continue;
             const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
-            const bool slip = pp.type == "slip" || p.type == "symmetry" || p.type == "empty";
+            const bool slip = p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
             any = true;
             if (planar) {
@@ -763,14 +798,7 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
                 const Vec3 n = unit(s);
                 for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(n);
             } else {
-                std::vector<Vec3> pn(static_cast<std::size_t>(mesh.nPoints()), Vec3{});
-                for (label f = p.start; f < p.start + p.size; ++f) {
-                    const scalar a = mag(g.faceAreas[f]);
-                    if (a <= 0) continue;  // degenerate (wedge axis) faces
-                    const Vec3 n = g.faceAreas[f] / a;
-                    const label* v = mesh.face(f);
-                    for (label k = 0; k < mesh.faceSize(f); ++k) pn[v[k]] = pn[v[k]] + n;
-                }
+                const std::vector<Vec3> pn = pointNormals(p);
                 for (label q : pp.points) {
                     if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
                 }

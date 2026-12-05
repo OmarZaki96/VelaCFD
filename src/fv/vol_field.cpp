@@ -137,6 +137,19 @@ void VolField<T>::correctBoundaryConditions() {
 }
 
 template <class T>
+void VolField<T>::correctFixedValueBoundaries() {
+    PatchUpdateArgs args;
+    args.internal = internal_.data();
+    args.boundary = boundary_.data();
+    for (auto& p : patches_) {
+        if (!p->fixesValue()) continue;
+        p->update(args);
+        p->evaluate(internal_.data(), boundary_.data());
+        p->clearUpdated();
+    }
+}
+
+template <class T>
 template <class F>
 void VolField<T>::forPatchesBatched(MixedOp op, T* out, F single) const {
     MixedEval<T> run[maxMixedBatch];

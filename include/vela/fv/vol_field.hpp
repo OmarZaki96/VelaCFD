@@ -64,6 +64,9 @@ public:
     // the patch coefficients first where that has not happened since the
     // last evaluation (OpenFOAM's evaluate()).
     void correctBoundaryConditions();
+    // The same for the patches that fix the value only (OpenFOAM's
+    // correctUphiBCs after a mesh motion).
+    void correctFixedValueBoundaries();
     // Coefficient updates (flux, other fields, time) of patches not yet
     // updated since their last evaluation; fvm operators call this.
     void updateCoeffs(const PatchUpdateArgs& args = {});
