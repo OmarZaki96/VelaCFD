@@ -16,7 +16,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
-| `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit); see [below](#poroussimplefoam) | `SIMPLE` |
+| `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
@@ -538,11 +538,26 @@ sub-dictionary with `type` DarcyForchheimer, fixedCoeff or powerLaw,
 `explicitPorositySource` reads them, see [fv-options.md](fv-options.md)).
 As OpenFOAM v1912, the resistance is added to the momentum matrix after its
 relaxation, the momentum predictor is always solved and SIMPLEC
-(`consistent`) is not used. The pressure-implicit treatment
-(`SIMPLE/nUCorrectors` > 0, a tensor rAU) is refused for now.
+(`consistent`) is not used.
 
-Validation: the angledDuct tutorial (explicit; a DarcyForchheimer zone at
-45 degrees, k-epsilon) matches v1912 to 5e-10 after 10 iterations.
+With `SIMPLE/nUCorrectors` > 0 the porosity is pressure-implicit, as v1912:
+the resistance tensor of each zone is added to the tensorial diagonal
+TU = I A of the relaxed matrix, and instead of a momentum solve the velocity
+is updated `nUCorrectors` times as U = inv(TU) & (H - grad(p)). The pressure
+equation is `laplacian(trTU, p) == div(phiHbyA)` with the anisotropic
+diffusivity trTU = inv(TU) (scheme name `laplacian(rAU,p)`, as the explicit
+treatment's), HbyA = trTU & H, and the momentum corrector
+U = HbyA - (trTU & grad(p)). The boundary values of trTU are inv(I A) of
+the face cells, without the resistance. Meshes with coupled patches (cyclic,
+processor) and `fixedFluxPressure` are refused in this mode.
+
+Validation: the angledDuct tutorial (a DarcyForchheimer zone at 45 degrees,
+k-epsilon) matches v1912 after 10 iterations: explicit to 5e-10, implicit to
+1e-11, and implicit with an axis-aligned zone and a Forchheimer term to 1e-11.
+The rotated implicit case needs `VELA_EMULATE_V1912_ALIASING=1`: the Debian
+v1912 build's aliased `tensor & tmp<vector>` product (see nonNewtonianIcoFoam)
+changes the odd porous cells there; Vela computes the correct product
+otherwise.
 
 ## nonNewtonianIcoFoam
 

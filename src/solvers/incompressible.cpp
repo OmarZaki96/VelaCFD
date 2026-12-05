@@ -911,15 +911,26 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         rAU.correctBoundaryConditions();
     }
 
-    // HbyA = constrainHbyA(rAU*H, U, p).
+    // HbyA = constrainHbyA(rAU*H, U, p) (trTU & H with pressure-implicit
+    // porosity, on the boundary trTU's own values with the extrapolated H).
+    const bool aliased = o.trTU && emulateV1912Aliasing();
     fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
     {
         const Array<Vec3> H = UEqn.H();
         const Vec3* ph = H.data();
         const scalar* r = rAU.internal().data();
         Vec3* hb = HbyA.internal().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
-        HbyA.correctBoundaryConditions();
+        if (o.trTU) {
+            const SymmTensor* ti = o.trTU->internal().data();
+            const SymmTensor* tb = o.trTU->boundary().data();
+            Vec3* hbb = HbyA.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tensorDotV1912(ti[c], ph[c], aliased && c % 2 == 1); });
+            parallel_for(
+                nb, VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
+            HbyA.correctBoundaryConditions();
+        }
         const Vec3* ub = U.boundary().data();
         Vec3* hbb = HbyA.boundary().data();
         for (label i = 0; i < U.nPatches(); ++i) {
@@ -1051,7 +1062,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     // SIMPLEC: rAtU = 1/(1/rAU - H1), with the flux and HbyA corrections.
     std::unique_ptr<fv::volScalarField> rAtUField;
     const fv::volScalarField* rAtU = &rAU;
-    std::string lapName = "laplacian((1|A(U))," + pName + ")";
+    // porousSimpleFoam names its rAU (and trTU) "rAU".
+    std::string lapName = o.porous ? "laplacian(rAU," + pName + ")" : "laplacian((1|A(U))," + pName + ")";
     if (o.consistent) {
         rAtUField = std::make_unique<fv::volScalarField>(ctx, "rAtU", scalar(0), "zeroGradient");
         {
@@ -1110,6 +1122,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
         if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (o.trTU)
+            io::refuse("0/" + pName, "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
+                                     "set its gradient (no constrainPressure)");
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();
@@ -1130,7 +1145,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
     const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
     for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
         const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
-        fv::fvScalarMatrix pEqn = fv::fvm::laplacian(*rAtU, p, lapS, gradP) == divPhiHbyA.internal();
+        fv::fvScalarMatrix pEqn = (o.trTU ? fv::fvm::laplacian(*o.trTU, p, lapS, gradP)
+                                          : fv::fvm::laplacian(*rAtU, p, lapS, gradP)) == divPhiHbyA.internal();
         if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
         const bool finalInner = o.transient && o.finalOuter && o.finalCorrector && finalNonOrth;
         profileMark("pressure assembly");
@@ -1192,7 +1208,13 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         const Vec3* hb = HbyA.internal().data();
         const scalar* rt = rAtU->internal().data();
         Vec3* u = U.internal().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - rt[c] * g[c]; });
+        const SymmTensor* ti = o.trTU ? o.trTU->internal().data() : nullptr;
+        if (ti) {
+            parallel_for(
+                nc, VELA_LAMBDA(label c) { u[c] = hb[c] - tensorDotV1912(ti[c], g[c], aliased && c % 2 == 1); });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - rt[c] * g[c]; });
+        }
         // U = HbyA - rAU*grad(p) also assigns the boundary values of the
         // patches that accept assignment (OpenFOAM's GeometricField
         // operator=); a condition evaluated before another patch and
@@ -1203,7 +1225,12 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             const scalar* rtb = rAtU->boundary().data();
             Array<Vec3> rhs(U.boundary().size());
             Vec3* r = rhs.data();
-            parallel_for(rhs.size(), VELA_LAMBDA(label b) { r[b] = hbb[b] - rtb[b] * gb[b]; });
+            if (o.trTU) {
+                const SymmTensor* tb = o.trTU->boundary().data();
+                parallel_for(rhs.size(), VELA_LAMBDA(label b) { r[b] = hbb[b] - tensorDotV1912(tb[b], gb[b], false); });
+            } else {
+                parallel_for(rhs.size(), VELA_LAMBDA(label b) { r[b] = hbb[b] - rtb[b] * gb[b]; });
+            }
             Vec3* ub = U.boundary().data();
             for (label i = 0; i < U.nPatches(); ++i) {
                 const fv::PatchField<Vec3>& pf = U.patchField(i);
