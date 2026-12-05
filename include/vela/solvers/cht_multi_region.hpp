@@ -46,6 +46,7 @@ public:
     void updateCoupledTemperature(Region& r);
     void updateBoundaryKappa(Region& r);
     void solveSolid(Region& r, bool finalIter);
+    fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
     void write();
     scalar solidDiffusionNumber() const;

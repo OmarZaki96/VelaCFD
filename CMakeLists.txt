@@ -44,6 +44,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
   src/core/profile.cpp
+  src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
@@ -95,6 +96,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/krylov.cpp
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
+  src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
@@ -149,6 +151,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
+  src/solvers/reacting.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -180,6 +183,9 @@ target_include_directories(vela PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(vela PRIVATE ${PROJECT_SOURCE_DIR}/src/fv ${PROJECT_SOURCE_DIR}/src/fv/coded)
 # codedFixedValue loads the libraries it compiles.
 target_link_libraries(vela PUBLIC ${CMAKE_DL_LIBS})
+# std::thread (host-side mesh geometry on moving meshes).
+find_package(Threads REQUIRED)
+target_link_libraries(vela PUBLIC $<LINK_ONLY:Threads::Threads>)
 target_compile_features(vela PUBLIC cxx_std_17)
 
 set(_vela_warn_cxx -Wall -Wextra -Wpedantic)

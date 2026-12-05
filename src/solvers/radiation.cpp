@@ -15,6 +15,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/solver.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
@@ -580,6 +581,324 @@ void FvDOM::calculate(bool finalIter) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// viewFactor: grey diffuse surface-to-surface radiation between the
+// agglomerated (coarse) wall faces, with the view factors of OpenFOAM's
+// faceAgglomerate and viewFactorsGen (constant[/<region>]/finalAgglom,
+// globalFaceFaces, F).
+
+// Reads a labelListList or scalarListList file (ascii).
+std::vector<std::vector<double>> readListList(const std::string& path) {
+    if (!io::fileExists(path))
+        throw std::runtime_error(path +
+                                 " not found: the viewFactor radiation model needs the files of OpenFOAM's "
+                                 "faceAgglomerate and viewFactorsGen utilities");
+    std::string text = io::readFileContents(path);
+    const std::size_t h = text.find("FoamFile");
+    if (h != std::string::npos) {
+        const std::size_t open = text.find('{', h);
+        const std::size_t close = text.find('}', open);
+        const std::string header = text.substr(open, close - open);
+        if (header.find("binary") != std::string::npos)
+            io::refuse("radiation", path + ": binary format (write the view-factor files in ascii)");
+        text = text.substr(close + 1);
+    }
+    const io::TokenList toks = io::tokenize(text, path);
+    std::vector<std::vector<double>> out;
+    std::size_t i = 0;
+    auto isPunct = [&](char c) {
+        return i < toks.size() && toks[i].type == io::Token::Type::Punctuation && toks[i].punct == c;
+    };
+    auto bad = [&]() { return std::runtime_error(path + ": not a list of lists"); };
+    if (i < toks.size() && toks[i].type == io::Token::Type::Label) ++i;  // size
+    if (!isPunct('(')) throw bad();
+    ++i;
+    while (!isPunct(')')) {
+        if (i >= toks.size()) throw bad();
+        std::vector<double> row;
+        if (toks[i].type == io::Token::Type::Label) {
+            const std::int64_t n = toks[i].labelValue;
+            ++i;
+            if (isPunct('{')) {  // n{value}
+                ++i;
+                const double v = toks[i].type == io::Token::Type::Label ? static_cast<double>(toks[i].labelValue)
+                                                                        : toks[i].scalarValue;
+                row.assign(static_cast<std::size_t>(n), v);
+                i += 2;
+                out.push_back(std::move(row));
+                continue;
+            }
+        }
+        if (!isPunct('(')) throw bad();
+        ++i;
+        while (!isPunct(')')) {
+            if (i >= toks.size()) throw bad();
+            const io::Token& t = toks[i];
+            if (t.type == io::Token::Type::Label)
+                row.push_back(static_cast<double>(t.labelValue));
+            else if (t.type == io::Token::Type::Scalar)
+                row.push_back(t.scalarValue);
+            else
+                throw bad();
+            ++i;
+        }
+        ++i;
+        out.push_back(std::move(row));
+    }
+    return out;
+}
+
+class ViewFactor final : public Radiation {
+public:
+    ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, thermo::FluidThermo& thermo,
+               std::ostream& log, const io::Dictionary& dict, long long solverFreq);
+
+    // The surface exchange adds no source to the gas.
+    void addSh(fv::fvScalarMatrix& /*E*/) const override {}
+    std::vector<io::FieldData> writeData() const override { return {toFieldData(*qr_, qrData_)}; }
+    const fv::volScalarField& qr() const override { return *qr_; }
+
+protected:
+    void calculate(bool finalIter) override;
+
+private:
+    struct Wall {
+        label patch = -1, bstart = 0, size = 0;
+        std::vector<label> coarse;  // coarse face of each face
+    };
+    thermo::FluidThermo& thermo_;
+    scalar sigma_ = 0;
+    io::FieldData qrData_;
+    std::unique_ptr<fv::volScalarField> qr_;
+    std::vector<Wall> walls_;
+    label n_ = 0;               // coarse faces
+    std::vector<double> area_;  // per coarse face
+    std::vector<double> F_;     // dense view factors (smoothed), row major
+    std::vector<double> lu_;    // LU factors of the radiosity matrix
+    std::vector<std::size_t> piv_;
+    std::vector<double> faceArea_;  // per boundary face of the walls
+};
+
+ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                       thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq)
+    : Radiation(solverFreq), thermo_(thermo) {
+    sigma_ = static_cast<scalar>(stefanBoltzmann());
+    log << "Selecting radiationModel viewFactor\n";
+    if (parallel::active())
+        io::refuse("radiation", "viewFactor radiation in decomposed runs is not supported yet; run the case serially");
+    for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
+        const std::string m = dict.getOrDefault<std::string>(key, "none");
+        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " with viewFactor (none is supported)");
+    }
+    bool smoothing = false;
+    if (const io::Dictionary* vc = dict.findDict("viewFactorCoeffs")) {
+        smoothing = vc->getOrDefault<bool>("smoothing", false);
+        vc->getOrDefault<bool>("constantEmissivity", false);  // the emissivities are constant here either way
+        for (const char* key : {"useSolarLoad"})
+            if (vc->getOrDefault<bool>(key, false))
+                io::refuse("radiation", std::string("viewFactorCoeffs ") + key + " true");
+    }
+
+    qrData_ = c.readField("qr", startTime);
+    qr_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, qrData_));
+
+    // Agglomeration: finalAgglom holds, per patch, the coarse face of
+    // each face (empty for patches without radiation); coarse faces are
+    // numbered patch by patch.
+    const std::string dir = c.constantDir();
+    const std::vector<std::vector<double>> agg = readListList(dir + "/finalAgglom");
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
+    const std::string brp = dir + "/boundaryRadiationProperties";
+    io::Dictionary bdict;
+    const bool haveBrp = io::fileExists(brp);
+    if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    std::vector<double> epsArea;
+    for (label i = 0; i < qr_->nPatches(); ++i) {
+        const std::string& pname = patches[static_cast<std::size_t>(i)].name;
+        const std::string t = qr_->patchField(i).type();
+        const bool radiating = static_cast<std::size_t>(i) < agg.size() && !agg[static_cast<std::size_t>(i)].empty();
+        if (t != "greyDiffusiveRadiationViewFactor") {
+            if (radiating)
+                throw std::runtime_error("qr, patch " + pname +
+                                         ": the patch is agglomerated (finalAgglom) but its qr condition is " + t +
+                                         " (greyDiffusiveRadiationViewFactor expected)");
+            continue;
+        }
+        if (!radiating)
+            throw std::runtime_error("qr, patch " + pname +
+                                     ": greyDiffusiveRadiationViewFactor on a patch without agglomeration "
+                                     "(run faceAgglomerate and viewFactorsGen)");
+        const io::Dictionary& qd = qrData_.patches[static_cast<std::size_t>(i)].dict;
+        for (const char* k : {"emissivityMode", "emissivity"})
+            if (const io::Entry* e = qd.findEntry(k)) e->markUsed();
+        if (qd.found("qro")) {
+            const std::vector<double> qro =
+                io::readPatchEntry(qd, "qro", 1, static_cast<std::size_t>(patches[static_cast<std::size_t>(i)].size));
+            for (double v : qro)
+                if (v != 0) io::refuse("radiation", "qr, patch " + pname + ": a non-zero external flux qro");
+        }
+        Wall w;
+        w.patch = i;
+        w.size = patches[static_cast<std::size_t>(i)].size;
+        w.bstart = patches[static_cast<std::size_t>(i)].start - nInt;
+        const std::vector<double>& a = agg[static_cast<std::size_t>(i)];
+        if (static_cast<label>(a.size()) != w.size)
+            throw std::runtime_error(dir + "/finalAgglom: patch " + pname + " has " + std::to_string(a.size()) +
+                                     " entries for " + std::to_string(w.size) + " faces");
+        // Emissivity of the wall (constant/boundaryRadiationProperties).
+        const io::Dictionary* pd =
+            haveBrp ? io::findPatchEntry(bdict, c.meshExtras().patches[static_cast<std::size_t>(i)]) : nullptr;
+        if (!pd)
+            throw std::runtime_error(
+                "qr, patch " + pname +
+                ": viewFactor needs the patch's emissivity in constant/boundaryRadiationProperties");
+        const std::string mode = pd->getOrDefault<std::string>("type", "lookup");
+        double eps = 1;
+        if (mode == "lookup") {
+            eps = pd->get<double>("emissivity");
+            for (const char* k : {"absorptivity", "transmissivity"})
+                if (pd->found(k)) pd->findEntry(k)->markUsed();
+        } else if (mode == "opaqueDiffusive") {
+            // solidAbsorption: the emissivity of the solid region behind
+            // the wall (its radiationProperties).
+            const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
+            const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
+            if (wt != "solidAbsorption")
+                io::refuse("radiation", brp + ", patch " + pname + ": wallAbsorptionEmissionModel " + wt +
+                                            " (solidAbsorption is supported)");
+            const std::string nbr = patches[static_cast<std::size_t>(i)].mapping.sampleRegion;
+            if (nbr.empty())
+                throw std::runtime_error(brp + ", patch " + pname +
+                                         ": solidAbsorption needs a mapped wall to another region");
+            const std::string root = dir.substr(0, dir.rfind('/'));
+            const std::string file = root + "/" + nbr + "/radiationProperties";
+            if (!io::fileExists(file))
+                throw std::runtime_error(brp + ", patch " + pname + ": " + file + " not found (solidAbsorption)");
+            const io::Dictionary sd = io::readDictionary(file, c.parseOptions());
+            const std::string ae = sd.getOrDefault<std::string>("absorptionEmissionModel", "none");
+            if (ae != "constantAbsorptionEmission")
+                io::refuse("radiation", file + ": absorptionEmissionModel " + ae +
+                                            " for solidAbsorption (constantAbsorptionEmission is supported)");
+            eps =
+                fv::options_detail::readDimensionedScalar(sd.subDict("constantAbsorptionEmissionCoeffs"), "emissivity");
+        } else {
+            io::refuse("radiation",
+                       brp + ", patch " + pname + ": type " + mode + " (lookup and opaqueDiffusive are supported)");
+        }
+        if (!(eps > 0)) throw std::runtime_error(brp + ", patch " + pname + ": emissivity must be positive");
+        label nc = 0;
+        for (double v : a) {
+            const label k = static_cast<label>(v);
+            w.coarse.push_back(n_ + k);
+            nc = std::max(nc, k + 1);
+        }
+        n_ += nc;
+        area_.resize(static_cast<std::size_t>(n_), 0.0);
+        epsArea.resize(static_cast<std::size_t>(n_), 0.0);
+        for (label k = 0; k < w.size; ++k) {
+            const double A = static_cast<double>(mag(Sf[static_cast<std::size_t>(w.bstart + nInt + k)]));
+            const std::size_t I = static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)]);
+            area_[I] += A;
+            epsArea[I] += A * eps;
+            faceArea_.push_back(A);
+        }
+        walls_.push_back(std::move(w));
+    }
+    if (n_ == 0) throw std::runtime_error("viewFactor: no greyDiffusiveRadiationViewFactor patches in qr");
+
+    // View factors of the coarse faces.
+    const std::vector<std::vector<double>> Fr = readListList(dir + "/F");
+    const std::vector<std::vector<double>> cols = readListList(dir + "/globalFaceFaces");
+    if (static_cast<label>(Fr.size()) != n_ || static_cast<label>(cols.size()) != n_)
+        throw std::runtime_error(dir + "/F: " + std::to_string(Fr.size()) + " rows for " + std::to_string(n_) +
+                                 " agglomerated faces (rerun faceAgglomerate and viewFactorsGen)");
+    const std::size_t N = static_cast<std::size_t>(n_);
+    F_.assign(N * N, 0.0);
+    for (std::size_t i = 0; i < N; ++i) {
+        if (Fr[i].size() != cols[i].size()) throw std::runtime_error(dir + "/F and globalFaceFaces differ");
+        double sum = 0;
+        for (std::size_t k = 0; k < Fr[i].size(); ++k) {
+            const std::size_t j = static_cast<std::size_t>(cols[i][k]);
+            if (j >= N) throw std::runtime_error(dir + "/globalFaceFaces: face out of range");
+            F_[i * N + j] += Fr[i][k];
+            sum += Fr[i][k];
+        }
+        // smoothing: each row is scaled by 1 - (sum - 1)/(sum + 0.001)
+        // (found by experiment against v1912), which brings its sum close
+        // to 1.
+        if (smoothing) {
+            const double f = 1.0 - (sum - 1.0) / (sum + 0.001);
+            for (std::size_t j = 0; j < N; ++j) F_[i * N + j] *= f;
+        }
+    }
+    // Radiosity system for the net fluxes q: (delta_ij - F_ij (1 - e_j))/e_j
+    // q_j = sigma (T_i^4 - sum_j F_ij T_j^4) (q leaving the wall);
+    // LU-factorised once (constant emissivities).
+    std::vector<double> eps(N);
+    for (std::size_t i = 0; i < N; ++i) eps[i] = epsArea[i] / area_[i];
+    lu_.assign(N * N, 0.0);
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t j = 0; j < N; ++j)
+            lu_[i * N + j] = ((i == j ? 1.0 : 0.0) - F_[i * N + j] * (1.0 - eps[j])) / eps[j];
+    piv_.resize(N);
+    for (std::size_t k = 0; k < N; ++k) {
+        std::size_t p = k;
+        for (std::size_t i = k + 1; i < N; ++i)
+            if (std::abs(lu_[i * N + k]) > std::abs(lu_[p * N + k])) p = i;
+        piv_[k] = p;
+        if (p != k)
+            for (std::size_t j = 0; j < N; ++j) std::swap(lu_[k * N + j], lu_[p * N + j]);
+        const double d = lu_[k * N + k];
+        if (d == 0) throw std::runtime_error("viewFactor: singular radiosity matrix");
+        for (std::size_t i = k + 1; i < N; ++i) {
+            const double l = lu_[i * N + k] / d;
+            lu_[i * N + k] = l;
+            if (l != 0)
+                for (std::size_t j = k + 1; j < N; ++j) lu_[i * N + j] -= l * lu_[k * N + j];
+        }
+    }
+}
+
+void ViewFactor::calculate(bool /*finalIter*/) {
+    const std::size_t N = static_cast<std::size_t>(n_);
+    // Area-weighted T^4 of the coarse faces.
+    const std::vector<scalar> Tb = thermo_.T().boundary().toHost();
+    std::vector<double> T4(N, 0.0);
+    std::size_t fa = 0;
+    for (const Wall& w : walls_) {
+        for (label k = 0; k < w.size; ++k, ++fa) {
+            const double T = static_cast<double>(Tb[static_cast<std::size_t>(w.bstart + k)]);
+            const double T2 = T * T;
+            T4[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * (T2 * T2);
+        }
+    }
+    for (std::size_t i = 0; i < N; ++i) T4[i] /= area_[i];
+    std::vector<double> b(N);
+    for (std::size_t i = 0; i < N; ++i) {
+        double s = 0;
+        for (std::size_t j = 0; j < N; ++j) s += F_[i * N + j] * T4[j];
+        b[i] = static_cast<double>(sigma_) * (T4[i] - s);
+    }
+    for (std::size_t k = 0; k < N; ++k) {
+        std::swap(b[k], b[piv_[k]]);
+        for (std::size_t i = k + 1; i < N; ++i) b[i] -= lu_[i * N + k] * b[k];
+    }
+    for (std::size_t k = N; k-- > 0;) {
+        double s = b[k];
+        for (std::size_t j = k + 1; j < N; ++j) s -= lu_[k * N + j] * b[j];
+        b[k] = s / lu_[k * N + k];
+    }
+    // qr is the flux into the wall.
+    std::vector<scalar> qb = qr_->boundary().toHost();
+    for (const Wall& w : walls_)
+        for (label k = 0; k < w.size; ++k)
+            qb[static_cast<std::size_t>(w.bstart + k)] =
+                static_cast<scalar>(-b[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])]);
+    qr_->boundary().assign(qb);
+}
+
 }  // namespace
 
 std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes,
@@ -597,9 +916,11 @@ std::unique_ptr<Radiation> Radiation::New(const fv::FvContext& ctx, const io::Ca
         log << "Radiation model not active: radiation off\nSelecting radiationModel none\n";
         return nullptr;
     }
-    if (model != "P1" && model != "fvDOM")
-        io::refuse("radiation", file + ": radiation model " + model + " (P1 and fvDOM are supported)");
+    if (model != "P1" && model != "fvDOM" && model != "viewFactor")
+        io::refuse("radiation", file + ": radiation model " + model + " (P1, fvDOM and viewFactor are supported)");
     const long long freq = d.getOrDefault<std::int64_t>("solverFreq", 1);
+    if (model == "viewFactor")
+        return std::make_unique<ViewFactor>(ctx, c, startTime, thermo, log, d, std::max<long long>(1, freq));
     if (model == "fvDOM")
         return std::make_unique<FvDOM>(ctx, c, schemes, startTime, thermo, log, d, std::max<long long>(1, freq));
     log << "Selecting radiationModel " << model << "\n";

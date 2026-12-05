@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/host_parallel.hpp"
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
 #endif
@@ -356,6 +357,7 @@ void deallocatePinned(void* ptr) noexcept {
 }
 
 void shareHostThreads(int processesOnNode) {
+    setHostProcessesOnNode(processesOnNode);
 #if defined(_OPENMP)
     if (processesOnNode <= 1 || std::getenv("OMP_NUM_THREADS")) return;
     omp_set_num_threads(std::max(1, omp_get_num_procs() / processesOnNode));
