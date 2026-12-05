@@ -57,6 +57,8 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     : CompressibleSolver(caseDir, log, algorithm, true, region) {
     // createRadiationModel.H.
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
+    if (radiation_)
+        radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
     readGravity();
     makeGh();
     // Force p_rgh to be consistent with p.

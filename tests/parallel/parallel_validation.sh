@@ -326,6 +326,18 @@ DICT
 cases+=("movingConeSolidBody pimpleFoam 0.0002 2_1_1 2 U p phi meshPhi")
 cases+=("movingConeSolidBody pimpleFoam 0.0002 3_1_1 3 U p phi meshPhi")
 
+# The deforming channel (tests/solvers/deforming_channel.sh): the top wall
+# moved down by displacementLaplacian, so the cell displacement equation is
+# solved across the processor patches and the points on them take their
+# cells (and boundary faces) from every processor that holds them (without
+# that, U differs by 3e-4 on 4 processors).
+source "$SOLVERS/deforming_channel.sh"
+deformingChannel "$WORK/movingChannelLaminar"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
+cases+=("movingChannelLaminar pimpleFoam 0.02 2_1_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
+cases+=("movingChannelLaminar pimpleFoam 0.02 2_2_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
+
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
 # in the wall-function cells next to processor boundaries (1e-6 after the
