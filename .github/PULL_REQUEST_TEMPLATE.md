@@ -28,6 +28,6 @@ None
 - [ ] PR title follows [Conventional Commits](https://www.conventionalcommits.org/)
 - [ ] Tests added or updated, and `ctest` passes locally
 - [ ] Code formatted with `clang-format`
-- [ ] `CHANGELOG.md` updated under `[Unreleased]` (if user-visible)
+- [ ] Changelog fragment added in `changelog.d/` (if user-visible; don't edit `CHANGELOG.md`)
 - [ ] Docs updated (if behaviour or case-file support changed)
 - [ ] Commits signed off (`git commit -s`), agreeing to the [contribution licensing terms](../CONTRIBUTING.md#contribution-licensing)
