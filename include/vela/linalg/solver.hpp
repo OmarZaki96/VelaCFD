@@ -51,6 +51,17 @@ struct SolverControls {
     // VelaCFD extension: run GAMG V-cycles in single precision (the outer
     // iteration, residuals and convergence test stay in double).
     bool mixedPrecision = false;
+    // GAMG as a preconditioner: V-cycles per application (OpenFOAM default 2).
+    label nVcycles = 2;
+    // VelaCFD extension (opt-in): run "solver GAMG" on symmetric matrices as
+    // PCG preconditioned by GAMG. Fewer V-cycles per solve; the answer meets
+    // the same tolerances but differs from OpenFOAM's iteration path.
+    // nVcycles defaults to 1 in this mode.
+    bool krylovAcceleration = false;
+    // VELA_PCG_GAMG: PCG systems with fewer than gamgMinCells cells (over all
+    // processes) use smallMeshPreconditioner instead of "preconditioner".
+    std::string smallMeshPreconditioner;
+    label gamgMinCells = 0;
 };
 
 // Same quantities OpenFOAM prints in its solver log line.
