@@ -436,6 +436,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Decomposed GPU runs gather linear systems of at most 100000 cells over
+  all processes (`VELA_GATHER_SOLVE_CELLS`; CPU runs only when it is set)
+  and solve them on every process as in a serial run, instead of
+  exchanging halos and reducing over the processes at every iteration, so
+  small cases no longer slow down on several GPUs.
 - Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
   that exchange through NCCL; queued launches are flushed before every
   exchange.
@@ -549,6 +554,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `alphaContactAngle` with `limit gradient`, `zeroGradient` or `alpha` no
+  longer applies its limit in the field's constructor, as OpenFOAM: it
+  read face values that were not set yet, which gave NaN in some
+  decomposed runs (capillaryRise on 4 processes).
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.

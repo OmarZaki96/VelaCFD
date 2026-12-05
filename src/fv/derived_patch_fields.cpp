@@ -360,13 +360,15 @@ scalar AlphaContactAnglePatchField::theta0(double t) const {
 void AlphaContactAnglePatchField::evaluate(const scalar* internal, scalar* boundary) const {
     // As OpenFOAM, the gradient and zeroGradient limits act on the stored
     // gradient itself each time the condition is evaluated.
-    if (size_ > 0 && (limit_ == Limit::gradient || limit_ == Limit::zeroGradient)) {
+    const bool first = !evaluated_;
+    evaluated_ = true;
+    if (size_ > 0 && !first && (limit_ == Limit::gradient || limit_ == Limit::zeroGradient)) {
         auto& self = const_cast<AlphaContactAnglePatchField&>(*this);
         contactAngleLimitKernel(ctx_.mesh().view(), size_, start_, boundary + bstart_, self.refGrad().data(),
                                 limit_ == Limit::zeroGradient);
     }
     MixedPatchField<scalar>::evaluate(internal, boundary);
-    if (size_ > 0 && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
+    if (size_ > 0 && !first && limit_ == Limit::alpha) clipKernel(size_, boundary + bstart_);
 }
 
 // ------------------------------------------ pressureInletOutletVelocity
