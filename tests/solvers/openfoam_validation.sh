@@ -431,8 +431,9 @@ for wf in nutUSpaldingWallFunction nutLowReWallFunction; do
     cases+=("$n simpleFoam velaSimple 6 U p phi nuTilda nut")
 done
 
-# LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE and kEqn
-# models and the cubeRootVol, maxDeltaxyz, Prandtl, vanDriest, smooth and
+# LES of pitzDaily (pisoFoam tutorial) with the Smagorinsky, WALE, kEqn and
+# dynamicKEqn (the tutorial's own model, simple filter) models and the
+# cubeRootVol, maxDeltaxyz, Prandtl, vanDriest, smooth and
 # maxDeltaxyzCubeRoot filter widths. The
 # tutorial's random turbulentInlet is replaced by a fixed inlet velocity, and
 # 20 OpenFOAM time steps with kEqn give the non-uniform start (k starts at
@@ -448,8 +449,9 @@ fd -entry endTime -set 0.0002 "$c22s/system/controlDict"
 fd -entry writeInterval -set 20 "$c22s/system/controlDict"
 (cd "$c22s" && blockMesh > log.blockMesh 2>&1 && pisoFoam > log.pisoFoam 2>&1) ||
     { echo "pitzDailyLESStart: pisoFoam failed"; tail "$c22s/log.pisoFoam"; exit 1; }
-for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl \
-    Smagorinsky:vanDriest kEqn:vanDriest WALE:smooth Smagorinsky:maxDeltaxyzCubeRoot; do
+for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol dynamicKEqn:cubeRootVol Smagorinsky:maxDeltaxyz kEqn:Prandtl \
+    Smagorinsky:vanDriest kEqn:vanDriest WALE:smooth Smagorinsky:maxDeltaxyzCubeRoot dynamicKEqn:Prandtl \
+    dynamicKEqn:vanDriest; do
     model=${les%%:*} delta=${les##*:}
     n=pitzDailyLES_${model}_${delta}
     cs="$WORK/$n"
@@ -464,8 +466,98 @@ for les in Smagorinsky:cubeRootVol WALE:cubeRootVol kEqn:cubeRootVol Smagorinsky
     [ "$delta" = maxDeltaxyzCubeRoot ] &&
         fd -entry LES/maxDeltaxyzCubeRootCoeffs -add "{ }" "$cs/constant/turbulenceProperties"
     fields="U p phi nut"
-    [ "$model" = kEqn ] && fields="$fields k"
+    case $model in kEqn | dynamicKEqn) fields="$fields k" ;; esac
     cases+=("$n pisoFoam velaPimple 0.0002 $fields")
+done
+
+# dynamicLagrangian on the same set-up: flm and fmm start uniform (zero
+# gradient on all patches) on the kEqn start, 20 OpenFOAM steps with the
+# model give its non-uniform start, and the comparison runs 20 more steps.
+cdl="$WORK/pitzDailyLESLagrangianStart"
+newCase "$c22s" "$cdl"
+rm -rf "$cdl/0" && cp -r "$c22s/0.0002" "$cdl/0" && rm -rf "$cdl/0/uniform" "$cdl/0/k"
+for f in flm:1e-6 fmm:1e-4; do
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object %s; }\n' "${f%%:*}" > "$cdl/0/${f%%:*}"
+    printf 'dimensions [0 4 -4 0 0 0 0];\ninternalField uniform %s;\n' "${f##*:}" >> "$cdl/0/${f%%:*}"
+    printf 'boundaryField { ".*" { type zeroGradient; } frontAndBack { type empty; } }\n' >> "$cdl/0/${f%%:*}"
+done
+fd -entry LES/LESModel -set dynamicLagrangian "$cdl/constant/turbulenceProperties"
+fd -entry LES/dynamicLagrangianCoeffs -add "{ filter simple; theta 1.5; }" "$cdl/constant/turbulenceProperties"
+fd -entry "divSchemes/div(phi,flm)" -add "Gauss limitedLinear 1" "$cdl/system/fvSchemes"
+fd -entry "divSchemes/div(phi,fmm)" -add "Gauss limitedLinear 1" "$cdl/system/fvSchemes"
+fd -entry 'solvers/"(flm|fmm)"' -add "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+    "$cdl/system/fvSolution"
+(cd "$cdl" && pisoFoam > log.pisoFoam 2>&1) ||
+    { echo "pitzDailyLESLagrangianStart: pisoFoam failed"; tail "$cdl/log.pisoFoam"; exit 1; }
+# flm is bounded at 0, and where it is nearly 0 the relaxation rate
+# (flm fmm)^(1/8) amplifies round-off in flm (1e-11 after one step) to 1e-5
+# in fmm after two. So all fields are compared after one step, and U, p and
+# phi after 20 steps (tolerance 5e-6).
+for steps in 1 20; do
+    cs="$WORK/pitzDailyLES_dynamicLagrangian_$steps"
+    newCase "$cdl" "$cs"
+    rm -rf "$cs/0" && cp -r "$cdl/0.0002" "$cs/0" && rm -rf "$cs/0/uniform"
+    t=$(python3 -c "print('%g' % ($steps * 1e-5))")
+    fd -entry endTime -set "$t" "$cs/system/controlDict"
+    fd -entry writeInterval -set "$steps" "$cs/system/controlDict"
+done
+cases+=("pitzDailyLES_dynamicLagrangian_1 pisoFoam velaPimple 1e-05 U p phi nut flm fmm")
+cases+=("pitzDailyLES_dynamicLagrangian_20 pisoFoam velaPimple 0.0002 U p phi")
+tolerance[pitzDailyLES_dynamicLagrangian_20]=5e-6
+
+# Reynolds-stress models: LRR (with the Gibson-Launder wall reflection) and
+# SSG on pitzDaily, from the k-epsilon non-uniform start with R = 2/3 k I
+# (reynolds_stress_start.py), and LRR transient with the pimpleFoam tutorial
+# settings. The steady cases use limitedLinear for R, which OpenFOAM limits
+# on tr(R). The transient case uses upwind for R, as the tutorial does for k
+# and epsilon: with limitedLinear and no relaxation the R matrix loses
+# diagonal dominance after a few steps, where OpenFOAM's sequential
+# Gauss-Seidel still converges but VelaCFD's multi-colour one diverges.
+rsSetup() {  # case model [RAS|LES]
+    fd -entry "${3:-RAS}/${3:-RAS}Model" -set "$2" "$1/constant/turbulenceProperties"
+    fd -entry "divSchemes/div(phi,R)" -set "bounded Gauss limitedLinear 1" "$1/system/fvSchemes"
+    fd -entry "divSchemes/div(R)" -set "Gauss linear" "$1/system/fvSchemes"
+    fd -entry "divSchemes/div((nu*dev2(T(grad(U)))))" -set "Gauss linear" "$1/system/fvSchemes"
+    [ "${3:-RAS}" = RAS ] && fd -entry wallDist -set "{ method meshWave; }" "$1/system/fvSchemes"
+    for s in R RFinal; do
+        fd -entry "solvers/$s" -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+            "$1/system/fvSolution"
+    done
+}
+for model in LRR SSG; do
+    c21="$WORK/pitzDaily$model"
+    newCase "$c4" "$c21"
+    python3 "$HERE/reynolds_stress_start.py" "$c21"
+    rsSetup "$c21" "$model"
+    cases+=("pitzDaily$model simpleFoam velaSimple 10 U p phi R epsilon nut k")
+done
+# LRR with couplingFactor 0.5 (part of nut grad(U) moves into div(devRhoReff)).
+c21c="$WORK/pitzDailyLRRCoupled"
+newCase "$WORK/pitzDailyLRR" "$c21c"
+fd -entry RAS/LRRCoeffs -add "{ couplingFactor 0.5; }" "$c21c/constant/turbulenceProperties"
+fd -entry "divSchemes/div(devRhoReff)" -set "Gauss linear" "$c21c/system/fvSchemes"
+fd -entry "divSchemes/div(R)" -remove "$c21c/system/fvSchemes"
+cases+=("pitzDailyLRRCoupled simpleFoam velaSimple 10 U p phi R epsilon nut k")
+c21p="$WORK/pitzDailyLRRPimple"
+newCase "$c5" "$c21p"
+rm -rf "$c21p/0" && cp -r "$WORK/pitzDailyLRR/0" "$c21p/0"
+rsSetup "$c21p" LRR
+fd -entry "divSchemes/div(phi,R)" -set "Gauss upwind" "$c21p/system/fvSchemes"
+cases+=("pitzDailyLRRPimple pimpleFoam velaPimple 0.002 U p phi R epsilon nut k")
+
+# DeardorffDiffStress (LES Reynolds-stress model) on the kEqn LES start with
+# R = 2/3 k I (R = 0 on the walls, inletOutlet outlet), limitedLinear for R,
+# cubeRootVol and vanDriest deltas; 20 steps.
+for delta in cubeRootVol vanDriest; do
+    n=pitzDailyLES_DeardorffDiffStress_$delta
+    cs="$WORK/$n"
+    newCase "$c22s" "$cs"
+    rm -rf "$cs/0" && cp -r "$c22s/0.0002" "$cs/0" && rm -rf "$cs/0/uniform" "$cs"/0/*_0
+    python3 "$HERE/reynolds_stress_start.py" "$cs" 2e-5 fixedValue inletOutlet
+    rsSetup "$cs" DeardorffDiffStress LES
+    fd -entry "divSchemes/div(phi,R)" -set "Gauss limitedLinear 1" "$cs/system/fvSchemes"
+    fd -entry LES/delta -set "$delta" "$cs/constant/turbulenceProperties"
+    cases+=("$n pisoFoam velaPimple 0.0002 U p phi R nut")
 done
 
 # pitzDailyMapped (kEqn LES): the inlet recycles U and k from the cells 0.0495

@@ -92,8 +92,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
   oscillatingInletPeriodicAMI2D with the inlet block offset).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
-  Langtry-Menter (transition).
-- LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
+  Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
+- LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
   and k-omega SST based), with `pimpleFoam`.
 - Generalised Newtonian viscosity models.
 - `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,

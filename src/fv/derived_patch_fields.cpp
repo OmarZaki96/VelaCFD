@@ -26,6 +26,8 @@ namespace {
 VELA_HD inline void setCmpt(scalar& v, int, scalar x) { v = x; }
 VELA_HD inline void setCmpt(Vec3& v, int d, scalar x) { (d == 0 ? v.x : (d == 1 ? v.y : v.z)) = x; }
 VELA_HD inline void setCmpt(Tensor& v, int d, scalar x) { v[d] = x; }
+VELA_HD inline void setCmpt(SymmTensor& v, int d, scalar x) { v[d] = x; }
+VELA_HD inline void setCmpt(SymmTensorGrad& v, int d, scalar x) { FieldTraits<SymmTensorGrad>::setCmpt(v, d, x); }
 }  // namespace
 
 template <class T>
@@ -1624,6 +1626,9 @@ void SupersonicFreestreamPatchField::updateCoeffs(const PatchUpdateArgs& args) {
 template std::vector<scalar> readPatchValues<scalar>(const io::Dictionary&, const std::string&, label);
 template std::vector<Vec3> readPatchValues<Vec3>(const io::Dictionary&, const std::string&, label);
 template std::vector<Tensor> readPatchValues<Tensor>(const io::Dictionary&, const std::string&, label);
+template std::vector<SymmTensor> readPatchValues<SymmTensor>(const io::Dictionary&, const std::string&, label);
+template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::Dictionary&, const std::string&,
+                                                                     label);
 template class UniformFixedValuePatchField<scalar>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;
