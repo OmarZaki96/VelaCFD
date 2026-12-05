@@ -120,7 +120,7 @@ public:
     void solveEnergy(bool finalIter);
     // Momentum resistance added after the momentum equation's relaxation
     // (rhoPorousSimpleFoam's porosity zones).
-    virtual void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) {}
+    void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) override {}
     // Further explicit sources of the energy equation (right-hand side),
     // added after the diffusion term: the buoyant solvers' rho (U.g).
     virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
