@@ -444,6 +444,19 @@ for entry in "${cases[@]}"; do
         echo "  vs VelaCFD serial:"
         python3 "$SOLVERS/compare_fields.py" "$v/$t" "$s/$t" 1e-6 $fields || fail=1
     fi
+    # The same run with every linear system gathered onto each process and
+    # solved there (the small-system path of GPU runs, VELA_GATHER_SOLVE_CELLS).
+    # A case whose setup depends on the decomposition is compared with the
+    # distributed run instead of the serial one.
+    vg="$WORK/${tag}_vela_gathered"
+    gref="$s"; [[ $decompRef == *" $name "* ]] && gref="$v"
+    decomposed "$base" "$vg" "$dec" "$n"
+    if VELA_GATHER_SOLVE_CELLS=100000000 velaParallel "$vg" "$n" && reconstruct "$vg"; then
+        echo "  gathered linear solves vs $(basename "$gref"):"
+        python3 "$SOLVERS/compare_fields.py" "$vg/$t" "$gref/$t" 1e-6 $fields || fail=1
+    else
+        echo "  vela -parallel with gathered linear solves failed"; tail -20 "$vg/log.vela" "$vg/log.vela.err"; fail=1
+    fi
     refLog="$ref/log.$ofSolver"
     if [[ $velaRef == *" $name "* ]]; then ref="$s"; refLog="$s/log.vela"; fi
     # mpirun forwards stdout and stderr separately, so a notice (stderr) can
