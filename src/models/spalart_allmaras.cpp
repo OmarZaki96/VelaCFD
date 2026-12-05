@@ -68,6 +68,11 @@ SpalartAllmaras::SpalartAllmaras(const ModelContext& mc, const io::Dictionary& c
     y_.assign(caseWallDistance(mc, "SpalartAllmaras").cells);
 }
 
+void SpalartAllmaras::meshMoved() {
+    EddyViscosity::meshMoved();
+    y_.assign(caseWallDistance(mc_, "SpalartAllmaras").cells);
+}
+
 void SpalartAllmaras::validate() { correctNut(); }
 
 void SpalartAllmaras::storeOldTimes() { nuTilda_.storeOldTime(); }
