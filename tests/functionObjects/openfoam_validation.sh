@@ -1335,5 +1335,54 @@ else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# Decomposed: the statistics of the whole pair, and a "distributed" column
+# (true when the pair is split between processors: 3 processors along the
+# pipe; false with every face of the pair on processor 0, by a manual
+# decomposition).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    for v in split whole; do
+        p="$WORK/pipeAMIWeightsParallel_$v"
+        newCase "$c" "$p"
+        if [ $v = split ]; then
+            n=3
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 3;\nmethod simple;\nsimpleCoeffs { n (1 1 3); delta 0.001; }\n' \
+                > "$p/system/decomposeParDict"
+        else
+            n=2
+            python3 - "$p" <<'PYEOF'
+import re, sys
+c = sys.argv[1]
+s = open(c + "/constant/polyMesh/owner").read()
+own = list(map(int, re.search(r"\n(\d+)\n\(\n(.*?)\n\)", s, re.S).group(2).split()))
+nCells = int(re.search(r"nCells:\s*(\d+)", s).group(1))
+b = open(c + "/constant/polyMesh/boundary").read()
+side = set()
+for name in ("side1", "side2"):
+    e = re.search(name + r"\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);", b, re.S)
+    n, start = int(e.group(1)), int(e.group(2))
+    side.update(own[start:start + n])
+lab = [0 if i in side else i % 2 for i in range(nCells)]
+open(c + "/constant/cellDecomposition", "w").write(
+    "FoamFile { version 2.0; format ascii; class labelList; object cellDecomposition; }\n%d\n(\n%s\n)\n"
+    % (nCells, "\n".join(map(str, lab))))
+PYEOF
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod manual;\nmanualCoeffs { dataFile "cellDecomposition"; }\n' \
+                > "$p/system/decomposeParDict"
+        fi
+        (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "pipeAMIWeightsParallel: decomposePar failed"; exit 1; }
+        rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+        (cd "$p" && $MPIRUN -np $n -x LD_PRELOAD="$PRELOAD" simpleFoam -parallel > log.simpleFoam 2>&1) ||
+            { echo "pipeAMIWeightsParallel: simpleFoam -parallel failed"; exit 1; }
+        echo "== pipe AMIWeights ($v, $n processors)"
+        if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np $n "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+            python3 "$HERE/compare_postprocessing.py" "${p}_vela" "$p" 1e-6 || fail=1
+        else
+            echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+        fi
+    done
+fi
+
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

@@ -398,8 +398,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also with `patchMap` and `cuttingPatches`.
 - `AMIWeights` function object (cyclicAMI weight-sum and neighbour-count
   statistics): counts identical to OpenFOAM v1912, weight sums to 1e-7.
-- `systemCall`, `thermoCoupleProbes`, `vtkWrite` and `ensightWrite` in decomposed
-  runs, as OpenFOAM v1912 (the same files as v1912's decomposed run).
+- `systemCall`, `thermoCoupleProbes`, `vtkWrite`, `ensightWrite` and
+  `AMIWeights` in decomposed runs, as OpenFOAM v1912 (the same files as
+  v1912's decomposed run).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

@@ -19,6 +19,7 @@
 #include "vela/mesh/coupling.hpp"
 #include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::functionObjects {
@@ -289,7 +290,6 @@ namespace vela::functionObjects {
 
 AMIWeights::AMIWeights(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": AMIWeights in parallel runs");
     if (dict.getOrDefault<bool>("writeFields", false)) {
         io::refuse("functionObjects", dict.path() + ": AMIWeights writeFields yes (the weight-sum VTK files)");
     }
@@ -313,15 +313,37 @@ void AMIWeights::write() {
     if (!file_) {
         file_ = &file("AMIWeights");
         file_->header("AMI");
-        file_->columns({"Patch", "nbr_patch", "src_min_weight", "src_max_weight", "src_average_weight",
-                        "src_min_neighbours", "src_max_neighbours", "src_average_neighbours", "tgt_min_weight",
-                        "tgt_max_weight", "tgt_average_weight", "tgt_min_neighbours", "tgt_max_neighbours",
-                        "tgt_average_neighbours"});
+        // Decomposed runs add whether the pair is distributed (split
+        // between processors), as OpenFOAM v1912.
+        std::vector<std::string> cols{"Patch", "nbr_patch"};
+        if (parallel::nRanks() > 1) cols.push_back("distributed");
+        const std::vector<std::string> stats{"src_min_weight",     "src_max_weight",     "src_average_weight",
+                                             "src_min_neighbours", "src_max_neighbours", "src_average_neighbours",
+                                             "tgt_min_weight",     "tgt_max_weight",     "tgt_average_weight",
+                                             "tgt_min_neighbours", "tgt_max_neighbours", "tgt_average_neighbours"};
+        cols.insert(cols.end(), stats.begin(), stats.end());
+        file_->columns(cols);
     }
     std::ostream& log = host_.log();
     if (log_) log << "AMIWeights " << name_ << " write:\n";
     for (const auto& [a, b] : pairs_) {
-        const AmiFaceStats st[2] = {amiFaceStats(m, g, a), amiFaceStats(m, g, b)};
+        // Decomposed runs: the statistics of the whole pair (both halves
+        // gathered from every processor), as OpenFOAM v1912.
+        AmiFaceStats st[2];
+        bool distributed = false;
+        if (parallel::nRanks() > 1) {
+            const label na = m.patches[static_cast<std::size_t>(a)].size,
+                        nb = m.patches[static_cast<std::size_t>(b)].size;
+            const long long ga = parallel::sum(static_cast<long long>(na));
+            const long long gb = parallel::sum(static_cast<long long>(nb));
+            distributed = !parallel::any(ga + gb > 0 && na == ga && nb == gb);
+            const parallel::GatheredAmiPair pair = parallel::gatherAmiPair(m, g, a, b);
+            st[0] = amiFaceStats(pair.mesh, pair.geometry, 0);
+            st[1] = amiFaceStats(pair.mesh, pair.geometry, 1);
+        } else {
+            st[0] = amiFaceStats(m, g, a);
+            st[1] = amiFaceStats(m, g, b);
+        }
         struct Summary {
             double wMin, wMax, wAve, nAve;
             label nMin, nMax;
@@ -347,6 +369,7 @@ void AMIWeights::write() {
         const std::string& pb = m.patches[static_cast<std::size_t>(b)].name;
         std::ostream& os = file_->os();
         os << host_.timeName() << "\t" << pa << "\t" << pb;
+        if (parallel::nRanks() > 1) os << "\t" << (distributed ? "true" : "false");
         for (int k = 0; k < 2; ++k) {
             os << "\t" << file_->fmt(s[k].wMin) << "\t" << file_->fmt(s[k].wMax) << "\t" << file_->fmt(s[k].wAve)
                << "\t" << s[k].nMin << "\t" << s[k].nMax << "\t" << file_->fmt(s[k].nAve);
@@ -362,7 +385,10 @@ void AMIWeights::write() {
                 l.resize(21, ' ');
                 log << l << "|" << cell(host_.num(x0)) << cell(host_.num(x1)) << " \n";
             };
-            log << "    Patches: \n        Source: " << pa << "\n        Target: " << pb << "\n\n";
+            log << "    Patches: \n        Source: " << pa << "\n        Target: " << pb << "\n";
+            if (parallel::nRanks() > 1)
+                log << "        Parallel distributed: " << (distributed ? "true" : "false") << "\n";
+            log << "\n";
             log << std::string(21, ' ') << "|" << cell(pa) << cell(pb) << " \n";
             row("min(weight)", s[0].wMin, s[1].wMin);
             row("max(weight)", s[0].wMax, s[1].wMax);
