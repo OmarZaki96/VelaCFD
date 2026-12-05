@@ -594,6 +594,10 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
     return w;
 }
 
+double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n) {
+    return overlapArea(a, b, o, n);
+}
+
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {

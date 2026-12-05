@@ -15,6 +15,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
@@ -826,6 +827,43 @@ public:
 private:
     void run(const std::vector<std::string>& calls) const;
     std::vector<std::string> executeCalls_, writeCalls_, endCalls_;
+};
+
+// mapFields: fields mapped onto the mesh of another region of the case
+// (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
+// each source value extrapolated by its gradient to the overlap centroid),
+// the patches by face overlap areas (OpenFOAM meshToMesh cellVolumeWeight or
+// correctedCellVolumeWeight with faceAreaWeightAMI; consistent, or with
+// patchMap and cuttingPatches), written to
+// <time>/<mapRegion>/ at write times as calculated fields.
+class MapFields : public FunctionObject {
+public:
+    MapFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "mapFields"; }
+    void execute() override { run(false); }
+    void write() override { run(true); }
+
+private:
+    struct PatchMap {
+        std::string name;
+        label size = 0;
+        label start = 0;
+        bool empty = false;
+        bool cutting = false;  // values of the patch cells
+        label sourcePatch = -1;
+        MeshOverlaps overlaps;  // weights: overlap area / face area
+    };
+    void run(bool doWrite);
+    template <class T>
+    io::FieldData map(const fv::VolField<T>& f, int nc) const;
+    std::string region_;
+    std::vector<std::string> fields_;
+    PolyMesh targetMesh_;
+    label tgtCells_ = 0;
+    bool corrected_ = false;
+    MeshOverlaps cells_;
+    std::vector<double> srcCentres_;  // correctedCellVolumeWeight
+    std::vector<PatchMap> patches_;
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two

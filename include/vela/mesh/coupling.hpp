@@ -109,6 +109,10 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh);
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);
 
+// Area of the overlap of two planar polygons projected onto the plane with
+// unit normal n through o (the AMI face overlap; non-convex faces allowed).
+double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);
+
 // Rotation by `angle` radians about the unit axis `axis` (Rodrigues).
 Tensor rotationAbout(const Vec3& axis, scalar angle);
 // Smallest rotation turning unit vector a onto unit vector b (OpenFOAM

@@ -639,6 +639,70 @@ else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# --- cavity mapFields: p and U mapped (faceAreaWeightAMI on the patches)
+# onto two other meshes of the cavity: cellVolumeWeight onto a coarse mesh
+# of four skewed blocks, correctedCellVolumeWeight (gradient extrapolation
+# to the overlap centroids) onto a finer graded mesh with two cells in z,
+# and with consistent no onto the skewed mesh with renamed patches (lid from
+# movingWall by patchMap; walls a cutting patch: the values of its cells). The mapped
+# fields are written at write times to <time>/<region>/ (v1912 needs
+# system/<region>/fvSchemes and fvSolution).
+c="$WORK/cavityMapFields"
+newCase "$WORK/cavity" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 2 "$c/system/controlDict"
+mkdir -p "$c/system/skewed" "$c/system/graded" "$c/system/renamed"
+cat > "$c/system/skewed/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices
+(
+ (0 0 0) (0.45 0 0) (1 0 0)
+ (0 0.6 0) (0.3 0.7 0) (1 0.4 0)
+ (0 1 0) (0.6 1 0) (1 1 0)
+ (0 0 0.1) (0.45 0 0.1) (1 0 0.1)
+ (0 0.6 0.1) (0.3 0.7 0.1) (1 0.4 0.1)
+ (0 1 0.1) (0.6 1 0.1) (1 1 0.1)
+);
+blocks
+(
+ hex (0 1 4 3 9 10 13 12) (7 9 1) simpleGrading (1 1 1)
+ hex (1 2 5 4 10 11 14 13) (11 9 1) simpleGrading (1 1 1)
+ hex (3 4 7 6 12 13 16 15) (7 6 1) simpleGrading (1 1 1)
+ hex (4 5 8 7 13 14 17 16) (11 6 1) simpleGrading (1 1 1)
+);
+boundary
+(
+ movingWall { type wall; faces ((6 15 16 7) (7 16 17 8)); }
+ fixedWalls { type wall; faces ((0 9 12 3) (3 12 15 6) (2 5 14 11) (5 8 17 14) (0 1 10 9) (1 2 11 10)); }
+ frontAndBack { type empty; faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5) (9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
+);
+EOF
+sed 's/(20 20 1) simpleGrading (1 1 1)/(31 23 2) simpleGrading (3 0.5 1)/' "$c/system/blockMeshDict" > "$c/system/graded/blockMeshDict"
+sed 's/movingWall {/lid {/; s/fixedWalls {/walls {/' "$c/system/skewed/blockMeshDict" > "$c/system/renamed/blockMeshDict"
+for r in skewed graded renamed; do
+    cp "$c/system/fvSchemes" "$c/system/fvSolution" "$c/system/$r/"
+    (cd "$c" && blockMesh -region $r > log.blockMesh.$r 2>&1) || { echo "cavityMapFields: blockMesh -region $r failed"; exit 1; }
+done
+setFunctions "$c" '    mf1 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion skewed; mapMethod cellVolumeWeight; consistent yes; fields (p U missing); }
+    mf2 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion graded; mapMethod correctedCellVolumeWeight; consistent yes; fields (U p); writeControl writeTime; }
+    mf3 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion renamed; mapMethod cellVolumeWeight; consistent no; patchMap (movingWall lid); cuttingPatches (walls); fields (p U); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityMapFields: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== cavity mapFields"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    for t in 0.01 0.02; do
+        for r in skewed graded; do
+            python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t/$r" "$c/$t/$r" 1e-9 p U || fail=1
+            python3 "$HERE/compare_patch_values.py" "${c}_vela/$t/$r" "$c/$t/$r" 1e-9 p movingWall fixedWalls || fail=1
+        done
+        python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t/renamed" "$c/$t/renamed" 1e-9 p U || fail=1
+        python3 "$HERE/compare_patch_values.py" "${c}_vela/$t/renamed" "$c/$t/renamed" 1e-9 p lid walls || fail=1
+    done
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
 # not round).

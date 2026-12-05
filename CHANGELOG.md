@@ -358,6 +358,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and radiation, restart state in `functionObjectProperties`), identical to
   OpenFOAM v1912 with tight ODE tolerances. `readFields` registers a field
   under its file name, as OpenFOAM does.
+- `mapFields` function object (cell-volume and face-area overlap mapping
+  onto another region's mesh), identical to OpenFOAM v1912's
+  `cellVolumeWeight` and `correctedCellVolumeWeight` mappings to round-off,
+  also with `patchMap` and `cuttingPatches`.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

@@ -1,0 +1,285 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// mapFields: the listed fields mapped onto the mesh of another region of the
+// case (constant/<mapRegion>/polyMesh), written to <time>/<mapRegion>/.
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <map>
+#include <ostream>
+#include <set>
+#include <stdexcept>
+#include <type_traits>
+
+#include "types.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/mesh/coupling.hpp"
+#include "vela/mesh/mesh_to_mesh.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::functionObjects {
+
+namespace fs = std::filesystem;
+
+MapFields::MapFields(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": mapFields in parallel runs");
+    region_ = dict.get<std::string>("mapRegion");
+    const std::string method = dict.get<std::string>("mapMethod");
+    if (method != "cellVolumeWeight" && method != "correctedCellVolumeWeight") {
+        io::refuse("functionObjects", dict.path() + ": mapFields mapMethod " + method +
+                                          " (only cellVolumeWeight and correctedCellVolumeWeight; OpenFOAM v1912's "
+                                          "mapNearest crashes and direct needs identical meshes)");
+    }
+    corrected_ = method == "correctedCellVolumeWeight";
+    std::string patchMethod = "faceAreaWeightAMI";
+    dict.readIfPresent("patchMapMethod", patchMethod);
+    if (patchMethod != "faceAreaWeightAMI") {
+        io::refuse("functionObjects",
+                   dict.path() + ": mapFields patchMapMethod " + patchMethod + " (only faceAreaWeightAMI)");
+    }
+    // consistent no: patchMap pairs a patch here with a patch of the mapped
+    // region; cuttingPatches of the region take their cells' values.
+    const bool consistent = dict.get<bool>("consistent");
+    std::map<std::string, std::string> patchMap;  // region patch -> patch here
+    std::set<std::string> cutting;
+    if (!consistent) {
+        const auto pm = dict.get<std::vector<std::string>>("patchMap");
+        if (pm.size() % 2 != 0) throw std::runtime_error(dict.path() + "/patchMap: an odd number of patch names");
+        for (std::size_t i = 0; i < pm.size(); i += 2) patchMap[pm[i + 1]] = pm[i];
+        for (const std::string& c : dict.get<std::vector<std::string>>("cuttingPatches")) cutting.insert(c);
+    }
+    fields_ = dict.get<std::vector<std::string>>("fields");
+    for (const std::string& f : fields_)
+        if (f.find_first_of("\"*.()|[]") != std::string::npos)
+            io::refuse("functionObjects", dict.path() + ": mapFields field patterns (" + f + ")");
+
+    std::ostream& log = host.log();
+    if (log_) log << name_ << ":\n    Reading mesh " << region_ << "\n";
+    // OpenFOAM v1912 reads the region's schemes and solution settings and
+    // drops the function object (with a warning) without them.
+    for (const std::string& file : std::array<std::string, 2>{"fvSchemes", "fvSolution"}) {
+        const std::string path = host.caseRef().dir() + "/system/" + region_ + "/" + file;
+        if (!fs::exists(path)) {
+            throw std::runtime_error(dict.path() + ": mapFields needs " + path +
+                                     " (OpenFOAM v1912 drops the function object without it)");
+        }
+    }
+    targetMesh_ = io::readPolyMesh(host.caseRef().dir() + "/constant/" + region_ + "/polyMesh");
+    const PolyMesh& tgt = targetMesh_;
+    tgtCells_ = tgt.nCells;
+    const PolyMesh& src = host.polyMesh();
+    const MeshGeometry gs = computeGeometry(src), gt = computeGeometry(tgt);
+    if (log_) {
+        log << "    Creating mesh to mesh interpolation\nCreating mesh-to-mesh addressing for " << region_
+            << " and region0 regions using " << method << "\n";
+    }
+    // Each cell of the mapped region from the cells of this mesh it overlaps.
+    cells_ = cellOverlapVolumes(tgt, gt, src, gs);
+    if (corrected_) {
+        for (const Vec3& c : gs.cellCentres)
+            srcCentres_.insert(srcCentres_.end(), {double(c.x), double(c.y), double(c.z)});
+    }
+    double total = 0;
+    for (double v : cells_.amounts) total += v;
+    if (log_) log << "    Overlap volume: " << host.num(total) << "\n";
+
+    // Each patch of the mapped region from the patch of the same name here.
+    for (const Patch& pt : tgt.patches) {
+        PatchMap pm;
+        pm.name = pt.name;
+        pm.size = pt.size;
+        pm.start = pt.start;
+        pm.empty = pt.type == "empty";
+        if (isCoupledPatchType(pt.type)) {
+            io::refuse("functionObjects", dict.path() + ": mapFields onto the coupled patch " + pt.name);
+        }
+        std::string from = pt.name;
+        if (!consistent) {
+            const auto m = patchMap.find(pt.name);
+            if (m != patchMap.end()) {
+                from = m->second;
+            } else if (cutting.count(pt.name) && !pm.empty) {
+                pm.cutting = true;
+                patches_.push_back(std::move(pm));
+                continue;
+            } else if (pm.empty) {
+                patches_.push_back(std::move(pm));
+                continue;
+            } else {
+                io::refuse(
+                    "functionObjects",
+                    dict.path() + ": mapFields: patch " + pt.name + " of region " + region_ +
+                        " is in neither patchMap nor cuttingPatches (OpenFOAM v1912 writes uninitialised values)");
+            }
+        }
+        const auto it =
+            std::find_if(src.patches.begin(), src.patches.end(), [&](const Patch& p) { return p.name == from; });
+        if (it == src.patches.end()) {
+            throw std::runtime_error(dict.path() + ": mapFields: patch " + from + " is not a patch of this mesh" +
+                                     (consistent ? " (consistent mapping needs the same patches)" : ""));
+        }
+        if (!pm.empty && isCoupledPatchType(it->type)) {
+            io::refuse("functionObjects", dict.path() + ": mapFields from the coupled patch " + pt.name);
+        }
+        if (log_) {
+            log << "Creating AMI between source patch " << pt.name << " and target patch " << from
+                << " using faceAreaWeightAMI\n    AMI: Creating addressing and weights between " << pt.size
+                << " source faces and " << it->size << " target faces\n";
+        }
+        pm.overlaps = patchOverlapAreas(tgt, gt, pt, src, gs, *it);
+        // faceAreaWeightAMI weights: overlap area over the face area, on
+        // both sides (logged as sum(weights) per face).
+        std::vector<double> tgtSum(static_cast<std::size_t>(it->size), 0.0);
+        double mn = 1e300, mx = -1e300, sum = 0;
+        for (label i = 0; i < pt.size; ++i) {
+            const double a = double(mag(gt.faceAreas[pt.start + i]));
+            double s = 0;
+            for (label k = pm.overlaps.offsets[i]; k < pm.overlaps.offsets[i + 1]; ++k) {
+                const label j = pm.overlaps.items[k];
+                tgtSum[static_cast<std::size_t>(j)] +=
+                    pm.overlaps.amounts[k] / double(mag(gs.faceAreas[it->start + j]));
+                pm.overlaps.amounts[k] /= a;
+                s += pm.overlaps.amounts[k];
+            }
+            mn = std::min(mn, s);
+            mx = std::max(mx, s);
+            sum += s;
+        }
+        if (log_ && pt.size > 0 && it->size > 0) {
+            log << "    AMI: Patch source sum(weights) min:" << host.num(mn) << " max:" << host.num(mx)
+                << " average:" << host.num(sum / pt.size) << "\n";
+            const auto [tmn, tmx] = std::minmax_element(tgtSum.begin(), tgtSum.end());
+            double tsum = 0;
+            for (double v : tgtSum) tsum += v;
+            log << "    AMI: Patch target sum(weights) min:" << host.num(*tmn) << " max:" << host.num(*tmx)
+                << " average:" << host.num(tsum / double(tgtSum.size())) << "\n";
+        }
+        pm.sourcePatch = static_cast<label>(it - src.patches.begin());
+        patches_.push_back(std::move(pm));
+    }
+}
+
+template <class T>
+io::FieldData MapFields::map(const fv::VolField<T>& f, int nc) const {
+    const fv::FvContext& ctx = f.context();
+    const std::vector<T> in = f.internalToHost(), bnd = f.boundaryToHost();
+    const label nInt = ctx.mesh().nInternalFaces();
+    auto comps = [nc](const T& x, double* out) {
+        if constexpr (std::is_same_v<T, Vec3>) {
+            out[0] = x.x;
+            out[1] = x.y;
+            out[2] = x.z;
+        } else {
+            out[0] = double(x);
+            (void)nc;
+        }
+    };
+    io::FieldData d;
+    d.name = f.name();
+    d.className = nc == 1 ? "volScalarField" : "volVectorField";
+    d.nComponents = nc;
+    d.dimensions = dimensionsOf(f.name());
+    d.internalUniform = false;
+    d.internal.assign(static_cast<std::size_t>(tgtCells_) * nc, 0.0);
+    // correctedCellVolumeWeight: each overlap takes the source value
+    // extrapolated with its gradient to the overlap centroid.
+    std::vector<GradType<T>> grad;
+    if (corrected_) grad = fv::fvc::grad(f, host_.schemes().grad("grad(" + f.name() + ")")).internalToHost();
+    double x[3];
+    for (label c = 0; c < tgtCells_; ++c) {
+        double vs = 0, acc[3] = {0, 0, 0};
+        for (label k = cells_.offsets[c]; k < cells_.offsets[c + 1]; ++k) {
+            const std::size_t j = static_cast<std::size_t>(cells_.items[k]);
+            comps(in[j], x);
+            if (corrected_) {
+                double dx[3];
+                for (int i = 0; i < 3; ++i) dx[i] = cells_.centroids[3 * std::size_t(k) + i] - srcCentres_[3 * j + i];
+                const auto& G = grad[j];
+                if constexpr (std::is_same_v<T, Vec3>) {
+                    // grad(U) & dx, as OpenFOAM v1912 (not dx & grad(U)).
+                    x[0] += G.xx * dx[0] + G.xy * dx[1] + G.xz * dx[2];
+                    x[1] += G.yx * dx[0] + G.yy * dx[1] + G.yz * dx[2];
+                    x[2] += G.zx * dx[0] + G.zy * dx[1] + G.zz * dx[2];
+                } else {
+                    x[0] += dx[0] * G.x + dx[1] * G.y + dx[2] * G.z;
+                }
+            }
+            const double w = cells_.amounts[k];
+            vs += w;
+            for (int j = 0; j < nc; ++j) acc[j] += w * x[j];
+        }
+        if (vs > 0)
+            for (int j = 0; j < nc; ++j) d.internal[static_cast<std::size_t>(c) * nc + j] = acc[j] / vs;
+    }
+    for (const PatchMap& pm : patches_) {
+        io::PatchFieldData p;
+        p.name = pm.name;
+        if (pm.cutting) {
+            // A cutting patch: the mapped values of its cells.
+            p.type = "calculated";
+            p.hasValue = true;
+            p.valueUniform = false;
+            for (label i = 0; i < pm.size; ++i) {
+                const std::size_t c = static_cast<std::size_t>(targetMesh_.owner[pm.start + i]);
+                p.value.insert(p.value.end(), d.internal.begin() + c * nc, d.internal.begin() + (c + 1) * nc);
+            }
+            d.patches.push_back(std::move(p));
+            continue;
+        }
+        if (pm.empty) {
+            p.type = "empty";
+            d.patches.push_back(std::move(p));
+            continue;
+        }
+        p.type = "calculated";
+        p.hasValue = true;
+        p.valueUniform = false;
+        p.value.assign(static_cast<std::size_t>(pm.size) * nc, 0.0);
+        const Patch& sp = ctx.patches()[static_cast<std::size_t>(pm.sourcePatch)];
+        const label b0 = sp.start - nInt;
+        for (label i = 0; i < pm.size; ++i) {
+            for (label k = pm.overlaps.offsets[i]; k < pm.overlaps.offsets[i + 1]; ++k) {
+                comps(bnd[static_cast<std::size_t>(b0 + pm.overlaps.items[k])], x);
+                for (int j = 0; j < nc; ++j)
+                    p.value[static_cast<std::size_t>(i) * nc + j] += pm.overlaps.amounts[k] * x[j];
+            }
+        }
+        d.patches.push_back(std::move(p));
+    }
+    return d;
+}
+
+void MapFields::run(bool doWrite) {
+    std::ostream& log = host_.log();
+    if (log_) log << "mapFields " << name_ << (doWrite ? " write:\n" : " execute:\n");
+    std::vector<std::string> done;
+    for (const std::string& name : fields_) {
+        io::FieldData d;
+        if (const fv::volScalarField* s = scalarField(name)) {
+            d = map(*s, 1);
+        } else if (const fv::volVectorField* v = vectorField(name)) {
+            d = map(*v, 3);
+        } else {
+            continue;
+        }
+        done.push_back(name);
+        if (doWrite && host_.writeTime()) {
+            const io::Case& c = host_.caseRef();
+            const fs::path dir = fs::path(c.dataDir()) / host_.timeName() / region_;
+            std::error_code ec;
+            fs::create_directories(dir, ec);
+            io::writeField((dir / d.name).string(), d, host_.timeName() + "/" + region_, c.control().writeOptions());
+        }
+    }
+    if (log_) {
+        for (const std::string& n : done) log << "    " << n << (doWrite ? ": written" : ": interpolated");
+        log << "\n";
+    }
+}
+
+}  // namespace vela::functionObjects
