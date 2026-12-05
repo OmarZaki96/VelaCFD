@@ -48,6 +48,7 @@ void GatheredSystem::build(const LduMatrix& A) {
     const LduAddressing& ad = A.addressing();
     const label n = A.nCells();
     addrOf_ = &ad;
+    addrId_ = ad.id();
     asym_ = A.asymmetric();
     nLocal_ = n;
 
@@ -252,8 +253,9 @@ GatheredSolver::~GatheredSolver() = default;
 
 bool GatheredSolver::gathered(const LduMatrix& A) {
     if (!dist::active() || !dist::gatherHook()) return false;
-    if (decidedFor_ != &A.addressing()) {
+    if (decidedFor_ != &A.addressing() || decidedId_ != A.addressing().id()) {
         decidedFor_ = &A.addressing();
+        decidedId_ = A.addressing().id();
         scalar total = static_cast<scalar>(A.nCells());
         dist::sumHook()(&total, 1);  // the same decision on every process
         bool ok = total <= static_cast<scalar>(gatherSolveCells());
