@@ -9,18 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `twoLiquidMixingFoam` cases: two miscible incompressible liquids, the
-  fraction transported by explicit MULES (with sub-cycles) and diffused
-  with `Dab + alphatab nut`, momentum and `p_rgh` as interFoam's without
-  surface tension; laminar, RAS or LES. Validated against OpenFOAM v1912
-  on the lockExchange tutorial (five variants) in
-  `tests/multiphase/two_liquid_openfoam_validation.sh`.
-- `driftFluxFoam` cases: two incompressible phases as one mixture, the
-  dispersed phase settling with a drift-flux relative velocity (`simple` or
-  `general`), mixture viscosity from `plastic`, `BinghamPlastic` or
-  `slurry`, and laminar, `kEpsilon` or the new `buoyantKEpsilon` model.
-  Validated against OpenFOAM v1912 on the dahl tutorial (nine variants,
-  ~3e-10) in `tests/multiphase/drift_flux_openfoam_validation.sh`.
 - `reactingFoam` cases with the chemistry switched off: multi-species
   compressible flow (`hePsiThermo` with `multiComponentMixture` or
   `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
@@ -710,9 +698,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `pRefPoint` on a face or corner between cells (lockExchange's) picks
-  the lowest-numbered of the nearest cells, as OpenFOAM's search does,
-  instead of the one that rounding put nearest.
 - `pressureInletOutletVelocity` now re-reads the flux sign at every
   boundary update, as OpenFOAM (whose update evaluates the patch and so
   clears its updated flag). Before, the inflow mask set when the momentum
