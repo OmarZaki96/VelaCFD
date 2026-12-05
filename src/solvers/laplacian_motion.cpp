@@ -19,6 +19,7 @@
 #include "vela/mesh/geometry.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
@@ -565,11 +566,56 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
         const scalar w = dN / (dO + dN);
         return w * cell[o] + (1 - w) * cell[n];
     };
-    if (d.type == "inverseDistance") {
-        if (ctx_.mesh().nGhosts() > 0) {
-            io::refuse("dynamicMesh",
-                       "the inverseDistance motion diffusivity with coupled patches is not supported yet");
+    // Linear interpolation to the coupled faces (cyclic: the cell across;
+    // processor: the neighbouring process's cell), with the patch weights.
+    // Calls every process (processor exchange). Returns false if there are
+    // none.
+    const Couplings& cp = ctx_.mesh().couplings();
+    const auto interpolateCoupled = [&](const std::vector<scalar>& cell, std::vector<scalar>& out) {
+        std::vector<parallel::ProcessorPatch> procs;
+        if (!cp.patchNeighbProc.empty()) {
+            label slot = 0;
+            for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+                if (cp.patchNeighbProc[pi] < 0) continue;
+                parallel::ProcessorPatch pp;
+                pp.patchi = static_cast<label>(pi);
+                pp.neighbProcNo = cp.patchNeighbProc[pi];
+                pp.start = mesh.patches[pi].start;
+                pp.size = mesh.patches[pi].size;
+                pp.ghostStart = slot;
+                if (!cp.patchProcTag.empty()) pp.tag = cp.patchProcTag[pi];
+                slot += pp.size;
+                procs.push_back(pp);
+            }
         }
+        std::vector<Vec3> send;
+        for (const auto& pp : procs)
+            for (label k = 0; k < pp.size; ++k) send.push_back(Vec3{cell[mesh.owner[pp.start + k]], 0, 0});
+        const std::vector<Vec3> recv = procs.empty() ? std::vector<Vec3>() : parallel::exchangeFaceVectors(procs, send);
+        std::vector<label> procSlot(mesh.patches.size(), -1);
+        for (const auto& pp : procs) procSlot[static_cast<std::size_t>(pp.patchi)] = pp.ghostStart;
+        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
+            const label g0 = pi < cp.patchGhostStart.size() ? cp.patchGhostStart[pi] : -1;
+            if (g0 < 0) continue;
+            const Patch& p = mesh.patches[pi];
+            for (label k = 0; k < p.size; ++k) {
+                const auto gi = static_cast<std::size_t>(g0 + k);
+                const scalar w = cp.weight[gi];
+                scalar nb;
+                if (procSlot[pi] >= 0) {
+                    nb = recv[static_cast<std::size_t>(procSlot[pi] + k)].x;
+                } else {
+                    if (cp.donorOffsets[gi + 1] - cp.donorOffsets[gi] != 1) {
+                        io::refuse("dynamicMesh", "the " + d.type + " motion diffusivity with patch " + p.name +
+                                                      " (" + p.type + ") is not supported yet");
+                    }
+                    nb = cell[cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[gi])]];
+                }
+                out[static_cast<std::size_t>(p.start + k)] = w * cell[mesh.owner[p.start + k]] + (1 - w) * nb;
+            }
+        }
+    };
+    if (d.type == "inverseDistance") {
         // 1/distance to the listed patches: the meshWave distance with
         // exact near-wall values (cells and boundary faces; the listed
         // patches' faces get SMALL), interpolated linearly to the internal
@@ -582,35 +628,21 @@ std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity&
             else if (p.type == "wall")
                 p.type = "patch";
         }
-        const models::WallDistance y = models::meshWaveWallDistance(m, pg, true);
-        for (label f = 0; f < mesh.nFaces(); ++f) {
-            v[f] = scalar(1) / (f < nIn ? interpolate(y.cells, f) : y.boundary[f - nIn]);
-        }
+        const models::WallDistance y = models::meshWaveWallDistance(m, pg, true, cp.empty() ? nullptr : &cp);
+        std::vector<scalar> yf(nF);
+        for (label f = 0; f < mesh.nFaces(); ++f) yf[f] = f < nIn ? interpolate(y.cells, f) : y.boundary[f - nIn];
+        interpolateCoupled(y.cells, yf);
+        for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / yf[f];
     } else if (d.type == "inverseVolume") {
         // 1/(cell volume), linearly interpolated; boundary faces take the
         // adjacent cell's.
         std::vector<scalar> iv(pg.cellVolumes.size());
         for (std::size_t c = 0; c < iv.size(); ++c) iv[c] = pg.cellVolumes[c];
-        for (label f = 0; f < mesh.nFaces(); ++f) {
-            v[f] = scalar(1) / (f < nIn ? interpolate(iv, f) : iv[mesh.owner[f]]);
-        }
-        // Coupled faces: interpolated with the cell across (cyclic).
-        const Couplings& cp = ctx_.mesh().couplings();
-        for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
-            const label g0 = pi < cp.patchGhostStart.size() ? cp.patchGhostStart[pi] : -1;
-            if (g0 < 0) continue;
-            const Patch& p = mesh.patches[pi];
-            if (p.type == "processor") {
-                io::refuse("dynamicMesh",
-                           "the inverseVolume motion diffusivity in decomposed runs is not supported yet");
-            }
-            for (label k = 0; k < p.size; ++k) {
-                const auto gi = static_cast<std::size_t>(g0 + k);
-                const scalar w = cp.weight[gi];
-                const label nc = cp.donorCells[static_cast<std::size_t>(cp.donorOffsets[gi])];
-                v[p.start + k] = scalar(1) / (w * iv[mesh.owner[p.start + k]] + (1 - w) * iv[nc]);
-            }
-        }
+        std::vector<scalar> vf(nF);
+        for (label f = 0; f < mesh.nFaces(); ++f) vf[f] = f < nIn ? interpolate(iv, f) : iv[mesh.owner[f]];
+        // Coupled faces: interpolated with the cell across.
+        interpolateCoupled(iv, vf);
+        for (std::size_t f = 0; f < nF; ++f) v[f] = scalar(1) / vf[f];
     } else if (d.type == "directional") {
         const Vec3 dir = d.direction;
         for (std::size_t f = 0; f < nF; ++f) {
@@ -876,8 +908,12 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
         p = mesh.points;
         for (label i = 0; i < mesh.nPoints(); ++i) {
             scalar& x = cmpt_ == 0 ? p[i].x : cmpt_ == 1 ? p[i].y : p[i].z;
-            const scalar x0 = cmpt_ == 0 ? points0_[i].x : cmpt_ == 1 ? points0_[i].y : points0_[i].z;
-            x = displacement_ ? x0 + pointValues_[i] : x + dt * pointValues_[i];
+            if (displacement_) {
+                const Vec3& q0 = points0_[static_cast<std::size_t>(i)];
+                x = (cmpt_ == 0 ? q0.x : cmpt_ == 1 ? q0.y : q0.z) + pointValues_[i];
+            } else {
+                x = x + dt * pointValues_[i];
+            }
         }
     }
     if (twoD_.active()) twoD_.correct(p);
