@@ -666,6 +666,59 @@ if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && comman
     fi
 fi
 
+# --- decomposed cavity (2 processors): vtkWrite and ensightWrite. v1912
+# writes the same files as a serial run: vtkWrite concatenates the
+# processors' pieces (points not merged; cellID global, procID added with
+# writeIds; patch point values from each processor's own faces);
+# ensightWrite merges the points (processor 0's, then each next
+# processor's new ones) and writes each element type in rank order. The
+# ensightWrite case is repeated on the polyDualMesh of the cavity (hexahedra
+# and polyhedra).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    for variant in vtk dual; do
+        p="$WORK/cavityWriteParallel_$variant"
+        newCase "$WORK/cavity" "$p"
+        rm -f "$p/0/s"
+        fd -entry endTime -set 0.01 "$p/system/controlDict"
+        fd -entry deltaT -set 0.005 "$p/system/controlDict"
+        fd -entry writeControl -set timeStep "$p/system/controlDict"
+        fd -entry writeInterval -set 2 "$p/system/controlDict"
+        if [ $variant = vtk ]; then
+            setFunctions "$p" '    vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; interpolate yes; writeIds yes; }
+    vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p); internal false; patches (movingWall); }
+    ens { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; }'
+        else
+            (cd "$p" && polyDualMesh -overwrite 60 > log.polyDualMesh 2>&1) ||
+                { echo "cavityWriteParallel: polyDualMesh failed"; exit 1; }
+            setFunctions "$p" '    ens { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; }
+    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format binary; patches (movingWall); }'
+        fi
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+            > "$p/system/decomposeParDict"
+        (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "cavityWriteParallel: decomposePar failed"; exit 1; }
+        rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+        (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+            { echo "cavityWriteParallel: pimpleFoam -parallel failed"; exit 1; }
+        echo "== cavity vtkWrite/ensightWrite ($variant, 2 processors)"
+        if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+            for d in "$p"/postProcessing/*; do
+                d=$(basename "$d")
+                echo "  $d:"
+                if [[ $d == vtk* ]]; then
+                    python3 "$HERE/compare_vtk.py" "${p}_vela/postProcessing/$d" "$p/postProcessing/$d" 1e-6 \
+                        "$(basename "$p")_vela" "$(basename "$p")" || fail=1
+                else
+                    python3 "$HERE/compare_ensight.py" "${p}_vela/postProcessing/$d" "$p/postProcessing/$d" 1e-6 || fail=1
+                fi
+            done
+        else
+            echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+        fi
+    done
+fi
+
 # --- cavity mapFields: p and U mapped (faceAreaWeightAMI on the patches)
 # onto two other meshes of the cavity: cellVolumeWeight onto a coarse mesh
 # of four skewed blocks, correctedCellVolumeWeight (gradient extrapolation

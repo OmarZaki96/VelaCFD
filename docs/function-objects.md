@@ -651,8 +651,11 @@ Int32 connectivity and ids (`cellID`, `patchID`), scalar fields before
 vector fields, each sorted by name. In `-postProcess` the time index is
 the one in `<time>/uniform/time`, else the position in the list of times.
 Hexahedra, prisms, pyramids and tetrahedra are written as VTK cells with
-the vertex order OpenFOAM uses; polyhedral cells, field name patterns, the
-legacy format and parallel runs are refused.
+the vertex order OpenFOAM uses; polyhedral cells, field name patterns and the
+legacy format are refused. Decomposed runs write the same files as v1912:
+the processors' pieces one after the other (points not merged, `cellID`
+the global cell index, and with `writeIds` a `procID` array), patch point
+values from each processor's own faces.
 
 ## setFlow, valueAverage, writeDictionary, Curle, randomise, columnAverage, energyTransport
 
@@ -710,8 +713,10 @@ and every other cell as `nfaced`, patch faces as `tria3`, `quad4` and
 `nsided`; values are rounded to single precision (`%12.5e` in ascii).
 Output is identical to v1912's on hexahedral, prismatic and polyhedral
 meshes (pyramids and tetrahedra not checked). Field name patterns, cell
-zones (`selection`), face zones, point data (`nodeValues`), `collateTimes
-false` and parallel runs are refused.
+zones (`selection`), face zones, point data (`nodeValues`) and `collateTimes
+false` are refused. Decomposed runs write the merged mesh as v1912: the
+points of processor 0, then each next processor's new ones, and each
+element type in rank order.
 
 ## regionSizeDistribution
 

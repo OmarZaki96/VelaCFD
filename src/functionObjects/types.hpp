@@ -1214,15 +1214,17 @@ private:
         std::string name;
         label fvStart = 0;
         std::vector<label> points;
+        std::vector<Vec3> coords;                       // written points (merged in decomposed runs)
         std::vector<label> faces[3];                    // tria3, quad4, nsided (patch-local)
-        std::vector<std::vector<label>> facePoints[3];  // local point numbers
+        std::vector<std::vector<label>> facePoints[3];  // written point numbers
     };
     void writeGeometry(const std::filesystem::path& file) const;
     std::vector<std::string> fields_;
     bool binary_ = false;
     int width_ = 8;
-    std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8
-    std::vector<std::vector<label>> cellPoints_[4];  // their points
+    std::vector<Vec3> points_;                       // written points (merged in decomposed runs)
+    std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8 (this processor's)
+    std::vector<std::vector<label>> cellPoints_[4];  // the written elements' points (all processors')
     std::vector<label> polyCells_;
     std::vector<std::vector<std::vector<label>>> polyFaces_;
     std::vector<PatchPart> parts_;

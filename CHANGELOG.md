@@ -398,7 +398,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   also with `patchMap` and `cuttingPatches`.
 - `AMIWeights` function object (cyclicAMI weight-sum and neighbour-count
   statistics): counts identical to OpenFOAM v1912, weight sums to 1e-7.
-- `systemCall` and `thermoCoupleProbes` in decomposed runs, as OpenFOAM v1912.
+- `systemCall`, `thermoCoupleProbes`, `vtkWrite` and `ensightWrite` in decomposed
+  runs, as OpenFOAM v1912 (the same files as v1912's decomposed run).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -596,6 +597,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `vtkWrite` patch point values (`interpolate yes`) used face centres in the
+  solver's face numbering, which differs from the mesh's on processor
+  meshes.
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
