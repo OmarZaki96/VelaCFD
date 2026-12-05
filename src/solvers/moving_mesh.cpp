@@ -26,6 +26,7 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
@@ -38,13 +39,23 @@ constexpr scalar kVSmallMotion = scalar(1e-300);
 void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
-    if (parallel::active()) io::refuse("dynamicMesh", "moving meshes in decomposed runs are not supported yet");
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
+    meshPoints0_ = polyMesh_->points;
     if (t0 != 0) {
-        if (!motion_->solidBody()) {
-            io::refuse("dynamicMesh", "restarting a Laplacian mesh-motion run is not supported yet");
+        // A restart: the points written at the start time (as OpenFOAM
+        // reads them), else, for a solid-body motion, its points at t0.
+        const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
+        if (io::fileExists(f)) {
+            movedMesh_->points = io::readPoints(f);
+            if (movedMesh_->points.size() != polyMesh_->points.size()) {
+                throw std::runtime_error(f + ": " + std::to_string(movedMesh_->points.size()) +
+                                         " points, the mesh has " + std::to_string(polyMesh_->points.size()));
+            }
+        } else if (motion_->solidBody()) {
+            movedMesh_->points = motion_->points(t0);
+        } else {
+            io::refuse("dynamicMesh", "restarting a Laplacian mesh-motion run needs " + f);
         }
-        movedMesh_->points = motion_->points(t0);
     }
     polyMesh_ = movedMesh_.get();
 }
@@ -56,7 +67,7 @@ void IncompressibleSolver::setupMeshMotion() {
         io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
     }
     if (!motion_->solidBody()) {
-        laplacianMotion_ = LaplacianMotion::New(*ctx_, *movedMesh_, case_, startTimeName_, *motion_);
+        laplacianMotion_ = LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
     }
     log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description()) << "\n\n";
     meshPhi_ = Array<scalar>(ctx_->nFaces());
@@ -65,13 +76,17 @@ void IncompressibleSolver::setupMeshMotion() {
         parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { m[f] = 0; });
     }
     meshPhiHost_.assign(static_cast<std::size_t>(ctx_->nFaces()), scalar(0));
-    // createUfIfPresent.H: Uf from the file, else interpolate(U).
-    if (case_.hasField("Uf", startTimeName_)) {
-        io::refuse("dynamicMesh",
-                   startTimeName_ + "/Uf: restarting a moving-mesh run from a written Uf is not supported yet");
+    // A restart: the mesh flux written at the start time.
+    if (case_.hasField("meshPhi", startTimeName_)) {
+        const fv::surfaceScalarField m = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
+        meshPhiHost_ = m.values().toHost();
+        meshPhi_.assign(meshPhiHost_);
     }
+    // createUfIfPresent.H: Uf from the file, else interpolate(U).
     Uf_ = Array<Vec3>(ctx_->nFaces());
-    {
+    if (case_.hasField("Uf", startTimeName_)) {
+        Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
+    } else {
         const fv::FvView v = ctx_->view();
         const auto Ui = fv::fvc::interpolate(*U_);
         const Vec3* ui = Ui.values().data();
@@ -105,8 +120,16 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     } else {
         movedMesh_->points = motion_->points(time_->value());
     }
-    mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
-    ctx_->meshMoved();
+    if (decomposedCouplings_) {
+        std::shared_ptr<const parallel::AmiHalo> amiHalo;
+        label haloOffset = 0;
+        const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
+        mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
+        ctx_->meshMoved(amiHalo);
+    } else {
+        mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
+        ctx_->meshMoved();
+    }
     if (turbulence_) turbulence_->meshMoved();
 
     // meshPhi = swept volume / deltaT (zero on empty faces).

@@ -221,7 +221,7 @@ void DynamicKEqn::correctNut() {
 void DynamicKEqn::correct(bool finalIter) {
     correctDelta();
     const label nc = k_.context().nCells();
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     const Resolved r = resolve(gradU, true, true);
     const Array<scalar> ce = Ce(r);

@@ -214,8 +214,7 @@ fv::fvVectorMatrix ReynoldsStress::divDevReff(fv::volVectorField& U) const {
     const auto lapNut = fv::fvc::laplacian(nutS ? *nutS : nut_, U, ls, gs);
 
     Array<Vec3> F(ctx.nCells());
-    combineStress(ctx.nCells(), lapNut.internal().data(), divR.internal().data(), divTau.internal().data(),
-                  F.data());
+    combineStress(ctx.nCells(), lapNut.internal().data(), divR.internal().data(), divTau.internal().data(), F.data());
     fv::fvVectorMatrix M = -fv::fvm::laplacian(nuEff_, U, ls, gs);
     // F - fvm::laplacian(nuEff, U): F goes to the left-hand side.
     M.addSource(F, -1);
@@ -246,7 +245,6 @@ void ReynoldsStress::solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) {
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
 }
-
 
 // ================================================================= LRR
 
@@ -313,6 +311,14 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     boundNormalStress();
     bound(epsilon_, epsilonMin_);
     updateK();
+}
+
+void LRR::meshMoved() {
+    EddyViscosity::meshMoved();
+    if (!wallReflection_) return;
+    const WallDistance wd = caseWallDistance(mc_, type(), true);
+    yWall_.assign(wd.cells);
+    nWall_.assign(wd.normals);
 }
 
 void LRR::storeOldTimes() {
@@ -561,6 +567,7 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     Cs_ = coeff(props.coeffs, "Cs", Cs_);
     kMin_ = coeff(les, "kMin", kMin_);
+    les_ = les;
     delta_.assign(lesDelta(mc, les, model));
     if (les.get<std::string>("delta") == "vanDriest") vanDriest_ = std::make_unique<VanDriestDelta>(mc, les, model);
     readNutWallFunctions(model);
@@ -568,6 +575,12 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
                          std::vector<bool>(mc.U.context().patches().size(), false));
     boundNormalStress();
     updateK();
+}
+
+void DeardorffDiffStress::meshMoved() {
+    EddyViscosity::meshMoved();
+    delta_.assign(lesDelta(mc_, les_, type()));
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
 }
 
 DeardorffDiffStress::~DeardorffDiffStress() = default;
@@ -604,8 +617,7 @@ void DeardorffDiffStress::correctNut() {
     updateNuEff();
 }
 
-void DeardorffDiffStress::stressSources(const Array<Tensor>& gradU, Array<scalar>& sp,
-                                        Array<SymmTensor>& su) const {
+void DeardorffDiffStress::stressSources(const Array<Tensor>& gradU, Array<scalar>& sp, Array<SymmTensor>& su) const {
     const Tensor* gu = gradU.data();
     const scalar* d = delta_.data();
     const scalar* ki = k_.internal().data();

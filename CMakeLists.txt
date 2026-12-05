@@ -50,6 +50,7 @@ set(VELA_HOST_SOURCES
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
+  src/mesh/cell_volume_weights.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -142,6 +143,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/radiation.cpp
+  src/solvers/solid_displacement.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp

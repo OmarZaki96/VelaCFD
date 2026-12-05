@@ -32,10 +32,19 @@
 #                        (not implemented) is a fixed 300 K
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
+#   hotRadiationRoom     buoyantSimpleFoam hotRadiationRoom (P1 radiation,
+#                        constantAbsorptionEmission, MarshakRadiation walls,
+#                        kEpsilon), 3 iterations; G is compared too
+#   radiationRoom        hotRoomCompressible with P1 radiation: emission
+#                        E = 100, wall emissivity 0.5 from
+#                        boundaryRadiationProperties, a
+#                        MarshakRadiationFixedTemperature ceiling, solverFreq
+#                        2 and 2 outer correctors (G and GFinal solvers)
+# The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
-# compressible solvers) changed by 0.1% in the VelaCFD copy, and that
-# comparison must FAIL. Determinism gates run hotRoomSimple and
+# compressible solvers, the absorption coefficient for the radiation cases)
+# changed by 0.1% in the VelaCFD copy, and that comparison must FAIL. Determinism gates run hotRoomSimple and
 # hotRoomCompressible twice with binary output and require identical bytes;
 # their controls change nu (mu) by one unit in the last place and require
 # different bytes.
@@ -53,6 +62,7 @@ command -v buoyantBoussinesqSimpleFoam >/dev/null || { echo "OpenFOAM is not sou
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
 PERTURB="$HERE/../solvers/perturb_nu.py"
+PATCHCMP="$HERE/../functionObjects/compare_patch_values.py"
 
 TUT=""
 for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
@@ -96,7 +106,7 @@ tutorialCase() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A fieldList=() app=() tol=() warm=() perturb=()
+declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=()
 turbFields="U p_rgh p T phi alphat nut k epsilon"
 
 c="$WORK/hotRoomSimple"
@@ -155,10 +165,70 @@ cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter; do
+c="$WORK/hotRadiationRoom"
+tutorialCase buoyantSimpleFoam/hotRadiationRoom "$c" 3 1
+cases+=("hotRadiationRoom 3")
+app[hotRadiationRoom]=buoyantSimpleFoam
+fieldList[hotRadiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
+qrPatches[hotRadiationRoom]="floor ceiling fixedWalls box"
+
+c="$WORK/radiationRoom"
+cp -r "$WORK/hotRoomCompressible" "$c"
+rm -rf "$c"/[1-9]* "$c"/log.*
+fd -entry endTime -set 6 "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+for k in G GFinal; do
+    fd -entry "solvers/$k" -add "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+cat > "$c/constant/radiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }
+radiation on;
+radiationModel P1;
+solverFreq 2;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5;
+    E E [1 -1 -3 0 0 0 0] 100;
+}
+scatterModel none;
+sootModel none;
+EOF
+# (written with cat: foamDictionary rewrites ".*" keys badly)
+cat > "$c/constant/boundaryRadiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object boundaryRadiationProperties; }
+".*" { type lookup; emissivity 0.5; absorptivity 0.5; }
+EOF
+cat > "$c/0/G" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object G; }
+dimensions [1 0 -3 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    ".*" { type MarshakRadiation; value uniform 0; }
+    ceiling { type MarshakRadiationFixedTemperature; Trad uniform 350; value uniform 0; }
+}
+EOF
+cases+=("radiationRoom 6")
+app[radiationRoom]=buoyantPimpleFoam
+fieldList[radiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
+qrPatches[radiationRoom]="floor ceiling fixedWalls"
+
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
 done
+# The radiation controls scale the absorption coefficient (0.5 in both
+# cases) instead.
+perturbAbsorptivity() {  # case-dir factor
+    sed -i -E "s/(absorptivity +absorptivity +\[[^]]*\] +)([0-9.eE+-]+)/\1$(python3 -c "print(0.5 * $2)")/" \
+        "$1/constant/radiationProperties"
+    grep -q "absorptivity .* $(python3 -c "print(0.5 * $2)");" "$1/constant/radiationProperties" ||
+        { echo "$1: absorptivity not scaled"; exit 1; }
+}
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -194,8 +264,16 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
     echo "== $name ($a, t = $t)"
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tl" $fields || fail=1
-    # Must-fail control: nu (mu) x 1.001.
-    python3 "$pt" "${v}_control" 1.001 > /dev/null
+    if [ -n "${qrPatches[$name]:-}" ]; then
+        # The radiative wall heat flux (G's boundary gradient).
+        python3 "$PATCHCMP" "$v/$t" "$c/$t" "$tl" qr ${qrPatches[$name]} || fail=1
+    fi
+    # Must-fail control: nu (mu) x 1.001; absorptivity x 1.001 with radiation.
+    if [ -n "${qrPatches[$name]:-}" ]; then
+        perturbAbsorptivity "${v}_control" 1.001
+    else
+        python3 "$pt" "${v}_control" 1.001 > /dev/null
+    fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tl" $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see nu x 1.001"
@@ -204,6 +282,46 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# wallHeatFlux with radiation: the function object subtracts the radiative
+# flux qr. Ubuntu's v1912 package aborts on any `functions` entry
+# (dictionary::digest()), so OpenFOAM runs with a small LD_PRELOAD shim, as
+# in tests/functionObjects/openfoam_validation.sh.
+if [ -z "${VELA_CASES:-}" ] || [[ hotRadiationRoomWallHeatFlux =~ $VELA_CASES ]]; then
+    PRELOAD=""
+    if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+        mkdir -p "$WORK/shim"
+        printf '%s\n' '#include <string.h>' \
+            'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+            > "$WORK/shim/digest.c"
+        cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+        PRELOAD="$WORK/shim/libdigest.so"
+    fi
+    c="$WORK/hotRadiationRoomWallHeatFlux"
+    rm -rf "$c" "${c}_vela" && cp -r "$WORK/hotRadiationRoom" "$c"
+    rm -rf "$c"/[1-9]* "$c"/log.* "$c/postProcessing"
+    fd -entry endTime -set 2 "$c/system/controlDict"
+    printf 'functions { whf { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }\n' \
+        >> "$c/system/controlDict"
+    cp -r "$c" "${c}_vela"
+    cp -r "$c" "${c}_control"
+    # Control: the flux without the radiative part (qr names no field).
+    sed -i 's/type wallHeatFlux;/type wallHeatFlux; qr none;/' "${c}_control/system/controlDict"
+    (cd "$c" && LD_PRELOAD="$PRELOAD" buoyantSimpleFoam > log.buoyantSimpleFoam 2>&1) ||
+        { echo "hotRadiationRoomWallHeatFlux: buoyantSimpleFoam failed"; tail "$c/log.buoyantSimpleFoam"; exit 1; }
+    echo "== hotRadiationRoomWallHeatFlux (wallHeatFlux with qr, t = 2)"
+    whfPatches="floor ceiling fixedWalls box"
+    if vela "${c}_vela" "${c}_vela/log.vela" && vela "${c}_control" "${c}_control/log.vela"; then
+        python3 "$PATCHCMP" "${c}_vela/2" "$c/2" 1e-6 wallHeatFlux $whfPatches || fail=1
+        if python3 "$PATCHCMP" "${c}_control/2" "$c/2" 1e-6 wallHeatFlux $whfPatches > "${c}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison without qr"; cat "${c}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "hotRadiationRoomWallHeatFlux: vela failed"; tail "${c}_vela/log.vela" "${c}_control/log.vela"; fail=1
+    fi
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
