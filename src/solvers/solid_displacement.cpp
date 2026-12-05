@@ -68,16 +68,21 @@ void symmetrySigmaKernel(label n, label start, label bstart, const FvMeshView m,
 }
 
 // tractionDisplacement: gradient = ((t - p n)/rho + (2 mu + lambda) snGrad(D)
-// - n & sigmaD)/(2 mu + lambda) [+ n 3K alpha T/(2 mu + lambda)].
+// - n & sigmaD)/(2 mu + lambda) [+ n 3K alpha T/(2 mu + lambda)]. For the
+// correction Dcorr of solidEquilibriumDisplacementFoam (snF 0, sigma2 =
+// sigmaExp): ((t - p n)/rho - n & (sigmaD + sigmaExp))/(2 mu + lambda).
 void tractionKernel(label n, label start, label bstart, const FvMeshView m, const Vec3* t, const scalar* p,
                     const Vec3* Di, const Vec3* Db, const Tensor* sigmaB, const scalar* Tb, scalar rho,
-                    scalar twoMuLambda, scalar threeKalpha, Vec3* grad) {
+                    scalar twoMuLambda, scalar threeKalpha, Vec3* grad, scalar snF = 1,
+                    const Tensor* sigma2 = nullptr) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
             const Vec3 nf = m.Sf[f] / m.magSf[f];
             const Vec3 sn = m.deltaCoeffs[f] * (Db[bstart + k] - Di[m.owner[f]]);
-            Vec3 g = ((t[k] - p[k] * nf) / rho + twoMuLambda * sn - dot(nf, sigmaB[bstart + k])) / twoMuLambda;
+            Tensor sb = sigmaB[bstart + k];
+            if (sigma2) sb += sigma2[bstart + k];
+            Vec3 g = ((t[k] - p[k] * nf) / rho + snF * (twoMuLambda * sn) - dot(nf, sb)) / twoMuLambda;
             if (Tb) g += nf * (threeKalpha * Tb[bstart + k] / twoMuLambda);
             grad[k] = g;
         });
@@ -91,6 +96,35 @@ void d2dt2Kernel(label n, const scalar* V, scalar diagCoeff, scalar r, scalar c0
             diag[c] += diagCoeff * V[c];
             src[c] += (r * V[c]) * (c0 * D0[c] - c00 * D00[c]);
         });
+}
+
+// solidEquilibriumDisplacementFoam: sigmaExp = (lambda - mu) G + mu G^T +
+// lambda I tr(G); sigmaD (+)= acc (mu twoSymm(G) + lambda I tr(G)).
+void equilibriumKernel(label n, const Tensor* G, scalar mu, scalar lambda, scalar acc, bool assign, Tensor* sigmaD,
+                       Tensor* sigmaExp) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Tensor g = G[i];
+            const scalar lt = lambda * (g.xx + g.yy + g.zz);
+            const scalar lm = lambda - mu;
+            Tensor e = lm * g + mu * transpose(g);
+            e.xx += lt;
+            e.yy += lt;
+            e.zz += lt;
+            sigmaExp[i] = e;
+            const scalar sxy = mu * (g.xy + g.yx), sxz = mu * (g.xz + g.zx), syz = mu * (g.yz + g.zy);
+            const Tensor s(mu * (scalar(2) * g.xx) + lt, sxy, sxz, sxy, mu * (scalar(2) * g.yy) + lt, syz, sxz, syz,
+                           mu * (scalar(2) * g.zz) + lt);
+            sigmaD[i] = assign ? s : sigmaD[i] + acc * s;
+        });
+}
+
+void axpyKernel(label n, scalar a, const Vec3* x, Vec3* y) {
+    parallel_for(n, VELA_LAMBDA(label i) { y[i] += a * x[i]; });
+}
+
+void addTensorKernel(label n, const Tensor* a, const Tensor* b, Tensor* o) {
+    parallel_for(n, VELA_LAMBDA(label i) { o[i] = a[i] + b[i]; });
 }
 
 void addKernel(label n, const Vec3* a, Vec3* o) {
@@ -126,12 +160,17 @@ void stressKernel(label n, const Tensor* sigmaD, const scalar* T, scalar rho, sc
 }  // namespace
 
 SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "SIMPLE", [] {
-          Setup s;
-          s.passive = true;
-          s.readU = false;
-          return s;
-      }()) {
+    : SolidDisplacementSolver(caseDir, log, false) {}
+
+SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, bool equilibrium)
+    : IncompressibleSolver(caseDir, log, "SIMPLE",
+                           [] {
+                               Setup s;
+                               s.passive = true;
+                               s.readU = false;
+                               return s;
+                           }()),
+      equilibrium_(equilibrium) {
     const fv::FvContext& ctx = *ctx_;
     const io::ParseOptions& po = case_.parseOptions();
 
@@ -159,10 +198,10 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
         log_ << "Plane Strain\n\n";
     }
 
-    log_ << "Reading thermal properties\n\n";
     const std::string tfile = case_.constantDir() + "/thermalProperties";
     static io::Dictionary therm;
-    if (io::fileExists(tfile)) {
+    if (!equilibrium_) log_ << "Reading thermal properties\n\n";
+    if (!equilibrium_ && io::fileExists(tfile)) {
         therm = io::readDictionary(tfile, po);
         io::notices().watch(therm, tfile, {});
         thermalStress_ = therm.get<bool>("thermalStress");
@@ -179,13 +218,13 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
         T_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Tdata_));
         ctx_->registry().add(*T_);
         DTField_ = std::make_unique<fv::volScalarField>(ctx, "DT", DT_, "calculated");
-    } else if (io::fileExists(tfile)) {
+    } else if (!equilibrium_ && io::fileExists(tfile)) {
         // Not used without thermal stress (read all the same, as OpenFOAM).
         for (const char* key : {"C", "k", "alpha"})
             if (therm.findDict(key)) (void)readUniformProperty(therm, tfile, key);
     }
 
-    log_ << "Reading field D\n\n";
+    log_ << (equilibrium_ ? "Reading displacement field D\n\n" : "Reading field D\n\n");
     Ddata_ = case_.readField("D", startTimeName_);
     D_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, Ddata_));
     ctx_->registry().add(*D_);
@@ -207,11 +246,24 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
         tractions_.push_back(std::move(t));
     }
 
+    if (equilibrium_) {
+        // The correction Dcorr: read if present, else a copy of D (values and
+        // conditions).
+        log_ << "Reading/setting displacement correction field Dcorr\n\n";
+        io::FieldData cd = case_.hasField("Dcorr", startTimeName_) ? case_.readField("Dcorr", startTimeName_) : Ddata_;
+        cd.name = "Dcorr";
+        Dcorr_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, cd));
+    }
+
     const io::Dictionary& sd = stressDict();
-    compactNormalStress_ = sd.getOrDefault<bool>("compactNormalStress", true);
+    if (equilibrium_) accFac_ = static_cast<scalar>(sd.get<double>("accelerationFactor"));
+    compactNormalStress_ = equilibrium_ || sd.getOrDefault<bool>("compactNormalStress", true);
     (void)sd.get<double>("D");
     if (const io::Entry* e = sd.findEntry("nCorrectors")) e->markUsed();
 
+    // The stress divergence is Gauss linear (other interpolations refused).
+    const std::string divS = schemes_.entry("divSchemes", "div(sigmaD)");
+    if (divS != "Gauss linear") io::refuse("divSchemes", "div(sigmaD) " + divS + " (Gauss linear is supported)");
     const std::string d2 = schemes_.entry("d2dt2Schemes", "d2dt2(D)");
     if (d2 == "steadyState") {
         steady_ = true;
@@ -223,6 +275,17 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
 
     log_ << "Calculating stress field sigmaD\n\n";
     sigmaD_ = std::make_unique<fv::volTensorField>(ctx, "sigmaD", Tensor{}, "calculated");
+    if (equilibrium_) {
+        // sigmaD from D, and the explicit stress sigmaExp of the correction.
+        const auto gradD = fv::fvc::grad(*D_, schemes_.grad("grad(D)"));
+        sigmaExp_ = std::make_unique<fv::volTensorField>(ctx, "sigmaExp", Tensor{}, "calculated");
+        equilibriumKernel(gradD.internal().size(), gradD.internal().data(), mu_, lambda_, scalar(1), true,
+                          sigmaD_->internal().data(), sigmaExp_->internal().data());
+        equilibriumKernel(gradD.boundary().size(), gradD.boundary().data(), mu_, lambda_, scalar(1), true,
+                          sigmaD_->boundary().data(), sigmaExp_->boundary().data());
+        reportNotices(false);
+        return;
+    }
     divSigmaExp_ = std::make_unique<fv::volVectorField>(ctx, "divSigmaExp", Vec3{}, "calculated");
     log_ << "Calculating explicit part of div(sigma) divSigmaExp\n\n";
     {
@@ -333,13 +396,15 @@ void SolidDisplacementSolver::symmetrySigma(const fv::volTensorField& gradD, fv:
 void SolidDisplacementSolver::updateTractions() {
     const FvMeshView m = ctx_->mesh().view();
     const scalar twoMuLambda = scalar(2) * mu_ + lambda_;
+    fv::volVectorField& F = equilibrium_ ? *Dcorr_ : *D_;
     for (Traction& t : tractions_) {
-        auto& mp = dynamic_cast<fv::MixedPatchField<Vec3>&>(D_->patchField(t.patch));
+        auto& mp = dynamic_cast<fv::MixedPatchField<Vec3>&>(F.patchField(t.patch));
         if (mp.size() == 0) continue;
         tractionKernel(mp.size(), mp.start(), mp.boundaryStart(), m, t.traction.data(), t.pressure.data(),
-                       D_->internal().data(), D_->boundary().data(), sigmaD_->boundary().data(),
+                       F.internal().data(), F.boundary().data(), sigmaD_->boundary().data(),
                        thermalStress_ ? T_->boundary().data() : nullptr, rho_, twoMuLambda, threeKalpha_,
-                       mp.refGrad().data());
+                       mp.refGrad().data(), equilibrium_ ? scalar(0) : scalar(1),
+                       equilibrium_ ? sigmaExp_->boundary().data() : nullptr);
     }
 }
 
@@ -357,8 +422,49 @@ fv::fvVectorMatrix SolidDisplacementSolver::d2dt2() {
     return M;
 }
 
+void SolidDisplacementSolver::iterateEquilibrium() {
+    const io::Dictionary& sd = stressDict();
+    const int nCorr = static_cast<int>(sd.getOrDefault<label>("nCorrectors", 1));
+    const double tol = sd.get<double>("D");
+    const scalar twoMuLambda = scalar(2) * mu_ + lambda_;
+    const label nc = ctx_->nCells();
+    int iCorr = 0;
+    double initialResidual = 0;
+    do {
+        updateTractions();
+        // d2dt2(Dcorr) == laplacian(2 mu + lambda, Dcorr) + div(sigmaExp + sigmaD)
+        fv::fvVectorMatrix DEqn(*Dcorr_);
+        DEqn -= fv::fvm::laplacian(twoMuLambda, *Dcorr_, schemes_.laplacian("laplacian(DDcorr,Dcorr)"),
+                                   schemes_.grad("grad(Dcorr)"));
+        {
+            fv::volTensorField s(*ctx_, "sigma", Tensor{}, "calculated");
+            addTensorKernel(nc, sigmaExp_->internal().data(), sigmaD_->internal().data(), s.internal().data());
+            addTensorKernel(sigmaD_->boundary().size(), sigmaExp_->boundary().data(), sigmaD_->boundary().data(),
+                            s.boundary().data());
+            DEqn.addSource(fv::fvc::div(s).internal(), 1);
+        }
+        const auto perf = DEqn.solve(linearSolver("Dcorr"));
+        logSolve(perf);
+        initialResidual = 0;
+        for (const auto& p : perf) initialResidual = std::max(initialResidual, static_cast<double>(p.initialResidual));
+        // D += accFac Dcorr
+        axpyKernel(nc, accFac_, Dcorr_->internal().data(), D_->internal().data());
+        axpyKernel(D_->boundary().size(), accFac_, Dcorr_->boundary().data(), D_->boundary().data());
+        const auto G = fv::fvc::grad(*Dcorr_, schemes_.grad("grad(Dcorr)"));
+        equilibriumKernel(nc, G.internal().data(), mu_, lambda_, accFac_, false, sigmaD_->internal().data(),
+                          sigmaExp_->internal().data());
+        equilibriumKernel(G.boundary().size(), G.boundary().data(), mu_, lambda_, accFac_, false,
+                          sigmaD_->boundary().data(), sigmaExp_->boundary().data());
+    } while (initialResidual > tol && ++iCorr < nCorr);
+    profileMark("stress analysis");
+}
+
 void SolidDisplacementSolver::iterate() {
     clearSolverRecords();
+    if (equilibrium_) {
+        iterateEquilibrium();
+        return;
+    }
     if (!steady_) {
         if (D0_.size() == 0) {
             D0_.assign(D_->internalToHost());

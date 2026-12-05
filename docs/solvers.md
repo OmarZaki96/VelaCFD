@@ -20,6 +20,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
+| `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
 ```bash
@@ -790,4 +791,21 @@ tutorial and six variants (plane strain, a pressure with several
 correctors, thermal stress, `d2dt2 Euler`, `compactNormalStress no`, a
 restart) match v1912 to about 1e-13 in `D`, `sigma` and `sigmaEq`, each with
 a must-fail control (E x 1.001) and a determinism gate.
+
+### solidEquilibriumDisplacementFoam
+
+`application solidEquilibriumDisplacementFoam;` solves for the steady
+displacement with a correction field `Dcorr` (read from `0/Dcorr` if
+present, otherwise a copy of `D`): each iteration solves
+`laplacian(2 mu + lambda, Dcorr) = div(sigmaExp + sigmaD)` with solver
+`Dcorr`, then adds `stressAnalysis/accelerationFactor` times `Dcorr` to `D`
+and `sigmaD`. `sigmaExp = (lambda - mu) grad(Dcorr) + mu grad(Dcorr)^T +
+lambda I tr(grad(Dcorr))`. `tractionDisplacement` patches on `Dcorr` use
+`((t - p n)/rho - n.(sigmaD + sigmaExp))/(2 mu + lambda)`. There is no
+thermal stress. `div(sigmaD)` must be `Gauss linear` (the beamEndLoad
+tutorial's `Gauss cubic` is refused by name; the gate switches it to linear).
+
+Validation: beamEndLoad (500 iterations) and a variant with nu 0.3 and
+accelerationFactor 0.1 match v1912 to about 1e-13. With plane strain that
+variant diverges in v1912 as well, so the gate keeps plane stress.
 

@@ -35,6 +35,8 @@ public:
     const fv::volVectorField& D() const { return *D_; }
 
 protected:
+    // equilibrium: solidEquilibriumDisplacementFoam (the correction Dcorr).
+    SolidDisplacementSolver(const std::string& caseDir, std::ostream& log, bool equilibrium);
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void reloadExtraFields(const std::string& t) override;
@@ -51,6 +53,11 @@ private:
     // Symmetry planes: sigmaD from the transformed cell value (and exp).
     void symmetrySigma(const fv::volTensorField& gradD, fv::volTensorField* exp);
     fv::fvVectorMatrix d2dt2();
+    void iterateEquilibrium();
+    bool equilibrium_ = false;
+    scalar accFac_ = 1;
+    std::unique_ptr<fv::volVectorField> Dcorr_;
+    std::unique_ptr<fv::volTensorField> sigmaExp_;
 
     scalar rho_ = 1, mu_ = 0, lambda_ = 0, threeK_ = 0, threeKalpha_ = 0, DT_ = 0;
     bool planeStress_ = false, thermalStress_ = false, compactNormalStress_ = true;
@@ -62,6 +69,15 @@ private:
     std::unique_ptr<fv::volVectorField> divSigmaExp_;
     Array<Vec3> D0_, D00_;  // old-time levels for d2dt2 Euler
     std::vector<Traction> tractions_;
+};
+
+// solidEquilibriumDisplacementFoam: the steady equilibrium by corrections,
+// d2dt2(Dcorr) == laplacian(2 mu + lambda, Dcorr) + div(sigmaExp + sigmaD),
+// D += accelerationFactor Dcorr (no thermal stress).
+class SolidEquilibriumDisplacementSolver : public SolidDisplacementSolver {
+public:
+    SolidEquilibriumDisplacementSolver(const std::string& caseDir, std::ostream& log)
+        : SolidDisplacementSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

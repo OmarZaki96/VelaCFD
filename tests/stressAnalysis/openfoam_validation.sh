@@ -19,6 +19,13 @@
 #   plateHoleNonCompact compactNormalStress no (div of the matrix flux)
 #   plateHoleRestart    continued from OpenFOAM's iteration 50
 #
+# and solidEquilibriumDisplacementFoam on the beamEndLoad tutorial (a
+# cantilever with an end load; corrections Dcorr accelerated by
+# accelerationFactor), with linear in place of the tutorial's cubic
+# interpolation (not implemented):
+#   beamEndLoad         nu 0, accelerationFactor 2, 500 iterations
+#   beamEndLoadNu       nu 0.3, accelerationFactor 0.1 (plane strain diverges in v1912 too)
+#
 # Must-fail controls: each comparison is repeated with E changed by 0.1% in
 # the VelaCFD copy and must FAIL. A determinism gate runs plateHole twice
 # with binary output and requires identical bytes; its control changes E
@@ -35,7 +42,7 @@ BUILD=$(cd "${1:?usage: openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
 WORK=${2:-$(mktemp -d)}
 mkdir -p "$WORK"
 WORK=$(cd "$WORK" && pwd)
-command -v solidDisplacementFoam >/dev/null || { echo "OpenFOAM is not sourced (solidDisplacementFoam not found)"; exit 1; }
+command -v solidEquilibriumDisplacementFoam >/dev/null || { echo "OpenFOAM is not sourced (solidDisplacementFoam not found)"; exit 1; }
 [ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
 COMPARE="$HERE/../solvers/compare_fields.py"
 
@@ -74,13 +81,13 @@ newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 cases=()
 c="$WORK/plateHole"
 newCase "$base" "$c"
-cases+=("plateHole 100")
+cases+=("plateHole 100 solidDisplacementFoam")
 
 c="$WORK/plateHoleStrain"
 newCase "$base" "$c"
 sed -i 's/^planeStress .*/planeStress     no;/' "$c/constant/mechanicalProperties"
 fd -entry endTime -set 20 "$c/system/controlDict"
-cases+=("plateHoleStrain 20")
+cases+=("plateHoleStrain 20 solidDisplacementFoam")
 
 c="$WORK/plateHolePressure"
 newCase "$base" "$c"
@@ -88,7 +95,7 @@ fd -entry boundaryField/hole/pressure -set "uniform 5000" "$c/0/D"
 fd -entry stressAnalysis/nCorrectors -set 3 "$c/system/fvSolution"
 fd -entry stressAnalysis/D -set 1e-3 "$c/system/fvSolution"
 fd -entry endTime -set 20 "$c/system/controlDict"
-cases+=("plateHolePressure 20")
+cases+=("plateHolePressure 20 solidDisplacementFoam")
 
 c="$WORK/plateHoleThermal"
 newCase "$base" "$c"
@@ -96,20 +103,20 @@ sed -i 's/^thermalStress .*/thermalStress   yes;/' "$c/constant/thermalPropertie
 fd -entry boundaryField/hole -set "{ type fixedValue; value uniform 400; }" "$c/0/T"
 fd -entry deltaT -set 2 "$c/system/controlDict"
 fd -entry endTime -set 40 "$c/system/controlDict"
-cases+=("plateHoleThermal 40")
+cases+=("plateHoleThermal 40 solidDisplacementFoam")
 
 c="$WORK/plateHoleDynamic"
 newCase "$base" "$c"
 fd -entry d2dt2Schemes/default -set Euler "$c/system/fvSchemes"
 fd -entry deltaT -set 1e-6 "$c/system/controlDict"
 fd -entry endTime -set 2e-05 "$c/system/controlDict"
-cases+=("plateHoleDynamic 2e-05")
+cases+=("plateHoleDynamic 2e-05 solidDisplacementFoam")
 
 c="$WORK/plateHoleNonCompact"
 newCase "$base" "$c"
 fd -entry stressAnalysis/compactNormalStress -set no "$c/system/fvSolution"
 fd -entry endTime -set 20 "$c/system/controlDict"
-cases+=("plateHoleNonCompact 20")
+cases+=("plateHoleNonCompact 20 solidDisplacementFoam")
 
 c="$WORK/plateHoleRestart"
 newCase "$base" "$c"
@@ -119,25 +126,51 @@ fd -entry writeInterval -set 50 "$c/system/controlDict"
 fd -entry startFrom -set latestTime "$c/system/controlDict"
 fd -entry endTime -set 60 "$c/system/controlDict"
 fd -entry writeInterval -set 10 "$c/system/controlDict"
-cases+=("plateHoleRestart 60")
+cases+=("plateHoleRestart 60 solidDisplacementFoam")
+
+beam="$WORK/beamEndLoad"
+newCase "$TUT/solidEquilibriumDisplacementFoam/beamEndLoad" "$beam"
+chmod -R u+w "$beam"
+(cd "$beam" && blockMesh > log.blockMesh 2>&1) || { echo "beamEndLoad: blockMesh failed"; exit 1; }
+fd -entry gradSchemes/default -set "Gauss linear" "$beam/system/fvSchemes"
+fd -entry divSchemes/default -set "Gauss linear" "$beam/system/fvSchemes"
+fd -entry interpolationSchemes/default -set linear "$beam/system/fvSchemes"
+fd -entry 'solvers/"(D|Dcorr)"' -set '{ solver PCG; preconditioner DIC; tolerance 1e-15; relTol 0; maxIter 5000; }' \
+    "$beam/system/fvSolution"
+fd -entry writePrecision -add 17 "$beam/system/controlDict"
+fd -entry endTime -set 500 "$beam/system/controlDict"
+fd -entry writeInterval -set 250 "$beam/system/controlDict"
+cases+=("beamEndLoad 500 solidEquilibriumDisplacementFoam")
+c="$WORK/beamEndLoadNu"
+newCase "$beam" "$c"
+python3 - "$c/constant/mechanicalProperties" <<'EOF'
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+t = re.sub(r"(\bnu\s*\{[^}]*?\bvalue\s+)[-+0-9.eE]+", r"\g<1>0.3", t)
+open(p, "w").write(t)
+EOF
+fd -entry stressAnalysis/accelerationFactor -set 0.1 "$c/system/fvSolution"
+fd -entry endTime -set 200 "$c/system/controlDict"
+fd -entry writeInterval -set 200 "$c/system/controlDict"
+cases+=("beamEndLoadNu 200 solidEquilibriumDisplacementFoam")
 
 fail=0
 vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
 for entry in "${cases[@]}"; do
-    read -r name t <<<"$entry"
+    read -r name t app <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && solidDisplacementFoam > log.solidDisplacementFoam 2>&1) ||
-        { echo "$name: solidDisplacementFoam failed"; tail "$c/log.solidDisplacementFoam"; exit 1; }
+    (cd "$c" && $app > "log.$app" 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (solidDisplacementFoam)" "$v/log.vela" || { echo "$name: vela did not run solidDisplacementFoam"; fail=1; }
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     fields="D sigma sigmaEq"
     [ -f "$c/$t/T" ] && fields="$fields T"
-    echo "== $name (solidDisplacementFoam, t = $t)"
+    echo "== $name ($app, t = $t)"
     # shellcheck disable=SC2086
     python3 "$COMPARE" "$v/$t" "$c/$t" 1e-9 $fields || fail=1
     scaleE "${v}_control" 1.001

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
+  displacement through a `Dcorr` correction with `accelerationFactor`.
+  Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
+  a nu 0.3 variant (~1e-13); `Gauss cubic` is refused by name.
 - `solidDisplacementFoam` cases: linear-elastic displacement with plane
   stress or strain, thermal stress, `compactNormalStress` yes or no,
   `d2dt2` steadyState or Euler and `tractionDisplacement` patches, writing
