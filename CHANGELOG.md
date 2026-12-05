@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `porousSimpleFoam` pressure-implicit porosity (`SIMPLE/nUCorrectors` >
+  0): the zones' resistance tensor in the momentum diagonal, U updated as
+  inv(TU) & (H - grad(p)) without a momentum solve, and an anisotropic
+  pressure laplacian. Validated against OpenFOAM v1912 on the angledDuct
+  implicit tutorial (1e-11).
 - `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
   displacement through a `Dcorr` correction with `accelerationFactor`.
   Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
