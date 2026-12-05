@@ -23,6 +23,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vtk_xml.hpp"
 
 namespace vela::functionObjects {
 
@@ -1094,39 +1095,9 @@ struct VtpArray {
     std::vector<double> values;
 };
 
-std::string base64(const std::vector<unsigned char>& in) {
-    static const char* abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve((in.size() + 2) / 3 * 4);
-    for (std::size_t i = 0; i < in.size(); i += 3) {
-        const unsigned v = (unsigned(in[i]) << 16) | (i + 1 < in.size() ? unsigned(in[i + 1]) << 8 : 0u) |
-                           (i + 2 < in.size() ? unsigned(in[i + 2]) : 0u);
-        out += abc[(v >> 18) & 63];
-        out += abc[(v >> 12) & 63];
-        out += i + 1 < in.size() ? abc[(v >> 6) & 63] : '=';
-        out += i + 2 < in.size() ? abc[v & 63] : '=';
-    }
-    return out;
-}
-
 template <class T>
 void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) {
-    if (ascii) {
-        for (std::size_t i = 0; i < v.size(); ++i) {
-            if constexpr (std::is_same_v<T, float>) {
-                os << fmtG(static_cast<double>(v[i]), P);
-            } else {
-                os << v[i];
-            }
-            os << ((i + 1) % 6 == 0 || i + 1 == v.size() ? "\n" : " ");
-        }
-        return;
-    }
-    const std::uint64_t n = v.size() * sizeof(T);
-    std::vector<unsigned char> bytes(sizeof(n) + n);
-    std::memcpy(bytes.data(), &n, sizeof(n));  // little-endian hosts
-    if (n > 0) std::memcpy(bytes.data() + sizeof(n), v.data(), n);
-    os << base64(bytes) << "\n";
+    vtkxml::writeData(os, v, ascii, P);
 }
 
 void writeVtp(const fs::path& path, const std::string& timeName, double time, int P, bool ascii,

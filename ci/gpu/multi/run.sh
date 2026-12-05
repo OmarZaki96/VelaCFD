@@ -62,8 +62,15 @@ for c in /opt/vm/cases/*/; do
             rm -rf "$m"
         done
     fi
-    (cd "$s" && VELA_PROFILE=1 timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
-        { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
+    # One serial reference per size (timing cases pitzDaily_k<k>_np<n>).
+    base=${name%_np*}
+    if [ ! -f "$c/GATE" ] && [ "$base" != "$name" ] && [ -f "$out/$base.serial.log" ]; then
+        cp "$out/$base.serial.log" "$out/$name.serial.log"
+    else
+        (cd "$s" && VELA_PROFILE=1 timeout 1800 /opt/vm/bin/vela > "$out/$name.serial.log" 2>&1) ||
+            { echo "  serial run FAILED" | tee -a "$out/summary.txt"; fail=1; }
+        [ "$base" != "$name" ] && cp "$out/$name.serial.log" "$out/$base.serial.log"
+    fi
     if [ ! -f "$c/GATE" ]; then
         echo "  (timing case: fields not compared)" | tee -a "$out/summary.txt"
     elif command -v python3 >/dev/null; then
