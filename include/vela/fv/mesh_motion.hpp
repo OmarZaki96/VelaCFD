@@ -56,7 +56,8 @@ public:
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
                                            const io::MeshExtras& extras);
 
-    // Solid-body motion: the points at time t.
+    // Solid-body motion (also under solidBodyDisplacementLaplacian): the
+    // points at time t.
     std::vector<Vec3> points(double t) const;
     // Laplacian motion solvers (velocityComponentLaplacian,
     // displacementLaplacian): solved by the flow solver on its mesh

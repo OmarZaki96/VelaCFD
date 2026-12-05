@@ -1,3 +1,4 @@
-- `velocityLaplacian` and `displacementComponentLaplacian` mesh-motion
-  solvers (`dynamicMotionSolverFvMesh`), validated against OpenFOAM v1912
-  on the moving cone (5e-9).
+- `velocityLaplacian`, `displacementComponentLaplacian` and
+  `solidBodyDisplacementLaplacian` mesh-motion solvers
+  (`dynamicMotionSolverFvMesh`), validated against OpenFOAM v1912 on the
+  moving cone (5e-9) and the turning deforming channel (1e-12).

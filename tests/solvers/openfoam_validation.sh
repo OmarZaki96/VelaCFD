@@ -1192,6 +1192,24 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenc
     > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
 cases+=("movingChannelLaminar pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
 tolerance[movingChannelLaminar]=1e-9
+# movingChannelSolidBody: the same channel turned about its centre
+# (solidBodyDisplacementLaplacian: rotatingMotion at 5 rad/s) while the top
+# wall comes down; the points are the turned initial points plus the
+# displacement.
+cp -r "$WORK/movingChannelLaminar" "$WORK/movingChannelSolidBody"
+cat > "$WORK/movingChannelSolidBody/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh; motionSolverLibs (fvMotionSolvers);
+motionSolver solidBodyDisplacementLaplacian;
+solidBodyDisplacementLaplacianCoeffs
+{
+    solidBodyMotionFunction rotatingMotion;
+    rotatingMotionCoeffs { origin (0.5 0.05 0); axis (0 0 1); omega 5; }
+    diffusivity uniform;
+}
+EOF2
+cases+=("movingChannelSolidBody pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingChannelSolidBody]=1e-9
 # Laplacian mesh motion through cyclic patches: the channel made periodic
 # in x, with only a section of the top wall (0.25 < x < 0.5) moving down and
 # an outlet in the bottom wall (0.5 < x < 1). The points on the cyclic

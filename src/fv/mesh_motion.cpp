@@ -280,12 +280,15 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         m->description_ = solver;
         return m;
     }
-    if (solver != "solidBody") {
+    if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, velocityComponentLaplacian, velocityLaplacian, "
-                                      "displacementComponentLaplacian and displacementLaplacian are)");
+                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                                      "velocityComponentLaplacian, velocityLaplacian, displacementComponentLaplacian "
+                                      "and displacementLaplacian are)");
     }
-    const io::Dictionary& c = fv::coeffs(dict, kSolidBody);
+    // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
+    // solid-body motion (points = moved initial points + displacement).
+    const io::Dictionary& c = fv::coeffs(dict, solver);
 
     m->points0_ = mesh.points;
     std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);
@@ -321,6 +324,10 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     m->function_ = SolidBodyMotionFunction::New(fn, c);
     m->description_ = "solidBody " + fn + " of " + std::to_string(m->moving_.size()) + " points" +
                       (zone == "none" ? std::string() : " (cellZone " + zone + ")");
+    if (solver != "solidBody") {
+        m->solver_ = solver;
+        m->coeffs_ = &c;
+    }
     return m;
 }
 

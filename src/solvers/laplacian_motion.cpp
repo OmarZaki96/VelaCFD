@@ -262,6 +262,10 @@ public:
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
     std::string description() const override;
+    void setSolidBody(const fv::MeshMotion& m) {
+        solidBody_ = &m;
+        solverName_ = "solidBodyDisplacementLaplacian";
+    }
 
 private:
     static constexpr bool kVector = std::is_same_v<T, Vec3>;
@@ -293,6 +297,8 @@ private:
     std::unique_ptr<fv::VolField<T>> cellMotion_;
     Diffusivity diffusivity_;
     std::vector<Vec3> points0_;        // displacement: the initial points
+    // solidBodyDisplacementLaplacian: the solid-body motion of points0.
+    const fv::MeshMotion* solidBody_ = nullptr;
     std::vector<label> frozenPoints_;  // displacement: frozenPointsZone
     // Points shared through cyclic patches: groups of the same point seen
     // from each side (each group holds two or more points).
@@ -434,6 +440,7 @@ template <class T>
 std::string LaplacianMotionImpl<T>::description() const {
     std::string d = solverName_ + " (";
     if constexpr (!kVector) d += std::string(kCmptNames[cmpt_]) + ", ";
+    if (solidBody_) d += solidBody_->description() + ", ";
     return d + "diffusivity " + diffusivity_.description() + ")" + twoD_.description();
 }
 
@@ -1003,9 +1010,10 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     const scalar dt = static_cast<scalar>(deltaT);
     if constexpr (kVector) {
         if (displacement_) {
-            p = points0_;
+            const std::vector<Vec3> base = solidBody_ ? solidBody_->points(t) : points0_;
+            p = base;
             for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
-            for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = points0_[static_cast<std::size_t>(i)];
+            for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = base[static_cast<std::size_t>(i)];
         } else {
             p = mesh.points;
             for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + dt * pointValues_[i];
@@ -1062,10 +1070,13 @@ std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, 
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
     const std::string& s = motion.solver();
-    const bool displacement = s == "displacementLaplacian" || s == "displacementComponentLaplacian";
-    if (s == "displacementLaplacian" || s == "velocityLaplacian") {
-        return std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1,
-                                                           displacement);
+    const bool sbd = s == "solidBodyDisplacementLaplacian";
+    const bool displacement = sbd || s == "displacementLaplacian" || s == "displacementComponentLaplacian";
+    if (sbd || s == "displacementLaplacian" || s == "velocityLaplacian") {
+        auto m = std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1,
+                                                             displacement);
+        if (sbd) m->setSolidBody(motion);
+        return m;
     }
     return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, points0, c, startTime, motion.coeffs(),
                                                          motion.component(), displacement);
