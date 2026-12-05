@@ -389,7 +389,7 @@ if [ -z "${VELA_CASES:-}" ] || [[ hotRadiationRoomWallHeatFlux =~ $VELA_CASES ]]
         PRELOAD="$WORK/shim/libdigest.so"
     fi
     c="$WORK/hotRadiationRoomWallHeatFlux"
-    rm -rf "$c" "${c}_vela" && cp -r "$WORK/hotRadiationRoom" "$c"
+    rm -rf "$c" "${c}_vela" "${c}_control" && cp -r "$WORK/hotRadiationRoom" "$c"
     rm -rf "$c"/[1-9]* "$c"/log.* "$c/postProcessing"
     fd -entry endTime -set 2 "$c/system/controlDict"
     printf 'functions { whf { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }\n' \
