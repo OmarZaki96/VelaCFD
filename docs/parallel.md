@@ -183,9 +183,12 @@ cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
 three interFoam cases: damBreak cut through the water column and the
 interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
 functions) on 4, and capillaryRise with its contact-angle walls and
-interface split over 4, and two moving meshes (solidBody): mixerVesselAMI2D
-with its sliding cyclicAMI on one processor (2) and split between
-processors (4), and movingCone translated as a whole (wedge, 2 and 3).
+interface split over 4, and three moving meshes: mixerVesselAMI2D
+(solidBody) with its sliding cyclicAMI on one processor (2) and split
+between processors (4), movingCone translated as a whole (solidBody,
+wedge, 2 and 3), and the deforming channel (displacementLaplacian, 2 and
+4: the points on processor patches are interpolated from the cells of
+every processor that holds them).
 Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon

@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
+  displacement through a `Dcorr` correction with `accelerationFactor`.
+  Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
+  a nu 0.3 variant (~1e-13); `Gauss cubic` is refused by name.
+- `solidDisplacementFoam` cases: linear-elastic displacement with plane
+  stress or strain, thermal stress, `compactNormalStress` yes or no,
+  `d2dt2` steadyState or Euler and `tractionDisplacement` patches, writing
+  `sigma` and `sigmaEq`. Validated against OpenFOAM v1912 on the plateHole
+  tutorial and six variants (~1e-13) in
+  `tests/stressAnalysis/openfoam_validation.sh`.
 - P1 thermal radiation in `buoyantSimpleFoam`, `buoyantPimpleFoam` and the
   fluid regions of `chtMultiRegion(Simple)Foam` cases
   (`constant/radiationProperties` with `constantAbsorptionEmission`,
@@ -33,6 +43,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
+- The Laplacian mesh-motion solvers through translational cyclic patches
+  (and the inverseVolume diffusivity across them) and in decomposed runs,
+  validated against OpenFOAM v1912 on a periodic deforming channel and on
+  the deforming channel decomposed over 2 and 4 processes (about 1e-11).
+- `moveMeshOuterCorrectors` with the Laplacian mesh-motion solvers and
+  `frozenPointsZone` for `displacementLaplacian`, validated against
+  OpenFOAM v1912 on the movingCone tutorial (fields agree to about 7e-9).
 - LES model `dynamicKEqn` (dynamic one-equation model with locally computed
   Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
@@ -645,6 +662,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   longer applies its limit in the field's constructor, as OpenFOAM: it
   read face values that were not set yet, which gave NaN in some
   decomposed runs (capillaryRise on 4 processes).
+- pimpleFoam on a moving mesh without a fixed pressure level: the flux
+  balance (adjustPhi) uses the flux relative to the mesh, as OpenFOAM
+  does; a moving wall no longer stops the run.
 - `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
   the front and the back plane: the points are held in the plane of their
   own faces (the patch's mean normal was zero and the points became NaN).
