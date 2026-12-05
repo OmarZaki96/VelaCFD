@@ -342,6 +342,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meshes.
 - `regionSizeDistribution` function object: droplet size distributions
   and liquid-core/background fields, identical to OpenFOAM v1912's output.
+- `stabilityBlendingFactor` function object (non-orthogonality, skewness,
+  face weight and cell-centre gradient criteria), identical to OpenFOAM
+  v1912's counts and indicator field. Function objects now also see the
+  fields loaded by `readFields`, and fields on empty patches written as
+  `calculated` with `patchType empty` (checkMesh `-writeFields`) are read.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

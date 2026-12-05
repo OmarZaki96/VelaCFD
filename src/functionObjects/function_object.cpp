@@ -250,13 +250,15 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
     if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
-    return it == host_.functionObjectScalars.end() ? nullptr : it->second;
+    if (it != host_.functionObjectScalars.end()) return it->second;
+    return host_.context().registry().scalarField(name);  // readFields
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
     if (name == host_.U().name()) return &host_.U();
     const auto it = host_.functionObjectVectors.find(name);
-    return it == host_.functionObjectVectors.end() ? nullptr : it->second;
+    if (it != host_.functionObjectVectors.end()) return it->second;
+    return host_.context().registry().vectorField(name);  // readFields
 }
 
 void FunctionObject::publish(const fv::volScalarField& f, const io::DimensionSet* dims) const {
@@ -459,6 +461,7 @@ std::vector<std::string> availableTypes() {
                                   "setTimeStep",
                                   "sets",
                                   "solverInfo",
+                                  "stabilityBlendingFactor",
                                   "streamLine",
                                   "streamFunction",
                                   "subtract",
@@ -491,6 +494,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
     if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
+    if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);

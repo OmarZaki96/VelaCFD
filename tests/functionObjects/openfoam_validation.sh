@@ -570,6 +570,11 @@ for scheme in Euler backward; do
         executeControl timeStep; executeInterval 3;
     }
     et { type energyTransport; libs (\"libsolverFunctionObjects.so\"); field s; phases (); Cp 1000; kappa 0.5; rhoInf 2; Prt 0.85; }
+    sbf
+    {
+        type stabilityBlendingFactor; libs (\"libfieldFunctionObjects.so\"); field U; switchNonOrtho no; switchGradCc yes;
+        minGradCc 1.8; maxGradCc 1.2; switchResiduals no; switchFaceWeight no; switchSkewness no; switchCo no;
+    }
     probesWall
     {
         type patchProbes; libs (\"libsampling.so\"); patches (movingWall fixedWalls); fields (p U);
@@ -602,7 +607,7 @@ for scheme in Euler backward; do
         m=magSqr && [ "$mag" = true ] && m=mag
         for t in 0.01 0.02; do
             python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t" "$c/$t" 1e-9 'ddt(U)' 'ddt(p)' "$m(ddt(p))" \
-                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' Curle C2 s || fail=1
+                "$m(ddt(U))" 'zeroGradient(p)' 'zeroGradient(U)' pf Uf 'interpolate(U)' Curle C2 s blendedIndicatorU || fail=1
         done
         python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 --time 0.02 --patch-fields 'ddt(p)' "$m(ddt(p))" pf \
             || fail=1
@@ -760,18 +765,28 @@ else
 fi
 
 # --- pitzDaily -postProcess: regionSizeDistribution of k (a solver field)
-# and of alpha (a copy of k read from the time directory).
+# and of alpha (a copy of k read from the time directory);
+# stabilityBlendingFactor on checkMesh's quality fields.
 c="$WORK/pitzDailyRegions"
 newCase "$WORK/pitzDaily" "$c"
 for t in 5 10; do
     mkdir -p "$c/$t" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/$t/$f" "$c/$t/"; done
     sed 's/object      k;/object      alpha;/' "$c/$t/k" > "$c/$t/alpha"
 done
+(cd "$c" && of checkMesh -writeFields '(nonOrthoAngle skewness faceWeight)' -time '1:' > log.checkMesh 2>&1) ||
+    { echo "pitzDailyRegions: checkMesh failed"; exit 1; }
 setFunctions "$c" '    rsd1 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field k; threshold 0.5; nBins 10; maxDiameter 0.05; setFormat raw; fields (p U k); patches (outlet); }
-    rsd2 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field alpha; threshold 1.2; nBins 6; maxDiameter 0.03; minDiameter 0.001; setFormat raw; fields (U); patches (inlet lowerWall); }'
+    rsd2 { type regionSizeDistribution; libs ("libfieldFunctionObjects.so"); field alpha; threshold 1.2; nBins 6; maxDiameter 0.03; minDiameter 0.001; setFormat raw; fields (U); patches (inlet lowerWall); }
+    rf { type readFields; libs ("libfieldFunctionObjects.so"); fields (nonOrthoAngle skewness faceWeight); }
+    sbf
+    {
+        type stabilityBlendingFactor; libs ("libfieldFunctionObjects.so"); field U; switchResiduals no; switchCo no;
+        switchNonOrtho yes; maxNonOrthogonality 2; minNonOrthogonality 5; switchSkewness yes; minSkewness 0.2; maxSkewness 0.1;
+        switchFaceWeight yes; minFaceWeight 0.5; maxFaceWeight 0.45; switchGradCc yes; minGradCc 2.0003; maxGradCc 1.9999;
+    }'
 rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
 (cd "$c" && of simpleFoam -postProcess -time '1:' > log.postProcess 2>&1) || { echo "pitzDailyRegions: failed"; exit 1; }
-echo "== pitzDaily regionSizeDistribution (-postProcess)"
+echo "== pitzDaily regionSizeDistribution, stabilityBlendingFactor (-postProcess)"
 if "$BUILD/vela" -strict -postProcess -time '1:' -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
     python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-9 || fail=1
     for t in 5 10; do

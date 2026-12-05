@@ -56,6 +56,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
+| `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 
@@ -731,6 +732,27 @@ towards zero, and the bins are written at `(i + 1/2) delta` without
 aborts). The field is looked up, else read from the time directory.
 Output files and fields are identical to v1912's. `isoPlanes`, field name
 patterns, cyclic patches and parallel runs are refused.
+
+## stabilityBlendingFactor
+
+`stabilityBlendingFactor` (`field`, the switches `switchNonOrtho`,
+`switchGradCc`, `switchFaceWeight`, `switchSkewness`, `switchResiduals` and
+`switchCo` (all required), their `min...`/`max...` limits with v1912's
+defaults, `tolerance` 0.001) follows OpenFOAM v1912. Each criterion gives a
+cell indicator from 0 to 1, linear between its limits: `nonOrthoAngle` and
+`skewness` (checkMesh `-writeFields` fields, loaded with `readFields`
+before the object) are 1 at `min...` and above, `faceWeight` is 1 at
+`minFaceWeight` and below, and the cell-centre gradient (the sum over x, y
+and z of the magnitude of the Gauss gradient of the cell-centre component,
+zeroGradient on the patches) is 1 at `minGradCc` and above. The indicator is
+the largest of them. Each step `stabilityBlendingFactor.dat` gets the
+number of cells within `tolerance` of 1 (scheme 1), of 0 (scheme 2) and in
+between, and `blendedIndicator<field>` is written with the solver fields at
+write times (not with `-postProcess`, as in v1912). A quality field that is
+not loaded when the object is made leaves it unused, with v1912's warning.
+Counts and field are identical to v1912's. The face field `result`, which
+only localBlended schemes read, is not made; `switchResiduals`,
+`switchCo` and parallel runs are refused.
 
 ## writeObjects
 

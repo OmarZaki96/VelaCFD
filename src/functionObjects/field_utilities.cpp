@@ -794,6 +794,147 @@ void Histogram::write() {
     f.os() << std::flush;
 }
 
+// ============================================================== stabilityBlendingFactor
+
+StabilityBlendingFactor::StabilityBlendingFactor(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1)
+        io::refuse("functionObjects", dict.path() + ": stabilityBlendingFactor in parallel runs");
+    field_ = dict.get<std::string>("field");
+    dict.readIfPresent("tolerance", tolerance_);
+    // The face field `result` is for localBlended schemes, which Vela does
+    // not have; it is not made.
+    std::string result;
+    dict.readIfPresent("result", result);
+    if (tolerance_ < 0 || tolerance_ > 1)
+        throw std::runtime_error(dict.path() + ": tolerance must be in the range 0 to 1");
+    const bool nonOrtho = dict.get<bool>("switchNonOrtho"), gradCc = dict.get<bool>("switchGradCc"),
+               faceWeight = dict.get<bool>("switchFaceWeight"), skewness = dict.get<bool>("switchSkewness");
+    if (dict.get<bool>("switchResiduals"))
+        io::refuse("functionObjects", dict.path() + ": switchResiduals (residual fields)");
+    if (dict.get<bool>("switchCo")) io::refuse("functionObjects", dict.path() + ": switchCo");
+    const auto get = [&](const char* key, double def) {
+        double v = def;
+        dict.readIfPresent(key, v);
+        return v;
+    };
+    const double maxNonOrtho = get("maxNonOrthogonality", 20), minNonOrtho = get("minNonOrthogonality", 60);
+    const double maxGradCc = get("maxGradCc", 3), minGradCc = get("minGradCc", 4);
+    const double maxFaceWeight = get("maxFaceWeight", 0.2), minFaceWeight = get("minFaceWeight", 0.3);
+    const double maxSkewness = get("maxSkewness", 2), minSkewness = get("minSkewness", 3);
+    // v1912 calls the end at which the indicator is 1 "min" (for face
+    // weights, the larger value).
+    if (nonOrtho) {
+        if (minNonOrtho <= maxNonOrtho)
+            throw std::runtime_error(dict.path() + ": minNonOrthogonality should be larger than maxNonOrthogonality");
+        criteria_.push_back({"nonOrthoAngle", maxNonOrtho, minNonOrtho});
+    }
+    if (gradCc) {
+        if (minGradCc <= maxGradCc)
+            throw std::runtime_error(dict.path() + ": minGradCc should be larger than maxGradCc");
+        criteria_.push_back({"", maxGradCc, minGradCc});
+    }
+    if (faceWeight) {
+        if (minFaceWeight <= maxFaceWeight)
+            throw std::runtime_error(dict.path() + ": minFaceWeight should be larger than maxFaceWeight");
+        criteria_.push_back({"faceWeight", minFaceWeight, maxFaceWeight});
+    }
+    if (skewness) {
+        if (minSkewness <= maxSkewness)
+            throw std::runtime_error(dict.path() + ": minSkewness should be larger than maxSkewness");
+        criteria_.push_back({"skewness", maxSkewness, minSkewness});
+    }
+    const auto g = [](double v) { return fmtGeneral(v, 12); };
+    std::ostream& log = host.log();
+    log << "stabilityBlendingFactor " << name_ << ":\n";
+    if (nonOrtho)
+        log << "    Including nonOrthogonality between: " << g(minNonOrtho) << " and " << g(maxNonOrtho) << "\n";
+    if (gradCc) log << "    Including gradient between: " << g(minGradCc) << " and " << g(maxGradCc) << "\n";
+    if (faceWeight)
+        log << "    Including faceWeight between: " << g(minFaceWeight) << " and " << g(maxFaceWeight) << "\n";
+    if (skewness) log << "    Including skewness between: " << g(minSkewness) << " and " << g(maxSkewness) << "\n";
+    // The quality fields must be there when the object is made (readFields
+    // before it); v1912 then leaves the object unused.
+    for (const Criterion& c : criteria_) {
+        if (c.field.empty() || scalarField(c.field)) continue;
+        log << "--> FOAM Warning : \n    Field : " << c.field << " not found. The function object will not be used\n\n";
+        active_ = false;
+        return;
+    }
+    const auto extreme = [&](const std::string& f, bool max) {
+        double v = max ? -kGreatExt : kGreatExt;
+        for (scalar x : scalarField(f)->internalToHost()) v = max ? std::max(v, double(x)) : std::min(v, double(x));
+        return v;
+    };
+    if (nonOrtho) log << "    Max non-orthogonality :  " << g(extreme("nonOrthoAngle", true)) << "\n";
+    if (skewness) log << "    Max skewness :  " << g(extreme("skewness", true)) << "\n";
+    if (faceWeight) log << "    Min face weight:  " << g(extreme("faceWeight", false)) << "\n";
+    if (gradCc) {
+        // Sum over x, y, z of |grad| of the cell-centre component, with
+        // zeroGradient patches (Gauss gradient of the grad(Cc) scheme).
+        const PolyMesh& mesh = host.polyMesh();
+        const std::vector<Vec3> cc = computeGeometry(mesh).cellCentres;
+        magGradCc_.assign(cc.size(), scalar(0));
+        for (int d = 0; d < 3; ++d) {
+            std::vector<scalar> x(cc.size());
+            for (std::size_t c = 0; c < cc.size(); ++c) x[c] = d == 0 ? cc[c].x : d == 1 ? cc[c].y : cc[c].z;
+            fv::volScalarField comp(host.context(), "Cc", scalar(0), "zeroGradient");
+            comp.internal().assign(x);
+            comp.correctBoundaryConditions();
+            const auto G = fv::fvc::grad(comp, host.schemes().grad("grad(Cc)")).internalToHost();
+            for (std::size_t c = 0; c < cc.size(); ++c) {
+                const double a = G[c].x, b = G[c].y, e = G[c].z;
+                magGradCc_[c] += static_cast<scalar>(std::sqrt(a * a + b * b + e * e));
+            }
+        }
+        double m = -kGreatExt;
+        for (scalar v : magGradCc_) m = std::max(m, double(v));
+        log << "    Max magGradCc :  " << g(m) << "\n";
+    }
+    log << "\n\n";
+    DatFile& f = file("stabilityBlendingFactor");
+    f.header("Stabilization blending factor");
+    f.columns({"Scheme1", "Scheme2", "Blended"});
+}
+
+void StabilityBlendingFactor::execute() {
+    if (!active_) return;
+    const std::size_t n = static_cast<std::size_t>(host_.polyMesh().nCells);
+    indicator_.assign(n, scalar(0));
+    for (const Criterion& c : criteria_) {
+        const std::vector<scalar> x = c.field.empty() ? magGradCc_ : scalarField(c.field)->internalToHost();
+        for (std::size_t i = 0; i < n; ++i) {
+            const double v = std::clamp((double(x[i]) - c.lower) / (c.upper - c.lower), 0.0, 1.0);
+            indicator_[i] = std::max(indicator_[i], static_cast<scalar>(v));
+        }
+    }
+    long long one = 0, zero = 0, blended = 0;
+    for (scalar v : indicator_) {
+        if (v > 1 - tolerance_)
+            ++one;
+        else if (v < tolerance_)
+            ++zero;
+        else
+            ++blended;
+    }
+    if (log_) {
+        host_.log() << name_ << " execute :\n    scheme 1 cells :  " << one << "\n    scheme 2 cells :  " << zero
+                    << "\n    blended cells  :  " << blended << "\n\n";
+    }
+    DatFile& f = file("stabilityBlendingFactor");
+    f.time(host_.timeName());
+    f.word(std::to_string(one)).word(std::to_string(zero)).word(std::to_string(blended));
+    f.endRow();
+}
+
+std::vector<io::FieldData> StabilityBlendingFactor::writeData() const {
+    if (!active_ || indicator_.empty()) return {};
+    fv::volScalarField out(host_.context(), "blendedIndicator" + field_, scalar(0), "zeroGradient");
+    out.internal().assign(indicator_);
+    out.correctBoundaryConditions();
+    return {solvers::toFieldData(out, io::DimensionSet{}, "zeroGradient")};
+}
+
 // ============================================================== regionSizeDistribution
 
 RegionSizeDistribution::RegionSizeDistribution(Host& host, std::string name, const io::Dictionary& dict)

@@ -749,6 +749,31 @@ private:
     std::vector<scalar> volumes_;
 };
 
+// stabilityBlendingFactor: a cell indicator (0..1) from mesh quality
+// fields (checkMesh's nonOrthoAngle, skewness, faceWeight, read with
+// readFields) and the gradient of the cell centres, as OpenFOAM v1912:
+// counts per step in stabilityBlendingFactor.dat and the field
+// blendedIndicator<field> at write times.
+class StabilityBlendingFactor : public FunctionObject {
+public:
+    StabilityBlendingFactor(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "stabilityBlendingFactor"; }
+    void execute() override;
+    std::vector<io::FieldData> writeData() const override;
+
+private:
+    struct Criterion {
+        std::string field;    // quality field, or empty for the cell-centre gradient
+        double lower, upper;  // indicator 0 at `lower`, 1 at `upper`
+    };
+    std::vector<Criterion> criteria_;
+    std::vector<scalar> magGradCc_;
+    std::vector<scalar> indicator_;
+    std::string field_;
+    double tolerance_ = 0.001;
+    bool active_ = true;
+};
+
 // fieldValueDelta: add, subtract, min, max or average of the results of two
 // surfaceFieldValue/volFieldValue objects (region1, region2), by field.
 class FieldValueDelta : public FunctionObject {
