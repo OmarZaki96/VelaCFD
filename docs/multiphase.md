@@ -97,8 +97,8 @@ its source.
   capillaryRise on 3 and 4 processes, ~2e-8 from OpenFOAM and ~1e-11 from
   VelaCFD's serial run).
 - **Moving meshes** (`constant/dynamicMeshDict` with
-  `dynamicMotionSolverFvMesh`: `solidBody`, `displacementLaplacian`,
-  `velocityComponentLaplacian`), as interFoam does it: the mesh moves at the
+  `dynamicMotionSolverFvMesh`: `solidBody` and the Laplacian solvers,
+  see solvers.md), as interFoam does it: the mesh moves at the
   first outer corrector (every one with `moveMeshOuterCorrectors`), `gh` and
   `ghf` follow the cell and face centres, and with `correctPhi` (on by
   default) the flux is rebuilt from `Uf` and corrected with the stored

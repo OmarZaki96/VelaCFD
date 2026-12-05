@@ -258,7 +258,7 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     std::string solver;
     if (!dict.readIfPresent("motionSolver", solver)) dict.readIfPresent("solver", solver);
     if (solver.empty()) throw std::runtime_error("constant/dynamicMeshDict: no motionSolver given");
-    if (solver == "velocityComponentLaplacian") {
+    if (solver == "velocityComponentLaplacian" || solver == "displacementComponentLaplacian") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         const std::string cmpt = lc.get<std::string>("component");
@@ -272,7 +272,7 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         m->description_ = solver;
         return m;
     }
-    if (solver == "displacementLaplacian") {
+    if (solver == "displacementLaplacian" || solver == "velocityLaplacian") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         m->coeffs_ = &lc;
@@ -282,8 +282,8 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     }
     if (solver != "solidBody") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, velocityComponentLaplacian and "
-                                      "displacementLaplacian are)");
+                                      " is not supported yet (solidBody, velocityComponentLaplacian, velocityLaplacian, "
+                                      "displacementComponentLaplacian and displacementLaplacian are)");
     }
     const io::Dictionary& c = fv::coeffs(dict, kSolidBody);
 

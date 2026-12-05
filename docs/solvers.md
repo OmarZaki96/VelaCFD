@@ -222,6 +222,16 @@ motionSolver    displacementLaplacian;
 displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
 ```
 
+`velocityLaplacian` solves the same equation for the point velocity vector
+(`cellMotionU`, `0/pointMotionU`, scheme `laplacian(diffusivity,cellMotionU)`)
+and moves the current points by `deltaT` times it, with the point
+constraints above. `displacementComponentLaplacian` (`component x|y|z`)
+solves for one displacement component (`cellDisplacementx`,
+`0/pointDisplacementx`, scheme `laplacian(diffusivity,cellDisplacement)`)
+and sets that coordinate to its initial value plus the displacement. It
+needs `applyPointLocation false;` (v1912's default, `true`, reads a
+`pointLocation` field, which VelaCFD refuses for now).
+
 Diffusivities: `uniform`, `directional (dx dy dz)` and
 `inverseDistance (patches)`, one over the meshWave distance to the listed
 patches (exact near the patches, interpolated linearly to the faces; the
@@ -821,6 +831,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
+| movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | periodic deforming channel, pimpleFoam (moving mesh) | the channel made cyclic in x, a section of the top wall moving down and an outlet in the bottom; displacementLaplacian (uniform and inverseVolume) and velocityComponentLaplacian, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |

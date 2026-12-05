@@ -247,14 +247,16 @@ private:
     std::vector<std::pair<label, label>> normalEdges_;
 };
 
-// The motion solver for a scalar (velocityComponentLaplacian: one
-// component of the point velocity) or vector (displacementLaplacian: the
-// point displacement) field.
+// The motion solver for a scalar (velocityComponentLaplacian and
+// displacementComponentLaplacian: one component of the point velocity or
+// displacement) or vector (velocityLaplacian and displacementLaplacian: the
+// point velocity or displacement) field.
 template <class T>
 class LaplacianMotionImpl : public LaplacianMotion {
 public:
     LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh, const std::vector<Vec3>& points0,
-                        const io::Case& c, const std::string& startTime, const io::Dictionary& coeffs, int component);
+                        const io::Case& c, const std::string& startTime, const io::Dictionary& coeffs, int component,
+                        bool displacement);
     std::vector<Vec3> newPoints(const PolyMesh& mesh, double t, double deltaT, const fv::FvSchemes& schemes,
                                 bool finalIter, const MotionSolveServices& services) override;
     std::vector<io::FieldData> writeData() const override;
@@ -262,6 +264,9 @@ public:
 
 private:
     static constexpr bool kVector = std::is_same_v<T, Vec3>;
+    // The point field is a displacement from points0 (else a velocity that
+    // moves the current points by deltaT times it).
+    bool displacement_ = false;
     void updatePointBoundary(double t);
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
@@ -303,18 +308,28 @@ private:
 template <class T>
 LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const PolyMesh& mesh,
                                             const std::vector<Vec3>& points0, const io::Case& c,
-                                            const std::string& startTime, const io::Dictionary& coeffs, int component)
-    : ctx_(ctx), cmpt_(component), twoD_(mesh) {
-    if constexpr (kVector) {
-        solverName_ = "displacementLaplacian";
-        cellName_ = "cellDisplacement";
-        pointName_ = "pointDisplacement";
+                                            const std::string& startTime, const io::Dictionary& coeffs, int component,
+                                            bool displacement)
+    : displacement_(displacement), ctx_(ctx), cmpt_(component), twoD_(mesh) {
+    const std::string cmptName = kVector ? std::string() : std::string(kCmptNames[cmpt_]);
+    if (displacement_) {
+        solverName_ = kVector ? "displacementLaplacian" : "displacementComponentLaplacian";
+        cellName_ = "cellDisplacement" + cmptName;
+        pointName_ = "pointDisplacement" + cmptName;
         schemeField_ = "cellDisplacement";
         points0_ = points0;
+        if constexpr (!kVector) {
+            // v1912 then reads the points from a pointLocation field.
+            if (coeffs.getOrDefault<bool>("applyPointLocation", true)) {
+                io::refuse("dynamicMesh", coeffs.path() +
+                                              "/applyPointLocation: only false is supported so far (set "
+                                              "applyPointLocation false;)");
+            }
+        }
     } else {
-        solverName_ = "velocityComponentLaplacian";
-        cellName_ = std::string("cellMotionU") + kCmptNames[cmpt_];
-        pointName_ = std::string("pointMotionU") + kCmptNames[cmpt_];
+        solverName_ = kVector ? "velocityLaplacian" : "velocityComponentLaplacian";
+        cellName_ = "cellMotionU" + cmptName;
+        pointName_ = "pointMotionU" + cmptName;
         schemeField_ = "cellMotionU";
     }
     const std::vector<Patch>& patches = mesh.patches;
@@ -331,7 +346,7 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
     }
     if (coeffs.found("fvOptions")) io::refuse("dynamicMesh", coeffs.path() + "/fvOptions is not supported yet");
     if (const io::Entry* e = coeffs.findEntry("frozenPointsZone")) {
-        if constexpr (kVector) {
+        if (displacement_ && kVector) {
             // Points of the zone keep their initial position; the
             // displacement equation itself is unchanged.
             const std::string name = io::toString(e->stream());
@@ -342,9 +357,8 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
             }
             frozenPoints_ = it->labels;
         } else {
-            // OpenFOAM v1912's velocityComponentLaplacian does not read it.
-            io::notices().ignored(coeffs, "frozenPointsZone",
-                                  "velocityComponentLaplacian moves every point, as OpenFOAM v1912 does");
+            // OpenFOAM v1912's other Laplacian solvers do not read it.
+            io::notices().ignored(coeffs, "frozenPointsZone", solverName_ + " moves every point, as OpenFOAM v1912 does");
         }
     }
 
@@ -848,17 +862,22 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
     updatePointBoundary(t);
     constrainPoints(mesh, pg);
     std::vector<Vec3> p;
+    const scalar dt = static_cast<scalar>(deltaT);
     if constexpr (kVector) {
-        (void)deltaT;
-        p = points0_;
-        for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
-        for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = points0_[static_cast<std::size_t>(i)];
+        if (displacement_) {
+            p = points0_;
+            for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
+            for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = points0_[static_cast<std::size_t>(i)];
+        } else {
+            p = mesh.points;
+            for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + dt * pointValues_[i];
+        }
     } else {
         p = mesh.points;
-        const scalar dt = static_cast<scalar>(deltaT);
         for (label i = 0; i < mesh.nPoints(); ++i) {
             scalar& x = cmpt_ == 0 ? p[i].x : cmpt_ == 1 ? p[i].y : p[i].z;
-            x = x + dt * pointValues_[i];
+            const scalar x0 = cmpt_ == 0 ? points0_[i].x : cmpt_ == 1 ? points0_[i].y : points0_[i].z;
+            x = displacement_ ? x0 + pointValues_[i] : x + dt * pointValues_[i];
         }
     }
     if (twoD_.active()) twoD_.correct(p);
@@ -868,7 +887,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
 template <class T>
 std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
     std::vector<io::FieldData> out;
-    io::FieldData c = toFieldData(*cellMotion_, kVector ? dimensions(0, 1, 0) : dimensions(0, 1, -1));
+    io::FieldData c = toFieldData(*cellMotion_, displacement_ ? dimensions(0, 1, 0) : dimensions(0, 1, -1));
     for (std::size_t i = 0; i < c.patches.size() && i < pointPatches_.size(); ++i) {
         if (pointPatches_[i].fixed()) {
             c.patches[i].type = "cellMotion";
@@ -900,11 +919,14 @@ std::vector<io::FieldData> LaplacianMotionImpl<T>::writeData() const {
 std::unique_ptr<LaplacianMotion> LaplacianMotion::New(const fv::FvContext& ctx, const PolyMesh& mesh,
                                                       const std::vector<Vec3>& points0, const io::Case& c,
                                                       const std::string& startTime, const fv::MeshMotion& motion) {
-    if (motion.solver() == "displacementLaplacian") {
-        return std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1);
+    const std::string& s = motion.solver();
+    const bool displacement = s == "displacementLaplacian" || s == "displacementComponentLaplacian";
+    if (s == "displacementLaplacian" || s == "velocityLaplacian") {
+        return std::make_unique<LaplacianMotionImpl<Vec3>>(ctx, mesh, points0, c, startTime, motion.coeffs(), -1,
+                                                           displacement);
     }
     return std::make_unique<LaplacianMotionImpl<scalar>>(ctx, mesh, points0, c, startTime, motion.coeffs(),
-                                                         motion.component());
+                                                         motion.component(), displacement);
 }
 
 }  // namespace vela::solvers

@@ -1344,6 +1344,55 @@ movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWal
 movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
 movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
 
+# movingConeComponent / movingConeVelocity: the cone moved by
+# displacementComponentLaplacian (x displacement, from the initial points)
+# and by velocityLaplacian (the point velocity vector, moving the current
+# points), both with the uniform diffusivity.
+movingConeOther() {  # name solver point-field class moving-wall-value zero dims-time
+    local c=$WORK/$1
+    newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+    tight "$c" p pFinal U UFinal '"pcorr.*"'
+    fd -entry functions -remove "$c/system/controlDict" || true
+    fd -entry endTime -set 1e-4 "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
+    fd -entry 'solvers/"(cellDisplacement|cellMotionU).*"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }" "$c/system/fvSolution"
+    fd -entry 'laplacianSchemes/laplacian(diffusivity,cellDisplacement)' -add "Gauss linear uncorrected" "$c/system/fvSchemes"
+    local extra=""
+    [ "$2" = displacementComponentLaplacian ] && extra="component x; applyPointLocation false;"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    $2;
+${2}Coeffs { diffusivity uniform; $extra }
+EOF2
+    rm "$c/0/pointMotionUx"
+    cat > "$c/0/$3" <<EOF2
+FoamFile { version 2.0; format ascii; class $4; object $3; }
+dimensions [0 1 $7 0 0 0 0];
+internalField uniform $6;
+boundaryField
+{
+    movingWall { type uniformFixedValue; uniformValue $5; }
+    farFieldMoving { type slip; }
+    fixedWall { type fixedValue; value uniform $6; }
+    left { type fixedValue; value uniform $6; }
+    farField { type slip; }
+    back { type wedge; }
+    front { type wedge; }
+}
+EOF2
+    local cell=${3/point/cell}
+    cases+=("$1 pimpleFoam velaPimple 0.0001 U p phi meshPhi $cell $3")
+    tolerance[$1]=1e-8
+}
+movingConeOther movingConeComponent displacementComponentLaplacian pointDisplacementx pointScalarField \
+    "table ((0 0) (1 1))" 0 0
+movingConeOther movingConeVelocity velocityLaplacian pointMotionU pointVectorField \
+    "table ((0 (1 0 0)) (1 (2 0 0)))" "(0 0 0)" -1
+
 # Restarts of moving-mesh runs: OpenFOAM runs the base case to the middle
 # time here, then both codes continue from what it wrote there (points,
 # the point and cell motion fields, Uf, and with adjustTimeStep the time
