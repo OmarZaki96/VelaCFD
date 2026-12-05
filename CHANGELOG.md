@@ -679,6 +679,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
+  `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
+  read unset wall values in their first evaluation; they now start from
+  OpenFOAM's constructed value (the cell value plus the stored gradient).
+  Volume fields' boundary values start at zero. The interFoam
+  capillaryRiseDynamic gate runs with 4 OpenMP threads, since its
+  noise-decided contact angle makes the result depend on the order of the
+  parallel sums.
 - Laplacian mesh motion now evaluates fixed-value and slip point
   conditions in patch order, as OpenFOAM does: where a slip wall meets a
   later fixed-value patch (a sliding lid's corner points), the fixed value
@@ -822,10 +830,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   about one number in 15000). The geometry now agrees with OpenFOAM's
   `writeCellCentres`/`writeCellVolumes` output bit for bit. The solver
   validation adds the RAS cavity and pitzDaily from their uniform starts.
-- `alphaContactAngle` with `limit gradient`, `zeroGradient` or `alpha` no
-  longer applies its limit in the field's constructor, as OpenFOAM: it
-  read face values that were not set yet, which gave NaN in some
-  decomposed runs (capillaryRise on 4 processes).
 
 ## [0.2.0] - 2026-12-03
 

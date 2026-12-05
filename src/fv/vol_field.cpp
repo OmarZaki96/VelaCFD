@@ -24,7 +24,10 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
     } else {
         internal_.assign(internal);
     }
-    boundary_ = Array<T>(ctx.nBoundaryFaces());
+    // Zero before the patches are built: empty patches never write their
+    // values, and no condition may see unset memory before its first
+    // evaluation.
+    fillArray(boundary_, ctx.nBoundaryFaces(), FieldTraits<T>::uniform(0));
     const label np = static_cast<label>(ctx.patches().size());
     for (label i = 0; i < np; ++i) {
         const PatchFieldSpec<T> spec = i < static_cast<label>(patches.size()) ? patches[i] : PatchFieldSpec<T>{};
