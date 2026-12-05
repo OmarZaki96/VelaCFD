@@ -243,6 +243,10 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     // Watched for unread keywords: kept by the motion, which lives as long as the run.
     m->dict_ = std::make_unique<io::Dictionary>(io::readDictionary(file.string(), po));
     const io::Dictionary& dict = *m->dict_;
+    // Adaptive refinement: no motion (the solver reads the dictionary).
+    if (const io::Entry* e = dict.findEntry("dynamicFvMesh");
+        e && e->isStream() && e->stream().size() == 1 && e->stream()[0].isWord("dynamicRefineFvMesh"))
+        return nullptr;
     io::notices().watch(dict, "constant/dynamicMeshDict");
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
     if (type == "staticFvMesh") return nullptr;

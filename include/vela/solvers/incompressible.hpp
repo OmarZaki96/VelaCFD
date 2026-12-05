@@ -37,6 +37,7 @@ class FluidThermo;
 namespace vela::solvers {
 
 class LaplacianMotion;
+struct MeshRefinement;
 
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
@@ -85,6 +86,19 @@ private:
     bool writeTime_ = false;
     std::string name_;
     std::function<double(double)> dtFunction_;
+};
+
+// What a solver rebuilt on a refined mesh takes over from the solver it
+// replaces (IncompressibleSolver::takeResumeState / resume).
+struct ResumeState {
+    std::unique_ptr<RunTime> time;
+    std::shared_ptr<MeshRefinement> refinement;
+    std::shared_ptr<const io::CaseOverlay> overlay;
+    long long nIterations = 0;
+    scalar cumulativeContErr = 0;
+    bool unreadScanned = false;
+    double setupSeconds = 0, writeSeconds = 0, cpu0 = 0;
+    std::chrono::steady_clock::time_point start, loopStart, lastMark;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -265,6 +279,10 @@ public:
     // Reads constant/dynamicMeshDict (when setup_.movingMesh) and creates
     // the mesh-face velocity Uf.
     void createMeshMotion(double t0);
+    // Reads constant/dynamicMeshDict (when setup_.refiningMesh) and creates
+    // the refinement of a dynamicRefineFvMesh (a rebuilt solver continues
+    // the previous solver's).
+    void createRefinement();
     void setupMeshMotion();
     // mesh.update() of the first outer corrector: moves the points to the
     // current time, updates the geometry, the mesh fluxes and the moving
@@ -287,6 +305,36 @@ public:
     // phi -= meshPhi (fvc::makeRelative) and its inverse.
     void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
     bool meshMoving() const { return motion_ != nullptr; }
+    // A dynamic mesh (moving or refining): the mesh-face velocity Uf exists
+    // and the pressure equation's flux correction uses its old time level.
+    bool meshDynamic() const { return motion_ != nullptr || refinement_ != nullptr; }
+
+    // ---- adaptive refinement (dynamicRefineFvMesh; pimpleFoam, interFoam) ----
+    // After each change of the mesh the solver is rebuilt on the new mesh:
+    // run() returns with a ResumeState (the mapped fields are served to the
+    // new solver through an io::CaseOverlay), and the new solver continues
+    // the time step after resume().
+    std::unique_ptr<ResumeState> takeResumeState();
+    void resume(std::unique_ptr<ResumeState> state);
+    // Start of a time step (after the time increment): the refinement
+    // update. True if the mesh changed: run() must return.
+    bool refineMesh();
+    // A value computed on the mesh the run started from: with adaptive
+    // refinement, `value` the first time, the stored one in a solver rebuilt
+    // on a refined mesh (OpenFOAM computes it once).
+    scalar startValue(const std::string& name, scalar value);
+    // The cell field named by the refinement controls (null if unknown).
+    virtual const fv::volScalarField* refinementField(const std::string& name) const;
+    // CorrectPhi after a topology change: phi from the mapped Uf, made
+    // divergence free.
+    void correctPhiTopoChange();
+    // Fields of the snapshot a rebuilt solver starts from (the written
+    // fields plus solver state that is not written, e.g. interFoam's rAU).
+    virtual void snapshotExtraData(std::vector<io::FieldData>& /*data*/) const {}
+    // The fields written at write times.
+    std::vector<io::FieldData> collectFieldData(bool snapshot) const;
+    // Writes the refined mesh (polyMesh, cellLevel, pointLevel) at write times.
+    void writeRefinedMesh() const;
 
 protected:
     // Set-up variants for solvers built on this class.
@@ -324,6 +372,8 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // The solver refines meshes (a dynamicRefineFvMesh).
+        bool refiningMesh = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -383,6 +433,14 @@ protected:
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;
     std::vector<scalar> meshPhiHost_;
+    // Adaptive refinement: the refinement engine (kept across rebuilds), the
+    // mesh changed at the start of this time step, the solver was rebuilt
+    // in this time step (run() continues it), and the state a rebuild
+    // hands over.
+    std::shared_ptr<MeshRefinement> refinement_;
+    bool topoChanged_ = false;
+    bool resuming_ = false;
+    std::unique_ptr<ResumeState> resumeOut_;
 
     class SolverServices;
     class FunctionObjectHost;

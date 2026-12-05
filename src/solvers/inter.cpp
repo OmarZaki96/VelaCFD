@@ -112,6 +112,7 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
           Setup s{"p_rgh", true};
           s.movingMesh = true;
+          s.refiningMesh = true;
           return s;
       }()) {
     checkSupport();
@@ -126,8 +127,10 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         log_ << "Using LTS\n";
     }
     createTurbulence();
-    correctPhiInitial();
-    if (meshMoving()) {
+    // initCorrectPhi.H, at the start of the run only (not in a solver
+    // rebuilt on a refined mesh).
+    if (!io::caseOverlay()) correctPhiInitial();
+    if (meshDynamic()) {
         // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
         // stored rAU (1 until the first pressure corrector).
         setupMeshMotion();
@@ -140,7 +143,17 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         }
         const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
         if (!pd || pd->getOrDefault<bool>("correctPhi", true)) {
-            motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
+            if (case_.hasField("rAU", startTimeName_)) {
+                // A restart, or a solver rebuilt on a refined mesh.
+                motionRAU_ = std::make_unique<fv::volScalarField>(
+                    makeVolField<scalar>(*ctx_, case_.readField("rAU", startTimeName_)));
+            } else {
+                motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
+            }
+        } else if (!meshMoving()) {
+            // The interface normals of the refined mesh come from the
+            // mixture update that follows CorrectPhi.
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with correctPhi off is not supported yet");
         }
     }
     reportNotices(false);
@@ -295,7 +308,7 @@ void InterSolver::initFields() {
     {
         scalar s[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; }), static_cast<scalar>(nc)};
         parallel::sum(s, 2);
-        deltaN_ = scalar(1e-8) / std::cbrt(s[0] / s[1]);
+        deltaN_ = startValue("deltaN", scalar(1e-8) / std::cbrt(s[0] / s[1]));
     }
 
     rho_ = std::make_unique<fv::volScalarField>(calcField(ctx, "rho"));
@@ -372,6 +385,9 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     io::FieldData ap = toFieldData(*alphaPhi10_, dimensions(0, 3, -1));
     ap.name = "alphaPhi0." + phase1_;
     data.push_back(std::move(ap));
+    // initCorrectPhi.H: rAU is written (and read on a restart, or after a
+    // refinement, mapped).
+    if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
 }
 
 // ============================================================== mixture
@@ -1265,14 +1281,15 @@ void InterSolver::step() {
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
-    const bool correctPhi = meshMoving() && d->getOrDefault<bool>("correctPhi", true);
+    const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
     const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
-    if (meshMoving()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
+    if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
+        // With refinement the first line comes before the mesh update (run).
+        if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         if (meshMoving() && (outer == 1 || moveMeshOuter)) {
             // mesh.update(); gh and ghf on the moved mesh; with correctPhi
@@ -1280,6 +1297,15 @@ void InterSolver::step() {
             moveMesh(correctPhi, final);
             makeGh(false);
             if (correctPhi) correctMixture();
+            profileMark("mesh motion");
+        } else if (outer == 1 && topoChanged_) {
+            // The mesh was refined: gh and ghf of the new mesh; with
+            // correctPhi the flux of the mapped Uf, CorrectPhi, the mixture.
+            makeGh(false);
+            if (correctPhi) {
+                correctPhiTopoChange();
+                correctMixture();
+            }
             profileMark("mesh motion");
         }
         storePrevIter();
@@ -1303,18 +1329,35 @@ void InterSolver::step() {
             profileMark("turbulence");
         }
     }
+    topoChanged_ = false;
 }
 
 int InterSolver::run() {
     scalar mean = 0, co = 0;
-    if (!lts_) {
+    if (!lts_ && !resuming_) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
         if (initialDeltaT_) setDeltaT(true, co, 0);
     }
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
+    if (!resuming_) {
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+            mem::orderFreeBlocks();
+            profileMark("other (logging, time control)");
+            step();
+            ++nIterations_;
+            if (time_->writeTime()) writeFields();
+            logExecutionTime();
+            executeFunctionObjects();
+            if (stopAfterFunctionObjects(false, [this] { writeFields(); })) break;
+            if (nIterations_ == 1) reportNotices(true);
+            continue;
+        }
         if (lts_) {
             setRDeltaT();
             time_->increment();
@@ -1346,6 +1389,10 @@ int InterSolver::run() {
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
+        if (refinement_) {
+            log_ << "PIMPLE: iteration 1\n";
+            if (refineMesh()) return 0;  // rebuilt on the new mesh
+        }
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         profileMark("other (logging, time control)");
         step();
