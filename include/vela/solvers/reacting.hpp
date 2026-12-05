@@ -47,7 +47,6 @@ public:
     void correctReaction();
 
 private:
-
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;
     thermo::ChemistrySettings chem_;
