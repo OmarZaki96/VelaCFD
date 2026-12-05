@@ -179,6 +179,10 @@ private:
     scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
     scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
     Limit limit_ = Limit::none;
+    // The first evaluation (when the field is constructed) is the plain
+    // fixed-gradient one, as OpenFOAM's constructor: the limits act on the
+    // current face values, which do not exist yet.
+    mutable bool evaluated_ = false;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
