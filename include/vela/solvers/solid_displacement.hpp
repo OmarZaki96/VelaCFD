@@ -1,0 +1,67 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// solidDisplacementFoam: small-strain linear-elastic displacement D of a
+// solid (constant/mechanicalProperties: rho, E, nu, planeStress), with
+// optional thermal stress (constant/thermalProperties: C, k, alpha,
+// thermalStress) and the temperature T solved first:
+//
+//   d2dt2(D) == laplacian(2 mu + lambda, D) + divSigmaExp [- grad(3 K alpha T)]
+//
+// E is normalised by rho (mu, lambda per unit density). The explicit part
+// divSigmaExp = div(sigmaD - (2 mu + lambda) grad(D)) (compactNormalStress)
+// with sigmaD = mu twoSymm(grad D) + lambda I tr(grad D), updated after
+// each solve; stressAnalysis { nCorrectors; D; } iterates within a time
+// step. tractionDisplacement patches set their gradient from the traction
+// and pressure. At write times sigma = rho sigmaD (- I rho 3K alpha T) and
+// sigmaEq = sqrt(3/2 |dev(sigma)|^2) are written.
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/solvers/incompressible.hpp"
+
+namespace vela::solvers {
+
+class SolidDisplacementSolver : public IncompressibleSolver {
+public:
+    SolidDisplacementSolver(const std::string& caseDir, std::ostream& log);
+    ~SolidDisplacementSolver() override;
+    int run() override;
+    // One time step (the corrector loop).
+    void iterate();
+    const fv::volVectorField& D() const { return *D_; }
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void reloadExtraFields(const std::string& t) override;
+
+private:
+    struct Traction {
+        label patch = -1;
+        Array<Vec3> traction;
+        Array<scalar> pressure;
+    };
+    const io::Dictionary& stressDict() const;
+    void updateSigma();  // sigmaD and divSigmaExp from the current D
+    void updateTractions();
+    // Symmetry planes: sigmaD from the transformed cell value (and exp).
+    void symmetrySigma(const fv::volTensorField& gradD, fv::volTensorField* exp);
+    fv::fvVectorMatrix d2dt2();
+
+    scalar rho_ = 1, mu_ = 0, lambda_ = 0, threeK_ = 0, threeKalpha_ = 0, DT_ = 0;
+    bool planeStress_ = false, thermalStress_ = false, compactNormalStress_ = true;
+    bool steady_ = true;  // d2dt2 steadyState
+    io::FieldData Ddata_, Tdata_;
+    std::unique_ptr<fv::volVectorField> D_;
+    std::unique_ptr<fv::volScalarField> T_, DTField_;
+    std::unique_ptr<fv::volTensorField> sigmaD_;
+    std::unique_ptr<fv::volVectorField> divSigmaExp_;
+    Array<Vec3> D0_, D00_;  // old-time levels for d2dt2 Euler
+    std::vector<Traction> tractions_;
+};
+
+}  // namespace vela::solvers

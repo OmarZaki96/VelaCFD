@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `solidDisplacementFoam` cases: linear-elastic displacement with plane
+  stress or strain, thermal stress, `compactNormalStress` yes or no,
+  `d2dt2` steadyState or Euler and `tractionDisplacement` patches, writing
+  `sigma` and `sigmaEq`. Validated against OpenFOAM v1912 on the plateHole
+  tutorial and six variants (~1e-13) in
+  `tests/stressAnalysis/openfoam_validation.sh`.
 - P1 thermal radiation in `buoyantSimpleFoam`, `buoyantPimpleFoam` and the
   fluid regions of `chtMultiRegion(Simple)Foam` cases
   (`constant/radiationProperties` with `constantAbsorptionEmission`,
