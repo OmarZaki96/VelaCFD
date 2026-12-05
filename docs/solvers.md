@@ -20,6 +20,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `dnsFoam` | isotropic turbulence in a periodic box: icoFoam's PISO with v1912's random forcing; see [below](#dnsfoam) | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
+| `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
+| `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 
 ```bash
@@ -222,11 +224,11 @@ to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
 `frozenPointsZone` and `fvOptions` are refused with the Laplacian solvers
 for now.
 
-Turbulence: `kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and
-`kOmegaSST` follow the mesh: the wall-function near-wall distances and the
-wall distance are recomputed after each move, and `divU` in the k and
-epsilon sources uses the absolute flux. The other models (low-Re, LES,
-DES, SAS, Spalart-Allmaras, transition) are refused on a moving mesh for now.
+Turbulence: every RAS, LES and DES model follows the mesh: the
+wall-function near-wall distances, the wall distance (with its normals for
+the Reynolds-stress wall reflection), the LES filter widths (also the van
+Driest, IDDES and SAS deltas) and the simple LES filter are recomputed after
+each move, and `divU` uses the absolute flux.
 
 The moved points are written to `<time>/polyMesh/points` and the mesh flux
 to `<time>/meshPhi`. A run restarts from a written time as OpenFOAM's does:
@@ -236,8 +238,7 @@ solver's initial guess, the cell motion field; with `adjustTimeStep` the
 time step continues from `<time>/uniform/time` (this holds for every
 solver).
 
-Not yet: the turbulence models listed above as refused,
-the other mesh-motion solvers and diffusivities, coupled patches with the
+Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
 time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
@@ -681,6 +682,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
+| deforming channel, pimpleFoam (moving mesh) | 2-D channel whose top wall moves down (displacementLaplacian, one empty patch for both planes), laminar and with each of 25 RAS, LES and DES models from uniform start fields, 20 steps | U, p, phi, meshPhi and the model fields agree to 1e-8 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
@@ -780,3 +782,57 @@ To see where the time goes, set `VELA_PROFILE`:
   decomposed (multi-GPU) cases. Function objects: see
   [function-objects.md](function-objects.md). See the
   [roadmap](roadmap.md).
+
+## Stress analysis: solidDisplacementFoam
+
+`vela` runs `application solidDisplacementFoam;` cases as OpenFOAM v1912
+(`src/solvers/solid_displacement.cpp`): the small-strain displacement `D`
+of a linear-elastic solid.
+
+- **Properties**: `constant/mechanicalProperties` with `rho`, `E` and `nu`
+  as `{ type uniform; value ...; }` and `planeStress yes/no`;
+  `constant/thermalProperties` with `C`, `k`, `alpha` and `thermalStress`.
+  E is normalised by rho, so mu, lambda and 3K are per unit density (plane
+  stress changes lambda and 3K).
+- **Equations**: each time step (or iteration) runs up to
+  `stressAnalysis/nCorrectors` correctors until the initial residual of `D`
+  is below `stressAnalysis/D`: with thermal stress `ddt(T) =
+  laplacian(k/(rho C), T)` first, then `d2dt2(D) = laplacian(2 mu +
+  lambda, D) + divSigmaExp (- grad(3K alpha T))`. `divSigmaExp` is
+  `div(sigmaD - (2 mu + lambda) grad(D))` with `compactNormalStress yes`,
+  otherwise the divergence of the D equation's face flux plus
+  `div(sigmaD)`, with `sigmaD = mu twoSymm(grad D) + lambda I tr(grad D)`.
+  `d2dt2Schemes` `steadyState` or `Euler`.
+- **tractionDisplacement** patches set their gradient from `traction` and
+  `pressure`: `((t - p n)/rho + (2 mu + lambda) snGrad(D) - n.sigmaD)/(2 mu
+  + lambda)` (+ `n 3K alpha T/(2 mu + lambda)`).
+- **Written**: `D` (and `T`), `sigma = rho sigmaD (- I rho 3K alpha T)` and
+  `sigmaEq = sqrt(3/2 |dev(sigma)|^2)`, with `Max sigmaEq` in the log.
+
+On symmetry planes, v1912 takes `sigmaD` from the transformed cell value
+in the time loop, but keeps the operator's value in the start-up
+`divSigmaExp`; VelaCFD does the same.
+
+Validation (`tests/stressAnalysis/openfoam_validation.sh`): the plateHole
+tutorial and six variants (plane strain, a pressure with several
+correctors, thermal stress, `d2dt2 Euler`, `compactNormalStress no`, a
+restart) match v1912 to about 1e-13 in `D`, `sigma` and `sigmaEq`, each with
+a must-fail control (E x 1.001) and a determinism gate.
+
+### solidEquilibriumDisplacementFoam
+
+`application solidEquilibriumDisplacementFoam;` solves for the steady
+displacement with a correction field `Dcorr` (read from `0/Dcorr` if
+present, otherwise a copy of `D`): each iteration solves
+`laplacian(2 mu + lambda, Dcorr) = div(sigmaExp + sigmaD)` with solver
+`Dcorr`, then adds `stressAnalysis/accelerationFactor` times `Dcorr` to `D`
+and `sigmaD`. `sigmaExp = (lambda - mu) grad(Dcorr) + mu grad(Dcorr)^T +
+lambda I tr(grad(Dcorr))`. `tractionDisplacement` patches on `Dcorr` use
+`((t - p n)/rho - n.(sigmaD + sigmaExp))/(2 mu + lambda)`. There is no
+thermal stress. `div(sigmaD)` must be `Gauss linear` (the beamEndLoad
+tutorial's `Gauss cubic` is refused by name; the gate switches it to linear).
+
+Validation: beamEndLoad (500 iterations) and a variant with nu 0.3 and
+accelerationFactor 0.1 match v1912 to about 1e-13. With plane strain that
+variant diverges in v1912 as well, so the gate keeps plane stress.
+

@@ -102,6 +102,18 @@ struct ChtMultiRegionSolver::Region {
 
 namespace {
 
+// Radiation in a solid region (opaqueSolid) is not implemented: refuse any
+// active model of constant/<solid>/radiationProperties.
+void refuseSolidRadiation(const io::Case& c, const std::string& region) {
+    const std::string file = c.constantDir() + "/radiationProperties";
+    if (!io::fileExists(file)) return;
+    const io::Dictionary d = io::readDictionary(file, c.parseOptions());
+    std::string model = "none";
+    d.readIfPresent("radiationModel", model);
+    if (d.getOrDefault<bool>("radiation", true) && model != "none")
+        io::refuse("radiation", "solid region " + region + ": radiation model " + model + " is not supported yet");
+}
+
 // ----------------------------------------------------- jouleHeatingSource
 
 // eqn.source += V sigma |grad V|^2 (Joule heating, explicit).
@@ -605,6 +617,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                                                        r.thermo->settings().type + " (heSolidThermo is needed)");
         r.rho = std::make_unique<fv::volScalarField>(*r.ctx, "rho", scalar(0), "calculated");
         r.thermo->rho(*r.rho);
+        refuseSolidRadiation(*r.cs, r.name);
 
         // Finite-volume options of the region (createSolidFields.H).
         fv::OptionsHost host{*r.ctx,

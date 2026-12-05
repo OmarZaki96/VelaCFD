@@ -15,6 +15,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v1912 on the boxTurb16 tutorial (about 2e-13).
 - The `cubic` interpolation scheme for convection (`Gauss cubic`), exact
   against v1912 on a graded cavity.
+- `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
+  displacement through a `Dcorr` correction with `accelerationFactor`.
+  Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
+  a nu 0.3 variant (~1e-13); `Gauss cubic` is refused by name.
+- `solidDisplacementFoam` cases: linear-elastic displacement with plane
+  stress or strain, thermal stress, `compactNormalStress` yes or no,
+  `d2dt2` steadyState or Euler and `tractionDisplacement` patches, writing
+  `sigma` and `sigmaEq`. Validated against OpenFOAM v1912 on the plateHole
+  tutorial and six variants (~1e-13) in
+  `tests/stressAnalysis/openfoam_validation.sh`.
+- P1 thermal radiation in `buoyantSimpleFoam`, `buoyantPimpleFoam` and the
+  fluid regions of `chtMultiRegion(Simple)Foam` cases
+  (`constant/radiationProperties` with `constantAbsorptionEmission`,
+  `solverFreq`, `MarshakRadiation` and `MarshakRadiationFixedTemperature`
+  walls with emissivities from `boundaryRadiationProperties`; `G`, `qr`
+  and `a` written); `wallHeatFlux` subtracts `qr`. Validated against
+  OpenFOAM v1912 on the hotRadiationRoom tutorial (G to 4e-12) and a P1
+  hotRoom (transient, emission, fixed-temperature ceiling) in
+  `tests/heatTransfer/openfoam_validation.sh`, and a P1 fluid region in
+  `tests/cht/cht_validation.sh`. Other radiation models and radiation in
+  solid regions are refused by name.
 - Decomposed (`-parallel`) `chtMultiRegionSimpleFoam` and
   `chtMultiRegionFoam` runs (`decomposePar -allRegions`): solid regions
   with processor patches, coupled temperature patches that sample the
@@ -67,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mesh-motion diffusivities `inverseVolume`, `quadratic` and `exponential`
   (around any other diffusivity), validated against OpenFOAM v1912 on
   movingCone (to 5e-9).
+- Every turbulence model on moving meshes: the wall distances, the LES
+  filter widths and the simple LES filter follow the mesh, and divU uses
+  the absolute flux (dynamicKEqn too). Validated against OpenFOAM v1912 on
+  a deforming channel with 25 RAS, LES and DES models (to 1e-8).
 - Solid-body moving meshes in decomposed (multi-process, multi-GPU)
   `pimpleFoam` runs: processor patches and split `cyclicAMI` weights are
   rebuilt after each move. Validated against OpenFOAM v1912's decomposed
@@ -626,6 +651,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at 1M cells.
 
 ### Fixed
+
+- `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
+  the front and the back plane: the points are held in the plane of their
+  own faces (the patch's mean normal was zero and the points became NaN).
 
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
