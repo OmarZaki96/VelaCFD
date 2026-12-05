@@ -140,22 +140,65 @@ sootModel       none;
   the absorptivity for emission too and ignores `emissivity`. Before the
   first radiation solve (also after a restart) only `-E` remains.
 - **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_0`.
+- **viewFactor** (grey diffuse surface-to-surface exchange,
+  `viewFactorCoeffs { smoothing; constantEmissivity; }`): between the
+  agglomerated wall faces of OpenFOAM's `faceAgglomerate` and
+  `viewFactorsGen`, whose files `constant[/<region>]/finalAgglom`,
+  `globalFaceFaces` and `F` (ascii) VelaCFD reads; run those utilities as
+  in the tutorials first. Every agglomerated patch has a
+  `greyDiffusiveRadiationViewFactor` condition in `0/qr`. A coarse face
+  takes the area-weighted mean of `T^4` of its faces; with `smoothing`
+  each row of the view factors is scaled by `1 - (S - 1)/(S + 0.001)`, `S`
+  its sum (as v1912). The net fluxes solve the grey radiosity system
+  `sum_j (delta_ij - F_ij (1 - e_j))/e_j q_j = sigma (T_i^4 - sum_j F_ij
+  T_j^4)` (dense, factorised once), and `qr = -q` (into the wall) on every
+  face of the coarse face. The gas gets no source. Emissivities come from
+  `boundaryRadiationProperties`: `lookup`, or `opaqueDiffusive` with
+  `wallAbsorptionEmissionModel { type solidAbsorption; }`, which takes the
+  `constantAbsorptionEmission` emissivity of the solid region behind the
+  wall. Solved after the energy equation on the first iteration and then
+  every `solverFreq`, like the other models; `qr` is written with its
+  conditions. Serial runs only for now.
 
-Other radiation models (`viewFactor`, `opaqueSolid`, `solarLoad`), fvDOM's
+Other radiation models (`solarLoad`), non-zero `qro`, fvDOM's
 `useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
 direction is not z, absorption/emission models, scatter and soot models
 are refused by name,
 and so is radiation in the Boussinesq solvers (which have none in
 OpenFOAM either).
 
+## Thermal baffles
+
+A one-dimensional thermal baffle (`compressible::thermalBaffle1D<hConstSolidThermoPhysics>`
+on `T`) models a thin solid sheet between the two patches that
+`createBaffles` makes from internal faces, as in the circuitBoardCooling
+tutorial. One side gives the sheet's `thickness`, the heat flux `qs`
+released in it and the solid's properties (only `transport/kappa` matters
+in a steady or transient fluid solve); the other side finds it through
+`coupleGroup` or `samplePatch` (`sampleMode nearestPatchFace`). Each side
+is a mixed condition updated before the energy equation is assembled:
+
+- `refValue = Tw(other side) + qs/(2 KDs)`, `refGradient = 0`,
+- `valueFraction = KDs/(KDs + KDelta)`,
+
+with `KDs = kappa/thickness` and `KDelta = (kappa + Cp alphat) deltaCoeffs`
+of the fluid next to the face. The patches are updated in patch order, so
+the second side sees the first side's new face temperature, as in v1912.
+`libs (thermalBaffleModels)` in controlDict is accepted. Baffles work in
+`buoyantSimpleFoam`, `buoyantPimpleFoam`, `rhoSimpleFoam`, `rhoPimpleFoam`
+and CHT fluid regions. A radiative flux on the baffle (`qr` other than
+`none`), other sample modes, other solid thermo types, baffles in solid
+regions and decomposed runs are refused by name.
+
 ## Not supported yet
 
-- Radiation models other than P1 and fvDOM (see [above](#radiation)), so
+- Radiation models other than P1, fvDOM and viewFactor (see
+  [above](#radiation)), so
   the simpleCarSolarPanel and solarBeamWithTrees tutorials do not run.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
-- Fluid regions of multi-region (CHT) cases (solid regions run, see
-  [multi-region.md](multi-region.md)) and baffles (circuitBoardCooling).
+- The 3D thermal baffle (the `thermalBaffle` region model of
+  circuitBoardCooling); the 1D baffle runs (see [above](#thermal-baffles)).
 
 ## Validation
 
@@ -176,7 +219,9 @@ hotRadiationRoomFvDOM tutorial (coarsened), a variant with 32 rays, grey
 walls, emission and at most 3 sweeps, the thermocoupleTestCase tutorial
 (transient, continued from OpenFOAM's t = 0.2 so the rays restart from
 their files) and the same on a 2-D mesh; they agree to about 1e-11 (rays
-1e-15 after one step).
+1e-15 after one step). circuitBoardBaffle1D runs the circuitBoardCooling
+tutorial with its 1D baffle for 20 iterations (T to ~1e-10, the other
+fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
 
 The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
 pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour

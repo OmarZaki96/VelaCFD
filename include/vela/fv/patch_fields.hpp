@@ -107,6 +107,11 @@ public:
     // then evaluates this patch right after the update, so explicit terms
     // assembled next already see the new values.
     virtual bool valueSetOnUpdate() const { return false; }
+    // True for conditions whose updateCoeffs() ends by evaluating the patch
+    // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
+    // updated flag, so the next correctBoundaryConditions() updates again
+    // with the current flux.
+    virtual bool evaluatesOnUpdate() const { return false; }
     // True for conditions whose initial value needs updateCoeffs() with the
     // internal field (OpenFOAM evaluates them in the constructor).
     virtual bool updateOnConstruction() const { return false; }
@@ -349,5 +354,10 @@ bool isConstraintPatchType(const std::string& patchType);
 // refuse it. The multi-region solver turns this on before reading fields.
 void setRegionCouplingActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
+// The same with radiative fluxes (qr, qrNbr) in the energy balance.
+inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
+inline bool isCoupledTemperatureType(const std::string& t) {
+    return t == coupledTemperatureType() || t == radCoupledTemperatureType();
+}
 
 }  // namespace vela::fv

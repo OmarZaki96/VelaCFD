@@ -110,10 +110,13 @@ perf(numerics): fuse face-flux and divergence kernels
 
 ## Changelog
 
-User-visible changes are recorded in [CHANGELOG.md](CHANGELOG.md) under
-`## [Unreleased]`, following [Keep a Changelog](https://keepachangelog.com/).
-Add a line to the right section (Added, Changed, Fixed, Performance, Removed)
-in your PR.
+User-visible changes go in [CHANGELOG.md](CHANGELOG.md), following
+[Keep a Changelog](https://keepachangelog.com/), but PRs don't edit that file
+directly: add a fragment `changelog.d/<topic>.<section>.md` (section `added`,
+`changed`, `deprecated`, `removed`, `fixed`, `security` or `performance`)
+holding your Markdown bullets. Parallel PRs then never conflict on the
+changelog; the release PR folds the fragments in. See
+[changelog.d/README.md](changelog.d/README.md).
 
 ## Releases
 
