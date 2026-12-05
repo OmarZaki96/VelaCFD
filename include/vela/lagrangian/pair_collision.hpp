@@ -4,7 +4,7 @@
 
 // Soft-sphere (DEM) collisions of a kinematic cloud: OpenFOAM v1912's
 // pairCollision model with the pairSpringSliderDashpot pair model and the
-// wallLocalSpringSliderDashpot / wallSpringSliderDashpot wall models.
+// wallLocalSpringSliderDashpot or wallSpringSliderDashpot wall model.
 //
 // Every parcel is one device thread. A thread sums the forces of all its
 // contacts itself, in the order OpenFOAM's PairCollision visits them (the
@@ -48,6 +48,9 @@ public:
     // over a (sub-)step of deltaT; `wallU`: the carrier velocity on the
     // boundary faces (index face - nInternalFaces).
     void collide(ParcelArrays& p, scalar deltaT, const Array<Vec3>& wallU);
+    // The carrier velocity field whose wall values move the walls
+    // (pairCollisionCoeffs U).
+    const std::string& UName() const { return UName_; }
 
 private:
     void buildInteractionLists();
@@ -55,6 +58,7 @@ private:
 
     const TrackMesh& mesh_;
     std::string file_;
+    std::string UName_ = "U";
     // pairSpringSliderDashpot
     scalar Estar_ = 0, Gstar_ = 0, alpha_ = 0, b_ = 0, mu_ = 0, cohesionEnergyDensity_ = 0;
     scalar collisionResolutionSteps_ = 1, volumeFactor_ = 1, forceRampTime_ = -1;

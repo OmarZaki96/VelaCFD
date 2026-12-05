@@ -150,8 +150,11 @@ case-setup utilities that cases commonly call (`setFields` is done).
 - Pair collisions (`pairCollision` with `pairSpringSliderDashpot` and
   `wallLocalSpringSliderDashpot`): done; the hopper tutorial as it is,
   exact early on and statistically after that.
-- Next: `DPMFoam` and `MPPICFoam` (statistical validation where
-  random numbers differ), then `sprayFoam` after the reacting solvers.
+- `DPMFoam` cases (coupled cloud with the carrier volume fraction,
+  `localInteraction`, dense drag models, `wallSpringSliderDashpot`): done;
+  validated on the Goldschmidt tutorial.
+- Next: `MPPICFoam` (statistical validation where random numbers
+  differ), then `sprayFoam` after the reacting solvers.
 
 ## Release cadence
 

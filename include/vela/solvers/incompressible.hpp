@@ -382,6 +382,9 @@ protected:
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
         bool refiningMesh = false;
+        // The velocity and flux of one phase of a multiphase solver
+        // (DPMFoam's continuous phase): U.<phase> and phi.<phase>.
+        std::string phase = {};
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);

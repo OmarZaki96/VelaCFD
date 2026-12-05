@@ -31,10 +31,17 @@
 namespace vela::lagrangian {
 
 // Per-patch behaviour when a parcel hits a boundary face.
+// The patch interaction model handles a patch (`handled`) with `kind`
+// 0 escape (deleted), 1 stick, 2 rebound, 3 none; otherwise (or with none)
+// the default applies: a wall keeps the parcel on the face, a constraint
+// patch is refused when hit, any other patch deletes it.
 struct PatchRule {
-    int kind = 0;  // 0: escape (deleted), 1: stick, 2: rebound, 3: none (stays on the face)
+    int kind = 3;
     scalar e = 1, mu = 0;
-    int wall = 0;  // wallPolyPatch
+    int wall = 0;        // wallPolyPatch
+    int constraint = 0;  // symmetry, wedge, cyclic
+    int handled = 0;
+    int group = -1;  // statistics entry of the interaction model
 };
 
 // A sum kept as OpenFOAM's cloud sub-models keep it: the total at the last
@@ -68,9 +75,16 @@ struct ParcelArrays {
     Array<Vec3> U;
     Array<scalar> d, rho, nParticle, age;
     Array<label> origId, typeId, active, keep;
-    // Patch interaction of the last move: 0 none, else 1 + 3*patch + k with
-    // k = 0 escape through a non-wall patch, 1 wall escape, 2 stick.
-    Array<label> fate;
+    // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
+    // k = 0 escape, 1 stick (interaction model statistics entry `group`);
+    // sysEscape: hits of non-wall, non-constraint patches (OpenFOAM counts
+    // each as an escaped parcel, whatever the interaction model does).
+    Array<label> fate, sysEscape;
+    // Momentum sources of the last move (coupled clouds): kSourceSlots per
+    // parcel, in the order of its sub-steps (cell, np*dUTrans, np*Spu).
+    Array<label> srcN, srcCell;
+    Array<Vec3> srcU;
+    Array<scalar> srcSp;
     // CollidingParcel: collision force, angular momentum and torque, and the
     // collision records (pair: other origId and tangential overlap; wall:
     // relative position and tangential overlap).
@@ -82,9 +96,16 @@ struct ParcelArrays {
     void upload(const HostParcels& h);  // keep = 1
 };
 
+// Momentum-source slots per parcel and move (sub-steps of a coupled
+// parcel's track).
+constexpr int kSourceSlots = 32;
+
 class KinematicCloud {
 public:
-    KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log);
+    // `phase`: the carrier fields are rho.<phase>, U.<phase> and mu.<phase>
+    // (DPMFoam's continuous phase), as the interpolationSchemes name them.
+    KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
+                   const std::string& phase = "");
     ~KinematicCloud();
 
     const std::string& name() const { return name_; }
@@ -99,6 +120,13 @@ public:
         Ub_ = Ub;
     }
     bool needsPointValues(const std::string& field) const;
+    // The carrier volume fraction the drag force reads (ErgunWenYuDrag
+    // etc.: their alphac; empty if none) and its cell values.
+    const std::string& alphacName() const { return alphacName_; }
+    void setAlphac(const Array<scalar>* alphac) { alphac_ = alphac; }
+    // The carrier velocity the collision model takes the wall velocity from
+    // (pairCollisionCoeffs U; empty without collisions).
+    std::string collisionUName() const;
     void setPointValues(const Array<scalar>* rhoP, const Array<Vec3>* UP, const Array<scalar>* muP) {
         rhoP_ = rhoP;
         UP_ = UP;
@@ -113,6 +141,20 @@ public:
     void write(const std::string& dir, int precision) const;
     label size() const { return parcels_.size(); }
 
+    // Two-way coupling (solution coupled): the momentum the parcels gave the
+    // carrier over the last evolve (UTrans, kg m/s) and its implicit
+    // coefficient (UCoeff, kg), per cell, and how the carrier takes them
+    // (sourceTerms schemes U: semi-implicit, relaxation coefficient).
+    bool coupled() const { return coupled_; }
+    bool semiImplicitU() const { return semiImplicitU_; }
+    const Array<Vec3>& UTrans() const { return UTrans_; }
+    const Array<scalar>& UCoeff() const { return UCoeff_; }
+    // Volume fraction of the parcels per cell (KinematicCloud::theta), cell
+    // volumes V.
+    void theta(const Array<scalar>& V, Array<scalar>& out) const;
+    // constantProperties alphaMax (DPMFoam's alphacMin = 1 - alphaMax).
+    scalar alphaMax() const { return alphaMax_; }
+
     // Moves every parcel (KinematicParcel::move); public for nvcc lambdas.
     void move(ParcelArrays& p, scalar trackTime, bool injection);
 
@@ -122,8 +164,9 @@ private:
     void halfStep(scalar dt);
     void linearTrack(scalar dt);
     void info() const;
+    void accumulateSources(const ParcelArrays& p);
 
-    std::string name_;
+    std::string name_, phase_;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;
@@ -131,6 +174,12 @@ private:
 
     // solution
     bool active_ = true, transient_ = true;
+    bool coupled_ = false, semiImplicitU_ = true;
+    double sourceCoeffU_ = 1;
+    Array<Vec3> UTrans_;
+    Array<scalar> UCoeff_;
+    Array<label> srcOffsets_, srcList_;
+    scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
     std::unique_ptr<PairCollision> collision_;
     const Array<Vec3>* Ub_ = nullptr;
@@ -143,12 +192,17 @@ private:
     scalar minParticlesPerParcel_ = 1;
     label injectorId_ = -1;
     // forces
-    bool drag_ = false, gravity_ = false;
+    int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
+    bool gravity_ = false;
+    std::string alphacName_;  // the dense drag models' carrier volume fraction
+    const Array<scalar>* alphac_ = nullptr;
     // patches
-    bool wallInteraction_ = false;  // standardWallInteraction (per-patch statistics)
+    // standardWallInteraction or localInteraction (statistics per entry of
+    // groupNames_: every patch, or the localInteraction patch list), or empty
+    std::string interactionModel_;
     std::vector<PatchRule> rulesHost_;
     Array<PatchRule> rules_;
-    std::vector<std::string> patchNames_;
+    std::vector<std::string> groupNames_;
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
 

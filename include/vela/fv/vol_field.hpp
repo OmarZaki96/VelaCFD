@@ -150,6 +150,7 @@ public:
 
     const FvContext& context() const { return *ctx_; }
     const std::string& name() const { return name_; }
+    void setName(std::string name) { name_ = std::move(name); }
     Array<T>& values() { return values_; }
     const Array<T>& values() const { return values_; }
     // Pointer to boundary-face values (index f - nInternalFaces).

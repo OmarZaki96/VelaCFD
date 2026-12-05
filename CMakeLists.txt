@@ -171,6 +171,7 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
@@ -276,7 +277,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaInter velaRhoCentral
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaDPM velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)

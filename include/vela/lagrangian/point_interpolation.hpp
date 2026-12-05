@@ -9,13 +9,17 @@
 //   - points on a proper patch (not empty, not coupled): inverse-distance
 //     weights of the boundary values of the proper-patch faces around the
 //     point (face centre distance).
-// Constraint transforms of point values on symmetry and wedge patches are
-// not implemented; vector interpolation refuses those meshes (scalars are
-// not transformed by them).
+// Vector point values are then constrained as pointConstraints::constrain
+// does: on symmetry and symmetryPlane patches (patch order) a point value v
+// becomes (v + (I - 2 n n).v)/2 with the patch's point normal n, and the
+// points on the edges of the patches get the transform of their combined
+// constraints. Wedge constraints are not implemented: vector interpolation
+// refuses wedge meshes (scalars are not transformed by constraints).
 
 #include <string>
 
 #include "vela/core/memory.hpp"
+#include "vela/core/tensor.hpp"
 #include "vela/mesh/geometry.hpp"
 #include "vela/mesh/poly_mesh.hpp"
 
@@ -26,8 +30,8 @@ public:
     PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry);
 
     label nPoints() const { return nPoints_; }
-    // True if vector point values need constraint transforms (symmetry or
-    // wedge patches), which are not implemented.
+    // True if vector point values need constraint transforms that are not
+    // implemented (wedge patches).
     bool hasConstraintPatches() const { return constrained_; }
     // out[p] = sum of weights times the cell values (index < nCells) or the
     // boundary face values (index - nCells).
@@ -39,6 +43,13 @@ private:
     bool constrained_ = false;
     Array<label> offsets_, sources_;
     Array<scalar> weights_;
+    // Symmetry patch points (one kernel per patch, in patch order) with the
+    // point normals, then the patch-edge points with their constraint
+    // tensors.
+    std::vector<label> symStarts_;
+    Array<label> symPoints_, cornerPoints_;
+    Array<Vec3> symNormals_;
+    Array<Tensor> cornerT_;
 };
 
 }  // namespace vela::lagrangian

@@ -11,12 +11,14 @@ summary and patch statistics are copied back to the host.
 | VelaCFD | OpenFOAM | Status |
 |---|---|---|
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
-| | `DPMFoam`, `MPPICFoam` | planned |
+| `velaDPM`, `vela` | `DPMFoam` | done (laminar continuous phase); validated on the Goldschmidt tutorial |
+| | `MPPICFoam` | planned |
 | | `sprayFoam` | planned, after the reacting solvers |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
 velaIcoUncoupledKinematicParcel -case c -cloud myCloud
+vela -case Goldschmidt                     # application DPMFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -34,14 +36,24 @@ moves through it. Supported:
   points), `integrationSchemes` `Euler` and `analytical`;
 - `constantProperties`: `rho0`, `rhoMin` (`youngsModulus` and
   `poissonsRatio` are only used by collision models);
-- `particleForces`: `sphereDrag` (implicit) and `gravity`;
+- `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
+  models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
+  carrier volume fraction `alphac` of DPMFoam), and `gravity`;
 - `injectionModels`: one `manualInjection` with a `fixedValue` size,
   `parcelBasisType fixed`, `number` or `mass`; parcels are placed with
   `particle::locate` from their cell centre, and move over their share of
   the injection step first, as in OpenFOAM;
 - `patchInteractionModel`: `standardWallInteraction` (`rebound` with `e`
-  and `mu`, `stick`, `escape`, `none`) or `none`; parcels reaching a
-  non-wall patch leave the domain, as in OpenFOAM;
+  and `mu`, `stick`, `escape`, `none`), `localInteraction` (the same per
+  patch, patches matched by name or regular expression) or `none`; parcels
+  reaching a non-wall patch without a rule leave the domain, as in
+  OpenFOAM (and are counted as escaped by the system even when a local
+  rule rebounds them, as OpenFOAM does);
+- `solution coupled yes` (two-way coupling, used by DPMFoam): the momentum
+  each parcel gives the carrier (`UTrans`) and its implicit coefficient
+  (`UCoeff`) per cell, `sourceTerms schemes U semiImplicit` or `explicit`
+  with a relaxation coefficient; both are written as OpenFOAM does
+  (`kinematicCloud:UTrans`, `kinematicCloud:UCoeff`);
 - `collisionModel` `none` or `pairCollision` (soft-sphere DEM, below);
 - `dispersionModel`, `surfaceFilmModel` and `stochasticCollisionModel`
   `none`;
@@ -52,12 +64,17 @@ moves through it. Supported:
   `angularMomentum` and the collision records included), so either code
   can continue the other's run.
 
+cellPoint interpolation of a vector carrier field applies volPointInterpolation's
+point constraints: on symmetry and symmetryPlane patches a point value is
+replaced by the mean of itself and its mirror image, and the points on the
+edges between those and other patches take the combined constraint.
+
 Refused by name (`unsupported [...]`): steady clouds, `cellValueSourceCorrection`,
 other forces, injection models, size distributions and interaction models,
 `cloudFunctions`, other collision models, clouds that reach
-symmetry, wedge or cyclic patches, cellPoint interpolation of `U` on meshes
-with symmetry or wedge patches (point constraints), the pre-v1706
-`positions`-only cloud format and `-parallel`.
+wedge or cyclic patches, cellPoint interpolation of `U` on meshes
+with wedge patches, the pre-v1706 `positions`-only cloud format and
+`-parallel`.
 
 ## Particle collisions (pairCollision)
 
@@ -70,8 +87,8 @@ straight-line move, the contact forces and a second half-step. Supported:
 - pair model `pairSpringSliderDashpot` (Hertzian spring, dashpot `alpha`
   and `b`, Coulomb slider `mu`, `useEquivalentSize`/`volumeFactor`,
   `forceRampTime`);
-- wall model `wallLocalSpringSliderDashpot`, with properties per wall
-  patch; wall contacts are found on the wall faces near the parcel's cell,
+- wall models `wallLocalSpringSliderDashpot` (properties per wall patch)
+  and `wallSpringSliderDashpot` (one set for every wall); wall contacts are found on the wall faces near the parcel's cell,
   split into flat and sharp (edge, corner) contacts as in OpenFOAM;
 - the tangential overlaps of every contact are kept between steps
   (collision records, written and read back on restarts), and parcels
@@ -84,9 +101,38 @@ cells near each cell (within `maxInteractionDistance`) and the wall faces
 near each cell are listed once at start-up. A parcel keeps at most 24
 pair and 12 wall contacts; more stops the run with a message.
 
-Refused: other pair and wall models (`wallSpringSliderDashpot`),
-cohesion between parcels, a `U` field name other than `U`, and meshes with
-cyclic or processor patches (no referred particles yet).
+Refused: other pair and wall models, cohesion between parcels, a `U`
+field name other than the solver's carrier velocity (`U`, or `U.air` in
+DPMFoam), and meshes with cyclic or processor patches (no referred
+particles yet).
+
+## DPMFoam cases
+
+The continuous phase (`continuousPhase` in `constant/transportProperties`,
+e.g. `air`: fields `U.air`, `phi.air`, `p`, density `rho.air` and a
+Newtonian `nu`) carries one coupled kinematic cloud. Each time step follows
+OpenFOAM v1912's DPMFoam:
+
+1. the cloud moves (drag with the carrier volume fraction of the previous
+   step, collisions, patch interactions) and collects its momentum sources;
+2. the carrier volume fraction becomes `alpha.air = max(1 - theta,
+   1 - alphaMax)`, `theta` being the parcel volume per cell volume;
+3. PIMPLE on the continuous phase: `ddt(alphac, Uc) + div(alphac phic, Uc)
+   - Sp(ddt(alphac) + div(alphac phic), Uc)` plus the laminar stress
+   `-div(alphac nu dev2(T(grad Uc))) - laplacian(alphac nu, Uc)` equals the
+   implicit part of the cloud source over `rhoc`; the explicit part of the
+   cloud source and gravity enter as face forces (`phicForces`), and the
+   pressure equation is `laplacian(alphacf rAUcf, p) == ddt(alphac) +
+   div(alphacf phiHbyA)`.
+
+`interstitialInletVelocity` (inlet velocity divided by the patch volume
+fraction) is available for the inlets. `alpha.air`, `rho.air`, `mu.air`
+and the cloud's source fields are written at write times.
+
+Refused: a turbulent continuous phase (`turbulenceProperties.air` other
+than laminar Stokes), time schemes other than Euler, `adjustTimeStep`,
+coupled (cyclic) patches and `-parallel`; MRF zones and `fvOptions` are
+ignored with a notice (DPMFoam has none).
 
 ## Validation
 
@@ -135,3 +181,25 @@ be detected. Clouds with random injection or dispersion (DPMFoam,
 MPPICFoam, sprayFoam tutorials) cannot match parcel by parcel; they will be
 compared statistically (parcel counts, mass, momentum, and size and
 position distributions against several OpenFOAM runs).
+
+`tests/lagrangian/dpm_validation.sh <build-dir>` runs DPMFoam on the
+Goldschmidt tutorial (24750 glass beads fluidised by air: coupled cloud,
+ErgunWenYu drag, collisions, local rebound on every patch, symmetry front
+and back). The linear solvers are tightened in both codes (tolerance
+1e-14, PCG for `p`): VelaCFD's DIC and Gauss-Seidel are multicolour
+variants that converge along another path than OpenFOAM's sequential ones,
+so with loose tolerances the codes would differ by the solver tolerance.
+Then:
+
+- the cloud summary of every step agrees to about 1e-11 for 100 steps
+  (0.002 s); every parcel and the carrier fields `U.air`, `p`, `alpha.air`
+  and `phi.air` at 0.001 s to 1e-9;
+- OpenFOAM and VelaCFD both continue VelaCFD's 0.001 s output and agree to
+  about 1e-14 (a restart is not the continuous run: `ddt(alpha.air)` is
+  zero in its first step, in both codes);
+- the bed is chaotic (OpenFOAM's own runs with the particle density changed
+  by 1e-9 differ by 1e-5 in single parcel velocities at 0.01 s), so from
+  0.01 to 0.05 s the cloud statistics (heights along z) must stay within
+  three times OpenFOAM's scatter plus a tenth of the default floor. A
+  must-fail control (air viscosity raised by 20%) falls outside these bands
+  at every time.

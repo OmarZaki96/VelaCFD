@@ -18,6 +18,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/writer.hpp"
 
 namespace vela::lagrangian {
 
@@ -157,6 +158,13 @@ int interpolationKind(const io::Dictionary* d, const std::string& field, const s
            file + ": interpolation " + t + " of " + field + " is not supported yet (cell, cellPoint)");
 }
 
+// CdRe of the dense-suspension drag models (WenYu, ErgunWenYu,
+// PlessisMasliyah).
+VELA_HD inline scalar CdReWenYu(scalar Re) {
+    if (Re > scalar(1000)) return scalar(0.44) * Re;
+    return scalar(24) * (scalar(1) + scalar(0.15) * std::pow(Re, scalar(0.687)));
+}
+
 VELA_HD inline scalar CdReSphere(scalar Re) {
     if (Re > scalar(1000)) return scalar(0.424) * Re;
     return scalar(24) * (scalar(1) + scalar(1) / scalar(6) * std::pow(Re, scalar(2) / scalar(3)));
@@ -165,8 +173,8 @@ VELA_HD inline scalar CdReSphere(scalar Re) {
 }  // namespace
 
 KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g,
-                               std::ostream& log)
-    : name_(name), case_(c), mesh_(mesh), g_(g), log_(log) {
+                               std::ostream& log, const std::string& phase)
+    : name_(name), phase_(phase), case_(c), mesh_(mesh), g_(g), log_(log) {
     readProperties();
     failed_ = Array<label>(1);
 }
@@ -281,9 +289,21 @@ void KinematicCloud::readProperties() {
     const std::string rel = "constant/" + name_ + "Properties";
     const io::Dictionary& sol = dict.subDict("solution");
     active_ = sol.getOrDefault<bool>("active", true);
-    if (sol.getOrDefault<bool>("coupled", false))
-        io::notices().ignored(rel, "solution/coupled",
-                              "the carrier phase is not solved (uncoupled solver); the cloud sources are not kept");
+    coupled_ = sol.get<bool>("coupled");
+    if (coupled_) {
+        // sourceTerms schemes: U semiImplicit|explicit <relaxation>.
+        const io::Dictionary& sch = sol.subDict("sourceTerms").subDict("schemes");
+        for (const std::string& k : sch.keys()) {
+            if (k != "U")
+                refuse("sourceTerms", rel + ": source term scheme for " + k + " (a kinematic cloud has U only)");
+            const io::TokenList& t = sch.lookupStream(k);
+            const std::string scheme = t.empty() ? "" : io::toString(io::TokenList(t.begin(), t.begin() + 1));
+            if (scheme != "semiImplicit" && scheme != "explicit")
+                throw std::runtime_error(rel + ": sourceTerms schemes U: semiImplicit or explicit expected");
+            semiImplicitU_ = scheme == "semiImplicit";
+            sourceCoeffU_ = t.size() > 1 ? std::stod(io::toString(io::TokenList(t.begin() + 1, t.end()))) : 1.0;
+        }
+    }
     transient_ = sol.getOrDefault<bool>("transient", true);
     if (!transient_) refuse("transient", rel + ": steady-state clouds are not supported yet");
     if (sol.getOrDefault<bool>("cellValueSourceCorrection", false))
@@ -291,9 +311,10 @@ void KinematicCloud::readProperties() {
     maxCo_ = static_cast<scalar>(sol.getOrDefault<double>("maxCo", 0.3));
     {
         const io::Dictionary* is = sol.findDict("interpolationSchemes");
-        interpRho_ = interpolationKind(is, "rho", rel);
-        interpU_ = interpolationKind(is, "U", rel);
-        interpMu_ = interpolationKind(is, "mu", rel);
+        const std::string sfx = phase_.empty() ? "" : "." + phase_;
+        interpRho_ = interpolationKind(is, "rho" + sfx, rel);
+        interpU_ = interpolationKind(is, "U" + sfx, rel);
+        interpMu_ = interpolationKind(is, "mu" + sfx, rel);
         const io::Dictionary* ig = sol.findDict("integrationSchemes");
         const std::string u = ig ? ig->getOrDefault<std::string>("U", "Euler") : "Euler";
         if (u == "Euler")
@@ -308,19 +329,31 @@ void KinematicCloud::readProperties() {
         rho0_ = static_cast<scalar>(cp.get<double>("rho0"));
         rhoMin_ = static_cast<scalar>(cp.getOrDefault<double>("rhoMin", 1e-15));
         parcelTypeId_ = cp.getOrDefault<label>("parcelTypeId", -1);
-        for (const char* k : {"youngsModulus", "poissonsRatio", "alphaMax", "minParcelMass"}) cp.findEntry(k);
+        alphaMax_ = static_cast<scalar>(cp.getOrDefault<double>("alphaMax", 1.0));
+        for (const char* k : {"youngsModulus", "poissonsRatio", "minParcelMass", "constantVolume"}) cp.findEntry(k);
     }
     const io::Dictionary& sm = dict.subDict("subModels");
     {
         // particleForces: a list of names or sub-dictionaries.
         const io::Dictionary& pf = sm.subDict("particleForces");
         for (const std::string& k : pf.keys()) {
-            if (k == "sphereDrag")
-                drag_ = true;
-            else if (k == "gravity")
+            int model = 0;
+            if (k == "sphereDrag") model = 1;
+            if (k == "ErgunWenYuDrag") model = 2;
+            if (k == "WenYuDrag") model = 3;
+            if (k == "PlessisMasliyahDrag") model = 4;
+            if (model) {
+                if (dragModel_)
+                    refuse("particleForces", rel + ": more than one drag force is not supported yet");
+                dragModel_ = model;
+                if (model >= 2) alphacName_ = pf.subDict(k).get<std::string>("alphac");
+            } else if (k == "gravity") {
                 gravity_ = true;
-            else
-                refuse("particleForces", rel + ": particle force " + k + " is not supported yet (sphereDrag, gravity)");
+            } else {
+                refuse("particleForces", rel + ": particle force " + k +
+                                             " is not supported yet (sphereDrag, ErgunWenYuDrag, WenYuDrag, "
+                                             "PlessisMasliyahDrag, gravity)");
+            }
         }
     }
     auto noneModel = [&](const char* key) {
@@ -348,54 +381,95 @@ void KinematicCloud::readProperties() {
     const PolyMesh& pm = mesh_.mesh();
     const std::size_t np = pm.patches.size();
     rulesHost_.assign(np, PatchRule{});
-    patchNames_.clear();
-    for (const Patch& p : pm.patches) patchNames_.push_back(p.name);
-    stickMass_.assign(np, WriteSum{});
-    escapeMass_.assign(np, WriteSum{});
-    stickN_.assign(np, 0);
-    escapeN_.assign(np, 0);
-    const std::string pim = sm.get<std::string>("patchInteractionModel");
+    groupNames_.clear();
     for (std::size_t i = 0; i < np; ++i) {
         const std::string& t = pm.patches[i].type;
         rulesHost_[i].wall = t == "wall";
-        if (t == "empty" || t == "processor") continue;
-        if (t == "symmetry" || t == "symmetryPlane" || t == "wedge" || t.rfind("cyclic", 0) == 0) {
-            // Constraint patches: not implemented yet; refused when hit.
-            rulesHost_[i].kind = 4;
-        }
+        rulesHost_[i].constraint = t == "empty" || t == "processor" || t == "symmetry" || t == "symmetryPlane" ||
+                                   t == "wedge" || t.rfind("cyclic", 0) == 0 || t.rfind("processor", 0) == 0;
     }
+    auto interactionKind = [&](const std::string& type, const std::string& where) {
+        if (type == "rebound") return 2;
+        if (type == "stick") return 1;
+        if (type == "escape") return 0;
+        if (type == "none") return 3;
+        refuse(where, rel + ": interaction type " + type + " (rebound, stick, escape, none)");
+    };
+    const std::string pim = sm.get<std::string>("patchInteractionModel");
     if (pim == "standardWallInteraction") {
-        wallInteraction_ = true;
+        interactionModel_ = pim;
         const io::Dictionary& cd = sm.subDict("standardWallInteractionCoeffs");
-        const std::string type = cd.get<std::string>("type");
-        int kind;
+        const int kind = interactionKind(cd.get<std::string>("type"), "standardWallInteraction");
         scalar e = 1, mu = 0;
-        if (type == "rebound") {
-            kind = 2;
+        if (kind == 2) {
             e = static_cast<scalar>(cd.getOrDefault<double>("e", 1.0));
             mu = static_cast<scalar>(cd.getOrDefault<double>("mu", 0.0));
-        } else if (type == "stick") {
-            kind = 1;
-        } else if (type == "escape") {
-            kind = 0;
-        } else if (type == "none") {
-            kind = 3;
-        } else {
-            refuse("standardWallInteraction", rel + ": interaction type " + type + " (rebound, stick, escape, none)");
         }
+        // Statistics for every patch; only walls are handled.
         for (std::size_t i = 0; i < np; ++i) {
-            if (!rulesHost_[i].wall) continue;
-            rulesHost_[i].kind = kind;
-            rulesHost_[i].e = e;
-            rulesHost_[i].mu = mu;
+            groupNames_.push_back(pm.patches[i].name);
+            PatchRule& r = rulesHost_[i];
+            r.group = static_cast<int>(i);
+            if (!r.wall) continue;
+            r.handled = 1;
+            r.kind = kind;
+            r.e = e;
+            r.mu = mu;
         }
-    } else if (pim == "none") {
-        for (std::size_t i = 0; i < np; ++i)
-            if (rulesHost_[i].wall) rulesHost_[i].kind = 3;
-    } else {
-        refuse("patchInteractionModel",
-               rel + ": patch interaction model " + pim + " is not supported yet (standardWallInteraction, none)");
+    } else if (pim == "localInteraction") {
+        interactionModel_ = pim;
+        const io::Dictionary& cd = sm.subDict("localInteractionCoeffs");
+        if (cd.getOrDefault<bool>("writeFields", false))
+            refuse("writeFields", rel + ": localInteraction writeFields is not supported yet");
+        if (cd.getOrDefault<bool>("outputByInjectorId", false))
+            refuse("outputByInjectorId", rel + ": localInteraction outputByInjectorId is not supported yet");
+        const io::Entry* pe = cd.findEntry("patches");
+        if (!pe || !pe->isStream()) throw std::runtime_error(rel + ": localInteractionCoeffs patches ( ... ) expected");
+        const std::string text = io::toString(pe->stream());
+        const auto a = text.find('('), b = text.rfind(')');
+        if (a == std::string::npos || b == std::string::npos || b < a)
+            throw std::runtime_error(rel + ": localInteractionCoeffs patches ( <patch> { type ...; } ... ) expected");
+        const io::Dictionary list = io::parseDictionary(text.substr(a + 1, b - a - 1), cd.path() + "/patches");
+        // patchInteractionDataList: one entry per item, in order; a patch
+        // takes the first item that names it.
+        for (const io::Entry* e : list.entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& d = e->dict();
+            const int group = static_cast<int>(groupNames_.size());
+            groupNames_.push_back(e->keyword());
+            const int kind = interactionKind(d.get<std::string>("type"), "localInteraction");
+            scalar ev = 1, muv = 0;
+            if (kind == 2) {
+                ev = static_cast<scalar>(d.get<double>("e"));
+                muv = static_cast<scalar>(d.get<double>("mu"));
+            } else {
+                (void)d.getOrDefault<double>("e", 1.0);
+                (void)d.getOrDefault<double>("mu", 0.0);
+            }
+            bool any = false;
+            for (std::size_t i = 0; i < np; ++i) {
+                if (!e->matches(pm.patches[i].name) && pm.patches[i].name != e->keyword()) continue;
+                any = true;
+                PatchRule& r = rulesHost_[i];
+                if (r.handled) continue;
+                r.handled = 1;
+                r.kind = kind;
+                r.e = ev;
+                r.mu = muv;
+                r.group = group;
+            }
+            if (!any)
+                io::notices().approximated(rel, "localInteractionCoeffs/patches/" + e->keyword(),
+                                           "no patch matches " + e->keyword() + " (ignored, as in OpenFOAM)");
+        }
+    } else if (pim != "none") {
+        refuse("patchInteractionModel", rel + ": patch interaction model " + pim +
+                                            " is not supported yet (standardWallInteraction, localInteraction, none)");
     }
+    stickMass_.assign(groupNames_.size(), WriteSum{});
+    escapeMass_.assign(groupNames_.size(), WriteSum{});
+    stickN_.assign(groupNames_.size(), 0);
+    escapeN_.assign(groupNames_.size(), 0);
     rules_.assign(rulesHost_);
 
     // Injection.
@@ -474,6 +548,20 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
     label* keep = P.keep.data();
     if (P.fate.size() != n) P.fate.resize(n);
     label* fate = P.fate.data();
+    if (P.sysEscape.size() != n) P.sysEscape.resize(n);
+    label* sysEsc = P.sysEscape.data();
+    const bool coupled = coupled_;
+    if (coupled && P.srcN.size() != n) {
+        P.srcN.resize(n);
+        P.srcCell.resize(n * kSourceSlots);
+        P.srcU.resize(n * kSourceSlots);
+        P.srcSp.resize(n * kSourceSlots);
+    }
+    label* srcN = coupled ? P.srcN.data() : nullptr;
+    label* srcCell = coupled ? P.srcCell.data() : nullptr;
+    Vec3* srcU = coupled ? P.srcU.data() : nullptr;
+    scalar* srcSp = coupled ? P.srcSp.data() : nullptr;
+    const scalar* nPcl = P.nParticle.data();
     const scalar* L = mesh_.cellLengthScale().data();
     const PatchRule* rules = rules_.data();
     const scalar* rc = rho_->data();
@@ -483,7 +571,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
     const Vec3* up = UP_ ? UP_->data() : nullptr;
     const scalar* mp = muP_ ? muP_->data() : nullptr;
     const int iR = interpRho_, iU = interpU_, iM = interpMu_, integ = integration_;
-    const bool drag = drag_, grav = gravity_;
+    const int dragModel = dragModel_;
+    const bool grav = gravity_;
+    const scalar* alc = alphac_ ? alphac_->data() : nullptr;
     const Vec3 g = g_;
     const scalar maxCo = maxCo_, rhoMin = rhoMin_;
     const int nGD = mesh_.nGeometricD();
@@ -494,6 +584,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
     parallel_for(
         n, VELA_LAMBDA(label i) {
             fate[i] = 0;
+            sysEsc[i] = 0;
             if (!keep[i]) return;
             TrackState s = st[i];
             Vec3 Up = U[i];
@@ -501,6 +592,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
             bool isActive = active[i] != 0;
             bool keepP = true;
             bool ok = true;
+            label nSysEsc = 0;
+            int nSrc = 0;
+            const scalar np0 = nPcl[i];
             for (int iter = 0; keepP && s.stepFraction < 1 && iter < 1000000; ++iter) {
                 const scalar sfrac = s.stepFraction;
                 const Vec3 sv = trackTime * Up;
@@ -547,7 +641,27 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
                     const Vec3 dU = Up - Uc;
                     const scalar Re = rhoc * std::sqrt(dotOF(dU, dU)) * d / (muc > kRootVSmallS ? muc : kRootVSmallS);
                     scalar Sp = 0;
-                    if (drag) Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
+                    if (dragModel == 1) {
+                        Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
+                    } else if (dragModel >= 2) {
+                        const scalar ac = alc[s.cell];
+                        scalar f;
+                        if (dragModel == 2 && ac < scalar(0.8)) {
+                            f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc /
+                                (ac * (d * d));
+                        } else if (dragModel <= 3) {
+                            f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc * std::pow(ac, scalar(-2.65)) /
+                                (ac * (d * d));
+                        } else {
+                            const scalar cb = std::cbrt(scalar(1) - ac);
+                            const scalar c2 = cb * cb, q = scalar(1) - c2;
+                            const scalar A =
+                                scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
+                            const scalar B = (ac * ac) / (q * q);
+                            f = (mass / rhoP) * (A * (scalar(1) - ac) / ac + B * Re) * muc / (ac * (d * d));
+                        }
+                        Sp = Sp + f;
+                    }
                     Vec3 Su{};
                     if (grav) Su = Su + (mass * g) * (scalar(1) - rhoc / rhoP);
                     const scalar massEff = mass;
@@ -567,6 +681,21 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
                     if (gd0 == -1 && nGD < 3) Up.x = 0;
                     if (gd1 == -1 && nGD < 3) Up.y = 0;
                     if (gd2 == -1 && nGD < 3) Up.z = 0;
+                    if (coupled) {
+                        // Momentum transfer to the carrier (calc).
+                        const Vec3 deltaUcp = deltaU - ancp * dt;
+                        Vec3 dUTrans = Vec3{} - massEff * deltaUcp;
+                        if (gd0 == -1 && nGD < 3) dUTrans.x = 0;
+                        if (gd1 == -1 && nGD < 3) dUTrans.y = 0;
+                        if (gd2 == -1 && nGD < 3) dUTrans.z = 0;
+                        if (nSrc < kSourceSlots) {
+                            const label at = i * kSourceSlots + nSrc;
+                            srcCell[at] = s.cell;
+                            srcU[at] = np0 * dUTrans;
+                            srcSp[at] = np0 * (dt * Sp);
+                        }
+                        ++nSrc;
+                    }
                 }
                 age[i] += dt;
                 if (isActive && onFace(s) && keepP) {
@@ -577,24 +706,28 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
                         s.tetFace = s.face;
                         const label patch = m.facePatch[s.face - m.nInternalFaces];
                         const PatchRule r = rules[patch];
-                        if (r.kind == 4) {
-                            ok = false;  // constraint patch: not implemented
-                            break;
-                        }
-                        if (!r.wall) {
-                            // escapes (patch interaction returns false, not a wall)
-                            keepP = false;
-                            fate[i] = 1 + 3 * patch;
-                        } else if (r.kind == 0) {
+                        // KinematicParcel::hitPatch: a hit of a non-wall,
+                        // non-constraint patch counts as an escape whatever
+                        // the interaction model then does.
+                        if (!r.wall && !r.constraint) ++nSysEsc;
+                        int kind = r.handled ? r.kind : 3;
+                        if (kind == 3) {
+                            // Not handled: particle::hitFace's default.
+                            if (r.constraint) {
+                                ok = false;  // symmetry, wedge, cyclic: not implemented
+                                break;
+                            }
+                            if (!r.wall) keepP = false;
+                        } else if (kind == 0) {
                             keepP = false;
                             isActive = false;
                             Up = Vec3{};
-                            fate[i] = 1 + 3 * patch + 1;
-                        } else if (r.kind == 1) {
+                            fate[i] = 1 + 2 * r.group;
+                        } else if (kind == 1) {
                             isActive = false;
                             Up = Vec3{};
-                            fate[i] = 1 + 3 * patch + 2;
-                        } else if (r.kind == 2) {
+                            fate[i] = 1 + 2 * r.group + 1;
+                        } else {
                             const Vec3 nw = faceTriUnitNormal(m, s);
                             Vec3 Ut = Up;
                             const scalar Un = dotOF(Ut, nw);
@@ -607,40 +740,141 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
                 }
             }
             if (!ok) failed[0] = 1;
+            if (coupled) {
+                if (nSrc > kSourceSlots) failed[0] = 2;
+                srcN[i] = nSrc < kSourceSlots ? nSrc : kSourceSlots;
+            }
+            sysEsc[i] = nSysEsc;
             st[i] = s;
             U[i] = Up;
             active[i] = isActive ? 1 : 0;
             keep[i] = keepP ? 1 : 0;
         });
-    if (failed_.toHost()[0])
+    const label failCode = failed_.toHost()[0];
+    if (failCode == 2)
+        throw std::runtime_error("cloud " + name_ + ": a parcel crossed more than " + std::to_string(kSourceSlots) +
+                                 " cells in one move (VelaCFD keeps that many momentum sources per parcel); reduce "
+                                 "the time step or maxCo");
+    if (coupled) accumulateSources(P);
+    if (failCode)
         throw std::runtime_error("cloud " + name_ +
                                  ": particle tracking failed (a parcel reached a constraint patch, which is not "
                                  "supported yet, or the mesh topology is broken)");
-    // Patch interaction statistics (PatchInteractionModel and
-    // StandardWallInteraction counters).
+    // Patch interaction statistics (PatchInteractionModel escapes, and the
+    // interaction model's escape and stick counters), in parcel order.
     const auto fh = P.fate.toHost();
+    const auto eh = P.sysEscape.toHost();
     bool anyFate = false;
-    for (label f : fh) anyFate = anyFate || f != 0;
+    for (std::size_t k = 0; k < fh.size(); ++k) anyFate = anyFate || fh[k] != 0 || eh[k] != 0;
     if (anyFate) {
         const auto dh = P.d.toHost(), rh = P.rho.toHost(), nh = P.nParticle.toHost();
         for (std::size_t k = 0; k < fh.size(); ++k) {
-            if (fh[k] == 0) continue;
-            const label patch = (fh[k] - 1) / 3, kind = (fh[k] - 1) % 3;
+            if (fh[k] == 0 && eh[k] == 0) continue;
             const double dm = double(nh[k]) * rh[k] * (kPi / 6 * double(dh[k]) * dh[k] * dh[k]);
-            const auto pi = static_cast<std::size_t>(patch);
-            if (kind == 0) {
+            for (label j = 0; j < eh[k]; ++j) {
                 ++escapedParcels_;
                 escapedMass_.cur += dm;
-            } else if (kind == 1) {
-                ++escapeN_[pi];
-                escapeMass_[pi].cur += dm;
+            }
+            if (fh[k] == 0) continue;
+            const auto g = static_cast<std::size_t>((fh[k] - 1) / 2);
+            if ((fh[k] - 1) % 2 == 0) {
+                ++escapeN_[g];
+                escapeMass_[g].cur += dm;
             } else {
-                ++stickN_[pi];
-                stickMass_[pi].cur += dm;
+                ++stickN_[g];
+                stickMass_[g].cur += dm;
             }
         }
     }
 }
+
+namespace {
+
+// Entries by cell (CSR), each cell's entries in the given order.
+void cellLists(const std::vector<label>& cellOf, label nCells, std::vector<label>& off, std::vector<label>& list,
+               const std::vector<label>* entryOf = nullptr) {
+    off.assign(static_cast<std::size_t>(nCells) + 1, 0);
+    for (label c : cellOf) ++off[static_cast<std::size_t>(c) + 1];
+    for (label c = 0; c < nCells; ++c) off[static_cast<std::size_t>(c) + 1] += off[static_cast<std::size_t>(c)];
+    std::vector<label> fill(off.begin(), off.end() - 1);
+    list.assign(cellOf.size(), 0);
+    for (std::size_t k = 0; k < cellOf.size(); ++k)
+        list[static_cast<std::size_t>(fill[static_cast<std::size_t>(cellOf[k])]++)] =
+            entryOf ? (*entryOf)[k] : static_cast<label>(k);
+}
+
+}  // namespace
+
+void KinematicCloud::accumulateSources(const ParcelArrays& P) {
+    // KinematicParcel::calc adds each sub-step's source to its cell as the
+    // parcels move one after the other: per cell, in parcel order and then
+    // sub-step order.
+    const auto nh = P.srcN.toHost();
+    std::size_t total = 0;
+    for (label k : nh) total += static_cast<std::size_t>(k);
+    if (total == 0) return;
+    const auto ch = P.srcCell.toHost();
+    std::vector<label> cellOf, entry;
+    cellOf.reserve(total);
+    entry.reserve(total);
+    for (std::size_t i = 0; i < nh.size(); ++i)
+        for (label k = 0; k < nh[i]; ++k) {
+            const std::size_t at = i * kSourceSlots + static_cast<std::size_t>(k);
+            cellOf.push_back(ch[at]);
+            entry.push_back(static_cast<label>(at));
+        }
+    const label nc = mesh_.mesh().nCells;
+    std::vector<label> off, list;
+    cellLists(cellOf, nc, off, list, &entry);
+    srcOffsets_.assign(off);
+    srcList_.assign(list);
+    const label* o = srcOffsets_.data();
+    const label* l = srcList_.data();
+    const Vec3* su = P.srcU.data();
+    const scalar* sp = P.srcSp.data();
+    Vec3* ut = UTrans_.data();
+    scalar* uc = UCoeff_.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            for (label j = o[c]; j < o[c + 1]; ++j) {
+                ut[c] += su[l[j]];
+                uc[c] += sp[l[j]];
+            }
+        });
+}
+
+void KinematicCloud::theta(const Array<scalar>& V, Array<scalar>& out) const {
+    const label nc = mesh_.mesh().nCells;
+    if (out.size() != nc) out.resize(nc);
+    const label n = parcels_.size();
+    std::vector<label> off, list;
+    {
+        const auto st = parcels_.state.toHost();
+        std::vector<label> cellOf(st.size());
+        for (std::size_t k = 0; k < st.size(); ++k) cellOf[k] = st[k].cell;
+        cellLists(cellOf, nc, off, list);
+    }
+    Array<label> offD, listD;
+    offD.assign(off);
+    listD.assign(list.empty() ? std::vector<label>{0} : list);
+    const label* o = offD.data();
+    const label* l = listD.data();
+    const scalar* d = parcels_.d.data();
+    const scalar* np = n ? parcels_.nParticle.data() : nullptr;
+    const scalar* v = V.data();
+    scalar* t = out.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            scalar sum = 0;
+            for (label j = o[c]; j < o[c + 1]; ++j) {
+                const scalar dj = d[l[j]];
+                sum += np[l[j]] * (kPi / scalar(6) * (dj * dj * dj));
+            }
+            t[c] = sum / v[c];
+        });
+}
+
+std::string KinematicCloud::collisionUName() const { return collision_ ? collision_->UName() : std::string(); }
 
 void KinematicCloud::inject(double time, double deltaT) {
     if (injPositions_.empty()) return;
@@ -760,6 +994,20 @@ void KinematicCloud::inject(double time, double deltaT) {
 void KinematicCloud::evolve(double time, double deltaT) {
     if (!active_) return;
     log_ << "\nSolving " << mesh_.nGeometricD() << "-D cloud " << name_ << "\n";
+    if (coupled_) {
+        // resetSourceTerms
+        const label nc = mesh_.mesh().nCells;
+        if (UTrans_.size() != nc) {
+            UTrans_.resize(nc);
+            UCoeff_.resize(nc);
+        }
+        Vec3* ut = UTrans_.data();
+        scalar* uc = UCoeff_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) {
+            ut[c] = Vec3{0, 0, 0};
+            uc[c] = 0;
+        });
+    }
     inject(time, deltaT);
     if (!collision_) {
         // KinematicCloud::motion: Cloud::move over the whole step.
@@ -775,6 +1023,16 @@ void KinematicCloud::evolve(double time, double deltaT) {
             collision_->collide(parcels_, dt, *Ub_);
             halfStep(dt);
         }
+    }
+    if (coupled_) {
+        // scaleSources: the relaxation coefficient of the U source scheme.
+        const scalar coeff = static_cast<scalar>(sourceCoeffU_);
+        Vec3* ut = UTrans_.data();
+        scalar* uc = UCoeff_.data();
+        parallel_for(mesh_.mesh().nCells, VELA_LAMBDA(label c) {
+            ut[c] *= coeff;
+            uc[c] *= coeff;
+        });
     }
     info();
 }
@@ -857,13 +1115,14 @@ void KinematicCloud::info() const {
          << "      - mass introduced             = " << num(massInjected_) << "\n"
          << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
-    if (wallInteraction_) {
-        for (std::size_t i = 0; i < patchNames_.size(); ++i)
-            log_ << "    Parcel fate: patch (number, mass) " << patchNames_[i] << "\n"
-                 << "      - escape                      = " << escapeN_[i] << ", " << num(escapeMass_[i].total())
-                 << "\n"
-                 << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total())
-                 << "\n";
+    for (std::size_t i = 0; i < groupNames_.size(); ++i) {
+        // StandardWallInteraction and LocalInteraction word this differently.
+        if (interactionModel_ == "localInteraction")
+            log_ << "    Parcel fate: patch " << groupNames_[i] << " (number, mass)\n";
+        else
+            log_ << "    Parcel fate: patch (number, mass) " << groupNames_[i] << "\n";
+        log_ << "      - escape                      = " << escapeN_[i] << ", " << num(escapeMass_[i].total()) << "\n"
+             << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total()) << "\n";
     }
     if (colliding_) log_ << "    Rotational kinetic energy       = " << num(rke) << "\n";
     log_ << "\n";
@@ -1050,15 +1309,15 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
                << ";\n        timeStep0       " << fmt(timeStep0_, prec) << ";\n    }\n}\n\n";
         os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
            << fmt(escapedMass_.total(), prec) << ";\n";
-        if (wallInteraction_) {
+        if (!interactionModel_.empty()) {
             auto lists = [&](const char* key, auto get) {
                 os << "        " << key;
                 for (std::size_t k = std::string(key).size(); k < 16; ++k) os << ' ';
-                os << patchNames_.size() << " (";
-                for (std::size_t i = 0; i < patchNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
+                os << groupNames_.size() << " (";
+                for (std::size_t i = 0; i < groupNames_.size(); ++i) os << " 1 ( " << get(i) << " )";
                 os << " );\n";
             };
-            os << "    standardWallInteraction\n    {\n";
+            os << "    " << interactionModel_ << "\n    {\n";
             lists("nEscape", [&](std::size_t i) { return std::to_string(escapeN_[i]); });
             lists("massEscape", [&](std::size_t i) { return fmt(escapeMass_[i].total(), prec); });
             lists("nStick", [&](std::size_t i) { return std::to_string(stickN_[i]); });
@@ -1070,14 +1329,47 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
         for (auto& m : escapeMass_) m.fold();
         for (auto& m : stickMass_) m.fold();
     }
-    // Momentum coupling sources (zero: the cloud is not coupled).
-    for (const auto& [n, cls, dims, v] : {std::tuple<std::string, std::string, std::string, std::string>{
-                                              "UCoeff", "volScalarField::Internal", "[1 0 0 0 0 0 0]", "0"},
-                                          {"UTrans", "volVectorField::Internal", "[1 1 -1 0 0 0 0]", "(0 0 0)"}}) {
-        std::ofstream os(dir + "/" + name_ + ":" + n);
-        header(os, cls, time, name_ + ":" + n);
-        os << "dimensions      " << dims << ";\n\n\nvalue           uniform " << v
-           << ";\n\n\n// ************************************************************************* //\n";
+    // Momentum coupling sources of the last evolve (zero if not coupled).
+    {
+        const std::vector<Vec3> ut = UTrans_.size() ? UTrans_.toHost() : std::vector<Vec3>{};
+        const std::vector<scalar> uc = UCoeff_.size() ? UCoeff_.toHost() : std::vector<scalar>{};
+        io::WriteOptions wo;
+        wo.precision = prec;
+        auto value = [&](const double* v, std::size_t n, int nc) {
+            bool uniform = true;
+            for (std::size_t k = nc; uniform && k < n * nc; ++k) uniform = v[k] == v[k % nc];
+            std::string out;
+            if (n == 0 || uniform) {
+                out = "uniform ";
+                if (nc == 3) out += "(";
+                for (int j = 0; j < nc; ++j) {
+                    if (j) out += " ";
+                    io::appendScalar(out, n ? v[j] : 0.0, prec);
+                }
+                if (nc == 3) out += ")";
+                return out;
+            }
+            out = std::string("nonuniform List<") + (nc == 3 ? "vector" : "scalar") + "> \n";
+            io::appendScalarList(out, v, n, nc, wo);
+            return out;
+        };
+        std::vector<double> utd(ut.size() * 3), ucd(uc.begin(), uc.end());
+        for (std::size_t k = 0; k < ut.size(); ++k) {
+            utd[3 * k] = ut[k].x;
+            utd[3 * k + 1] = ut[k].y;
+            utd[3 * k + 2] = ut[k].z;
+        }
+        const std::string vals[2] = {value(ucd.data(), uc.size(), 1), value(utd.data(), ut.size(), 3)};
+        const std::tuple<std::string, std::string, std::string> fields[2] = {
+            {"UCoeff", "volScalarField::Internal", "[1 0 0 0 0 0 0]"},
+            {"UTrans", "volVectorField::Internal", "[1 1 -1 0 0 0 0]"}};
+        for (int k = 0; k < 2; ++k) {
+            const auto& [n, cls, dims] = fields[k];
+            std::ofstream os(dir + "/" + name_ + ":" + n);
+            header(os, cls, time, name_ + ":" + n);
+            os << "dimensions      " << dims << ";\n\n\nvalue           " << vals[k]
+               << ";\n\n\n// ************************************************************************* //\n";
+        }
     }
 }
 
@@ -1191,7 +1483,7 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         if (const io::Dictionary* pm = op.findDict("patchInteractionModel")) {
             escapedParcels_ = static_cast<label>(pm->getOrDefault<double>("escapedParcels", 0.0));
             escapedMass_ = WriteSum{pm->getOrDefault<double>("escapedMass", 0.0), 0.0};
-            if (const io::Dictionary* sw = pm->findDict("standardWallInteraction"); sw && wallInteraction_) {
+            if (const io::Dictionary* sw = interactionModel_.empty() ? nullptr : pm->findDict(interactionModel_)) {
                 // "N ( 1 ( v ) 1 ( v ) ... )": the values are every third
                 // token after the size, one injector per patch.
                 auto lists = [&](const char* key, auto& out) {

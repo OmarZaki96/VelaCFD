@@ -218,8 +218,7 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
     }
     maxInteractionDistance_ = coeffs.get<scalar>("maxInteractionDistance");
     (void)coeffs.getOrDefault<bool>("writeReferredParticleCloud", false);
-    if (coeffs.getOrDefault<std::string>("U", "U") != "U")
-        refuse("pairCollision", file + ": pairCollisionCoeffs U other than U is not supported yet");
+    UName_ = coeffs.getOrDefault<std::string>("U", "U");
     const std::string pairModel = coeffs.get<std::string>("pairModel");
     if (pairModel != "pairSpringSliderDashpot")
         refuse("pairModel", file + ": pair model " + pairModel + " is not supported yet (pairSpringSliderDashpot)");
@@ -241,18 +240,16 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
                                                "cohesionEnergyDensity) is not supported yet");
 
     const std::string wallModel = coeffs.get<std::string>("wallModel");
-    if (wallModel != "wallLocalSpringSliderDashpot")
-        refuse("wallModel",
-               file + ": wall model " + wallModel + " is not supported yet (wallLocalSpringSliderDashpot)");
+    if (wallModel != "wallLocalSpringSliderDashpot" && wallModel != "wallSpringSliderDashpot")
+        refuse("wallModel", file + ": wall model " + wallModel +
+                                " is not supported yet (wallSpringSliderDashpot, wallLocalSpringSliderDashpot)");
+    wallLocal_ = wallModel == "wallLocalSpringSliderDashpot";
     const io::Dictionary& wc = coeffs.subDict(wallModel + "Coeffs");
     wallCollisionResolutionSteps_ = wc.get<scalar>("collisionResolutionSteps");
     wallUseEquivalentSize_ = wc.get<bool>("useEquivalentSize");
     if (wallUseEquivalentSize_) wallVolumeFactor_ = wc.get<scalar>("volumeFactor");
-    patchMap_.assign(pm.patches.size(), -1);
-    scalar maxEstar = scalar(-1e15);
-    for (std::size_t i = 0; i < pm.patches.size(); ++i) {
-        if (pm.patches[i].type != "wall") continue;
-        const io::Dictionary& d = wc.subDict(pm.patches[i].name);
+    // The wall properties: per wall patch (local), or one set for all walls.
+    auto wallProps = [&](const io::Dictionary& d) {
         const scalar wnu = d.get<scalar>("poissonsRatio"), wE = d.get<scalar>("youngsModulus");
         WallProps w;
         w.Estar = scalar(1) / ((scalar(1) - nu * nu) / E + (scalar(1) - wnu * wnu) / wE);
@@ -262,6 +259,19 @@ PairCollision::PairCollision(const io::Dictionary& coeffs, const TrackMesh& mesh
         w.mu = d.get<scalar>("mu");
         w.cohesionEnergyDensity = d.get<scalar>("cohesionEnergyDensity");
         w.cohesion = std::abs(w.cohesionEnergyDensity) > kVSmall ? 1 : 0;
+        return w;
+    };
+    patchMap_.assign(pm.patches.size(), -1);
+    if (!wallLocal_) {
+        wallPropsHost_.push_back(wallProps(wc));
+        maxEstarIndex_ = 0;
+        for (std::size_t i = 0; i < pm.patches.size(); ++i)
+            if (pm.patches[i].type == "wall") patchMap_[i] = 0;
+    }
+    scalar maxEstar = scalar(-1e15);
+    for (std::size_t i = 0; wallLocal_ && i < pm.patches.size(); ++i) {
+        if (pm.patches[i].type != "wall") continue;
+        const WallProps w = wallProps(wc.subDict(pm.patches[i].name));
         patchMap_[i] = static_cast<label>(wallPropsHost_.size());
         if (w.Estar > maxEstar) {
             maxEstarIndex_ = static_cast<label>(wallPropsHost_.size());
@@ -510,6 +520,7 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
     const Vec3* Uw = wallU.data();
     const label* patchMap = patchMapDev_.data();
     const WallProps* wp = wallProps_.data();
+    const bool local = wallLocal_;
     const scalar Estar = Estar_, Gstar = Gstar_, alpha = alpha_, b = b_, muP = mu_;
     const scalar vf = volumeFactor_, wvf = wallVolumeFactor_, ramp = forceRampTime_;
     const bool eq = useEquivalentSize_, weq = wallUseEquivalentSize_;
@@ -700,7 +711,9 @@ void PairCollision::collide(ParcelArrays& P, scalar deltaT, const Array<Vec3>& w
                         fT = -w.mu * mag(fN) * USlip / mag(USlip);
                         tO = Vec3{0, 0, 0};
                     } else {
-                        fT = -kT * tOMag * tO / tOMag - etaT * USlip;
+                        // WallLocalSpringSliderDashpot and
+                        // WallSpringSliderDashpot round differently.
+                        fT = local ? -kT * tOMag * tO / tOMag - etaT * USlip : -kT * tO - etaT * USlip;
                     }
                     F += fT;
                     T += crossOF(r * -rHat, fT);

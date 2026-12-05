@@ -301,19 +301,22 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         pdata_ = case_.readField(setup_.pressureName, t0.name);
         p_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*ctx_, pdata_));
     }
+    const std::string UName = setup_.phase.empty() ? setup_.velocityName : "U." + setup_.phase;
+    const std::string phiName = setup_.phase.empty() ? "phi" : "phi." + setup_.phase;
     if (setup_.readU) {
-        log_ << "Reading field " << setup_.velocityName << "\n\n";
-        Udata_ = case_.readField(setup_.velocityName, t0.name);
+        log_ << "Reading field " << UName << "\n\n";
+        Udata_ = case_.readField(UName, t0.name);
         U_ = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(*ctx_, Udata_));
     } else {
         U_ = std::make_unique<fv::volVectorField>(*ctx_, "U", Vec3{}, "calculated");
     }
 
-    if (!setup_.passive || setup_.readU) log_ << "Reading/calculating face flux field phi\n\n";
-    if (case_.hasField("phi", t0.name) && setup_.readU) {
-        phi_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(*ctx_, case_.readField("phi", t0.name)));
+    if (!setup_.passive || setup_.readU) log_ << "Reading/calculating face flux field " << phiName << "\n\n";
+    if (case_.hasField(phiName, t0.name) && setup_.readU) {
+        phi_ = std::make_unique<fv::surfaceScalarField>(makeSurfaceField(*ctx_, case_.readField(phiName, t0.name)));
     } else {
         phi_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::flux(*U_));
+        phi_->setName(phiName);
     }
     // Fields that boundary conditions may look up (totalPressure reads U and
     // phi, turbulence inlet conditions read U, ...).

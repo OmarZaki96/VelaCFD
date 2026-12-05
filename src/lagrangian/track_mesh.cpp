@@ -270,33 +270,52 @@ bool TrackMesh::insideCellTets(label c, const Vec3& p) const {
             const Vec3 a = cc, b = mesh_.points[static_cast<std::size_t>(fv[base])],
                        c1 = mesh_.points[static_cast<std::size_t>(fv[fp])],
                        d = mesh_.points[static_cast<std::size_t>(fv[op])];
-            // barycentric coordinates of p (tetrahedron::pointToBarycentric)
-            const Vec3 ab = b - a, ac = c1 - a, ad = d - a, ap = p - a;
-            const double det = dotOF(ab, crossOF(ac, ad));
-            if (std::abs(det) < 1e-300) continue;
-            const double l1 = dotOF(ap, crossOF(ac, ad)) / det;
-            const double l2 = dotOF(ab, crossOF(ap, ad)) / det;
-            const double l3 = dotOF(ab, crossOF(ac, ap)) / det;
-            const double l0 = 1 - l1 - l2 - l3;
-            if (l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0) return true;
+            // OpenFOAM's tetrahedron::inside: outside only if p is more than
+            // SMALL beyond one of the four face planes (unit normals), so
+            // points on a face between two cells are inside both.
+            const auto outside = [&p](const Vec3& base, const Vec3& u, const Vec3& v) {
+                Vec3 n = scalar(0.5) * crossOF(u, v);
+                n /= static_cast<scalar>(std::sqrt(dotOF(n, n)) + 1e-300);
+                return dotOF(p - base, n) > 1e-15;
+            };
+            if (outside(b, c1 - b, d - b) || outside(c1, d - a, c1 - a) || outside(b, b - a, d - a) ||
+                outside(b, c1 - a, b - a))
+                continue;
+            return true;
         }
     }
     return false;
 }
 
 label TrackMesh::findCell(const Vec3& p) const {
+    // OpenFOAM's findCellFacePt takes the first cell of the octree leaf that
+    // contains p (leaf contents in cell order), i.e. the lowest-numbered cell
+    // whose tets contain p: a point on a face between cells goes to the lower
+    // one. Candidates: the nearest cell and the cells up to three face
+    // neighbours away (edge and corner neighbours of a point on a vertex).
     const label nearest = findNearestCell(p);
     if (nearest < 0) return -1;
-    if (insideCellTets(nearest, p)) return nearest;
+    std::vector<label> ring{nearest}, seen{nearest};
     const label ni = mesh_.nInternalFaces();
-    for (label k = cellOffsetsHost_[static_cast<std::size_t>(nearest)];
-         k < cellOffsetsHost_[static_cast<std::size_t>(nearest) + 1]; ++k) {
-        const label f = cellFacesHost_[static_cast<std::size_t>(k)];
-        if (f >= ni) continue;
-        const label o = mesh_.owner[static_cast<std::size_t>(f)];
-        const label other = o == nearest ? mesh_.neighbour[static_cast<std::size_t>(f)] : o;
-        if (insideCellTets(other, p)) return other;
+    for (int hop = 0; hop < 3; ++hop) {
+        std::vector<label> next;
+        for (const label c : ring) {
+            for (label k = cellOffsetsHost_[static_cast<std::size_t>(c)];
+                 k < cellOffsetsHost_[static_cast<std::size_t>(c) + 1]; ++k) {
+                const label f = cellFacesHost_[static_cast<std::size_t>(k)];
+                if (f >= ni) continue;
+                const label o = mesh_.owner[static_cast<std::size_t>(f)];
+                const label other = o == c ? mesh_.neighbour[static_cast<std::size_t>(f)] : o;
+                if (std::find(seen.begin(), seen.end(), other) != seen.end()) continue;
+                seen.push_back(other);
+                next.push_back(other);
+            }
+        }
+        ring = std::move(next);
     }
+    std::sort(seen.begin(), seen.end());
+    for (const label c : seen)
+        if (insideCellTets(c, p)) return c;
     // Last resort: every cell.
     for (label c = 0; c < mesh_.nCells; ++c)
         if (insideCellTets(c, p)) return c;
