@@ -1040,24 +1040,31 @@ void zeroArray(Array<T>& a, label n) {
 
 template <class T>
 const typename VolField<T>::CrankNicolson& crankNicolsonState(VolField<T>& f, scalar psi, scalar dt0) {
+    // OpenFOAM v1912 re-evaluates ddt0 on every call from the second step
+    // on (its DDt0Field keeps the time index it was created with), so a
+    // field whose equation is assembled in several outer correctors
+    // advances it once per assembly:
+    //   ddt0 = coef0 (psi0 - psi00)/dt0 - offCentre ddt0,
+    // coef0 = 1 in the second step and 1 + offCentre after it.
     auto& cn_ = f.crankNicolsonState();
     const long long timeIndex_ = f.timeIndex();
-    const label nOld_ = f.nOldTimes();
-    if (cn_.index == timeIndex_) return cn_;
-    if (cn_.steps == 0 || nOld_ < 2 || dt0 <= 0) {
+    if (cn_.index != timeIndex_) {
+        ++cn_.steps;
+        cn_.index = timeIndex_;
+    }
+    if (cn_.steps == 1 || f.nOldTimes() < 2 || dt0 <= 0) {
         zeroArray(cn_.ddt0, f.internal().size());
         zeroArray(cn_.ddt0Boundary, f.boundary().size());
         cn_.coef = 1;
         cn_.offCentre = 0;
-    } else {
-        const scalar rDt0 = scalar(1) / dt0;
-        advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), cn_.coef, cn_.offCentre, rDt0);
-        advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), cn_.coef, cn_.offCentre, rDt0);
-        cn_.coef = 1 + psi;
-        cn_.offCentre = psi;
+        return cn_;
     }
-    ++cn_.steps;
-    cn_.index = timeIndex_;
+    const scalar rDt0 = scalar(1) / dt0;
+    const scalar coef0 = cn_.steps == 2 ? scalar(1) : 1 + psi;
+    advanceDdt0(cn_.ddt0, f.oldTime(), f.oldOldTime(), coef0, psi, rDt0);
+    advanceDdt0(cn_.ddt0Boundary, f.oldTimeBoundary(), f.oldOldTimeBoundary(), coef0, psi, rDt0);
+    cn_.coef = 1 + psi;
+    cn_.offCentre = psi;
     return cn_;
 }
 

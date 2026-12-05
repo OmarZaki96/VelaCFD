@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `shallowWaterFoam`: inviscid shallow-water equations with rotation
+  (depth `h`, momentum `hU`, bed `h0`), validated against OpenFOAM v1912 on
+  the squareBump tutorial (1e-14).
 - LES model `dynamicKEqn` (dynamic one-equation model with locally computed
   Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
@@ -602,6 +605,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Crank-Nicolson `ddt` terms with several PIMPLE outer correctors: the
+  previous time derivative is now advanced on every assembly of the
+  equation, as v1912 does, not once per time step (pimpleFoam cavity with
+  three outer correctors now matches v1912 to 1e-12; it differed by 5e-4).
 - `adjustPhi` (pressure without a fixed level) now treats the outflow
   through `inletOutlet` velocity patches as adjustable, as OpenFOAM does.
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
