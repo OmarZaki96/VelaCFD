@@ -862,6 +862,36 @@ PatchFieldSpec<scalar> freestreamPressureSpec(const FvContext& ctx, label patchi
 }
 }  // namespace
 
+FluxCorrectedVelocityPatchField::FluxCorrectedVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                 const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::zeroGradient, spec, "fluxCorrectedVelocity") {
+    phiName_ = spec.dict ? word(*spec.dict, "phi", "phi") : std::string("phi");
+    if (spec.dict && spec.dict->findEntry("rho"))
+        io::refuse("fluxCorrectedVelocity", "patch " + patchName(ctx, patchi) +
+                                                ": fluxCorrectedVelocity with a mass flux (rho) is not implemented");
+}
+
+void FluxCorrectedVelocityPatchField::evaluate(const Vec3* internal, Vec3* boundary) const {
+    if (size_ == 0) return;
+    const SurfaceField<scalar>* phi = ctx_.registry().surfaceScalar(phiName_);
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_;
+    Vec3* b = boundary + bstart_;
+    if (!phi) {
+        // Before the flux exists: zero gradient.
+        parallel_for(size_, VELA_LAMBDA(label i) { b[i] = internal[m.owner[start + i]]; });
+        return;
+    }
+    const scalar* ph = phi->values().data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 n = m.Sf[f] / m.magSf[f];
+            const Vec3 u = internal[m.owner[f]];
+            b[i] = u - n * dot(n, u) + n * ph[f] / m.magSf[f];
+        });
+}
+
 FreestreamVelocityPatchField::FreestreamVelocityPatchField(const FvContext& ctx, label patchi,
                                                            const PatchFieldSpec<Vec3>& spec)
     : MixedPatchField<Vec3>(ctx, patchi, Kind::mixed, freestreamVelocitySpec(ctx, patchi, spec), "freestreamVelocity") {

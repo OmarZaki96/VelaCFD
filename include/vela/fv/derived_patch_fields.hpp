@@ -227,6 +227,19 @@ private:
     scalar area_ = 0;
 };
 
+// fluxCorrectedVelocity: zero gradient, with the normal component of the
+// face value replaced by the face flux (phi, a volumetric flux) over |Sf|:
+// U_b = U_P - n (n . U_P) + n phi_b/|Sf|. The matrix coefficients are those
+// of zero gradient.
+class FluxCorrectedVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FluxCorrectedVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void evaluate(const Vec3* internal, Vec3* boundary) const override;
+
+private:
+    std::string phiName_;
+};
+
 // freestreamVelocity: mixed condition blending continuously from fixed value
 // (freestreamValue) where the flow enters to zero gradient where it leaves,
 // by the angle between the current face velocity and the face normal:

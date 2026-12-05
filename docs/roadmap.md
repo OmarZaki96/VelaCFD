@@ -149,8 +149,13 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   phases: SchillerNaumann and segregated drag, constant virtual mass,
   Ranz-Marshall heat transfer, linear blending), validated against
   OpenFOAM on the bubbleColumn tutorial.
-- Next: `multiphaseEulerFoam`; phase turbulence, lift, wall lubrication
-  and turbulent dispersion for `twoPhaseEulerFoam`.
+- Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
+  incompressible Euler-Euler solver: eight drag models and blending,
+  virtual mass, surface tension, interface compression, contact angles,
+  MRF), validated against OpenFOAM on the bubbleColumn, damBreak4phase and
+  mixerVessel2D tutorials.
+- Next: phase turbulence, lift, wall lubrication and turbulent dispersion
+  for `twoPhaseEulerFoam`.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's

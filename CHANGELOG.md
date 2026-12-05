@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `multiphaseEulerFoam` cases (OpenFOAM v1912's N-phase incompressible
+  Euler-Euler solver): any number of phases, each with its own velocity,
+  explicit MULES with interface compression and limitSum, drag
+  (SchillerNaumann, Ergun, Gibilaro, GidaspowErgunWenYu,
+  GidaspowSchillerNaumann, SyamlalOBrien, WenYu, interface, blended),
+  virtual mass, surface tension with contact angles, MRF zones; laminar
+  phases. Validated against OpenFOAM v1912 on the bubbleColumn,
+  damBreak4phase and mixerVessel2D tutorials (~1e-8) in
+  `tests/multiphase/multiphase_euler_openfoam_validation.sh`.
+- `fluxCorrectedVelocity` boundary condition (the outlet velocity's normal
+  component set from the flux).
 - `twoPhaseEulerFoam` cases: two compressible phases, each with its own
   velocity and temperature, coupled by blended interfacial drag
   (SchillerNaumann, segregated), virtual mass (constantCoefficient) and

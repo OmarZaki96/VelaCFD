@@ -25,7 +25,7 @@ VELA_HD inline Tensor invT(const Tensor& t) {
 
 }  // namespace
 
-volVectorField reconstruct(const surfaceScalarField& ssf) {
+volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing) {
     const FvContext& ctx = ssf.context();
     const FvView v = ctx.view();
     volVectorField out(ctx, "volIntegrate(" + ssf.name() + ")", Vec3{}, "zeroGradient");
@@ -64,8 +64,14 @@ volVectorField reconstruct(const surfaceScalarField& ssf) {
             if (rx) I.xx -= 1;
             if (ry) I.yy -= 1;
             if (rz) I.zz -= 1;
-            r[c] = Vec3{I.xx * b.x + I.xy * b.y + I.xz * b.z, I.yx * b.x + I.yy * b.y + I.yz * b.z,
-                        I.zx * b.x + I.zy * b.y + I.zz * b.z};
+            if (v1912Aliasing && c % 2 == 1) {
+                const scalar x = I.xx * b.x + I.xy * b.y + I.xz * b.z;
+                const scalar y = I.yx * x + I.yy * b.y + I.yz * b.z;
+                r[c] = Vec3{x, y, I.zx * x + I.zy * y + I.zz * b.z};
+            } else {
+                r[c] = Vec3{I.xx * b.x + I.xy * b.y + I.xz * b.z, I.yx * b.x + I.yy * b.y + I.yz * b.z,
+                            I.zx * b.x + I.zy * b.y + I.zz * b.z};
+            }
         });
     out.correctBoundaryConditions();
     return out;

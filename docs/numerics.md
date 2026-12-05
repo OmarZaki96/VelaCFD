@@ -83,6 +83,8 @@ OpenFOAM v1912 unless noted:
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed).
+- `fluxCorrectedVelocity`: the zero-gradient value with its normal
+  component replaced by `phi / |Sf|` (flux named by `phi`).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; compressible forms in docs/compressible.md).
   `uniformTotalPressure` is the same with `p0` a Function1 of time.

@@ -573,3 +573,98 @@ and a one-ULP change of that density must change them.
 closed air-filled box with every interfacial model of the tutorial (bounded
 fraction, water volume kept, the column spreads, determinism) and checks
 that an unimplemented drag model is refused.
+
+## multiphaseEulerFoam cases
+
+A case whose `system/controlDict` names `application multiphaseEulerFoam;`
+runs any number of incompressible, isothermal phases, each with its own
+velocity (`src/solvers/multiphase_euler.cpp`), as OpenFOAM v1912's
+`multiphaseEulerFoam` (the solver configured in
+`constant/transportProperties`; later OpenFOAM versions replaced it) does
+on a static mesh:
+
+- **Phases.** `phases ( <name> { rho; nu; kappa; Cp; diameterModel; } ...
+  )`; the diameter is `constant` d or `isothermal` d0 (p0/p)^(1/3).
+  `kappa` and `Cp` are read and unused, as in OpenFOAM v1912 (its energy
+  equations are never solved). The phases are laminar. Fields:
+  `alpha.<phase>`, `U.<phase>`, `p_rgh` and, when present, `phi.<phase>`;
+  `p`, `alphas`, the mixture `U`, `phi` and `rho` are computed and written.
+- **Phase fractions** by explicit MULES of every phase on the mixture flux
+  and the relative fluxes `phi_i - phi_j` (`div(phi,alpha.*)` and
+  `div(phir,alpha.*,alpha.*)` schemes), with interface compression where
+  `interfaceCompression` asks for it and alpha sub-cycles
+  (`nAlphaSubCycles`); the limited corrections are made to sum to zero
+  over the phases (`limitSum`).
+- **Momentum.** One matrix per phase (no momentum predictor) with the
+  viscous stress, virtual mass (`virtualMass ( (a b) Cvm ... )`, against
+  the other phases' substantive derivatives) and, in the pressure
+  corrector, the drag of every other phase explicit in each phase's flux
+  and velocity.
+- **Pressure.** `p_rgh` from the phase-fraction-weighted fluxes, with
+  surface tension (`sigmas`) and the contact angles of
+  `alphaContactAngle` walls, as `CorrectPhi` once at the start on the
+  mixture flux; `fixedFluxPressure`, `totalPressure` and
+  `fluxCorrectedVelocity` outlets.
+- **Drag**, per pair: `SchillerNaumann`, `Ergun`, `Gibilaro`,
+  `GidaspowErgunWenYu`, `GidaspowSchillerNaumann`, `SyamlalOBrien`,
+  `WenYu`, `interface` (no drag) and `blended` (the models of a in b and b
+  in a weighted by the phase fractions), each with `residualPhaseFraction`
+  and `residualSlip`. OpenFOAM keeps the pair tables in hash tables and
+  looks the virtual-mass and drag entries up in their iteration order;
+  VelaCFD follows the same order, so a case whose pair list could be read
+  two ways is resolved as OpenFOAM resolves it.
+- **Rotating frames** (`constant/MRFProperties`): the Coriolis term
+  `alpha (1 + Cvm/rho) Omega x U` in each momentum matrix and
+  `Omega x U` in the substantive derivative, rotating walls, and the phase
+  fluxes made absolute for the pressure corrector and relative again
+  phase by phase, so that, as in OpenFOAM, the drag of a phase sees the
+  absolute flux of the phases after it and the relative flux of those
+  before it.
+- **Time step** from `maxCo` on the mixture flux (`maxAlphaCo` is not read,
+  as in OpenFOAM v1912).
+
+Refused: phase turbulence, other diameter models, nested `blended` drag,
+alpha sub-cycles together with `nOuterCorrectors > 1`, relaxation of
+`p_rgh`, ddt schemes other than Euler, fvOptions, coupled patches and
+decomposed runs.
+
+`tests/multiphase/multiphase_euler_openfoam_validation.sh <build-dir>`
+runs OpenFOAM v1912 `multiphaseEulerFoam` and `vela -strict` on its
+tutorials, with `p_rgh`, `p_rghFinal` and `pcorr` converged to 1e-17 (at
+1e-13 the light air drifts by 1e-9 in a few steps):
+
+| case | settings | t | largest difference |
+|---|---|---|---|
+| bubbleColumn | tutorial (air into water, blended drag, virtual mass) | 0.25 | L2 ~2e-7 |
+| bubbleColumnLinear | as bubbleColumn, linear momentum convection | 0.25 | ~5e-11 |
+| bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.25 | ~4e-11 |
+| damBreak4phase | water, oil, mercury and air: surface tension, compression, contact angles, adjustable deltaT, totalPressure and fluxCorrectedVelocity outlets | 0.05 | ~4e-8 |
+| mixerVessel2D | four phases stirred by a rotor in an MRF zone (rotating blade walls), with the reconstruct defect emulated (below) | 2 steps | ~6e-13 |
+
+The numbers are the largest difference of every phase's `alpha`, `U` and
+`phi`, `p_rgh` and `p` relative to their largest values; the time steps
+must be identical. The tutorial bubbleColumn uses `limitedLinearV`, whose
+limiter follows the last bits of the velocity differences: OpenFOAM's own
+velocities move by 3e-7 when the water density changes by one unit in the
+last place, so that case is held to 1e-6 in the L2 norm; the others to
+1e-7 and 1e-6 at every written time. Must-fail controls raise the water
+density by 0.1%, and each must fail. A determinism gate runs bubbleColumn
+twice with binary output and requires identical bytes, and a one-ULP
+change of that density must change them.
+
+The Debian OpenFOAM v1912 build computes `fvc::reconstruct` with the
+defective tensor-vector product described in
+[solvers.md](solvers.md#nonnewtonianicofoam) (in every odd cell the y
+component reads the new x). On Cartesian meshes the tensor is diagonal and
+nothing changes; on mixerVessel2D's mesh the phase velocities of the first
+step get spurious y components of 1e3 m/s, which the virtual mass then
+amplifies until OpenFOAM stops with a floating-point exception: the
+tutorial does not run in that build. The mixerVessel2D gate therefore runs
+VelaCFD with `VELA_EMULATE_V1912_ALIASING=1` (validation only) for the two
+steps OpenFOAM completes, and checks that the exact product, VelaCFD's
+default, gives a different result.
+
+`tests/solvers/test_multiphase_euler.cpp` collapses a water column over a
+layer of oil in a closed air-filled box (bounded fractions summing to one,
+volumes kept, the column spreads, determinism) and checks that an unknown
+drag model is refused.
