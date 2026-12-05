@@ -147,7 +147,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Mesh motion: solid-body motion of `pimpleFoam` cases done (rotating,
   linear and oscillating linear motion, sliding `cyclicAMI`); next
   `displacementLaplacian`, more motion functions, six-degree-of-freedom
-  motion, moving meshes in the other solvers and in decomposed runs,
+  motion, moving meshes in the other solvers and Laplacian motion in
+  decomposed runs (solid-body motion runs decomposed),
   adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
