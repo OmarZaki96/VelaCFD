@@ -32,11 +32,14 @@ private:
 class PBiCGStab final : public LinearSolver {
 public:
     explicit PBiCGStab(SolverControls c);
+    ~PBiCGStab() override;
     SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
 
 private:
+    void solveOnDevice(const LduMatrix& A, Span<scalar> x, scalar nf, SolverPerformance& perf);
     std::unique_ptr<Preconditioner> precon_;
     Array<scalar> r_, r0_, p_, y_, Ay_, s_, z_, t_;
+    std::unique_ptr<detail::DeviceSolveState> dev_;
 };
 
 // OpenFOAM smoothSolver: repeated smoother sweeps, residual checked every
