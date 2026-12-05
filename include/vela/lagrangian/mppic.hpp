@@ -63,9 +63,10 @@ struct AvgField {
 
 class MPPIC {
 public:
-    // cloudDict: the cloud's properties; rel: its path for messages.
+    // cloudDict: the cloud's properties; rel: its path for messages; rnd:
+    // the cloud's random numbers.
     MPPIC(const io::Dictionary& cloudDict, const TrackMesh& mesh, const std::string& rel, const std::string& cloudName,
-          const Vec3& g);
+          const Vec3& g, CloudRandom& rnd);
 
     bool implicitPacking() const { return packing_ == 2; }
     void setImplicitPackingSolver(ImplicitPackingSolver s) { implicitSolver_ = std::move(s); }
@@ -96,6 +97,9 @@ public:
     // oneByTau of a time scale model (kind 0 isotropic, 1 nonEquilibrium,
     // 2 equilibrium) into `out`, times `factor` and exponentiated if `expo`.
     void oneByTau(int kind, scalar alphaPacked, scalar a, AvgField<scalar>& out, scalar factor, bool expo) const;
+    // The implicit packing model's velocity corrections (public: device
+    // lambdas, nvcc).
+    void implicitCorrection(ParcelArrays& P, scalar deltaT);
 
 private:
     template <class T>
@@ -122,7 +126,6 @@ private:
     Array<Vec3> faceArea_;
     ImplicitPackingData ipd_;
     ImplicitPackingSolver implicitSolver_;
-    void implicitCorrection(ParcelArrays& P, scalar deltaT);
     // particleStressModel HarrisCrighton
     scalar stressAlphaPacked_ = 0, pSolid_ = 0, beta_ = 0, eps_ = 0;
     int limiting_ = 0;  // 0 noCorrectionLimiting, 1 absolute, 2 relative
@@ -133,7 +136,7 @@ private:
     scalar dampingAlphaPacked_ = 0, isotropyAlphaPacked_ = 0;
     scalar dampingA_ = 0, isotropyA_ = 0;  // the models' constant a
 
-    CloudRandom rnd_;
+    CloudRandom& rnd_;
     // Stochastic::sampleGauss keeps one sample between calls (a function
     // static in OpenFOAM, starting as "cached" with the value 0).
     bool gaussCached_ = true;

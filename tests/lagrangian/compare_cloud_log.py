@@ -40,6 +40,14 @@ def steps(path, to):
             s["KE"] = float(line.split("=")[1])
         elif line.strip().startswith("Rotational kinetic energy"):
             s["KErot"] = float(line.split("=")[1])
+        elif line.strip().startswith("Current number of parcels"):
+            s["parcels"] = float(line.split("=")[1])
+        elif line.strip().startswith("Current mass in system"):
+            s["mass"] = float(line.split("=")[1])
+        elif line.strip().startswith("- parcels added"):
+            s.setdefault("added", []).append(float(line.split("=")[1]))
+        elif line.strip().startswith("- mass introduced"):
+            s.setdefault("massIn", []).append(float(line.split("=")[1]))
     return out
 
 
@@ -71,6 +79,16 @@ def main():
         if "KE" in sa:
             scale = max(sa["KE"] + sa.get("KErot", 0.0), 1e-300)
             diffs += [abs(sa[k] - sb[k]) / scale for k in ("KE", "KErot") if k in sa]
+        if sa.get("parcels") != sb.get("parcels") or sa.get("added") != sb.get("added"):
+            sys.exit("t = %s: parcels %s vs %s, added by the injectors %s vs %s" %
+                     (t, sa.get("parcels"), sb.get("parcels"), sa.get("added"), sb.get("added")))
+        for k in ("mass",):
+            if k in sa:
+                diffs.append(abs(sa[k] - sb[k]) / max(abs(sa[k]), 1e-300))
+        if "massIn" in sa:
+            if len(sa["massIn"]) != len(sb["massIn"]):
+                sys.exit("t = %s: %d vs %d injectors" % (t, len(sa["massIn"]), len(sb["massIn"])))
+            diffs += [abs(x - y) / max(abs(x), 1e-300) for x, y in zip(sa["massIn"], sb["massIn"])]
         for d in diffs:
             if d > worst:
                 worst, where = d, t

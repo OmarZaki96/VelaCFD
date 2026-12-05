@@ -324,8 +324,8 @@ void KinematicCloud::readProperties() {
     }
     transient_ = sol.getOrDefault<bool>("transient", true);
     if (!transient_) refuse("transient", rel + ": steady-state clouds are not supported yet");
-    if (sol.getOrDefault<bool>("cellValueSourceCorrection", false))
-        refuse("cellValueSourceCorrection", rel + ": cellValueSourceCorrection is not supported yet");
+    cellValueSourceCorrection_ = coupled_ && sol.getOrDefault<bool>("cellValueSourceCorrection", false);
+    if (cellValueSourceCorrection_) cellV_.assign(mesh_.geometry().cellVolumes);
     maxCo_ = static_cast<scalar>(sol.getOrDefault<double>("maxCo", 0.3));
     {
         const io::Dictionary* is = sol.findDict("interpolationSchemes");
@@ -491,71 +491,17 @@ void KinematicCloud::readProperties() {
     escapeN_.assign(groupNames_.size(), 0);
     rules_.assign(rulesHost_);
 
-    // Injection.
+    // Injection (the models' constructors run in dictionary order and the
+    // size distributions of manualInjection draw from the cloud's random
+    // numbers there).
+    rnd_.reset(0);
     const io::Dictionary& inj = sm.subDict("injectionModels");
-    const std::vector<std::string> injectors = inj.keys();
-    if (injectors.size() > 1) refuse("injectionModels", rel + ": more than one injector is not supported yet");
-    for (const std::string& k : injectors) {
-        const io::Dictionary& d = inj.subDict(k);
-        const std::string type = d.get<std::string>("type");
-        if (type != "manualInjection")
-            refuse("injectionModels", rel + ": injection model " + type + " is not supported yet (manualInjection)");
-        injectorName_ = k;
-        SOI_ = d.get<double>("SOI");
-        minParticlesPerParcel_ = static_cast<scalar>(d.getOrDefault<double>("minParticlesPerParcel", 1.0));
-        injectorId_ = d.getOrDefault<label>("injectorID", -1);
-        massTotal_ = d.getOrDefault<double>("massTotal", 0.0);
-        const std::string basis = d.get<std::string>("parcelBasisType");
-        if (basis == "mass")
-            parcelBasis_ = 0;
-        else if (basis == "number")
-            parcelBasis_ = 1;
-        else if (basis == "fixed") {
-            parcelBasis_ = 2;
-            nParticleFixed_ = static_cast<scalar>(d.get<double>("nParticle"));
-        } else
-            refuse("parcelBasisType", rel + ": parcelBasisType " + basis);
-        injU0_ = d.get<Vec3>("U0");
-        const std::string posFile = d.get<std::string>("positionsFile");
-        injPositions_ = readVectorList(case_.constantDir() + "/" + posFile);
-        const io::Dictionary& sd = d.subDict("sizeDistribution");
-        const std::string st = sd.get<std::string>("type");
-        if (st != "fixedValue")
-            refuse("sizeDistribution", rel + ": size distribution " + st + " is not supported yet (fixedValue)");
-        const scalar dia = static_cast<scalar>(sd.subDict("fixedValueDistribution").get<double>("value"));
-        const bool ignoreOut = d.getOrDefault<bool>("ignoreOutOfBounds", false);
-        // updateMesh: the cells of the positions.
-        std::vector<Vec3> keptPos;
-        for (Vec3 p : injPositions_) {
-            label c = mesh_.findCell(p);
-            if (c < 0) {
-                const label n = mesh_.findNearestCell(p);
-                if (n >= 0) {
-                    p = p + scalar(1e-15) * (mesh_.geometry().cellCentres[static_cast<std::size_t>(n)] - p);
-                    c = mesh_.findCell(p);
-                    if (c == 0) c = -1;  // as OpenFOAM's `celli > 0` check
-                }
-            }
-            if (c < 0) {
-                if (!ignoreOut)
-                    throw std::runtime_error(rel + ": cannot find parcel injection cell for position (" +
-                                             std::to_string(p.x) + " " + std::to_string(p.y) + " " +
-                                             std::to_string(p.z) + ")");
-                continue;
-            }
-            keptPos.push_back(p);
-            injCells_.push_back(c);
-        }
-        injPositions_ = keptPos;
-        injDiameters_.assign(injPositions_.size(), dia);
-        double v = 0;
-        for (scalar x : injDiameters_) v += std::pow(static_cast<double>(x), 3);
-        volumeTotal_ = v * 3.14159265358979323846 / 6.0;
-    }
-    if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_);
+    for (const std::string& k : inj.keys()) readInjector(rel, k, inj.subDict(k));
+    if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_, rnd_);
 }
 
-void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/, bool correct) {
+void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/, bool correct,
+                          const Array<scalar>* trackTimes) {
     const label n = P.size();
     if (n == 0) return;
     const TrackMeshView m = mesh_.view();
@@ -603,186 +549,202 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     const Vec3 mid = mesh_.boundsMidpoint();
     label* failed = failed_.data();
     parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+    const scalar* tts = trackTimes ? trackTimes->data() : nullptr;
+    // cellValueSourceCorrection: one thread moves the parcels in order,
+    // adding their momentum to the cells as it goes.
+    const bool seq = coupled && cellValueSourceCorrection_ && !correct;
+    const scalar* Vc = seq ? cellV_.data() : nullptr;
+    Vec3* utS = seq ? UTrans_.data() : nullptr;
+    scalar* ucS = seq ? UCoeff_.data() : nullptr;
     parallel_for(
-        n, VELA_LAMBDA(label i) {
-            fate[i] = 0;
-            sysEsc[i] = 0;
-            if (!keep[i]) return;
-            TrackState s = st[i];
-            Vec3 Up = U[i];
-            // tpCorrectTrack: the parcel moves with (1 - stepFraction)
-            // UCorrect, the stepFraction being 0 here.
-            const Vec3 U0 = Up;
-            if (correct) Up = UCorr[i];
-            const scalar d = dP[i], rhoP = rhoPcl[i];
-            bool isActive = active[i] != 0;
-            bool keepP = true;
-            bool ok = true;
-            label nSysEsc = 0;
-            int nSrc = 0;
-            const scalar np0 = nPcl[i];
-            for (int iter = 0; keepP && s.stepFraction < 1 && iter < 1000000; ++iter) {
-                const scalar sfrac = s.stepFraction;
-                const Vec3 sv = trackTime * Up;
-                const scalar l = L[s.cell];
-                // deviationFromMeshCentre: 2-D meshes
-                Vec3 dev{};
-                if (nGD <= 2) {
-                    const Vec3 pos = position(m, s) - mid;
-                    if (gd0 == -1) dev.x = pos.x;
-                    if (gd1 == -1) dev.y = pos.y;
-                    if (gd2 == -1) dev.z = pos.z;
-                }
-                scalar f = 1 - s.stepFraction;
-                f = f < maxCo ? f : maxCo;
-                {
-                    const scalar ms = std::sqrt(dotOF(sv, sv));
-                    const scalar den = kTrackSmall * l > ms ? kTrackSmall * l : ms;
-                    const scalar lim = maxCo * l / den;
-                    f = f < lim ? f : lim;
-                }
-                if (isActive)
-                    trackToFace(m, s, f * sv - dev, f, ok);
-                else
-                    s.stepFraction += f;
-                if (!ok) break;
-                const scalar dt = (s.stepFraction - sfrac) * trackTime;
-                // The forces are switched off in the corrector moves.
-                if (!correct && dt > kRootVSmallS) {
-                    // setCellValues
-                    label tri[3];
-                    faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
-                    const Bary& y = s.y;
-                    scalar rhoc = iR == 0
-                                      ? rc[s.cell]
-                                      : ((rc[s.cell] * y.a + rp[tri[0]] * y.b) + rp[tri[1]] * y.c) + rp[tri[2]] * y.d;
-                    if (rhoc < rhoMin) rhoc = rhoMin;
-                    const Vec3 Uc = iU == 0
-                                        ? uc[s.cell]
-                                        : ((uc[s.cell] * y.a + up[tri[0]] * y.b) + up[tri[1]] * y.c) + up[tri[2]] * y.d;
-                    const scalar muc =
-                        iM == 0 ? mc[s.cell]
-                                : ((mc[s.cell] * y.a + mp[tri[0]] * y.b) + mp[tri[1]] * y.c) + mp[tri[2]] * y.d;
-                    // calc: calcVelocity
-                    const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
-                    const Vec3 dU = Up - Uc;
-                    const scalar Re = rhoc * std::sqrt(dotOF(dU, dU)) * d / (muc > kRootVSmallS ? muc : kRootVSmallS);
-                    scalar Sp = 0;
-                    if (dragModel == 1) {
-                        Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
-                    } else if (dragModel >= 2) {
-                        const scalar ac = alc[s.cell];
-                        scalar f;
-                        if (dragModel == 2 && ac < scalar(0.8)) {
-                            f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc /
-                                (ac * (d * d));
-                        } else if (dragModel <= 3) {
-                            f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc * std::pow(ac, scalar(-2.65)) /
-                                (ac * (d * d));
-                        } else {
-                            const scalar cb = std::cbrt(scalar(1) - ac);
-                            const scalar c2 = cb * cb, q = scalar(1) - c2;
-                            const scalar A =
-                                scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
-                            const scalar B = (ac * ac) / (q * q);
-                            f = (mass / rhoP) * (A * (scalar(1) - ac) / ac + B * Re) * muc / (ac * (d * d));
-                        }
-                        Sp = Sp + f;
+        seq ? 1 : n, VELA_LAMBDA(label j) {
+            for (label i = seq ? 0 : j; i < (seq ? n : j + 1); ++i) {
+                const scalar tTime = tts ? tts[i] : trackTime;
+                fate[i] = 0;
+                sysEsc[i] = 0;
+                if (!keep[i]) continue;
+                TrackState s = st[i];
+                Vec3 Up = U[i];
+                // tpCorrectTrack: the parcel moves with (1 - stepFraction)
+                // UCorrect, the stepFraction being 0 here.
+                const Vec3 U0 = Up;
+                if (correct) Up = UCorr[i];
+                const scalar d = dP[i], rhoP = rhoPcl[i];
+                bool isActive = active[i] != 0;
+                bool keepP = true;
+                bool ok = true;
+                label nSysEsc = 0;
+                int nSrc = 0;
+                const scalar np0 = nPcl[i];
+                for (int iter = 0; keepP && s.stepFraction < 1 && iter < 1000000; ++iter) {
+                    const scalar sfrac = s.stepFraction;
+                    const Vec3 sv = tTime * Up;
+                    const scalar l = L[s.cell];
+                    // deviationFromMeshCentre: 2-D meshes
+                    Vec3 dev{};
+                    if (nGD <= 2) {
+                        const Vec3 pos = position(m, s) - mid;
+                        if (gd0 == -1) dev.x = pos.x;
+                        if (gd1 == -1) dev.y = pos.y;
+                        if (gd2 == -1) dev.z = pos.z;
                     }
-                    Vec3 Su{};
-                    if (grav) Su = Su + (mass * g) * (scalar(1) - rhoc / rhoP);
-                    const scalar massEff = mass;
-                    const Vec3 acp = (Sp * Uc + Vec3{}) / massEff;
-                    const Vec3 ancp = (Su + Vec3{}) / massEff;
-                    const scalar bcp = Sp / massEff;
-                    scalar dtEff;
-                    if (integ == 0) {
-                        dtEff = dt / (1 + bcp * dt);
-                    } else {
-                        const scalar bdt = bcp * dt;
-                        dtEff = (bdt < 0 ? -bdt : bdt) > kTrackSmall ? (1 - std::exp(-bcp * dt)) / bcp : dt;
+                    scalar f = 1 - s.stepFraction;
+                    f = f < maxCo ? f : maxCo;
+                    {
+                        const scalar ms = std::sqrt(dotOF(sv, sv));
+                        const scalar den = kTrackSmall * l > ms ? kTrackSmall * l : ms;
+                        const scalar lim = maxCo * l / den;
+                        f = f < lim ? f : lim;
                     }
-                    const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
-                    Up = Up + deltaU;
-                    // constrainDirection: empty directions
-                    if (gd0 == -1 && nGD < 3) Up.x = 0;
-                    if (gd1 == -1 && nGD < 3) Up.y = 0;
-                    if (gd2 == -1 && nGD < 3) Up.z = 0;
-                    if (coupled) {
-                        // Momentum transfer to the carrier (calc).
-                        const Vec3 deltaUcp = deltaU - ancp * dt;
-                        Vec3 dUTrans = Vec3{} - massEff * deltaUcp;
-                        if (gd0 == -1 && nGD < 3) dUTrans.x = 0;
-                        if (gd1 == -1 && nGD < 3) dUTrans.y = 0;
-                        if (gd2 == -1 && nGD < 3) dUTrans.z = 0;
-                        if (nSrc < kSourceSlots) {
-                            const label at = i * kSourceSlots + nSrc;
-                            srcCell[at] = s.cell;
-                            srcU[at] = np0 * dUTrans;
-                            srcSp[at] = np0 * (dt * Sp);
-                        }
-                        ++nSrc;
-                    }
-                }
-                if (!correct) age[i] += dt;  // tpCorrectTrack restores the age
-                if (isActive && onFace(s) && keepP) {
-                    // hitFace
-                    if (onInternalFace(m, s)) {
-                        changeCell(m, s);
-                    } else if (onBoundaryFace(m, s)) {
-                        s.tetFace = s.face;
-                        const label patch = m.facePatch[s.face - m.nInternalFaces];
-                        const PatchRule r = rules[patch];
-                        // KinematicParcel::hitPatch: a hit of a non-wall,
-                        // non-constraint patch counts as an escape whatever
-                        // the interaction model then does.
-                        if (!r.wall && !r.constraint) ++nSysEsc;
-                        int kind = r.handled ? r.kind : 3;
-                        if (kind == 3) {
-                            // Not handled: particle::hitFace's default.
-                            if (r.constraint) {
-                                ok = false;  // symmetry, wedge, cyclic: not implemented
-                                break;
+                    if (isActive)
+                        trackToFace(m, s, f * sv - dev, f, ok);
+                    else
+                        s.stepFraction += f;
+                    if (!ok) break;
+                    const scalar dt = (s.stepFraction - sfrac) * tTime;
+                    // The forces are switched off in the corrector moves.
+                    if (!correct && dt > kRootVSmallS) {
+                        // setCellValues
+                        label tri[3];
+                        faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
+                        const Bary& y = s.y;
+                        scalar rhoc =
+                            iR == 0 ? rc[s.cell]
+                                    : ((rc[s.cell] * y.a + rp[tri[0]] * y.b) + rp[tri[1]] * y.c) + rp[tri[2]] * y.d;
+                        if (rhoc < rhoMin) rhoc = rhoMin;
+                        Vec3 Uc = iU == 0
+                                      ? uc[s.cell]
+                                      : ((uc[s.cell] * y.a + up[tri[0]] * y.b) + up[tri[1]] * y.c) + up[tri[2]] * y.d;
+                        const scalar muc =
+                            iM == 0 ? mc[s.cell]
+                                    : ((mc[s.cell] * y.a + mp[tri[0]] * y.b) + mp[tri[1]] * y.c) + mp[tri[2]] * y.d;
+                        // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
+                        if (seq) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
+                        // calc: calcVelocity
+                        const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
+                        const Vec3 dU = Up - Uc;
+                        const scalar Re =
+                            rhoc * std::sqrt(dotOF(dU, dU)) * d / (muc > kRootVSmallS ? muc : kRootVSmallS);
+                        scalar Sp = 0;
+                        if (dragModel == 1) {
+                            Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
+                        } else if (dragModel >= 2) {
+                            const scalar ac = alc[s.cell];
+                            scalar f;
+                            if (dragModel == 2 && ac < scalar(0.8)) {
+                                f = (mass / rhoP) * (scalar(150) * (scalar(1) - ac) / ac + scalar(1.75) * Re) * muc /
+                                    (ac * (d * d));
+                            } else if (dragModel <= 3) {
+                                f = (mass / rhoP) * scalar(0.75) * CdReWenYu(ac * Re) * muc *
+                                    std::pow(ac, scalar(-2.65)) / (ac * (d * d));
+                            } else {
+                                const scalar cb = std::cbrt(scalar(1) - ac);
+                                const scalar c2 = cb * cb, q = scalar(1) - c2;
+                                const scalar A =
+                                    scalar(26.8) * (ac * ac * ac) / (c2 * (scalar(1) - cb) * (q * q) + scalar(1e-15));
+                                const scalar B = (ac * ac) / (q * q);
+                                f = (mass / rhoP) * (A * (scalar(1) - ac) / ac + B * Re) * muc / (ac * (d * d));
                             }
-                            if (!r.wall) keepP = false;
-                        } else if (kind == 0) {
-                            keepP = false;
-                            isActive = false;
-                            Up = Vec3{};
-                            fate[i] = 1 + 2 * r.group;
-                        } else if (kind == 1) {
-                            isActive = false;
-                            Up = Vec3{};
-                            fate[i] = 1 + 2 * r.group + 1;
+                            Sp = Sp + f;
+                        }
+                        Vec3 Su{};
+                        if (grav) Su = Su + (mass * g) * (scalar(1) - rhoc / rhoP);
+                        const scalar massEff = mass;
+                        const Vec3 acp = (Sp * Uc + Vec3{}) / massEff;
+                        const Vec3 ancp = (Su + Vec3{}) / massEff;
+                        const scalar bcp = Sp / massEff;
+                        scalar dtEff;
+                        if (integ == 0) {
+                            dtEff = dt / (1 + bcp * dt);
                         } else {
-                            const Vec3 nw = faceTriUnitNormal(m, s);
-                            Vec3 Ut = Up;
-                            const scalar Un = dotOF(Ut, nw);
-                            const Vec3 Utan = Ut - Un * nw;
-                            if (Un > 0) Ut = Ut - (scalar(1) + r.e) * Un * nw;
-                            Ut = Ut - r.mu * Utan;
-                            Up = Ut;
+                            const scalar bdt = bcp * dt;
+                            dtEff = (bdt < 0 ? -bdt : bdt) > kTrackSmall ? (1 - std::exp(-bcp * dt)) / bcp : dt;
+                        }
+                        const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
+                        Up = Up + deltaU;
+                        // constrainDirection: empty directions
+                        if (gd0 == -1 && nGD < 3) Up.x = 0;
+                        if (gd1 == -1 && nGD < 3) Up.y = 0;
+                        if (gd2 == -1 && nGD < 3) Up.z = 0;
+                        if (coupled) {
+                            // Momentum transfer to the carrier (calc).
+                            const Vec3 deltaUcp = deltaU - ancp * dt;
+                            Vec3 dUTrans = Vec3{} - massEff * deltaUcp;
+                            if (gd0 == -1 && nGD < 3) dUTrans.x = 0;
+                            if (gd1 == -1 && nGD < 3) dUTrans.y = 0;
+                            if (gd2 == -1 && nGD < 3) dUTrans.z = 0;
+                            if (seq) {
+                                utS[s.cell] += np0 * dUTrans;
+                                ucS[s.cell] += np0 * (dt * Sp);
+                            } else if (nSrc < kSourceSlots) {
+                                const label at = i * kSourceSlots + nSrc;
+                                srcCell[at] = s.cell;
+                                srcU[at] = np0 * dUTrans;
+                                srcSp[at] = np0 * (dt * Sp);
+                            }
+                            ++nSrc;
+                        }
+                    }
+                    if (!correct) age[i] += dt;  // tpCorrectTrack restores the age
+                    if (isActive && onFace(s) && keepP) {
+                        // hitFace
+                        if (onInternalFace(m, s)) {
+                            changeCell(m, s);
+                        } else if (onBoundaryFace(m, s)) {
+                            s.tetFace = s.face;
+                            const label patch = m.facePatch[s.face - m.nInternalFaces];
+                            const PatchRule r = rules[patch];
+                            // KinematicParcel::hitPatch: a hit of a non-wall,
+                            // non-constraint patch counts as an escape whatever
+                            // the interaction model then does.
+                            if (!r.wall && !r.constraint) ++nSysEsc;
+                            int kind = r.handled ? r.kind : 3;
+                            if (kind == 3) {
+                                // Not handled: particle::hitFace's default.
+                                if (r.constraint) {
+                                    ok = false;  // symmetry, wedge, cyclic: not implemented
+                                    break;
+                                }
+                                if (!r.wall) keepP = false;
+                            } else if (kind == 0) {
+                                keepP = false;
+                                isActive = false;
+                                Up = Vec3{};
+                                fate[i] = 1 + 2 * r.group;
+                            } else if (kind == 1) {
+                                isActive = false;
+                                Up = Vec3{};
+                                fate[i] = 1 + 2 * r.group + 1;
+                            } else {
+                                const Vec3 nw = faceTriUnitNormal(m, s);
+                                Vec3 Ut = Up;
+                                const scalar Un = dotOF(Ut, nw);
+                                const Vec3 Utan = Ut - Un * nw;
+                                if (Un > 0) Ut = Ut - (scalar(1) + r.e) * Un * nw;
+                                Ut = Ut - r.mu * Utan;
+                                Up = Ut;
+                            }
                         }
                     }
                 }
+                if (!ok) failed[0] = 1;
+                if (coupled) {
+                    if (!seq && nSrc > kSourceSlots) failed[0] = 2;
+                    srcN[i] = seq ? 0 : (nSrc < kSourceSlots ? nSrc : kSourceSlots);
+                }
+                sysEsc[i] = nSysEsc;
+                st[i] = s;
+                U[i] = correct ? U0 + s.stepFraction * UCorr[i] : Up;
+                active[i] = isActive ? 1 : 0;
+                keep[i] = keepP ? 1 : 0;
             }
-            if (!ok) failed[0] = 1;
-            if (coupled) {
-                if (nSrc > kSourceSlots) failed[0] = 2;
-                srcN[i] = nSrc < kSourceSlots ? nSrc : kSourceSlots;
-            }
-            sysEsc[i] = nSysEsc;
-            st[i] = s;
-            U[i] = correct ? U0 + s.stepFraction * UCorr[i] : Up;
-            active[i] = isActive ? 1 : 0;
-            keep[i] = keepP ? 1 : 0;
         });
     const label failCode = failed_.toHost()[0];
     if (failCode == 2)
         throw std::runtime_error("cloud " + name_ + ": a parcel crossed more than " + std::to_string(kSourceSlots) +
                                  " cells in one move (VelaCFD keeps that many momentum sources per parcel); reduce "
                                  "the time step or maxCo");
-    if (coupled) accumulateSources(P);
+    if (coupled && !seq) accumulateSources(P);
     if (failCode)
         throw std::runtime_error("cloud " + name_ +
                                  ": particle tracking failed (a parcel reached a constraint patch, which is not "
@@ -903,119 +865,413 @@ void KinematicCloud::theta(const Array<scalar>& V, Array<scalar>& out) const {
 
 std::string KinematicCloud::collisionUName() const { return collision_ ? collision_->UName() : std::string(); }
 
-void KinematicCloud::inject(double time, double deltaT) {
-    if (injPositions_.empty()) return;
-    // prepareForNextTimeStep
-    label newParcels = 0;
-    double newVolumeFraction = 0;
-    bool valid = false;
-    if (time < SOI_) {
-        timeStep0_ = time;
+namespace {
+
+struct D3 {
+    double x = 0, y = 0, z = 0;
+};
+D3 d3(const Vec3& v) { return D3{double(v.x), double(v.y), double(v.z)}; }
+D3 operator+(D3 a, D3 b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+D3 operator-(D3 a, D3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+D3 operator*(double s, D3 a) { return {s * a.x, s * a.y, s * a.z}; }
+double dot(D3 a, D3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+D3 cross(D3 a, D3 b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double mag(D3 a) { return std::sqrt(dot(a, a)); }
+// triangle::areaNormal
+D3 triAreaNormal(D3 a, D3 b, D3 c) { return 0.5 * cross(b - a, c - a); }
+
+// face::areaNormal (a triangle directly, otherwise the triangles to the
+// vertex average, which comes last).
+D3 faceAreaNormal(const std::vector<D3>& p) {
+    const std::size_t n = p.size();
+    if (n == 3) return triAreaNormal(p[0], p[1], p[2]);
+    D3 c;
+    for (const D3& q : p) c = c + q;
+    c = D3{c.x / double(n), c.y / double(n), c.z / double(n)};
+    D3 s;
+    for (std::size_t i = 0; i < n; ++i) s = s + triAreaNormal(p[i], p[(i + 1) % n], c);
+    return s;
+}
+
+// face::triangles (SPLITTRIANGLE) for triangles and quadrilaterals: a quad
+// is split from its most concave (largest internal angle) vertex.
+// Returns positions into the face's vertex list, three per triangle.
+std::vector<int> faceTriangles(const std::vector<D3>& p) {
+    const int n = static_cast<int>(p.size());
+    if (n == 3) return {0, 1, 2};
+    std::vector<D3> e(static_cast<std::size_t>(n));
+    for (int i = 0; i < n; ++i) {
+        const D3 v = p[static_cast<std::size_t>((i + 1) % n)] - p[static_cast<std::size_t>(i)];
+        const double m = mag(v) + 1e-300;
+        e[static_cast<std::size_t>(i)] = D3{v.x / m, v.y / m, v.z / m};
+    }
+    const D3 nrm = faceAreaNormal(p);
+    int start = 0;
+    double maxAngle = -1e300;
+    for (int i = 0; i < n; ++i) {
+        const D3 l = e[static_cast<std::size_t>((i + n - 1) % n)], r = e[static_cast<std::size_t>(i)];
+        const D3 en = cross(r, l);
+        const double c = dot(l, r);
+        const double ang = std::acos(std::max(-1.0, std::min(1.0, c)));
+        const double angle = dot(en, nrm) > 0 ? 3.14159265358979323846 + ang : 3.14159265358979323846 - ang;
+        if (angle > maxAngle) {
+            maxAngle = angle;
+            start = i;
+        }
+    }
+    const int next = (start + 1) % n, split = (next + 1) % n;
+    return {start, next, split, split, (split + 1) % n, start};
+}
+
+}  // namespace
+
+void KinematicCloud::readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d) {
+    Injector in;
+    in.name = key;
+    const std::string type = d.get<std::string>("type");
+    if (type == "manualInjection")
+        in.type = 0;
+    else if (type == "patchInjection")
+        in.type = 1;
+    else
+        refuse("injectionModels",
+               rel + ": injection model " + type + " is not supported yet (manualInjection, patchInjection)");
+    in.SOI = d.get<double>("SOI");
+    in.minParticlesPerParcel = d.getOrDefault<double>("minParticlesPerParcel", 1.0);
+    in.injectorId = d.getOrDefault<label>("injectorID", -1);
+    in.massTotal = d.getOrDefault<double>("massTotal", 0.0);
+    const std::string basis = d.get<std::string>("parcelBasisType");
+    if (basis == "mass")
+        in.parcelBasis = 0;
+    else if (basis == "number")
+        in.parcelBasis = 1;
+    else if (basis == "fixed") {
+        in.parcelBasis = 2;
+        in.nParticleFixed = d.get<double>("nParticle");
+    } else
+        refuse("parcelBasisType", rel + ": parcelBasisType " + basis);
+    in.U0 = d.get<Vec3>("U0");
+    const io::Dictionary& sd = d.subDict("sizeDistribution");
+    const std::string st = sd.get<std::string>("type");
+    if (st == "fixedValue") {
+        in.sizeDist = 0;
+        in.dValue = sd.subDict("fixedValueDistribution").get<double>("value");
+    } else if (st == "normal") {
+        in.sizeDist = 1;
+        const io::Dictionary& nd = sd.subDict("normalDistribution");
+        in.expectation = nd.get<double>("expectation");
+        in.variance = nd.get<double>("variance");
+        in.minValue = nd.get<double>("minValue");
+        in.maxValue = nd.get<double>("maxValue");
+        if (in.minValue < 0 || in.maxValue < in.minValue)
+            throw std::runtime_error(rel + ": " + key + ": normal size distribution needs 0 <= minValue <= maxValue");
     } else {
-        const double t0 = timeStep0_ - SOI_, t1 = time - SOI_;
-        newParcels = (0.0 >= t0 && 0.0 < t1) ? static_cast<label>(injPositions_.size()) : 0;
-        newVolumeFraction = ((0.0 >= t0 && 0.0 < t1) ? volumeTotal_ : 0.0) / (volumeTotal_ + 1e-150);
+        refuse("sizeDistribution", rel + ": size distribution " + st + " is not supported yet (fixedValue, normal)");
     }
-    if (time >= SOI_) {
-        if (newVolumeFraction > 0) {
-            if (newParcels > 0) {
-                timeStep0_ = time;
-                valid = true;
+    if (in.type == 0) {
+        in.positions = readVectorList(case_.constantDir() + "/" + d.get<std::string>("positionsFile"));
+        const bool ignoreOut = d.getOrDefault<bool>("ignoreOutOfBounds", false);
+        // updateMesh: the cells of the positions.
+        std::vector<Vec3> keptPos;
+        for (Vec3 p : in.positions) {
+            label c = mesh_.findCell(p);
+            if (c < 0) {
+                const label n = mesh_.findNearestCell(p);
+                if (n >= 0) {
+                    p = p + scalar(1e-15) * (mesh_.geometry().cellCentres[static_cast<std::size_t>(n)] - p);
+                    c = mesh_.findCell(p);
+                    if (c == 0) c = -1;  // as OpenFOAM's `celli > 0` check
+                }
             }
+            if (c < 0) {
+                if (!ignoreOut)
+                    throw std::runtime_error(rel + ": cannot find parcel injection cell for position (" +
+                                             std::to_string(p.x) + " " + std::to_string(p.y) + " " +
+                                             std::to_string(p.z) + ")");
+                continue;
+            }
+            keptPos.push_back(p);
+            in.cells.push_back(c);
+        }
+        in.positions = keptPos;
+        // The constructor samples one diameter per position.
+        double v = 0;
+        for (std::size_t k = 0; k < in.positions.size(); ++k) {
+            in.diameters.push_back(sampleSize(in));
+            v += std::pow(in.diameters.back(), 3);
+        }
+        in.volumeTotal = v * 3.14159265358979323846 / 6.0;
+    } else {
+        in.duration = d.get<double>("duration");
+        in.parcelsPerSecond = d.get<double>("parcelsPerSecond");
+        // flowRateProfile: constant only.
+        const io::TokenList& fr = d.lookupStream("flowRateProfile");
+        std::vector<std::string> w;
+        for (const io::Token& t : fr) w.push_back(io::toString(io::TokenList{t}));
+        if (w.size() == 1)
+            in.flowRate = std::stod(w[0]);
+        else if (w.size() == 2 && w[0] == "constant")
+            in.flowRate = std::stod(w[1]);
+        else
+            refuse("flowRateProfile", rel + ": " + key + ": flowRateProfile other than constant is not supported yet");
+        const std::string patch = d.get<std::string>("patch");
+        const PolyMesh& pm = mesh_.mesh();
+        const Patch* pp = nullptr;
+        for (const Patch& q : pm.patches)
+            if (q.name == patch) pp = &q;
+        if (!pp) throw std::runtime_error(rel + ": " + key + ": no patch " + patch);
+        // patchInjectionBase::updateMesh: the patch faces' triangles and
+        // their cumulative areas (starting with 0).
+        in.triCumulative.push_back(0.0);
+        for (label f = 0; f < pp->size; ++f) {
+            const label gf = pp->start + f;
+            const label* fv = pm.face(gf);
+            std::vector<D3> pts;
+            for (label k = 0; k < pm.faceSize(gf); ++k) pts.push_back(d3(pm.points[static_cast<std::size_t>(fv[k])]));
+            if (pts.size() > 4)
+                refuse("patch", rel + ": " + key + ": patch " + patch +
+                                    " has faces with more than four vertices (not supported yet)");
+            const std::vector<int> tri = faceTriangles(pts);
+            for (std::size_t t = 0; t < tri.size(); t += 3) {
+                in.triToFace.push_back(f);
+                for (int j = 0; j < 3; ++j) in.triPts.push_back(fv[tri[t + static_cast<std::size_t>(j)]]);
+                in.triCumulative.push_back(mag(
+                    faceAreaNormal({pts[static_cast<std::size_t>(tri[t])], pts[static_cast<std::size_t>(tri[t + 1])],
+                                    pts[static_cast<std::size_t>(tri[t + 2])]})));
+            }
+            in.cellOwners.push_back(pm.owner[static_cast<std::size_t>(gf)]);
+        }
+        for (std::size_t i = 1; i < in.triCumulative.size(); ++i) in.triCumulative[i] += in.triCumulative[i - 1];
+        std::vector<double> magSf;
+        for (label f = 0; f < pp->size; ++f) {
+            const D3 a = d3(mesh_.geometry().faceAreas[static_cast<std::size_t>(pp->start + f)]);
+            magSf.push_back(mag(a));
+        }
+        for (double m : magSf) in.patchArea += m;
+        for (label f = 0; f < pp->size; ++f) {
+            const D3 a = d3(mesh_.geometry().faceAreas[static_cast<std::size_t>(pp->start + f)]);
+            const double m = magSf[static_cast<std::size_t>(f)];
+            const D3 nrm{a.x / m, a.y / m, a.z / m};
+            in.patchNormal.push_back(
+                Vec3{static_cast<scalar>(nrm.x), static_cast<scalar>(nrm.y), static_cast<scalar>(nrm.z)});
+        }
+        in.volumeTotal = in.flowRate * in.duration;
+    }
+    injectors_.push_back(std::move(in));
+}
+
+double KinematicCloud::sampleSize(const Injector& in) {
+    if (in.sizeDist == 0) return in.dValue;
+    // distributionModels::normal::sample: a truncated normal through an
+    // approximate inverse error function (a = 0.147).
+    const double a = std::erf((in.minValue - in.expectation) / in.variance);
+    const double b = std::erf((in.maxValue - in.expectation) / in.variance);
+    const double y = rnd_.sample01() * (b - a) + a;
+    constexpr double ka = 0.147;
+    const double k = 2.0 / (3.14159265358979323846 * ka) + 0.5 * std::log(1.0 - y * y);
+    const double h = std::log(1.0 - y * y) / ka;
+    double x = std::sqrt(-k + std::sqrt(k * k - h));
+    if (y < 0.0) x *= -1.0;
+    x = x * in.variance + in.expectation;
+    return std::min(std::max(x, in.minValue), in.maxValue);
+}
+
+void KinematicCloud::inject(double time, double deltaT) {
+    // InjectionModelList::inject: each model in turn creates its parcels
+    // one after the other (the random numbers are drawn here, on the host,
+    // in OpenFOAM's order), each parcel then moves over its own Lagrangian
+    // time step. The moves draw no random numbers, so all new parcels are
+    // placed and moved together afterwards, in creation order.
+    const double pi = 3.14159265358979323846;
+    const label nGD = mesh_.nGeometricD();
+    const int* gD = mesh_.geometricD();
+    const Vec3 mid = mesh_.boundsMidpoint();
+    HostParcels hn;
+    std::vector<Vec3> pos;
+    std::vector<scalar> lagDt, sf0;
+    std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
+    for (std::size_t ii = 0; ii < injectors_.size(); ++ii) {
+        Injector& in = injectors_[ii];
+        // prepareForNextTimeStep
+        label newParcels = 0;
+        double newVolumeFraction = 0;
+        bool valid = false;
+        if (time < in.SOI) {
+            in.timeStep0 = time;
         } else {
-            timeStep0_ = time;
-        }
-    }
-    label added = 0;
-    double massAdded = 0;
-    if (valid) {
-        const double trackTime = deltaT;
-        // ManualInjection::timeEnd() is ROOTVSMALL (an absolute time).
-        const double dur = std::max(0.0, std::min(trackTime, std::min(time - SOI_, 1e-150 - time0_)));
-        const double pad = std::max(0.0, SOI_ - time0_);
-        HostParcels hn;
-        std::vector<scalar> lagDt, sf0;
-        // Placement: track from the cell centre to the position
-        // (particle::locate), on the device below.
-        for (label k = 0; k < newParcels; ++k) {
-            const double timeInj = time0_ + pad + dur * k / newParcels;
-            const double dt = time - timeInj;
-            TrackState s;
-            s.cell = injCells_[static_cast<std::size_t>(k)];
-            s.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
-            s.tetFace =
-                mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(s.cell)])];
-            s.tetPt = 1;
-            s.face = -1;
-            s.stepFraction = 0;
-            const scalar dk = injDiameters_[static_cast<std::size_t>(k)];
-            scalar npart = nParticleFixed_;
-            if (parcelBasis_ == 0) {
-                const scalar vp = kPi / scalar(6) * (dk * dk * dk);
-                npart = static_cast<scalar>((newVolumeFraction * massTotal_ / rho0_) / (newParcels * vp));
-            } else if (parcelBasis_ == 1) {
-                npart = static_cast<scalar>(massTotal_ / (rho0_ * volumeTotal_));
+            const double t0 = in.timeStep0 - in.SOI, t1 = time - in.SOI;
+            double volume = 0;
+            if (in.type == 0) {
+                // ManualInjection: everything at SOI
+                newParcels = (0.0 >= t0 && 0.0 < t1) ? static_cast<label>(in.positions.size()) : 0;
+                volume = (0.0 >= t0 && 0.0 < t1) ? in.volumeTotal : 0.0;
+            } else if (t0 >= 0.0 && t0 < in.duration) {
+                // PatchInjection: parcelsPerSecond, one more with the
+                // probability of the remainder
+                const double nParcels = (t1 - t0) * in.parcelsPerSecond;
+                const double rndPos = 0.0 + rnd_.sample01() * (1.0 - 0.0);
+                newParcels = static_cast<label>(std::floor(nParcels));
+                if (newParcels > 0 && nParcels - double(newParcels) > rndPos) ++newParcels;
+                volume = in.flowRate * (t1 - t0);
             }
-            pushNewParcel(hn, s, injU0_, dk, rho0_, npart, nextOrigId_++, parcelTypeId_);
-            lagDt.push_back(static_cast<scalar>(dt));
-            sf0.push_back(static_cast<scalar>((deltaT - dt) / deltaT));
+            newVolumeFraction = volume / (in.volumeTotal + 1e-150);
+            if (newVolumeFraction > 0) {
+                if (newParcels > 0) {
+                    in.timeStep0 = time;
+                    valid = true;
+                }
+            } else {
+                in.timeStep0 = time;
+            }
         }
-        // locate: track(position - position(), 0) from the cell centre.
-        {
-            Array<TrackState> S(hn.state);
-            std::vector<Vec3> pos(injPositions_.begin(), injPositions_.begin() + newParcels);
-            Array<Vec3> X(pos);
-            TrackState* ps = S.data();
-            const Vec3* px = X.data();
-            const TrackMeshView mv = mesh_.view();
-            label* failed = failed_.data();
-            parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
-            parallel_for(
-                newParcels, VELA_LAMBDA(label i) {
-                    TrackState s = ps[i];
-                    bool ok = true;
-                    track(mv, s, px[i] - position(mv, s), 0, ok);
-                    if (!ok || onFace(s)) failed[0] = 1;
-                    ps[i] = s;
-                });
-            if (failed_.toHost()[0])
-                throw std::runtime_error("cloud " + name_ +
-                                         ": an injection position could not be reached from its cell centre "
-                                         "(a position outside the mesh is not supported yet)");
-            hn.state = S.toHost();
+        double delayed = 0, massAdded = 0;
+        label added = 0;
+        if (valid) {
+            const double timeEnd = in.type == 0 ? 1e-150 : in.SOI + in.duration;
+            const double dur = std::max(0.0, std::min(deltaT, std::min(time - in.SOI, timeEnd - in.time0)));
+            const double pad = std::max(0.0, in.SOI - in.time0);
+            for (label k = 0; k < newParcels; ++k) {
+                const double timeInj = in.time0 + pad + dur * k / newParcels;
+                Vec3 p;
+                label cell;
+                if (in.type == 0) {
+                    p = in.positions[static_cast<std::size_t>(k)];
+                    cell = in.cells[static_cast<std::size_t>(k)];
+                } else {
+                    // patchInjectionBase::setPositionAndCell
+                    const double areaFraction = 0.0 + rnd_.sample01() * (in.patchArea - 0.0);
+                    if (areaFraction >= in.triCumulative.back()) continue;  // "another processor's" area
+                    std::size_t tri = 0;
+                    for (std::size_t i = in.triCumulative.size(); i-- > 0;)
+                        if (areaFraction > in.triCumulative[i] + 0.0) {
+                            tri = i;
+                            break;
+                        }
+                    const auto facei = static_cast<std::size_t>(in.triToFace[tri]);
+                    cell = in.cellOwners[facei];
+                    const PolyMesh& pm = mesh_.mesh();
+                    const D3 A = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri])]);
+                    const D3 B = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 1])]);
+                    const D3 C = d3(pm.points[static_cast<std::size_t>(in.triPts[3 * tri + 2])]);
+                    // barycentric2D01(sample01(), sample01()): GCC evaluates
+                    // the arguments right to left.
+                    double t = rnd_.sample01();
+                    double s = rnd_.sample01();
+                    if (s + t > 1) {
+                        s = 1 - s;
+                        t = 1 - t;
+                    }
+                    const double b0 = 1 - s - t;
+                    const D3 pf = (b0 * A + s * B) + t * C;
+                    const double a = 0.1 + rnd_.sample01() * (0.5 - 0.1);
+                    const D3 pc = d3(mesh_.geometry().cellCentres[static_cast<std::size_t>(cell)]);
+                    const D3 n = d3(in.patchNormal[facei]);
+                    const D3 dd = std::abs(dot(pf - pc, n)) * n;
+                    const D3 q = pf - a * dd;
+                    p = Vec3{static_cast<scalar>(q.x), static_cast<scalar>(q.y), static_cast<scalar>(q.z)};
+                    if (!mesh_.insideCellTets(cell, p)) {
+                        cell = mesh_.findCell(p);
+                        if (cell < 0)
+                            throw std::runtime_error(
+                                "cloud " + name_ + ": injector " + in.name +
+                                ": a patch injection point is in no cell's tets (OpenFOAM then picks a random "
+                                "point in the face's cell, which is not supported yet)");
+                    }
+                }
+                // constrainToMeshCentre (2-D)
+                if (nGD <= 2) {
+                    if (gD[0] == -1) p.x = mid.x;
+                    if (gD[1] == -1) p.y = mid.y;
+                    if (gD[2] == -1) p.z = mid.z;
+                }
+                const double dt = time - timeInj;
+                const double dk = in.type == 0 ? in.diameters[static_cast<std::size_t>(k)] : sampleSize(in);
+                const double rhoP = rho0_;
+                Vec3 U = in.U0;
+                if (nGD < 3) {
+                    if (gD[0] == -1) U.x = 0;
+                    if (gD[1] == -1) U.y = 0;
+                    if (gD[2] == -1) U.z = 0;
+                }
+                // setNumberOfParticles
+                const double vp = pi / 6.0 * (dk * dk * dk);
+                double npart = in.nParticleFixed;
+                if (in.parcelBasis == 0)
+                    npart = (newVolumeFraction * (in.massTotal / rhoP) + in.delayedVolume) / (newParcels * vp);
+                else if (in.parcelBasis == 1)
+                    npart = in.massTotal / (rhoP * in.volumeTotal);
+                const label oid = nextOrigId_++;
+                const scalar npS = static_cast<scalar>(npart);
+                if (npS < static_cast<scalar>(in.minParticlesPerParcel)) {
+                    delayed += double(npS) * (pi / 6.0 * (dk * dk * dk));
+                    continue;
+                }
+                ++added;
+                massAdded += double(npS) * (rhoP * vp);
+                TrackState st;
+                st.cell = cell;
+                st.y = Bary{scalar(1) - 3 * kTrackSmall, kTrackSmall, kTrackSmall, kTrackSmall};
+                st.tetFace =
+                    mesh_.cellFaces()[static_cast<std::size_t>(mesh_.cellOffsets()[static_cast<std::size_t>(cell)])];
+                st.tetPt = 1;
+                st.face = -1;
+                st.stepFraction = 0;
+                pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
+                pos.push_back(p);
+                lagDt.push_back(static_cast<scalar>(dt));
+                // checkParcelProperties: stepFraction = (carrierDt - lagrangianDt)/carrierDt
+                sf0.push_back(static_cast<scalar>((deltaT - dt) / deltaT));
+                fromInjector.push_back(static_cast<label>(ii));
+            }
         }
-        // checkParcelProperties: stepFraction = (carrierDt - lagrangianDt)/carrierDt
+        in.delayedVolume = delayed;
+        injAdded[ii] = added;
+        in.parcelsAddedTotal += added;
+        in.massInjected += massAdded;
+        in.time0 = time;
+        ++in.nInjections;
+    }
+    const label nNew = static_cast<label>(hn.size());
+    if (nNew > 0) {
+        // particle(mesh, position, celli): locate, tracking from the cell
+        // centre to the position.
+        Array<TrackState> S(hn.state);
+        Array<Vec3> X(pos);
+        TrackState* ps = S.data();
+        const Vec3* px = X.data();
+        const TrackMeshView mv = mesh_.view();
+        label* failed = failed_.data();
+        parallel_for(1, VELA_LAMBDA(label) { failed[0] = 0; });
+        parallel_for(
+            nNew, VELA_LAMBDA(label i) {
+                TrackState s = ps[i];
+                bool ok = true;
+                track(mv, s, px[i] - position(mv, s), 0, ok);
+                if (!ok || onFace(s)) failed[0] = 1;
+                ps[i] = s;
+            });
+        if (failed_.toHost()[0])
+            throw std::runtime_error("cloud " + name_ +
+                                     ": an injection position could not be reached from its cell centre "
+                                     "(a position outside the mesh is not supported yet)");
+        hn.state = S.toHost();
         for (std::size_t k = 0; k < hn.size(); ++k) hn.state[k].stepFraction = sf0[k];
-        // minParticlesPerParcel: parcels with fewer particles are not added.
-        HostParcels kept;
-        for (std::size_t k = 0; k < hn.size(); ++k) {
-            if (hn.nParticle[k] < minParticlesPerParcel_) continue;
-            ++added;
-            massAdded += hn.nParticle[k] * (hn.rho[k] * (kPi / 6 * (hn.d[k] * hn.d[k] * hn.d[k])));
-            kept.append(hn, k);
-        }
         ParcelArrays np;
-        np.upload(kept);
-        // Each parcel moves over its own Lagrangian time step (all equal for
-        // manualInjection, whose parcels share the injection time).
-        if (kept.size() > 0) move(np, lagDt[0], true);
-        // Append the kept ones (typeId = injector id).
+        np.upload(hn);
+        Array<scalar> tt(lagDt);
+        move(np, 0, true, false, &tt);
+        // Kept parcels join the cloud (typeId = injector id).
         const HostParcels moved = np.download();
         const auto kp = np.keep.toHost();
         HostParcels all = parcels_.download();
-        for (std::size_t k = 0; k < moved.size(); ++k) {
-            if (!kp[k]) continue;
-            all.append(moved, k);
-            all.typeId.back() = injectorId_;
-        }
+        for (std::size_t k = 0; k < moved.size(); ++k)
+            if (kp[k]) all.append(moved, k);
         parcels_.upload(all);
     }
-    if (added > 0)
-        log_ << "\nCloud: " << name_ << " injector: " << injectorName_ << "\n    Added " << added << " new parcels\n\n";
-    parcelsAddedTotal_ += added;
-    massInjected_ += massAdded;
-    time0_ = time;
-    ++nInjections_;
+    for (std::size_t ii = 0; ii < injectors_.size(); ++ii)
+        if (injAdded[ii] > 0)
+            log_ << "\nCloud: " << name_ << " injector: " << injectors_[ii].name << "\n    Added " << injAdded[ii]
+                 << " new parcels\n\n";
 }
 
 void KinematicCloud::evolve(double time, double deltaT) {
@@ -1159,11 +1415,12 @@ void KinematicCloud::info() const {
          << "    Linear momentum                 = " << vec(mom) << "\n"
          << "   |Linear momentum|                = " << num(magMom) << "\n"
          << "    Linear kinetic energy           = " << num(ke) << "\n"
-         << "    Average particle per parcel     = " << num(nP.empty() ? 0.0 : nSum / double(nP.size())) << "\n"
-         << "    Injector " << injectorName_ << ":\n"
-         << "      - parcels added               = " << parcelsAddedTotal_ << "\n"
-         << "      - mass introduced             = " << num(massInjected_) << "\n"
-         << "    Parcel fate: system (number, mass)\n"
+         << "    Average particle per parcel     = " << num(nP.empty() ? 0.0 : nSum / double(nP.size())) << "\n";
+    for (const Injector& in : injectors_)
+        log_ << "    Injector " << in.name << ":\n"
+             << "      - parcels added               = " << in.parcelsAddedTotal << "\n"
+             << "      - mass introduced             = " << num(in.massInjected) << "\n";
+    log_ << "    Parcel fate: system (number, mass)\n"
          << "      - escape                      = " << escapedParcels_ << ", " << num(escapedMass_.total()) << "\n";
     for (std::size_t i = 0; i < groupNames_.size(); ++i) {
         // StandardWallInteraction and LocalInteraction word this differently.
@@ -1384,11 +1641,17 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     {
         std::ofstream os(udir + "/" + name_ + "OutputProperties");
         header(os, "dictionary", uloc, name_ + "OutputProperties");
-        if (!injectorName_.empty())
-            os << "injectionModel\n{\n    " << injectorName_ << "\n    {\n        volumeTotal     "
-               << fmt(volumeTotal_, prec) << ";\n        massInjected    " << fmt(massInjected_, prec)
-               << ";\n        nInjections     " << nInjections_ << ";\n        parcelsAddedTotal " << parcelsAddedTotal_
-               << ";\n        timeStep0       " << fmt(timeStep0_, prec) << ";\n    }\n}\n\n";
+        if (!injectors_.empty()) {
+            os << "injectionModel\n{\n";
+            for (std::size_t k = 0; k < injectors_.size(); ++k) {
+                const Injector& in = injectors_[k];
+                os << "    " << in.name << "\n    {\n        volumeTotal     " << fmt(in.volumeTotal, prec)
+                   << ";\n        massInjected    " << fmt(in.massInjected, prec) << ";\n        nInjections     "
+                   << in.nInjections << ";\n        parcelsAddedTotal " << in.parcelsAddedTotal
+                   << ";\n        timeStep0       " << fmt(in.timeStep0, prec) << ";\n    }\n";
+            }
+            os << "}\n\n";
+        }
         os << "patchInteractionModel\n{\n    escapedParcels  " << escapedParcels_ << ";\n    escapedMass     "
            << fmt(escapedMass_.total(), prec) << ";\n";
         if (!interactionModel_.empty()) {
@@ -1456,6 +1719,12 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
 }
 
 void KinematicCloud::readRestart(const std::string& timeDir) {
+    // The injection models start their time0 at the start time.
+    try {
+        const double t0 = std::stod(std::filesystem::path(timeDir).filename().string());
+        for (Injector& in : injectors_) in.time0 = t0;
+    } catch (const std::exception&) {
+    }
     const std::string dir = timeDir + "/lagrangian/" + name_;
     if (!std::filesystem::exists(dir + "/coordinates")) {
         if (std::filesystem::exists(dir + "/positions"))
@@ -1555,13 +1824,14 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     if (std::filesystem::exists(udir + "/" + name_ + "OutputProperties")) {
         const io::Dictionary op = io::readDictionary(udir + "/" + name_ + "OutputProperties", po);
         if (const io::Dictionary* im = op.findDict("injectionModel"))
-            if (const io::Dictionary* m = im->findDict(injectorName_)) {
-                volumeTotal_ = m->getOrDefault<double>("volumeTotal", volumeTotal_);
-                massInjected_ = m->getOrDefault<double>("massInjected", 0.0);
-                nInjections_ = static_cast<label>(m->getOrDefault<double>("nInjections", 0.0));
-                parcelsAddedTotal_ = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
-                timeStep0_ = m->getOrDefault<double>("timeStep0", 0.0);
-            }
+            for (Injector& in : injectors_)
+                if (const io::Dictionary* m = im->findDict(in.name)) {
+                    in.volumeTotal = m->getOrDefault<double>("volumeTotal", in.volumeTotal);
+                    in.massInjected = m->getOrDefault<double>("massInjected", 0.0);
+                    in.nInjections = static_cast<label>(m->getOrDefault<double>("nInjections", 0.0));
+                    in.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
+                    in.timeStep0 = m->getOrDefault<double>("timeStep0", 0.0);
+                }
         if (const io::Dictionary* pm = op.findDict("patchInteractionModel")) {
             escapedParcels_ = static_cast<label>(pm->getOrDefault<double>("escapedParcels", 0.0));
             escapedMass_ = WriteSum{pm->getOrDefault<double>("escapedMass", 0.0), 0.0};

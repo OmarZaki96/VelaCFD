@@ -34,6 +34,14 @@
 #                a restart from VelaCFD's 0.125 s output in both codes (the
 #                packing equation's old volume fraction restarts from zero in
 #                both)
+#   injection    the column with two patchInjection models added on its top
+#                (normal and fixed sizes, one starting late) and
+#                cellValueSourceCorrection on: the injectors draw from the
+#                cloud's random stream in OpenFOAM's order and the parcels
+#                move one after the other, so this too is exact for 1250
+#                steps (summary, parcel counts and masses per injector,
+#                every parcel and the carrier at 0.25 s), and on restart
+#                from VelaCFD's 0.125 s output
 #   statistical  at 0.05 ... 0.25 s, bulk statistics of the cloud (heights
 #                along z) within 3x OpenFOAM's own scatter (two more
 #                OpenFOAM runs with the particle density changed by 1e-9)
@@ -121,6 +129,61 @@ mk vela 0.25 0.05
 mk vela_control 0.25 0.05
 mk of_col 0.25 0.125 column
 mk vela_col 0.25 0.125 column
+# The column with two patch injectors and cellValueSourceCorrection.
+rm -rf "${WORK:?}/colinj"
+cp -r "$WORK/column" "$WORK/colinj"
+edit "$WORK/colinj/constant/kinematicCloudProperties" \
+    "s.replace('cellValueSourceCorrection off;', 'cellValueSourceCorrection on;')"
+python3 - "$WORK/colinj/constant/kinematicCloudProperties" <<'PY'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+def injector(name, U0, nParticle, rate, size, soi):
+    return f"""
+        {name}
+        {{
+            type            patchInjection;
+            parcelBasisType fixed;
+            patch           top;
+            U0              {U0};
+            nParticle       {nParticle};
+            parcelsPerSecond {rate};
+            sizeDistribution
+            {{
+{size}
+            }}
+            flowRateProfile constant 1;
+            massTotal       0;
+            SOI             {soi};
+            duration        0.5;
+        }}
+"""
+normal = """                type        normal;
+                normalDistribution
+                {
+                    expectation 300e-6;
+                    variance    25e-6;
+                    minValue    250e-6;
+                    maxValue    350e-6;
+                }"""
+fixed = """                type        fixedValue;
+                fixedValueDistribution
+                {
+                    value   0.0002;
+                }"""
+extra = injector("model2", "(0 0 -0.2)", 40, 21234.5, normal, 0.001) + \
+    injector("model3", "(0.01 0 -0.1)", 25, 7777, fixed, 0)
+key = "    injectionModels\n    {\n"
+i = s.index(key) + len(key)
+depth, j = 1, i
+while depth:  # the end of injectionModels
+    depth += {"{": 1, "}": -1}.get(s[j], 0)
+    j += 1
+s = s[:j - 1] + extra.lstrip("\n").replace("        model2", "\n        model2", 1) + "    " + s[j - 1:]
+open(p, "w").write(s)
+PY
+mk of_inj 0.25 0.125 colinj
+mk vela_inj 0.25 0.125 colinj
 edit "$WORK/of_up/constant/kinematicCloudProperties" "re.sub(r'rho0(\s+)2526;', r'rho0\g<1>2526.0000025;', s)"
 edit "$WORK/of_down/constant/kinematicCloudProperties" "re.sub(r'rho0(\s+)2526;', r'rho0\g<1>2525.9999975;', s)"
 edit "$WORK/vela_control/constant/transportProperties" "re.sub(r'\nnu(\s+)1.568e-05;', r'\nnu\g<1>1.8816e-05;', s)"
@@ -128,13 +191,13 @@ edit "$WORK/vela_control/constant/transportProperties" "re.sub(r'\nnu(\s+)1.568e
 # OpenFOAM runs in parallel, then VelaCFD's (two at a time, two threads
 # each, so the CPU backend's threads are not oversubscribed).
 pids=()
-for c in of_exact of of_up of_down of_col; do
+for c in of_exact of of_up of_down of_col of_inj; do
     (cd "$WORK/$c" && MPPICFoam > log.of 2>&1) &
     pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || { echo "OpenFOAM failed"; tail "$WORK"/of*/log.of; exit 1; }; done
 export OMP_NUM_THREADS=${OMP_NUM_THREADS:-2}
-for c in vela_exact vela_col; do
+for c in vela_exact vela_col vela_inj; do
     "$BUILD/vela" -strict -case "$WORK/$c" > "$WORK/$c/log.vela" 2>&1 ||
         { echo "vela failed"; tail -20 "$WORK/$c/log.vela"; exit 1; }
 done
@@ -185,6 +248,25 @@ done
 "$BUILD/vela" -strict -case "$WORK/vela_col_restart" > "$WORK/vela_col_restart/log.vela" 2>&1 ||
     { echo "vela restart failed"; tail -20 "$WORK/vela_col_restart/log.vela"; exit 1; }
 python3 "$HERE/compare_cloud_log.py" "$WORK/of_col_restart/log.of" "$WORK/vela_col_restart/log.vela" \
+    --min-steps 625 || fail=1
+
+echo "-- patch injection: cloud summary of every step to 0.25 s, every parcel and the carrier at 0.25 s"
+python3 "$HERE/compare_cloud_log.py" "$WORK/of_inj/log.of" "$WORK/vela_inj/log.vela" --min-steps 1250 || fail=1
+python3 "$HERE/compare_cloud.py" "$WORK/of_inj/0.25/lagrangian/kinematicCloud" \
+    "$WORK/vela_inj/0.25/lagrangian/kinematicCloud" 1e-9 || fail=1
+python3 "$SOLVERS/compare_fields.py" "$WORK/vela_inj/0.25" "$WORK/of_inj/0.25" 1e-9 U.air p alpha.air phi.air || fail=1
+echo "-- patch injection restart: OpenFOAM and VelaCFD continue VelaCFD's 0.125 s output to 0.25 s"
+for c in of_inj_restart vela_inj_restart; do
+    rm -rf "${WORK:?}/${c:?}"
+    mkdir "$WORK/$c"
+    cp -r "$WORK/vela_inj/0" "$WORK/vela_inj/0.125" "$WORK/vela_inj/constant" "$WORK/vela_inj/system" "$WORK/$c/"
+    edit "$WORK/$c/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
+done
+(cd "$WORK/of_inj_restart" && MPPICFoam > log.of 2>&1) ||
+    { echo "OpenFOAM restart failed"; tail "$WORK/of_inj_restart/log.of"; exit 1; }
+"$BUILD/vela" -strict -case "$WORK/vela_inj_restart" > "$WORK/vela_inj_restart/log.vela" 2>&1 ||
+    { echo "vela restart failed"; tail -20 "$WORK/vela_inj_restart/log.vela"; exit 1; }
+python3 "$HERE/compare_cloud_log.py" "$WORK/of_inj_restart/log.of" "$WORK/vela_inj_restart/log.vela" \
     --min-steps 625 || fail=1
 
 for t in $STATS; do

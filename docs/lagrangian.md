@@ -12,7 +12,7 @@ summary and patch statistics are copied back to the host.
 |---|---|---|
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar continuous phase); validated on the Goldschmidt tutorial |
-| `velaMPPIC`, `vela` | `MPPICFoam` | done for manual injection (laminar continuous phase); validated on the Goldschmidt and column tutorials |
+| `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors |
 | | `sprayFoam` | planned, after the reacting solvers |
 
 ```bash
@@ -40,10 +40,20 @@ moves through it. Supported:
 - `particleForces`: `sphereDrag` (implicit), the dense-suspension drag
   models `WenYuDrag`, `ErgunWenYuDrag` and `PlessisMasliyahDrag` (with the
   carrier volume fraction `alphac` of DPMFoam), and `gravity`;
-- `injectionModels`: one `manualInjection` with a `fixedValue` size,
-  `parcelBasisType fixed`, `number` or `mass`; parcels are placed with
-  `particle::locate` from their cell centre, and move over their share of
-  the injection step first, as in OpenFOAM;
+- `injectionModels`: any number of `manualInjection` (a positions file)
+  and `patchInjection` (random points on a patch: `parcelsPerSecond`,
+  `duration`, a `constant` `flowRateProfile`, patches of triangles and
+  quadrilaterals) models, with `fixedValue` or `normal` sizes and
+  `parcelBasisType fixed`, `number` or `mass`. The models run in
+  dictionary order and draw from the cloud's random numbers (OpenFOAM's
+  generator, seed 0, on the host, in OpenFOAM's order). Parcels are placed
+  with `particle::locate` from their cell centre and move over their share
+  of the injection step first, each with its own time, as in OpenFOAM;
+- `solution cellValueSourceCorrection on` (coupled clouds): the carrier
+  velocity a parcel sees includes the momentum the parcels before it gave
+  its cell this step. That makes the parcels' moves depend on each other
+  in order, so with it on VelaCFD moves them one after the other in a
+  single device thread (exact, but not parallel);
 - `patchInteractionModel`: `standardWallInteraction` (`rebound` with `e`
   and `mu`, `stick`, `escape`, `none`), `localInteraction` (the same per
   patch, patches matched by name or regular expression) or `none`; parcels
@@ -70,7 +80,7 @@ point constraints: on symmetry and symmetryPlane patches a point value is
 replaced by the mean of itself and its mirror image, and the points on the
 edges between those and other patches take the combined constraint.
 
-Refused by name (`unsupported [...]`): steady clouds, `cellValueSourceCorrection`,
+Refused by name (`unsupported [...]`): steady clouds,
 other forces, injection models, size distributions and interaction models,
 `cloudFunctions`, other collision models, clouds that reach
 wedge or cyclic patches, cellPoint interpolation of `U` on meshes
@@ -167,8 +177,12 @@ them, as OpenFOAM v1912's `MPPICCloud::motion` does:
 
 Parcels write `UCorrect` and read it back on restart. Refused: the
 `Lun` and `exponential` particle stress models, the explicit packing model
-with `basic` averaging, steady clouds and injection models other than
-`manualInjection` (`patchInjection` is next).
+with `basic` averaging and steady clouds.
+
+The MPPICFoam `injectionChannel` tutorial cannot serve as a reference: in
+OpenFOAM v1912 its carrier diverges within three steps even with no
+parcels and any time step. Patch injection is validated instead on the
+column tutorial with two `patchInjection` models added (below).
 
 ## Validation
 
@@ -242,7 +256,7 @@ Then:
   at every time.
 
 `tests/lagrangian/mppic_validation.sh <build-dir>` runs MPPICFoam on two
-tutorials, with the same tightened solvers:
+tutorials and one variant, with the same tightened solvers:
 
 - Goldschmidt (explicit packing, stochastic isotropy, dual averaging,
   `PlessisMasliyahDrag`): the cloud summary of every step agrees to about
@@ -259,4 +273,14 @@ tutorials, with the same tightened solvers:
 - column (implicit packing with gravity and limiting, stochastic
   isotropy): exact for 1250 steps (every parcel at 0.25 s to about 1e-13,
   the carrier fields to 1e-9), and a restart of both codes from VelaCFD's
-  0.125 s output.
+  0.125 s output;
+- the column with two `patchInjection` models added on its top patch (one
+  with `normal` sizes starting at 0.001 s, one with fixed sizes) and
+  `cellValueSourceCorrection on`: about 7000 parcels injected by 0.25 s,
+  exact for 1250 steps (summary, parcel counts and the mass of each
+  injector to about 1e-12, every parcel at 0.25 s to about 1e-12, the
+  carrier fields to 1e-12), and on restart from VelaCFD's 0.125 s output.
+  The injectors' modest particle counts keep the packing equation
+  solvable: with ten times more mass the cloud packs past `alphaPacked`
+  near the top, the volume-fraction equation stops converging in both
+  codes (1000 iterations) and the two unconverged solutions part.

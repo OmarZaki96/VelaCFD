@@ -155,10 +155,13 @@ case-setup utilities that cases commonly call (`setFields` is done).
   validated on the Goldschmidt tutorial.
 - `MPPICFoam` cases (dual and basic averaging, explicit and implicit
   packing, relaxation damping, stochastic isotropy with OpenFOAM's random
-  stream): done for manual injection; validated on the Goldschmidt and
+  stream): done; validated on the Goldschmidt and
   column tutorials.
-- Next: `patchInjection` (MPPICFoam cyclone and injectionChannel), then
-  `sprayFoam` after the reacting solvers.
+- `patchInjection`, several injectors, `normal` sizes and
+  `cellValueSourceCorrection`: done, validated on the MPPICFoam column with
+  two patch injectors added.
+- Next: the MPPICFoam cyclone (snappyHexMesh mesh), then `sprayFoam` after
+  the reacting solvers.
 
 ## Release cadence
 

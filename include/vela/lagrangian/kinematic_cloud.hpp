@@ -12,7 +12,8 @@
 //     analytical integration of the velocity;
 //   - carrier values at the parcel from the cell (`cell`) or the tet
 //     (`cellPoint`, with point values from the cells) interpolation;
-//   - injection: manualInjection (positions file, fixed sizes);
+//   - injection: manualInjection (positions file), patchInjection (random
+//     points on a patch); fixedValue or normal size distributions;
 //   - walls: standardWallInteraction (rebound, stick, escape); parcels
 //     reaching other patches escape.
 // Everything that would change the result and is not implemented is refused
@@ -168,16 +169,20 @@ public:
     // Moves every parcel (KinematicParcel::move); public for nvcc lambdas.
     // correct: MPPICParcel's tpCorrectTrack (forces off, the parcels move
     // with UCorrect, which is then added to their velocity).
-    void move(ParcelArrays& p, scalar trackTime, bool injection, bool correct = false);
-
-private:
-    void readProperties();
+    // trackTimes: each parcel's own track time (injected parcels), instead
+    // of trackTime.
+    void move(ParcelArrays& p, scalar trackTime, bool injection, bool correct = false,
+              const Array<scalar>* trackTimes = nullptr);
+    // Steps of evolve; public because they hold device lambdas (nvcc).
     void inject(double time, double deltaT);
     void halfStep(scalar dt);
     void linearTrack(scalar dt, bool correct = false);
+    void accumulateSources(const ParcelArrays& p);
+
+private:
+    void readProperties();
     void mppicMotion(scalar dt);
     void info() const;
-    void accumulateSources(const ParcelArrays& p);
 
     std::string name_, phase_;
     const io::Case& case_;
@@ -204,8 +209,6 @@ private:
     // constantProperties
     scalar rho0_ = 0, rhoMin_ = scalar(1e-15);
     label parcelTypeId_ = -1;
-    scalar minParticlesPerParcel_ = 1;
-    label injectorId_ = -1;
     // forces
     int dragModel_ = 0;  // 0 none, 1 sphereDrag, 2 ErgunWenYuDrag, 3 WenYuDrag, 4 PlessisMasliyahDrag
     bool gravity_ = false;
@@ -221,17 +224,43 @@ private:
     mutable std::vector<WriteSum> stickMass_, escapeMass_;
     std::vector<label> stickN_, escapeN_;
 
-    // manualInjection
-    std::string injectorName_;
-    std::vector<Vec3> injPositions_;
-    std::vector<label> injCells_;
-    std::vector<scalar> injDiameters_;
-    Vec3 injU0_;
-    double SOI_ = 0, time0_ = 0, timeStep0_ = 0, massTotal_ = 0, volumeTotal_ = 0;
-    scalar nParticleFixed_ = 1;
-    int parcelBasis_ = 2;  // 0 mass, 1 number, 2 fixed
-    label parcelsAddedTotal_ = 0, nInjections_ = 0;
-    double massInjected_ = 0;
+    // Injection models (InjectionModelList), in dictionary order.
+    struct Injector {
+        std::string name;
+        int type = 0;  // 0 manualInjection, 1 patchInjection
+        double SOI = 0, time0 = 0, timeStep0 = 0, massTotal = 0, volumeTotal = 0, delayedVolume = 0;
+        double nParticleFixed = 1, minParticlesPerParcel = 1;
+        int parcelBasis = 2;  // 0 mass, 1 number, 2 fixed
+        label injectorId = -1;
+        Vec3 U0;
+        label parcelsAddedTotal = 0, nInjections = 0;
+        double massInjected = 0;
+        // sizeDistribution: 0 fixedValue, 1 normal (expectation, variance
+        // (the standard deviation, as OpenFOAM uses it), min, max)
+        int sizeDist = 0;
+        double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0;
+        // manualInjection: positions, their cells and diameters
+        std::vector<Vec3> positions;
+        std::vector<label> cells;
+        std::vector<double> diameters;
+        // patchInjection: patchInjectionBase's triangulated patch, a
+        // constant flowRateProfile
+        double duration = 0, parcelsPerSecond = 0, flowRate = 1, patchArea = 0;
+        std::vector<label> triPts, triToFace, cellOwners;
+        std::vector<double> triCumulative;
+        std::vector<Vec3> patchNormal;
+    };
+    void readInjector(const std::string& rel, const std::string& key, const io::Dictionary& d);
+    double sampleSize(const Injector& in);
+    std::vector<Injector> injectors_;
+    // The cloud's random numbers (KinematicCloud::rndGen, seed 0): the
+    // injection and MPPIC isotropy models draw from it.
+    CloudRandom rnd_;
+    // solution cellValueSourceCorrection: the carrier velocity a parcel sees
+    // includes the momentum the parcels before it gave the cell, so the
+    // parcels move one after the other (in order, one device thread).
+    bool cellValueSourceCorrection_ = false;
+    Array<scalar> cellV_;
     label escapedParcels_ = 0;  // through non-wall patches
     mutable WriteSum escapedMass_;
     label nextOrigId_ = 0;

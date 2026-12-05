@@ -32,3 +32,8 @@
 - Fields are named by their file, as OpenFOAM does, not by the header's
   `object` entry (the MPPICFoam column tutorial's `0/U.air` says
   `object U`).
+- Particle injection: any number of injectors, `patchInjection` (random
+  points on a patch), `normal` size distributions, and the
+  `cellValueSourceCorrection` option of coupled clouds. Matches OpenFOAM
+  v1912 exactly on the MPPICFoam column tutorial with two patch injectors
+  added (in `tests/lagrangian/mppic_validation.sh`).

@@ -90,8 +90,8 @@ int timeScaleKind(const io::Dictionary& d, const std::string& rel, scalar& alpha
 }  // namespace
 
 MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::string& rel, const std::string& cloudName,
-             const Vec3& g)
-    : mesh_(mesh), g_(g) {
+             const Vec3& g, CloudRandom& rnd)
+    : mesh_(mesh), g_(g), rnd_(rnd) {
     const io::Dictionary& sol = dict.subDict("solution");
     const std::string am = sol.get<std::string>("averagingMethod");
     if (am == "dual")
@@ -228,9 +228,7 @@ MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::strin
         faceArea_.assign(fa);
         // The constructor's alpha (theta of the cloud before its parcels are
         // read) is the first step's old level: zero.
-        alphaOld_.resize(pmesh.nCells);
-        scalar* ao = alphaOld_.data();
-        parallel_for(pmesh.nCells, VELA_LAMBDA(label c) { ao[c] = 0; });
+        alphaOld_.assign(std::vector<scalar>(static_cast<std::size_t>(pmesh.nCells), scalar(0)));
     }
     for (AvgField<scalar>* f : {&volume_, &radius_, &rhoAvg_, &uSqr_, &frequency_, &mass_, &weight_, &work_, &work2_})
         allocate(*f);
