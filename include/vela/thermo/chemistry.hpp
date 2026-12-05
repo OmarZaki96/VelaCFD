@@ -128,7 +128,6 @@ public:
 
 private:
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
-    const fv::FvContext& ctx_;
     const FluidThermo& thermo_;
     ChemistrySettings settings_;
     label nCells_ = 0;

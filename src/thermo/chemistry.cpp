@@ -1120,7 +1120,7 @@ void workSizes(const ChemistrySettings& s, int n, label& nScalar, label& nInt) {
 }  // namespace
 
 Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings)
-    : ctx_(ctx), thermo_(thermo), settings_(settings) {
+    : thermo_(thermo), settings_(settings) {
     const ThermoSettings& ts = thermo.settings();
     if (ts.mixture != "reactingMixture")
         io::refuse("thermophysicalProperties", ts.file + ": chemistry needs mixture reactingMixture");
