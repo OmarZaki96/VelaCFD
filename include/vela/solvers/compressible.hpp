@@ -88,8 +88,10 @@ class CompressibleSolver : public IncompressibleSolver {
 public:
     // buoyant: the p_rgh solvers (vela/solvers/buoyant.hpp), which solve for
     // p_rgh and keep the thermodynamic pressure p in pStatic_.
+    // movingMesh: the solver moves the mesh of a dynamicMeshDict
+    // (rhoPimpleFoam).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                       bool buoyant = false, const std::string& region = "");
+                       bool buoyant = false, const std::string& region = "", bool movingMesh = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -188,6 +190,21 @@ public:
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
 
+    // ---- moving mesh (rhoPimpleFoam with a dynamicMeshDict) ----
+    // createRhoUfIfPresent.H: rhoUf from the file, else interpolate(rho*U).
+    void setupMeshMotionRho();
+    // divrhoU = div(absolute(phi)) on the mesh before the move (the source
+    // of the compressible CorrectPhi).
+    void storeDivRhoU();
+    // Compressible CorrectPhi: correctUphiBCs with rho, then
+    // ddt(psi, pcorr) + div(phi) - laplacian(1, pcorr) = divrhoU.
+    void correctPhiAfterMotion() override;
+    // phi -= interpolate(rho)*meshPhi (fvc::makeRelative(phi, rho, U)).
+    void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) override;
+    // fvc::correctRhoUf: rhoUf = interpolate(rho*U) with its normal part
+    // from the absolute mass flux.
+    void correctRhoUf();
+
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     const thermo::FluidThermo* fluidThermo() const override { return thermo_.get(); }
@@ -228,6 +245,7 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
+    Array<scalar> divRhoU_;  // moving mesh with correctPhi
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;
     // pressureControl.
