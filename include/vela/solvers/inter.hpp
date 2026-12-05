@@ -93,11 +93,23 @@ public:
     // Called at the start of each alpha equation (each sub-cycle), before
     // the first alphaSources call.
     virtual void alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {}
+    // Further explicit momentum terms, before the stress (driftFluxFoam's
+    // fvc::div(tauDm)).
+    virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
 
 protected:
     // For a derived solver that reads its own phase properties and fields:
     // only the common set-up (support checks) runs here.
-    struct DeferSetup {};
+    struct DeferSetup {
+        // The derived solver's momentum transport is in compressible form
+        // (rho-weighted models), as compressibleInterFoam's and
+        // driftFluxFoam's; false for twoLiquidMixingFoam's incompressible
+        // models.
+        bool compressible = true;
+        // An incompressible mixture: the pressure needs a reference level
+        // when no boundary fixes it.
+        bool pressureReference = false;
+    };
     InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
     // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
     // sigma (a value or the constant surfaceTensionModel) from `d`.
@@ -130,6 +142,16 @@ protected:
     // interFoam zeroes the compression flux coefficient on boundary faces;
     // interPhaseChangeFoam keeps it.
     bool zeroBoundaryPhic_ = true;
+    // driftFluxFoam: the relative flux phir = flux(Udm) replaces the
+    // interface compression (alphaPhiUn = flux(phi, alpha1) + flux(phir,
+    // alpha1)), and MULES bounds alpha1 by [0, alphaMax].
+    const fv::surfaceScalarField* driftPhir_ = nullptr;
+    scalar alphaMax_ = 1;
+    // twoLiquidMixingFoam: no relative flux at all (alphaPhiUn = flux(phi,
+    // alpha1)), so neither the compression nor "div(phirb,alpha)".
+    bool noRelativeFlux_ = false;
+    // interFoam sets the first time step from maxCo (setInitialDeltaT.H).
+    bool initialDeltaT_ = true;
     // interFoam limits the time step by the interface Courant number too
     // (maxAlphaCo); interPhaseChangeFoam by maxCo alone.
     bool alphaCourantControl_ = true;
