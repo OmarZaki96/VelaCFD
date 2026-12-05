@@ -635,6 +635,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",
             "greyDiffusiveRadiation (fvDOM radiation)",
+            "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -775,11 +776,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
     }
-    if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature" || t == "greyDiffusiveRadiation") {
+    if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature" || t == "greyDiffusiveRadiation" ||
+        t.rfind("compressible::thermalBaffle1D", 0) == 0) {
         // The incident radiation G of the P1 model and the fvDOM ray
-        // intensities: mixed conditions whose coefficients the radiation
-        // model sets before every solve (vela/solvers/radiation.hpp), so the
-        // written coefficients of a restart are not needed.
+        // intensities, and the 1D thermal baffles: mixed conditions whose
+        // coefficients the solver sets before every solve
+        // (vela/solvers/radiation.hpp, thermal_baffle.hpp), so the written
+        // coefficients of a restart are not needed.
         if (spec.dict) {
             for (const char* k : {"refValue", "refGradient", "valueFraction"})
                 if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
