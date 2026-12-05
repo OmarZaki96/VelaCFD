@@ -117,6 +117,45 @@ fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|e|R|k|epsilon|omega)/' "$c/system/fvSolution"
 cases+=("cavityE rhoPimpleFoam 0.05 U p T rho phi")
 
+# A laminar channel whose inlet velocity is mapped (sampleMode
+# nearestPatchFace) from the outlet patch, which comes later in the patch
+# order: the inlet samples the outlet values U = HbyA - rAU*grad(p) assigns
+# before correctBoundaryConditions (inletOutlet keeps its inflow value).
+c="$WORK/channelMappedPatchFace"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'MESH'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.01;
+vertices ( (0 0 0) (20 0 0) (20 2 0) (0 2 0) (0 0 1) (20 0 1) (20 2 1) (0 2 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (40 10 1) simpleGrading (1 ((0.5 0.5 2) (0.5 0.5 0.5)) 1) );
+boundary
+(
+    inlet { type mappedPatch; sampleMode nearestPatchFace; sampleRegion region0; samplePatch outlet;
+            offset (0.2 0.0013 0); faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+MESH
+for f in U p T; do
+    fd -entry boundaryField -set "{ frontAndBack { type empty; } }" "$c/0/$f"
+done
+fd -entry boundaryField/inlet -add "{ type mapped; value uniform (5 0 0); interpolationScheme cell; setAverage true; average (5 0 0); }" "$c/0/U"
+fd -entry boundaryField/outlet -add "{ type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/walls -add "{ type noSlip; }" "$c/0/U"
+fd -entry boundaryField/inlet -add "{ type zeroGradient; }" "$c/0/p"
+fd -entry boundaryField/outlet -add "{ type fixedValue; value uniform 1e5; }" "$c/0/p"
+fd -entry boundaryField/walls -add "{ type zeroGradient; }" "$c/0/p"
+fd -entry boundaryField/inlet -add "{ type fixedValue; value uniform 300; }" "$c/0/T"
+fd -entry boundaryField/outlet -add "{ type inletOutlet; inletValue uniform 300; value uniform 300; }" "$c/0/T"
+fd -entry boundaryField/walls -add "{ type fixedValue; value uniform 320; }" "$c/0/T"
+fd -entry internalField -set "uniform (5 0 0)" "$c/0/U"
+fd -entry deltaT -set 0.0002 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+cases+=("channelMappedPatchFace rhoPimpleFoam 0.01 U p T rho phi")
+tolerance[channelMappedPatchFace]=1e-7
+
 # One-dimensional pressure wave (sineWaveDamping without its acoustic
 # damping source): backward, Sutherland, rhoMax, sine inlet pressure.
 c="$WORK/sineWave"
