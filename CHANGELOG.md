@@ -21,6 +21,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `slurry`, and laminar, `kEpsilon` or the new `buoyantKEpsilon` model.
   Validated against OpenFOAM v1912 on the dahl tutorial (nine variants,
   ~3e-10) in `tests/multiphase/drift_flux_openfoam_validation.sh`.
+- `reactingFoam` cases with the chemistry switched off: multi-species
+  compressible flow (`hePsiThermo` with `multiComponentMixture` or
+  `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
+  equation per specie but the inert one, the multivariate convection scheme
+  `div(phi,Yi_h)` shared by the species and the energy, and reactingFoam's
+  pressure corrector (`fvm::ddt(psi, p)`, `flux(rho*HbyA)`). Laminar, RAS and
+  LES. Validated against OpenFOAM v1912 on counterFlowFlame2D (upwind
+  species to 1e-8 with adjustTimeStep, limitedLinear to 1e-5).
+  Finite-rate chemistry is refused by name until it lands.
 - Anisotropic solids in multi-region cases (`heSolidThermo` with transport
   `constAnIso`, `kappa` along the axes of a cartesian `coordinateSystem`):
   tensor diffusion in the solid's energy equation, `|kappa|` in the coupled
@@ -704,6 +713,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pRefPoint` on a face or corner between cells (lockExchange's) picks
   the lowest-numbered of the nearest cells, as OpenFOAM's search does,
   instead of the one that rounding put nearest.
+- `pressureInletOutletVelocity` now re-reads the flux sign at every
+  boundary update, as OpenFOAM (whose update evaluates the patch and so
+  clears its updated flag). Before, the inflow mask set when the momentum
+  equation was assembled was kept until the next assembly, so a face whose
+  flux turned to inflow in one pressure corrector kept zero gradient in the
+  next (and `totalPressure` saw that velocity).
 - Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
   `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
   read unset wall values in their first evaluation; they now start from

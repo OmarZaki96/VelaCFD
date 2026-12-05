@@ -151,6 +151,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
+  src/solvers/reacting.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
