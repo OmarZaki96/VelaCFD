@@ -181,13 +181,73 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
     return s;
 }
 
-// phi[faces[i]] *= s[i] (oversetAdjustPhi's second pass).
-void scaleFacesKernel(label n, const label* faces, const scalar* s, scalar* phi) {
-    parallel_for(n, VELA_LAMBDA(label i) { phi[faces[i]] *= s[i]; });
-}
-
 // The scalar fields of the momentum transport models (findField names).
 constexpr const char* kModelFields[] = {"nut", "k", "epsilon", "omega", "nuTilda", "v2", "f", "kl", "kt", "phit"};
+
+// The overset object of a case: zoneID, the oversetInterpolation settings
+// and the names never interpolated (the solvers' createFields.H lists, Vela's
+// div(phi) names and oversetInterpolationSuppressed).
+std::shared_ptr<fv::Overset> createCaseOverset(const io::Case& c, fv::FvContext& ctx, const std::string& startTime) {
+    const io::Dictionary& schemes = c.fvSchemes();
+    if (schemes.found("oversetInterpolationRequired")) {
+        io::refuse("overset", "system/fvSchemes/oversetInterpolationRequired is not supported yet");
+    }
+    const overset::InverseDistanceSettings settings = readOversetSettings(schemes);
+    const io::FieldData z = c.readField("zoneID", startTime);
+    const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx.nCells()));
+    std::vector<label> zoneID(zv.size());
+    for (std::size_t i = 0; i < zv.size(); ++i) zoneID[i] = static_cast<label>(std::lround(zv[i]));
+    auto ov = std::make_shared<fv::Overset>(ctx, std::move(zoneID), settings);
+    // createFields.H / createOversetFields.H.
+    for (const char* n : {"HbyA", "grad(p)", "surfaceIntegrate(phi)", "surfaceIntegrate(phiHbyA)", "cellMask",
+                          "cellDisplacement", "interpolatedCells", "cellInterpolationWeight"}) {
+        ov->suppress(n);
+    }
+    // Vela's names of fvc::div(phi) and fvc::div(phiHbyA) (OpenFOAM's
+    // surfaceIntegrate(...) fields above).
+    ov->suppress("div(phi)");
+    ov->suppress("div(phiHbyA)");
+    if (const io::Dictionary* sup = schemes.findDict("oversetInterpolationSuppressed")) {
+        for (const std::string& k : sup->keys()) ov->suppress(k);
+    }
+    return ov;
+}
+
+// dynamicOversetFvMesh::interpolateFields for the momentum transport model's
+// fields and their old-time values (OpenFOAM interpolates every registered
+// volField; nut has no old time but interpolating it is harmless).
+void interpolateModelFields(const fv::Overset& ov, const models::IncompressibleMomentumTransport& turb, label n) {
+    for (const char* name : kModelFields) {
+        const fv::volScalarField* f = turb.findField(name);
+        if (!f) continue;
+        auto& m = const_cast<fv::volScalarField&>(*f);
+        ov.interpolate(m.internal().data());
+        if (m.oldTimeRef().size() == n) ov.interpolate(m.oldTimeRef().data());
+    }
+}
+
+void refuseOversetTurbulence(const std::string& solver, const std::string& t) {
+    if (t != "Stokes" && t != "kEpsilon") {
+        io::refuse("overset", solver + ": turbulence model " + t +
+                                  " is not validated on overset meshes yet (laminar and kEpsilon are)");
+    }
+}
+
+// cellTypes and zoneID, written as dynamicOversetFvMesh::writeObject does.
+void writeOversetFields(const fv::FvContext& ctx, const fv::Overset& ov, std::vector<io::FieldData>& data) {
+    const overset::CellCellStencil& st = ov.stencil();
+    const label nc = ctx.nCells();
+    std::vector<scalar> types(static_cast<std::size_t>(nc), scalar(0)), zones(static_cast<std::size_t>(nc));
+    if (!st.cellTypes.empty()) {
+        for (label c = 0; c < nc; ++c) types[c] = static_cast<scalar>(st.cellTypes[c]);
+    }
+    for (label c = 0; c < nc; ++c) zones[c] = static_cast<scalar>(ov.zoneID()[c]);
+    const std::vector<fv::PatchFieldSpec<scalar>> none;
+    const fv::volScalarField ct(ctx, "cellTypes", types, none);
+    const fv::volScalarField zi(ctx, "zoneID", zones, none);
+    data.push_back(toFieldData(ct, dimensions(0, 0, 0), "zeroGradient"));
+    data.push_back(toFieldData(zi, dimensions(0, 0, 0), "zeroGradient"));
+}
 
 }  // namespace
 
@@ -202,40 +262,13 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
     if (!meshMoving()) {
         io::refuse("dynamicMesh", "overPimpleDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
     }
-    const io::Dictionary& schemes = case_.fvSchemes();
-    if (schemes.found("oversetInterpolationRequired")) {
-        io::refuse("overset", "system/fvSchemes/oversetInterpolationRequired is not supported yet");
-    }
-    const overset::InverseDistanceSettings settings = readOversetSettings(schemes);
-    const io::FieldData z = case_.readField("zoneID", startTimeName_);
-    const std::vector<double> zv = z.internalValues(static_cast<std::size_t>(ctx_->nCells()));
-    std::vector<label> zoneID(zv.size());
-    for (std::size_t i = 0; i < zv.size(); ++i) zoneID[i] = static_cast<label>(std::lround(zv[i]));
-    overset_ = std::make_shared<fv::Overset>(*ctx_, std::move(zoneID), settings);
-    // overPimpleDyMFoam's createFields.H.
-    for (const char* n : {"HbyA", "grad(p)", "surfaceIntegrate(phi)", "surfaceIntegrate(phiHbyA)", "cellMask",
-                          "cellDisplacement", "interpolatedCells", "cellInterpolationWeight"}) {
-        overset_->suppress(n);
-    }
-    // Vela's names of fvc::div(phi) and fvc::div(phiHbyA) (OpenFOAM's
-    // surfaceIntegrate(...) fields above).
-    overset_->suppress("div(phi)");
-    overset_->suppress("div(phiHbyA)");
-    if (const io::Dictionary* sup = schemes.findDict("oversetInterpolationSuppressed")) {
-        for (const std::string& k : sup->keys()) overset_->suppress(k);
-    }
+    overset_ = createCaseOverset(case_, *ctx_, startTimeName_);
     ctx_->setOverset(overset_);
     // Before the first move every cell is calculated (no stencil yet).
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
-    {
-        const std::string t = turbulence_->type();
-        if (t != "Stokes" && t != "kEpsilon") {
-            io::refuse("overset", "overPimpleDyMFoam: turbulence model " + t +
-                                      " is not validated on overset meshes yet (laminar and kEpsilon are)");
-        }
-    }
+    refuseOversetTurbulence("overPimpleDyMFoam", turbulence_->type());
     if (turbulence_->type() != "Stokes") {
         // OpenFOAM builds the stencil of the initial mesh on first use:
         // turbulence->validate()'s nut.correctBoundaryConditions() already
@@ -261,25 +294,6 @@ void OversetPimpleSolver::updateOverset() {
     const MeshGeometry g = computeGeometry(*movedMesh_);
     overset_->update(*movedMesh_, g);
     const overset::CellCellStencil& st = overset_->stencil();
-    {
-        const std::vector<label>& own = movedMesh_->owner;
-        const std::vector<label>& nei = movedMesh_->neighbour;
-        const std::vector<label>& ct = st.cellTypes;
-        const std::vector<label>& zone = overset_->zoneID();
-        fringeFaces_.clear();
-        fringeZone_.clear();
-        fringeSign_.clear();
-        for (label f = 0; f < static_cast<label>(nei.size()); ++f) {
-            const label to = ct[own[f]], tn = ct[nei[f]];
-            const bool ownCalc = to == overset::calculated && tn == overset::interpolated;
-            const bool neiCalc = to == overset::interpolated && tn == overset::calculated;
-            if (!ownCalc && !neiCalc) continue;
-            fringeFaces_.push_back(f);
-            fringeSign_.push_back(ownCalc ? 1 : -1);
-            fringeZone_.push_back(zone[own[f]]);
-        }
-        fringeFacesD_.assign(fringeFaces_);
-    }
     log_ << "inverseDistance : detected " << st.nZones << " mesh regions\n";
     log_ << "Overset analysis : nCells : " << nc << "\n"
          << "    calculated   : " << st.count(overset::calculated) << "\n"
@@ -296,7 +310,7 @@ void OversetPimpleSolver::updateOverset() {
     overset_->interpolate(U_->internal().data());
     overset_->interpolate(U_->oldTimeRef().data());
     overset_->interpolate(p_->internal().data());
-    interpolateModelFields();
+    interpolateModelFields(*overset_, *turbulence_, nc);
 
     // setCellMask.H / setInterpolatedCells.H; the old mask is the previous
     // step's (the current one at the first step).
@@ -407,7 +421,7 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
 
     if (adjustFringe_) {
         makeRelative(phiHbyA);
-        oversetAdjustPhi(phiHbyA);
+        overset_->adjustPhi(phiHbyA.values().data(), ctx.nInternalFaces(), log_);
         makeRelative(phiHbyA, -1);
     }
 
@@ -479,64 +493,6 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     scaleKernel(nf, fm.data(), phi_->values().data());
 }
 
-void OversetPimpleSolver::interpolateModelFields() {
-    // The momentum transport model's registered fields (OpenFOAM
-    // interpolates every volField in the registry), and their old-time
-    // values where the model has them (k_0, epsilon_0; nut has none).
-    const label n = ctx_->nCells();
-    for (const char* name : kModelFields) {
-        const fv::volScalarField* f = turbulence_->findField(name);
-        if (!f) continue;
-        auto& m = const_cast<fv::volScalarField&>(*f);
-        overset_->interpolate(m.internal().data());
-        if (m.oldTimeRef().size() == n) overset_->interpolate(m.oldTimeRef().data());
-    }
-}
-
-void OversetPimpleSolver::oversetAdjustPhi(fv::surfaceScalarField& phi) const {
-    // Coupled patches are refused on overset meshes, so only internal faces
-    // can be fringe faces (OpenFOAM's swapBoundaryCellList gives a plain
-    // boundary face its own cell's type).
-    const label nIn = ctx_->nInternalFaces();
-    const std::vector<scalar> ph = phi.values().toHost();
-    label nZones = 0;
-    for (label z : overset_->zoneID()) nZones = std::max(nZones, z + 1);
-    std::vector<scalar> massIn(static_cast<std::size_t>(nZones), scalar(0));
-    std::vector<scalar> massOut(static_cast<std::size_t>(nZones), scalar(0));
-    const std::size_t nF = fringeFaces_.size();
-    for (std::size_t i = 0; i < nF; ++i) {
-        const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
-        if (flux < 0)
-            massIn[fringeZone_[i]] -= flux;
-        else
-            massOut[fringeZone_[i]] += flux;
-    }
-    // sum(mag(phi)): the internal faces.
-    scalar total = 0;
-    for (label f = 0; f < nIn; ++f) total += std::abs(ph[f]);
-    total = scalar(1e-300) + total;  // VSMALL + sum(mag(phi))
-    std::vector<scalar> corr(static_cast<std::size_t>(nZones), scalar(1));
-    for (label z = 0; z < nZones; ++z) {
-        const scalar mo = std::abs(massOut[z]);
-        if (mo > scalar(1e-300) && mo / total > scalar(1e-15)) {
-            corr[z] = massIn[z] / massOut[z];
-        } else if (std::abs(massIn[z]) / total > scalar(1e-8)) {
-            log_ << "--> VelaCFD warning: oversetAdjustPhi: continuity error cannot be removed by adjusting the flow "
-                    "at fringe faces (zone "
-                 << z << ")\n";
-        }
-    }
-    std::vector<scalar> scale(nF);
-    for (std::size_t i = 0; i < nF; ++i) {
-        const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
-        const scalar r = std::sqrt(corr[fringeZone_[i]]);
-        scale[i] = flux < 0 ? scalar(1) / r : r;
-    }
-    if (nF == 0) return;
-    Array<scalar> scaleD;
-    scaleD.assign(scale);
-    scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi.values().data());
-}
 
 void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
@@ -607,22 +563,237 @@ void OversetPimpleSolver::step() {
 }
 
 void OversetPimpleSolver::extraWriteData(std::vector<io::FieldData>& data) const {
-    const overset::CellCellStencil& st = overset_->stencil();
-    const label nc = ctx_->nCells();
-    std::vector<scalar> types(static_cast<std::size_t>(nc), scalar(0)), zones(static_cast<std::size_t>(nc));
-    if (!st.cellTypes.empty()) {
-        for (label c = 0; c < nc; ++c) types[c] = static_cast<scalar>(st.cellTypes[c]);
-    }
-    for (label c = 0; c < nc; ++c) zones[c] = static_cast<scalar>(overset_->zoneID()[c]);
-    const std::vector<fv::PatchFieldSpec<scalar>> none;
-    const fv::volScalarField ct(*ctx_, "cellTypes", types, none);
-    const fv::volScalarField zi(*ctx_, "zoneID", zones, none);
-    data.push_back(toFieldData(ct, dimensions(0, 0, 0), "zeroGradient"));
-    data.push_back(toFieldData(zi, dimensions(0, 0, 0), "zeroGradient"));
+    writeOversetFields(*ctx_, *overset_, data);
     if (lastH_) data.push_back(toFieldData(*lastH_, dimensions(0, 1, -2)));
     if (lastRAU_) data.push_back(toFieldData(*lastRAU_, dimensions(0, 0, 1)));
     if (lastHbyA_) data.push_back(toFieldData(*lastHbyA_, dimensions(0, 1, -1)));
     if (lastPhiHbyA_) data.push_back(toFieldData(*lastPhiHbyA_, dimensions(0, 3, -1)));
+}
+
+}  // namespace vela::solvers
+
+namespace vela::solvers {
+
+namespace {
+
+// HbyA = cellMask rAU H; boundary cellMask_owner rAU_b H_owner (H and
+// cellMask extrapolated).
+void maskedHbyAKernel(const fv::FvView v, const scalar* cm, const scalar* ri, const scalar* rb, const Vec3* h,
+                      Vec3* hb, Vec3* hbb) {
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { hb[c] = (cm[c] * ri[c]) * h[c]; });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            const label o = v.m.owner[v.m.nInternalFaces + b];
+            hbb[b] = (cm[o] * rb[b]) * h[o];
+        });
+}
+
+// rAUf = faceMask interpolate(rAU) (linear; boundary faces rAU_b).
+void maskedRAUfKernel(const fv::FvView v, const scalar* fm, const scalar* ri, const scalar* rb, scalar* out) {
+    parallel_for(
+        v.m.nFaces, VELA_LAMBDA(label f) {
+            scalar r;
+            if (f < v.m.nInternalFaces) {
+                const scalar w = v.m.weights[f];
+                r = w * (ri[v.m.owner[f]] - ri[v.m.neighbour[f]]) + ri[v.m.neighbour[f]];
+            } else {
+                r = rb[f - v.m.nInternalFaces];
+            }
+            out[f] = fm[f] * r;
+        });
+}
+
+// U = HbyA - rAU cellMask grad(p), internal and boundary right-hand side.
+void correctUSimpleKernel(const fv::FvView v, const scalar* cm, const Vec3* hb, const scalar* ri, const Vec3* g,
+                          Vec3* u, const Vec3* hbb, const scalar* rb, const Vec3* gb, Vec3* rhs) {
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { u[c] = hb[c] - (ri[c] * cm[c]) * g[c]; });
+    parallel_for(
+        v.nBoundaryFaces, VELA_LAMBDA(label b) {
+            rhs[b] = hbb[b] - (rb[b] * cm[v.m.owner[v.m.nInternalFaces + b]]) * gb[b];
+        });
+}
+
+void relaxKernel(label n, const scalar* prev, scalar a, scalar* x) {
+    parallel_for(n, VELA_LAMBDA(label i) { x[i] = prev[i] + a * (x[i] - prev[i]); });
+}
+
+}  // namespace
+
+OversetSimpleSolver::OversetSimpleSolver(const std::string& caseDir, std::ostream& log)
+    : SimpleSolver(caseDir, log, [] {
+          allowOversetPatches(true);
+          Setup s;
+          s.movingMesh = true;
+          s.overset = true;
+          return s;
+      }()) {
+    if (!meshMoving()) {
+        io::refuse("dynamicMesh", "overSimpleFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+    }
+    refuseOversetTurbulence("overSimpleFoam", turbulence_->type());
+    const io::Dictionary& d = dict();
+    if (d.getOrDefault<bool>("massFluxInterpolation", false)) {
+        io::refuse("overset", "overSimpleFoam: massFluxInterpolation is not supported yet");
+    }
+    if (d.getOrDefault<bool>("consistent", false)) {
+        io::refuse("overset", "overSimpleFoam has no SIMPLEC (SIMPLE/consistent)");
+    }
+    setupMeshMotion();
+    overset_ = createCaseOverset(case_, *ctx_, startTimeName_);
+    ctx_->setOverset(overset_);
+    // createUpdatedDynamicFvMesh.H: mesh.update() once, before the fields
+    // exist (nothing is interpolated); the motion solver sees time 0.
+    overset_->setSolving(true);
+    moveMesh(false, false);
+    overset_->setSolving(false);
+    overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+    const overset::CellCellStencil& st = overset_->stencil();
+    log_ << "inverseDistance : detected " << st.nZones << " mesh regions\n";
+    log_ << "Overset analysis : nCells : " << ctx_->nCells() << "\n"
+         << "    calculated   : " << st.count(overset::calculated) << "\n"
+         << "    interpolated : " << st.count(overset::interpolated) << "\n"
+         << "    hole         : " << st.count(overset::hole) << "\n\n";
+    const label n = ctx_->nCells();
+    cellMask_ = Array<scalar>(n);
+    interpolatedCells_ = Array<scalar>(n);
+    cellMaskKernel(n, overset_->cellTypes().data(), cellMask_.data(), interpolatedCells_.data());
+    faceMask_ = Array<scalar>(ctx_->nFaces());
+    faceMaskKernel(ctx_->view(), cellMask_.data(), faceMask_.data());
+    // turbulence->validate() comes after the update: nut is interpolated.
+    if (turbulence_->type() != "Stokes") turbulence_->validate();
+}
+
+OversetSimpleSolver::~OversetSimpleSolver() { ctx_->setOverset(nullptr); }
+
+void OversetSimpleSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    writeOversetFields(*ctx_, *overset_, data);
+}
+
+void OversetSimpleSolver::iterate() {
+    clearSolverRecords();
+    const io::Dictionary& d = dict();
+    auto UEqn = assembleMomentum(false, false);
+    if (d.getOrDefault<bool>("momentumPredictor", true)) {
+        auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
+        negScaleKernel(ctx_->nCells(), cellMask_.data(), gradp.internal().data());
+        logSolve(UEqn->solve(linearSolver(U_->name()), gradp.internal()));
+        fvOptions_->correct(*U_);
+    }
+    correctPressureOverset(*UEqn, d.getOrDefault<label>("nNonOrthogonalCorrectors", 0));
+    profileMark("pressure correction");
+    turbulence_->correctViscosity();
+    turbulence_->correct(false);
+    profileMark("turbulence");
+}
+
+void OversetSimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, label nNonOrthCorr) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const fv::GradScheme gradS = schemes_.grad("grad(p)");
+
+    // rAU = 1/A, A(U) interpolated by its boundary evaluation; the boundary
+    // values are 1/A of the owner (extrapolated A). No further interpolation
+    // (overSimpleFoam has no mesh.interpolate(rAU)).
+    fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
+    {
+        Array<scalar> A = UEqn.A();
+        overset_->interpolate(A.data());
+        reciprocalKernel(nc, A.data(), rAU.internal().data());
+        rAU.evaluateBoundaries();
+    }
+    fv::surfaceScalarField rAUf(ctx, "rAUf");
+    maskedRAUfKernel(v, faceMask_.data(), rAU.internal().data(), rAU.boundary().data(), rAUf.values().data());
+
+    // HbyA = constrainHbyA(cellMask rAU H, U, p); H(U) interpolated.
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    {
+        Array<Vec3> H = UEqn.H();
+        overset_->interpolate(H.data());
+        maskedHbyAKernel(v, cellMask_.data(), rAU.internal().data(), rAU.boundary().data(), H.data(),
+                         HbyA.internal().data(), HbyA.boundary().data());
+        const Vec3* ub = U.boundary().data();
+        Vec3* hbb = HbyA.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.assignable() || pf.isEmpty()) continue;
+            copyBoundaryKernel(pf.size(), pf.boundaryStart(), ub, hbb);
+        }
+    }
+
+    fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    if (p.needReference()) adjustPhi(phiHbyA);
+    if (dict().getOrDefault<bool>("oversetAdjustPhi", false)) {
+        overset_->adjustPhi(phiHbyA.values().data(), ctx.nInternalFaces(), log_);
+    }
+
+    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf,p)");
+    const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    for (label nonOrth = 0; nonOrth <= nNonOrthCorr; ++nonOrth) {
+        const bool finalNonOrth = nonOrth == nNonOrthCorr;
+        fv::fvScalarMatrix pEqn = fv::fvm::laplacian(rAUf, p, lapS, gradS) == divPhiHbyA.internal();
+        if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
+        logSolve(pEqn.solve(linearSolver(p.name())));
+        if (finalNonOrth) {
+            const auto fl = pEqn.flux();
+            phiMinusKernel(nf, phiHbyA.values().data(), fl.values().data(), phi_->values().data());
+        }
+    }
+
+    // continuityErrs.H: interpolatedCells cellMask div(phi).
+    {
+        auto contErr = fv::fvc::div(*phi_);
+        scaleKernel(nc, interpolatedCells_.data(), contErr.internal().data());
+        scaleKernel(nc, cellMask_.data(), contErr.internal().data());
+        const scalar* ce = contErr.internal().data();
+        const SumsMaxes<3> r = parallel_sum<SumsMaxes<3>>(
+            nc, VELA_LAMBDA(label c) {
+                SumsMaxes<3> t;
+                t.v[0] = v.m.V[c];
+                t.v[1] = v.m.V[c] * absS(ce[c]);
+                t.v[2] = v.m.V[c] * ce[c];
+                return t;
+            });
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar sl = dt * r.v[1] / r.v[0], gl = dt * r.v[2] / r.v[0];
+        cumulativeContErr_ += gl;
+        log_ << "time step continuity errors : sum local = " << num(sl) << ", global = " << num(gl)
+             << ", cumulative = " << num(cumulativeContErr_) << "\n";
+    }
+
+    // p.relax(): p = prev + alpha (p - prev), boundary values too.
+    {
+        const double alpha = fv::relaxFactor(case_.fvSolution(), "fields", p.name(), false);
+        if (alpha >= 0 && alpha != 1 && pPrevIter_.size() == p.internal().size()) {
+            const scalar a = static_cast<scalar>(alpha);
+            relaxKernel(nc, pPrevIter_.data(), a, p.internal().data());
+            if (pPrevIterBoundary_.size() == p.boundary().size()) {
+                relaxKernel(nb, pPrevIterBoundary_.data(), a, p.boundary().data());
+            } else {
+                p.correctBoundaryConditions();
+            }
+        }
+    }
+
+    // U = HbyA - rAU cellMask grad(p); U.correctBoundaryConditions()
+    // interpolates U.
+    {
+        const auto gp = fv::fvc::grad(p, gradS);
+        Array<Vec3> rhs(nb);
+        correctUSimpleKernel(v, cellMask_.data(), HbyA.internal().data(), rAU.internal().data(),
+                             gp.internal().data(), U.internal().data(), HbyA.boundary().data(),
+                             rAU.boundary().data(), gp.boundary().data(), rhs.data());
+        Vec3* ub = U.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+            pf.assign(rhs.data(), ub);
+        }
+        U.correctBoundaryConditions();
+        fvOptions_->correct(U);
+    }
 }
 
 }  // namespace vela::solvers

@@ -23,6 +23,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in solid-body motion (inverseDistance stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
+| `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -644,6 +645,21 @@ addressing in upper-triangular order, with the coefficient on the
 acceptor's side. Mesh motion can be `solidBody` or the Laplacian motion
 solvers.
 
+## overSimpleFoam (overset meshes)
+
+Steady cases with the same overset setup (`dynamicOversetFvMesh`, `overset`
+patches, `zoneID`, inverseDistance) run as overSimpleFoam. The mesh is
+updated once at start-up (cell types and stencils), then each SIMPLE
+iteration follows OpenFOAM's overSimpleFoam: the momentum equation with the
+masked pressure gradient, `rAU` from the interpolated diagonal, `HbyA` and
+`rAUf` masked by `cellMask` and the face mask, `adjustPhi` and optional
+`oversetAdjustPhi`, the pressure equation, explicit pressure relaxation and
+`U = HbyA - rAU cellMask grad(p)` interpolated at acceptors. Laminar and
+`kEpsilon` cases are supported; `massFluxInterpolation` and `consistent`
+are refused by name. When an interpolated or hole row has no diagonal
+(cells whose stencil is all holes), the normalisation borrows the average
+of its neighbours, as OpenFOAM does.
+
 ## Validation
 
 Compared with OpenFOAM v1912 (Ubuntu 24.04 `openfoam` package) on the same
@@ -704,6 +720,7 @@ in solver iteration paths do not hide discretisation differences:
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 | simpleRotor, overPimpleDyMFoam (overset) | the tutorial (rotor zone turning inside a background zone, inverseDistance, PISO without momentum predictor, adjustable time step) to t = 0.1, p solved to 1e-14 | identical cell types and time steps; U, p, phi, Uf and meshPhi agree to about 1e-11 |
 | cylinder, overPimpleDyMFoam (overset) | the tutorial (static cylinder mesh merged into a background, kEpsilon, oversetAdjustPhi, displacementLaplacian motion) to t = 1 (200 steps), solvers to 1e-14; later, vortex shedding amplifies round-off (OpenFOAM against itself with p solved to 1e-13 differs by 1e-3 at t = 1.5) | identical cell types; U, p, phi, Uf, k, epsilon and nut agree to about 3e-11 |
+| aeroFoil, overSimpleFoam (overset) | the tutorial (aerofoil mesh merged into a background, kEpsilon), 5 iterations, solvers to 1e-14; the start-up transient grows round-off about tenfold per iteration (OpenFOAM against itself too), so the gate stops early | identical cell types; U, p, phi, k, epsilon and nut agree to about 1e-9 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations, a developed and non-uniform state. On a uniform field the

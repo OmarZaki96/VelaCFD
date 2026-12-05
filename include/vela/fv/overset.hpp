@@ -22,6 +22,7 @@
 //    acceptor's side only, so the smoothers and preconditioners see the
 //    same matrix layout as OpenFOAM's.
 
+#include <iosfwd>
 #include <memory>
 #include <set>
 #include <string>
@@ -79,6 +80,16 @@ public:
     const Array<label>& entryUpper() const { return entryUpperD_; }
     label nBaseCoeffs() const { return nBaseCoeffs_; }
 
+    // OpenFOAM's oversetAdjustPhi on a face flux (device, nFaces): per zone,
+    // scales the fluxes on the faces between calculated and interpolated
+    // cells so that the zone's fringe outflow balances its inflow.
+    void adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) const;
+    // OpenFOAM's normalisation fix-up: cells with |norm| < SMALL get the
+    // norm walked out from the non-hole cells across the hole cells (each
+    // front cell takes the average of its set neighbours, in OpenFOAM's
+    // cell-face order).
+    void stabiliseNorm(std::vector<scalar>& norm) const;
+
 private:
     const FvContext& ctx_;
     std::vector<label> zoneID_;
@@ -90,6 +101,14 @@ private:
     Array<label> cellTypesD_, interpCellsD_, offsetsD_, donorsD_, faceMapD_, entryFacesD_, entryUpperD_;
     Array<scalar> factorD_, weightsD_;
     std::unique_ptr<linalg::LduAddressing> extended_;
+    // Fringe faces (internal; calculated on one side, interpolated on the
+    // other) in face order: +1 if the owner is the calculated cell, else
+    // -1, and the owner's zone.
+    std::vector<label> fringeFaces_, fringeZone_;
+    std::vector<int> fringeSign_;
+    // Host topology of the last update (for stabiliseNorm).
+    std::vector<label> owner_, neighbour_;
+    Array<label> fringeFacesD_;
     label nBaseCoeffs_ = 0;
 };
 

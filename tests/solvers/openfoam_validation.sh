@@ -1097,6 +1097,36 @@ fd -entry endTime -set 1 "$c/system/controlDict"
 fd -entry writeInterval -set 100 "$c/system/controlDict"
 cases+=("overCylinder overPimpleDyMFoam vela 1 U p phi Uf k epsilon nut cellTypes")
 tolerance[overCylinder]=1e-9
+# overSimpleFoam on the aeroFoil tutorial: an aerofoil mesh merged into a
+# background mesh, kEpsilon, a stencil computed once at start-up, hole cells
+# whose pressure rows have a zero diagonal (rAUf is masked), which OpenFOAM's
+# normalisation walks out from their neighbours. Five SIMPLE iterations with
+# the solvers converged to 1e-14: the start-up transient amplifies round-off
+# tenfold per iteration (OpenFOAM against itself with p solved to 1e-13
+# instead of 1e-14 already differs by 1e-10 at iteration 5).
+c0=$WORK/overAeroFoil.mesh
+newCase "$TUT/incompressible/overSimpleFoam/aeroFoil" "$c0"
+c=$WORK/overAeroFoil
+(cd "$c0/aeroFoil_snappyHexMesh" && blockMesh > log.blockMesh 2>&1 && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+    cd "$c0/aeroFoil_overset" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    cd "$c0/background_snappyHexMesh" && blockMesh > log.blockMesh 2>&1 && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+    cd "$c0/background_overset" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    mergeMeshes . ../aeroFoil_overset -overwrite > log.mergeMeshes 2>&1 && topoSet > log.topoSet 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "overAeroFoil: mesh preparation failed"; exit 1; }
+newCase "$c0/background_overset" "$c"
+fd -entry solvers/p -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 3000; }" "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|omega|epsilon)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 3000; }" "$c/system/fvSolution"
+fd -entry solvers/cellDisplacement/tolerance -set 1e-14 "$c/system/fvSolution"
+for k in pcorr yPsi; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+for k in nOuterCorrectors nCorrectors; do fd -entry "SIMPLE/$k" -remove "$c/system/fvSolution"; done  # not read by SIMPLE
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry DT -remove "$c/constant/transportProperties"
+fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+cases+=("overAeroFoil overSimpleFoam vela 5 U p phi k epsilon nut cellTypes")
+tolerance[overAeroFoil]=1e-8
 
 # kOmegaSST on the rotating mixer: the wall distance and the near-wall
 # distances follow the mesh (500 steps; without the update nut is off by

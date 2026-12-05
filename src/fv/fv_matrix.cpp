@@ -753,13 +753,12 @@ std::vector<linalg::SolverPerformance> FvMatrix<T>::solveOverset(linalg::LinearS
     Array<scalar> norm(n);
     oversetNorm(v, A_.diag().data(), internalCoeffs_.data(), norm.data());
     {
-        const std::vector<scalar> h = norm.toHost();
-        for (scalar x : h) {
-            if (x * x < scalar(1e-30)) {
-                throw std::runtime_error("overset solve of " + psi_->name() +
-                                         ": a zero diagonal (OpenFOAM extrapolates it from the neighbours; not "
-                                         "supported yet)");
-            }
+        std::vector<scalar> h = norm.toHost();
+        bool zero = false;
+        for (scalar x : h) zero = zero || x * x < scalar(1e-30);
+        if (zero) {
+            ov.stabiliseNorm(h);
+            norm.assign(h);
         }
     }
     constexpr int nc = FieldTraits<T>::nComponents;

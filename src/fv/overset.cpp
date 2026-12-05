@@ -3,6 +3,9 @@
 #include "vela/fv/overset.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <ostream>
+#include <vector>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -28,6 +31,11 @@ void interpolateKernel(label nInterp, const label* cells, const label* offs, con
 template <class T>
 void copyKernel(label n, const T* a, T* b) {
     parallel_for(n, VELA_LAMBDA(label i) { b[i] = a[i]; });
+}
+
+// phi[faces[i]] *= s[i] (oversetAdjustPhi's second pass).
+void scaleFacesKernel(label n, const label* faces, const scalar* s, scalar* phi) {
+    parallel_for(n, VELA_LAMBDA(label i) { phi[faces[i]] *= s[i]; });
 }
 
 }  // namespace
@@ -125,6 +133,137 @@ void Overset::update(const PolyMesh& mesh, const MeshGeometry& geometry) {
     entryFacesD_.assign(entryFace);
     entryUpperD_.assign(entryUpper);
     extended_ = std::make_unique<linalg::LduAddressing>(n, newLower, newUpper);
+
+    fringeFaces_.clear();
+    fringeZone_.clear();
+    fringeSign_.clear();
+    const std::vector<label>& ct = stencil_.cellTypes;
+    for (label f = 0; f < static_cast<label>(mesh.neighbour.size()); ++f) {
+        const label to = ct[mesh.owner[f]], tn = ct[mesh.neighbour[f]];
+        const bool ownCalc = to == overset::calculated && tn == overset::interpolated;
+        const bool neiCalc = to == overset::interpolated && tn == overset::calculated;
+        if (!ownCalc && !neiCalc) continue;
+        fringeFaces_.push_back(f);
+        fringeSign_.push_back(ownCalc ? 1 : -1);
+        fringeZone_.push_back(zoneID_[mesh.owner[f]]);
+    }
+    fringeFacesD_.assign(fringeFaces_);
+    owner_ = mesh.owner;
+    neighbour_ = mesh.neighbour;
+}
+
+void Overset::stabiliseNorm(std::vector<scalar>& norm) const {
+    constexpr scalar kSmall = scalar(1e-15), kGreat = scalar(1e15);
+    const label n = static_cast<label>(norm.size());
+    bool any = false;
+    for (scalar x : norm) any = any || x * x < kSmall * kSmall;
+    if (!any) return;
+    const std::vector<label>& types = stencil_.cellTypes;
+    const label nFaces = static_cast<label>(owner_.size());
+    const label nIn = static_cast<label>(neighbour_.size());
+    // primitiveMesh::cells(): owned faces, then neighboured faces.
+    std::vector<label> off(static_cast<std::size_t>(n) + 1, 0);
+    for (label f = 0; f < nFaces; ++f) ++off[owner_[f] + 1];
+    for (label f = 0; f < nIn; ++f) ++off[neighbour_[f] + 1];
+    for (label c = 0; c < n; ++c) off[c + 1] += off[c];
+    std::vector<label> cf(static_cast<std::size_t>(off[n]));
+    {
+        std::vector<label> fill(off.begin(), off.end() - 1);
+        for (label f = 0; f < nFaces; ++f) cf[fill[owner_[f]]++] = f;
+        for (label f = 0; f < nIn; ++f) cf[fill[neighbour_[f]]++] = f;
+    }
+    std::vector<scalar> ext(norm);
+    for (label c = 0; c < n; ++c)
+        if (types[c] == overset::hole) ext[c] = -kGreat;
+    std::vector<char> isFront(static_cast<std::size_t>(nFaces), 0);
+    for (label f = 0; f < nIn; ++f) {
+        if ((types[owner_[f]] == overset::hole) != (types[neighbour_[f]] == overset::hole)) isFront[f] = 1;
+    }
+    // A plain boundary face's neighbour value is its own cell's.
+    auto nbrOf = [&](label f, label c, const std::vector<scalar>& e) {
+        return f < nIn ? e[owner_[f] == c ? neighbour_[f] : owner_[f]] : e[owner_[f]];
+    };
+    auto cellAverage = [&](label c, const std::vector<scalar>& e, std::vector<char>& front) {
+        scalar avg = 0;
+        label cnt = 0;
+        for (label k = off[c]; k < off[c + 1]; ++k) {
+            const label f = cf[k];
+            const scalar v = nbrOf(f, c, e);
+            if (v == -kGreat) {
+                front[f] = 1;
+            } else {
+                avg += v;
+                ++cnt;
+            }
+        }
+        return cnt > 0 ? avg / static_cast<scalar>(cnt) : e[c];
+    };
+    while (true) {
+        std::vector<char> newFront(static_cast<std::size_t>(nFaces), 0);
+        std::vector<scalar> nn(ext);
+        label changed = 0;
+        for (label f = 0; f < nFaces; ++f) {
+            if (!isFront[f]) continue;
+            if (ext[owner_[f]] == -kGreat) {
+                nn[owner_[f]] = cellAverage(owner_[f], ext, newFront);
+                ++changed;
+            }
+            if (f < nIn && ext[neighbour_[f]] == -kGreat) {
+                nn[neighbour_[f]] = cellAverage(neighbour_[f], ext, newFront);
+                ++changed;
+            }
+        }
+        if (changed == 0) break;
+        ext.swap(nn);
+        isFront.swap(newFront);
+    }
+    for (label c = 0; c < n; ++c)
+        if (norm[c] * norm[c] < kSmall * kSmall) norm[c] = ext[c];
+}
+
+void Overset::adjustPhi(scalar* phi, label nInternalFaces, std::ostream& log) const {
+    // Coupled patches are refused on overset meshes, so only internal faces
+    // can be fringe faces (OpenFOAM's swapBoundaryCellList gives a plain
+    // boundary face its own cell's type).
+    std::vector<scalar> ph(static_cast<std::size_t>(nInternalFaces));
+    mem::copyBackendToHost(ph.data(), phi, sizeof(scalar) * static_cast<std::size_t>(nInternalFaces));
+    label nZones = 0;
+    for (label z : zoneID_) nZones = std::max(nZones, z + 1);
+    std::vector<scalar> massIn(static_cast<std::size_t>(nZones), scalar(0));
+    std::vector<scalar> massOut(static_cast<std::size_t>(nZones), scalar(0));
+    const std::size_t nF = fringeFaces_.size();
+    for (std::size_t i = 0; i < nF; ++i) {
+        const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
+        if (flux < 0)
+            massIn[fringeZone_[i]] -= flux;
+        else
+            massOut[fringeZone_[i]] += flux;
+    }
+    // VSMALL + sum(mag(phi)) over the internal faces.
+    scalar total = 0;
+    for (label f = 0; f < nInternalFaces; ++f) total += std::abs(ph[f]);
+    total = scalar(1e-300) + total;
+    std::vector<scalar> corr(static_cast<std::size_t>(nZones), scalar(1));
+    for (label z = 0; z < nZones; ++z) {
+        const scalar mo = std::abs(massOut[z]);
+        if (mo > scalar(1e-300) && mo / total > scalar(1e-15)) {
+            corr[z] = massIn[z] / massOut[z];
+        } else if (std::abs(massIn[z]) / total > scalar(1e-8)) {
+            log << "--> VelaCFD warning: oversetAdjustPhi: the continuity error cannot be removed by adjusting the "
+                   "flow at the fringe faces of zone "
+                << z << "\n";
+        }
+    }
+    if (nF == 0) return;
+    std::vector<scalar> scale(nF);
+    for (std::size_t i = 0; i < nF; ++i) {
+        const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
+        const scalar r = std::sqrt(corr[fringeZone_[i]]);
+        scale[i] = flux < 0 ? scalar(1) / r : r;
+    }
+    Array<scalar> scaleD;
+    scaleD.assign(scale);
+    scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi);
 }
 
 template <class T>

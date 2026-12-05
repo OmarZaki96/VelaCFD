@@ -428,16 +428,37 @@ public:
     SimpleSolver(const std::string& caseDir, std::ostream& log);
     int run() override;
     // One SIMPLE iteration (without time increment / write).
-    void iterate();
+    virtual void iterate();
     // OpenFOAM residualControl check on the last iteration's residuals.
     bool converged() const;
 
 protected:
+    SimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
     // porousSimpleFoam: always solves the momentum predictor, no SIMPLEC.
     bool porous_ = false;
+    const io::Dictionary& dict() const;
+};
+
+// overSimpleFoam: steady SIMPLE on an overset mesh. The mesh is updated
+// once, at start-up (OpenFOAM createUpdatedDynamicFvMesh.H); the stencil,
+// cellMask and interpolatedCells then stay fixed. Momentum is solved with
+// -cellMask grad(p), HbyA = cellMask rAU H, rAUf = faceMask interpolate(rAU)
+// and U = HbyA - rAU cellMask grad(p).
+class OversetSimpleSolver : public SimpleSolver {
+public:
+    OversetSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~OversetSimpleSolver() override;
+    void iterate() override;
+
+    // Building block (public: nvcc's device lambdas).
+    void correctPressureOverset(fv::fvVectorMatrix& UEqn, label nNonOrthCorr);
+
+protected:
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
-    const io::Dictionary& dict() const;
+    std::shared_ptr<fv::Overset> overset_;
+    Array<scalar> cellMask_, interpolatedCells_, faceMask_;
 };
 
 // porousSimpleFoam: simpleFoam with the porosity zones of
@@ -512,12 +533,6 @@ public:
     // the per-cell sum is a field whose boundary evaluation interpolates the
     // interpolated cells.
     void courantNumber(scalar& mean, scalar& max) const override;
-    // OpenFOAM's oversetAdjustPhi: per zone, scale the fluxes on the faces
-    // between calculated and interpolated cells so the zone's fringe outflow
-    // balances its inflow.
-    void oversetAdjustPhi(fv::surfaceScalarField& phi) const;
-    // dynamicOversetFvMesh::interpolateFields for the model's fields.
-    void interpolateModelFields();
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -527,12 +542,6 @@ private:
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
     bool masksSet_ = false;
     bool adjustFringe_ = false;
-    // Fringe faces (internal, calculated on one side and interpolated on the
-    // other), in face order: face, +1 if the owner is the calculated cell
-    // else -1, and the owner's zone.
-    std::vector<label> fringeFaces_, fringeZone_;
-    std::vector<int> fringeSign_;
-    Array<label> fringeFacesD_;
     // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM
     // does at write times.
     std::unique_ptr<fv::volVectorField> lastH_, lastHbyA_;

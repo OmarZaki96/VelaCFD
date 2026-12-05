@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   mesh-motion solvers, validated against OpenFOAM v1912 on the cylinder
   tutorial (fields to about 3e-11 over 200 steps). Overset matrices now use
   OpenFOAM's extended face addressing.
+- `overSimpleFoam` cases: steady incompressible SIMPLE on overset meshes
+  (inverseDistance, laminar or `kEpsilon`), validated against OpenFOAM v1912
+  on the aeroFoil tutorial (identical cell types, fields to about 1e-9).
 - Wildcard (`".*"`) boundary entries give empty patches the empty
   condition, as OpenFOAM does; trailing tokens after a mesh-motion
   `diffusivity` are reported as ignored instead of refused.
