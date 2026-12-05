@@ -78,6 +78,7 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
     const label nc = ctx.nCells(), nf = ctx.nFaces();
     const label nGhostCells = ctx.nCellsWithGhosts();
     const bool corrector = a.psi0 == nullptr;
+    const bool moving = v.m.V0 != v.m.V;
     const scalar boundaryDeltaExtrema = maxS(c.boundaryExtremaCoeff - c.extremaCoeff, scalar(0));
     const scalar extremaCoeff = c.extremaCoeff, smoothLimiter = c.smoothLimiter;
 
@@ -147,7 +148,13 @@ void limiter(const FvContext& ctx, const LimiterArgs& a, const Controls& c, Arra
                 const scalar srcP = A.Sp ? A.Sp[cell] : scalar(0);
                 const scalar srcU = A.Su ? A.Su[cell] : scalar(0);
                 const scalar k = rdt - srcP;
-                if (A.psi0) {
+                if (A.psi0 && moving) {
+                    // Moving mesh: the old value fills the old volume.
+                    const scalar p0 = A.psi0[cell];
+                    const scalar V0r = v.m.V0[cell] * rdt;
+                    pMax[cell] = V * (k * mx - srcU) - V0r * p0 + sumBD;
+                    pMin[cell] = V * (srcU - k * mn) + V0r * p0 - sumBD;
+                } else if (A.psi0) {
                     const scalar p0 = A.psi0[cell];
                     pMax[cell] = V * (k * mx - srcU - rdt * p0) + sumBD;
                     pMin[cell] = V * (srcU - k * mn + rdt * p0) - sumBD;
@@ -361,6 +368,7 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
     }
     // psi = (psi0 rDeltaT - surfaceIntegrate(phiPsi)) / rDeltaT
     {
+        const bool moving = v.m.V0 != v.m.V;
         scalar* p = psi.internal().data();
         const scalar* p0 = psi0.data();
         const scalar* pp = phiPsi.values().data();
@@ -378,11 +386,13 @@ void explicitSolve(volScalarField& psi, const Array<scalar>& psi0, scalar rDelta
                 }
                 s /= v.m.V[cell];
                 const scalar rdt = rDeltaTc ? rDeltaTc[cell] : rDeltaT;
+                // Moving mesh: the old value scaled by V0/V.
+                const scalar p0r = moving ? v.m.V0[cell] * p0[cell] * rdt / v.m.V[cell] : p0[cell] * rdt;
                 if (Sp || Su) {
                     const scalar su = Su ? Su[cell] : scalar(0);
-                    p[cell] = (p0[cell] * rdt + su - s) / (rdt - (Sp ? Sp[cell] : scalar(0)));
+                    p[cell] = (p0r + su - s) / (rdt - (Sp ? Sp[cell] : scalar(0)));
                 } else {
-                    p[cell] = (p0[cell] * rdt - s) / rdt;
+                    p[cell] = (p0r - s) / rdt;
                 }
             });
     }
