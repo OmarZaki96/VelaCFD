@@ -52,7 +52,13 @@ struct ChtMultiRegionSolver::Coupling {
     // neighbour's face-cell T and kappa*deltaCoeffs.
     bool gathered = false;
     std::vector<label> nbrFaceHost;
-    Array<scalar> nbrT, nbrKDelta;
+    Array<scalar> nbrT, nbrKDelta, nbrQr;
+    // turbulentTemperatureRadCoupledMixed: the radiative fluxes of this
+    // side (qr) and of the neighbour (qrNbr) enter the gradient
+    // (qr + qrNbr)/kappa; resolved once all regions exist.
+    bool wantQr = false, wantQrNbr = false;
+    const fv::volScalarField* qr = nullptr;
+    const fv::volScalarField* qrNbr = nullptr;
 };
 
 struct ChtMultiRegionSolver::Region {
@@ -102,16 +108,28 @@ struct ChtMultiRegionSolver::Region {
 
 namespace {
 
-// Radiation in a solid region (opaqueSolid) is not implemented: refuse any
-// active model of constant/<solid>/radiationProperties.
+// Radiation in a solid region: opaqueSolid adds nothing to the solid's
+// energy equation (its constantAbsorptionEmission emissivity is read by the
+// fluid walls' solidAbsorption); refuse other active models.
 void refuseSolidRadiation(const io::Case& c, const std::string& region) {
     const std::string file = c.constantDir() + "/radiationProperties";
     if (!io::fileExists(file)) return;
     const io::Dictionary d = io::readDictionary(file, c.parseOptions());
     std::string model = "none";
     d.readIfPresent("radiationModel", model);
-    if (d.getOrDefault<bool>("radiation", true) && model != "none")
-        io::refuse("radiation", "solid region " + region + ": radiation model " + model + " is not supported yet");
+    if (!d.getOrDefault<bool>("radiation", true) || model == "none") return;
+    if (model != "opaqueSolid")
+        io::refuse("radiation",
+                   "solid region " + region + ": radiation model " + model + " (opaqueSolid is supported)");
+    const std::string ae = d.getOrDefault<std::string>("absorptionEmissionModel", "none");
+    if (ae != "none" && ae != "constantAbsorptionEmission")
+        io::refuse("radiation", "solid region " + region + ": absorptionEmissionModel " + ae +
+                                    " (constantAbsorptionEmission is supported)");
+    for (const char* key : {"scatterModel", "sootModel"}) {
+        const std::string m = d.getOrDefault<std::string>(key, "none");
+        if (m != "none")
+            io::refuse("radiation", "solid region " + region + ": " + key + " " + m + " (none is supported)");
+    }
 }
 
 // ----------------------------------------------------- jouleHeatingSource
@@ -221,12 +239,14 @@ std::vector<std::pair<std::string, std::vector<std::string>>> readRegionProperti
 }
 
 // Mixed coefficients of the coupled temperature condition
-// (turbulentTemperatureCoupledBaffleMixed without layers or radiation):
-// refValue = T of the neighbour's face cell, refGrad = 0, valueFraction =
-// nbrKDelta/(nbrKDelta + myKDelta) with KDelta = kappa*deltaCoeffs.
+// (turbulentTemperatureCoupledBaffleMixed, turbulentTemperatureRadCoupledMixed):
+// refValue = T of the neighbour's face cell, valueFraction =
+// nbrKDelta/(nbrKDelta + myKDelta) with KDelta = kappa*deltaCoeffs, refGrad
+// = (qr + qrNbr)/kappa (0 without radiative fluxes).
 void coupledTemperatureKernel(label n, label start, const FvMeshView me, const FvMeshView nbr, const scalar* kappaMeB,
                               const scalar* kappaNbrB, scalar contactRes, const scalar* TNbrC, const label* nbrFace,
-                              scalar* refValue, scalar* refGrad, scalar* valueFraction) {
+                              const scalar* qrMeB, const scalar* qrNbrB, scalar* refValue, scalar* refGrad,
+                              scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -236,7 +256,10 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
             const scalar nbrKDelta = contactRes > 0 ? contactRes : kappaNbrB[gb] * nbr.deltaCoeffs[g];
             refValue[k] = TNbrC[nbr.owner[g]];
-            refGrad[k] = scalar(0);
+            scalar q = 0;
+            if (qrMeB) q += qrMeB[b];
+            if (qrNbrB) q += qrNbrB[gb];
+            refGrad[k] = q / kappaMeB[b];
             valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
         });
 }
@@ -244,15 +267,20 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
 // The same with the neighbour's values already gathered per face
 // (decomposed runs).
 void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me, const scalar* kappaMeB,
-                                      scalar contactRes, const scalar* nbrT, const scalar* nbrKDeltaF, scalar* refValue,
-                                      scalar* refGrad, scalar* valueFraction) {
+                                      scalar contactRes, const scalar* nbrT, const scalar* nbrKDeltaF,
+                                      const scalar* qrMeB, const scalar* nbrQrF, scalar* refValue, scalar* refGrad,
+                                      scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
-            const scalar KDelta = kappaMeB[f - me.nInternalFaces] * me.deltaCoeffs[f];
+            const label b = f - me.nInternalFaces;
+            const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
             const scalar nbrKDelta = contactRes > 0 ? contactRes : nbrKDeltaF[k];
             refValue[k] = nbrT[k];
-            refGrad[k] = scalar(0);
+            scalar q = 0;
+            if (qrMeB) q += qrMeB[b];
+            if (nbrQrF) q += nbrQrF[k];
+            refGrad[k] = q / kappaMeB[b];
             valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
         });
 }
@@ -663,7 +691,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         const fv::volScalarField& T = r.thermo->T();
         for (label i = 0; i < T.nPatches(); ++i) {
             const fv::PatchField<scalar>& pf = T.patchField(i);
-            if (pf.type() != fv::coupledTemperatureType()) continue;
+            if (!fv::isCoupledTemperatureType(pf.type())) continue;
             const Patch& p = r.ctx->patches()[i];
             const PatchMapping& mp = p.mapping;
             if (mp.sampleRegion.empty() || mp.samplePatch.empty())
@@ -685,10 +713,19 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 io::refuse("coupledTemperature", where + "kappaMethod " + kappaMethod + " in a " +
                                                      (r.solid ? "solid" : "fluid") + " region (" + own +
                                                      " is supported)");
-            for (const char* key : {"qr", "qrNbr"}) {
-                const std::string q = pd.getOrDefault<std::string>(key, "none");
-                if (q != "none")
-                    io::refuse("coupledTemperature", where + key + " " + q + " (radiation) is not supported yet");
+            const bool rad = pf.type() == fv::radCoupledTemperatureType();
+            bool wantQr = false, wantQrNbr = false;
+            if (rad) {
+                for (const char* key : {"qr", "qrNbr"}) {
+                    const std::string q = pd.getOrDefault<std::string>(key, "none");
+                    if (q != "none" && q != "qr")
+                        io::refuse("coupledTemperature", where + key + " " + q + " (qr or none is supported)");
+                    (key[2] == 'N' ? wantQrNbr : wantQr) = q != "none";
+                }
+                if (pd.getOrDefault<bool>("thermalInertia", false))
+                    io::refuse("coupledTemperature", where + "thermalInertia true");
+                for (const char* key : {"alphaAni", "alpha"})
+                    if (const io::Entry* e = pd.findEntry(key)) e->markUsed();
             }
             // Contact resistance of thin layers between the regions.
             std::vector<double> thick, kap;
@@ -717,6 +754,8 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             if (pd.found("kappa")) pd.findEntry("kappa")->markUsed();  // only read by kappaMethod lookup
             Coupling c;
             c.patch = i;
+            c.wantQr = wantQr;
+            c.wantQrNbr = wantQrNbr;
             if (resistance > 0) c.contactRes = static_cast<scalar>(1 / resistance);
             for (std::size_t k = 0; k < regions_.size(); ++k)
                 if (regions_[k]->name == mp.sampleRegion) c.nbrRegion = static_cast<int>(k);
@@ -782,6 +821,23 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 io::refuse("thermalBaffle1D", "region " + rp->name + ", patch " + rp->ctx->patches()[i].name +
                                                   ": thermalBaffle1D in a solid region is not supported");
     }
+    // The radiative heat fluxes of turbulentTemperatureRadCoupledMixed:
+    // the qr of the fluid regions' radiation models.
+    auto radiationQr = [](const Region& r, const std::string& what) -> const fv::volScalarField* {
+        const Radiation* rad = r.fluid ? r.fluid->radiationModel() : nullptr;
+        if (!rad)
+            throw std::runtime_error(what + ": qr needs a radiation model in region " + r.name + " (constant/" +
+                                     r.name + "/radiationProperties)");
+        return &rad->qr();
+    };
+    for (auto& rp : regions_) {
+        for (Coupling& c : rp->couplings) {
+            const std::string what = "region " + rp->name + ", patch " + rp->ctx->patches()[c.patch].name;
+            if (c.wantQr) c.qr = radiationQr(*rp, what);
+            if (c.wantQrNbr) c.qrNbr = radiationQr(*regions_[static_cast<std::size_t>(c.nbrRegion)], what + " (qrNbr)");
+            if (c.gathered && c.qrNbr) c.nbrQr.resize(static_cast<label>(c.nbrFaceHost.size()));
+        }
+    }
     for (auto& rp : regions_) {
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
@@ -835,17 +891,26 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r) {
                               Tq.data(), Kq.data());
             const std::vector<scalar> Tall = parallel::allGathervOf(Tq.toHost());
             const std::vector<scalar> Kall = parallel::allGathervOf(Kq.toHost());
+            std::vector<scalar> Qall;
+            if (c.qrNbr) {
+                const std::vector<scalar> qb = c.qrNbr->boundary().toHost();
+                const label b0 = q.start - s.ctx->nInternalFaces();
+                Qall = parallel::allGathervOf(std::vector<scalar>(qb.begin() + b0, qb.begin() + b0 + q.size));
+            }
             if (mp.size() == 0) continue;
-            std::vector<scalar> Tf(c.nbrFaceHost.size()), Kf(c.nbrFaceHost.size());
+            std::vector<scalar> Tf(c.nbrFaceHost.size()), Kf(c.nbrFaceHost.size()), Qf(Qall.empty() ? 0 : Tf.size());
             for (std::size_t k = 0; k < Tf.size(); ++k) {
                 Tf[k] = Tall[static_cast<std::size_t>(c.nbrFaceHost[k])];
                 Kf[k] = Kall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+                if (!Qall.empty()) Qf[k] = Qall[static_cast<std::size_t>(c.nbrFaceHost[k])];
             }
             c.nbrT.assign(Tf);
             c.nbrKDelta.assign(Kf);
-            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
-                                             c.nbrT.data(), c.nbrKDelta.data(), mp.refValue().data(),
-                                             mp.refGrad().data(), mp.valueFraction().data());
+            if (c.qrNbr) c.nbrQr.assign(Qf);
+            coupledTemperatureGatheredKernel(
+                mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes, c.nbrT.data(),
+                c.nbrKDelta.data(), c.qr ? c.qr->boundary().data() : nullptr, c.qrNbr ? c.nbrQr.data() : nullptr,
+                mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
             continue;
         }
         if (mp.size() == 0) continue;
@@ -853,7 +918,9 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r) {
         const fv::volScalarField& Tn = s.thermo->T();
         coupledTemperatureKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), r.kappaB.data(),
                                  s.kappaB.data(), c.contactRes, Tn.internal().data(), c.nbrFace.data(),
-                                 mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+                                 c.qr ? c.qr->boundary().data() : nullptr,
+                                 c.qrNbr ? c.qrNbr->boundary().data() : nullptr, mp.refValue().data(),
+                                 mp.refGrad().data(), mp.valueFraction().data());
     }
 }
 
