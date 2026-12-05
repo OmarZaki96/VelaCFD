@@ -1470,9 +1470,12 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
         parallel_for(nb, VELA_LAMBDA(label b) { uf[b] = dot(mv.Sf[mv.nInternalFaces + b], ub[b]); });
         mrf_->makeRelativeBoundary(UbFlux);
     }
+    bool any = false;
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || mp->type() != "fixedFluxPressure") continue;
+        any = true;  // the same on every processor (the patch list is)
+        if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();
@@ -1486,8 +1489,10 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
                 const scalar fluxU = uf ? uf[b0 + k] : dot(mv.Sf[f], ub[b0 + k]);
                 g[k] = (ph[f] - rb[b0 + k] * fluxU) / (mv.magSf[f] * gam[b0 + k]);
             });
-        p.correctBoundaryConditions();
     }
+    // Once, on every processor: it exchanges the processor halo, so it must
+    // not depend on which processors hold faces of the patches.
+    if (any) p.correctBoundaryConditions();
 }
 
 void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource) {

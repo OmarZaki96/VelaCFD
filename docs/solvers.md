@@ -82,7 +82,7 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 `[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
 (unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh other than the solid-body and Laplacian motions of
-`pimpleFoam` cases, see [Moving meshes](#moving-meshes)), `[decomposedCase]` (only `processor*`
+`pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
 `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
@@ -145,7 +145,7 @@ mesh (OpenFOAM v1912's pimpleFoam algorithm):
 ```
 dynamicFvMesh   dynamicMotionSolverFvMesh;
 motionSolver    solidBody;
-cellZone        rotor;          // or none: the whole mesh
+cellZone        rotor;          // none, or no cellZone entry: the whole mesh
 solidBodyMotionFunction  rotatingMotion;
 origin (0 0 0); axis (0 0 1); omega 6.2832;
 ```
@@ -240,8 +240,8 @@ Not yet: the turbulence models listed above as refused,
 the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
-time schemes, MRF zones, `cyclicACMI` patches and decomposed runs on a moving
-mesh, and moving meshes in solvers other than
+time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
+decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 
 ## Turbulence models

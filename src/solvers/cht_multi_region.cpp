@@ -28,6 +28,7 @@
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/cell_volume_weights.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
@@ -45,6 +46,13 @@ struct ChtMultiRegionSolver::Coupling {
     // thicknessLayers/kappaLayers: 1/sum(thickness/kappa), which replaces
     // the neighbour's kappa*deltaCoeffs (0: no layers).
     scalar contactRes = 0;
+    // Decomposed runs: the sample patch faces of all processors, gathered in
+    // rank order each time the condition is updated; nbrFace then indexes
+    // that list, and nbrT/nbrKDelta hold, per face of this patch, the
+    // neighbour's face-cell T and kappa*deltaCoeffs.
+    bool gathered = false;
+    std::vector<label> nbrFaceHost;
+    Array<scalar> nbrT, nbrKDelta;
 };
 
 struct ChtMultiRegionSolver::Region {
@@ -221,6 +229,33 @@ void coupledTemperatureKernel(label n, label start, const FvMeshView me, const F
         });
 }
 
+// The same with the neighbour's values already gathered per face
+// (decomposed runs).
+void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me, const scalar* kappaMeB,
+                                      scalar contactRes, const scalar* nbrT, const scalar* nbrKDeltaF, scalar* refValue,
+                                      scalar* refGrad, scalar* valueFraction) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const scalar KDelta = kappaMeB[f - me.nInternalFaces] * me.deltaCoeffs[f];
+            const scalar nbrKDelta = contactRes > 0 ? contactRes : nbrKDeltaF[k];
+            refValue[k] = nbrT[k];
+            refGrad[k] = scalar(0);
+            valueFraction[k] = nbrKDelta / (nbrKDelta + KDelta);
+        });
+}
+
+// Face-cell T and kappa*deltaCoeffs of the faces [start, start+n).
+void sampleFacesKernel(label n, label start, const FvMeshView m, const scalar* kappaB, const scalar* TC, scalar* T,
+                       scalar* KDelta) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            T[k] = TC[m.owner[f]];
+            KDelta[k] = kappaB[f - m.nInternalFaces] * m.deltaCoeffs[f];
+        });
+}
+
 // Conductivity on the boundary faces: kappa(p, T) of a solid
 // (kappaMethod solidThermo); kappa + Cp alphat of a fluid (kappaMethod
 // fluidThermo: the turbulence model's kappaEff, alphat null when laminar).
@@ -366,6 +401,8 @@ ConstantHeatTransfer::ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, cons
     : FvOption(name, type, dict, host), r_(r), regions_(regions) {
     const io::Dictionary& c = coeffs();
     const std::string where = "fvOptions " + name + ": ";
+    if (parallel::active())
+        io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
     nbrRegionName_ = c.get<std::string>("nbrRegion");
     master_ = c.getOrDefault<bool>("master", true);
     nbrModelName_ = c.get<std::string>("nbrModel");
@@ -475,8 +512,6 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
 ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient)
     : caseDir_(caseDir), log_(log), transient_(transient) {
     cpu0_ = cpuSeconds();
-    if (parallel::active())
-        io::refuse("parallel", "decomposed multi-region runs are not supported yet; run the case serially");
     fv::setRegionCouplingActive(true);
     case_ = std::make_unique<io::Case>(caseDir);
     const io::ControlDict& control = case_->control();
@@ -521,7 +556,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.thermo = &r.fluid->thermo();
         r.p = &r.thermo->p();
         for (const Patch& p : r.ctx->patches()) {
-            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor")
+            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
                                                      " patches in multi-region cases are not supported yet");
         }
@@ -534,13 +569,28 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         r.cs = std::make_unique<io::Case>(caseDir, r.name);
         const PolyMesh& pm = r.cs->readMesh();
         for (const Patch& p : pm.patches) {
-            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor")
+            if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processorCyclic")
                 io::refuse("multiRegionCoupled", "region " + r.name + ", patch " + p.name + ": " + p.type +
                                                      " patches in multi-region cases are not supported yet");
         }
-        r.mesh = std::make_unique<FvMesh>(pm);
+        // Decomposed runs: processor patches become coupled faces to ghost
+        // cells filled from the neighbouring processors.
+        const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, r.cs->meshExtras());
+        label haloOffset = 0;
+        if (procPatches.empty()) {
+            r.mesh = std::make_unique<FvMesh>(pm);
+        } else {
+            const MeshGeometry g = computeGeometry(pm);
+            Couplings cp = buildCouplings(pm, g, std::vector<char>(pm.patches.size(), 0));
+            haloOffset = parallel::addProcessorCouplings(cp, pm, g, procPatches);
+            r.mesh = std::make_unique<FvMesh>(pm, std::move(cp));
+        }
         r.ctxOwn = std::make_unique<fv::FvContext>(*r.mesh);
         r.ctx = r.ctxOwn.get();
+        if (!procPatches.empty())
+            r.ctx->setProcessorHalo(std::make_shared<const parallel::ProcessorHalo>(
+                                        procPatches, parallel::processorFaceCells(pm, procPatches), pm.nCells),
+                                    haloOffset);
         r.ctx->registry().setTime(t0.value);
         r.schemes = std::make_unique<fv::FvSchemes>(r.cs->fvSchemes());
 
@@ -669,24 +719,36 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
             const Patch& q = sp[static_cast<std::size_t>(c.nbrPatch)];
             const auto& Cme = r.ctx->mesh().hostGeometry().faceCentres;
             const auto& Cnbr = s.ctx->mesh().hostGeometry().faceCentres;
+            // Decomposed runs: the sample patch faces of every processor,
+            // in rank order (the patch may be split differently from this
+            // one).
+            c.gathered = parallel::active();
+            std::vector<Vec3> candidates(Cnbr.begin() + q.start, Cnbr.begin() + q.start + q.size);
+            if (c.gathered) candidates = parallel::allGathervOf(candidates);
             std::vector<label> map(static_cast<std::size_t>(p.size));
             for (label k = 0; k < p.size; ++k) {
                 const Vec3 x = Cme[static_cast<std::size_t>(p.start + k)];
                 scalar best = std::numeric_limits<scalar>::max();
                 label arg = -1;
-                for (label j = 0; j < q.size; ++j) {
-                    const scalar d = magSqr(Cnbr[static_cast<std::size_t>(q.start + j)] - x);
+                for (std::size_t j = 0; j < candidates.size(); ++j) {
+                    const scalar d = magSqr(candidates[j] - x);
                     if (d < best) {
                         best = d;
-                        arg = q.start + j;
+                        arg = static_cast<label>(j);
                     }
                 }
                 if (arg < 0)
                     throw std::runtime_error("region " + r.name + ", patch " + p.name + ": sample patch " + q.name +
                                              " of region " + s.name + " has no faces");
-                map[static_cast<std::size_t>(k)] = arg;
+                map[static_cast<std::size_t>(k)] = c.gathered ? arg : q.start + arg;
             }
-            c.nbrFace.assign(map);
+            if (c.gathered) {
+                c.nbrFaceHost = std::move(map);
+                c.nbrT.resize(p.size);
+                c.nbrKDelta.resize(p.size);
+            } else {
+                c.nbrFace.assign(map);
+            }
             r.couplings.push_back(std::move(c));
         }
     }
@@ -735,8 +797,31 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r) {
     updateBoundaryKappa(r);
     for (Coupling& c : r.couplings) {
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(c.patch));
-        if (mp.size() == 0) continue;
         Region& s = *regions_[static_cast<std::size_t>(c.nbrRegion)];
+        if (c.gathered) {
+            // Every processor contributes its sample patch faces, also when
+            // its own part of this patch is empty.
+            updateBoundaryKappa(s);
+            const Patch& q = s.ctx->patches()[static_cast<std::size_t>(c.nbrPatch)];
+            Array<scalar> Tq(q.size), Kq(q.size);
+            sampleFacesKernel(q.size, q.start, s.ctx->mesh().view(), s.kappaB.data(), s.thermo->T().internal().data(),
+                              Tq.data(), Kq.data());
+            const std::vector<scalar> Tall = parallel::allGathervOf(Tq.toHost());
+            const std::vector<scalar> Kall = parallel::allGathervOf(Kq.toHost());
+            if (mp.size() == 0) continue;
+            std::vector<scalar> Tf(c.nbrFaceHost.size()), Kf(c.nbrFaceHost.size());
+            for (std::size_t k = 0; k < Tf.size(); ++k) {
+                Tf[k] = Tall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+                Kf[k] = Kall[static_cast<std::size_t>(c.nbrFaceHost[k])];
+            }
+            c.nbrT.assign(Tf);
+            c.nbrKDelta.assign(Kf);
+            coupledTemperatureGatheredKernel(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(), c.contactRes,
+                                             c.nbrT.data(), c.nbrKDelta.data(), mp.refValue().data(),
+                                             mp.refGrad().data(), mp.valueFraction().data());
+            continue;
+        }
+        if (mp.size() == 0) continue;
         updateBoundaryKappa(s);
         const fv::volScalarField& Tn = s.thermo->T();
         coupledTemperatureKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(), r.kappaB.data(),
@@ -784,7 +869,8 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
     const scalar mx =
         parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return t[c]; }, std::numeric_limits<scalar>::lowest());
     char buf[96];
-    std::snprintf(buf, sizeof(buf), "Min/max T:%g %g\n", static_cast<double>(mn), static_cast<double>(mx));
+    std::snprintf(buf, sizeof(buf), "Min/max T:%g %g\n", static_cast<double>(parallel::min(mn)),
+                  static_cast<double>(parallel::max(mx)));
     log_ << buf;
 }
 
@@ -809,7 +895,7 @@ scalar ChtMultiRegionSolver::solidDiffusionNumber() const {
             if (pf.size() == 0 || pf.isEmpty()) continue;
             mx = std::max(mx, diffusionMax(m, pf.start(), pf.size(), th.properties(), pC, TC, pB, TB));
         }
-        mx *= dt;
+        mx = parallel::max(mx) * dt;
         log_ << "Region: " << r.name << " Diffusion Number max: " << num(mx) << "\n";
         DiNum = std::max(DiNum, mx);
     }

@@ -147,7 +147,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Mesh motion: solid-body motion of `pimpleFoam` cases done (rotating,
   linear and oscillating linear motion, sliding `cyclicAMI`); next
   `displacementLaplacian`, more motion functions, six-degree-of-freedom
-  motion, moving meshes in the other solvers and in decomposed runs,
+  motion, moving meshes in the other solvers and Laplacian motion in
+  decomposed runs (solid-body motion runs decomposed),
   adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
@@ -166,8 +167,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
   and fluid regions, their coupling (with contact-resistance layers) and
   their fvOptions (heat sources, Joule heating, `constantHeatTransfer`
-  between overlapping regions) done; next decomposed runs, radiation, the
-  other `interRegion` options.
+  between overlapping regions) and decomposed runs done; next radiation,
+  the other `interRegion` options.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver
