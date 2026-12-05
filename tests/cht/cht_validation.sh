@@ -42,6 +42,12 @@
 #     solids, contact-resistance layers, adjustable time step) to t = 0.02
 #     (17 steps). The air's p_rgh solves stop at 1e-7: both codes stall
 #     between 1e-8 and 1e-9 there (p_rgh ~ 1e5 Pa).
+#   - multiRegionHeaterRadiation: the chtMultiRegionSimpleFoam tutorial
+#     (viewFactor radiation in both airs from OpenFOAM's faceAgglomerate and
+#     viewFactorsGen files, turbulentTemperatureRadCoupledMixed walls,
+#     opaqueSolid solids whose emissivity the walls take) for 2
+#     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
+#     the walls' qr is compared too; control: the heater's emissivity.
 # Fluid regions compare T, U, p_rgh and p (and the turbulence fields).
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
@@ -425,6 +431,34 @@ for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/sys
 for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
 cases+=("multiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
 
+# The multiRegionHeaterRadiation tutorial (Allrun.pre and Allrun without
+# RunFunctions).
+c="$WORK/multiRegionHeaterRadiation"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{rho,nut,alphat,epsilon,k,U,p_rgh,qr,G,IDefault}; done &&
+        for r in bottomAir topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done &&
+        for r in bottomAir topAir; do
+            faceAgglomerate -region $r -dict constant/viewFactorsDict > log.faceAgglomerate.$r 2>&1 &&
+                viewFactorsGen -region $r > log.viewFactorsGen.$r 2>&1 || exit 1
+        done
+) || { echo "multiRegionHeaterRadiation: case setup failed"; exit 1; }
+foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+fd -entry endTime -set 2 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomAir topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+for r in bottomAir topAir; do
+    fd -entry "solvers/p_rgh/tolerance" -set 1e-8 "$c/system/$r/fvSolution"
+    fd -entry solverFreq -set 2 "$c/constant/$r/radiationProperties"
+done
+cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
+
 # interRegion heat transfer (constantHeatTransfer) between regions that
 # overlap in space. boxSolid adds a one-block solid region (blockMesh
 # -region) with walls all round; frontAndBack is empty for a 2-D block.
@@ -566,6 +600,10 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
         echo "  $r:"
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 $f | sed 's/^/  /' || ok=1
+        # viewFactor radiation: the walls' heat flux.
+        if [ -f "$2/../0/$r/qr" ]; then
+            python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 qr | sed 's/^/  /' || ok=1
+        fi
     done
     return $ok
 }

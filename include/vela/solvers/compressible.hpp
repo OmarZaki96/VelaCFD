@@ -188,6 +188,8 @@ public:
     const fv::volScalarField* densityField() const override { return rho_.get(); }
     const fv::volScalarField* dynamicViscosityField() const override { return &thermo_->mu(); }
     void writeFieldsRho();
+    // The radiation model (null without one).
+    const Radiation* radiationModel() const { return radiation_.get(); }
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
