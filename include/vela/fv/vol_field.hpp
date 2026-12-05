@@ -160,6 +160,7 @@ private:
 using volScalarField = VolField<scalar>;
 using volVectorField = VolField<Vec3>;
 using volTensorField = VolField<Tensor>;
+using volSymmTensorField = VolField<SymmTensor>;
 using surfaceScalarField = SurfaceField<scalar>;
 using surfaceVectorField = SurfaceField<Vec3>;
 

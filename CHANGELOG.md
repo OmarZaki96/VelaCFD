@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Anisotropic solids in multi-region cases (`heSolidThermo` with transport
+  `constAnIso`, `kappa` along the axes of a cartesian `coordinateSystem`):
+  tensor diffusion in the solid's energy equation, `|kappa|` in the coupled
+  condition and `maxDi`, as v1912. Validated against OpenFOAM v1912 (steady,
+  adaptive transient and decomposed) in `tests/cht/cht_validation.sh`.
 - `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` temperature
   baffles (thin conducting sheets with a heat flux `qs`) in the compressible
   and buoyant solvers and CHT fluid regions; `libs (thermalBaffleModels)` is
