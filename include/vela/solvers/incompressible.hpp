@@ -423,10 +423,14 @@ protected:
     // The flux of the momentum transport model's equations: phi, or the
     // mass flux rhoPhi of compressibleInterFoam's mixture model.
     virtual const fv::surfaceScalarField& turbulenceFlux() const { return *phi_; }
+    // Phase models (DPMFoam): the volumetric flux of the model's divU.
+    virtual const fv::surfaceScalarField* turbulenceVolumetricFlux() const { return nullptr; }
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
-    // Uturb: the velocity the model sees (default: the solved U).
-    void createTurbulence(fv::volVectorField* Uturb = nullptr);
+    // Uturb: the velocity the model sees (default: the solved U). Phase
+    // models of Euler-Lagrange solvers are never validated (nut keeps its
+    // file values until the first correct).
+    void createTurbulence(fv::volVectorField* Uturb = nullptr, bool validate = true);
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
@@ -434,8 +438,8 @@ protected:
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
-    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
-    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
+    std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;

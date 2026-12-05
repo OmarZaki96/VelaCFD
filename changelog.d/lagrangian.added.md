@@ -37,3 +37,8 @@
   `cellValueSourceCorrection` option of coupled clouds. Matches OpenFOAM
   v1912 exactly on the MPPICFoam column tutorial with two patch injectors
   added (in `tests/lagrangian/mppic_validation.sh`).
+- DPMFoam and MPPICFoam cases with a turbulent continuous phase
+  (`turbulenceProperties.<phase>`, RAS or LES, as OpenFOAM's phase model:
+  `k.air`, `nut.air`, alpha-weighted equations). Validated against
+  OpenFOAM v1912 with a kEqn LES carrier on the column with patch
+  injectors.

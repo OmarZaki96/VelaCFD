@@ -145,6 +145,7 @@ public:
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
     Vec3 gravity() const override { return s_.g_; }
     const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
+    const fv::surfaceScalarField* volumetricFlux() const override { return s_.turbulenceVolumetricFlux(); }
 
 private:
     IncompressibleSolver& s_;
@@ -424,7 +425,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // a placeholder (laminar, nothing read or written).
     if (setup_.passive) {
         const models::ModelContext mc{
-            *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+            *U_, *phi_, nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get(), ""};
         turbulence_ = models::makeMomentumTransport(*turbulenceProps_, mc);
     } else if (!compressible_ && !setup_.twoPhase && !setup_.deferTurbulence) {
         createTurbulence();
@@ -488,18 +489,20 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
 
 IncompressibleSolver::~IncompressibleSolver() = default;
 
-void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb) {
+void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb, bool validate) {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
     const models::ModelContext mc{
-        Uturb ? *Uturb : *U_, turbulenceFlux(),     nu_, schemes_, *services_, case_, startTimeName_,
-        *polyMesh_,           transportProps_.get()};
+        Uturb ? *Uturb : *U_, turbulenceFlux(),      nu_,         schemes_, *services_, case_, startTimeName_,
+        *polyMesh_,           transportProps_.get(), setup_.phase};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
-    // A solver rebuilt on a refined mesh keeps the mapped nut, as OpenFOAM
-    // (which validates the model once, on the starting mesh).
+    // Phase models of Euler-Lagrange solvers are never validated. A solver
+    // rebuilt on a refined mesh keeps the mapped nut, as OpenFOAM (which
+    // validates the model once, on the starting mesh).
+    if (!validate) return;
     if (io::caseOverlay())
         turbulence_->validateMapped();
     else

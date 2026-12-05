@@ -11,8 +11,8 @@ summary and patch statistics are copied back to the host.
 | VelaCFD | OpenFOAM | Status |
 |---|---|---|
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
-| `velaDPM`, `vela` | `DPMFoam` | done (laminar continuous phase); validated on the Goldschmidt tutorial |
-| `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors |
+| `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
+| `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
 | | `sprayFoam` | planned, after the reacting solvers |
 
 ```bash
@@ -129,8 +129,8 @@ OpenFOAM v1912's DPMFoam:
 2. the carrier volume fraction becomes `alpha.air = max(1 - theta,
    1 - alphaMax)`, `theta` being the parcel volume per cell volume;
 3. PIMPLE on the continuous phase: `ddt(alphac, Uc) + div(alphac phic, Uc)
-   - Sp(ddt(alphac) + div(alphac phic), Uc)` plus the laminar stress
-   `-div(alphac nu dev2(T(grad Uc))) - laplacian(alphac nu, Uc)` equals the
+   - Sp(ddt(alphac) + div(alphac phic), Uc)` plus the stress
+   `-div(alphac nuEff dev2(T(grad Uc))) - laplacian(alphac nuEff, Uc)` equals the
    implicit part of the cloud source over `rhoc`; the explicit part of the
    cloud source and gravity enter as face forces (`phicForces`), and the
    pressure equation is `laplacian(alphacf rAUcf, p) == ddt(alphac) +
@@ -140,8 +140,18 @@ OpenFOAM v1912's DPMFoam:
 fraction) is available for the inlets. `alpha.air`, `rho.air`, `mu.air`
 and the cloud's source fields are written at write times.
 
-Refused: a turbulent continuous phase (`turbulenceProperties.air` other
-than laminar Stokes), time schemes other than Euler, `adjustTimeStep`,
+The continuous phase's momentum transport model comes from
+`constant/turbulenceProperties.<phase>`: laminar Stokes, or any RAS or LES
+model VelaCFD runs for compressible flow (validated with `kEqn`), as a phase model (OpenFOAM's
+`PhaseIncompressibleTurbulenceModel`): the volume fraction takes the place
+of the density (`ddt(alphac, k) + div(alphaPhi.air, k) -
+laplacian(alphac DkEff, k)`), `divU` is `div(phi.air)`, the fields are
+`k.air`, `nut.air`, ... and `nuEff = nut + nu`. As in DPMFoam the model is
+corrected after the pressure correctors of the final outer corrector and
+never validated (`nut` keeps its file values until the first correction).
+The cloud's drag still sees the laminar viscosity (`mu.air = rho.air nu`).
+
+Refused: time schemes other than Euler, `adjustTimeStep`,
 coupled (cyclic) patches and `-parallel`; MRF zones and `fvOptions` are
 ignored with a notice (DPMFoam has none).
 
@@ -183,6 +193,17 @@ The MPPICFoam `injectionChannel` tutorial cannot serve as a reference: in
 OpenFOAM v1912 its carrier diverges within three steps even with no
 parcels and any time step. Patch injection is validated instead on the
 column tutorial with two `patchInjection` models added (below).
+
+The MPPICFoam `cyclone` tutorial (snappyHexMesh mesh, kEqn LES carrier)
+cannot either. The Debian OpenFOAM v1912 build's `fvc::reconstruct`
+aliases its result with its input (`inv(T) & v` writes into `v` while
+reading it), which on polyhedral cells gives carrier velocities of up to
+4 km/s in alternate cells from the first step; parcels then cross dozens of
+cells per step and OpenFOAM's own run stalls within ten steps. With
+`VELA_EMULATE_V1912_ALIASING=tensor` VelaCFD reproduces that defect (validation
+only) and matches the first step of the cyclone to 1e-13; without it
+VelaCFD runs the case with the correct reconstruction. The carrier
+turbulence model is validated on the column instead (below).
 
 ## Validation
 
@@ -275,8 +296,9 @@ tutorials and one variant, with the same tightened solvers:
   the carrier fields to 1e-9), and a restart of both codes from VelaCFD's
   0.125 s output;
 - the column with two `patchInjection` models added on its top patch (one
-  with `normal` sizes starting at 0.001 s, one with fixed sizes) and
-  `cellValueSourceCorrection on`: about 7000 parcels injected by 0.25 s,
+  with `normal` sizes starting at 0.001 s, one with fixed sizes),
+  `cellValueSourceCorrection on` and a `kEqn` LES carrier (`k.air`,
+  `nut.air`, wall functions on the top and bottom walls): about 7000 parcels injected by 0.25 s,
   exact for 1250 steps (summary, parcel counts and the mass of each
   injector to about 1e-12, every parcel at 0.25 s to about 1e-12, the
   carrier fields to 1e-12), and on restart from VelaCFD's 0.125 s output.

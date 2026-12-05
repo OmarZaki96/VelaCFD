@@ -28,7 +28,7 @@ VELA_HD inline Tensor invT(const Tensor& t) {
 
 }  // namespace
 
-volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing) {
+volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bool envAliasing) {
     const FvContext& ctx = ssf.context();
     const FvView v = ctx.view();
     volVectorField out(ctx, "volIntegrate(" + ssf.name() + ")", Vec3{}, "zeroGradient");
@@ -39,14 +39,20 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing) {
 #else
     const scalar small = 1e-15;
 #endif
-    // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces the Debian
-    // OpenFOAM v1912 build's `tmp<symmTensorField> & tmp<vectorField>`,
-    // which writes into the vector's storage: in every odd cell, y and z use
-    // the already-updated x (and y). It matters where the faces are not
-    // aligned with the axes (a deforming mesh).
+    // Validation only: VELA_EMULATE_V1912_ALIASING reproduces the Debian
+    // OpenFOAM v1912 build's `tmp<tensorField> & tmp<vectorField>`, which
+    // writes into the vector's storage while reading it. 1 (or odd): in every
+    // odd cell, y and z use the already-updated x (and y); even: the same in
+    // even cells (seen on deforming meshes). tensor: z uses the new x and y
+    // in even cells, y and z the new x (z the old y) in odd cells, the last
+    // cell of an odd count exact (fitted on a static polyhedral mesh,
+    // MPPICFoam's cyclone). It matters where the faces are not aligned with
+    // the axes.
     const char* aliasEnv = std::getenv("VELA_EMULATE_V1912_ALIASING");
     // multiphaseEulerFoam's MRF validation asks for it with v1912Aliasing.
-    const bool alias = v1912Aliasing || (aliasEnv && *aliasEnv && std::string(aliasEnv) != "0");
+    const bool envOn = envAliasing && aliasEnv && *aliasEnv && std::string(aliasEnv) != "0";
+    const bool alias = v1912Aliasing || envOn;
+    const bool tensorMode = envOn && std::string(aliasEnv) == "tensor";
     const label parity = aliasEnv && std::string(aliasEnv) == "even" ? 0 : 1;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
@@ -76,7 +82,17 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing) {
             if (rx) I.xx -= 1;
             if (ry) I.yy -= 1;
             if (rz) I.zz -= 1;
-            if (alias && c % 2 == parity) {
+            if (tensorMode && !(c == v.m.nCells - 1 && v.m.nCells % 2 == 1)) {
+                const scalar x = I.xx * b.x + I.xy * b.y + I.xz * b.z;
+                if (c % 2 == 0) {
+                    const scalar y = I.yx * b.x + I.yy * b.y + I.yz * b.z;
+                    r[c] = Vec3{x, y, I.zx * x + I.zy * y + I.zz * b.z};
+                } else {
+                    r[c] = Vec3{x, I.yx * x + I.yy * b.y + I.yz * b.z, I.zx * x + I.zy * b.y + I.zz * b.z};
+                }
+                return;
+            }
+            if (alias && !tensorMode && c % 2 == parity) {
                 const scalar x = I.xx * b.x + I.xy * b.y + I.xz * b.z;
                 const scalar y = I.yx * x + I.yy * b.y + I.yz * b.z;
                 r[c] = Vec3{x, y, I.zx * x + I.zy * y + I.zz * b.z};

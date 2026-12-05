@@ -104,24 +104,15 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
         nuc_ = fv::options_detail::readDimensionedScalar(tp, "nu");
         rhocValue_ = fv::options_detail::readDimensionedScalar(tp, "rho." + phase_);
     }
-    {
-        const std::string name = "turbulenceProperties." + phase_;
-        if (io::fileExists(case_.constantDir() + "/" + name)) {
-            static io::Dictionary td;
-            td = readConstant(case_.dir(), name, true);
-            const std::string type = td.getOrDefault<std::string>("simulationType", "laminar");
-            if (type != "laminar")
-                io::refuse("simulationType", "constant/" + name + ": simulationType " + type +
-                                                 " of the continuous phase is not supported yet (laminar)");
-            std::string model = "Stokes";
-            if (const io::Dictionary* lam = td.findDict("laminar")) {
-                lam->readIfPresent("model", model) || lam->readIfPresent("laminarModel", model);
-                (void)lam->getOrDefault<bool>("printCoeffs", false);
-            }
-            if (model != "Stokes")
-                io::refuse("laminarModel", "constant/" + name + ": laminar model " + model + " is not supported yet");
-        }
-    }
+    // The continuous phase's momentum transport model
+    // (constant/turbulenceProperties.<phase>), created once alphac exists.
+    std::string turbFile;
+    for (const std::string& n : {"momentumTransport." + phase_, "turbulenceProperties." + phase_})
+        if (turbFile.empty() && io::fileExists(case_.constantDir() + "/" + n)) turbFile = case_.constantDir() + "/" + n;
+    const io::TurbulenceProperties turbProps = io::readTurbulencePropertiesFile(turbFile, case_.dir());
+    turbulent_ = turbProps.simulationType != "laminar" && turbProps.turbulence;
+    if (turbProps.simulationType == "laminar" && !turbProps.model.empty() && turbProps.model != "Stokes")
+        io::refuse("laminarModel", turbProps.file + ": laminar model " + turbProps.model + " is not supported yet");
     for (const std::string& term : {"ddt(alpha." + phase_ + ",U." + phase_ + ")", "ddt(alpha." + phase_ + ")"}) {
         if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
             io::refuse("ddtSchemes", "DPMFoam cases support the Euler time derivative only (" + term + ")");
@@ -138,11 +129,8 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
     if (!fvOptions_->options().empty())
         io::notices().ignored("fvOptions", "", "DPMFoam applies no finite-volume options");
 
-    // A laminar momentum transport model for function objects (the
-    // continuous phase's stress is assembled by the solver).
     nu_ = nuc_;
-    *turbulenceProps_ = io::TurbulenceProperties{};
-    createTurbulence();
+    *turbulenceProps_ = turbProps;
 
     rhoc_ = std::make_unique<fv::volScalarField>(ctx, "rho." + phase_, rhocValue_, "calculated");
     muc_ = std::make_unique<fv::volScalarField>(ctx, "mu." + phase_, rhocValue_ * nuc_, "calculated");
@@ -153,6 +141,7 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
     ctx_->registry().add(*rhoc_);
     ctx_->registry().add(*muc_);
     V_.assign(mesh_->hostGeometry().cellVolumes);
+    alphaPhic_ = std::make_unique<fv::surfaceScalarField>(ctx, "alphaPhi." + phase_, scalar(0));
 
     polyGeometry_ = computeGeometry(*polyMesh_);
     trackMesh_ = std::make_unique<lagrangian::TrackMesh>(*polyMesh_, polyGeometry_);
@@ -180,7 +169,45 @@ DPMSolver::DPMSolver(const std::string& caseDir, std::ostream& log)
     if (cloud_->implicitPacking())
         cloud_->setImplicitPackingSolver([this](lagrangian::ImplicitPackingData& d) { implicitPacking(d); });
     updateAlphac();
+    // The phase model (the continuous phase's stress is assembled by the
+    // solver); OpenFOAM's DPMFoam never validates it.
+    if (turbulent_) {
+        nucField_ = std::make_unique<fv::volScalarField>(ctx, "nu", nuc_, "calculated");
+        log_ << "Creating turbulence model\n\n";
+    }
+    createTurbulence(nullptr, false);
+    updateNuEff();
     reportNotices(false);
+}
+
+void DPMSolver::updateNuEff() {
+    // nuEff = nut + nu, evaluated when used (the model's nut keeps its file
+    // values until the first correct).
+    const fv::volScalarField* nut = turbulent_ ? turbulence_->findField("nut") : nullptr;
+    if (!nut) return;
+    const scalar nu = nuc_;
+    const scalar* ni = nut->internal().data();
+    const scalar* nb = nut->boundary().data();
+    scalar* ei = nuEff_->internal().data();
+    scalar* eb = nuEff_->boundary().data();
+    parallel_for(nuEff_->internal().size(), VELA_LAMBDA(label c) { ei[c] = ni[c] + nu; });
+    parallel_for(nuEff_->boundary().size(), VELA_LAMBDA(label b) { eb[b] = nb[b] + nu; });
+}
+
+void DPMSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) {
+    // fvm::ddt(alphac, psi), Euler: diag rDt alphac V, source rDt alphac0 psi0 V.
+    const fv::FvView v = ctx_->view();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const scalar* a = alphac_->internal().data();
+    const scalar* a0 = alphacOld_.data();
+    const scalar* f0 = psi.nOldTimes() > 0 ? psi.oldTime().data() : psi.internal().data();
+    scalar* D = eqn.ldu().diag().data();
+    scalar* S = eqn.source().data();
+    parallel_for(
+        ctx_->nCells(), VELA_LAMBDA(label c) {
+            D[c] += rDt * a[c] * v.m.V[c];
+            S[c] += rDt * a0[c] * f0[c] * v.m.V[c];
+        });
 }
 
 void DPMSolver::implicitPacking(lagrangian::ImplicitPackingData& d) {
@@ -329,7 +356,8 @@ void DPMSolver::implicitPacking(lagrangian::ImplicitPackingData& d) {
         scalar* o = phiCorrect.values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = pc[f]; });
     }
-    const auto uCorrect = fv::fvc::reconstruct(phiCorrect);
+    // The v1912 reference shows no aliasing here (VELA_EMULATE_V1912_ALIASING).
+    const auto uCorrect = fv::fvc::reconstruct(phiCorrect, false, false);
     if (d.uCorrect.size() != nc) d.uCorrect.resize(nc);
     {
         const Vec3* u = uCorrect.internal().data();
@@ -376,7 +404,6 @@ void DPMSolver::updateAlphac() {
     parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = maxS(scalar(1) - t[c], amin); });
     parallel_for(nb, VELA_LAMBDA(label b) { ab[b] = ac[v.m.owner[v.m.nInternalFaces + b]]; });
     alphacf_ = std::make_unique<fv::surfaceScalarField>(fv::fvc::interpolate(*alphac_));
-    alphaPhic_ = std::make_unique<fv::surfaceScalarField>(*ctx_, "alphaPhi." + phase_, scalar(0));
     const scalar* af = alphacf_->values().data();
     const scalar* ph = phi_->values().data();
     scalar* o = alphaPhic_->values().data();
@@ -633,7 +660,9 @@ void DPMSolver::correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner) {
                 g[k] = (ph[f] - dot(v.m.Sf[f], ub[b0 + k])) / (v.m.magSf[f] * ra[f]);
             });
     }
-    p.correctBoundaryConditions();
+    // OpenFOAM only updates the gradient: the boundary values stay those of
+    // the last evaluation (they enter grad(p) of the laplacian's
+    // non-orthogonal correction) until the solve evaluates them.
 
     // laplacian(alphacf rAUcf, p) == ddt(alphac) + div(alphacf phiHbyA)
     fv::surfaceScalarField gammaf(ctx, "(alphacf*Dp)", scalar(0));
@@ -749,6 +778,7 @@ void DPMSolver::step() {
     for (label outer = 1; outer <= nOuter; ++outer) {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        updateNuEff();
         auto UcEqn = assembleUcEqn(final);
         if (predictor) {
             // solve(UcEqn == reconstruct(phicForces/rAUcf - snGrad(p) |Sf|))
@@ -773,6 +803,12 @@ void DPMSolver::step() {
         for (label corr = 1; corr <= nCorr; ++corr) {
             correctPressureDPM(*UcEqn, final && corr == nCorr);
             profileMark("pressure correction");
+        }
+        // pimple.turbCorr(): the final outer corrector unless
+        // turbOnFinalIterOnly is off.
+        if (turbulent_ && (final || !d->getOrDefault<bool>("turbOnFinalIterOnly", true))) {
+            turbulence_->correct(final);
+            profileMark("turbulence");
         }
     }
 }

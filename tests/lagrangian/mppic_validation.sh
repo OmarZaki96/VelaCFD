@@ -129,9 +129,32 @@ mk vela 0.25 0.05
 mk vela_control 0.25 0.05
 mk of_col 0.25 0.125 column
 mk vela_col 0.25 0.125 column
-# The column with two patch injectors and cellValueSourceCorrection.
+# The column with two patch injectors, cellValueSourceCorrection and a
+# kEqn LES carrier (the phase model: alpha-weighted k equation, divU from
+# phi.air, nut in the stress, wall functions on top and bottom).
 rm -rf "${WORK:?}/colinj"
 cp -r "$WORK/column" "$WORK/colinj"
+cat > "$WORK/colinj/constant/turbulenceProperties.air" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; location "constant"; object turbulenceProperties.air; }
+simulationType LES;
+LES { LESModel kEqn; turbulence on; printCoeffs on; delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }
+EOF2
+for f in k nut; do
+    if [ $f = k ]; then dim="[0 2 -2 0 0 0 0]"; v=1e-3; wall=kqRWallFunction; else dim="[0 2 -1 0 0 0 0]"; v=0; wall=nutkWallFunction; fi
+    cat > "$WORK/colinj/0/$f.air" <<EOF2
+FoamFile { version 2.0; format ascii; class volScalarField; object $f.air; }
+dimensions $dim;
+internalField uniform $v;
+boundaryField
+{
+    sides { type symmetry; }
+    "(top|bottom)" { type $wall; value uniform $v; }
+}
+EOF2
+done
+edit "$WORK/colinj/system/fvSchemes" "s.replace('div(phiGByA,kinematicCloud:alpha) Gauss linear;', \
+    'div(phiGByA,kinematicCloud:alpha) Gauss linear;\n    div(alphaPhi.air,k.air) Gauss limitedLinear 1;')"
+edit "$WORK/colinj/system/fvSolution" "re.sub(r'\n    U\.air(Final)?\n', lambda m: '\n    \"(U|k).air' + (m.group(1) or '') + '\"\n', s)"
 edit "$WORK/colinj/constant/kinematicCloudProperties" \
     "s.replace('cellValueSourceCorrection off;', 'cellValueSourceCorrection on;')"
 python3 - "$WORK/colinj/constant/kinematicCloudProperties" <<'PY'
@@ -254,7 +277,8 @@ echo "-- patch injection: cloud summary of every step to 0.25 s, every parcel an
 python3 "$HERE/compare_cloud_log.py" "$WORK/of_inj/log.of" "$WORK/vela_inj/log.vela" --min-steps 1250 || fail=1
 python3 "$HERE/compare_cloud.py" "$WORK/of_inj/0.25/lagrangian/kinematicCloud" \
     "$WORK/vela_inj/0.25/lagrangian/kinematicCloud" 1e-9 || fail=1
-python3 "$SOLVERS/compare_fields.py" "$WORK/vela_inj/0.25" "$WORK/of_inj/0.25" 1e-9 U.air p alpha.air phi.air || fail=1
+python3 "$SOLVERS/compare_fields.py" "$WORK/vela_inj/0.25" "$WORK/of_inj/0.25" 1e-9 U.air p alpha.air phi.air \
+    k.air nut.air || fail=1
 echo "-- patch injection restart: OpenFOAM and VelaCFD continue VelaCFD's 0.125 s output to 0.25 s"
 for c in of_inj_restart vela_inj_restart; do
     rm -rf "${WORK:?}/${c:?}"

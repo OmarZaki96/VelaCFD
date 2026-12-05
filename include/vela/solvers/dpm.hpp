@@ -51,8 +51,24 @@ protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     void writeExtraFiles(const std::string& timeDir) const override;
+    // The continuous phase's momentum transport model (OpenFOAM
+    // PhaseIncompressibleTurbulenceModel): rho = alphac, flux alphaPhic,
+    // divU = div(phic), nu = the constant laminar viscosity.
+    const fv::volScalarField* densityField() const override { return turbulent_ ? alphac_.get() : nullptr; }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
+    const fv::volScalarField* laminarViscosityField() const override { return turbulent_ ? nucField_.get() : nullptr; }
+    const fv::surfaceScalarField& turbulenceFlux() const override { return alphaPhic_ ? *alphaPhic_ : *phi_; }
+    const fv::surfaceScalarField* turbulenceVolumetricFlux() const override {
+        return turbulent_ ? phi_.get() : nullptr;
+    }
+
+public:
+    // nuEff = nut + nu of the continuous phase (public for nvcc).
+    void updateNuEff();
 
 private:
+    bool turbulent_ = false;
+    std::unique_ptr<fv::volScalarField> nucField_;
     std::string phase_;
     scalar nuc_ = 0, rhocValue_ = 0, alphacMin_ = 0;
     std::unique_ptr<fv::volScalarField> rhoc_, muc_, alphac_, nuEff_;
