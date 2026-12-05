@@ -40,6 +40,16 @@ template <class T>
 FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& scheme,
                 const GradScheme& gradScheme = {});
 
+// div(phi, psi) with given face weights (convection of one field of a
+// multivariate scheme, OpenFOAM's multivariateGaussConvectionScheme).
+FvMatrix<scalar> div(const surfaceScalarField& phi, volScalarField& psi, const Array<scalar>& weights,
+                     bool bounded = false);
+// Face weights of a multivariate scheme (OpenFOAM multivariateScheme):
+// linear and upwind as usual; a TVD-limited scheme takes, per face, the
+// smallest limiter over all the fields (each with its gradient scheme).
+Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vector<const volScalarField*>& fields,
+                                  const InterpScheme& scheme, const std::vector<GradScheme>& gradSchemes);
+
 // Sources: Sp adds V*sp to the diagonal; Su subtracts V*su from the
 // source (i.e. the term +su on the left-hand side); SuSp is implicit
 // where susp > 0 and explicit otherwise.
