@@ -19,12 +19,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with PCG preconditioned by GAMG, which needs several times fewer
   V-cycles where the multicolour smoother converges slowly. Off by
   default; results then match OpenFOAM's GAMG as before.
+- `rotatingWallVelocity` boundary condition (validated against OpenFOAM
+  v1912 on a static mixer with k-epsilon).
 - Moving meshes in `pimpleFoam` cases: `dynamicMotionSolverFvMesh` with
   the `solidBody` motion solver (`rotatingMotion`, `linearMotion`,
   `oscillatingLinearMotion`; a `cellZone` or the whole mesh), with mesh
   fluxes, `correctPhi`, `moveMeshOuterCorrectors`, `movingWallVelocity`
-  walls and `cyclicAMI` weights recomputed every step. Validated against
-  OpenFOAM v1912 on mixerVesselAMI2D (to 1e-10).
+  walls and `cyclicAMI` weights recomputed every step, and the k-epsilon,
+  k-omega and k-omega SST models with their wall distances following the
+  mesh. Validated against OpenFOAM v1912 on mixerVesselAMI2D, laminar and
+  with kOmegaSST (to 1e-10).
 
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with

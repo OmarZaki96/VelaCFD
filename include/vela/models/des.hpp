@@ -31,6 +31,7 @@ class SpalartAllmarasDES : public SpalartAllmaras {
 public:
     SpalartAllmarasDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
     std::string type() const override;
+    bool supportsMeshMotion() const override { return false; }
     void correct(bool finalIter) override;
     bool lesRegion(scalar* out) const override;
 
@@ -56,6 +57,7 @@ class KOmegaSSTDES : public KOmegaSST {
 public:
     KOmegaSSTDES(const ModelContext& mc, const io::TurbulenceProperties& props, DesMode mode);
     std::string type() const override;
+    bool supportsMeshMotion() const override { return false; }
     void epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const override;
 
 private:

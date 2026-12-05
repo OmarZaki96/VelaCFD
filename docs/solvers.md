@@ -165,10 +165,19 @@ faces, made divergence free by a `pcorr` Laplacian (solver settings
 volumes, the pressure equation's flux correction uses `Uf`'s old time level
 and, after each pressure correction, `Uf` takes its normal part from the new
 flux (`fvc::correctUf`). `movingWallVelocity` walls move with the mesh.
+The moved points are bit-identical to OpenFOAM's (the rotation is built
+from the same quaternion).
+
+Turbulence: `kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and
+`kOmegaSST` follow the mesh: the wall-function near-wall distances and the
+wall distance are recomputed after each move, and `divU` in the k and
+epsilon sources uses the absolute flux. The other models (low-Re, LES,
+DES, SAS, Spalart-Allmaras, transition) are refused on a moving mesh for now.
+
 The moved points are written to `<time>/polyMesh/points` and the mesh flux
 to `<time>/meshPhi`.
 
-Not yet: turbulence models on a moving mesh (laminar flow only so far),
+Not yet: the turbulence models listed above as refused,
 `displacementLaplacian` and the other mesh-motion solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
 time schemes, MRF zones, `cyclicACMI` patches and decomposed runs on a moving
@@ -526,6 +535,7 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
+| mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations, a developed and non-uniform state. On a uniform field the

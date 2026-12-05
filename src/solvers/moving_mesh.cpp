@@ -15,7 +15,8 @@
 //    equation's flux correction uses Uf's old time level, and after each
 //    pressure correction Uf takes its normal part from the new absolute
 //    flux (fvc::correctUf) before phi is made relative again;
-//  - movingWallVelocity walls move with the mesh.
+//  - movingWallVelocity walls move with the mesh;
+//  - the turbulence models' near-wall distances follow the mesh.
 #include <cmath>
 #include <ostream>
 
@@ -33,27 +34,22 @@ namespace {
 constexpr scalar kVSmallMotion = scalar(1e-300);
 }
 
-void IncompressibleSolver::setupMeshMotion() {
-    if (!setup_.movingMesh) return;
+void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
     if (parallel::active()) io::refuse("dynamicMesh", "moving meshes in decomposed runs are not supported yet");
+    movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
+    if (t0 != 0) movedMesh_->points = motion_->points(t0);
+    polyMesh_ = movedMesh_.get();
+}
+
+void IncompressibleSolver::setupMeshMotion() {
+    if (!motion_) return;
     if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
-    // The turbulence models keep the wall distance and wall data of the
-    // initial mesh.
-    if (turbulenceProps_ && turbulenceProps_->simulationType != "laminar") {
-        io::refuse("dynamicMesh", "turbulence models (" + turbulenceProps_->simulationType +
-                                      ") on a moving mesh are not supported yet; laminar flow is");
+    if (turbulence_ && !turbulence_->supportsMeshMotion()) {
+        io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
     }
     log_ << "Mesh motion: " << motion_->description() << "\n\n";
-    movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
-    // A restart: the mesh as it was at the start time.
-    if (time_->value() != 0) {
-        const std::vector<Vec3> old = movedMesh_->points;
-        movedMesh_->points = motion_->points(time_->value());
-        mesh_->movePoints(*movedMesh_, old);
-        ctx_->meshMoved();
-    }
     meshPhi_ = Array<scalar>(ctx_->nFaces());
     {
         scalar* m = meshPhi_.data();
@@ -95,6 +91,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi) {
     movedMesh_->points = motion_->points(time_->value());
     mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
     ctx_->meshMoved();
+    if (turbulence_) turbulence_->meshMoved();
 
     // meshPhi = swept volume / deltaT (zero on empty faces).
     const fv::FvView v = ctx_->view();

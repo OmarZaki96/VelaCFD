@@ -226,6 +226,7 @@ public:
     // ---- moving mesh (pimpleFoam with a dynamicMeshDict) ----
     // Reads constant/dynamicMeshDict (when setup_.movingMesh) and creates
     // the mesh-face velocity Uf.
+    void createMeshMotion(double t0);
     void setupMeshMotion();
     // mesh.update() of the first outer corrector: moves the points to the
     // current time, updates the geometry, the mesh fluxes and the moving

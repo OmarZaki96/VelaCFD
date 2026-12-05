@@ -141,6 +141,7 @@ public:
     const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
     void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
     const fv::volScalarField* laminarNu() const override { return s_.laminarViscosityField(); }
+    const scalar* meshPhi() const override { return s_.motion_ ? s_.meshPhi_.data() : nullptr; }
 
 private:
     IncompressibleSolver& s_;
@@ -243,8 +244,11 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     startTimeValue_ = t0.value;
 
     log_ << "Create mesh for time = " << t0.name << "\n\n";
-    const PolyMesh& pm = case_.readMesh();
-    polyMesh_ = &pm;
+    polyMesh_ = &case_.readMesh();
+    // A moving mesh: the solver and its models see the moved points
+    // (movedMesh_), at the start time's positions on a restart.
+    if (setup_.movingMesh) createMeshMotion(t0.value);
+    const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
     const std::vector<parallel::ProcessorPatch> procPatches = parallel::processorPatches(pm, case_.meshExtras());

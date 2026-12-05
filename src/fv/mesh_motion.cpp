@@ -18,9 +18,23 @@ namespace {
 
 // The function's coefficients: its <type>Coeffs sub-dictionary if present
 // (OpenFOAM optionalSubDict), otherwise the dictionary itself.
+const std::string kSolidBody = "solidBody";
+
 const io::Dictionary& coeffs(const io::Dictionary& d, const std::string& type) {
     const io::Dictionary* c = d.findDict(type + "Coeffs");
     return c ? *c : d;
+}
+
+// The rotation tensor of the unit quaternion (cos(angle/2), sin(angle/2) a)
+// for a unit axis a, with OpenFOAM's operation order (quaternion::R()), so
+// that the moved points are bit-identical to OpenFOAM's.
+Tensor quaternionRotation(const Vec3& a, scalar angle) {
+    const scalar w = std::cos(scalar(0.5) * angle), s = std::sin(scalar(0.5) * angle);
+    const scalar x = s * a.x, y = s * a.y, z = s * a.z;
+    const scalar w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
+    const scalar txy = 2 * x * y, twz = 2 * w * z, txz = 2 * x * z, twy = 2 * w * y, tyz = 2 * y * z, twx = 2 * w * x;
+    return Tensor(w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz, w2 - x2 + y2 - z2, tyz - twx, txz - twy,
+                  tyz + twx, w2 - x2 - y2 + z2);
 }
 
 // rotatingMotion: rotation by the integral of omega about the axis
@@ -42,7 +56,7 @@ public:
         RigidTransform r;
         // The integral of a constant omega from 0 to t.
         const scalar angle = omega_->value(0) * static_cast<scalar>(t);
-        r.R = rotationAbout(axis_, angle);
+        r.R = quaternionRotation(axis_, angle);
         r.origin = origin_;
         return r;
     }
@@ -122,7 +136,7 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
                                       " is not supported yet (solidBody is)");
     }
-    const io::Dictionary& c = coeffs(dict, "solidBody");
+    const io::Dictionary& c = coeffs(dict, kSolidBody);
 
     m->points0_ = mesh.points;
     std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);

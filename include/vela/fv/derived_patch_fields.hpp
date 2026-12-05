@@ -156,6 +156,19 @@ public:
     std::unique_ptr<Function1<scalar>> ramp_;
 };
 
+// rotatingWallVelocity: the velocity of a wall turning at omega(t) about
+// the axis through origin, without its normal component:
+// U = -omega (Cf - origin) x a, minus n (n . U).
+class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> omega_;
+};
+
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
 template <class T>
 class UniformFixedValuePatchField : public MixedPatchField<T> {

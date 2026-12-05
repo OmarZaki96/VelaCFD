@@ -587,6 +587,35 @@ void SurfaceNormalFixedValuePatchField::updateCoeffs(const PatchUpdateArgs&) {
                        refValue().data());
 }
 
+// ---------------------------------------------------- rotatingWallVelocity
+namespace {
+void rotatingWallKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar omega, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 up = (-omega) * cross(m.Cf[f] - origin, a);
+            rv[i] = up - nf * dot(nf, up);
+        });
+}
+}  // namespace
+
+RotatingWallVelocityPatchField::RotatingWallVelocityPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "rotatingWallVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "rotatingWallVelocity");
+    origin_ = d.get<Vec3>("origin");
+    axis_ = d.get<Vec3>("axis");
+    if (mag(axis_) == 0) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": rotatingWallVelocity axis is zero");
+    omega_ = Function1<scalar>::New("omega", d);
+}
+
+void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    rotatingWallKernel(ctx_.mesh().view(), start_, size_, origin_, axis_ / mag(axis_),
+                       omega_->value(ctx_.registry().time()), refValue().data());
+}
+
 // ------------------------------------------------------- uniformFixedValue
 namespace {
 template <class T>

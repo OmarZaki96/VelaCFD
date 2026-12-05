@@ -951,6 +951,36 @@ fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/mixerVesselAMI2DOuter/s
 fd -entry PIMPLE/correctPhi -set no "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
 cases+=("mixerVesselAMI2DOuter pimpleFoam velaPimple 0.1 U p phi meshPhi")
 tolerance[mixerVesselAMI2DOuter]=1e-9
+# kOmegaSST on the rotating mixer: the wall distance and the near-wall
+# distances follow the mesh (500 steps; without the update nut is off by
+# 5e-7). The fixed step keeps the turbulent run away from its stability
+# limit, where round-off grows.
+c=$WORK/mixerVesselAMI2DkOmegaSST
+mixerCase "$c"
+sed -e 's/epsilonWallFunction/omegaWallFunction/; s/object      epsilon;/object      omega;/' \
+    -e 's/\[0 2 -3 0 0 0 0\]/[0 0 -1 0 0 0 0]/; s/uniform 20;/uniform 222;/' "$c/0/epsilon" > "$c/0/omega"
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+fd -entry RAS -set "{ RASModel kOmegaSST; turbulence on; printCoeffs on; }" "$c/constant/turbulenceProperties"
+for f in k omega; do fd -entry "divSchemes/div(phi,$f)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+fd -entry wallDist -set "{ method meshWave; }" "$c/system/fvSchemes"
+fd -entry 'solvers/"(k|omega)(|Final)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 1000; }" "$c/system/fvSolution"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2e-4 "$c/system/controlDict"
+cases+=("mixerVesselAMI2DkOmegaSST pimpleFoam velaPimple 0.1 U p phi k omega nut")
+tolerance[mixerVesselAMI2DkOmegaSST]=1e-9
+# rotatingWallVelocity on the static mixer (kEpsilon, wall functions).
+c=$WORK/mixerVesselAMI2DRotatingWall
+mixerCase "$c"
+rm "$c/constant/dynamicMeshDict"
+bc "$c" U rotor "type rotatingWallVelocity; origin (0 0 0); axis (0 0 1); omega 6.2832; value uniform (0 0 0);"
+fd -entry simulationType -set RAS "$c/constant/turbulenceProperties"
+fd -entry RAS -set "{ RASModel kEpsilon; turbulence on; printCoeffs on; }" "$c/constant/turbulenceProperties"
+for f in k epsilon; do fd -entry "divSchemes/div(phi,$f)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+fd -entry 'solvers/"(k|epsilon)(|Final)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 1000; }" "$c/system/fvSolution"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 2e-4 "$c/system/controlDict"
+cases+=("mixerVesselAMI2DRotatingWall pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
+tolerance[mixerVesselAMI2DRotatingWall]=1e-9
 
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
