@@ -221,11 +221,11 @@ to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
 `frozenPointsZone` and `fvOptions` are refused with the Laplacian solvers
 for now.
 
-Turbulence: `kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and
-`kOmegaSST` follow the mesh: the wall-function near-wall distances and the
-wall distance are recomputed after each move, and `divU` in the k and
-epsilon sources uses the absolute flux. The other models (low-Re, LES,
-DES, SAS, Spalart-Allmaras, transition) are refused on a moving mesh for now.
+Turbulence: every RAS, LES and DES model follows the mesh: the
+wall-function near-wall distances, the wall distance (with its normals for
+the Reynolds-stress wall reflection), the LES filter widths (also the van
+Driest, IDDES and SAS deltas) and the simple LES filter are recomputed after
+each move, and `divU` uses the absolute flux.
 
 The moved points are written to `<time>/polyMesh/points` and the mesh flux
 to `<time>/meshPhi`. A run restarts from a written time as OpenFOAM's does:
@@ -235,8 +235,7 @@ solver's initial guess, the cell motion field; with `adjustTimeStep` the
 time step continues from `<time>/uniform/time` (this holds for every
 solver).
 
-Not yet: the turbulence models listed above as refused,
-the other mesh-motion solvers and diffusivities, coupled patches with the
+Not yet: the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
 time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
@@ -662,6 +661,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
+| deforming channel, pimpleFoam (moving mesh) | 2-D channel whose top wall moves down (displacementLaplacian, one empty patch for both planes), laminar and with each of 25 RAS, LES and DES models from uniform start fields, 20 steps | U, p, phi, meshPhi and the model fields agree to 1e-8 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind

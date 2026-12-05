@@ -539,17 +539,18 @@ template <class T>
 void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeometry& g) {
     if constexpr (kVector) {
         // Constraint patches constrain their points to the patch plane
-        // (wedge, symmetryPlane, empty: the patch's mean normal) and slip
-        // patches to the plane normal to the point normal. Applied after the
-        // fixed values, to every point of the patch.
+        // (wedge, symmetryPlane: the patch's mean normal) and slip and empty
+        // patches to the plane normal to the point normal (an empty patch
+        // usually holds both the front and the back planes). Applied after
+        // the fixed values, to every point of the patch.
         std::vector<PointConstraint> pc(static_cast<std::size_t>(mesh.nPoints()));
         bool any = false;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const PointPatch& pp = pointPatches_[i];
             if (p.size == 0) continue;
-            const bool planar = p.type == "wedge" || p.type == "symmetryPlane" || p.type == "empty";
-            const bool slip = pp.type == "slip" || p.type == "symmetry";
+            const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
+            const bool slip = pp.type == "slip" || p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
             any = true;
             if (planar) {
@@ -560,11 +561,15 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
             } else {
                 std::vector<Vec3> pn(static_cast<std::size_t>(mesh.nPoints()), Vec3{});
                 for (label f = p.start; f < p.start + p.size; ++f) {
-                    const Vec3 n = g.faceAreas[f] / mag(g.faceAreas[f]);
+                    const scalar a = mag(g.faceAreas[f]);
+                    if (a <= 0) continue;  // degenerate (wedge axis) faces
+                    const Vec3 n = g.faceAreas[f] / a;
                     const label* v = mesh.face(f);
                     for (label k = 0; k < mesh.faceSize(f); ++k) pn[v[k]] = pn[v[k]] + n;
                 }
-                for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
+                for (label q : pp.points) {
+                    if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
+                }
             }
         }
         if (!any) return;
