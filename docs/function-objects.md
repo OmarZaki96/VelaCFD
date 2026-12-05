@@ -57,6 +57,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
+| `systemCall` | (commands) | `executeCalls`, `writeCalls` and `endCalls` run in a shell at each execute, each write and at the end, in function-object order; exit codes are ignored; like OpenFOAM v1912, nothing runs (with its warning) for root; refused in parallel runs |
 | `setFlow`, `valueAverage`, `writeDictionary`, `Curle`, `randomise`, `columnAverage`, `energyTransport` | fields and tables | [details](#setflow-valueaverage-writedictionary-curle-randomise-columnaverage-energytransport) |
 | `readFields` | (none) | loads the listed volume scalar and vector fields from the start time so options can use them (for example `URef` of `acousticDampingSource`); a field without a file is skipped, as in OpenFOAM |
 

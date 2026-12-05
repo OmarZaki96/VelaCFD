@@ -774,6 +774,21 @@ private:
     bool active_ = true;
 };
 
+// systemCall: shell commands run at each execute, each write and at the
+// end, as OpenFOAM v1912 (which refuses to run them for root).
+class SystemCall : public FunctionObject {
+public:
+    SystemCall(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "systemCall"; }
+    void execute() override { run(executeCalls_); }
+    void write() override { run(writeCalls_); }
+    void end() override { run(endCalls_); }
+
+private:
+    void run(const std::vector<std::string>& calls) const;
+    std::vector<std::string> executeCalls_, writeCalls_, endCalls_;
+};
+
 // fieldValueDelta: add, subtract, min, max or average of the results of two
 // surfaceFieldValue/volFieldValue objects (region1, region2), by field.
 class FieldValueDelta : public FunctionObject {

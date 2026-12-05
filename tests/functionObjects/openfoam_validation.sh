@@ -616,6 +616,29 @@ for scheme in Euler backward; do
     fi
 done
 
+# --- cavity systemCall: commands at each execute and write and at the end,
+# in the order of the function objects (v1912 runs none for root: then
+# neither file is written).
+c="$WORK/cavitySystemCall"
+newCase "$WORK/cavity" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+setFunctions "$c" '    sc { type systemCall; libs ("libutilityFunctionObjects.so"); executeCalls ("echo exec >> calls.txt" "exit 3"); writeCalls ("echo write >> calls.txt"); endCalls ("echo end >> calls.txt"); writeControl timeStep; writeInterval 2; }
+    sc2 { type systemCall; libs ("libutilityFunctionObjects.so"); writeCalls ("echo write2 >> calls.txt"); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavitySystemCall: pimpleFoam failed"; exit 1; }
+echo "== cavity systemCall"
+if (cd "${c}_vela" && "$BUILD/vela" -strict -case . > log.vela 2>&1); then
+    if [ -f "$c/calls.txt" ] || [ -f "${c}_vela/calls.txt" ]; then
+        if cmp -s "$c/calls.txt" "${c}_vela/calls.txt"; then echo "  calls.txt: OK"; else
+            echo "  calls.txt differs  FAILED"; fail=1; fi
+    else
+        echo "  no calls (run as root, as v1912): OK"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
 # not round).

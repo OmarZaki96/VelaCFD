@@ -352,6 +352,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v1912's counts and indicator field. Function objects now also see the
   fields loaded by `readFields`, and fields on empty patches written as
   `calculated` with `patchType empty` (checkMesh `-writeFields`) are read.
+- `systemCall` function object (shell commands at execute, write and end,
+  not run for root, as in OpenFOAM v1912).
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
