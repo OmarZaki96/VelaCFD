@@ -26,6 +26,7 @@
 #include "vela/io/parser.hpp"
 #include "vela/linalg/solver.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+#include "vela/mesh/cell_volume_weights.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
@@ -78,6 +79,9 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<fv::OptionsHost> optionsHost;
     std::unique_ptr<fv::FvOptions> options;
 
+    // The region's finite-volume options (the fluid solver's in a fluid).
+    const fv::FvOptions* fvOptions() const { return fluid ? &fluid->fvOptions() : options.get(); }
+
     linalg::LinearSolver& linearSolver(const std::string& field) {
         auto it = solvers.find(field);
         if (it != solvers.end()) return *it->second;
@@ -117,6 +121,46 @@ private:
     io::FieldData Vdata_, sigmaData_;
     std::unique_ptr<fv::volScalarField> V_, sigma_;
     std::unique_ptr<fv::Function1<scalar>> sigmaVsT_;
+};
+
+// ------------------------------------------------ interRegion heat transfer
+
+using RegionList = std::vector<std::unique_ptr<ChtMultiRegionSolver::Region>>;
+
+// interRegionHeatTransferModel constantHeatTransfer: heat exchanged between
+// the cells of two regions that overlap in space (a porous heat exchanger
+// and the air through it). Each cell takes the neighbour temperature mapped
+// with cell-volume weights (Tmapped, its own T where it overlaps nothing)
+// and the energy equation gets htc*(Tmapped - T) per unit volume. The
+// master's htc is htcConst*AoV, read from its start time; the slave (master
+// false) takes the master's htc, mapped the same way. semiImplicit splits
+// the source as htc*(Tmapped - T) + htc/Cp*h - fvm::Sp(htc/Cp, h).
+class ConstantHeatTransfer : public fv::FvOption {
+public:
+    ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, const RegionList& regions, const std::string& name,
+                         const std::string& type, const io::Dictionary& dict, const fv::OptionsHost& host);
+    void addSup(fv::fvScalarMatrix& eqn, label fieldi) override;
+
+    // Heat transfer coefficient per cell (W/m^3/K): the master's own, or the
+    // mapped master's for a slave.
+    const Array<scalar>& htc() const { return htc_; }
+    const fv::OptionsHost& host() const { return host_; }
+    bool master() const { return master_; }
+
+private:
+    void initialise();
+
+    ChtMultiRegionSolver::Region& r_;
+    const RegionList& regions_;
+    std::string nbrRegionName_, nbrModelName_;
+    bool master_ = true, semiImplicit_ = false;
+    bool ready_ = false;
+    ChtMultiRegionSolver::Region* nbr_ = nullptr;
+    // Cell-volume weights of the neighbour cells overlapping each cell.
+    Array<label> offsets_, cells_;
+    Array<scalar> weights_;
+    std::vector<double> htcHost_;
+    Array<scalar> htc_;
 };
 
 }  // namespace
@@ -290,10 +334,139 @@ std::vector<io::FieldData> JouleHeatingSource::writeData() const {
     return out;
 }
 
-std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, const std::string& name,
-                                               const std::string& type, const io::Dictionary& dict,
-                                               const fv::OptionsHost& host) {
-    if (type == "jouleHeatingSource") return std::make_unique<JouleHeatingSource>(r, name, type, dict, host);
+// Source of the interRegion heat transfer: Tmapped = sum w*Tnbr (own T where
+// a cell overlaps nothing); RHS += V htc (Tmapped - T), and with
+// semiImplicit also + V htc/Cp h on the RHS and V htc/Cp on the diagonal.
+void interRegionHeatKernel(fv::fvScalarMatrix& eqn, const label* off, const label* cells, const scalar* w,
+                           const scalar* htc, const scalar* T, const scalar* Tnbr, bool semiImplicit,
+                           thermo::ThermoProperties tp, const scalar* p) {
+    const fv::FvView v = eqn.context().view();
+    scalar* src = eqn.source().data();
+    scalar* diag = eqn.ldu().diag().data();
+    const scalar* he = eqn.psi().internal().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) {
+            scalar Tm = T[c];
+            if (off[c + 1] > off[c]) {
+                Tm = 0;
+                for (label k = off[c]; k < off[c + 1]; ++k) Tm += w[k] * Tnbr[cells[k]];
+            }
+            src[c] += v.m.V[c] * htc[c] * (Tm - T[c]);
+            if (semiImplicit) {
+                const scalar a = htc[c] / tp.Cp(p[c], T[c]);
+                src[c] += v.m.V[c] * a * he[c];
+                diag[c] += v.m.V[c] * a;
+            }
+        });
+}
+
+ConstantHeatTransfer::ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, const RegionList& regions,
+                                           const std::string& name, const std::string& type, const io::Dictionary& dict,
+                                           const fv::OptionsHost& host)
+    : FvOption(name, type, dict, host), r_(r), regions_(regions) {
+    const io::Dictionary& c = coeffs();
+    const std::string where = "fvOptions " + name + ": ";
+    nbrRegionName_ = c.get<std::string>("nbrRegion");
+    master_ = c.getOrDefault<bool>("master", true);
+    nbrModelName_ = c.get<std::string>("nbrModel");
+    semiImplicit_ = c.get<bool>("semiImplicit");
+    const std::string method = c.getOrDefault<std::string>("interpolationMethod", "direct");
+    if (method != "cellVolumeWeight")
+        io::refuse("interRegionInterpolation",
+                   where + "interpolationMethod " + method + " (cellVolumeWeight is supported)");
+    const std::string Tnbr = c.getOrDefault<std::string>("Tnbr", "T");
+    if (Tnbr != "T") io::refuse("fvOptions", where + "Tnbr " + Tnbr + " (T is supported)");
+    if (c.found("fields")) {
+        std::vector<std::string> f;
+        for (const io::Token& t : c.lookupStream("fields"))
+            if (t.type == io::Token::Type::Word || t.type == io::Token::Type::String) f.push_back(t.text);
+        setFieldNames(std::move(f));
+    }
+    const label n = static_cast<label>(host.polyMesh.nCells);
+    if (master_) {
+        // htc = htcConst*AoV, both fields of the region's start time.
+        const auto readCells = [&](const std::string& field) {
+            const io::FieldData d = io::readField(host.dir(host.startTime) + "/" + field, nullptr, nullptr, n);
+            return d.internalValues(static_cast<std::size_t>(n));
+        };
+        const std::vector<double> h = readCells("htcConst"), a = readCells("AoV");
+        htcHost_.resize(static_cast<std::size_t>(n));
+        for (std::size_t i = 0; i < htcHost_.size(); ++i) htcHost_[i] = h[i] * a[i];
+        host.log << "- selecting inter region mapping\n";
+    }
+}
+
+void ConstantHeatTransfer::initialise() {
+    const std::string where = "fvOptions " + name() + ": ";
+    for (const auto& rp : regions_)
+        if (rp->name == nbrRegionName_) nbr_ = rp.get();
+    if (!nbr_) throw std::runtime_error(where + "nbrRegion " + nbrRegionName_ + " is not a region of the case");
+    const fv::FvOptions* nbrOptions = nbr_->fvOptions();
+    const ConstantHeatTransfer* nbrModel = nullptr;
+    if (nbrOptions) {
+        for (const auto& o : nbrOptions->options())
+            if (o->name() == nbrModelName_) nbrModel = dynamic_cast<const ConstantHeatTransfer*>(o.get());
+    }
+    if (!nbrModel)
+        throw std::runtime_error(where + "nbrModel " + nbrModelName_ +
+                                 " is not a constantHeatTransfer option of region " + nbrRegionName_);
+    if (nbrModel->master() == master_)
+        throw std::runtime_error(where + "exactly one of " + name() + " and " + nbrModelName_ + " must be the master");
+    // Weights of the neighbour cells for each of this region's cells.
+    const PolyMesh& me = host_.polyMesh;
+    const PolyMesh& other = nbrModel->host().polyMesh;
+    const CellVolumeWeights w = cellVolumeWeights(me, other);
+    if (master_) {
+        double V = 0;
+        for (double v : w.volumes) V += v;
+        char buf[64];
+        std::snprintf(buf, sizeof(buf), "%.*g", 15, V);
+        host_.log << "Creating mesh-to-mesh addressing for " << r_.name << " and " << nbr_->name
+                  << " regions using cellVolumeWeight\n    Overlap volume: " << buf << "\n";
+    }
+    offsets_.assign(w.offsets);
+    cells_.assign(w.cells);
+    weights_.assign(std::vector<scalar>(w.weights.begin(), w.weights.end()));
+    std::vector<double> htc(static_cast<std::size_t>(me.nCells), 0.0);
+    if (master_) {
+        htc = htcHost_;
+    } else {
+        // The master's htc mapped to this region (0 where nothing overlaps).
+        const std::vector<double>& hm = nbrModel->htcHost_;
+        for (label c = 0; c < me.nCells; ++c)
+            for (label k = w.offsets[static_cast<std::size_t>(c)]; k < w.offsets[static_cast<std::size_t>(c) + 1]; ++k)
+                htc[static_cast<std::size_t>(c)] += w.weights[static_cast<std::size_t>(k)] *
+                                                    hm[static_cast<std::size_t>(w.cells[static_cast<std::size_t>(k)])];
+    }
+    htc_.assign(std::vector<scalar>(htc.begin(), htc.end()));
+    ready_ = true;
+}
+
+void ConstantHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
+    if (!ready_) initialise();
+    const fv::volScalarField& T = r_.thermo->T();
+    interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
+                          nbr_->thermo->T().internal().data(), semiImplicit_, r_.thermo->properties(),
+                          r_.p->internal().data());
+}
+
+std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, const RegionList& regions,
+                                               const std::string& name, const std::string& type,
+                                               const io::Dictionary& dict, const fv::OptionsHost& host) {
+    if (type == "jouleHeatingSource") {
+        if (!r.solid)
+            io::refuse("fvOptions", "region " + r.name + ": " + name +
+                                        ": jouleHeatingSource is supported in the solid regions of chtMultiRegion "
+                                        "cases");
+        return std::make_unique<JouleHeatingSource>(r, name, type, dict, host);
+    }
+    if (type == "constantHeatTransfer")
+        return std::make_unique<ConstantHeatTransfer>(r, regions, name, type, dict, host);
+    for (const char* t : {"tabulatedHeatTransfer", "variableHeatTransfer", "tabulatedNTUHeatTransfer",
+                          "interRegionExplicitPorositySource"})
+        if (type == t)
+            io::refuse("fvOptions", "region " + r.name + ": " + name + ": " + type +
+                                        " is not supported yet (constantHeatTransfer is)");
     return nullptr;
 }
 
@@ -333,6 +506,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         Region& r = *rp;
         if (r.solid) continue;
         log_ << "Create fluid mesh for region " << r.name << " for time = " << t0.name << "\n\n";
+        // The region's own option types, for the options the fluid solver creates.
+        const fv::ScopedOptionFactory regionOptions(
+            [this, &r](const std::string& n, const std::string& type, const io::Dictionary& d,
+                       const fv::OptionsHost& h) { return makeRegionOption(r, regions_, n, type, d, h); });
         if (transient_) {
             r.pimple = std::make_unique<BuoyantPimpleSolver>(caseDir, log_, r.name);
             r.fluid = r.pimple.get();
@@ -391,8 +568,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                              [this](double x) { return num(x); },
                              scalar(0)};
         host.region = r.name;
-        host.extraOptions = [&r](const std::string& n, const std::string& type, const io::Dictionary& d,
-                                 const fv::OptionsHost& h) { return makeRegionOption(r, n, type, d, h); };
+        host.extraOptions = [this, &r](const std::string& n, const std::string& type, const io::Dictionary& d,
+                                       const fv::OptionsHost& h) {
+            return makeRegionOption(r, regions_, n, type, d, h);
+        };
         r.optionsHost = std::make_unique<fv::OptionsHost>(std::move(host));
         log_ << "    Adding fvOptions\n\n";
         r.options = std::make_unique<fv::FvOptions>(*r.optionsHost);

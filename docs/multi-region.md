@@ -115,9 +115,41 @@ Function1 of temperature (`sigma` in the coefficients, for example a
 fields are written with the solution. `anisotropicElectricalConductivity
 yes` is refused.
 
+## Heat transfer between overlapping regions (interRegion options)
+
+`constantHeatTransfer` couples two regions that occupy the same space, for
+example a porous heat exchanger and the air flowing through it (the
+`heatExchanger` tutorial). It works in solid and fluid regions alike. The
+two regions each list one option, naming the other with `nbrRegion` and
+`nbrModel`; exactly one has `master true` (the default).
+
+- Mapping (`interpolationMethod cellVolumeWeight`, the only one
+  supported): every cell is split into tetrahedra and the exact
+  intersection volumes with the other region's cells are computed once
+  (`vela/mesh/cell_volume_weights.hpp`). A cell's mapped temperature is the mean
+  of the overlapping cells' temperatures weighted by the intersection
+  volumes, normalised by their sum, so a partly covered cell gets the full
+  mapped value. A cell that overlaps nothing keeps its own temperature, so
+  its source is zero.
+- The master's heat transfer coefficient is `htcConst*AoV` (two cell
+  fields of the master region's start time, W/m^2/K and 1/m). The slave
+  maps the master's coefficient with the same weights.
+- Each region's energy equation gets `htc*(Tmapped - T)` per unit
+  volume, explicit. With `semiImplicit yes` it is
+  `htc*(Tmapped - T) + htc/Cp*h - fvm::Sp(htc/Cp, h)`.
+- Regions are solved in order (fluids, then solids), so a later region
+  sees the temperatures an earlier one just computed, as OpenFOAM does.
+
+`tabulatedHeatTransfer`, `variableHeatTransfer`,
+`tabulatedNTUHeatTransfer` and `interRegionExplicitPorositySource` are
+refused by name, as is `Tnbr` other than `T`. The `heatExchanger` tutorial
+itself also needs the polynomial thermophysical models and MRF in a
+region, which are not supported yet.
+
 ## Not yet supported
 
-Refused by name until implemented: `interRegion` options; decomposed
+Refused by name until implemented: the other `interRegion` options (see
+above); decomposed
 (`-parallel`) runs; radiation (`qr` in the coupled condition, a
 `radiationModel` in a fluid); `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); anisotropic solids; offsets between mapped
@@ -147,13 +179,18 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | fluidRoom (buoyantPimpleFoam hotRoom as a fluid region, kEpsilon) | chtMultiRegionFoam | 2e-8 |
 | fluidRoomOuter (the same, two relaxed outer correctors) | chtMultiRegionFoam | 3e-7 |
 | fluidCavity (buoyantSimpleFoam buoyantCavity, kOmegaSST, from OpenFOAM's iteration 20) | chtMultiRegionSimpleFoam | 4e-7 |
+| interRegionSolids (two overlapping solids, constantHeatTransfer, 20 iterations) | chtMultiRegionSimpleFoam | 4e-14 |
+| interRegionTransient (the same, semiImplicit, part of one region outside the other, 40 steps) | chtMultiRegionFoam | 4e-13 |
+| interRegionFluid (a hot solid block, the master, inside the hotRoom air) | chtMultiRegionFoam | air U 4e-9, T 3e-11; block 1e-14 |
 | multiRegionHeater (the tutorial to t = 0.02: two fluids, three solids, contact layers, adjustable time step) | chtMultiRegionFoam | 2e-9 (air U), else below 4e-11; identical time steps |
 
 Fluid regions compare T, U, p_rgh, p and the turbulence fields. Each
 comparison has a must-fail control (one region's conductivity x 1.001, the
-applied voltage x 1.001 in the Joule heating cases, or the air's viscosity
-x 1.001 in the fluid cases, must fail), and a determinism gate runs the transient case twice with
+applied voltage x 1.001 in the Joule heating cases, the air's viscosity
+x 1.001 in the fluid cases, or `htcConst` x 1.001 in the interRegion cases,
+must fail), and a determinism gate runs the transient case twice with
 binary output (identical bytes) and once with a conductivity changed by one
 ULP (different bytes). The ctest `test_cht_multi_region` solves a
 two-material bar on any device and checks the exact piecewise-linear
-profile.
+profile; `test_cell_volume_weights` checks the intersection volumes of
+tetrahedra and of two box meshes against exact values.
