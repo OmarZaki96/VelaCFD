@@ -44,8 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
 - The Laplacian mesh-motion solvers through translational cyclic patches
-  (and the inverseVolume diffusivity across them), validated against
-  OpenFOAM v1912 on a periodic deforming channel (about 1e-11).
+  (and the inverseVolume diffusivity across them) and in decomposed runs,
+  validated against OpenFOAM v1912 on a periodic deforming channel and on
+  the deforming channel decomposed over 2 and 4 processes (about 1e-11).
 - `moveMeshOuterCorrectors` with the Laplacian mesh-motion solvers and
   `frozenPointsZone` for `displacementLaplacian`, validated against
   OpenFOAM v1912 on the movingCone tutorial (fields agree to about 7e-9).

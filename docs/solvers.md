@@ -229,12 +229,14 @@ points, as OpenFOAM v1912 does. `frozenPointsZone <pointZone>` in
 positions (the displacement solve is unchanged); OpenFOAM v1912's
 `velocityComponentLaplacian` does not read it, so VelaCFD reports it as
 ignored there. `fvOptions` in the motion coefficients is refused for now.
-The Laplacian solvers work through translational cyclic patches: the
-cell motion equation couples across them, and a point on a cyclic patch
-is interpolated from the cells of both sides, so that both copies move
-alike (OpenFOAM stops if the two sides of a cyclic stop matching). The
-`inverseDistance` diffusivity, rotational cyclics, cyclicAMI and processor
-patches are still refused with the Laplacian solvers.
+The Laplacian solvers work through translational cyclic patches and in
+decomposed runs: the cell motion equation couples across them, and a point
+on a cyclic or processor patch is interpolated from the cells of every side
+that holds it, so that all copies move alike (OpenFOAM stops if the two
+sides of a cyclic stop matching). The `inverseDistance` diffusivity (and
+`inverseVolume` in decomposed runs), rotational cyclics, cyclicAMI and a
+cyclic split between processors are still refused with the Laplacian
+solvers.
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for
