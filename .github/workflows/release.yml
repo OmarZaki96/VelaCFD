@@ -55,6 +55,15 @@ jobs:
             exit 1
           fi
 
+      - name: Check changelog fragments were collected
+        run: |
+          left=$(find changelog.d -type f ! -name README.md ! -name .gitkeep 2>/dev/null | sort)
+          if [ -n "$left" ]; then
+            echo "::error::Uncollected changelog fragments (run ci/changelog/collect.py in the release PR):"
+            echo "$left"
+            exit 1
+          fi
+
       - name: Extract changelog section
         run: |
           VER="${TAG#v}"
