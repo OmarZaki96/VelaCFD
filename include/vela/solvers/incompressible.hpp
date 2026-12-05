@@ -172,7 +172,7 @@ public:
     // The p_rgh formulation of the solvers with gravity (p_rgh.cpp):
     // reads constant/g and constant/hRef; gh = g.C - ghRef and ghf.
     void readGravity();
-    void makeGh();
+    void makeGh(bool log = true);
     // Radiation is not implemented: refuses a constant/radiationProperties
     // that switches a model on.
     void refuseRadiation();
@@ -332,6 +332,9 @@ protected:
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
     Array<scalar> meshPhi_;              // swept volume / deltaT per face
+    // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
+    // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
+    std::unique_ptr<fv::volScalarField> motionRAU_;
     std::vector<scalar> meshPhiHost_;
 
     class SolverServices;

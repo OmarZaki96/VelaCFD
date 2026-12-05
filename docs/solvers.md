@@ -152,8 +152,14 @@ origin (0 0 0); axis (0 0 1); omega 6.2832;
 ```
 
 Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
-(`velocity`) and `oscillatingLinearMotion` (`amplitude`, `omega`); the
-coefficients may sit in a `<function>Coeffs` sub-dictionary.
+(`velocity`), `oscillatingLinearMotion` (`amplitude`, `omega`),
+`oscillatingRotatingMotion` (`origin`, `omega`, `amplitude` in degrees about
+x, y and z, applied as Rx Ry Rz), `SDA` (ship roll about x through `CofG`
+with sway and heave, scaled by `lamda`) and `multiMotion` (sub-dictionaries
+each naming a function, composed so that the last listed acts first). The
+coefficients may sit in a `<function>Coeffs` sub-dictionary. The moved points
+of the sloshingTank2D (SDA) and testTubeMixer (multiMotion) tutorials match
+OpenFOAM v1912's `moveDynamicMesh` to 1e-14.
 
 Each time step, at the first outer corrector (every one with
 `moveMeshOuterCorrectors yes`), the points of the zone's cells are moved
