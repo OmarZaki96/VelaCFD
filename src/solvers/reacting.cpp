@@ -14,13 +14,16 @@
 
 namespace vela::solvers {
 
-ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log)
+ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo)
     : CompressibleSolver(caseDir, log, "PIMPLE", false, "", false) {
+    const char* app = rhoThermo ? "rhoReactingFoam" : "reactingFoam";
     if (!thermo_->multiComponent())
         io::refuse("thermophysicalProperties",
-                   "reactingFoam needs a multi-component mixture (multiComponentMixture or reactingMixture)");
-    if (!thermo_->psiThermo())
+                   std::string(app) + " needs a multi-component mixture (multiComponentMixture or reactingMixture)");
+    if (!rhoThermo && !thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "reactingFoam uses hePsiThermo (heRhoThermo: rhoReactingFoam)");
+    if (rhoThermo && thermo_->psiThermo())
+        io::refuse("thermophysicalProperties", "rhoReactingFoam uses heRhoThermo (hePsiThermo: reactingFoam)");
     inert_ = thermo_->inertIndex();
     if (inert_ < 0)
         throw std::runtime_error("reactingFoam: inertSpecie '" + thermo_->settings().inertSpecie +
@@ -28,11 +31,12 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log)
     const thermo::ChemistrySettings chem = thermo::readChemistrySettings(case_);
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
     const io::Dictionary& d = algorithmDict();
-    if (transonic_) io::refuse("PIMPLE", "reactingFoam: transonic is not supported yet");
+    if (transonic_) io::refuse("PIMPLE", std::string(app) + ": transonic is not supported yet");
     if (d.getOrDefault<bool>("consistent", false))
-        io::refuse("PIMPLE", "reactingFoam: consistent is not supported yet");
-    if (lts_) io::refuse("ddtSchemes", "reactingFoam: local time stepping (localEuler) is not supported yet");
-    legacyPressure_ = true;
+        io::refuse("PIMPLE", std::string(app) + ": consistent is not supported yet");
+    if (lts_) io::refuse("ddtSchemes", std::string(app) + ": local time stepping (localEuler) is not supported yet");
+    // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's.
+    legacyPressure_ = !rhoThermo;
     const fv::FvContext& ctx = *ctx_;
     const std::string t0 = time_->timeName();
     QdotFromFile_ = case_.hasField("Qdot", t0);

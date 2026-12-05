@@ -1142,7 +1142,9 @@ void Chemistry::solve(scalar deltaT) {
     const scalar* const* Y = mv.Yc;
     const scalar* Tc = thermo_.T().internal().data();
     const scalar* pc = thermo_.p().internal().data();
+    // thermo.rho(): psi p (hePsiThermo) or the stored density (heRhoThermo).
     const scalar* psi = thermo_.psi().internal().data();
+    const scalar* rhoT = thermo_.rhoField() ? thermo_.rhoField()->internal().data() : nullptr;
     scalar* dtChem = deltaTChem_.data();
     scalar* RR = RR_.data();
     const label nc = nCells_;
@@ -1196,7 +1198,7 @@ void Chemistry::solve(scalar deltaT) {
                     for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = 0;
                     return;
                 }
-                const scalar rhoi = psi[cell] * pc[cell];
+                const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
                 const int N = n + 2;
                 label off = 0;
                 SV c = vec(off, euler ? n : N);

@@ -17,6 +17,8 @@
 #   - counterFlowFlame2D_GRI_seulex / _Rosenbrock34: the GRI-Mech 3.0
 #     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
 #     reactions) with the ODE chemistry solvers;
+#   - counterFlowFlame2DRhoReacting: the chemistry case as rhoReactingFoam
+#     (heRhoThermo), to 0.1 s;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
 #     rho*nut in the species, alphat in the energy), to 1 ms.
 # The limitedLinear case solves Yi, U and h without a preconditioner and
@@ -169,6 +171,15 @@ for ode in seulex Rosenbrock34; do
     tolerance[counterFlowFlame2D_GRI_$ode]=1e-9
 done
 
+# rhoReactingFoam: the chemistry case with heRhoThermo, so rhoPimpleFoam's
+# pressure corrector and the density of the thermo (correctRho).
+c="$WORK/counterFlowFlame2DRhoReacting"
+newCase "$WORK/counterFlowFlame2DChemistry" "$c"
+fd -entry thermoType/type -set heRhoThermo "$c/constant/thermophysicalProperties"
+fd -entry application -set rhoReactingFoam "$c/system/controlDict"
+cases+=("counterFlowFlame2DRhoReacting 0.1 $FIELDS")
+tolerance[counterFlowFlame2DRhoReacting]=1e-7
+
 # RAS kEpsilon: k and epsilon fixed at the inlets, inletOutlet at the
 # outlet; nut and alphat calculated.
 c="$WORK/counterFlowFlame2DKEpsilon"
@@ -204,10 +215,11 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && reactingFoam > log.reactingFoam 2>&1) || { echo "$name: reactingFoam failed"; tail "$c/log.reactingFoam"; exit 1; }
+    app=$(foamDictionary -entry application -value "$c/system/controlDict")
+    (cd "$c" && "$app" > log.reactingFoam 2>&1) || { echo "$name: $app failed"; tail "$c/log.reactingFoam"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (reactingFoam)" "$v/log.vela" || { echo "$name: vela did not run reactingFoam"; fail=1; }
-    echo "== $name (vela as reactingFoam, t = $t)"
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
+    echo "== $name (vela as $app, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)

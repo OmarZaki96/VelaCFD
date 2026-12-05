@@ -25,7 +25,7 @@ namespace vela::solvers {
 
 class ReactingSolver : public CompressibleSolver {
 public:
-    ReactingSolver(const std::string& caseDir, std::ostream& log);
+    ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false);
     int run() override;
     void step();
 
@@ -50,6 +50,14 @@ private:
     std::unique_ptr<fv::volScalarField> Qdot_;
     io::FieldData QdotData_;
     bool QdotFromFile_ = false;
+};
+
+// rhoReactingFoam: heRhoThermo, and rhoPimpleFoam's pressure corrector
+// (psi*correction(fvm::ddt(p)), interpolate(rho)*flux(HbyA), correctRho
+// with rhoMin / rhoMax).
+class RhoReactingSolver : public ReactingSolver {
+public:
+    RhoReactingSolver(const std::string& caseDir, std::ostream& log) : ReactingSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

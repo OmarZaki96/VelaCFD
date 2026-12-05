@@ -1,12 +1,18 @@
-# Multi-species flow: reactingFoam
+# Multi-species flow: reactingFoam, rhoReactingFoam
 
-`vela` runs `reactingFoam` cases: transient compressible flow of a gas
-mixture with one transport equation per specie and finite-rate chemistry,
-following OpenFOAM v1912's `reactingFoam` step by step.
+`vela` runs `reactingFoam` and `rhoReactingFoam` cases: transient
+compressible flow of a gas mixture with one transport equation per specie
+and finite-rate chemistry, following OpenFOAM v1912's solvers step by step.
 
 ```bash
 vela -case path/to/counterFlowFlame2D   # application reactingFoam
 ```
+
+`rhoReactingFoam` is reactingFoam with `heRhoThermo` (the density is
+stored by the thermo and corrected after each pressure solution, within
+`rhoMin` and `rhoMax`) and rhoPimpleFoam's pressure corrector
+(`psi*correction(fvm::ddt(p))`, `interpolate(rho)*flux(HbyA)`); the
+chemistry uses the thermo's density.
 
 ## Thermophysical models
 
@@ -14,7 +20,7 @@ vela -case path/to/counterFlowFlame2D   # application reactingFoam
 
 | Entry | Supported |
 |---|---|
-| `type` | `hePsiThermo` |
+| `type` | `hePsiThermo` (reactingFoam), `heRhoThermo` (rhoReactingFoam) |
 | `mixture` | `multiComponentMixture`, `reactingMixture` |
 | `transport` | `sutherland` (`As`, `Ts`) |
 | `thermo` | `janaf` (`Tlow`, `Thigh`, `Tcommon`, `highCpCoeffs`, `lowCpCoeffs`) |
@@ -121,8 +127,7 @@ energy, face by face, and blends linear and upwind weights.
 Refused by name until implemented: other reaction rates (SRI fall-off,
 chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
 (rodas23, Rosenbrock23, SIBS, ...), TDAC, turbulent combustion models
-(EDC, PaSR), `heRhoThermo`
-(rhoReactingFoam), `transonic`, `consistent`, local time stepping, and
+(EDC, PaSR), `transonic`, `consistent`, local time stepping, and
 `ddt(psi,p)` schemes other than Euler.
 
 ## Validation
@@ -142,6 +147,8 @@ stated):
 - the same with the tutorial's chemistry on, to 0.1 s, where the flame
   forms in the mixing layer (Qdot about 1e8 W/m^3), at 1e-7 (in practice
   about 1e-9);
+- the chemistry case as rhoReactingFoam (`heRhoThermo`), to 0.1 s, at
+  1e-7 (in practice about 5e-9);
 - the GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
   reactions) with upwind species, 20 steps of 1e-6 s with its seulex
   solver and 10 with Rosenbrock34 (relTol 1e-4), at 1e-9 (in practice
