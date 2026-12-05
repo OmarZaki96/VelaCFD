@@ -94,6 +94,7 @@ private:
     SolverControls controls_;
     const LduMatrix* fine_ = nullptr;
     const LduAddressing* fineAddr_ = nullptr;
+    std::uint64_t fineId_ = 0;  // fineAddr_->id() when agglomerated
     std::vector<std::unique_ptr<Level>> levels_;  // levels_[0] = finest (external matrix)
 
     // Coarsest-level dense inverse (row-major), or a PCG fallback when too large.

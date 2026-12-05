@@ -112,6 +112,9 @@ public:
     explicit EddyViscosity(const ModelContext& mc);
     const fv::volScalarField& nuEff() const override { return nuEff_; }
     const fv::volScalarField& nut() const { return nut_; }
+    // The near-wall distances of the wall functions follow the mesh
+    // (OpenFOAM nearWallDist::movePoints).
+    void meshMoved() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "nut" ? &nut_ : IncompressibleMomentumTransport::findField(name);
     }
@@ -175,6 +178,7 @@ protected:
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
+    ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
@@ -204,6 +208,7 @@ class KEpsilon : public EddyViscosity {
 public:
     KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kEpsilon"; }
+    bool supportsMeshMotion() const override { return true; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -252,6 +257,9 @@ class KOmegaSST : public EddyViscosity {
 public:
     KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSST"; }
+    bool supportsMeshMotion() const override { return true; }
+    // Also the wall distance (OpenFOAM wallDist follows the mesh).
+    void meshMoved() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -321,6 +329,7 @@ class KOmegaSSTSAS : public KOmegaSST {
 public:
     KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTSAS"; }
+    bool supportsMeshMotion() const override { return false; }
     bool omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,
                           Array<scalar>& out) const override;
 
@@ -353,6 +362,7 @@ class KOmegaSSTLM : public KOmegaSST {
 public:
     KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTLM"; }
+    bool supportsMeshMotion() const override { return false; }
     void correct(bool finalIter) override;
     void storeOldTimes() override;
     std::vector<io::FieldData> writeData() const override;
@@ -406,6 +416,7 @@ class V2f : public KEpsilon {
 public:
     V2f(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "v2f"; }
+    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -442,6 +453,7 @@ class KEpsilonPhitF : public KEpsilon {
 public:
     KEpsilonPhitF(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kEpsilonPhitF"; }
+    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -476,6 +488,7 @@ class LaunderSharmaKE : public KEpsilon {
 public:
     LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "LaunderSharmaKE"; }
+    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
 

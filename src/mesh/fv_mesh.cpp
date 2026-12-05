@@ -42,7 +42,8 @@ void FvMesh::build(const PolyMesh& mesh) {
     nFaces_ = nPF + nG;
 
     // PolyMesh face of each FvMesh face.
-    std::vector<label> polyFace(nFaces_);
+    std::vector<label>& polyFace = polyFace_;
+    polyFace.assign(static_cast<std::size_t>(nFaces_), 0);
     for (label f = 0; f < nPI; ++f) polyFace[f] = f;
     for (label g = 0; g < nG; ++g) polyFace[nPI + g] = cp.ghostFace[g];
     for (label f = nPI; f < nPF; ++f) polyFace[f + nG] = f;
@@ -152,6 +153,32 @@ void FvMesh::build(const PolyMesh& mesh) {
     }
 }
 
+void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep) {
+    for (const Patch& p : moved.patches) {
+        if (p.type == "processor" || p.type == "processorCyclic") {
+            io::refuse("dynamicMesh", "moving meshes in decomposed runs are not supported yet");
+        }
+        if (p.type == "cyclicACMI") io::refuse("dynamicMesh", "moving meshes with cyclicACMI patches are not supported yet");
+    }
+    if (static_cast<label>(oldPoints.size()) != moved.nPoints() || moved.nCells != nCells_) {
+        throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
+    }
+    if (newTimeStep || !moving_) {
+        oldFaceCentres_ = geometry_.faceCentres;
+        if (V0_.size() != V_.size()) V0_ = Array<scalar>(V_.size());
+        if (V_.size() > 0) mem::copyBackendToBackend(V0_.data(), V_.data(), sizeof(scalar) * V_.size());
+    }
+
+    const std::vector<scalar> sv = faceSweptVolumes(moved, oldPoints, moved.points);
+    geometry_ = computeGeometry(moved);
+    couplings_ = buildCouplings(moved, geometry_);
+    build(moved);
+    std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
+    for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];
+    sweptVolumes_.assign(swept);
+    moving_ = true;
+}
+
 FvMeshView FvMesh::view() const {
     FvMeshView v;
     v.nCells = nCells_;
@@ -164,6 +191,7 @@ FvMeshView FvMesh::view() const {
     v.Cf = Cf_.data();
     v.C = C_.data();
     v.V = V_.data();
+    v.V0 = moving_ ? V0_.data() : V_.data();
     v.weights = weights_.data();
     v.deltaCoeffs = deltaCoeffs_.data();
     v.nonOrthDeltaCoeffs = nonOrthDeltaCoeffs_.data();
