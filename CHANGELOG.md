@@ -29,6 +29,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   k-omega and k-omega SST models with their wall distances following the
   mesh. Validated against OpenFOAM v1912 on mixerVesselAMI2D, laminar and
   with kOmegaSST (to 1e-10).
+- `velocityComponentLaplacian` mesh motion in `pimpleFoam` cases (uniform
+  or directional diffusivity, `pointMotionU<x>` fixed and slip patches, the
+  wedge and planar 2-D point correction), validated against OpenFOAM v1912
+  on movingCone (to 3e-9). `Uf` is now written on moving meshes.
 
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with

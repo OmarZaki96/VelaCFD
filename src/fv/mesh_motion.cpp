@@ -48,8 +48,8 @@ public:
         axis_ = a / mag(a);
         omega_ = Function1<scalar>::New("omega", d);
         if (!omega_->isConstant()) {
-            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion with a time-varying omega (" +
-                                          omega_->type() + ") is not supported yet; give a constant omega");
+            io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion with a time-varying omega (" + omega_->type() +
+                                          ") is not supported yet; give a constant omega");
         }
     }
     RigidTransform transformation(double t) const override {
@@ -132,11 +132,24 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     std::string solver;
     if (!dict.readIfPresent("motionSolver", solver)) dict.readIfPresent("solver", solver);
     if (solver.empty()) throw std::runtime_error("constant/dynamicMeshDict: no motionSolver given");
+    if (solver == "velocityComponentLaplacian") {
+        const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
+        const io::Dictionary& lc = sub ? *sub : dict;
+        const std::string cmpt = lc.get<std::string>("component");
+        if (cmpt != "x" && cmpt != "y" && cmpt != "z") {
+            throw std::runtime_error(lc.path() + "/component: " + cmpt + " (x, y or z)");
+        }
+        m->component_ = cmpt == "x" ? 0 : cmpt == "y" ? 1 : 2;
+        m->coeffs_ = &lc;
+        lc.findEntry("diffusivity");
+        m->description_ = solver;
+        return m;
+    }
     if (solver != "solidBody") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody is)");
+                                      " is not supported yet (solidBody and velocityComponentLaplacian are)");
     }
-    const io::Dictionary& c = coeffs(dict, kSolidBody);
+    const io::Dictionary& c = fv::coeffs(dict, kSolidBody);
 
     m->points0_ = mesh.points;
     std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);

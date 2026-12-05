@@ -56,8 +56,14 @@ public:
     static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
                                            const io::MeshExtras& extras);
 
-    // Points at time t.
+    // Solid-body motion: the points at time t.
     std::vector<Vec3> points(double t) const;
+    // Laplacian motion solvers (velocityComponentLaplacian): solved by the
+    // flow solver on its mesh (solvers::LaplacianMotion), with these
+    // settings.
+    bool solidBody() const { return component_ < 0; }
+    int component() const { return component_; }
+    const io::Dictionary& coeffs() const { return *coeffs_; }
     // A one-line description for the log.
     const std::string& description() const { return description_; }
 
@@ -70,6 +76,8 @@ private:
     std::vector<label> moving_;  // the moving points
     std::unique_ptr<SolidBodyMotionFunction> function_;
     std::string description_;
+    int component_ = -1;
+    const io::Dictionary* coeffs_ = nullptr;
 };
 
 }  // namespace vela::fv

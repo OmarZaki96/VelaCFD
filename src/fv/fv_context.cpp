@@ -105,7 +105,6 @@ void FvContext::buildAddressing() {
         }
         ldu_->setFaceAreas(std::move(a), std::move(am));
     }
-
 }
 
 FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
@@ -155,6 +154,7 @@ void FvContext::meshMoved() {
     computeCorrVecs(mesh_.view(), corrVecs_.data());
     lsInvDd_ = Array<scalar>();
     detail::invalidateGraphs();
+    ++meshMoves_;
 }
 
 label FvContext::patchIndex(const std::string& name) const {

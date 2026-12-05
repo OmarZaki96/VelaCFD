@@ -36,6 +36,8 @@ class FluidThermo;
 
 namespace vela::solvers {
 
+class LaplacianMotion;
+
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
 public:
@@ -232,7 +234,7 @@ public:
     // current time, updates the geometry, the mesh fluxes and the moving
     // walls, and with correctPhi makes phi the corrected absolute flux of
     // Uf, then relative to the mesh motion.
-    void moveMesh(bool correctPhi);
+    void moveMesh(bool correctPhi, bool finalIter);
     // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian.
     void correctPhiAfterMotion();
     // fvc::correctUf: Uf = interpolate(U) with its normal part from the
@@ -310,11 +312,12 @@ protected:
 
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
-    std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
-    std::vector<Vec3> stepStartPoints_;    // the points at the start of the time step
-    long long motionTimeIndex_ = -1;       // time step of the last move
-    Array<Vec3> Uf_, UfOld_;               // mesh-face velocity and its old time level
-    Array<scalar> meshPhi_;                // swept volume / deltaT per face
+    std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
+    std::vector<Vec3> stepStartPoints_;                 // the points at the start of the time step
+    long long motionTimeIndex_ = -1;                    // time step of the last move
+    Array<Vec3> Uf_, UfOld_;                            // mesh-face velocity and its old time level
+    Array<scalar> meshPhi_;                             // swept volume / deltaT per face
     std::vector<scalar> meshPhiHost_;
 
     class SolverServices;

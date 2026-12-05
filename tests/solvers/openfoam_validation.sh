@@ -981,6 +981,20 @@ fd -entry adjustTimeStep -set no "$c/system/controlDict"
 fd -entry deltaT -set 2e-4 "$c/system/controlDict"
 cases+=("mixerVesselAMI2DRotatingWall pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
 tolerance[mixerVesselAMI2DRotatingWall]=1e-9
+# movingCone: a cone pushed through a wedge (axisymmetric) mesh, with the
+# points moved by velocityComponentLaplacian (directional diffusivity, the
+# cellMotionUx solve, inverse-distance point interpolation, the wedge point
+# correction) and correctPhi, 20 steps. The wedge patch transforms follow
+# the moved points.
+c=$WORK/movingCone
+newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+tight "$c" p pFinal U UFinal '"pcorr.*"' cellMotionUx
+fd -entry functions -remove "$c/system/controlDict" || true
+fd -entry endTime -set 1e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+cases+=("movingCone pimpleFoam velaPimple 0.0001 U p phi meshPhi cellMotionUx pointMotionUx")
+tolerance[movingCone]=1e-8
 
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so

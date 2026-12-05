@@ -127,6 +127,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/simple.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
+  src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp

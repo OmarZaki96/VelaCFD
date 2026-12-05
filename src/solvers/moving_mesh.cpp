@@ -27,6 +27,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::solvers {
 
@@ -39,7 +40,12 @@ void IncompressibleSolver::createMeshMotion(double t0) {
     if (!motion_) return;
     if (parallel::active()) io::refuse("dynamicMesh", "moving meshes in decomposed runs are not supported yet");
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
-    if (t0 != 0) movedMesh_->points = motion_->points(t0);
+    if (t0 != 0) {
+        if (!motion_->solidBody()) {
+            io::refuse("dynamicMesh", "restarting a Laplacian mesh-motion run is not supported yet");
+        }
+        movedMesh_->points = motion_->points(t0);
+    }
     polyMesh_ = movedMesh_.get();
 }
 
@@ -49,7 +55,11 @@ void IncompressibleSolver::setupMeshMotion() {
     if (turbulence_ && !turbulence_->supportsMeshMotion()) {
         io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
     }
-    log_ << "Mesh motion: " << motion_->description() << "\n\n";
+    if (!motion_->solidBody()) {
+        laplacianMotion_ = std::make_unique<LaplacianMotion>(*ctx_, *movedMesh_, case_, startTimeName_,
+                                                             motion_->coeffs(), motion_->component());
+    }
+    log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description()) << "\n\n";
     meshPhi_ = Array<scalar>(ctx_->nFaces());
     {
         scalar* m = meshPhi_.data();
@@ -58,8 +68,8 @@ void IncompressibleSolver::setupMeshMotion() {
     meshPhiHost_.assign(static_cast<std::size_t>(ctx_->nFaces()), scalar(0));
     // createUfIfPresent.H: Uf from the file, else interpolate(U).
     if (case_.hasField("Uf", startTimeName_)) {
-        io::refuse("dynamicMesh", startTimeName_ +
-                                      "/Uf: restarting a moving-mesh run from a written Uf is not supported yet");
+        io::refuse("dynamicMesh",
+                   startTimeName_ + "/Uf: restarting a moving-mesh run from a written Uf is not supported yet");
     }
     Uf_ = Array<Vec3>(ctx_->nFaces());
     {
@@ -67,8 +77,7 @@ void IncompressibleSolver::setupMeshMotion() {
         const auto Ui = fv::fvc::interpolate(*U_);
         const Vec3* ui = Ui.values().data();
         Vec3* uf = Uf_.data();
-        parallel_for(
-            v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
     }
     UfOld_ = Uf_.clone();
 }
@@ -79,7 +88,7 @@ void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign
     parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
 }
 
-void IncompressibleSolver::moveMesh(bool correctPhi) {
+void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     const double dt = time_->deltaT();
     // Moves within one time step (moveMeshOuterCorrectors) all sweep from
     // the points at its start.
@@ -88,7 +97,15 @@ void IncompressibleSolver::moveMesh(bool correctPhi) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
     }
-    movedMesh_->points = motion_->points(time_->value());
+    if (laplacianMotion_) {
+        movedMesh_->points = laplacianMotion_->newPoints(
+            *movedMesh_, time_->value(), dt, schemes_, [this, finalIter](fv::fvScalarMatrix& eqn) {
+                const std::string name = eqn.psi().name() + (finalIter ? "Final" : "");
+                logSolve(eqn.solve(linearSolver(name)), false);
+            });
+    } else {
+        movedMesh_->points = motion_->points(time_->value());
+    }
     mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
     ctx_->meshMoved();
     if (turbulence_) turbulence_->meshMoved();
@@ -99,8 +116,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi) {
         const scalar rDt = scalar(1) / static_cast<scalar>(dt);
         const scalar* sv = mesh_->sweptVolumes().data();
         scalar* m = meshPhi_.data();
-        parallel_for(
-            v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
         meshPhiHost_ = meshPhi_.toHost();
     }
 
@@ -152,10 +168,9 @@ void IncompressibleSolver::correctPhiAfterMotion() {
         scalar* ph = phi_->values().data();
         for (label i = 0; i < U.nPatches(); ++i) {
             const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+            if (!pf.fixesValue() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
             const label s0 = pf.start(), b0 = pf.boundaryStart();
-            parallel_for(
-                pf.size(), VELA_LAMBDA(label k) { ph[s0 + k] = dot(v.m.Sf[s0 + k], ub[b0 + k]); });
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { ph[s0 + k] = dot(v.m.Sf[s0 + k], ub[b0 + k]); });
         }
     }
 
@@ -181,9 +196,10 @@ void IncompressibleSolver::correctPhiAfterMotion() {
     const std::string lapName = "laplacian(rAUf,pcorr)";
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
     const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
-    const label nNonOrth = case_.fvSolution().findDict(algorithm_)
-                               ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
-                               : 0;
+    const label nNonOrth =
+        case_.fvSolution().findDict(algorithm_)
+            ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
+            : 0;
     for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
         const fv::volScalarField divPhi = fv::fvc::div(*phi_);
         fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();

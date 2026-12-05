@@ -26,6 +26,7 @@
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
 
 namespace vela::solvers {
 
@@ -1212,6 +1213,9 @@ void IncompressibleSolver::writeFields() {
         fv::surfaceScalarField mp(*ctx_, "meshPhi");
         mp.values() = meshPhi_.clone();
         data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+        if (laplacianMotion_)
+            for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
     }
     if (!setup_.passive)
         for (auto& d : turbulence_->writeData()) data.push_back(std::move(d));
@@ -1227,8 +1231,8 @@ void IncompressibleSolver::writeFields() {
     if (meshMoving()) {
         // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
         const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
-        io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
-                        case_.control().writeOptions());
+        io::writePoints(movedMesh_->points, tdir + "/polyMesh",
+                        io::timeName(time_->value(), case_.control()) + "/polyMesh", case_.control().writeOptions());
     }
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();

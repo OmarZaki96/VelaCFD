@@ -285,11 +285,21 @@ public:
 
     // Rotation from the centre plane to the wedge plane (faceT) and across
     // the cell (cellT = faceT . faceT).
-    const Tensor& faceT() const { return faceT_; }
-    const Tensor& cellT() const { return cellT_; }
+    // Recomputed after the mesh moves (OpenFOAM's wedge patch geometry
+    // follows the points).
+    const Tensor& faceT() const {
+        refresh();
+        return faceT_;
+    }
+    const Tensor& cellT() const {
+        refresh();
+        return cellT_;
+    }
 
 private:
-    Tensor faceT_, cellT_;
+    void refresh() const;
+    mutable Tensor faceT_, cellT_;
+    mutable long moves_ = -1;
 };
 
 // codedFixedValue and codedMixed: a fixed value, or the refValue, refGrad
