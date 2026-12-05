@@ -48,9 +48,16 @@ public:
     struct Phase {
         std::string name;
         scalar residualAlpha = 0, alphaMax = 1;
-        // Diameter: constant d, or isothermal d0 (p0/p)^(1/3).
-        bool isothermal = false;
+        // Diameter: constant d, isothermal d0 (p0/p)^(1/3), or IATE (the
+        // interfacial area concentration kappai transported, d = 6/kappai
+        // limited to [dMin, dMax]).
+        bool isothermal = false, iate = false;
         scalar d = 0, d0 = 0, p0 = 0;
+        scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
+        bool iateWake = false;
+        scalar Cwe = 0;
+        std::unique_ptr<fv::volScalarField> kappai, dIate;
+        io::FieldData kappaiData;
         std::unique_ptr<fv::volScalarField> alpha;
         std::unique_ptr<fv::volVectorField> U;
         // The files' data (patch types for writing); alpha.<phase> may have
@@ -108,6 +115,10 @@ public:
     void mixtureDensity();
     // twoPhaseSystem::solve.
     void solveAlpha();
+    // IATE: the kappai equation and the diameter (fluid.correct()).
+    void correctIATE(int i, bool finalIter);
+    void iateDsm(int i, fv::volScalarField& d) const;
+    void iateSource(int i, Array<scalar>& R) const;
     // contErrs.H.
     void continuityErrors(int i);
     // UEqns.H for one phase (stored in UEqn_[i]).
@@ -166,6 +177,8 @@ private:
     std::unique_ptr<fv::volScalarField> rho_;
     Array<scalar> dgdt_;
     scalar pMin_ = 0;
+    // Surface tension of the pair (IATE).
+    scalar sigma_ = 0;
     // p_rgh's old level: OpenFOAM stores it the first time the pressure
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;

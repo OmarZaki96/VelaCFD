@@ -150,8 +150,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   Ranz-Marshall heat transfer, linear blending, MRF, semi-implicit
   fvOptions sources, RAS `kEpsilon` and `mixtureKEpsilon` and LES
   `Smagorinsky`, `SmagorinskyZhang`, `continuousGasKEqn` and `NicenoKEqn`
-  phase turbulence), validated against
-  OpenFOAM on the laminar, RAS and LES bubbleColumn tutorials.
+  phase turbulence, the IATE diameter), validated against OpenFOAM on the
+  laminar, RAS and LES bubbleColumn and the bubbleColumnIATE tutorials.
 - Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
   incompressible Euler-Euler solver: eight drag models and blending,
   virtual mass, surface tension, interface compression, contact angles,

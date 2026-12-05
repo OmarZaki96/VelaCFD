@@ -499,7 +499,8 @@ thermophysical model, one dispersed in the other
 - **Phases.** `constant/phaseProperties` names the two phases; each has a
   `heRhoThermo` model in `thermophysicalProperties.<phase>` with
   `sensibleInternalEnergy`, a `residualAlpha`, an optional `alphaMax` and a
-  diameter (`constant` d, or `isothermal` d0 (p0/p)^(1/3)). The momentum
+  diameter (`constant` d, `isothermal` d0 (p0/p)^(1/3), or `IATE`, see
+  below). The momentum
   transport of each phase (`constant/turbulenceProperties.<phase>`) is
   laminar (Stokes), a RAS or an LES model, see Turbulence below. Fields: `alpha.<phase1>`
   (`alpha.<phase2>` is 1 - alpha1), `U.<phase>`, `T.<phase>`, `p`, `p_rgh`
@@ -550,6 +551,15 @@ thermophysical model, one dispersed in the other
   v1912, a mass source enters only the continuity error (so the momentum
   and energy `- Sp(contErr)` terms), not the phase-fraction equation. The
   options may sit in an `options` sub-dictionary, as OpenFOAM reads them.
+- **IATE diameter**: the interfacial area concentration `kappai.<phase>`
+  is transported with the phase's flux after each phase-fraction solve,
+  `ddt(kappai) + div(phi, kappai) - Sp(div(phi), kappai) = -SuSp(R,
+  kappai)`, with R the fraction's expansion rate `(1/3)(ddt(alpha) +
+  div(alphaPhi))/max(average(alpha + alpha_old), residualAlpha)` less the
+  sources; the diameter is `max(6/max(kappai, 6/dMax), dMin)` and is
+  written as `d.<phase>`. Sources: `wakeEntrainmentCoalescence` (with the
+  pair's `sigma`); `randomCoalescence` and `turbulentBreakUp` are read but,
+  as in v1912 (they fill a copy of their result), add nothing.
 - **Turbulence** (RAS and LES), corrected once per time step on the final outer
   corrector, after `DDtU`. As v1912, the phase models are never validated
   at the start, so `nut.<phase>` keeps its file values until the first
@@ -604,6 +614,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
 | bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
+| bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,

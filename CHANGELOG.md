@@ -25,14 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (SchillerNaumann, segregated), virtual mass (constantCoefficient) and
   heat transfer (RanzMarshall); explicit MULES for the fraction with the
   relative flux and compressibility source, the partial-elimination
-  pressure corrector, isothermal or constant bubble diameters, laminar or
-  turbulent phases (RAS `kEpsilon` per phase or `mixtureKEpsilon` for the
-  pair; LES `Smagorinsky`, `SmagorinskyZhang`, `continuousGasKEqn` and
-  `NicenoKEqn`), MRF zones, and
-  semi-implicit fvOptions sources of phase mass, momentum and energy.
-  Validated against OpenFOAM v1912 on the laminar, RAS and LES
-  bubbleColumn tutorials (ten variants, ~1e-8; the injection sources and
-  an MRF zone in the L2 norm) in
+  pressure corrector, constant, isothermal or IATE bubble diameters,
+  laminar or turbulent phases (RAS `kEpsilon` per phase or
+  `mixtureKEpsilon` for the pair; LES `Smagorinsky`, `SmagorinskyZhang`,
+  `continuousGasKEqn` and `NicenoKEqn`), MRF zones, and semi-implicit
+  fvOptions sources of phase mass, momentum and energy. Validated against
+  OpenFOAM v1912 on the laminar, RAS and LES bubbleColumn and the
+  bubbleColumnIATE tutorials (eleven variants, ~1e-8; the injection
+  sources and an MRF zone in the L2 norm) in
   `tests/multiphase/two_phase_euler_openfoam_validation.sh`.
 - fvOptions in an `options` sub-dictionary of `constant/fvOptions` (as the
   twoPhaseEulerFoam injection tutorial writes them) are now read.

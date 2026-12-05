@@ -268,6 +268,32 @@ fd -entry LES/LESModel -set Smagorinsky "$c/constant/turbulenceProperties.air"
 fd -entry LES/LESModel -set SmagorinskyZhang "$c/constant/turbulenceProperties.water"
 cases+=("bubbleColumnSmagorinskyZhang 0.05")
 
+# The bubbleColumnIATE tutorial: the air's diameter from the transported
+# interfacial area concentration kappai (IATE, wake-entrainment
+# coalescence; v1912's randomCoalescence and turbulentBreakUp return zero).
+# kappai is convected linearly: in the pure air at the top kappai is
+# uniform across the column to round-off, and the tutorial's vanLeer
+# limiter follows the last bits there (one ULP of the initial kappai moves
+# OpenFOAM's own kappai by 5e-6 after one step).
+c="$WORK/bubbleColumnIATE"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"(U|kappai).*"' '"e.*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+sed -i 's/div(phi.air,kappai.air) *Gauss vanLeer;/div(phi.air,kappai.air) Gauss linear;/' "$c/system/fvSchemes"
+grep -q "kappai.air) Gauss linear;" "$c/system/fvSchemes" || { echo "$c: scheme edit failed"; exit 1; }
+cases+=("bubbleColumnIATE 0.1")
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
@@ -276,6 +302,7 @@ extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.wat
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
 extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"
+extraFields[bubbleColumnIATE]="kappai.air d.air"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 fail=0
 vela() {  # case-dir log-file

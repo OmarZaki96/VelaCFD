@@ -127,6 +127,44 @@ std::vector<PairEntry> pairTable(const io::Dictionary& d, const std::string& key
     return out;
 }
 
+// A list of named dictionaries: "( name { ... } name { ... } )".
+struct NamedDict {
+    std::string name;
+    io::Dictionary dict;
+};
+
+std::vector<NamedDict> namedDictList(const io::Dictionary& d, const std::string& key) {
+    std::vector<NamedDict> out;
+    const io::Entry* e = d.findEntry(key);
+    if (!e) throw std::runtime_error(d.sourceName() + ": " + key + " not found");
+    const auto bad = [&] { throw std::runtime_error(d.sourceName() + ": cannot read the list " + key); };
+    if (!e->isStream()) bad();
+    const io::TokenList& t = e->stream();
+    std::size_t i = 0;
+    if (i >= t.size() || !t[i].isPunct('(')) bad();
+    ++i;
+    while (i < t.size() && !t[i].isPunct(')')) {
+        NamedDict n;
+        if (i + 1 >= t.size() || !t[i].isWord() || !t[i + 1].isPunct('{')) bad();
+        n.name = t[i].text;
+        ++i;
+        std::size_t depth = 0, j = i;
+        std::string text;
+        for (; j < t.size(); ++j) {
+            if (t[j].isPunct('{')) ++depth;
+            if (t[j].isPunct('}') && --depth == 0) break;
+            if (j > i) text += t[j].toString() + (t[j].isPunct(';') ? "\n" : " ");
+        }
+        if (j >= t.size()) bad();
+        n.dict = io::parseDictionary(text, d.sourceName() + ": " + key + " " + n.name);
+        i = j + 1;
+        out.push_back(std::move(n));
+    }
+    if (i >= t.size()) bad();
+    e->markUsed();
+    return out;
+}
+
 }  // namespace
 
 // ============================================================== set-up
@@ -225,9 +263,33 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         ph.isothermal = true;
         ph.d0 = entryValue(*c, "d0");
         ph.p0 = entryValue(*c, "p0");
+    } else if (dm == "IATE") {
+        const io::Dictionary* c = d.findDict("IATECoeffs");
+        if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": IATECoeffs not found");
+        ph.iate = true;
+        ph.dMax = entryValue(*c, "dMax");
+        ph.dMin = entryValue(*c, "dMin");
+        ph.iateResidualAlpha = entryValue(*c, "residualAlpha");
+        for (const NamedDict& src : namedDictList(*c, "sources")) {
+            if (src.name == "wakeEntrainmentCoalescence") {
+                ph.iateWake = true;
+                ph.Cwe = entryValue(src.dict, "Cwe");
+            } else if (src.name == "randomCoalescence") {
+                // v1912 fills a copy of its result field and returns the
+                // zeros: no effect.
+                for (const char* k : {"Crc", "C", "alphaMax"}) (void)entryValue(src.dict, k);
+            } else if (src.name == "turbulentBreakUp") {
+                // As randomCoalescence: no effect in v1912.
+                for (const char* k : {"Cti", "WeCr"}) (void)entryValue(src.dict, k);
+            } else if (src.name != "dummy") {
+                io::refuse("IATEsource", d.sourceName() + ": " + ph.name + ": IATE source " + src.name +
+                                             " is not implemented (wakeEntrainmentCoalescence, randomCoalescence, "
+                                             "turbulentBreakUp, dummy)");
+            }
+        }
     } else {
         io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
-                                        " is not implemented (constant, isothermal)");
+                                        " is not implemented (constant, isothermal, IATE)");
     }
     // The phase's momentum transport: laminar Stokes, or a RAS model of the
     // ones implemented for phases (the model is built once the fields are).
@@ -308,7 +370,7 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
 
     // Surface tension and aspect ratio enter models not implemented here;
     // they are read for completeness.
-    (void)pairTable(pp, "sigma", true);
+    for (const PairEntry& p : pairTable(pp, "sigma", true)) sigma_ = static_cast<scalar>(p.value);
     for (const PairEntry& p : pairTable(pp, "aspectRatio", false)) {
         (void)orderedIndex(p);
         const std::string type = p.dict.get<std::string>("type");
@@ -399,6 +461,14 @@ void TwoPhaseEulerSolver::initFields() {
             ph.alpha = std::make_unique<fv::volScalarField>(calculated(ctx, an));
         }
         ctx_->registry().add(*ph.alpha);
+        if (ph.iate) {
+            const std::string kn = "kappai." + ph.name;
+            ph.kappaiData = case_.readField(kn, startTimeName_);
+            ph.kappai = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, ph.kappaiData));
+            ctx_->registry().add(*ph.kappai);
+            ph.dIate = std::make_unique<fv::volScalarField>(calculated(ctx, "d." + ph.name));
+            iateDsm(static_cast<int>(i), *ph.dIate);
+        }
         log_ << "Reading field U." << ph.name << "\n\n";
         ph.UData = case_.readField("U." + ph.name, startTimeName_);
         ph.U = std::make_unique<fv::volVectorField>(makeVolField<Vec3>(ctx, ph.UData));
@@ -507,6 +577,11 @@ void TwoPhaseEulerSolver::readAlphaSettings() {
 void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
     const Phase& ph = phases_[static_cast<std::size_t>(i)];
     const SW o = wr(d);
+    if (ph.iate) {
+        const SP x = rd(*ph.dIate);
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = x(k, b); });
+        return;
+    }
     if (!ph.isothermal) {
         const scalar dc = ph.d;
         cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = dc; });
@@ -516,6 +591,115 @@ void TwoPhaseEulerSolver::phaseDiameter(int i, fv::volScalarField& d) const {
     const SP p = rd(*pStatic_);
     const scalar d0 = ph.d0, p0 = ph.p0;
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = d0 * cbrtS(p0 / p(k, b)); });
+}
+
+// ================================================================== IATE
+
+void TwoPhaseEulerSolver::iateDsm(int i, fv::volScalarField& d) const {
+    // max(6/max(kappai, 6/dMax), dMin), cells and boundary faces.
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const SP k = rd(*ph.kappai);
+    const SW o = wr(d);
+    const scalar sixByDMax = scalar(6) / ph.dMax, dMin = ph.dMin;
+    cellsAndFaces(*ctx_, VELA_LAMBDA(label c, bool b) { o(c, b) = maxS(scalar(6) / maxS(k(c, b), sixByDMax), dMin); });
+}
+
+void TwoPhaseEulerSolver::iateSource(int i, Array<scalar>& R) const {
+    // R = (1/3)/max(average(alpha + alpha0), residualAlpha) (ddt(alpha) +
+    // div(alphaPhi)) - the sources' R; of the sources only the wake
+    // entrainment coalescence acts in v1912:
+    //   -12/(36 pi) Cwe cbrt(CD) alpha kappai Ur,
+    //   Ur = sqrt(2) (sigma |g| (rho_c - rho)/rho_c^2)^(1/4) max(1 - alpha, 0)^1.75,
+    //   CD = max(min(16/Re (1 + 0.15 Re^0.687), 48/Re), 8 Eo/(3 (Eo + 4))),
+    //   Re = max(Ur d/nu_c, 1e-3), Eo = |g| d^2 (rho_c - rho)/sigma.
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells();
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const Phase& po = phases_[static_cast<std::size_t>(1 - i)];
+    const auto divAP = fv::fvc::div(*ph.alphaPhi);
+    const scalar* dap = divAP.internal().data();
+    const scalar* a = ph.alpha->internal().data();
+    const scalar* ab = ph.alpha->boundary().data();
+    const scalar* a0 = ph.alpha0.data();
+    const scalar* a0b = ph.alpha0B.data();
+    const scalar rdt = static_cast<scalar>(1.0 / time_->deltaT());
+    const scalar resA = ph.iateResidualAlpha;
+    R = Array<scalar>(nc);
+    scalar* r = R.data();
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            // fvc::average of the linear face values of alpha + alpha0
+            scalar s = 0, m = 0;
+            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+                const label f = v.m.cellFaces[k];
+                scalar val;
+                if (f < v.m.nInternalFaces) {
+                    const label o = v.m.owner[f], n = v.m.neighbour[f];
+                    const scalar w = v.m.weights[f];
+                    val = w * ((a[o] + a0[o]) - (a[n] + a0[n])) + (a[n] + a0[n]);
+                } else {
+                    const label b = f - v.m.nInternalFaces;
+                    if (v.boundaryActive[b] == 0) continue;
+                    val = ab[b] + a0b[b];
+                }
+                s += v.m.magSf[f] * val;
+                m += v.m.magSf[f];
+            }
+            const scalar ddt = rdt * (a[c] - a0[c]);
+            r[c] = (scalar(1.0 / 3.0) / maxS(s / m, resA)) * (ddt + dap[c]);
+        });
+    if (!ph.iateWake) return;
+    fv::volScalarField nuc = calculated(ctx, "nu");
+    phaseNu(1 - i, nuc);
+    const scalar* nu = nuc.internal().data();
+    const scalar* rho = ph.thermo->rhoField()->internal().data();
+    const scalar* rhoc = po.thermo->rhoField()->internal().data();
+    const scalar* d = ph.dIate->internal().data();
+    const scalar* kap = ph.kappai->internal().data();
+    const scalar magG = magV(g_), sigma = sigma_;
+    const scalar c0 = static_cast<scalar>((-12) * (1.0 / (36 * 3.14159265358979323846))) * ph.Cwe;
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar x = sigma * magG * (rhoc[c] - rho[c]) / (rhoc[c] * rhoc[c]);
+            const scalar Ur = std::sqrt(scalar(2.0)) * std::sqrt(std::sqrt(x)) *
+                              powS(maxS(scalar(1) - a[c], scalar(0)), scalar(1.75));
+            const scalar Re = maxS(Ur * d[c] / nu[c], scalar(1.0e-3));
+            const scalar Eo = magG * (d[c] * d[c]) * (rhoc[c] - rho[c]) / sigma;
+            const scalar CD =
+                maxS(minS((scalar(16) / Re) * (scalar(1) + scalar(0.15) * powS(Re, scalar(0.687))), scalar(48) / Re),
+                     scalar(8) * Eo / (scalar(3) * (Eo + scalar(4))));
+            const scalar wake = c0 * std::cbrt(CD) * (a[c] * kap[c]) * Ur;
+            r[c] = r[c] - wake;
+        });
+}
+
+void TwoPhaseEulerSolver::correctIATE(int i, bool finalIter) {
+    // ddt(kappai) + div(phi, kappai) - Sp(div(phi), kappai) == -SuSp(R, kappai),
+    // then d = dsm().
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    fv::volScalarField& k = *ph.kappai;
+    Array<scalar> R;
+    iateSource(i, R);
+    const std::string n = k.name();
+    const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
+    fv::fvScalarMatrix M = fv::fvm::ddt(k, static_cast<scalar>(time_->deltaT()), schemes_.ddt("ddt(" + n + ")"),
+                                        static_cast<scalar>(time_->deltaT0()));
+    M += fv::fvm::div(*ph.phi, k, schemes_.div("div(" + ph.phi->name() + "," + n + ")"), gs);
+    {
+        const auto dp = fv::fvc::div(*ph.phi);
+        Array<scalar> sp = dp.internal().clone();
+        scalar* s = sp.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { s[c] = -s[c]; });
+        M.addSp(sp);
+    }
+    M.addSuSp(R);
+    const double relax = fv::relaxFactor(case_.fvSolution(), "equations", n, finalIter);
+    if (relax > 0) M.relax(static_cast<scalar>(relax));
+    logSolve(M.solve(linearSolver(finalIter ? n + "Final" : n)));
+    iateDsm(i, *ph.dIate);
 }
 
 void TwoPhaseEulerSolver::phaseNu(int i, fv::volScalarField& nu) const {
@@ -2523,6 +2707,7 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.U->storeOldTime();
         ph.U0B = ph.U->boundary().clone();
         ph.thermo->storeOldTimes();
+        if (ph.kappai) ph.kappai->storeOldTime();
         if (ph.hasAlpha0) {
             ph.alpha0 = ph.alpha->internal().clone();
             ph.alpha0B = ph.alpha->boundary().clone();
@@ -2551,6 +2736,8 @@ void TwoPhaseEulerSolver::step() {
         log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
         solveAlpha();
+        for (int i = 0; i < 2; ++i)
+            if (phases_[static_cast<std::size_t>(i)].iate) correctIATE(i, final);
         for (int i = 0; i < 2; ++i) continuityErrors(i);
         log_ << "Constructing momentum equations\n";
         for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
@@ -2659,6 +2846,8 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
     for (const Phase& ph : phases_) {
         if (name == ph.alpha->name()) return ph.alpha.get();
         if (name == "T." + ph.name) return &ph.thermo->T();
+        if (ph.kappai && name == ph.kappai->name()) return ph.kappai.get();
+        if (ph.dIate && name == ph.dIate->name()) return ph.dIate.get();
         if (ph.turbulence) {
             const std::string suffix = "." + ph.name;
             if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
@@ -2683,6 +2872,10 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         data.push_back(ph.thermo->TwriteData());
         if (ph.turbulence)
             for (io::FieldData& f : ph.turbulence->writeData()) data.push_back(std::move(f));
+        if (ph.iate) {
+            data.push_back(toFieldData(*ph.kappai, ph.kappaiData));
+            data.push_back(toFieldData(*ph.dIate, dimensions(0, 1, 0), "calculated"));
+        }
     }
     // mixtureKEpsilon's fields, once its first correct has made them.
     if (mixture_.initialised) {
