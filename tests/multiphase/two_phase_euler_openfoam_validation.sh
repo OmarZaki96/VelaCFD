@@ -215,11 +215,33 @@ for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/'
 grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
 cases+=("bubbleColumnKEpsilon 0.015")
 
+# The RAS tutorial's own model: mixtureKEpsilon (Behzadi et al.), one k and
+# epsilon equation for the mixture, the phases' fields from it. Linear
+# energy and tight solvers as above.
+c="$WORK/bubbleColumnMixtureKEpsilon"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"e.*"' '"(k|epsilon|Theta).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+grep -q "RASModel mixtureKEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: not mixtureKEpsilon"; exit 1; }
+cases+=("bubbleColumnMixtureKEpsilon 0.05")
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
 declare -A extraFields
 extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
+extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 fail=0
 vela() {  # case-dir log-file

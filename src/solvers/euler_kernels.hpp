@@ -116,8 +116,16 @@ void cellsAndFaces(const fv::FvContext& ctx, F f) {
 // (fvPatchField::operator=): fixedValue, plain mixed and directionMixed
 // conditions keep theirs; inletOutlet and outletInlet blend
 // valueFraction refValue + (1 - valueFraction) new; pressureInletOutletVelocity
-// keeps only the normal component on inflow faces; the others take the new
+// keeps only the normal component on inflow faces; wall functions other than
+// kqRWallFunction keep theirs (fixedValue in OpenFOAM); the others take the new
 // values.
+// Wall-function patch types that OpenFOAM derives from fixedValue (all but
+// kqRWallFunction, which is zeroGradient).
+inline bool isFixedWallFunction(const std::string& t) {
+    const std::string w = "WallFunction";
+    return t.size() > w.size() && t.compare(t.size() - w.size(), w.size(), w) == 0 && t != "kqRWallFunction";
+}
+
 template <class T>
 void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) {
     const fv::FvView v = f.context().view();
@@ -148,6 +156,9 @@ void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) 
             using K = typename fv::MixedPatchField<T>::Kind;
             const K kind = mp->kind();
             if (kind == K::fixedValue || kind == K::mixed) continue;
+            // OpenFOAM's wall functions of nut, epsilon, omega, ... (Vela's
+            // calculated patches) derive from fixedValue: they ignore it too.
+            if (kind == K::calculated && isFixedWallFunction(pf.type())) continue;
             if (kind == K::inletOutlet || kind == K::outletInlet) {
                 const scalar* w = mp->valueFraction().data();
                 const T* rv = mp->refValue().data();

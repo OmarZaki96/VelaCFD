@@ -131,6 +131,14 @@ public:
     void phaseNuEff(int i, fv::volScalarField& o) const;
     // mut = rho nut of the phase (zero when laminar), cells and faces.
     void phaseMut(int i, fv::volScalarField& o) const;
+    // mixtureKEpsilon (both phases; phase 1 is the gas): the coupled
+    // mixture k and epsilon equations, then the phases' fields from them.
+    void correctMixtureKEpsilon(bool finalIter);
+    // Ct2 = (1 + (Ct0 - 1) exp(-f(alpha_g)))^2, the gas-to-liquid turbulence
+    // response, on cells and boundary faces.
+    void mixtureCt2(fv::volScalarField& out);
+    // The Lahey bubble-induced production, per cell.
+    void mixtureBubbleG(Array<scalar>& out) const;
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -178,6 +186,15 @@ private:
     std::array<bool, 2> vmPresent_{false, false};
     std::array<scalar, 2> Cvm_{0, 0};
     std::array<bool, 2> htPresent_{false, false};
+    // mixtureKEpsilon's mixture fields (OpenFOAM creates them at the first
+    // correct; km and epsilonm are read when the start time has them).
+    struct MixtureTurbulence {
+        bool on = false, initialised = false;
+        io::FieldData kmData, epsmData;
+        std::unique_ptr<fv::volScalarField> km, epsm, Ct2, rhom;
+        std::unique_ptr<fv::surfaceScalarField> phim;
+    };
+    MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};
 };
 

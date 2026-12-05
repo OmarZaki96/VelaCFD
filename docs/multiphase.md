@@ -500,7 +500,8 @@ thermophysical model, one dispersed in the other
   `heRhoThermo` model in `thermophysicalProperties.<phase>` with
   `sensibleInternalEnergy`, a `residualAlpha`, an optional `alphaMax` and a
   diameter (`constant` d, or `isothermal` d0 (p0/p)^(1/3)). The momentum
-  transport of each phase is laminar (Stokes). Fields: `alpha.<phase1>`
+  transport of each phase (`constant/turbulenceProperties.<phase>`) is
+  laminar (Stokes) or a RAS model, see Turbulence below. Fields: `alpha.<phase1>`
   (`alpha.<phase2>` is 1 - alpha1), `U.<phase>`, `T.<phase>`, `p`, `p_rgh`
   and, when present, `phi.<phase>` and `dgdt`. The mixture `U` and `phi`
   are computed, not read.
@@ -549,8 +550,29 @@ thermophysical model, one dispersed in the other
   v1912, a mass source enters only the continuity error (so the momentum
   and energy `- Sp(contErr)` terms), not the phase-fraction equation. The
   options may sit in an `options` sub-dictionary, as OpenFOAM reads them.
+- **Turbulence** (RAS), corrected once per time step on the final outer
+  corrector, after `DDtU`. As v1912, the phase models are never validated
+  at the start, so `nut.<phase>` keeps its file values until the first
+  correction; the stress is `alpha rho (nut + nu)`, the energy diffusivity
+  the thermo's `alphaEff` of `rho nut` (the `alphat.<phase>` files are not
+  used).
+  - `kEpsilon` in a phase, on that phase's fraction, density and flux, with
+    `k.<phase>`, `epsilon.<phase>` and `nut.<phase>` and the usual wall
+    functions. Its epsilon production is v1912's `C1 alpha rho GbyNu Cmu k`
+    (the velocity gradient, not the wall-function `G`). OpenFOAM divides by
+    zero where the phase is absent.
+  - `mixtureKEpsilon` (Behzadi et al.) in both phases: one k and epsilon
+    equation for the mixture, with the gas (the first phase) doing the
+    work, the effective gas density `rho_g + Cvm rho_l`, the gas response
+    `Ct2` and the Lahey bubble-induced source of the (gas in liquid)
+    SchillerNaumann drag. As v1912, `km` and `epsilonm` are built from the
+    liquid's `k` and `epsilon` in the first correction, with their patch
+    types (a fixed value where epsilon has a wall function, inletOutlet on
+    the mixture flux `phi`); start-time `km` and `epsilonm` files are not
+    read. `km`, `epsilonm`, `Ct2` and `rhom` are written.
 
-Refused: turbulence models of the phases, lift, wall lubrication and
+Refused: other phase turbulence models (LES, kinetic theory, phase
+pressure), lift, wall lubrication and
 turbulent dispersion, other drag, virtual mass, heat transfer, blending
 and diameter models, `implicitPhasePressure` (the kinetic-theory particle
 pressure), `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
@@ -568,10 +590,15 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
 | bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |
+| bubbleColumnKEpsilon | RAS tutorial with kEpsilon in both phases, 1% of each phase in the other, linear energy | 0.015 | ~1.6e-8 |
+| bubbleColumnMixtureKEpsilon | RAS tutorial (mixtureKEpsilon), linear energy | 0.05 | ~3.4e-8 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air`, `phi.water` and `dgdt`
-relative to their largest values. The linear-energy cases are held to 1e-7
+relative to their largest values (and the turbulence fields: `k`,
+`epsilon` and `nut` of both phases, `km`, `epsilonm`, `Ct2` and `rhom`).
+The RAS cases stop early because the tutorial's `limitedLinearV`
+momentum convection amplifies round-off as in bubbleColumn. The linear-energy cases are held to 1e-7
 at every written time: the air is light and the pressure 1e5 Pa, so the
 round-off of the pressure solution reaches the air velocity as about 1e-10
 per step. The tutorial case is held to 1e-4 in the L2 norm: the air's
