@@ -190,6 +190,17 @@ private:
     bool checked_ = false;
 };
 
+// While one exists, FvOptions whose host has no extraOptions use `f` (option
+// types of a solver that builds other solvers: the fluid regions of a
+// chtMultiRegion case). Thread-local, not nested.
+class ScopedOptionFactory {
+public:
+    explicit ScopedOptionFactory(OptionFactory f);
+    ~ScopedOptionFactory();
+    ScopedOptionFactory(const ScopedOptionFactory&) = delete;
+    ScopedOptionFactory& operator=(const ScopedOptionFactory&) = delete;
+};
+
 // Option type names VelaCFD implements (for `vela -help`).
 std::vector<std::string> supportedFvOptionTypes();
 

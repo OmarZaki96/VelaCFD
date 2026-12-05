@@ -230,7 +230,23 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
+    double restartDt = 0, restartDt0 = 0;
+    {
+        const std::string tf = case_.dataDir() + "/" + t0.name + "/uniform/time";
+        if (io::fileExists(tf)) {
+            io::ParseOptions po;
+            po.caseDir = caseDir;
+            const io::Dictionary d = io::readDictionary(tf, po);
+            d.readIfPresent("deltaT", restartDt);
+            d.readIfPresent("deltaT0", restartDt0);
+        }
+    }
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
+    // With adjustTimeStep, OpenFOAM continues from the written time step
+    // (a fixed time step comes from controlDict, as edited).
+    if (control.adjustTimeStep && restartDt > 0) {
+        time_->setRestartDeltaT(restartDt, restartDt0 > 0 ? restartDt0 : restartDt);
+    }
     startTimeName_ = t0.name;
     startTimeValue_ = t0.value;
 
@@ -249,13 +265,19 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
         mesh_ = std::make_unique<FvMesh>(pm);
     } else {
         // cyclicAMI pairs split between processors: weights from both
-        // halves gathered on every process, ghosts filled by an AmiHalo.
-        const std::vector<char> splitAmi = parallel::splitAmiPatches(pm);
-        const MeshGeometry g = computeGeometry(pm);
-        Couplings cp = buildCouplings(pm, g, splitAmi);
-        parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, pm, g, splitAmi);
-        haloOffset = parallel::addProcessorCouplings(cp, pm, g, procPatches);
-        if (!cp.splitAmi.empty()) amiHalo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), pm.nCells);
+        // halves gathered on every process, ghosts filled by an AmiHalo. A
+        // moving mesh builds them again after each move (collective).
+        decomposedCouplings_ = [procPatches](const PolyMesh& m, std::shared_ptr<const parallel::AmiHalo>* halo,
+                                             label* haloOffset) {
+            const std::vector<char> splitAmi = parallel::splitAmiPatches(m);
+            const MeshGeometry g = computeGeometry(m);
+            Couplings cp = buildCouplings(m, g, splitAmi);
+            parallel::AmiHaloPlan amiPlan = parallel::addSplitAmiCouplings(cp, m, g, splitAmi);
+            *haloOffset = parallel::addProcessorCouplings(cp, m, g, procPatches);
+            if (!cp.splitAmi.empty()) *halo = std::make_shared<const parallel::AmiHalo>(std::move(amiPlan), m.nCells);
+            return cp;
+        };
+        Couplings cp = decomposedCouplings_(pm, &amiHalo, &haloOffset);
         mesh_ = std::make_unique<FvMesh>(pm, std::move(cp));
     }
     ctx_ = std::make_unique<fv::FvContext>(*mesh_);
@@ -437,8 +459,8 @@ void IncompressibleSolver::createTurbulence() {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
-    const models::ModelContext mc{
-        *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+    const models::ModelContext mc{*U_,        turbulenceFlux(),     nu_, schemes_, *services_, case_, startTimeName_,
+                                  *polyMesh_, transportProps_.get()};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -956,8 +978,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
-            parallel_for(
-                nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
         const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
         const scalar* poo = backward ? phiOldOld_.data() : po;
@@ -1092,9 +1113,12 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         parallel_for(nb, VELA_LAMBDA(label b) { uf[b] = dot(v.m.Sf[v.m.nInternalFaces + b], ub[b]); });
         mrf_->makeRelativeBoundary(UbFlux);
     }
+    bool anyFixedFlux = false;
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || mp->type() != "fixedFluxPressure") continue;
+        anyFixedFlux = true;  // the same on every processor (the patch list is)
+        if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();
@@ -1107,8 +1131,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 const scalar fluxU = uf ? uf[b0 + k] : dot(v.m.Sf[f], ub[b0 + k]);
                 g[k] = (ph[f] - fluxU) / (v.m.magSf[f] * tb[b0 + k]);
             });
-        p.correctBoundaryConditions();
     }
+    // Once, on every processor: it exchanges the processor halo.
+    if (anyFixedFlux) p.correctBoundaryConditions();
 
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);

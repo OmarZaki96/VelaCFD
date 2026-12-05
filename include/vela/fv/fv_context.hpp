@@ -198,8 +198,9 @@ public:
     std::map<label, std::pair<Tensor, Tensor>>& wedgeTransformCache() const { return wedgeCache_; }
     // After FvMesh::movePoints: rebuilds the matrix addressing (the same
     // LduAddressing object, with the new AMI interface entries), the
-    // correction vectors and the least-squares data.
-    void meshMoved();
+    // correction vectors and the least-squares data. Decomposed runs keep
+    // their halos; split AMI patches pass the halo of their new weights.
+    void meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo = nullptr);
     // Counts the mesh moves, for objects that cache geometry (wedge
     // transforms).
     long meshMoves() const { return meshMoves_; }

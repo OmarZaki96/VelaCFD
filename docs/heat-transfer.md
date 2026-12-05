@@ -84,11 +84,51 @@ The building blocks (`BuoyantSolver::correctPressureBuoyant`,
 continuity and turbulence steps) are public, so a fluid region of a
 multi-region solver can drive them in its own order.
 
+## Radiation
+
+`buoyantSimpleFoam`, `buoyantPimpleFoam` (and the fluid regions of
+multi-region cases) read `constant/radiationProperties` as OpenFOAM does:
+
+```
+radiation       on;
+radiationModel  P1;
+solverFreq      1;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity    absorptivity    [0 -1 0 0 0 0 0] 0.5;
+    emissivity      emissivity      [0 -1 0 0 0 0 0] 0.5;
+    E               E               [1 -1 -3 0 0 0 0] 0;
+}
+scatterModel    none;
+sootModel       none;
+```
+
+- **P1**: the incident radiation `G` (field file `0/G`) solves
+  `laplacian(gammaRad, G) - a G = -4 e sigma T^4 - E` with
+  `gammaRad = 1/(3 a)`, after the energy equation and the thermo update,
+  on the first iteration and then every `solverFreq` time steps
+  (iterations); the transient solver uses the `GFinal` solver on the final
+  outer corrector. `G` is not relaxed.
+- **Energy source**: `Sh = a G - E - Sp(4 Rp T^3/Cpv, he) - Rp T^3 (T - 4
+  he/Cpv)`, `Rp = 4 e sigma`, with `sigma` computed from the physical
+  constants of OpenFOAM's `etc/controlDict` (5.670408558e-8).
+- **Walls**: `MarshakRadiation` (wall temperature) and
+  `MarshakRadiationFixedTemperature` (`Trad`), with the emissivity from
+  `constant/boundaryRadiationProperties` (`type lookup; emissivity ...;`).
+- **Written fields**: `G`, `a` and the radiative wall heat flux
+  `qr = -gammaRad snGrad(G)`; the `wallHeatFlux` function object
+  subtracts `qr`.
+
+Other radiation models (`fvDOM`, `viewFactor`, `opaqueSolid`, `solarLoad`),
+absorption/emission models, scatter and soot models are refused by name,
+and so is radiation in the Boussinesq solvers (which have none in
+OpenFOAM either).
+
 ## Not supported yet
 
-- Radiation (`constant/radiationProperties` with a model other than `none`
-  is refused), so the radiation tutorials (hotRadiationRoom,
-  thermocoupleTestCase, simpleCarSolarPanel) do not run.
+- Radiation models other than P1 (see [above](#radiation)), so the
+  thermocoupleTestCase and simpleCarSolarPanel tutorials do not run.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 - Fluid regions of multi-region (CHT) cases (solid regions run, see
@@ -103,7 +143,11 @@ them (gate: 1e-7 of the largest value for the Boussinesq solvers, 1e-6 for
 the compressible ones). Each case has a must-fail control with nu (mu)
 changed by 0.1%; determinism gates repeat hotRoomSimple and
 hotRoomCompressible with binary output and check that one ULP of nu (mu)
-changes the bytes.
+changes the bytes. Two radiation cases (the hotRadiationRoom tutorial and
+a hotRoom with P1, emission, a fixed-temperature ceiling, `solverFreq 2`
+and two outer correctors) also compare `G` and `qr` on every wall, with
+the absorption coefficient changed by 0.1% as their control, and a
+`wallHeatFlux` run checks the subtraction of `qr` (control: `qr none`).
 
 The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
 pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour

@@ -36,8 +36,10 @@ std::string fmtNum(const OptionsHost& h, double x) { return h.num ? h.num(x) : s
 namespace options_detail {
 
 label findCell(const OptionsHost& host, const Vec3& pt) {
-    const MeshGeometry& g = host.ctx.mesh().hostGeometry();
+    // The polyMesh's own geometry: the FvMesh numbers the faces of coupled
+    // (processor, cyclic) patches differently.
     const PolyMesh& pm = host.polyMesh;
+    const MeshGeometry g = computeGeometry(pm);
     const label nc = pm.nCells;
     std::vector<label> order(nc);
     std::iota(order.begin(), order.end(), 0);
@@ -619,10 +621,19 @@ std::vector<std::string> supportedFvOptionTypes() {
             "viscousDissipation",
             "scalarCodedSource",
             "vectorCodedSource",
-            "jouleHeatingSource"};
+            "jouleHeatingSource",
+            "constantHeatTransfer"};
 }
 
+namespace {
+thread_local OptionFactory scopedFactory;
+}
+
+ScopedOptionFactory::ScopedOptionFactory(OptionFactory f) { scopedFactory = std::move(f); }
+ScopedOptionFactory::~ScopedOptionFactory() { scopedFactory = {}; }
+
 FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
+    if (!host_.extraOptions) host_.extraOptions = scopedFactory;
     // constant/fvOptions, else system/fvOptions (in a region's directories
     // for multi-region cases; OpenFOAM's log names the file without them).
     std::string file, path;
@@ -652,6 +663,9 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         const std::string& n = e->keyword();
         if (host_.extraOptions) o = host_.extraOptions(n, type, d, host_);
         if (o) {
+        } else if (type == "constantHeatTransfer") {
+            io::refuse("fvOptions",
+                       where + ": " + n + ": constantHeatTransfer couples the regions of chtMultiRegion cases");
         } else if (type == "jouleHeatingSource") {
             io::refuse("fvOptions", where + ": " + n +
                                         ": jouleHeatingSource is supported in the solid regions of "
