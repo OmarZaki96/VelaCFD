@@ -497,6 +497,20 @@ sed -i '/^    inlet$/,/^    }$/{s/nearestCell;/nearestPatchFace;/;s/samplePatch 
     "$c24/constant/polyMesh/boundary"
 grep -q "nearestPatchFace" "$c24/constant/polyMesh/boundary" || { echo "pitzDailyMappedPatchFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedPatchFace pisoFoam velaPimple 0.0002 U p phi nut k")
+# sampleMode nearestFace: the face nearest the sample point among the faces
+# of the cell with the nearest centre. Nonuniform offsets put the samples of
+# alternate groups of three inlet faces just inside the outlet cells, either
+# nearer the outlet faces (their values) or nearer the internal faces between
+# them (zero, as OpenFOAM fills only patch values).
+c25="$WORK/pitzDailyMappedFace"
+newCase "$c23" "$c25"
+offs=$(for i in $(seq 0 29); do
+    if [ $(((i / 3) % 2)) -eq 0 ]; then printf '(0.3599 -0.0043 0) '; else printf '(0.3580 -0.0043 0) '; fi
+done)
+sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;/samplePatch     none;/;/offsetMode/d;s/^\( *\)offset \+(.*);/\1offsetMode      nonuniform;\n\1offsets         List<vector> 30($offs);/}" \
+    "$c25/constant/polyMesh/boundary"
+grep -q "nearestFace;" "$c25/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
+cases+=("pitzDailyMappedFace pisoFoam velaPimple 0.0002 U p phi nut k")
 
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
 # DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega

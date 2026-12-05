@@ -5,9 +5,11 @@
 // mappedPatch / mappedWall patches (OpenFOAM mappedPatchBase): each face
 // samples a value at a point of the same mesh, its face centre moved by the
 // patch offset. sampleMode nearestCell (the cell containing the sample
-// point) and nearestPatchFace (the face of samplePatch nearest to it, whose
-// boundary value is sampled) are supported; the samples are found once, on
-// the host.
+// point), nearestPatchFace (the face of samplePatch nearest to it, whose
+// boundary value is sampled) and nearestFace (among the faces of the cell
+// with the nearest centre, the one with the nearest centre: a patch face
+// gives its boundary value, an internal or empty face zero) are supported;
+// the samples are found once, on the host.
 
 #include <vector>
 
@@ -34,8 +36,8 @@ label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std:
 // (a point inside several ranks' cells goes to the sampling rank itself,
 // else to the lowest rank). Collective: every rank must call it. Returns
 // the name of a patch with a sample point in no rank's mesh, or "" when all
-// were found. nearestPatchFace goes to the rank holding the nearest face
-// (lowest rank on a tie). Refuses other sampling modes (io::refuse).
+// were found. nearestPatchFace and nearestFace go to the rank holding the
+// nearest face (lowest rank on a tie). Refuses other sampling modes (io::refuse).
 // Patches sampling another region are left without sample cells: the
 // multi-region solver couples them.
 std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region);
