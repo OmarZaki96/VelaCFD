@@ -668,19 +668,22 @@ BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& c
     buoyant_ = mag(g_) > scalar(1e-15);
 }
 
-void KEpsilon::buoyancyCoeff(const fv::volVectorField& gradRho, Array<scalar>& out) const {
-    const label nc = k_.context().view().m.nCells;
-    const scalar CgCmu = Cg_ * Cmu_, epsMin = epsilonMin_;
-    const Vec3 g = g_;
-    const scalar* ki = k_.internal().data();
-    const scalar* ei = epsilon_.internal().data();
-    const Vec3* gr = gradRho.internal().data();
-    scalar* o = out.data();
+namespace {
+// Gcoef = Cg Cmu k (g & grad(rho)) / (epsilon + epsilonMin) per cell (a free
+// function: CUDA device lambdas cannot sit in a private member function).
+void buoyancyCoeffKernel(label nc, scalar CgCmu, scalar epsMin, Vec3 g, const scalar* ki, const scalar* ei,
+                         const Vec3* gr, scalar* o) {
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar gDotGradRho = g.x * gr[c].x + g.y * gr[c].y + g.z * gr[c].z;
             o[c] = (CgCmu * ki[c]) * gDotGradRho / (ei[c] + epsMin);
         });
+}
+}  // namespace
+
+void KEpsilon::buoyancyCoeff(const fv::volVectorField& gradRho, Array<scalar>& out) const {
+    buoyancyCoeffKernel(k_.context().view().m.nCells, Cg_ * Cmu_, epsilonMin_, g_, k_.internal().data(),
+                        epsilon_.internal().data(), gradRho.internal().data(), out.data());
 }
 
 // ============================================================ RNGkEpsilon

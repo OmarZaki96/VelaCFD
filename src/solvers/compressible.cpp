@@ -1854,6 +1854,17 @@ void CompressibleSolver::setRDeltaT() {
     }
 }
 
+namespace {
+// S += (a f0 + oc d0) V: the Crank-Nicolson source of ddt(rho, psi), for
+// scalar psi only (overloads rather than if constexpr, which CUDA device
+// lambdas cannot first-capture in).
+VELA_HD inline void crankNicolsonRhoSource(scalar& S, scalar a, scalar f0, scalar oc, scalar d0, scalar V) {
+    S += (a * f0 + oc * d0) * V;
+}
+template <class Type>
+VELA_HD inline void crankNicolsonRhoSource(Type&, scalar, const Type&, scalar, scalar, scalar) {}
+}  // namespace
+
 void CompressibleSolver::addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) { addRhoDdtT(eqn, psi); }
 
 void CompressibleSolver::addRhoDdt(fv::FvMatrix<SymmTensor>& eqn, const fv::VolField<SymmTensor>& psi) {
@@ -1893,12 +1904,10 @@ void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<
     parallel_for(
         ctx_->nCells(), VELA_LAMBDA(label c) {
             const scalar V = m.V[c];
-            if constexpr (std::is_same_v<Type, scalar>) {
-                if (d0) {
-                    D[c] += st.rDtCoef * r[c] * V;
-                    S[c] += (st.rDtCoef * r0[c] * f0[c] + st.oc * d0[c]) * V;
-                    return;
-                }
+            if (d0) {  // Crank-Nicolson (scalar fields only)
+                D[c] += st.rDtCoef * r[c] * V;
+                crankNicolsonRhoSource(S[c], st.rDtCoef * r0[c], f0[c], st.oc, d0[c], V);
+                return;
             }
             if (bw) {
                 D[c] += (k.c * k.cell(c)) * r[c] * V;
