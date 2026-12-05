@@ -14,6 +14,9 @@
 #     compared tightly;
 #   - counterFlowFlame2DChemistry: the same with the tutorial's chemistry
 #     (irreversible Arrhenius, EulerImplicit), to 0.1 s;
+#   - counterFlowFlame2D_GRI_seulex / _Rosenbrock34: the GRI-Mech 3.0
+#     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
+#     reactions) with the ODE chemistry solvers;
 #   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
 #     rho*nut in the species, alphat in the energy), to 1 ms.
 # The limitedLinear case solves Yi, U and h without a preconditioner and
@@ -75,7 +78,9 @@ solver() {  # case key preconditioner tolerance
 }
 # CH4 molecular weight *= factor, or the next double above it (ulp).
 perturbW() {  # case factor|ulp
-    python3 - "$1/constant/thermo.compressibleGas" "$2" <<'PY'
+    local f="$1/constant/thermo.compressibleGas"
+    [ -e "${f}GRI" ] && f="${f}GRI"
+    python3 - "$f" "$2" <<'PY'
 import math, re, sys
 p, how = sys.argv[1], sys.argv[2]
 s = open(p).read()
@@ -132,6 +137,37 @@ fd -entry chemistry -set on "$c/constant/chemistryProperties"
 endTime "$c" 0.1
 cases+=("counterFlowFlame2DChemistry 0.1 $FIELDS")
 tolerance[counterFlowFlame2DChemistry]=1e-7
+
+# The GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
+# reversible, third-body and Troe / Lindemann fall-off reactions) with its
+# seulex ODE chemistry solver, 20 steps of 1e-6 s, and the same with
+# Rosenbrock34 (relTol 1e-4), 10 steps. Species transport is upwind, as
+# above. Species that stay below about 1e-20 (OH, HO2, ...) are left out:
+# the ODE solvers' absolute tolerance is 1e-12 kmol/m^3.
+GRI_FIELDS="U p T phi CH4 O2 N2 H2O CO2 CO H2 H O Qdot"
+for ode in seulex Rosenbrock34; do
+    c="$WORK/counterFlowFlame2D_GRI_$ode"
+    newCase "$TUT/../counterFlowFlame2D_GRI" "$c"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
+    solver "$c" Yi DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+    for k in p pFinal; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+            "$c/system/fvSolution"
+    done
+    if [ $ode = seulex ]; then
+        t=2e-05
+    else
+        t=1e-05
+        fd -entry odeCoeffs/solver -set Rosenbrock34 "$c/constant/chemistryProperties"
+        fd -entry odeCoeffs/relTol -set 1e-4 "$c/constant/chemistryProperties"
+    fi
+    endTime "$c" $t
+    cases+=("counterFlowFlame2D_GRI_$ode $t $GRI_FIELDS")
+    tolerance[counterFlowFlame2D_GRI_$ode]=1e-9
+done
 
 # RAS kEpsilon: k and epsilon fixed at the inlets, inletOutlet at the
 # outlet; nut and alphat calculated.

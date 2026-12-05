@@ -10,10 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Finite-rate chemistry in `reactingFoam` cases: the laminar combustion
-  model with `irreversibleArrheniusReaction`s and the `EulerImplicit`
-  chemistry solver, one GPU thread per cell; the reaction rates feed the
-  species equations and `Qdot` the energy equation. Validated against
-  OpenFOAM v1912 on counterFlowFlame2D to 0.1 s (flame forming, ~1e-9).
+  model with (ir)reversible Arrhenius, third-body and Lindemann / Troe
+  fall-off reactions (equilibrium constants from the janaf Gibbs energy),
+  and the `EulerImplicit` and `ode` (seulex, Rosenbrock34) chemistry
+  solvers, one GPU thread per cell; the reaction rates feed the species
+  equations and `Qdot` the energy equation. Validated against OpenFOAM
+  v1912 on counterFlowFlame2D to 0.1 s (flame forming, ~1e-9) and on the
+  GRI-Mech 3.0 counterFlowFlame2D_GRI (53 species, ~1e-11).
 - `reactingFoam` cases with the chemistry switched off: multi-species
   compressible flow (`hePsiThermo` with `multiComponentMixture` or
   `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one

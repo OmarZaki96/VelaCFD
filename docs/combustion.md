@@ -47,14 +47,26 @@ no reactions. `constant/chemistryProperties`:
 | Entry | Supported |
 |---|---|
 | `chemistry` | `on`, `off` |
-| `chemistryType` | `solver EulerImplicit` (`method standard`) |
+| `chemistryType` | `solver EulerImplicit` or `ode` (`method standard`) |
 | `EulerImplicitCoeffs` | `cTauChem`, `equilibriumRateLimiter` |
+| `odeCoeffs` | `solver seulex` or `Rosenbrock34`; `absTol`, `relTol`, `maxSteps`; Rosenbrock34 also `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale` |
 | `initialChemicalTimeStep`, `maxChemicalTimeStep`, `Treact` | as OpenFOAM |
 
-Reactions come from the `foamChemistryFile` (`reactingMixture`):
-`irreversibleArrheniusReaction` (`A`, `beta`, `Ta`), with stoichiometric
-coefficients and optional `^exponent`s. Other reaction types and chemistry
-solvers are refused by name.
+Reactions come from the `foamChemistryFile` (`reactingMixture`), with
+stoichiometric coefficients and optional `^exponent`s, irreversible or
+reversible:
+
+| Type | Rate |
+|---|---|
+| `(ir)reversibleArrheniusReaction` | `A T^beta exp(-Ta/T)` |
+| `(ir)reversiblethirdBodyArrheniusReaction` | `M` times Arrhenius, `M = sum eff_i c_i` (`coeffs` or `defaultEfficiency`) |
+| `(ir)reversibleArrheniusLindemannFallOffReaction` | `kInf Pr/(1 + Pr)`, `Pr = k0 M/kInf` |
+| `(ir)reversibleArrheniusTroeFallOffReaction` | the same times Troe's `F` (`alpha`, `Tsss`, `Ts`, `Tss`) |
+
+The reverse rate of a reversible reaction is `kf/max(Kc, 1e-6)`, with the
+equilibrium constant from the Gibbs energy of the reaction's janaf thermo
+(products minus reactants, as OpenFOAM builds it). Other reaction types
+and chemistry solvers are refused by name.
 
 Each outer iteration, before the species equations, every cell with `T >
 Treact` integrates its molar concentrations `c = rho Y/W` over the time step
@@ -65,7 +77,14 @@ and the temperature of each sub-step from the absolute enthalpy of the
 mixture. The cell's chemical time step carries over to the next step. The
 reaction rates `RR = (c - c0) W / deltaT` are the sources of the species
 equations, and `Qdot = -sum Hc RR` (`Hc` the enthalpy of formation) the
-source of the energy equation. One GPU thread integrates one cell.
+source of the energy equation. With `solver ode`, the concentrations,
+the temperature and the pressure are integrated with OpenFOAM's seulex
+(linearly implicit Euler extrapolation) or Rosenbrock34 (adaptive
+Rosenbrock), with OpenFOAM's analytic Jacobian (the temperature column by
+central differences) and constant-pressure temperature equation. One GPU
+thread integrates one cell, its work arrays (two Jacobian-sized matrices
+for 53 species, about 50 kB) in a global scratch buffer, interleaved for
+coalesced access.
 
 Mass fractions are read from `0/<specie>`, or from `0/Ydefault` for
 species without a file. They are written at every write time, with
@@ -99,8 +118,9 @@ energy, face by face, and blends linear and upwind weights.
 
 ## Not yet supported
 
-Refused by name until implemented: reversible, third-body and fall-off
-reactions, the ODE chemistry solvers, TDAC, turbulent combustion models
+Refused by name until implemented: other reaction rates (SRI fall-off,
+chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
+(rodas23, Rosenbrock23, SIBS, ...), TDAC, turbulent combustion models
 (EDC, PaSR), `heRhoThermo`
 (rhoReactingFoam), `transonic`, `consistent`, local time stepping, and
 `ddt(psi,p)` schemes other than Euler.
@@ -122,6 +142,11 @@ stated):
 - the same with the tutorial's chemistry on, to 0.1 s, where the flame
   forms in the mixing layer (Qdot about 1e8 W/m^3), at 1e-7 (in practice
   about 1e-9);
+- the GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
+  reactions) with upwind species, 20 steps of 1e-6 s with its seulex
+  solver and 10 with Rosenbrock34 (relTol 1e-4), at 1e-9 (in practice
+  about 1e-11). Radicals that stay below about 1e-20 are not compared:
+  the ODE solvers' absolute tolerance is 1e-12 kmol/m^3;
 - the upwind case with RAS kEpsilon, to 1 ms, at 1e-8.
 
 Each comparison has a must-fail control (the molecular weight of CH4
