@@ -55,7 +55,8 @@ scalar domainIntegrate(const fv::FvContext& ctx, const scalar* f) {
 BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                              const std::string& region)
     : CompressibleSolver(caseDir, log, algorithm, true, region) {
-    refuseRadiation();
+    // createRadiationModel.H.
+    radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     readGravity();
     makeGh();
     // Force p_rgh to be consistent with p.

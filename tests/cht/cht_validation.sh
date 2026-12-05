@@ -26,6 +26,9 @@
 #     (coarsened, kEpsilon, closed volume) as the single fluid region of a
 #     chtMultiRegionFoam case; the second with two outer correctors and
 #     relaxation;
+#   - fluidRoomRadiation: fluidRoom with P1 radiation in the air
+#     (MarshakRadiation walls, emission, a fixed-temperature ceiling,
+#     solverFreq 2, two outer correctors); G compared, absorptivity control;
 #   - fluidCavity: the buoyantSimpleFoam buoyantCavity tutorial
 #     (coarsened, kOmegaSST) as the fluid region of a
 #     chtMultiRegionSimpleFoam case, continued for 5 iterations from
@@ -75,7 +78,7 @@ import math, re, sys
 path, entry, how = sys.argv[1:4]
 key = entry.split("/")[-1]
 text = open(path).read()
-m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+)?)([-+0-9.eE]+)(\s*;)", text)
+m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?)([-+0-9.eE]+)(\s*;)", text)
 if not m:
     sys.exit(f"{path}: no {key} entry")
 old = float(m.group(2))
@@ -335,6 +338,25 @@ fd -entry relaxationFactors -set \
     '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|h|k|epsilon)" 0.7; ".*Final" 1; } }' \
     "$c/system/air/fvSolution"
 cases+=("fluidRoomOuter chtMultiRegionFoam 20 $muCtl")
+# P1 radiation in the air (MarshakRadiation walls, emission, a ceiling at a
+# fixed radiation temperature, solverFreq 2, G and GFinal solvers).
+c="$WORK/fluidRoomRadiation"
+newCase "$WORK/fluidRoom" "$c"
+printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
+for k in G GFinal; do
+    fd -entry "solvers/$k" -add "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$c/system/air/fvSolution"
+done
+printf '%s\nradiation on; radiationModel P1; solverFreq 2;\nabsorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs { absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5; E E [1 -1 -3 0 0 0 0] 100; }
+scatterModel none; sootModel none;\n' "$H" > "$c/constant/air/radiationProperties"
+printf '%s\n".*" { type lookup; emissivity 0.6; absorptivity 0.6; }\n' "$H" > "$c/constant/air/boundaryRadiationProperties"
+printf 'FoamFile { version 2.0; format ascii; class volScalarField; object G; }
+dimensions [1 0 -3 0 0 0 0]; internalField uniform 0;
+boundaryField { ".*" { type MarshakRadiation; value uniform 0; }
+    ceiling { type MarshakRadiationFixedTemperature; Trad uniform 350; value uniform 0; } }\n' > "$c/0/air/G"
+cases+=("fluidRoomRadiation chtMultiRegionFoam 20 constant/air/radiationProperties absorptivity 1.001")
 c="$WORK/fluidCavity"
 fluidCase heatTransfer/buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4" chtMultiRegionSimpleFoam
 sed -i 's/nutUWallFunction/nutkWallFunction/' "$c/0/air/nut"
@@ -497,7 +519,7 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
         if [ -f "$2/$r/U" ]; then
             f="T U p_rgh p"
-            for x in alphat nut k epsilon omega; do [ -f "$2/$r/$x" ] && f="$f $x"; done
+            for x in alphat nut k epsilon omega G; do [ -f "$2/$r/$x" ] && f="$f $x"; done
         fi
         echo "  $r:"
         # shellcheck disable=SC2086
