@@ -1057,15 +1057,46 @@ newCase "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$c"
     rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
     { echo "simpleRotor: mesh preparation failed"; exit 1; }
 tight "$c" p pFinal
-# The overset rows make the pressure matrix asymmetric and the two codes'
-# DILU preconditioners differ on them (OpenFOAM's includes the donor
-# entries): solve to 1e-14 so that the iteration paths do not show.
+# The overset rows make the pressure matrix asymmetric, and VelaCFD's DILU
+# is multicolour (OpenFOAM's is sequential): solve to 1e-14 so that the
+# iteration paths do not show.
 for k in p pFinal; do fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"; done
 fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
 fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
 fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 cases+=("simpleRotor overPimpleDyMFoam vela 0.1 U p phi Uf meshPhi cellTypes")
 tolerance[simpleRotor]=1e-9
+# The overPimpleDyMFoam cylinder tutorial: a static cylinder mesh merged into
+# a background mesh, kEpsilon (k, epsilon and nut interpolated with the other
+# fields at every mesh update, nut also at validate), oversetAdjustPhi on the
+# fringe fluxes and a displacementLaplacian motion solver that leaves the
+# points in place. To t = 1 (200 steps): past it vortex shedding sets in and
+# amplifies round-off (OpenFOAM against itself with the p tolerance at 1e-13
+# instead of 1e-14 differs by 1e-3 at t = 1.5).
+c0=$WORK/overCylinder.mesh
+newCase "$TUT/incompressible/overPimpleDyMFoam/cylinder" "$c0"
+c=$WORK/overCylinder
+newCase "$c0/cylinderAndBackground" "$c"
+(cd "$c0/cylinderMesh" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && mergeMeshes . "$c0/cylinderMesh" -overwrite > log.mergeMeshes 2>&1 &&
+    topoSet > log.topoSet 2>&1 && rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "overCylinder: mesh preparation failed"; exit 1; }
+tight "$c" p pFinal
+for k in p pFinal; do fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"; done
+fd -entry 'solvers/"(U|k|epsilon|omega)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 2000; }" "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|epsilon|omega)Final"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 2000; }" "$c/system/fvSolution"
+fd -entry 'solvers/cellDisplacement/tolerance' -set 1e-14 "$c/system/fvSolution"
+fd -entry solvers/pcorr -remove "$c/system/fvSolution"       # correctPhi is off
+fd -entry solvers/pcorrFinal -remove "$c/system/fvSolution"
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry DT -remove "$c/constant/transportProperties"
+# "uniform 1": OpenFOAM reads "uniform" and ignores the rest (VelaCFD says so,
+# which -strict refuses).
+fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"
+fd -entry endTime -set 1 "$c/system/controlDict"
+fd -entry writeInterval -set 100 "$c/system/controlDict"
+cases+=("overCylinder overPimpleDyMFoam vela 1 U p phi Uf k epsilon nut cellTypes")
+tolerance[overCylinder]=1e-9
 
 # kOmegaSST on the rotating mixer: the wall distance and the near-wall
 # distances follow the mesh (500 steps; without the update nut is off by

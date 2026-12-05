@@ -630,9 +630,19 @@ field created on an overset patch is interpolated when its boundary is
 updated unless its name is in `oversetInterpolationSuppressed`; the Courant
 number sums are interpolated at acceptors). Not supported yet, and refused
 by name: other stencil methods (`cellVolumeWeight`, `trackingInverseDistance`),
-turbulence, `correctPhi`, `massFluxInterpolation`, `oversetAdjustPhi`,
+turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
 `moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
 patches (cyclic, AMI, processor) on overset meshes.
+
+With `kEpsilon`, k, epsilon and nut (and their old-time values) are
+interpolated with U and p at every mesh update, as OpenFOAM interpolates
+every registered field. `oversetAdjustPhi yes` scales each zone's fluxes on
+the faces between calculated and interpolated cells so that the zone's
+fringe outflow balances its inflow. The overset matrix uses OpenFOAM's
+layout: each acceptor-donor pair becomes an extra face of an extended
+addressing in upper-triangular order, with the coefficient on the
+acceptor's side. Mesh motion can be `solidBody` or the Laplacian motion
+solvers.
 
 ## Validation
 
@@ -693,6 +703,7 @@ in solver iteration paths do not hide discretisation differences:
 | deforming channel, pimpleFoam (moving mesh) | 2-D channel whose top wall moves down (displacementLaplacian, one empty patch for both planes), laminar and with each of 25 RAS, LES and DES models from uniform start fields, 20 steps | U, p, phi, meshPhi and the model fields agree to 1e-8 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 | simpleRotor, overPimpleDyMFoam (overset) | the tutorial (rotor zone turning inside a background zone, inverseDistance, PISO without momentum predictor, adjustable time step) to t = 0.1, p solved to 1e-14 | identical cell types and time steps; U, p, phi, Uf and meshPhi agree to about 1e-11 |
+| cylinder, overPimpleDyMFoam (overset) | the tutorial (static cylinder mesh merged into a background, kEpsilon, oversetAdjustPhi, displacementLaplacian motion) to t = 1 (200 steps), solvers to 1e-14; later, vortex shedding amplifies round-off (OpenFOAM against itself with p solved to 1e-13 differs by 1e-3 at t = 1.5) | identical cell types; U, p, phi, Uf, k, epsilon and nut agree to about 3e-11 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations, a developed and non-uniform state. On a uniform field the

@@ -512,6 +512,12 @@ public:
     // the per-cell sum is a field whose boundary evaluation interpolates the
     // interpolated cells.
     void courantNumber(scalar& mean, scalar& max) const override;
+    // OpenFOAM's oversetAdjustPhi: per zone, scale the fluxes on the faces
+    // between calculated and interpolated cells so the zone's fringe outflow
+    // balances its inflow.
+    void oversetAdjustPhi(fv::surfaceScalarField& phi) const;
+    // dynamicOversetFvMesh::interpolateFields for the model's fields.
+    void interpolateModelFields();
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -520,6 +526,13 @@ private:
     std::shared_ptr<fv::Overset> overset_;
     Array<scalar> cellMask_, cellMaskOld_, interpolatedCells_, courantMask_;
     bool masksSet_ = false;
+    bool adjustFringe_ = false;
+    // Fringe faces (internal, calculated on one side and interpolated on the
+    // other), in face order: face, +1 if the owner is the calculated cell
+    // else -1, and the owner's zone.
+    std::vector<label> fringeFaces_, fringeZone_;
+    std::vector<int> fringeSign_;
+    Array<label> fringeFacesD_;
     // The last corrector's H, rAU, HbyA and phiHbyA, written as OpenFOAM
     // does at write times.
     std::unique_ptr<fv::volVectorField> lastH_, lastHbyA_;

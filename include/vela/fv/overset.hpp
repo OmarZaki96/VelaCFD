@@ -15,8 +15,12 @@
 //  - the solve of a matrix whose field has an overset patch: the rows of
 //    interpolated cells become (1 - f) (their equation) + norm f (psi -
 //    sum_k w_k psi_donor_k), hole rows norm psi = norm psi_old, with norm the
-//    diagonal plus the boundary's diagonal coefficients. The donor columns
-//    are one-sided entries of an extended matrix addressing.
+//    diagonal plus the boundary's diagonal coefficients. As OpenFOAM's
+//    fvMeshPrimitiveLduAddressing::addAddressing, each (acceptor, donor)
+//    pair that is not already a face becomes an extra face of an extended
+//    addressing in upper-triangular order, with the donor coefficient on the
+//    acceptor's side only, so the smoothers and preconditioners see the
+//    same matrix layout as OpenFOAM's.
 
 #include <memory>
 #include <set>
@@ -64,11 +68,15 @@ public:
     const Array<label>& stencilOffsets() const { return offsetsD_; }
     const Array<label>& stencilCells() const { return donorsD_; }
     const Array<scalar>& stencilWeights() const { return weightsD_; }
-    // The matrix addressing with the donor entries (one interface
-    // coefficient per stencil entry, after the base interfaces).
+    // The extended addressing (base faces and the extra donor faces, in
+    // upper-triangular order).
     const linalg::LduAddressing& extendedAddressing() const { return *extended_; }
-    // Row (acceptor) of each stencil entry, in coefficient order.
-    const Array<label>& entryRows() const { return entryRowsD_; }
+    // New index of each base face, the face of each stencil entry, and
+    // whether the entry's coefficient is the face's upper (acceptor <
+    // donor) or lower one.
+    const Array<label>& faceMap() const { return faceMapD_; }
+    const Array<label>& entryFaces() const { return entryFacesD_; }
+    const Array<label>& entryUpper() const { return entryUpperD_; }
     label nBaseCoeffs() const { return nBaseCoeffs_; }
 
 private:
@@ -79,7 +87,7 @@ private:
     overset::CellCellStencil stencil_;
     bool updated_ = false;
     mutable bool solving_ = false;
-    Array<label> cellTypesD_, interpCellsD_, offsetsD_, donorsD_, entryRowsD_;
+    Array<label> cellTypesD_, interpCellsD_, offsetsD_, donorsD_, faceMapD_, entryFacesD_, entryUpperD_;
     Array<scalar> factorD_, weightsD_;
     std::unique_ptr<linalg::LduAddressing> extended_;
     label nBaseCoeffs_ = 0;

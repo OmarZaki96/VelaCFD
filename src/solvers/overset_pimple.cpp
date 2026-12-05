@@ -17,6 +17,7 @@
 //    U = cellMask (HbyA - rAU grad p) followed by its interpolation, and
 //    phi masked after each corrector.
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <ostream>
 #include <stdexcept>
@@ -180,6 +181,14 @@ overset::InverseDistanceSettings readOversetSettings(const io::Dictionary& schem
     return s;
 }
 
+// phi[faces[i]] *= s[i] (oversetAdjustPhi's second pass).
+void scaleFacesKernel(label n, const label* faces, const scalar* s, scalar* phi) {
+    parallel_for(n, VELA_LAMBDA(label i) { phi[faces[i]] *= s[i]; });
+}
+
+// The scalar fields of the momentum transport models (findField names).
+constexpr const char* kModelFields[] = {"nut", "k", "epsilon", "omega", "nuTilda", "v2", "f", "kl", "kt", "phit"};
+
 }  // namespace
 
 OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostream& log)
@@ -192,9 +201,6 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
       }()) {
     if (!meshMoving()) {
         io::refuse("dynamicMesh", "overPimpleDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
-    }
-    if (turbulence_->type() != "Stokes") {
-        io::refuse("overset", "overPimpleDyMFoam: only laminar flow is supported so far");
     }
     const io::Dictionary& schemes = case_.fvSchemes();
     if (schemes.found("oversetInterpolationRequired")) {
@@ -223,6 +229,20 @@ OversetPimpleSolver::OversetPimpleSolver(const std::string& caseDir, std::ostrea
     const label n = ctx_->nCells();
     cellMask_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
     interpolatedCells_ = Array<scalar>(std::vector<scalar>(static_cast<std::size_t>(n), scalar(1)));
+    {
+        const std::string t = turbulence_->type();
+        if (t != "Stokes" && t != "kEpsilon") {
+            io::refuse("overset", "overPimpleDyMFoam: turbulence model " + t +
+                                      " is not validated on overset meshes yet (laminar and kEpsilon are)");
+        }
+    }
+    if (turbulence_->type() != "Stokes") {
+        // OpenFOAM builds the stencil of the initial mesh on first use:
+        // turbulence->validate()'s nut.correctBoundaryConditions() already
+        // interpolates nut in the interpolated cells.
+        overset_->update(*movedMesh_, computeGeometry(*movedMesh_));
+        turbulence_->validate();
+    }
 }
 
 OversetPimpleSolver::~OversetPimpleSolver() { ctx_->setOverset(nullptr); }
@@ -241,6 +261,25 @@ void OversetPimpleSolver::updateOverset() {
     const MeshGeometry g = computeGeometry(*movedMesh_);
     overset_->update(*movedMesh_, g);
     const overset::CellCellStencil& st = overset_->stencil();
+    {
+        const std::vector<label>& own = movedMesh_->owner;
+        const std::vector<label>& nei = movedMesh_->neighbour;
+        const std::vector<label>& ct = st.cellTypes;
+        const std::vector<label>& zone = overset_->zoneID();
+        fringeFaces_.clear();
+        fringeZone_.clear();
+        fringeSign_.clear();
+        for (label f = 0; f < static_cast<label>(nei.size()); ++f) {
+            const label to = ct[own[f]], tn = ct[nei[f]];
+            const bool ownCalc = to == overset::calculated && tn == overset::interpolated;
+            const bool neiCalc = to == overset::interpolated && tn == overset::calculated;
+            if (!ownCalc && !neiCalc) continue;
+            fringeFaces_.push_back(f);
+            fringeSign_.push_back(ownCalc ? 1 : -1);
+            fringeZone_.push_back(zone[own[f]]);
+        }
+        fringeFacesD_.assign(fringeFaces_);
+    }
     log_ << "inverseDistance : detected " << st.nZones << " mesh regions\n";
     log_ << "Overset analysis : nCells : " << nc << "\n"
          << "    calculated   : " << st.count(overset::calculated) << "\n"
@@ -257,6 +296,7 @@ void OversetPimpleSolver::updateOverset() {
     overset_->interpolate(U_->internal().data());
     overset_->interpolate(U_->oldTimeRef().data());
     overset_->interpolate(p_->internal().data());
+    interpolateModelFields();
 
     // setCellMask.H / setInterpolatedCells.H; the old mask is the previous
     // step's (the current one at the first step).
@@ -365,6 +405,12 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
         makeRelative(phiHbyA, -1);
     }
 
+    if (adjustFringe_) {
+        makeRelative(phiHbyA);
+        oversetAdjustPhi(phiHbyA);
+        makeRelative(phiHbyA, -1);
+    }
+
     fv::volScalarField rAUf(ctx, "rAUf", scalar(0), "zeroGradient");
     linalg::copy(rAUf.internal().span(), rAU.internal().cspan());
     linalg::copy(rAUf.boundary().span(), rAU.boundary().cspan());
@@ -433,6 +479,65 @@ void OversetPimpleSolver::correctPressureOverset(fv::fvVectorMatrix& UEqn, bool 
     scaleKernel(nf, fm.data(), phi_->values().data());
 }
 
+void OversetPimpleSolver::interpolateModelFields() {
+    // The momentum transport model's registered fields (OpenFOAM
+    // interpolates every volField in the registry), and their old-time
+    // values where the model has them (k_0, epsilon_0; nut has none).
+    const label n = ctx_->nCells();
+    for (const char* name : kModelFields) {
+        const fv::volScalarField* f = turbulence_->findField(name);
+        if (!f) continue;
+        auto& m = const_cast<fv::volScalarField&>(*f);
+        overset_->interpolate(m.internal().data());
+        if (m.oldTimeRef().size() == n) overset_->interpolate(m.oldTimeRef().data());
+    }
+}
+
+void OversetPimpleSolver::oversetAdjustPhi(fv::surfaceScalarField& phi) const {
+    // Coupled patches are refused on overset meshes, so only internal faces
+    // can be fringe faces (OpenFOAM's swapBoundaryCellList gives a plain
+    // boundary face its own cell's type).
+    const label nIn = ctx_->nInternalFaces();
+    const std::vector<scalar> ph = phi.values().toHost();
+    label nZones = 0;
+    for (label z : overset_->zoneID()) nZones = std::max(nZones, z + 1);
+    std::vector<scalar> massIn(static_cast<std::size_t>(nZones), scalar(0));
+    std::vector<scalar> massOut(static_cast<std::size_t>(nZones), scalar(0));
+    const std::size_t nF = fringeFaces_.size();
+    for (std::size_t i = 0; i < nF; ++i) {
+        const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
+        if (flux < 0)
+            massIn[fringeZone_[i]] -= flux;
+        else
+            massOut[fringeZone_[i]] += flux;
+    }
+    // sum(mag(phi)): the internal faces.
+    scalar total = 0;
+    for (label f = 0; f < nIn; ++f) total += std::abs(ph[f]);
+    total = scalar(1e-300) + total;  // VSMALL + sum(mag(phi))
+    std::vector<scalar> corr(static_cast<std::size_t>(nZones), scalar(1));
+    for (label z = 0; z < nZones; ++z) {
+        const scalar mo = std::abs(massOut[z]);
+        if (mo > scalar(1e-300) && mo / total > scalar(1e-15)) {
+            corr[z] = massIn[z] / massOut[z];
+        } else if (std::abs(massIn[z]) / total > scalar(1e-8)) {
+            log_ << "--> VelaCFD warning: oversetAdjustPhi: continuity error cannot be removed by adjusting the flow "
+                    "at fringe faces (zone "
+                 << z << ")\n";
+        }
+    }
+    std::vector<scalar> scale(nF);
+    for (std::size_t i = 0; i < nF; ++i) {
+        const scalar flux = fringeSign_[i] * ph[fringeFaces_[i]];
+        const scalar r = std::sqrt(corr[fringeZone_[i]]);
+        scale[i] = flux < 0 ? scalar(1) / r : r;
+    }
+    if (nF == 0) return;
+    Array<scalar> scaleD;
+    scaleD.assign(scale);
+    scaleFacesKernel(static_cast<label>(nF), fringeFacesD_.data(), scaleD.data(), phi.values().data());
+}
+
 void OversetPimpleSolver::courantNumber(scalar& meanCo, scalar& maxCo) const {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
@@ -470,9 +575,7 @@ void OversetPimpleSolver::step() {
     if (d.getOrDefault<bool>("massFluxInterpolation", false)) {
         io::refuse("overset", "overPimpleDyMFoam: massFluxInterpolation is not supported yet");
     }
-    if (d.getOrDefault<bool>("oversetAdjustPhi", false)) {
-        io::refuse("overset", "overPimpleDyMFoam: oversetAdjustPhi is not supported yet");
-    }
+    adjustFringe_ = d.getOrDefault<bool>("oversetAdjustPhi", false);
     if (d.getOrDefault<bool>("moveMeshOuterCorrectors", false)) {
         io::refuse("overset", "overPimpleDyMFoam: moveMeshOuterCorrectors is not supported");
     }
@@ -480,8 +583,10 @@ void OversetPimpleSolver::step() {
 
     // mesh.update(): move, new stencil, interpolated fields (the boundary
     // evaluations of the move do not interpolate yet).
+    // overPimpleDyMFoam calls mesh.update() before the PIMPLE loop, outside
+    // finalIteration: a motion solve uses the non-Final solver settings.
     overset_->setSolving(true);
-    moveMesh(false, true);
+    moveMesh(false, false);
     overset_->setSolving(false);
     updateOverset();
 

@@ -15,6 +15,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   interpolated cells coupled into the linear solvers. Validated against
   OpenFOAM v1912 on the simpleRotor tutorial (0.1 s, adaptive time step):
   identical cell types and time steps, fields to about 1e-11.
+- `overPimpleDyMFoam` with `kEpsilon`, `oversetAdjustPhi` and Laplacian
+  mesh-motion solvers, validated against OpenFOAM v1912 on the cylinder
+  tutorial (fields to about 3e-11 over 200 steps). Overset matrices now use
+  OpenFOAM's extended face addressing.
+- Wildcard (`".*"`) boundary entries give empty patches the empty
+  condition, as OpenFOAM does; trailing tokens after a mesh-motion
+  `diffusivity` are reported as ignored instead of refused.
 - `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
   displacement through a `Dcorr` correction with `accelerationFactor`.
   Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and

@@ -173,7 +173,16 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         for (std::size_t i = 0; i < patches->size(); ++i) {
             const PatchInfo& pi = (*patches)[i];
             const Dictionary* pd = findPatchEntry(f.boundaryField, pi);
-            if (!pd && pi.type == "empty") {
+            // OpenFOAM's GeometricBoundaryField::readField applies wildcard
+            // entries (".*") to empty patches as the empty condition; only a
+            // literal name or group entry sets another type there.
+            const auto literal = [&] {
+                if (const Entry* e = f.boundaryField.findEntry(pi.name, false, false); e && e->isDict()) return true;
+                for (const auto& g : pi.groups)
+                    if (const Entry* e = f.boundaryField.findEntry(g, false, false); e && e->isDict()) return true;
+                return false;
+            };
+            if (pi.type == "empty" && (!pd || !literal())) {
                 // OpenFOAM gives an empty patch without an entry the empty
                 // condition (e.g. blockMesh's defaultFaces).
                 PatchFieldData p;
