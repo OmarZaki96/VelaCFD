@@ -823,7 +823,7 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     }
     // The radiative heat fluxes of turbulentTemperatureRadCoupledMixed:
     // the qr of the fluid regions' radiation models.
-    auto radiationQr = [this](const Region& r, const std::string& what) -> const fv::volScalarField* {
+    auto radiationQr = [](const Region& r, const std::string& what) -> const fv::volScalarField* {
         const Radiation* rad = r.fluid ? r.fluid->radiationModel() : nullptr;
         if (!rad)
             throw std::runtime_error(what + ": qr needs a radiation model in region " + r.name + " (constant/" +
