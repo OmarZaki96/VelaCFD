@@ -71,6 +71,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
         s.kind = Interp::Minmod;
     else if (n == "vanAlbada")
         s.kind = Interp::vanAlbada;
+    else if (n == "cubic" && !s.vectorLimiter)
+        s.kind = Interp::cubic;
     else
         bad("interpolation", entry);
 
@@ -195,8 +197,8 @@ std::vector<std::string> supportedSchemes() {
         "ddtSchemes: steadyState, Euler, backward, CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam)",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
-        "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V and "
-        "01 forms)",
+        "linearUpwindV <grad>, LUST <grad>, cubic, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V "
+        "and 01 forms)",
         "laplacianSchemes: Gauss linear <snGrad>",
         "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",
         "interpolationSchemes: linear",

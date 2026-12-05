@@ -296,6 +296,50 @@ void linearUpwindVCorr(const FvView v, const scalar* phi, const Vec3* vi, const 
         });
 }
 
+// OpenFOAM's cubic correction on internal and coupled faces (0 on other
+// boundary faces): kSc (P - N) + sum over the components c of
+// ((kP grad(P)_c + kN grad(N)_c) & Sf)/|Sf| |d|, with kSc = w(1 - w(3 - 2w)),
+// kP = (1 - w)^2 w and kN = w^2 (w - 1), grad the Gauss linear gradient.
+VELA_HD inline scalar cubicGradTerm(const Vec3& gP, const Vec3& gN, scalar kP, scalar kN, const Vec3& Sf) {
+    const Vec3 gf = kP * gP + kN * gN;
+    return dot(gf, Sf);
+}
+VELA_HD inline scalar cubicCorrComponent(scalar vP, scalar vN, const Vec3& gP, const Vec3& gN, scalar w, const Vec3& Sf,
+                                         scalar magSf, scalar rdc) {
+    const scalar kSc = w * (scalar(1) - w * (scalar(3) - scalar(2) * w));
+    const scalar kP = (scalar(1) - w) * (scalar(1) - w) * w;
+    const scalar kN = (w * w) * (w - scalar(1));
+    return (kSc * vP + (-kSc) * vN) + cubicGradTerm(gP, gN, kP, kN, Sf) / magSf / rdc;
+}
+VELA_HD inline Vec3 gradColumn(const Tensor& g, int c) {
+    return c == 0 ? Vec3{g.xx, g.yx, g.zx} : c == 1 ? Vec3{g.xy, g.yy, g.zy} : Vec3{g.xz, g.yz, g.zz};
+}
+
+template <class T>
+void cubicCorr(const FvView v, const T* vi, const GradType<T>* g, T* corr) {
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f >= v.m.nInternalFaces) {
+                corr[f] = FieldTraits<T>::uniform(0);
+                return;
+            }
+            const label o = v.m.owner[f], n = v.m.neighbour[f];
+            const scalar w = v.m.weights[f];
+            const Vec3 d = v.m.C[n] - v.m.C[o];
+            const scalar dc = scalar(1) / mag(d);
+            const Vec3 Sf = v.m.Sf[f];
+            const scalar ms = v.m.magSf[f];
+            if constexpr (std::is_same_v<T, scalar>) {
+                corr[f] = cubicCorrComponent(vi[o], vi[n], g[o], g[n], w, Sf, ms, dc);
+            } else {
+                const Vec3 a = vi[o], b = vi[n];
+                corr[f] = Vec3{cubicCorrComponent(a.x, b.x, gradColumn(g[o], 0), gradColumn(g[n], 0), w, Sf, ms, dc),
+                               cubicCorrComponent(a.y, b.y, gradColumn(g[o], 1), gradColumn(g[n], 1), w, Sf, ms, dc),
+                               cubicCorrComponent(a.z, b.z, gradColumn(g[o], 2), gradColumn(g[n], 2), w, Sf, ms, dc)};
+            }
+        });
+}
+
 // OpenFOAM limitFuncs::magSqr: magSqr for vectors, the trace for tensors.
 VELA_HD inline scalar limitFunc(const Vec3& v) { return magSqr(v); }
 VELA_HD inline scalar limitFunc(const SymmTensor& t) { return tr(t); }
@@ -325,6 +369,18 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
         case Interp::upwind:
             simpleWeights(v, pphi, 0, w.data());
             return;
+        case Interp::cubic: {
+            linalg::copy(w.span(), Span<const scalar>(v.m.weights, ctx.nFaces()));
+            if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+                const auto g = fvc::grad(vf, GradScheme{});
+                corr = std::make_unique<Array<T>>(ctx.nFaces());
+                cubicCorr<T>(v, vf.internal().data(), g.internal().data(), corr->data());
+            } else {
+                throw std::runtime_error("cubic interpolation is implemented for scalar and vector fields (field " +
+                                         vf.name() + ")");
+            }
+            return;
+        }
         case Interp::linearUpwind:
         case Interp::LUST: {
             const bool lust = s.kind == Interp::LUST;
