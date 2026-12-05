@@ -127,6 +127,17 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   solved over all processes with PCG (PBiCGStab for asymmetric matrices) to
   a relative tolerance of 0.01. The distributed levels are not fused into
   one kernel and are not recorded as CUDA graphs.
+- Small systems are not solved distributed: a linear system of at most
+  100000 cells over all processes (`VELA_GATHER_SOLVE_CELLS`, 0 never
+  gathers; GPU runs only, unless set, since CPU processes share the cores) is gathered onto every process (coefficients and right-hand
+  side, one gather each per solve, on the device with NCCL) and solved
+  there with the serial solver, fused and recorded as CUDA graphs, every
+  process repeating the same work; each process then keeps its own cells
+  of the solution. A distributed solve exchanges halo values and reduces
+  over the processes several times per iteration, which on small systems
+  costs more than the computation it shares out. The gathered matrix
+  numbers the cells process by process, so iteration counts can differ
+  slightly from a serial run's.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.

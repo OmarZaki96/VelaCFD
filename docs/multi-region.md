@@ -22,7 +22,7 @@ tutorial after `splitMeshRegions -cellZones`):
 | `constant/regionProperties` | `regions ( fluid (bottomWater topAir) solid (heater leftSolid ...) );` |
 | `constant/<region>/polyMesh` | the region's mesh |
 | `constant/<region>/thermophysicalProperties` | `heSolidThermo` (solids), `heRhoThermo` (fluids) |
-| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model and radiation (`P1` or `fvDOM`, see [heat-transfer.md](heat-transfer.md#radiation)); solids: radiation must be `none` |
+| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model and radiation (`P1`, `fvDOM` or `viewFactor`, see [heat-transfer.md](heat-transfer.md#radiation)); solids: `none` or `opaqueSolid` (its `constantAbsorptionEmission` emissivity is used by the fluid walls' `solidAbsorption`) |
 | `constant/g`, `constant/hRef` | gravity and the reference height, shared by all fluid regions |
 | `<time>/<region>/T`, `p`; fluids also `U`, `p_rgh` and the turbulence fields | the region's fields (written back the same way, fluids with `phi`) |
 | `system/<region>/fvSchemes`, `fvSolution` | the region's schemes, solvers (`h`, `hFinal`, fluids `rho`, `U`, `p_rgh`, ...), `SIMPLE`/`PIMPLE` and relaxation |
@@ -30,8 +30,27 @@ tutorial after `splitMeshRegions -cellZones`):
 | `system/controlDict`, `system/fvSolution` | time control (`maxCo`, `maxDi`); `PIMPLE/nOuterCorrectors` (transient) |
 
 Solid thermophysical model: `heSolidThermo` with `pureMixture`,
-`constIso` (`kappa`), `hConst` (`Cp`, `Hf`), `rhoConst` (`rho`) and
-`sensibleEnthalpy`.
+`constIso` (`kappa`) or `constAnIso`, `hConst` (`Cp`, `Hf`), `rhoConst`
+(`rho`) and `sensibleEnthalpy`.
+
+An anisotropic solid (`transport constAnIso`) gives `kappa (k1 k2 k3)`
+along the axes of a `coordinateSystem` in its thermophysicalProperties:
+
+```
+coordinateSystem
+{
+    type        cartesian;
+    origin      (0 0 0);
+    rotation    { type axes; e1 (0.866 0.5 0); e3 (0 0 1); }  // or coordinateRotation { type axesRotation; ... }
+}
+```
+
+Its energy equation diffuses with the tensor `R diag(k) R^T / Cp`
+(`laplacian(alpha,h)`, the tangential part explicit), while, as in v1912,
+the coupled boundary condition and the diffusion number for `maxDi` use
+the scalar `|kappa|`. Two orthogonal axes (any two of `e1`, `e2`, `e3`) or
+`type none` are supported; other coordinate systems and rotation types
+are refused by name.
 
 ## Algorithm
 
@@ -83,7 +102,11 @@ condition updated whenever the region's energy equation is assembled:
 
 - reference value: the temperature of the neighbour region's cell behind the
   matched face;
-- reference gradient: 0;
+- reference gradient: 0, or with
+  `compressible::turbulentTemperatureRadCoupledMixed` (`qr`, `qrNbr`: the
+  radiative heat flux field of this side and of the neighbour, `qr` or
+  `none`) `(qr + qrNbr)/kappa`, with the fluid regions' radiation `qr`
+  (viewFactor, P1 or fvDOM);
 - value fraction: `nbrKDelta/(nbrKDelta + KDelta)`, `KDelta = kappa *
   deltaCoeffs` on each side, with `kappa` the solid's conductivity or, in a
   fluid, `kappa + Cp alphat` (the turbulent conductivity at the wall);
@@ -171,9 +194,11 @@ is refused in decomposed runs for now.
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
-above), and `constantHeatTransfer` in decomposed runs; radiation in solids (`opaqueSolid`), `qr`/`qrNbr` in the coupled condition and radiation models
-other than P1 and fvDOM in fluids; `kappaMethod` other than the region's own
-(`solidThermo`, `fluidThermo`); anisotropic solids; offsets between mapped
+above), and `constantHeatTransfer` in decomposed runs; radiation models
+other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
+fluids; `thermalInertia` in `turbulentTemperatureRadCoupledMixed`; `kappaMethod` other than the region's own
+(`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
+anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler. Fluid
 regions support what the buoyant solvers do (see
 [heat-transfer.md](heat-transfer.md); for example not `nutUWallFunction`
@@ -192,6 +217,8 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | steadySolids (30 iterations, h relaxed 0.7) | chtMultiRegionSimpleFoam | 2e-12 |
 | transientSolids (40 steps of 50 s) | chtMultiRegionFoam | 2e-12 |
 | adaptiveSolids (`maxDi 2`, 128 steps) | chtMultiRegionFoam | 2e-12, identical time steps |
+| anisotropicSolids (rightSolid `constAnIso` kappa (20 5 1), axes turned 30 degrees) | chtMultiRegionSimpleFoam | 2e-12 |
+| anisotropicTransient (kappa (200 50 10), `maxDi` set by that solid, 330 steps) | chtMultiRegionFoam | 7e-12, identical time steps |
 | heatSourceSolids (heat source, limitTemperature, fixedTemperatureConstraint) | chtMultiRegionSimpleFoam | 3e-12 |
 | heatSourceTransient (same options, two outer correctors) | chtMultiRegionFoam | 3e-12 |
 | jouleHeating (`jouleHeatingSolid` tutorial, 20 iterations) | chtMultiRegionSimpleFoam | T 2e-12, V identical |
@@ -208,7 +235,7 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run
 when MPI is available: transientSolids on 2 processors, steadySolids on 3,
-heatSourceSolids on 2 (2e-12 to 5e-12), fluidRoom on 4 (2x1x2, kEpsilon;
+heatSourceSolids and anisotropicSolids on 2 (2e-12 to 5e-12), fluidRoom on 4 (2x1x2, kEpsilon;
 U 1e-8, T 1e-11) and multiRegionHeater on 2 (topAir U 9e-10, else below
 1e-11), each with its must-fail control.
 

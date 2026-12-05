@@ -8,8 +8,10 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -863,10 +865,11 @@ void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scal
 
 }  // namespace
 
-struct GAMGHierarchy::Level {
-    // Levels >= 1 own their addressing and matrix.
+// The structure of a coarse level: the same for every GAMG solver that
+// agglomerates the same mesh with the same settings, so it is shared
+// between them (see agglomerationCache).
+struct GAMGHierarchy::LevelMaps {
     std::unique_ptr<LduAddressing> addr;
-    LduMatrix A;
 
     // Transfer from the finer level (l-1) to this level (l >= 1).
     Array<label> agg;                       // fine cell -> coarse cell
@@ -877,6 +880,12 @@ struct GAMGHierarchy::Level {
     Array<label> ifaceDiagOffsets, ifaceDiagEntries, ifaceFaceOffsets, ifaceFaceEntries;
     // Processor (halo) entries of the finer level, see GalerkinLevel.
     Array<label> haloEntries;
+};
+
+struct GAMGHierarchy::Level {
+    // Levels >= 1: their structure and own matrix.
+    std::shared_ptr<const LevelMaps> m;
+    LduMatrix A;
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
@@ -912,13 +921,47 @@ GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
 GAMGHierarchy::~GAMGHierarchy() = default;
 
 label GAMGHierarchy::nCells(label level) const {
-    return level == 0 ? fineAddr_->nCells() : levels_[level]->addr->nCells();
+    return level == 0 ? fineAddr_->nCells() : levels_[level]->m->addr->nCells();
 }
 
 const LduMatrix& GAMGHierarchy::matrix(label l) const { return l == 0 ? *fine_ : levels_[l]->A; }
 
+namespace {
+struct AgglomerationKey {
+    const LduAddressing* addr;
+    std::uint64_t id;
+    label target, maxLevels;
+    bool magnitude;
+    bool operator<(const AgglomerationKey& o) const {
+        return std::tie(addr, id, target, maxLevels, magnitude) <
+               std::tie(o.addr, o.id, o.target, o.maxLevels, o.magnitude);
+    }
+};
+}  // namespace
+
+// Shared coarse levels, held while some solver uses them.
+struct GAMGHierarchy::AgglomerationCache {
+    using Levels = std::vector<std::shared_ptr<const LevelMaps>>;
+    std::map<AgglomerationKey, std::weak_ptr<const Levels>> entries;
+    std::shared_ptr<const Levels> find(const AgglomerationKey& k) {
+        auto it = entries.find(k);
+        return it == entries.end() ? nullptr : it->second.lock();
+    }
+    void insert(const AgglomerationKey& k, std::shared_ptr<const Levels> v) {
+        for (auto it = entries.begin(); it != entries.end();)
+            it = it->second.expired() ? entries.erase(it) : std::next(it);
+        entries[k] = std::move(v);
+    }
+};
+
+GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
+    static AgglomerationCache c;
+    return c;
+}
+
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     levels_.clear();
+    sharedLevels_.reset();
     agglomerated_ = false;
     aggFaceAreas_.clear();
     agg_.reset();
@@ -928,6 +971,33 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 
     const label target =
         std::max(controls_.nCellsInCoarsestLevel, fuseThreshold() > 0 ? fusedCoarsestTarget : gpuCoarsestTarget);
+
+    // Levels agglomerated on face areas alone depend only on the mesh and
+    // the settings: solvers of the same mesh share them (OpenFOAM keeps one
+    // agglomeration per mesh too), which matters when the mesh moves and
+    // every solver would agglomerate again each time step.
+    const bool magWeights = magnitudeFaceWeights(controls_);
+    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas(magWeights);
+    const bool areaWeights =
+        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
+    // Interface entries weighted by their face area too when every coupled
+    // face has one.
+    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
+    const bool shareable = !dist::active() && areaWeights && (!fineAddr_->hasInterfaces() || ifcAreaWeights);
+    const AgglomerationKey key{fineAddr_, fineId_, target, controls_.maxLevels, magWeights};
+    if (shareable) {
+        if (auto shared = agglomerationCache().find(key)) {
+            sharedLevels_ = shared;
+            for (const auto& maps : *shared) {
+                auto lev = std::make_unique<Level>();
+                lev->m = maps;
+                lev->A = LduMatrix(*maps->addr);
+                levels_.push_back(std::move(lev));
+            }
+            finishLevels();
+            return;
+        }
+    }
 
     // Host copies of the current level's addressing and face weights.
     std::vector<label> lower = fineAddr_->hostLower(), upper = fineAddr_->hostUpper();
@@ -943,13 +1013,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     // faceAreaPair: geometric weights where the matrix comes from a mesh.
     // On the pitzDaily cases they need 15-30% fewer V-cycles than the
     // coefficient magnitudes (algebraicPair).
-    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas(magnitudeFaceWeights(controls_));
-    const bool areaWeights =
-        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
     if (areaWeights) weight.assign(areas.begin(), areas.begin() + fineAddr_->nFaces());
-    // Interface entries weighted by their face area too when every coupled
-    // face has one.
-    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
     label nFine = fineAddr_->nCells();
 
     // Interface entries of the finest level (coupled patches) between local
@@ -1043,11 +1107,12 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         }
 
         auto lev = std::make_unique<Level>();
+        auto maps = std::make_shared<LevelMaps>();
         // Processor (halo) entries of the finer level: each stays one
         // coarse interface entry from the coarse cell of its row to the same
         // halo slot, filled by the coarsened halo exchange (no merging, so
         // both sides keep the processor-face order).
-        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->addr;
+        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->m->addr;
         if (fa.nHalo() > 0) {
             InterfaceAddressing hifc;
             std::vector<label> hk;
@@ -1066,21 +1131,22 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             if (!fa.haloExchange()) throw std::logic_error("GAMG: halo columns without a halo exchange");
             auto ex = fa.haloExchange()->coarsened(agg, nCoarse);
             if (!ex) throw std::logic_error("GAMG: this halo exchange cannot be coarsened");
-            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
-            lev->addr->setHaloExchange(std::move(ex));
-            lev->haloEntries.assign(hk);
+            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
+            maps->addr->setHaloExchange(std::move(ex));
+            maps->haloEntries.assign(hk);
         } else {
-            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
+            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
         }
-        lev->A = LduMatrix(*lev->addr);
+        lev->A = LduMatrix(*maps->addr);
+        lev->m = maps;
 
         std::vector<label> cells(nFine);
         for (label c = 0; c < nFine; ++c) cells[c] = c;
         std::vector<label> off, items;
         groupBy(nCoarse, agg, cells, off, items);
-        lev->agg.assign(agg);
-        lev->cellOffsets.assign(off);
-        lev->fineCells.assign(items);
+        maps->agg.assign(agg);
+        maps->cellOffsets.assign(off);
+        maps->fineCells.assign(items);
 
         std::vector<label> innerKey, innerItem, faceKey, faceItem;
         for (label f = 0; f < static_cast<label>(f2c.size()); ++f) {
@@ -1094,11 +1160,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             }
         }
         groupBy(nCoarse, innerKey, innerItem, off, items);
-        lev->innerOffsets.assign(off);
-        lev->innerFaces.assign(items);
+        maps->innerOffsets.assign(off);
+        maps->innerFaces.assign(items);
         groupBy(static_cast<label>(cLower.size()), faceKey, faceItem, off, items);
-        lev->faceOffsets.assign(off);
-        lev->fineFaces.assign(items);
+        maps->faceOffsets.assign(off);
+        maps->fineFaces.assign(items);
 
         std::vector<scalar> cw(cLower.size(), 0);
         for (std::size_t f = 0; f < f2c.size(); ++f) {
@@ -1119,11 +1185,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
                 }
             }
             groupBy(nCoarse, dKey, dItem, off, items);
-            lev->ifaceDiagOffsets.assign(off);
-            lev->ifaceDiagEntries.assign(items);
+            maps->ifaceDiagOffsets.assign(off);
+            maps->ifaceDiagEntries.assign(items);
             groupBy(static_cast<label>(cLower.size()), fKey, fItem, off, items);
-            lev->ifaceFaceOffsets.assign(off);
-            lev->ifaceFaceEntries.assign(items);
+            maps->ifaceFaceOffsets.assign(off);
+            maps->ifaceFaceEntries.assign(items);
         }
         lower = std::move(cLower);
         upper = std::move(cUpper);
@@ -1131,7 +1197,16 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         nFine = nCoarse;
         levels_.push_back(std::move(lev));
     }
+    if (shareable && !agglomerated_) {
+        auto shared = std::make_shared<std::vector<std::shared_ptr<const LevelMaps>>>();
+        for (std::size_t l = 1; l < levels_.size(); ++l) shared->push_back(levels_[l]->m);
+        sharedLevels_ = shared;
+        agglomerationCache().insert(key, std::move(shared));
+    }
+    finishLevels();
+}
 
+void GAMGHierarchy::finishLevels() {
     for (std::size_t l = 0; l < levels_.size(); ++l) {
         Level& lev = *levels_[l];
         const label n = nCells(static_cast<label>(l));
@@ -1177,23 +1252,23 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         g.diag = lev.A.diag().data();
         g.upper = lev.A.upper().data();
         g.lower = lev.A.asymmetric() ? lev.A.lower().data() : nullptr;
-        g.nCells = lev.addr->nCells();
-        g.nFaces = lev.addr->nFaces();
-        g.cellOffsets = lev.cellOffsets.data();
-        g.fineCells = lev.fineCells.data();
-        g.innerOffsets = lev.innerOffsets.data();
-        g.innerFaces = lev.innerFaces.data();
-        g.faceOffsets = lev.faceOffsets.data();
-        g.fineFaces = lev.fineFaces.data();
-        if (!lev.ifaceDiagOffsets.empty()) {
-            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
-            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
-            g.ifaceFaceOffsets = lev.ifaceFaceOffsets.data();
-            g.ifaceFaceEntries = lev.ifaceFaceEntries.data();
+        g.nCells = lev.m->addr->nCells();
+        g.nFaces = lev.m->addr->nFaces();
+        g.cellOffsets = lev.m->cellOffsets.data();
+        g.fineCells = lev.m->fineCells.data();
+        g.innerOffsets = lev.m->innerOffsets.data();
+        g.innerFaces = lev.m->innerFaces.data();
+        g.faceOffsets = lev.m->faceOffsets.data();
+        g.fineFaces = lev.m->fineFaces.data();
+        if (!lev.m->ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.m->ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.m->ifaceDiagEntries.data();
+            g.ifaceFaceOffsets = lev.m->ifaceFaceOffsets.data();
+            g.ifaceFaceEntries = lev.m->ifaceFaceEntries.data();
         }
-        if (lev.haloEntries.size() > 0) {
-            g.haloEntries = lev.haloEntries.data();
-            g.nHaloEntries = static_cast<label>(lev.haloEntries.size());
+        if (lev.m->haloEntries.size() > 0) {
+            g.haloEntries = lev.m->haloEntries.data();
+            g.nHaloEntries = static_cast<label>(lev.m->haloEntries.size());
         }
         // Coarse diagonal: fine diagonals + both coefficients of faces inside
         // the aggregate. Coarse off-diagonals: sums of fine face coefficients,
@@ -1234,14 +1309,14 @@ void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
         GalerkinLevel g;
         g.fine = matrix(l - 1).view();
         g.diag = lev.A.diag().data();
-        g.nCells = lev.addr->nCells();
-        g.cellOffsets = lev.cellOffsets.data();
-        g.fineCells = lev.fineCells.data();
-        g.innerOffsets = lev.innerOffsets.data();
-        g.innerFaces = lev.innerFaces.data();
-        if (!lev.ifaceDiagOffsets.empty()) {
-            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
-            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
+        g.nCells = lev.m->addr->nCells();
+        g.cellOffsets = lev.m->cellOffsets.data();
+        g.fineCells = lev.m->fineCells.data();
+        g.innerOffsets = lev.m->innerOffsets.data();
+        g.innerFaces = lev.m->innerFaces.data();
+        if (!lev.m->ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.m->ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.m->ifaceDiagEntries.data();
         }
         if (l - 1 >= fuseStart_) {
             fused.lv[fused.n++] = g;
@@ -1806,9 +1881,9 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         d.postForward = !symmetric;
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
-            d.cellOffsets = lev.cellOffsets.data();
-            d.fineCells = lev.fineCells.data();
-            d.agg = lev.agg.data();
+            d.cellOffsets = lev.m->cellOffsets.data();
+            d.fineCells = lev.m->fineCells.data();
+            d.agg = lev.m->agg.data();
         }
     }
     S.fuseStart = fuseStart_;

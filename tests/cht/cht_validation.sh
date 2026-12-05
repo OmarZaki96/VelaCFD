@@ -14,6 +14,9 @@
 #   - transientSolids: chtMultiRegionFoam, fixed time step;
 #   - adaptiveSolids: chtMultiRegionFoam with adjustTimeStep and maxDi
 #     (the time steps are compared too), lighter solids so heat spreads;
+#   - anisotropicSolids, anisotropicTransient: rightSolid with transport
+#     constAnIso (kappa along axes turned 30 degrees about z); the
+#     transient one adaptive, its time step set by that solid;
 #   - heatSourceSolids, heatSourceTransient: fvOptions in the regions, a
 #     semi-implicit heat source in the heater (system/heater/fvOptions),
 #     limitTemperature and a fixedTemperatureConstraint at a point in
@@ -39,6 +42,12 @@
 #     solids, contact-resistance layers, adjustable time step) to t = 0.02
 #     (17 steps). The air's p_rgh solves stop at 1e-7: both codes stall
 #     between 1e-8 and 1e-9 there (p_rgh ~ 1e5 Pa).
+#   - multiRegionHeaterRadiation: the chtMultiRegionSimpleFoam tutorial
+#     (viewFactor radiation in both airs from OpenFOAM's faceAgglomerate and
+#     viewFactorsGen files, turbulentTemperatureRadCoupledMixed walls,
+#     opaqueSolid solids whose emissivity the walls take) for 2
+#     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
+#     the walls' qr is compared too; control: the heater's emissivity.
 # Fluid regions compare T, U, p_rgh and p (and the turbulence fields).
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
@@ -80,7 +89,7 @@ import math, re, sys
 path, entry, how = sys.argv[1:4]
 key = entry.split("/")[-1]
 text = open(path).read()
-m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?)([-+0-9.eE]+)(\s*;)", text)
+m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?\(?)([-+0-9.eE]+)(\s*[;\s])", text)
 if not m:
     sys.exit(f"{path}: no {key} entry")
 old = float(m.group(2))
@@ -222,6 +231,24 @@ fd -entry maxCo -add 0.5 "$c/system/controlDict"
 fd -entry maxDi -add 2 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 cases+=("adaptiveSolids chtMultiRegionFoam 40 $kappaCtl")
+
+# Anisotropic conductivity (transport constAnIso) in rightSolid, in axes
+# turned 30 degrees about z; the control scales its first component.
+anisotropic() {  # case kappa rotation-dictionary
+    local f="$1/constant/rightSolid/thermophysicalProperties"
+    sed -i -E "s/transport +constIso/transport constAnIso/; s/kappa +20;/kappa ($2);/" "$f"
+    echo "coordinateSystem { type cartesian; origin (0 0 0); $3 }" >> "$f"
+    grep -q "kappa ($2);" "$f" || { echo "$1: kappa not replaced"; exit 1; }
+}
+c="$WORK/anisotropicSolids"
+newCase "$base" "$c"
+anisotropic "$c" "20 5 1" "coordinateRotation { type axesRotation; e1 (0.8660254037844387 0.5 0); e3 (0 0 1); }"
+cases+=("anisotropicSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+# Transient, with the anisotropic solid setting the time step (maxDi).
+c="$WORK/anisotropicTransient"
+newCase "$WORK/adaptiveSolids" "$c"
+anisotropic "$c" "200 50 10" "rotation { type axes; e1 (0.8660254037844387 0.5 0); e3 (0 0 1); }"
+cases+=("anisotropicTransient chtMultiRegionFoam 40 $kappaCtl")
 
 # Heat sources and temperature constraints in the regions.
 heatSources() {
@@ -404,6 +431,34 @@ for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/sys
 for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
 cases+=("multiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
 
+# The multiRegionHeaterRadiation tutorial (Allrun.pre and Allrun without
+# RunFunctions).
+c="$WORK/multiRegionHeaterRadiation"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{rho,nut,alphat,epsilon,k,U,p_rgh,qr,G,IDefault}; done &&
+        for r in bottomAir topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done &&
+        for r in bottomAir topAir; do
+            faceAgglomerate -region $r -dict constant/viewFactorsDict > log.faceAgglomerate.$r 2>&1 &&
+                viewFactorsGen -region $r > log.viewFactorsGen.$r 2>&1 || exit 1
+        done
+) || { echo "multiRegionHeaterRadiation: case setup failed"; exit 1; }
+foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+fd -entry endTime -set 2 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomAir topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+for r in bottomAir topAir; do
+    fd -entry "solvers/p_rgh/tolerance" -set 1e-8 "$c/system/$r/fvSolution"
+    fd -entry solverFreq -set 2 "$c/constant/$r/radiationProperties"
+done
+cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
+
 # interRegion heat transfer (constantHeatTransfer) between regions that
 # overlap in space. boxSolid adds a one-block solid region (blockMesh
 # -region) with walls all round; frontAndBack is empty for a 2-D block.
@@ -545,6 +600,10 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
         echo "  $r:"
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 $f | sed 's/^/  /' || ok=1
+        # viewFactor radiation: the walls' heat flux.
+        if [ -f "$2/../0/$r/qr" ]; then
+            python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 qr | sed 's/^/  /' || ok=1
+        fi
     done
     return $ok
 }
@@ -599,7 +658,7 @@ if [ -z "${MPIRUN:-}" ]; then
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
 parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kappaCtl"
-    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
+    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001")
 if ! command -v mpirun > /dev/null || ! command -v reconstructPar > /dev/null; then
     echo "== decomposed runs: SKIPPED (mpirun or reconstructPar not found)"
