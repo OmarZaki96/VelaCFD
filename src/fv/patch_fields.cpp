@@ -609,6 +609,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "pressureInletOutletVelocity",
             "fluxCorrectedVelocity",
             "flowRateInletVelocity",
+            "interstitialInletVelocity",
             "surfaceNormalFixedValue",
             "fixedMean",
             "mapped",
@@ -797,9 +798,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
         if (t == "fluxCorrectedVelocity") return std::make_unique<FluxCorrectedVelocityPatchField>(ctx, patchi, spec);
+        if (t == "interstitialInletVelocity")
+            return std::make_unique<InterstitialInletVelocityPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "fluxCorrectedVelocity")
+            t == "freestreamVelocity" || t == "fluxCorrectedVelocity" || t == "interstitialInletVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

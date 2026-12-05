@@ -114,7 +114,7 @@ public:
     void mixtureVelocity();
     void mixtureDensity();
     // twoPhaseSystem::solve.
-    void solveAlpha();
+    void solveAlpha(bool finalIter = false);
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
@@ -154,6 +154,10 @@ public:
     // source and the added viscosity of NicenoKEqn and SmagorinskyZhang
     // (cells and boundary faces).
     void phaseKEqnSource(int i, Array<scalar>& su, Array<scalar>& sp) const;
+    // pPrime of phase i (phasePressure; zero otherwise), cells and boundary
+    // faces (0 there).
+    void phasePPrime(int i, fv::volScalarField& out) const;
+    bool hasPhasePressure() const;
     void nicenoNutExtra(int i, fv::volScalarField& extra) const;
 
 protected:
@@ -191,11 +195,17 @@ private:
     // in phase 1; drag also has the segregated model of the unordered pair.
     struct Blending {
         scalar maxFull[2] = {0, 0}, maxPart[2] = {0, 0};
+        // none: f1 = (phase 2 is not the continuous phase), f2 = (phase 1
+        // is), uniform.
+        bool none = false;
+        scalar f1 = 0, f2 = 0;
     };
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer.
     std::array<Blending, 3> blending_;
     struct DragModel {
         bool present = false;
+        // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
+        int type = 0;
         scalar residualRe = 0;
     };
     std::array<DragModel, 2> drag_;
@@ -214,6 +224,10 @@ private:
     };
     MixtureTurbulence mixture_;
     std::array<scalar, 2> htResidualAlpha_{0, 0};
+    // implicitPhasePressure: the particle-pressure diffusivity
+    // Df1 + Df2 of the last pressure corrector (faces), once there is one.
+    bool implicitPhasePressure_ = false;
+    std::unique_ptr<fv::surfaceScalarField> pPrimeByA_;
 };
 
 }  // namespace vela::solvers

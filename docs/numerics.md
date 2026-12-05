@@ -79,6 +79,8 @@ OpenFOAM v1912 unless noted:
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
   the density field named by `rho` (default rho) in the compressible
   solvers, else the constant `rhoInlet`.
+- `interstitialInletVelocity`: `inletVelocity/alpha`, the face value of
+  the phase fraction named by `alpha` (Euler-Euler fluidised beds).
 - `surfaceNormalFixedValue`: `refValue` along the face normal, optional
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction

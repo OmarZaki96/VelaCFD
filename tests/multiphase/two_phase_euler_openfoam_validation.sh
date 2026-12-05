@@ -107,6 +107,9 @@ emptyTable() {
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A gate
+# Per-case overrides: the fields compared, and the must-fail control's file
+# (relative to the case) and its sed edit.
+declare -A caseFields ctrlFile ctrlSed
 
 columnCase "$WORK/bubbleColumn" 0.1
 cases+=("bubbleColumn 0.1")
@@ -294,6 +297,40 @@ sed -i 's/div(phi.air,kappai.air) *Gauss vanLeer;/div(phi.air,kappai.air) Gauss 
 grep -q "kappai.air) Gauss linear;" "$c/system/fvSchemes" || { echo "$c: scheme edit failed"; exit 1; }
 cases+=("bubbleColumnIATE 0.1")
 
+# The fluidisedBed tutorial (laminar): air blown up through a bed of 0.3 mm
+# particles (2D, 6000 cells): the particles' phasePressure model with the
+# implicit particle-pressure diffusion of the phase-fraction equation,
+# GidaspowErgunWenYu drag, "none" blending (air continuous) and the
+# interstitialInletVelocity inlet. To 0.002 s (10 steps): the bed amplifies
+# round-off by about 3x per step, and one ULP of the particle density moves
+# OpenFOAM's own result by 9e-6 at 0.004 s. The gate is 3e-7: dgdt, the
+# pressure's rate of change, follows the round-off of p_rgh most closely
+# (1.5e-7 at 0.002 s, 4e-9 at 0.001 s).
+c="$WORK/fluidisedBed"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/fluidisedBed" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.particles.orig 0/alpha.particles && blockMesh > log.blockMesh 2>&1 &&
+    of setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.002 "$c/system/controlDict"
+fd -entry writeInterval -set 0.001 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"(h|e).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+fd -entry 'solvers/"alpha.*"/tolerance' -set 1e-13 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/maxIter' -set 5000 "$c/system/fvSolution"
+linearEnergy "$c"
+grep -q "implicitPhasePressure *yes;" "$c/system/fvSolution" || { echo "$c: not implicitPhasePressure"; exit 1; }
+cases+=("fluidisedBed 0.002")
+gate[fluidisedBed]=3e-7
+caseFields[fluidisedBed]="alpha.particles p_rgh p U.particles U.air T.particles T.air phi.particles phi.air dgdt"
+# Must-fail control: the particle density x 1.001.
+ctrlFile[fluidisedBed]="constant/thermophysicalProperties.particles"
+ctrlSed[fluidisedBed]='s/^\( *rho  *\)2500;/\12502.5;/'
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
@@ -312,6 +349,7 @@ for entry in "${cases[@]}"; do
     read -r name tEnd <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     g=${gate[$name]:-1e-7}
+    cfields=${caseFields[$name]:-$fields}
     opt=""
     if [[ $g == --l2:* ]]; then opt=--l2; g=${g#--l2:}; fi
     c="$WORK/$name"
@@ -332,9 +370,9 @@ for entry in "${cases[@]}"; do
         # shellcheck disable=SC2086
         if [ "$t" = "$tEnd" ]; then
             echo " t = $t"
-            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $fields ${extraFields[$name]:-} || fail=1
+            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $cfields ${extraFields[$name]:-} || fail=1
         else
-            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $fields ${extraFields[$name]:-} > "$v/compare_$t.txt" ||
+            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $cfields ${extraFields[$name]:-} > "$v/compare_$t.txt" ||
                 { echo " t = $t"; cat "$v/compare_$t.txt"; fail=1; }
         fi
     done
@@ -345,14 +383,15 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    # Must-fail control: water density x 1.001.
-    sed -i "$waterUp" "$(water "${v}_control")"
-    if cmp -s "$(water "${v}_control")" "$(water "$c")"; then
+    # Must-fail control: water density x 1.001 (or the case's own).
+    cf=${ctrlFile[$name]:-constant/thermophysicalProperties.water}
+    sed -i "${ctrlSed[$name]:-$waterUp}" "${v}_control/$cf"
+    if cmp -s "${v}_control/$cf" "$c/$cf"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086
-    if python3 "$COMPARE" $opt "${v}_control/$tEnd" "$c/$tEnd" "$g" $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" $opt "${v}_control/$tEnd" "$c/$tEnd" "$g" $cfields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% density change"
         cat "${v}_control/compare.txt"; fail=1
     else

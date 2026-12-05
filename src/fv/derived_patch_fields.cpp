@@ -615,6 +615,26 @@ void FlowRateInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& args) 
     }
 }
 
+// ----------------------------------------------- interstitialInletVelocity
+InterstitialInletVelocityPatchField::InterstitialInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                         const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "interstitialInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "interstitialInletVelocity");
+    if (!d.found("inletVelocity")) {
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": interstitialInletVelocity needs inletVelocity");
+    }
+    toDevice(inletVelocity_, readPatchValues<Vec3>(d, "inletVelocity", size_), size_);
+    alphaName_ = word(d, "alpha", "alpha");
+}
+
+void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const scalar* a = patchValues(alphaName_);
+    const Vec3* u = inletVelocity_.data();
+    Vec3* rv = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label i) { rv[i] = u[i] / a[i]; });
+}
+
 // ------------------------------------------------- surfaceNormalFixedValue
 SurfaceNormalFixedValuePatchField::SurfaceNormalFixedValuePatchField(const FvContext& ctx, label patchi,
                                                                      const PatchFieldSpec<Vec3>& spec)

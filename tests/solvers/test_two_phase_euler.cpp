@@ -231,13 +231,13 @@ void testDamBreak() {
 
 void testRefusesUnknownDrag() {
     TempDir d("euler4");
-    writeBox(d.str(), "1027", "Ergun");
+    writeBox(d.str(), "1027", "SyamlalOBrien");
     std::ostringstream log;
     bool refused = false;
     try {
         solvers::TwoPhaseEulerSolver s(d.str(), log);
     } catch (const io::UnsupportedError& e) {
-        refused = std::string(e.what()).find("Ergun") != std::string::npos;
+        refused = std::string(e.what()).find("SyamlalOBrien") != std::string::npos;
     }
     CHECK(refused);
 }

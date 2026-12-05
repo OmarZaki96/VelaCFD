@@ -528,9 +528,12 @@ thermophysical model, one dispersed in the other
   limited by `pMin`, and each phase's density follows the pressure change.
   `prghPressure` outlets and `fixedFluxPressure` walls and inlets.
 - **Interfacial models**, blended `linear`ly between the "1 in 2", "2 in
-  1" and (drag only) segregated regimes by the phase fractions:
-  - drag: `SchillerNaumann` (per ordered pair, `swarmCorrection none`) and
-    `segregated` (the unordered pair);
+  1" and (drag only) segregated regimes by the phase fractions, or not
+  blended (`none` with a `continuousPhase`: only the models with that
+  phase continuous act):
+  - drag: `SchillerNaumann`, `Ergun`, `WenYu` and `GidaspowErgunWenYu`
+    (Ergun below a continuous fraction of 0.8, Wen-Yu above) per ordered
+    pair, `swarmCorrection none`, and `segregated` (the unordered pair);
   - virtual mass: `constantCoefficient`;
   - heat transfer: `RanzMarshall`;
   - `aspectRatio constant` and `sigma` are read (no implemented model uses
@@ -591,12 +594,25 @@ thermophysical model, one dispersed in the other
     liquid's k of the previous step.
   - LES `Smagorinsky` in a phase, and `SmagorinskyZhang` (Smagorinsky
     plus Niceno's `Cmub d_gas alpha_gas |Ur|` viscosity) for the liquid.
+  - RAS `phasePressure` for a granular phase: no stress (`nut` zero), the
+    particle pressure gradient `pPrime = g0 min(exp(preAlphaExp (alpha -
+    alphaMax)), expMax)` (zero on the boundaries) as the flux
+    `interpolate(rAU pPrime) snGrad(alpha) |Sf|` in the pressure
+    corrector. With `implicitPhasePressure yes` (in the `alpha.*` solver
+    dictionary) the phase-fraction equation adds the same diffusion,
+    `interpolate(rAU1 pPrime1 + rAU2 pPrime2)` of the last pressure
+    corrector, to the relative flux before MULES and implicitly after it
+    (`laplacian(alpha1f alpha2f pPrimeByA, alpha1)`, the `bounded`
+    schemes), once a pressure corrector has run.
+- **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
+  the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
+  when the momentum equations are constructed (before the drag) and
+  carried to the phase's fixed boundary flux at each pressure corrector.
 
-Refused: other phase turbulence models (other LES models, kinetic theory,
-phase pressure), lift, wall lubrication and
+Refused: other phase turbulence models (other LES models, kinetic theory),
+lift, wall lubrication and
 turbulent dispersion, other drag, virtual mass, heat transfer, blending
-and diameter models, `implicitPhasePressure` (the kinetic-theory particle
-pressure), `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
+and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
 ddt schemes other than Euler, coupled patches and decomposed runs.
 
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
@@ -616,6 +632,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
+| fluidisedBed | laminar fluidisedBed tutorial (particles with phasePressure and implicitPhasePressure, GidaspowErgunWenYu drag, no blending, interstitialInletVelocity inlet), linear energy | 0.002 | ~1.5e-7 (dgdt; the rest ~2e-8) |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air`, `phi.water` and `dgdt`

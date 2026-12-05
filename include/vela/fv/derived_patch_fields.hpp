@@ -164,6 +164,18 @@ private:
     scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
+// interstitialInletVelocity: the velocity of a phase entering through a
+// bed, U = inletVelocity / alpha, alpha the face value of the phase fraction
+// named by `alpha` (default alpha).
+class InterstitialInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    InterstitialInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    Array<Vec3> inletVelocity_;
+    std::string alphaName_ = "alpha";
+};
+
 // surfaceNormalFixedValue: U = refValue * n (outward normal, so negative
 // refValue is inflow), optionally times a ramp Function1 of time.
 class SurfaceNormalFixedValuePatchField : public MixedPatchField<Vec3> {

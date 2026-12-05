@@ -140,7 +140,7 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         static const char* const ok[] = {
             "kEpsilon",      "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",  "kOmega",
             "realizableKE",  "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS", "v2f",
-            "kEpsilonPhitF", "kOmegaSSTLM",     "mixtureKEpsilon"};
+            "kEpsilonPhitF", "kOmegaSSTLM",     "mixtureKEpsilon", "phasePressure"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {"Smagorinsky",
@@ -172,6 +172,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "phasePressure") {
+        return std::make_unique<PhasePressure>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "mixtureKEpsilon") {
         return std::make_unique<MixtureKEpsilon>(mc, props.coeffs);
@@ -245,6 +248,7 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
 std::vector<std::string> availableMomentumTransportModels() {
     return {"laminar Stokes",
             "RAS kEpsilon",
+            "RAS phasePressure",
             "RAS RNGkEpsilon",
             "RAS kOmega",
             "RAS kOmegaSST",

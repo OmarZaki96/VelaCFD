@@ -22,16 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   component set from the flux).
 - `twoPhaseEulerFoam` cases: two compressible phases, each with its own
   velocity and temperature, coupled by blended interfacial drag
-  (SchillerNaumann, segregated), virtual mass (constantCoefficient) and
+  (SchillerNaumann, Ergun, WenYu, GidaspowErgunWenYu, segregated; linear
+  or no blending), virtual mass (constantCoefficient) and
   heat transfer (RanzMarshall); explicit MULES for the fraction with the
   relative flux and compressibility source, the partial-elimination
   pressure corrector, constant, isothermal or IATE bubble diameters,
   laminar or turbulent phases (RAS `kEpsilon` per phase or
   `mixtureKEpsilon` for the pair; LES `Smagorinsky`, `SmagorinskyZhang`,
-  `continuousGasKEqn` and `NicenoKEqn`), MRF zones, and semi-implicit
+  `continuousGasKEqn` and `NicenoKEqn`), the `phasePressure` particle
+  pressure with `implicitPhasePressure`, the `interstitialInletVelocity`
+  inlet, MRF zones, and semi-implicit
   fvOptions sources of phase mass, momentum and energy. Validated against
-  OpenFOAM v1912 on the laminar, RAS and LES bubbleColumn and the
-  bubbleColumnIATE tutorials (eleven variants, ~1e-8; the injection
+  OpenFOAM v1912 on the laminar, RAS and LES bubbleColumn, the
+  bubbleColumnIATE and the laminar fluidisedBed tutorials (twelve
+  variants, ~1e-8, the fluidised bed 1.5e-7 after 10 steps; the injection
   sources and an MRF zone in the L2 norm) in
   `tests/multiphase/two_phase_euler_openfoam_validation.sh`.
 - fvOptions in an `options` sub-dictionary of `constant/fvOptions` (as the

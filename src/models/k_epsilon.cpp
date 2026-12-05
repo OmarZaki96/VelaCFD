@@ -552,6 +552,31 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
 
 // ======================================================== mixtureKEpsilon
 
+PhasePressure::PhasePressure(const ModelContext& mc, const io::Dictionary& coeffs) : EddyViscosity(mc) {
+    if (!mc.services.volumetricFlux())
+        io::refuse("phasePressure", "phasePressure is a two-phase model (twoPhaseEulerFoam phases only)");
+    const auto req = [&](const char* k) {
+        double x = 0;
+        if (!coeffs.readIfPresent(k, x))
+            throw std::runtime_error(coeffs.sourceName() + ": phasePressure: " + std::string(k) + " not found");
+        return static_cast<scalar>(x);
+    };
+    alphaMax_ = req("alphaMax");
+    preAlphaExp_ = req("preAlphaExp");
+    expMax_ = req("expMax");
+    g0_ = req("g0");
+    // nut == 0, boundary included.
+    const label nc = nut_.internal().size(), nb = nut_.boundary().size();
+    scalar* ni = nut_.internal().data();
+    scalar* nbp = nut_.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { ni[c] = 0; });
+    if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { nbp[b] = 0; });
+    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    nut_.updateGhosts();
+}
+
+std::vector<io::FieldData> PhasePressure::writeData() const { return {solvers::toFieldData(nut_, nutData_)}; }
+
 MixtureKEpsilon::MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     : KEpsilon(mc, FieldsOnly{}, "mixtureKEpsilon") {
     if (!mc.services.volumetricFlux())

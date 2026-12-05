@@ -254,6 +254,25 @@ public:
 // phase's k, epsilon and nut with their wall functions; the coupled
 // mixture equations need both phases and the interfacial models, so the
 // two-phase solver solves them (correct() does nothing here).
+// phasePressure (twoPhaseEulerFoam's particle phase): no stress and nut 0;
+// the particle pressure derivative pPrime = g0 min(exp(preAlphaExp (alpha -
+// alphaMax)), expMax), zero on the boundary, enters the solver's pressure
+// and phase-fraction equations.
+class PhasePressure : public EddyViscosity {
+public:
+    PhasePressure(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "phasePressure"; }
+    void correct(bool) override {}
+    std::vector<io::FieldData> writeData() const override;
+    scalar alphaMax() const { return alphaMax_; }
+    scalar preAlphaExp() const { return preAlphaExp_; }
+    scalar expMax() const { return expMax_; }
+    scalar g0() const { return g0_; }
+
+private:
+    scalar alphaMax_ = 0, preAlphaExp_ = 0, expMax_ = 0, g0_ = 0;
+};
+
 class MixtureKEpsilon : public KEpsilon {
 public:
     MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
