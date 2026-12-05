@@ -25,6 +25,7 @@ vela_add_test(test_inter_phase_change solvers/test_inter_phase_change.cpp)
 vela_add_test(test_multiphase_inter solvers/test_multiphase_inter.cpp)
 vela_add_test(test_buoyant solvers/test_buoyant.cpp)
 vela_add_test(test_rho_central solvers/test_rho_central.cpp)
+vela_add_test(test_moving_mesh solvers/test_moving_mesh.cpp)
 vela_add_test(test_k_epsilon models/test_k_epsilon.cpp)
 vela_add_test(test_k_omega_sst models/test_k_omega_sst.cpp)
 vela_add_test(test_les_delta models/test_les_delta.cpp)
@@ -34,7 +35,7 @@ vela_add_test(test_coupling fv/test_coupling.cpp)
 # The same solver tests with automatic graphs forced on: on the CPU backend
 # launches are then queued and flushed, which checks that everything that
 # reads results flushes first (see src/core/deferred.cpp).
-foreach(_t test_incompressible test_compressible test_k_epsilon test_k_omega_sst test_coupling)
+foreach(_t test_incompressible test_compressible test_k_epsilon test_k_omega_sst test_coupling test_moving_mesh)
   add_test(NAME ${_t}_autograph COMMAND ${_t})
   set_tests_properties(${_t}_autograph PROPERTIES TIMEOUT ${VELA_TEST_TIMEOUT} ENVIRONMENT VELA_AUTO_GRAPH=1)
 endforeach()

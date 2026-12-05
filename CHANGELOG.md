@@ -18,6 +18,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   LES. Validated against OpenFOAM v1912 on counterFlowFlame2D (upwind
   species to 1e-8 with adjustTimeStep, limitedLinear to 1e-5).
   Finite-rate chemistry is refused by name until it lands.
+- LES model `dynamicKEqn` (dynamic one-equation model with locally computed
+  Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
+  fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
+  tutorial (fields agree to about 3e-10). Adds a `SymmTensor` type with
+  OpenFOAM's summation order.
+- LES model `dynamicLagrangian` (Lagrangian-averaged dynamic Smagorinsky,
+  with transported flm and fmm), validated against OpenFOAM v1912 on the
+  pisoFoam LES pitzDaily case.
 - `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
   on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
   GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
@@ -28,6 +36,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with PCG preconditioned by GAMG, which needs several times fewer
   V-cycles where the multicolour smoother converges slowly. Off by
   default; results then match OpenFOAM's GAMG as before.
+- `rotatingWallVelocity` boundary condition (validated against OpenFOAM
+  v1912 on a static mixer with k-epsilon).
+- Moving meshes in `pimpleFoam` cases: `dynamicMotionSolverFvMesh` with
+  the `solidBody` motion solver (`rotatingMotion`, `linearMotion`,
+  `oscillatingLinearMotion`; a `cellZone` or the whole mesh), with mesh
+  fluxes, `correctPhi`, `moveMeshOuterCorrectors`, `movingWallVelocity`
+  walls and `cyclicAMI` weights recomputed every step, and the k-epsilon,
+  k-omega and k-omega SST models with their wall distances following the
+  mesh. Validated against OpenFOAM v1912 on mixerVesselAMI2D, laminar and
+  with kOmegaSST (to 1e-10).
+- `velocityComponentLaplacian` mesh motion in `pimpleFoam` cases (uniform
+  or directional diffusivity, `pointMotionU<x>` fixed and slip patches, the
+  wedge and planar 2-D point correction), validated against OpenFOAM v1912
+  on movingCone (to 3e-9). `Uf` is now written on moving meshes.
+- `displacementLaplacian` mesh motion in `pimpleFoam` cases (uniform,
+  directional and inverseDistance diffusivity; fixed, slip, wedge,
+  symmetryPlane and empty point constraints), validated against OpenFOAM
+  v1912 on movingCone with inverseDistance (to 5e-9).
+
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with
   `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
@@ -246,6 +273,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.
+- Reynolds-stress models: RAS `LRR` (with wall reflection) and `SSG`, LES
+  `DeardorffDiffStress`. The symmTensor R equation with anisotropic
+  diffusivity, epsilonWallFunction, kqRWallFunction, the wall shear stress
+  and the div(R) momentum term; validated against OpenFOAM v1912 on steady
+  and transient pitzDaily cases and the pisoFoam LES pitzDaily case (fields
+  agree to about 1e-9). Limited convection schemes now apply to symmTensor
+  fields (limited on the trace, as OpenFOAM).
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -579,6 +613,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as OpenFOAM's `U = HbyA - rAU*fvc::grad(p)` (with the blending of
   `inletOutlet` and `pressureInletOutletVelocity`). A patch whose condition
   reads another patch evaluated after it saw that patch's previous values.
+- `cyclicAMI` weights on curved or tilted interfaces: the face overlaps are
+  now taken along the two faces' mean normal and measured on the face, as
+  OpenFOAM's faceAreaWeightAMI does (they were projected onto the source
+  face, which differs where the faces are not parallel). Planar interfaces
+  are unchanged.
+
 - `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
   interpolation weight and the patch-normal boundary delta); they used
   plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.
@@ -641,6 +681,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
+- GAMG: the coarsest-level inverse no longer writes past its workspace when
+  the matrix holds NaN (it now reports a zero pivot).
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,

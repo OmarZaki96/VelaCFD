@@ -136,6 +136,14 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
     bound(omega_, omegaMin_);
 }
 
+void KOmegaSST::meshMoved() {
+    EddyViscosity::meshMoved();
+    if (yCells_.size() == 0) return;
+    const WallDistance wd = caseWallDistance(mc_, type());
+    yCells_.assign(wd.cells);
+    yBoundary_.assign(wd.boundary);
+}
+
 void KOmegaSST::validate() {
     const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
     fv::volScalarField S2(k_.context(), "S2", scalar(0), "calculated");

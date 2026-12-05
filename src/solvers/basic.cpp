@@ -406,7 +406,7 @@ bool emulateV1912Aliasing() {
 }  // namespace
 
 NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log)
-    : PimpleSolver(caseDir, log) {
+    : PimpleSolver(caseDir, log, false) {
     // OpenFOAM's nonNewtonianIcoFoam reads no turbulence model.
     if (turbulenceProps_->simulationType != "laminar")
         io::refuse(turbulenceProps_->file, "nonNewtonianIcoFoam is laminar: simulationType " +

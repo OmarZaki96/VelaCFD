@@ -250,8 +250,11 @@ SurfaceField<T>::SurfaceField(const FvContext& ctx, std::string name, const T& v
 template class VolField<scalar>;
 template class VolField<Vec3>;
 template class VolField<Tensor>;
+template class VolField<SymmTensor>;
 template class SurfaceField<scalar>;
 template class SurfaceField<Vec3>;
 template class SurfaceField<Tensor>;
+template class SurfaceField<SymmTensor>;
+template class VolField<SymmTensorGrad>;
 
 }  // namespace vela::fv

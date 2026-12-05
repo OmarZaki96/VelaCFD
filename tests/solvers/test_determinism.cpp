@@ -6,8 +6,12 @@
 // PIMPLE loop with outer correctors, backward time stepping, linearUpwind,
 // SIMPLEC, relaxation and GAMG (CUDA-graph V-cycles on the GPU).
 //
+// A second run uses the dynamicKEqn LES model, whose LES filters are cell
+// gathers over symmTensor, vector and scalar fields.
+//
 // Control: the same case with nu moved by one unit in the last place must
 // give different bits, which shows the comparison can see a 1-ULP change.
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -26,10 +30,10 @@ namespace {
 
 struct Result {
     std::vector<Vec3> U;
-    std::vector<scalar> p, phi;
+    std::vector<scalar> p, phi, nut;
 };
 
-Result runCavity(const std::string& c, double nu) {
+Result runCavity(const std::string& c, double nu, bool les = false) {
     writeMesh(c, 24, 24, {0.1, 0.1, 0.01},
               {{"fixedWalls", "wall"},
                {"fixedWalls", "wall"},
@@ -44,7 +48,7 @@ Result runCavity(const std::string& c, double nu) {
     writeText(c + "/system/fvSchemes",
               header("dictionary", "system", "fvSchemes") +
                   "ddtSchemes { default backward; }\ngradSchemes { default Gauss linear; }\n"
-                  "divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); "
+                  "divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div(phi,k) Gauss limitedLinear 1; "
                   "div((nuEff*dev2(T(grad(U))))) Gauss linear; }\n"
                   "laplacianSchemes { default Gauss linear corrected; }\n"
                   "interpolationSchemes { default linear; }\nsnGradSchemes { default corrected; }\n");
@@ -53,7 +57,7 @@ Result runCavity(const std::string& c, double nu) {
               header("dictionary", "system", "fvSolution") +
                   "solvers\n{\n    \"p|pFinal\" { solver GAMG; smoother GaussSeidel; tolerance " + tol +
                   "; relTol 0.01; }\n"
-                  "    \"U|UFinal\" { solver smoothSolver; smoother symGaussSeidel; tolerance " +
+                  "    \"(U|k)(Final)?\" { solver smoothSolver; smoother symGaussSeidel; tolerance " +
                   tol +
                   "; relTol 0.1; }\n}\n"
                   "PIMPLE { nOuterCorrectors 2; nCorrectors 2; consistent yes; pRefCell 0; pRefValue 0; }\n"
@@ -62,8 +66,25 @@ Result runCavity(const std::string& c, double nu) {
     std::snprintf(nuText, sizeof(nuText), "%.17g", nu);
     writeText(c + "/constant/transportProperties", header("dictionary", "constant", "transportProperties") +
                                                        "transportModel Newtonian;\nnu " + nuText + ";\n");
-    writeText(c + "/constant/turbulenceProperties",
-              header("dictionary", "constant", "turbulenceProperties") + "simulationType laminar;\n");
+    if (les) {
+        writeText(c + "/constant/turbulenceProperties",
+                  header("dictionary", "constant", "turbulenceProperties") +
+                      "simulationType LES;\nLES\n{\n    LESModel dynamicKEqn;\n    turbulence on;\n"
+                      "    delta cubeRootVol;\n    cubeRootVolCoeffs { deltaCoeff 1; }\n"
+                      "    dynamicKEqnCoeffs { filter simple; }\n}\n");
+        writeText(c + "/0/k", header("volScalarField", "0", "k") +
+                                  "dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 1e-3;\nboundaryField\n{\n"
+                                  "    movingWall { type fixedValue; value uniform 0; }\n"
+                                  "    fixedWalls { type fixedValue; value uniform 0; }\n"
+                                  "    frontAndBack { type empty; }\n}\n");
+        writeText(c + "/0/nut", header("volScalarField", "0", "nut") +
+                                    "dimensions [0 2 -1 0 0 0 0];\ninternalField uniform 0;\nboundaryField\n{\n"
+                                    "    movingWall { type zeroGradient; }\n    fixedWalls { type zeroGradient; }\n"
+                                    "    frontAndBack { type empty; }\n}\n");
+    } else {
+        writeText(c + "/constant/turbulenceProperties",
+                  header("dictionary", "constant", "turbulenceProperties") + "simulationType laminar;\n");
+    }
     writeText(c + "/0/U", header("volVectorField", "0", "U") +
                               "dimensions [0 1 -1 0 0 0 0];\ninternalField uniform (0 0 0);\nboundaryField\n{\n"
                               "    movingWall { type fixedValue; value uniform (1 0 0); }\n"
@@ -78,7 +99,9 @@ Result runCavity(const std::string& c, double nu) {
     // Faces of the empty patch (last here) are never set, so not compared.
     std::vector<scalar> phi = s.phi().toHost();
     phi.resize(static_cast<std::size_t>(s.phi().context().view().nActiveFaces));
-    return {s.U().internalToHost(), s.p().internalToHost(), phi};
+    Result r{s.U().internalToHost(), s.p().internalToHost(), phi, {}};
+    if (les) r.nut = s.turbulence().findField("nut")->internalToHost();
+    return r;
 }
 
 template <class T>
@@ -87,23 +110,27 @@ bool sameBits(const std::vector<T>& a, const std::vector<T>& b) {
 }
 
 bool sameBits(const Result& a, const Result& b) {
-    return sameBits(a.U, b.U) && sameBits(a.p, b.p) && sameBits(a.phi, b.phi);
+    return sameBits(a.U, b.U) && sameBits(a.p, b.p) && sameBits(a.phi, b.phi) && sameBits(a.nut, b.nut);
 }
 
-void testRepeatable() {
+void testRepeatable(bool les) {
     // In single-precision builds the ULP is a float ULP.
-    const scalar nu = scalar(0.01);
+    const scalar nu = les ? scalar(1e-4) : scalar(0.01);
     TempDir d1("determinism1"), d2("determinism2"), d3("determinism3");
-    const Result a = runCavity(d1.str(), static_cast<double>(nu));
-    const Result b = runCavity(d2.str(), static_cast<double>(nu));
+    const Result a = runCavity(d1.str(), static_cast<double>(nu), les);
+    const Result b = runCavity(d2.str(), static_cast<double>(nu), les);
     CHECK(sameBits(a, b));
+    if (les) CHECK(!a.nut.empty() && *std::max_element(a.nut.begin(), a.nut.end()) > 0);
     // Control: one ULP in nu must show up in the bits.
-    const Result c = runCavity(d3.str(), static_cast<double>(std::nextafter(nu, scalar(1))));
+    const Result c = runCavity(d3.str(), static_cast<double>(std::nextafter(nu, scalar(1))), les);
     CHECK(!sameBits(a, c));
 }
 
 }  // namespace
 
-static void run() { testRepeatable(); }
+static void run() {
+    testRepeatable(false);
+    testRepeatable(true);
+}
 
 VELA_TEST_MAIN(run)

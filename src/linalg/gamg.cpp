@@ -753,6 +753,9 @@ VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& 
             return (a.v > b.v || (a.v == b.v && a.i < b.i)) ? a : b;
         });
         const label p = best.i;
+        // No finite pivot (a NaN column): report a zero pivot instead of
+        // swapping with a row past the end.
+        if (p >= n) return 0;
         if (p != k) {
             ctx.forEach(w - k, [&](label jj) {
                 const label j = k + jj;
@@ -920,6 +923,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     aggFaceAreas_.clear();
     agg_.reset();
     fineAddr_ = &A.addressing();
+    fineId_ = fineAddr_->id();
     levels_.push_back(std::make_unique<Level>());
 
     const label target =
@@ -1150,7 +1154,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 }
 
 void GAMGHierarchy::update(const LduMatrix& A) {
-    if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) {
+    if (!fineAddr_ || &A.addressing() != fineAddr_ || A.addressing().id() != fineId_ || levels_.empty()) {
         agglomerate(A);
     }
     fine_ = &A;
@@ -1217,7 +1221,8 @@ void GAMGHierarchy::update(const LduMatrix& A) {
 
 void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
     const label nL = static_cast<label>(levels_.size());
-    if (!fineAddr_ || &A.addressing() != fineAddr_ || fine_ != &A || nL == 0 || agglomerated_ || dist::active()) {
+    if (!fineAddr_ || &A.addressing() != fineAddr_ || A.addressing().id() != fineId_ || fine_ != &A || nL == 0 ||
+        agglomerated_ || dist::active()) {
         update(A);
         return;
     }

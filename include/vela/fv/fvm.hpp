@@ -22,6 +22,15 @@ FvMatrix<T> laplacian(const surfaceScalarField& gammaf, VolField<T>& psi, const 
 template <class T>
 FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
                       const GradScheme& gradScheme = {});
+// Anisotropic diffusivity (OpenFOAM gaussLaplacianScheme with a tensor
+// gamma): gamma linearly interpolated; the face normal part Sf & gamma_f & n
+// is implicit as for a scalar gamma, the tangential part
+// (Sf & gamma_f) - (Sf & gamma_f & n) n times the interpolated gradient
+// (component by component) is an explicit flux added to the face flux
+// correction.
+template <class T>
+FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
+                      const GradScheme& gradScheme = {});
 
 // div(phi, psi): Gauss convection. Weights from the interpolation scheme
 // are implicit; explicit parts (linearUpwind/LUST gradient corrections)
