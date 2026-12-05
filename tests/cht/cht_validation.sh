@@ -14,6 +14,9 @@
 #   - transientSolids: chtMultiRegionFoam, fixed time step;
 #   - adaptiveSolids: chtMultiRegionFoam with adjustTimeStep and maxDi
 #     (the time steps are compared too), lighter solids so heat spreads;
+#   - anisotropicSolids, anisotropicTransient: rightSolid with transport
+#     constAnIso (kappa along axes turned 30 degrees about z); the
+#     transient one adaptive, its time step set by that solid;
 #   - heatSourceSolids, heatSourceTransient: fvOptions in the regions, a
 #     semi-implicit heat source in the heater (system/heater/fvOptions),
 #     limitTemperature and a fixedTemperatureConstraint at a point in
@@ -80,7 +83,7 @@ import math, re, sys
 path, entry, how = sys.argv[1:4]
 key = entry.split("/")[-1]
 text = open(path).read()
-m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?)([-+0-9.eE]+)(\s*;)", text)
+m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?\(?)([-+0-9.eE]+)(\s*[;\s])", text)
 if not m:
     sys.exit(f"{path}: no {key} entry")
 old = float(m.group(2))
@@ -222,6 +225,24 @@ fd -entry maxCo -add 0.5 "$c/system/controlDict"
 fd -entry maxDi -add 2 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 cases+=("adaptiveSolids chtMultiRegionFoam 40 $kappaCtl")
+
+# Anisotropic conductivity (transport constAnIso) in rightSolid, in axes
+# turned 30 degrees about z; the control scales its first component.
+anisotropic() {  # case kappa rotation-dictionary
+    local f="$1/constant/rightSolid/thermophysicalProperties"
+    sed -i -E "s/transport +constIso/transport constAnIso/; s/kappa +20;/kappa ($2);/" "$f"
+    echo "coordinateSystem { type cartesian; origin (0 0 0); $3 }" >> "$f"
+    grep -q "kappa ($2);" "$f" || { echo "$1: kappa not replaced"; exit 1; }
+}
+c="$WORK/anisotropicSolids"
+newCase "$base" "$c"
+anisotropic "$c" "20 5 1" "coordinateRotation { type axesRotation; e1 (0.8660254037844387 0.5 0); e3 (0 0 1); }"
+cases+=("anisotropicSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+# Transient, with the anisotropic solid setting the time step (maxDi).
+c="$WORK/anisotropicTransient"
+newCase "$WORK/adaptiveSolids" "$c"
+anisotropic "$c" "200 50 10" "rotation { type axes; e1 (0.8660254037844387 0.5 0); e3 (0 0 1); }"
+cases+=("anisotropicTransient chtMultiRegionFoam 40 $kappaCtl")
 
 # Heat sources and temperature constraints in the regions.
 heatSources() {
@@ -599,7 +620,7 @@ if [ -z "${MPIRUN:-}" ]; then
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
 parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kappaCtl"
-    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
+    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001")
 if ! command -v mpirun > /dev/null || ! command -v reconstructPar > /dev/null; then
     echo "== decomposed runs: SKIPPED (mpirun or reconstructPar not found)"
