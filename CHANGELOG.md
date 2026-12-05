@@ -9,26 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `overPimpleDyMFoam` cases: transient incompressible PIMPLE on overset
-  meshes in solid-body motion, with the inverseDistance stencil (cell types,
-  donors and inverse-distance weights) recomputed after each motion and the
-  interpolated cells coupled into the linear solvers. Validated against
-  OpenFOAM v1912 on the simpleRotor tutorial (0.1 s, adaptive time step):
-  identical cell types and time steps, fields to about 1e-11.
-- `overPimpleDyMFoam` with `kEpsilon`, `oversetAdjustPhi` and Laplacian
-  mesh-motion solvers, validated against OpenFOAM v1912 on the cylinder
-  tutorial (fields to about 3e-11 over 200 steps). Overset matrices now use
-  OpenFOAM's extended face addressing.
-- `overSimpleFoam` cases: steady incompressible SIMPLE on overset meshes
-  (inverseDistance, laminar or `kEpsilon`), validated against OpenFOAM v1912
-  on the aeroFoil tutorial (identical cell types, fields to about 1e-9).
-- Overset `method cellVolumeWeight` (donors weighted by cell overlap volume),
-  validated against OpenFOAM v1912 on the twoSimpleRotors tutorial
-  (identical stencils and time steps, fields to about 1e-10). Overset meshes
-  now move by displacement as dynamicOversetFvMesh does.
-- Wildcard (`".*"`) boundary entries give empty patches the empty
-  condition, as OpenFOAM does; trailing tokens after a mesh-motion
-  `diffusivity` are reported as ignored instead of refused.
 - viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
   fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
   `viewFactorsGen` (with v1912's row smoothing), grey walls with
