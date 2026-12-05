@@ -421,6 +421,18 @@ void PressureInletOutletVelocityPatchField::snGrad(const Vec3* internal, Vec3* o
         });
 }
 
+void PressureInletOutletVelocityPatchField::assign(const Vec3* values, Vec3* boundary) const {
+    const FvMeshView m = ctx_.mesh().view();
+    const label start = start_, b0 = bstart_;
+    const Vec3* rv = refValue_.data();
+    const scalar* w = inflow_.data();
+    parallel_for(
+        size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            boundary[b0 + i] = pioValue(w[i], m.Sf[f] / m.magSf[f], rv[i], values[b0 + i]);
+        });
+}
+
 void PressureInletOutletVelocityPatchField::valueInternalCoeffs(Vec3* out) const {
     const FvMeshView m = ctx_.mesh().view();
     const label start = start_;
@@ -721,6 +733,7 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
         throw std::runtime_error("patch " + pn + ": mapped with setAverage needs average");
     }
     sampleCells_.assign(p.mapping.sampleCells);
+    samplesFaces_ = p.mapping.samplesFaces;
     const PatchMapping& m = p.mapping;
     sendProcs_ = m.sendProcs;
     sendOffsets_ = m.sendOffsets;
@@ -734,11 +747,11 @@ MappedPatchField<T>::MappedPatchField(const FvContext& ctx, label patchi, const 
 }
 
 template <class T>
-void MappedPatchField<T>::exchangeRemote(const T* internal, T* rv) {
+void MappedPatchField<T>::exchangeRemote(const T* source, T* rv) {
     // Point to point only: ranks without sends or receives skip it.
     if (sendProcs_.empty() && recvProcs_.empty()) return;
     const label ns = sendCells_.size(), nr = recvFaces_.size();
-    if (ns > 0) gatherKernel(ns, sendCells_.data(), internal, sendBuf_.data());
+    if (ns > 0) gatherKernel(ns, sendCells_.data(), source, sendBuf_.data());
     const std::vector<T> send = sendBuf_.toHost();
     std::vector<T> recv(static_cast<std::size_t>(nr));
     const int tag = kMappedTag + static_cast<int>(this->patchi_);
@@ -764,10 +777,12 @@ template <class T>
 void MappedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
     const label n = this->size_;
     if (!args.internal) return;
-    const T* internal = static_cast<const T*>(args.internal);
+    // nearestPatchFace samples the boundary values of the sample patch.
+    if (samplesFaces_ && !args.boundary) return;
+    const T* source = static_cast<const T*>(samplesFaces_ ? args.boundary : args.internal);
     T* rv = this->refValue().data();
-    if (n > 0) gatherKernel(n, sampleCells_.data(), internal, rv);
-    exchangeRemote(internal, rv);  // before any early return: other ranks may wait on it
+    if (n > 0) gatherKernel(n, sampleCells_.data(), source, rv);
+    exchangeRemote(source, rv);  // before any early return: other ranks may wait on it
     if (n == 0 && !(setAverage_ && parallel::active())) return;
     if (!setAverage_) return;
     // mappedPatchFieldBase::mappedField: scale to the target mean, or shift

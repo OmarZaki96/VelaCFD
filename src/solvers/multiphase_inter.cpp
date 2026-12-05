@@ -509,6 +509,7 @@ void MultiphaseInterSolver::solveMixture() {
     } else {
         solveAlphas(dt);
     }
+    flushPhaseFractions();
     correctMixture();
     alpha1_->internal() = phases_[0].alpha->internal().clone();
     alpha1_->boundary() = phases_[0].alpha->boundary().clone();
@@ -529,9 +530,27 @@ void MultiphaseInterSolver::solveAlphas(scalar dt) {
         scalar* pc = phic.values().data();
         const scalar* ph = phi.values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = v.active(f) != 0 ? absS(ph[f] / v.m.magSf[f]) : scalar(0); });
-        const scalar mx = parallel::max(parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return pc[f]; }, scalar(0)));
         const scalar cA = cAlpha_;
-        parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = minS(cA * pc[f], mx); });
+        if (parallel::active()) {
+            const scalar mx =
+                parallel::max(parallel_max<scalar>(nf, VELA_LAMBDA(label f) { return pc[f]; }, scalar(0)));
+            parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = minS(cA * pc[f], mx); });
+        } else {
+            // The maximum stays on the device (no host wait). Every pc is
+            // >= 0, so the -max initial value gives parallel_max's result.
+            using Max = SumsMaxes<0>;
+            if (phicMax_.size() == 0) phicMax_ = Array<scalar>(sizeof(Max) / sizeof(scalar));
+            Max* m = reinterpret_cast<Max*>(phicMax_.data());
+            parallel_sum_to<Max>(
+                nf,
+                VELA_LAMBDA(label f) {
+                    Max e;
+                    e.v[0] = pc[f];
+                    return e;
+                },
+                m);
+            parallel_for(nf, VELA_LAMBDA(label f) { pc[f] = minS(cA * pc[f], m->v[0]); });
+        }
     }
 
     const fv::DivScheme alphaScheme = schemes_.div("div(phi,alpha)");
@@ -642,7 +661,8 @@ void MultiphaseInterSolver::solveAlphas(scalar dt) {
     // faces keep their values, as OpenFOAM's fixedValue ignores +=).
     for (Phase& pi : phases_) {
         fv::volScalarField& ai = *pi.alpha;
-        const Array<scalar> upd = updatableFaces(ai);
+        if (pi.updatable.size() != nb) pi.updatable = updatableFaces(ai);
+        const Array<scalar>& upd = pi.updatable;
         scalar* x = ai.internal().data();
         scalar* xb = ai.boundary().data();
         const scalar* u = upd.data();
@@ -656,26 +676,59 @@ void MultiphaseInterSolver::solveAlphas(scalar dt) {
     calcAlphas();
 }
 
+// The volume fraction statistics of each phase and of their sum are
+// reduced on the device without the host waiting (one SumsMaxes<2> each,
+// the values of separate reductions) and printed by flushPhaseFractions
+// once the alpha equation is done: one host wait per time step instead of
+// four per phase and sub-cycle.
 void MultiphaseInterSolver::logPhaseFractions(const Array<scalar>& sumAlpha) {
     const fv::FvView v = ctx_->view();
     const label nc = ctx_->nCells();
-    const scalar big = std::numeric_limits<scalar>::max();
-    const auto stats = [&](const scalar* a, scalar& mean, scalar& mn, scalar& mx) {
-        scalar s[2] = {parallel_sum<scalar>(
-                           nc, VELA_LAMBDA(label c) { return a[c] * v.m.V[c]; }),
-                       parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; })};
-        parallel::sum(s, 2);
-        mean = s[0] / s[1];
-        mx = parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return a[c]; }, -big));
-        mn = -parallel::max(parallel_max<scalar>(nc, VELA_LAMBDA(label c) { return -a[c]; }, -big));
-    };
-    scalar mean = 0, mn = 0, mx = 0;
-    for (const Phase& ph : phases_) {
-        stats(ph.alpha->internal().data(), mean, mn, mx);
-        log_ << ph.name << " volume fraction, min, max = " << num(mean) << ' ' << num(mn) << ' ' << num(mx) << "\n";
+    using Stats = SumsMaxes<2>;
+    constexpr label per = sizeof(Stats) / sizeof(scalar);
+    const label nStats = nPhases() + 1;
+    const label slots = std::max<label>(nAlphaSubCycles_, 1);
+    if (pendingFractions_ == slots) flushPhaseFractions();
+    if (fractionStats_.size() != slots * nStats * per) fractionStats_ = Array<scalar>(slots * nStats * per);
+    Stats* out = reinterpret_cast<Stats*>(fractionStats_.data()) + pendingFractions_ * nStats;
+    for (label i = 0; i < nStats; ++i) {
+        const scalar* a =
+            i < nPhases() ? phases_[static_cast<std::size_t>(i)].alpha->internal().data() : sumAlpha.data();
+        parallel_sum_to<Stats>(
+            nc,
+            VELA_LAMBDA(label c) {
+                Stats e;
+                e.v[0] = a[c] * v.m.V[c];
+                e.v[1] = v.m.V[c];
+                e.v[2] = a[c];
+                e.v[3] = -a[c];
+                return e;
+            },
+            out + i);
     }
-    stats(sumAlpha.data(), mean, mn, mx);
-    log_ << "Phase-sum volume fraction, min, max = " << num(mean) << ' ' << num(mn) << ' ' << num(mx) << "\n";
+    ++pendingFractions_;
+}
+
+void MultiphaseInterSolver::flushPhaseFractions() {
+    if (pendingFractions_ == 0) return;
+    const label nStats = nPhases() + 1;
+    constexpr label per = sizeof(SumsMaxes<2>) / sizeof(scalar);
+    std::vector<scalar> h(static_cast<std::size_t>(pendingFractions_ * nStats * per));
+    mem::copyBackendToHost(h.data(), fractionStats_.data(), h.size() * sizeof(scalar));
+    for (label k = 0; k < pendingFractions_; ++k) {
+        for (label i = 0; i < nStats; ++i) {
+            const scalar* q = h.data() + (k * nStats + i) * per;
+            scalar s[2] = {q[0], q[1]};
+            parallel::sum(s, 2);
+            const scalar mean = s[0] / s[1];
+            const scalar mx = parallel::max(q[2]);
+            const scalar mn = -parallel::max(q[3]);
+            log_ << (i < nPhases() ? phases_[static_cast<std::size_t>(i)].name + " volume fraction"
+                                   : std::string("Phase-sum volume fraction"))
+                 << ", min, max = " << num(mean) << ' ' << num(mn) << ' ' << num(mx) << "\n";
+        }
+    }
+    pendingFractions_ = 0;
 }
 
 void MultiphaseInterSolver::alphaCourantNumber(scalar& meanCo, scalar& maxCo) const {

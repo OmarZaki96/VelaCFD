@@ -21,17 +21,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `slurry`, and laminar, `kEpsilon` or the new `buoyantKEpsilon` model.
   Validated against OpenFOAM v1912 on the dahl tutorial (nine variants,
   ~3e-10) in `tests/multiphase/drift_flux_openfoam_validation.sh`.
+- `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
+  on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
+  GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
+  none. Off by default. damBreak at 907k cells on an A100: 32 ms per step
+  instead of 68 (91 mean, from DIC solves that hit maxIter).
+- `krylovAcceleration yes;` (or `VELA_KRYLOV_ACCELERATION=1`), an opt-in
+  VelaCFD extension for GAMG solver entries: symmetric matrices are solved
+  with PCG preconditioned by GAMG, which needs several times fewer
+  V-cycles where the multicolour smoother converges slowly. Off by
+  default; results then match OpenFOAM's GAMG as before.
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with
   `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
   on the mixture viscosity. Validated with kEpsilon against OpenFOAM v1912
   (depthCharge2DRAS and damBreak4phaseRAS, ~4e-9).
+- `sampleMode nearestPatchFace` for `mappedPatch`/`mappedWall` patches and
+  the `mapped` condition: each face samples the boundary value of the
+  nearest face of `samplePatch`, also across processors. Validated against
+  OpenFOAM v1912 on pitzDailyMapped with the inlet sampling the outlet
+  (serial and on 10 processors).
 - `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
   by the translation of a `periodicPatch` cyclic until every face is
   covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
   with a static, offset inlet block (k-epsilon, 20 steps, to 1e-9).
 - Local time stepping now also refuses `cyclicACMI` and
   `cyclicPeriodicAMI` patches (as it does `cyclic` and `cyclicAMI`).
+- `porousSimpleFoam` with pressure-explicit porosity zones
+  (`constant/porosityProperties`), validated against v1912 on the
+  angledDuct tutorial.
+- `nonNewtonianIcoFoam` (any `transportModel` viscosity), validated against
+  v1912 on the offsetCylinder tutorial. `icoFoam` now runs its own
+  momentum equation (`-laplacian(nu, U)` without pimpleFoam's
+  `dev2` term) and matches v1912 on skewed meshes too.
+- `scalarTransportFoam` and `potentialFoam` (with `-writephi`, `-writePhi`,
+  `-writep`, `-initialiseUBCs`, `-withFunctionObjects` and `-pName`) run
+  through `vela`, validated against v1912. The Debian v1912 build gets the
+  reconstructed potential-flow `U` on skewed cells and the `-writep`
+  pressure wrong (an aliasing defect in its symmetric-tensor product); an
+  independent check (tests/solvers/potential_check.py) covers those fields.
 - `cyclicACMI` patches (partly overlapping AMI pairs whose uncovered part
   is a wall patch), with OpenFOAM v1912's area masks, weighted wall
   functions on the non-overlap patch and decomposed runs that keep each
@@ -398,6 +426,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- multiphaseInterFoam: the alpha equation no longer waits for the device
+  (phase-fraction statistics are reduced on the device and printed once
+  per time step, the phic limit stays on the device) and no longer
+  uploads the drift-correction face mask every sub-cycle. Same results
+  and log.
+- Single-precision builds detect a singular coarsest GAMG level (pure
+  Neumann pressure) at a pivot ratio of 1e-5 instead of 1e-10, so float
+  rounding no longer hides the singularity and blows up the constant
+  null-space component of the coarse correction.
+- An explicit `preconditioner GAMG` now applies `nVcycles` V-cycles
+  (default 2, as in OpenFOAM) instead of one, and reads its GAMG settings
+  from the `preconditioner` sub-dictionary as OpenFOAM does.
 - The single-kernel PCG for small systems copies all its per-cell data
   (residual, diagonals, colour order and row layout) into shared memory
   where the GPU allows it (opt-in shared memory, e.g. up to ~2900 cells on
@@ -494,6 +534,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pRefPoint` on a face or corner between cells (lockExchange's) picks
   the lowest-numbered of the nearest cells, as OpenFOAM's search does,
   instead of the one that rounding put nearest.
+- The incompressible momentum corrector now assigns `HbyA - rAU grad(p)` to
+  the boundary values of U's assignable patches before re-evaluating them,
+  as OpenFOAM's `U = HbyA - rAU*fvc::grad(p)` (with the blending of
+  `inletOutlet` and `pressureInletOutletVelocity`). A patch whose condition
+  reads another patch evaluated after it saw that patch's previous values.
+- `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
+  interpolation weight and the patch-normal boundary delta); they used
+  plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.
 - Turbulence models overwrote `fixedValue` patches of `nut` with the model
   value; they now keep their own values, as OpenFOAM (only `calculated`
   and wall-function patches take the model value).

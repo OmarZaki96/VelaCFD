@@ -9,6 +9,7 @@
 # Handles "nu 1e-05;", "nu [0 2 -1 0 0 0 0] 1e-05;" and "nu nu [..] 1e-05;"
 # in constant/transportProperties or constant/physicalProperties. Cases with
 # a generalised-Newtonian transportModel have no nu: their nu0 is perturbed.
+# scalarTransportFoam cases have no viscosity: their diffusivity DT is.
 import math
 import os
 import re
@@ -32,6 +33,10 @@ def main():
             coeffs = re.search(model.group(1) + r"Coeffs\s*\{", text)
             start = coeffs.end() if coeffs else 0
             m = re.compile(r"^(\s*nu0\b[^;]*?)([-+0-9.eE]+)(\s*;)", re.M).search(text, start)
+    name = "nu"
+    if not m:
+        m = re.search(r"^(\s*DT\b[^;]*?)([-+0-9.eE]+)(\s*;)", text, re.M)
+        name = "DT"
     if not m:
         sys.exit(f"{path}: no nu entry")
     nu = float(m.group(2))
@@ -39,7 +44,7 @@ def main():
     text = text[: m.start(2)] + repr(new) + text[m.end(2):]
     with open(path, "w") as f:
         f.write(text)
-    print(f"  control: nu {nu!r} -> {new!r}")
+    print(f"  control: {name} {nu!r} -> {new!r}")
 
 
 if __name__ == "__main__":
