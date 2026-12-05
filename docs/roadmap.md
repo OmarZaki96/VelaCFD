@@ -171,6 +171,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   validated on the shockTube, forwardStep and prism tutorials.
 - `rhoPorousSimpleFoam` cases, pressure-explicit and pressure-implicit
   porosity: done, validated on the angledDuct tutorials.
+- `rhoPimpleAdiabaticFoam` cases (isentropic aeroacoustics): done,
+  validated on the rutlandVortex2D tutorial.
+- `sonicLiquidFoam` cases (compressible liquid): done, validated on the
+  decompressionTank tutorial.
 
 ## Later
 
