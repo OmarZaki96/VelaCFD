@@ -353,6 +353,7 @@ void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned
         // fork and join.
         if (overlapStreams()) {
             Side& sd = side();
+            detail::flushDeferredLaunches();  // the pack kernel is launched before the fork
             VELA_CUDA_CHECK(cudaEventRecord(sd.packed, detail::currentStream()));
             VELA_CUDA_CHECK(cudaStreamWaitEvent(sd.stream, sd.packed, 0));
             deviceExchangeOn(t, sd.stream);
@@ -417,6 +418,9 @@ void ProcessorHalo::startBytes(const void* x, std::size_t bytesPerCell, unsigned
 void ProcessorHalo::finish() const {
 #if defined(VELA_ENABLE_CUDA)
     if (joinPending_) {
+        // Queued kernels (rows that read no ghost) are launched before the
+        // join, so they still overlap the exchange.
+        detail::flushDeferredLaunches();
         VELA_CUDA_CHECK(cudaStreamWaitEvent(detail::currentStream(), side().done, 0));
         joinPending_ = false;
     }

@@ -764,7 +764,7 @@ void PecletNo::write() {
 
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    const std::string regionType = dict.get<std::string>("regionType");
+    const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
     const label ncAll = host.context().mesh().nCells();
     if (regionType == "all") {
         region_ = "all region0";
@@ -887,6 +887,7 @@ void VolFieldValue::write() {
     }
     results_.clear();
     for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.n)});
+    for (const auto& o : outs) namedResults_[o.column] = std::vector<double>(o.v, o.v + o.n);
     // As the region of a fieldValueDelta, OpenFOAM v1912 writes no header
     // and right-aligns the time.
     if (!headerWritten_ && nested_) headerWritten_ = true;

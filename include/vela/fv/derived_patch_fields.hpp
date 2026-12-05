@@ -196,6 +196,9 @@ public:
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
+    // valueFraction.refValue + (I - valueFraction).value (OpenFOAM's
+    // operator=).
+    void assign(const Vec3* values, Vec3* boundary) const override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
     void valueInternalCoeffs(Vec3* out) const override;
@@ -293,9 +296,10 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
-    void exchangeRemote(const T* internal, T* rv);
+    void exchangeRemote(const T* source, T* rv);
 
-    Array<label> sampleCells_;  // -1 for faces sampled on another rank
+    Array<label> sampleCells_;   // -1 for faces sampled on another rank
+    bool samplesFaces_ = false;  // nearestPatchFace: sampleCells_ are boundary faces
     // Decomposed runs (PatchMapping send/receive lists).
     std::vector<int> sendProcs_, recvProcs_;
     std::vector<label> sendOffsets_, recvOffsets_;

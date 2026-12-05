@@ -817,6 +817,14 @@ PCG::~PCG() = default;
 
 SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
+    if (!controls_.smallMeshPreconditioner.empty()) {
+        // Decided once, on the global size so every process agrees.
+        scalar total = static_cast<scalar>(n);
+        globalSumInPlace(&total);
+        if (total < static_cast<scalar>(controls_.gamgMinCells))
+            controls_.preconditioner = controls_.smallMeshPreconditioner;
+        controls_.smallMeshPreconditioner.clear();
+    }
     SolverPerformance perf;
     perf.solverName = controls_.preconditioner + "PCG";  // OpenFOAM prints e.g. DICPCG
     ensureSize(r_, n);
@@ -948,7 +956,10 @@ void PCG::solveOnDevice(const LduMatrix& A, Span<scalar> x, Span<const scalar> b
 }
 
 // ---------------------------------------------------------- PBiCGStab
+static bool pbicgstabOnDevice();
+
 PBiCGStab::PBiCGStab(SolverControls c) : LinearSolver(std::move(c)) {}
+PBiCGStab::~PBiCGStab() = default;
 
 SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
@@ -969,6 +980,11 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
         precon_->update(A);
         A.cacheRowValues();
         copy(r0, cspan(r));
+        if (precon_->deviceResident() && pbicgstabOnDevice()) {
+            solveOnDevice(A, x, nf, perf);
+            perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
+            return perf;
+        }
         scalar rA0rAold = 0, alpha = 0, omega = 0;
         do {
             const scalar rA0rA = gdot(cspan(r0), cspan(r));
@@ -1047,6 +1063,173 @@ SolverPerformance PBiCGStab::solve(const LduMatrix& A, Span<scalar> x, Span<cons
     }
     perf.converged = perf.checkConvergence(controls_.tolerance, controls_.relTol);
     return perf;
+}
+
+// The PBiCGStab iteration with every scalar kept on the device, run as one
+// DeviceLoop: the same kernels and arithmetic as the host loop above, so
+// the same results, without a host wait per reduction. An iteration that
+// ends early (singular, or converged after s) sets `done`; the remaining
+// kernels of that iteration then change nothing.
+namespace {
+
+// rA0rA = (r0, r), the singular checks and beta; p = r + beta (p - omega Ay).
+void bicgDirection(label n, const scalar* pr0, const scalar* pr, scalar* pp, const scalar* pAy,
+                   detail::LoopStatus* st) {
+    const scalar vSmall = detail::vSmall;
+    parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pr0[i] * pr[i]; }, &st->rA0rA);
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            detail::LoopStatus& q = *st;
+            q.done = 0;
+            const scalar a = q.rA0rA < 0 ? -q.rA0rA : q.rA0rA;
+            const scalar o = q.omega < 0 ? -q.omega : q.omega;
+            if (a < vSmall || (q.nIterations > 0 && o < vSmall)) {
+                q.singular = 1;
+                q.done = 1;
+            } else if (q.nIterations > 0) {
+                q.beta = (q.rA0rA / q.rA0rAold) * (q.alpha / q.omega);
+            }
+        });
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const detail::LoopStatus& q = *st;
+            if (q.done) return;
+            if (q.nIterations == 0) {
+                pp[i] = pr[i];
+            } else {
+                const scalar beta = q.beta, om = q.omega;
+                pp[i] = pr[i] + beta * (pp[i] - om * pAy[i]);
+            }
+        });
+}
+
+// alpha = rA0rA / (r0, Ay); s = r - alpha Ay; stop (x += alpha y) when s
+// has converged.
+void bicgHalfStep(label n, const scalar* pr0, const scalar* pr, const scalar* pAy, scalar* ps, scalar* px,
+                  const scalar* py, detail::LoopStatus* st, const detail::Convergence cv) {
+    parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pr0[i] * pAy[i]; }, &st->rA0AyA);
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            detail::LoopStatus& q = *st;
+            if (!q.done) q.alpha = q.rA0rA / q.rA0AyA;
+        });
+    parallel_sum_to_global<scalar>(
+        n,
+        VELA_LAMBDA(label i) {
+            const detail::LoopStatus& q = *st;
+            if (q.done) return scalar(0);
+            const scalar al = q.alpha;
+            const scalar si = pr[i] - al * pAy[i];
+            ps[i] = si;
+            return si < 0 ? -si : si;
+        },
+        &st->sum);
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            detail::LoopStatus& q = *st;
+            if (q.done) return;
+            q.finalResidual = q.sum / q.normFactor;
+            if (cv.converged(q.finalResidual, q.initialResidual) && q.nIterations + 1 >= cv.minIter) q.done = 2;
+        });
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const detail::LoopStatus& q = *st;
+            if (q.done != 2) return;
+            const scalar a = q.alpha;
+            px[i] += a * py[i];
+        });
+}
+
+// omega = (t, s) / ((t, t) + vSmall); x += alpha y + omega z;
+// r = s - omega t; residual, count and decide whether to go on.
+void bicgFullStep(label n, scalar* px, scalar* pr, const scalar* py, const scalar* pz, const scalar* ps,
+                  const scalar* pt, detail::LoopStatus* st, const detail::Convergence cv, const LoopControl& ctl) {
+    const scalar vSmall = detail::vSmall;
+    parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pt[i] * pt[i]; }, &st->tAtA);
+    parallel_sum_to_global<scalar>(n, VELA_LAMBDA(label i) { return pt[i] * ps[i]; }, &st->tS);
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            detail::LoopStatus& q = *st;
+            if (!q.done) q.omega = q.tS / (q.tAtA + vSmall);
+        });
+    parallel_sum_to_global<scalar>(
+        n,
+        VELA_LAMBDA(label i) {
+            const detail::LoopStatus& q = *st;
+            if (q.done) return scalar(0);
+            const scalar al = q.alpha, om = q.omega;
+            px[i] += al * py[i] + om * pz[i];
+            const scalar ri = ps[i] - om * pt[i];
+            pr[i] = ri;
+            return ri < 0 ? -ri : ri;
+        },
+        &st->wArA);
+    const LoopControl c = ctl;
+    parallel_for(
+        1, VELA_LAMBDA(label) {
+            detail::LoopStatus& q = *st;
+            if (q.singular) {
+                c.set(false);
+                return;
+            }
+            if (q.done == 2) {
+                ++q.nIterations;
+                c.set(false);
+                return;
+            }
+            q.finalResidual = q.wArA / q.normFactor;
+            q.rA0rAold = q.rA0rA;
+            ++q.nIterations;
+            c.set(cv.more(q.nIterations, q.finalResidual, q.initialResidual));
+        });
+}
+
+}  // namespace
+
+static bool pbicgstabOnDevice() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_PBICGSTAB_DEVICE");
+        return !(e && std::string(e) == "0");
+    }();
+    return on;
+}
+
+void PBiCGStab::solveOnDevice(const LduMatrix& A, Span<scalar> x, scalar nf, SolverPerformance& perf) {
+    const label n = A.nCells();
+    if (!dev_) dev_ = std::make_unique<detail::DeviceSolveState>();
+    detail::LoopStatus s0;
+    s0.normFactor = nf;
+    s0.initialResidual = s0.finalResidual = perf.initialResidual;
+    detail::uploadStatus(dev_->status, s0);
+    detail::LoopStatus* st = dev_->status.data();
+    const detail::Convergence cv(controls_);
+    scalar* px = x.data();
+    scalar* pr = r_.data();
+    const scalar* pr0 = r0_.data();
+    scalar* pp = p_.data();
+    scalar* py = y_.data();
+    scalar* pAy = Ay_.data();
+    scalar* ps = s_.data();
+    scalar* pz = z_.data();
+    scalar* pt = t_.data();
+    const LduMatrixView M = A.view();
+    std::vector<const void*> key = precon_->graphKey();
+    key.insert(key.end(),
+               {px, pr, pr0, pp, py, pAy, ps, pz, pt, st, &A.addressing(), M.diag, M.upper, M.lower, M.rowValues});
+    (void)A.addressing().coloring();  // lazily built: not while the loop is recorded
+    dev_->loop.run(key, [&](const LoopControl& ctl) {
+        bicgDirection(n, pr0, pr, pp, pAy, st);
+        precon_->precondition(y_.span(), p_.cspan());
+        A.Amul(Ay_.span(), y_.cspan());
+        bicgHalfStep(n, pr0, pr, pAy, ps, px, py, st, cv);
+        precon_->precondition(z_.span(), s_.cspan());
+        A.Amul(t_.span(), z_.cspan());
+        bicgFullStep(n, px, pr, py, pz, ps, pt, st, cv, ctl);
+    });
+    const detail::LoopStatus q = detail::downloadStatus(dev_->status);
+    perf.finalResidual = q.finalResidual;
+    perf.nIterations = q.nIterations;
+    perf.singular = q.singular != 0;
 }
 
 // ------------------------------------------------------- smoothSolver

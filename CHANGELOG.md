@@ -38,11 +38,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both new validation gates.
 - fieldAverage means are visible to fvOptions (`URef UMean` of
   `acousticDampingSource`, as in the sineWaveDamping tutorial).
+- `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
+  on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
+  GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
+  none. Off by default. damBreak at 907k cells on an A100: 32 ms per step
+  instead of 68 (91 mean, from DIC solves that hit maxIter).
+- `krylovAcceleration yes;` (or `VELA_KRYLOV_ACCELERATION=1`), an opt-in
+  VelaCFD extension for GAMG solver entries: symmetric matrices are solved
+  with PCG preconditioned by GAMG, which needs several times fewer
+  V-cycles where the multicolour smoother converges slowly. Off by
+  default; results then match OpenFOAM's GAMG as before.
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with
   `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
   on the mixture viscosity. Validated with kEpsilon against OpenFOAM v1912
   (depthCharge2DRAS and damBreak4phaseRAS, ~4e-9).
+- `sampleMode nearestPatchFace` for `mappedPatch`/`mappedWall` patches and
+  the `mapped` condition: each face samples the boundary value of the
+  nearest face of `samplePatch`, also across processors. Validated against
+  OpenFOAM v1912 on pitzDailyMapped with the inlet sampling the outlet
+  (serial and on 10 processors).
+- `sampleMode nearestFace` for mapped patches: the nearest face of the
+  cell with the nearest centre, sampling a patch face's boundary value or
+  zero on an internal face, as OpenFOAM does. Validated against OpenFOAM
+  v1912 on pitzDailyMapped with nonuniform offsets (serial and on 10
+  processors).
 - `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
   by the translation of a `periodicPatch` cyclic until every face is
   covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
@@ -344,6 +364,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proudmanAcousticPower`, `DESModelRegions` and `removeRegisteredObject`
   function objects, validated against OpenFOAM v1912; runTimeControl and
   abort now stop every solver.
+- `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`,
+  `streamFunction` and `vtkWrite` function objects, validated against
+  OpenFOAM v1912 (fluxSummary tables and vtkWrite files identical).
+- `setFlow` (function mode), `valueAverage`, `writeDictionary`, `Curle`,
+  `randomise`, `columnAverage` and `energyTransport` (transient, single
+  phase) function objects, validated against OpenFOAM v1912 (randomise
+  and columnAverage fields identical).
+- `ensightWrite` function object: EnSight Gold output (ascii and C binary)
+  identical to OpenFOAM v1912's on hexahedral, prismatic and polyhedral
+  meshes.
+- `regionSizeDistribution` function object: droplet size distributions
+  and liquid-core/background fields, identical to OpenFOAM v1912's output.
+- `stabilityBlendingFactor` function object (non-orthogonality, skewness,
+  face weight and cell-centre gradient criteria), identical to OpenFOAM
+  v1912's counts and indicator field. Function objects now also see the
+  fields loaded by `readFields`, and fields on empty patches written as
+  `calculated` with `patchType empty` (checkMesh `-writeFields`) are read.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -428,6 +465,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
+  that exchange through NCCL; queued launches are flushed before every
+  exchange.
+- `PBiCGStab` runs as a device loop, like `PCG`: every scalar of the
+  iteration stays on the device, so a solve no longer waits for the host
+  at each of its five reductions per iteration (`VELA_PBICGSTAB_DEVICE=0`
+  restores the host loop). Same results. Used by the U, h/e, k and epsilon
+  equations of most compressible and buoyant tutorials.
+- multiphaseInterFoam: the alpha equation no longer waits for the device
+  (phase-fraction statistics are reduced on the device and printed once
+  per time step, the phic limit stays on the device) and no longer
+  uploads the drift-correction face mask every sub-cycle. Same results
+  and log.
+- Single-precision builds detect a singular coarsest GAMG level (pure
+  Neumann pressure) at a pivot ratio of 1e-5 instead of 1e-10, so float
+  rounding no longer hides the singularity and blows up the constant
+  null-space component of the coarse correction.
+- An explicit `preconditioner GAMG` now applies `nVcycles` V-cycles
+  (default 2, as in OpenFOAM) instead of one, and reads its GAMG settings
+  from the `preconditioner` sub-dictionary as OpenFOAM does.
 - The single-kernel PCG for small systems copies all its per-cell data
   (residual, diagonals, colour order and row layout) into shared memory
   where the GPU allows it (opt-in shared memory, e.g. up to ~2900 cells on
@@ -536,6 +593,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for temperature conditions that depend on psi (`totalTemperature`).
 - `acousticDampingSource` reads its fields as OpenFOAM v1912 (`UNames`, or
   `U` with default U) instead of `fields`.
+- `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
+- `-postProcess` takes each time's index from `<time>/uniform/time` (else its
+  position in the list of times), as OpenFOAM; it counted the processed times.
+- Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
+  corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
+  values before re-evaluating them, as OpenFOAM does, so a mapped patch
+  sampling a later patch sees the same values (validated on a mapped
+  laminar channel).
+- Mapped patches in decomposed cases: `offsets` written by decomposePar as
+  `nonuniform List<vector>` (or `nonuniform 0()`) are now read.
+- The incompressible momentum corrector now assigns `HbyA - rAU grad(p)` to
+  the boundary values of U's assignable patches before re-evaluating them,
+  as OpenFOAM's `U = HbyA - rAU*fvc::grad(p)` (with the blending of
+  `inletOutlet` and `pressureInletOutletVelocity`). A patch whose condition
+  reads another patch evaluated after it saw that patch's previous values.
 - `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
   interpolation weight and the patch-normal boundary delta); they used
   plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.

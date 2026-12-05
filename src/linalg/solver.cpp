@@ -125,7 +125,10 @@ std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
     if (s == "PCG" || s == "PPCG" || s == "PPCR") return std::make_unique<PCG>(c);
     if (s == "PBiCGStab" || s == "PBiCG") return std::make_unique<PBiCGStab>(c);
     if (s == "smoothSolver") return std::make_unique<SmoothSolver>(c);
-    if (s == "GAMG") return std::make_unique<GAMGSolver>(c);
+    if (s == "GAMG") {
+        if (c.krylovAcceleration) return std::make_unique<GAMGKrylovSolver>(c);
+        return std::make_unique<GAMGSolver>(c);
+    }
     throw std::invalid_argument("Unknown linear solver: " + s);
 }
 

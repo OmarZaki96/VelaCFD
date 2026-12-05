@@ -260,6 +260,30 @@ void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
 }
 
 template <class T>
+void PatchField<T>::assign(const T* values, T* boundary) const {
+    const label b0 = bstart_;
+    parallel_for(size_, VELA_LAMBDA(label i) { boundary[b0 + i] = values[b0 + i]; });
+}
+
+template <class T>
+void MixedPatchField<T>::assign(const T* values, T* boundary) const {
+    if (kind_ != Kind::inletOutlet && kind_ != Kind::outletInlet) {
+        PatchField<T>::assign(values, boundary);
+        return;
+    }
+    const label b0 = this->bstart_;
+    const T* rv = refValue_.data();
+    const scalar* vf = valueFraction_.data();
+    const T rv0 = rv0_;
+    const scalar vf0 = vf0_;
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            const scalar w = vf ? vf[i] : vf0;
+            boundary[b0 + i] = w * (rv ? rv[i] : rv0) + (scalar(1) - w) * values[b0 + i];
+        });
+}
+
+template <class T>
 MixedEval<T> MixedPatchField<T>::evalParams() const {
     MixedEval<T> e;
     e.start = this->start_;

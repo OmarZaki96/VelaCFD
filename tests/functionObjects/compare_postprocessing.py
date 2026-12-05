@@ -361,7 +361,15 @@ def main():
             i += 1
     ok = True
     # Tables (*.dat) and probes files (one per field, no extension).
-    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw", ".vtk", ".vtp") or "probes" in f.parts[-3]))
+    # vtkWrite output (directories with .vtm files) is compared by compare_vtk.py.
+    vtkWrite = {d.parent for d in (ref / "postProcessing").rglob("*.vtm.series")}
+    files = sorted(
+        f
+        for f in (ref / "postProcessing").rglob("*")
+        if f.is_file()
+        and not any(d in f.parents for d in vtkWrite)
+        and (f.suffix in (".dat", ".xy", ".raw", ".vtk", ".vtp") or "probes" in f.parts[-3])
+    )
     if not files and not fields:
         print("  no reference postProcessing files")
         return 1

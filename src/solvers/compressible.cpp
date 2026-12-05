@@ -1270,9 +1270,27 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         const auto gp = fv::fvc::grad(p, gradP);
         const Vec3* g = gp.internal().data();
         const Vec3* hb = HbyA.internal().data();
-        const scalar* rt = (o.consistent ? *rAtU : rAU).internal().data();
+        const fv::volScalarField& rA = o.consistent ? *rAtU : rAU;
+        const scalar* rt = rA.internal().data();
         Vec3* u = U.internal().data();
         parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - rt[c] * g[c]; });
+        // U = HbyA - rAU*grad(p) also assigns the boundary values of the
+        // patches that accept assignment (OpenFOAM's GeometricField
+        // operator=), which a mapped patch sampling another boundary sees.
+        {
+            const Vec3* gb = gp.boundary().data();
+            const Vec3* hbb = HbyA.boundary().data();
+            const scalar* rtb = rA.boundary().data();
+            Array<Vec3> rhs(U.boundary().size());
+            Vec3* r = rhs.data();
+            parallel_for(rhs.size(), VELA_LAMBDA(label b) { r[b] = hbb[b] - rtb[b] * gb[b]; });
+            Vec3* ub = U.boundary().data();
+            for (label i = 0; i < U.nPatches(); ++i) {
+                const fv::PatchField<Vec3>& pf = U.patchField(i);
+                if (!pf.assignable() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+                pf.assign(r, ub);
+            }
+        }
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     };

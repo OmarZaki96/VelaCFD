@@ -50,6 +50,7 @@ public:
     fv::surfaceScalarField pRghFaceForce() const override;
     void alphaCourantNumber(scalar& mean, scalar& max) const override;
     void logPhaseFractions(const Array<scalar>& sumAlpha);
+    void flushPhaseFractions();
     void initMultiphaseFields();
 
 protected:
@@ -67,7 +68,8 @@ private:
         io::FieldData data;
         std::unique_ptr<fv::volScalarField> alpha;
         fv::mules::Controls mules;
-        Array<scalar> old;  // value at the start of the (sub-)step
+        Array<scalar> old;        // value at the start of the (sub-)step
+        Array<scalar> updatable;  // 1 on boundary faces the drift correction updates (built once)
         // alphaContactAngle angles per patch, by interface.
         std::vector<std::map<std::pair<std::string, std::string>, ThetaProps>> theta;
     };
@@ -77,6 +79,9 @@ private:
     std::vector<Phase> phases_;
     std::map<std::pair<std::string, std::string>, scalar> sigmas_;
     std::unique_ptr<fv::volScalarField> alphas_;
+    Array<scalar> fractionStats_;  // pending logPhaseFractions results (SumsMaxes<2> each)
+    label pendingFractions_ = 0;
+    Array<scalar> phicMax_;  // device-resident max |phi/|Sf|| (SumsMaxes<0>)
 };
 
 }  // namespace vela::solvers

@@ -80,6 +80,10 @@ public:
     // (e.g. HbyA in the pressure equation) must take this field's boundary
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).
     virtual bool assignable() const { return true; }
+    // Assigns values (a full boundary-face array) to this patch's faces of
+    // boundary, as OpenFOAM's fvPatchField::operator= (a copy; conditions
+    // that blend override it). Only for assignable conditions.
+    virtual void assign(const T* values, T* boundary) const;
 
     // Recomputes coefficients that depend on the flux, other fields or the
     // time. Called through update(), at most once between evaluations, as
@@ -200,6 +204,9 @@ public:
     // outletInlet are).
     bool assignable() const override { return kind_ != Kind::fixedValue && kind_ != Kind::mixed; }
     bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
+    // inletOutlet and outletInlet keep refValue where the value fraction is
+    // 1 (OpenFOAM inletOutletFvPatchField::operator=).
+    void assign(const T* values, T* boundary) const override;
     // inletOutlet and outletInlet (and freestream) start from the file's
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
     // is not known until the first update.
