@@ -44,6 +44,7 @@ endif()
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
   src/core/profile.cpp
+  src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
@@ -181,6 +182,9 @@ target_include_directories(vela PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(vela PRIVATE ${PROJECT_SOURCE_DIR}/src/fv ${PROJECT_SOURCE_DIR}/src/fv/coded)
 # codedFixedValue loads the libraries it compiles.
 target_link_libraries(vela PUBLIC ${CMAKE_DL_LIBS})
+# std::thread (host-side mesh geometry on moving meshes).
+find_package(Threads REQUIRED)
+target_link_libraries(vela PUBLIC $<LINK_ONLY:Threads::Threads>)
 target_compile_features(vela PUBLIC cxx_std_17)
 
 set(_vela_warn_cxx -Wall -Wextra -Wpedantic)
