@@ -172,7 +172,10 @@ cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
 three interFoam cases: damBreak cut through the water column and the
 interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
 functions) on 4, and capillaryRise with its contact-angle walls and
-interface split over 4. Results agree
+interface split over 4, and two moving meshes (solidBody): mixerVesselAMI2D
+with its sliding cyclicAMI on one processor (2) and split between
+processors (4), and movingCone translated as a whole (wedge, 2 and 3).
+Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
 and SST wall functions, split cyclics, the AMI pipe split along its axis)
@@ -180,7 +183,11 @@ the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
 VelaCFD's serial run, since its wall distance next to an AMI deliberately
 differs from OpenFOAM's (docs/solvers.md), and so is the SST rotational
 pipe, which amplifies round-off so strongly that the two serial runs end
-1e-6 apart after agreeing to round-off in the first iteration.
+1e-6 apart after agreeing to round-off in the first iteration. The mixer
+matches OpenFOAM's decomposed run to 1e-11, but no serial run: its walls
+leave p without a fixed level, pRefCell 0 is a different cell on processor
+0, and on a moving mesh the reference cell is not a mere constant
+(OpenFOAM's decomposed run differs from its serial one by 1e-3 in U).
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).
