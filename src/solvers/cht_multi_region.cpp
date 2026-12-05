@@ -769,6 +769,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
     // fluid regions they are updated whenever the energy equation is
     // assembled.
     for (auto& rp : regions_) {
+        if (rp->fluid) continue;
+        const fv::volScalarField& T = rp->thermo->T();
+        for (label i = 0; i < T.nPatches(); ++i)
+            if (ThermalBaffles1D::isBaffleType(T.patchField(i).type()))
+                io::refuse("thermalBaffle1D", "region " + rp->name + ", patch " + rp->ctx->patches()[i].name +
+                                                  ": thermalBaffle1D in a solid region is not supported");
+    }
+    for (auto& rp : regions_) {
         rp->kappaB.resize(rp->ctx->nBoundaryFaces());
         Region* r = rp.get();
         if (r->fluid) r->fluid->setBeforeEnergy([this, r] { updateCoupledTemperature(*r); });

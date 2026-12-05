@@ -18,6 +18,7 @@
 
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/radiation.hpp"
+#include "vela/solvers/thermal_baffle.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -256,6 +257,8 @@ protected:
     io::FieldData alphatData_;
     std::unique_ptr<fv::volScalarField> alphat_;
     std::function<void()> beforeEnergy_;
+    // thermalBaffle1D patches of T (null when there are none).
+    std::unique_ptr<ThermalBaffles1D> baffles_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
     // compressible::alphatJayatillekeWallFunction patches and their
