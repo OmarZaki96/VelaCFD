@@ -161,8 +161,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM and viewFactor
-  radiation; next solarLoad radiation,
+  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM, viewFactor and
+  solarLoad radiation; next solarLoad's reflected rays,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
