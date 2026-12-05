@@ -417,6 +417,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
   that exchange through NCCL; queued launches are flushed before every
   exchange.
+- `PBiCGStab` runs as a device loop, like `PCG`: every scalar of the
+  iteration stays on the device, so a solve no longer waits for the host
+  at each of its five reductions per iteration (`VELA_PBICGSTAB_DEVICE=0`
+  restores the host loop). Same results. Used by the U, h/e, k and epsilon
+  equations of most compressible and buoyant tutorials.
 - multiphaseInterFoam: the alpha equation no longer waits for the device
   (phase-fraction statistics are reduced on the device and printed once
   per time step, the phic limit stays on the device) and no longer
