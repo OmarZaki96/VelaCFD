@@ -6,6 +6,7 @@
 // docs/function-objects.md).
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -1091,8 +1092,9 @@ void RegionSizeDistribution::write() {
     // elsewhere; patch values are alpha's.
     const std::vector<scalar> boundary = alphaField->boundaryToHost();
     const io::DimensionSet dims = dimensionsOf(field_);
-    for (const auto& [suffix, which] :
-         {std::pair<std::string, char>{"_liquidCore", core}, {"_background", background}}) {
+    const std::array<std::pair<std::string, char>, 2> outputs{
+        {{"_liquidCore", static_cast<char>(core)}, {"_background", static_cast<char>(background)}}};
+    for (const auto& [suffix, which] : outputs) {
         std::vector<scalar> y(nCells, scalar(0));
         for (std::size_t c = 0; c < nCells; ++c)
             if (kind[sz(region[c])] == which) y[c] = alpha[c];
