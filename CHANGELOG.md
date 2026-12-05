@@ -9,13 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- solarLoad radiation in the buoyant solvers: direct, sky-diffuse and
-  ground-reflected sunlight per band on the walls (`qr`,
-  `qprimaryRad_<band>`), fixed or calendar-tracked sun, constant,
-  fair-weather and theoretical-maximum loads, and v1912's shading rays.
-  Validated against OpenFOAM v1912 on the simpleCarSolarPanel tutorial
-  (without reflected rays) and four shading cases in
-  `tests/heatTransfer/solar_validation.sh`; reflected rays are refused.
 - viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
   fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
   `viewFactorsGen` (with v1912's row smoothing), grey walls with
