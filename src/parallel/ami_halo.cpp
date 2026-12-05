@@ -68,13 +68,13 @@ AmiHalo::AmiHalo(AmiHaloPlan plan, label nCells) : plan_(std::move(plan)), nCell
     weights_.assign(p.weights);
     localCells_.assign(p.localCells);
     sendCells_.assign(p.sendCells);
-    sendDev_.resize(static_cast<label>(sizeof(Tensor) * p.sendCells.size()));
-    recvDev_.resize(static_cast<label>(sizeof(Tensor) * static_cast<std::size_t>(p.recvOffsets.back())));
+    sendDev_.resize(static_cast<label>(sizeof(SymmTensorGrad) * p.sendCells.size()));
+    recvDev_.resize(static_cast<label>(sizeof(SymmTensorGrad) * static_cast<std::size_t>(p.recvOffsets.back())));
 }
 
 template <class T>
 void AmiHalo::updateInto(const T* x, T* ghosts) const {
-    static_assert(sizeof(T) <= sizeof(Tensor), "AmiHalo: cell type larger than a tensor");
+    static_assert(sizeof(T) <= sizeof(SymmTensorGrad), "AmiHalo: cell type larger than a symmTensor gradient");
     const AmiHaloPlan& p = plan_;
     const label ns = static_cast<label>(p.sendCells.size());
     const label nr = p.recvOffsets.back();
@@ -148,6 +148,8 @@ std::vector<std::vector<std::pair<long long, scalar>>> AmiHalo::slotDonors(
 template void AmiHalo::updateInto<scalar>(const scalar*, scalar*) const;
 template void AmiHalo::updateInto<Vec3>(const Vec3*, Vec3*) const;
 template void AmiHalo::updateInto<Tensor>(const Tensor*, Tensor*) const;
+template void AmiHalo::updateInto<SymmTensor>(const SymmTensor*, SymmTensor*) const;
+template void AmiHalo::updateInto<SymmTensorGrad>(const SymmTensorGrad*, SymmTensorGrad*) const;
 
 namespace {
 

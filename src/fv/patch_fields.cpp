@@ -67,6 +67,19 @@ VELA_HD inline Vec3 transformDiag(const Vec3& n, const Vec3&) {
     return {n.x < 0 ? -n.x : n.x, n.y < 0 ? -n.y : n.y, n.z < 0 ? -n.z : n.z};
 }
 VELA_HD inline Tensor transformDiag(const Vec3&, const Tensor&) { return Tensor{}; }
+// symmTensors (OpenFOAM basicSymmetry): the mirror average with
+// R = I - 2 n n, and snGradTransformDiag sqr(|n| per component).
+VELA_HD inline SymmTensor mirrorHalf(const Vec3& n, const SymmTensor& v) {
+    const Tensor t = mirrorHalf(n, Tensor{v.xx, v.xy, v.xz, v.xy, v.yy, v.yz, v.xz, v.yz, v.zz});
+    return {t.xx, t.xy, t.xz, t.yy, t.yz, t.zz};
+}
+VELA_HD inline SymmTensor transformDiag(const Vec3& n, const SymmTensor&) {
+    return sqr(Vec3{n.x < 0 ? -n.x : n.x, n.y < 0 ? -n.y : n.y, n.z < 0 ? -n.z : n.z});
+}
+// Gradients of symmTensors are never on symmetry patches' equations; they
+// behave as zeroGradient there (as tensors).
+VELA_HD inline SymmTensorGrad mirrorHalf(const Vec3&, const SymmTensorGrad& v) { return v; }
+VELA_HD inline SymmTensorGrad transformDiag(const Vec3&, const SymmTensorGrad&) { return SymmTensorGrad{}; }
 
 }  // namespace
 
@@ -590,6 +603,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "extrapolatedCalculated",
             "noSlip",
             "movingWallVelocity",
+            "rotatingWallVelocity",
             "inletOutlet",
             "outletInlet",
             "mixed",
@@ -617,6 +631,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestreamVelocity",
             "freestreamPressure",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
+            "MarshakRadiation (P1 radiation)",
+            "MarshakRadiationFixedTemperature (P1 radiation)",
             "constantAlphaContactAngle",
             "timeVaryingAlphaContactAngle",
             "dynamicAlphaContactAngle",
@@ -654,7 +670,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     }
     // Constraint patches always use the constraint condition.
     if (p.type == "empty") return std::make_unique<EmptyPatchField<T>>(ctx, patchi);
-    if (p.type == "wedge") return std::make_unique<WedgePatchField<T>>(ctx, patchi);
+    if (p.type == "wedge") {
+        if constexpr (std::is_same_v<T, SymmTensor> || std::is_same_v<T, SymmTensorGrad>) {
+            wrongRank<T>("wedge", p, "scalar, vector or tensor");
+        } else {
+            return std::make_unique<WedgePatchField<T>>(ctx, patchi);
+        }
+    }
     if (ctx.coupledPatch(patchi)) return std::make_unique<CoupledPatchField<T>>(ctx, patchi, p.type);
     if (t == "cyclic") {
         throw std::runtime_error("patch " + p.name + ": cyclic condition on a patch of type " + p.type +
@@ -673,7 +695,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::fixedValue, spec);
     }
     if (t == "uniformFixedValue") {
-        if constexpr (std::is_same_v<T, Tensor>) {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             // Fields built in code may give just a value.
@@ -683,21 +705,21 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         }
     }
     if (t == "codedFixedValue" || t == "codedMixed") {
-        if constexpr (std::is_same_v<T, Tensor>) {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<CodedPatchField<T>>(ctx, patchi, spec, t == "codedMixed");
         }
     }
     if (t == "mapped") {
-        if constexpr (std::is_same_v<T, Tensor>) {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<MappedPatchField<T>>(ctx, patchi, spec);
         }
     }
     if (t == "fixedMean") {
-        if constexpr (std::is_same_v<T, Tensor>) {
+        if constexpr (FieldTraits<T>::nComponents > 3) {
             wrongRank<T>(t, p, "scalar or vector");
         } else {
             return std::make_unique<FixedMeanPatchField<T>>(ctx, patchi, spec);
@@ -738,6 +760,16 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
                                                  "(chtMultiRegionSimpleFoam, chtMultiRegionFoam)");
         // As OpenFOAM's constructor without refValue: the value, zero
         // gradient, value fraction 1; the solver sets the coefficients.
+        if (spec.refValue.empty()) {
+            spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
+            spec.refGradient = {FieldTraits<T>::uniform(0)};
+            spec.valueFraction = {scalar(1)};
+        }
+        return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
+    if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature") {
+        // The incident radiation G of the P1 model: a mixed condition whose
+        // coefficients the radiation model sets (vela/solvers/radiation.hpp).
         if (spec.refValue.empty()) {
             spec.refValue = spec.value.empty() ? std::vector<T>(1, FieldTraits<T>::uniform(0)) : spec.value;
             spec.refGradient = {FieldTraits<T>::uniform(0)};
@@ -793,9 +825,10 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "surfaceNormalFixedValue")
             return std::make_unique<SurfaceNormalFixedValuePatchField>(ctx, patchi, spec);
         if (t == "freestreamVelocity") return std::make_unique<FreestreamVelocityPatchField>(ctx, patchi, spec);
+        if (t == "rotatingWallVelocity") return std::make_unique<RotatingWallVelocityPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity")
+            t == "freestreamVelocity" || t == "rotatingWallVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;
@@ -815,6 +848,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
 VELA_INSTANTIATE_PATCH(scalar)
 VELA_INSTANTIATE_PATCH(Vec3)
 VELA_INSTANTIATE_PATCH(Tensor)
+VELA_INSTANTIATE_PATCH(SymmTensor)
+VELA_INSTANTIATE_PATCH(SymmTensorGrad)
 #undef VELA_INSTANTIATE_PATCH
 
 }  // namespace vela::fv

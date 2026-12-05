@@ -92,8 +92,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
   oscillatingInletPeriodicAMI2D with the inlet block offset).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
-  Langtry-Menter (transition).
-- LES and hybrid: Smagorinsky, WALE, kEqn, DDES and IDDES (Spalart-Allmaras
+  Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
+- LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
   and k-omega SST based), with `pimpleFoam`.
 - Generalised Newtonian viscosity models.
 - `fvOptions`/`fvConstraints`: explicit porosity, actuator disk, rotor disk,
@@ -144,8 +144,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Next: MRF (needs a working reference: OpenFOAM v1912's
   interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
-- Mesh motion: solid-body and six-degree-of-freedom motion,
-  `displacementLaplacian`, adaptive mesh refinement, and ACMI patches.
+- Mesh motion: solid-body motion of `pimpleFoam` cases done (rotating,
+  linear and oscillating linear motion, sliding `cyclicAMI`); next
+  `displacementLaplacian`, more motion functions, six-degree-of-freedom
+  motion, moving meshes in the other solvers and Laplacian motion in
+  decomposed runs (solid-body motion runs decomposed),
+  adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
 
@@ -157,13 +161,16 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)); next radiation,
+  [heat-transfer.md](heat-transfer.md)), with P1 radiation; next fvDOM and
+  viewFactor radiation,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
   and fluid regions, their coupling (with contact-resistance layers) and
-  their fvOptions (heat sources, Joule heating) done; next the
-  `interRegion` fvOptions, decomposed runs, radiation.
+  their fvOptions (heat sources, Joule heating, `constantHeatTransfer`
+  between overlapping regions), decomposed runs and P1 radiation in fluid
+  regions done; next radiation in coupled walls and solids,
+  the other `interRegion` options.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver

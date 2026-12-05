@@ -5,12 +5,16 @@
 // timeInfo, as OpenFOAM v1912 (matched black-box, see
 // docs/function-objects.md).
 
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <ctime>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <ostream>
@@ -793,6 +797,32 @@ void Histogram::write() {
                << " \t" << fmtGeneral(count[k], P) << "\n";
     }
     f.os() << std::flush;
+}
+
+// ============================================================== systemCall
+
+SystemCall::SystemCall(Host& host, std::string name, const io::Dictionary& dict)
+    : FunctionObject(host, std::move(name), dict) {
+    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": systemCall in parallel runs");
+    dict.readIfPresent("executeCalls", executeCalls_);
+    dict.readIfPresent("writeCalls", writeCalls_);
+    dict.readIfPresent("endCalls", endCalls_);
+    if (::geteuid() == 0) {
+        host.log() << "--> FOAM Warning : \nSystem calls should not be executed by someone with administrator rights "
+                      "for security reasons.\n\n\n\n\n";
+        executeCalls_.clear();
+        writeCalls_.clear();
+        endCalls_.clear();
+    }
+}
+
+void SystemCall::run(const std::vector<std::string>& calls) const {
+    for (const std::string& c : calls) {
+        std::cout << std::flush;
+        host_.log() << std::flush;
+        // The exit status is ignored, as in OpenFOAM.
+        [[maybe_unused]] const int status = std::system(c.c_str());
+    }
 }
 
 // ============================================================== stabilityBlendingFactor

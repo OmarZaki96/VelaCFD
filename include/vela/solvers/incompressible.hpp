@@ -20,6 +20,7 @@
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/mrf.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -35,10 +36,18 @@ class FluidThermo;
 
 namespace vela::solvers {
 
+class LaplacianMotion;
+
 // OpenFOAM's Time: current time, step and write control.
 class RunTime {
 public:
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+    // A restart with adjustTimeStep: the time step and the previous one, as
+    // written in <time>/uniform/time.
+    void setRestartDeltaT(double dt, double dt0) {
+        dt_ = dt;
+        dt0_ = dt0;
+    }
 
     double value() const { return t_; }
     double deltaT() const { return dt_; }
@@ -226,6 +235,25 @@ public:
     int logPrecision() const;
     std::string num(double x) const;
 
+    // ---- moving mesh (pimpleFoam with a dynamicMeshDict) ----
+    // Reads constant/dynamicMeshDict (when setup_.movingMesh) and creates
+    // the mesh-face velocity Uf.
+    void createMeshMotion(double t0);
+    void setupMeshMotion();
+    // mesh.update() of the first outer corrector: moves the points to the
+    // current time, updates the geometry, the mesh fluxes and the moving
+    // walls, and with correctPhi makes phi the corrected absolute flux of
+    // Uf, then relative to the mesh motion.
+    void moveMesh(bool correctPhi, bool finalIter);
+    // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian.
+    void correctPhiAfterMotion();
+    // fvc::correctUf: Uf = interpolate(U) with its normal part from the
+    // (absolute) flux phi.
+    void correctUf();
+    // phi -= meshPhi (fvc::makeRelative) and its inverse.
+    void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
+    bool meshMoving() const { return motion_ != nullptr; }
+
 protected:
     // Set-up variants for solvers built on this class.
     struct Setup {
@@ -250,6 +278,9 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // The solver can move the mesh (constant/dynamicMeshDict with a
+        // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
+        bool movingMesh = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -288,6 +319,20 @@ protected:
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();
+
+    // ---- moving mesh (see the public methods) ----
+    std::unique_ptr<fv::MeshMotion> motion_;
+    std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
+    // Decomposed runs: the couplings of a (moved) mesh, processor and split
+    // AMI patches included, and the AMI halo of its split AMI weights.
+    std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
+    std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
+    long long motionTimeIndex_ = -1;     // time step of the last move
+    Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    Array<scalar> meshPhi_;              // swept volume / deltaT per face
+    std::vector<scalar> meshPhiHost_;
 
     class SolverServices;
     class FunctionObjectHost;
@@ -409,6 +454,9 @@ private:
 class PimpleSolver : public IncompressibleSolver {
 public:
     PimpleSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: whether the solver moves the mesh of a dynamicMeshDict
+    // (pimpleFoam does; icoFoam and nonNewtonianIcoFoam do not).
+    PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh);
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
     void step();

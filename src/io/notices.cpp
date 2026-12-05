@@ -301,7 +301,7 @@ std::string join(const std::vector<std::string>& v) {
 
 }  // namespace
 
-void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
+void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -326,10 +326,12 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control) {
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
-        if (type != "staticFvMesh" || orgMotion)
+        if (orgMotion || (type != "staticFvMesh" && !(movingMesh && type == "dynamicMotionSolverFvMesh")))
             refuse("dynamicMesh", "constant/dynamicMeshDict selects a moving or changing mesh (" +
-                                      (orgMotion ? std::string("mover/topoChanger") : type) +
-                                      "); dynamic meshes are not supported yet");
+                                      (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
+                                      (movingMesh || type != "dynamicMotionSolverFvMesh"
+                                           ? std::string("this kind of dynamic mesh is not supported yet")
+                                           : std::string("only pimpleFoam (velaPimple) moves meshes so far")));
     }
 
     const bool hasProcessors = fs::exists(c / "processor0");
