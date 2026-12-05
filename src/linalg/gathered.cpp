@@ -127,19 +127,15 @@ void GatheredSystem::build(const LduMatrix& A) {
             }
         }
     }
-    // Weighted couplings (AMI) are not mirrored: the two sides of a
-    // coupled face interpolate with different weights, so the gathered
-    // matrix keeps both triangles even when this process's is symmetric.
+    // Coupled entries are not mirrored exactly: AMI sides interpolate with
+    // different weights, and even a conformal cyclic's two sides compute
+    // their coefficient from their own geometry. So with couplings the
+    // gathered matrix keeps both triangles, each row as its process has it,
+    // even when the process's own matrix is symmetric.
     {
-        scalar weighted = 0;
-        const auto& rw = ad.hostRowWeights();
-        for (std::size_t i = 0; i < kind.size() && weighted == 0; ++i) {
-            if (kind[i] != 3) continue;
-            const label k = index[i];
-            if (weight[i] != 1 || (!rw.empty() && rw[static_cast<std::size_t>(k)] != 1)) weighted = 1;
-        }
-        dist::sumHook()(&weighted, 1);
-        lowerToo_ = asym_ || weighted > 0;
+        scalar coupled = std::count(kind.begin(), kind.end(), label(3)) > 0 ? 1 : 0;
+        dist::sumHook()(&coupled, 1);
+        lowerToo_ = asym_ || coupled > 0;
     }
     entryCounts_.clear();
     const std::vector<scalar> all = dist::gatherHook()(rc, &entryCounts_);
