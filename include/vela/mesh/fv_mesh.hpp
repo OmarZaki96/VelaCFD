@@ -136,7 +136,9 @@ public:
     const std::vector<label>& polyFaces() const { return polyFace_; }
 
 private:
-    void build(const PolyMesh& mesh);
+    // sameTopology: only the geometry (and coupling donors) changed since
+    // the last build, so the face and cell addressing stays as uploaded.
+    void build(const PolyMesh& mesh, bool sameTopology = false);
 
     label nCells_{0}, nFaces_{0}, nInternalFaces_{0};
     std::vector<Patch> patches_;
