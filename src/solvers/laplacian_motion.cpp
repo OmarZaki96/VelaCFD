@@ -95,6 +95,85 @@ struct PointConstraint {
     }
 };
 
+// A motion diffusivity (constant/dynamicMeshDict diffusivity entry):
+//   uniform | directional (dx dy dz) | inverseDistance (patches) |
+//   inverseVolume (patches) | quadratic <diffusivity> |
+//   exponential <alpha> <diffusivity>
+struct Diffusivity {
+    std::string type = "uniform";
+    Vec3 direction{1, 1, 1};
+    std::vector<std::string> patches;
+    double alpha = 0;
+    std::shared_ptr<Diffusivity> base;
+    std::string description() const {
+        if (type == "quadratic") return "quadratic " + base->description();
+        if (type == "exponential") return "exponential " + base->description();
+        return type;
+    }
+};
+
+Diffusivity parseDiffusivity(const io::TokenList& t, std::size_t& i, const std::string& where,
+                             const std::vector<Patch>& patches) {
+    if (i >= t.size() || t[i].type != io::Token::Type::Word) {
+        throw std::runtime_error(where + ": expected a diffusivity type");
+    }
+    Diffusivity d;
+    d.type = t[i++].text;
+    const auto isPunct = [&](char c) { return i < t.size() && t[i].isPunct(c); };
+    // A parenthesised list starting at t[i] (or nothing).
+    const auto list = [&]() {
+        std::vector<io::Token> out;
+        if (!isPunct('(')) return out;
+        ++i;
+        while (i < t.size() && !isPunct(')')) out.push_back(t[i++]);
+        if (!isPunct(')')) throw std::runtime_error(where + ": unterminated list");
+        ++i;
+        return out;
+    };
+    const auto number = [](const io::Token& k, double& x) {
+        if (k.type == io::Token::Type::Label)
+            x = static_cast<double>(k.labelValue);
+        else if (k.type == io::Token::Type::Scalar)
+            x = k.scalarValue;
+        else
+            return false;
+        return true;
+    };
+    if (d.type == "uniform") {
+    } else if (d.type == "directional") {
+        std::vector<double> v;
+        for (const io::Token& k : list()) {
+            double x = 0;
+            if (number(k, x)) v.push_back(x);
+        }
+        if (v.size() != 3) throw std::runtime_error(where + ": directional needs a vector, e.g. directional (1 200 0)");
+        d.direction = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
+    } else if (d.type == "inverseDistance" || d.type == "inverseVolume") {
+        for (const io::Token& k : list()) {
+            if (k.type == io::Token::Type::Word || k.type == io::Token::Type::String) d.patches.push_back(k.text);
+        }
+        for (const std::string& n : d.patches) {
+            bool found = false;
+            for (const Patch& p : patches) found = found || p.name == n;
+            if (!found) throw std::runtime_error(where + ": no patch " + n);
+        }
+    } else if (d.type == "quadratic") {
+        d.base = std::make_shared<Diffusivity>(parseDiffusivity(t, i, where, patches));
+    } else if (d.type == "exponential") {
+        if (i >= t.size() || !number(t[i], d.alpha)) {
+            throw std::runtime_error(where +
+                                     ": exponential needs a coefficient, e.g. exponential 0.5 inverseDistance (wall)");
+        }
+        ++i;
+        d.base = std::make_shared<Diffusivity>(parseDiffusivity(t, i, where, patches));
+    } else {
+        io::refuse("dynamicMesh", where + ": " + io::toString(t) +
+                                      " is not supported yet (uniform, directional, inverseDistance, inverseVolume, "
+                                      "quadratic and exponential are)");
+    }
+    return d;
+}
+
 // OpenFOAM's twoDPointCorrector (wedge: the first wedge patch; planar: the
 // first non-empty empty patch), set up on the initial mesh.
 class TwoDCorrector {
@@ -183,6 +262,7 @@ private:
     void updatePointBoundary(double t);
     // pg: the geometry in PolyMesh face numbering (computeGeometry(mesh)).
     void correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh, const MeshGeometry& pg) const;
+    std::vector<scalar> diffusivityValues(const Diffusivity& d, const PolyMesh& mesh, const MeshGeometry& pg) const;
     void interpolateToPoints(const PolyMesh& mesh, const MeshGeometry& pg);
     void constrainPoints(const PolyMesh& mesh, const MeshGeometry& pg);
 
@@ -201,10 +281,8 @@ private:
     std::vector<PointPatch> pointPatches_;
     std::vector<T> pointValues_;  // one per point
     std::unique_ptr<fv::VolField<T>> cellMotion_;
-    std::string diffusivityType_ = "uniform";
-    Vec3 diffusivityVector_{1, 1, 1};
-    std::vector<std::string> diffusivityPatches_;  // inverseDistance
-    std::vector<Vec3> points0_;                    // displacement: the initial points
+    Diffusivity diffusivity_;
+    std::vector<Vec3> points0_;  // displacement: the initial points
     TwoDCorrector twoD_;
 };
 
@@ -231,37 +309,13 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
     }
     const std::vector<Patch>& patches = mesh.patches;
 
-    // Diffusivity: "uniform" or "directional (dx dy dz)".
     if (const io::Entry* e = coeffs.findEntry("diffusivity")) {
         const io::TokenList& t = e->stream();
-        if (t.empty() || t[0].type != io::Token::Type::Word) {
-            throw std::runtime_error(coeffs.path() + "/diffusivity: expected a diffusivity type");
-        }
-        diffusivityType_ = t[0].text;
-        if (diffusivityType_ == "directional") {
-            std::vector<double> v;
-            for (std::size_t i = 1; i < t.size(); ++i) {
-                if (t[i].type == io::Token::Type::Label) v.push_back(static_cast<double>(t[i].labelValue));
-                if (t[i].type == io::Token::Type::Scalar) v.push_back(t[i].scalarValue);
-            }
-            if (v.size() != 3) {
-                throw std::runtime_error(coeffs.path() +
-                                         "/diffusivity: directional needs a vector, e.g. directional (1 200 0)");
-            }
-            diffusivityVector_ = Vec3{static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
-        } else if (diffusivityType_ == "inverseDistance") {
-            for (std::size_t i = 1; i < t.size(); ++i) {
-                if (t[i].type == io::Token::Type::Word || t[i].type == io::Token::Type::String)
-                    diffusivityPatches_.push_back(t[i].text);
-            }
-            for (const std::string& n : diffusivityPatches_) {
-                bool found = false;
-                for (const Patch& p : patches) found = found || p.name == n;
-                if (!found) throw std::runtime_error(coeffs.path() + "/diffusivity: no patch " + n);
-            }
-        } else if (diffusivityType_ != "uniform" || t.size() != 1) {
-            io::refuse("dynamicMesh", coeffs.path() + "/diffusivity: " + io::toString(t) +
-                                          " is not supported yet (uniform, directional and inverseDistance are)");
+        std::size_t i = 0;
+        diffusivity_ = parseDiffusivity(t, i, coeffs.path() + "/diffusivity", patches);
+        if (i != t.size()) {
+            throw std::runtime_error(coeffs.path() + "/diffusivity: unexpected " + io::toString(t) + " after " +
+                                     diffusivity_.description());
         }
     }
     for (const char* k : {"frozenPointsZone", "fvOptions"}) {
@@ -326,7 +380,7 @@ template <class T>
 std::string LaplacianMotionImpl<T>::description() const {
     std::string d = solverName_ + " (";
     if constexpr (!kVector) d += std::string(kCmptNames[cmpt_]) + ", ";
-    return d + "diffusivity " + diffusivityType_ + ")" + twoD_.description();
+    return d + "diffusivity " + diffusivity_.description() + ")" + twoD_.description();
 }
 
 template <class T>
@@ -340,48 +394,68 @@ void LaplacianMotionImpl<T>::updatePointBoundary(double t) {
 }
 
 template <class T>
-void LaplacianMotionImpl<T>::correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh,
-                                                const MeshGeometry& pg) const {
-    const MeshGeometry& g = ctx_.mesh().hostGeometry();
-    std::vector<scalar> v(static_cast<std::size_t>(ctx_.nFaces()), scalar(1));
-    if (diffusivityType_ == "inverseDistance") {
+std::vector<scalar> LaplacianMotionImpl<T>::diffusivityValues(const Diffusivity& d, const PolyMesh& mesh,
+                                                              const MeshGeometry& pg) const {
+    const label nIn = mesh.nInternalFaces();
+    const auto nF = static_cast<std::size_t>(mesh.nFaces());
+    std::vector<scalar> v(nF, scalar(1));
+    // Linear interpolation of a cell value to the internal faces.
+    const auto interpolate = [&](const std::vector<scalar>& cell, label f) {
+        const label o = mesh.owner[f], n = mesh.neighbour[f];
+        const Vec3 Sf = pg.faceAreas[f];
+        const scalar dO = std::abs(dot(Sf, pg.faceCentres[f] - pg.cellCentres[o]));
+        const scalar dN = std::abs(dot(Sf, pg.cellCentres[n] - pg.faceCentres[f]));
+        const scalar w = dN / (dO + dN);
+        return w * cell[o] + (1 - w) * cell[n];
+    };
+    if (d.type == "inverseDistance") {
         // 1/distance to the listed patches: the meshWave distance with
         // exact near-wall values (cells and boundary faces; the listed
         // patches' faces get SMALL), interpolated linearly to the internal
         // faces.
         PolyMesh m = mesh;
         for (Patch& p : m.patches) {
-            const bool sel =
-                std::find(diffusivityPatches_.begin(), diffusivityPatches_.end(), p.name) != diffusivityPatches_.end();
+            const bool sel = std::find(d.patches.begin(), d.patches.end(), p.name) != d.patches.end();
             if (sel)
                 p.type = "wall";
             else if (p.type == "wall")
                 p.type = "patch";
         }
         const models::WallDistance y = models::meshWaveWallDistance(m, pg, true);
-        const label nIn = mesh.nInternalFaces();
-        std::vector<scalar> pv(static_cast<std::size_t>(mesh.nFaces()), scalar(1));
         for (label f = 0; f < mesh.nFaces(); ++f) {
-            if (f < nIn) {
-                const label o = mesh.owner[f], n = mesh.neighbour[f];
-                const Vec3 Sf = pg.faceAreas[f];
-                const scalar dO = std::abs(dot(Sf, pg.faceCentres[f] - pg.cellCentres[o]));
-                const scalar dN = std::abs(dot(Sf, pg.cellCentres[n] - pg.faceCentres[f]));
-                const scalar w = dN / (dO + dN);
-                pv[f] = scalar(1) / (w * y.cells[o] + (1 - w) * y.cells[n]);
-            } else {
-                pv[f] = scalar(1) / y.boundary[f - nIn];
-            }
+            v[f] = scalar(1) / (f < nIn ? interpolate(y.cells, f) : y.boundary[f - nIn]);
         }
-        const std::vector<label>& pf = ctx_.mesh().polyFaces();
-        for (std::size_t f = 0; f < v.size(); ++f) v[f] = pv[static_cast<std::size_t>(pf[f])];
-    } else if (diffusivityType_ == "directional") {
-        const Vec3 d = diffusivityVector_;
-        for (std::size_t f = 0; f < v.size(); ++f) {
-            const Vec3 n = g.faceAreas[f] / mag(g.faceAreas[f]);
-            v[f] = dot(n, Vec3{d.x * n.x, d.y * n.y, d.z * n.z});
+    } else if (d.type == "inverseVolume") {
+        // 1/(cell volume), linearly interpolated; boundary faces take the
+        // adjacent cell's.
+        std::vector<scalar> iv(pg.cellVolumes.size());
+        for (std::size_t c = 0; c < iv.size(); ++c) iv[c] = pg.cellVolumes[c];
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            v[f] = scalar(1) / (f < nIn ? interpolate(iv, f) : iv[mesh.owner[f]]);
         }
+    } else if (d.type == "directional") {
+        const Vec3 dir = d.direction;
+        for (std::size_t f = 0; f < nF; ++f) {
+            const Vec3 n = pg.faceAreas[f] / mag(pg.faceAreas[f]);
+            v[f] = dot(n, Vec3{dir.x * n.x, dir.y * n.y, dir.z * n.z});
+        }
+    } else if (d.type == "quadratic") {
+        v = diffusivityValues(*d.base, mesh, pg);
+        for (scalar& x : v) x = x * x;
+    } else if (d.type == "exponential") {
+        v = diffusivityValues(*d.base, mesh, pg);
+        for (scalar& x : v) x = static_cast<scalar>(std::exp(-d.alpha / static_cast<double>(x)));
     }
+    return v;
+}
+
+template <class T>
+void LaplacianMotionImpl<T>::correctDiffusivity(fv::surfaceScalarField& gamma, const PolyMesh& mesh,
+                                                const MeshGeometry& pg) const {
+    const std::vector<scalar> pv = diffusivityValues(diffusivity_, mesh, pg);
+    const std::vector<label>& pf = ctx_.mesh().polyFaces();
+    std::vector<scalar> v(static_cast<std::size_t>(ctx_.nFaces()));
+    for (std::size_t f = 0; f < v.size(); ++f) v[f] = pv[static_cast<std::size_t>(pf[f])];
     gamma.values().assign(v);
 }
 
