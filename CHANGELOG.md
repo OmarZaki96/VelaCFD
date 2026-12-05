@@ -21,6 +21,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `slurry`, and laminar, `kEpsilon` or the new `buoyantKEpsilon` model.
   Validated against OpenFOAM v1912 on the dahl tutorial (nine variants,
   ~3e-10) in `tests/multiphase/drift_flux_openfoam_validation.sh`.
+- P1 thermal radiation in `buoyantSimpleFoam`, `buoyantPimpleFoam` and the
+  fluid regions of `chtMultiRegion(Simple)Foam` cases
+  (`constant/radiationProperties` with `constantAbsorptionEmission`,
+  `solverFreq`, `MarshakRadiation` and `MarshakRadiationFixedTemperature`
+  walls with emissivities from `boundaryRadiationProperties`; `G`, `qr`
+  and `a` written); `wallHeatFlux` subtracts `qr`. Validated against
+  OpenFOAM v1912 on the hotRadiationRoom tutorial (G to 4e-12) and a P1
+  hotRoom (transient, emission, fixed-temperature ceiling) in
+  `tests/heatTransfer/openfoam_validation.sh`, and a P1 fluid region in
+  `tests/cht/cht_validation.sh`. Other radiation models and radiation in
+  solid regions are refused by name.
+- Decomposed (`-parallel`) `chtMultiRegionSimpleFoam` and
+  `chtMultiRegionFoam` runs (`decomposePar -allRegions`): solid regions
+  with processor patches, coupled temperature patches that sample the
+  neighbour region across processors. Validated against OpenFOAM v1912's
+  decomposed runs on solid-only cases (2 and 3 processors), the hotRoom
+  air as a fluid region on 4 and the multiRegionHeater tutorial on 2.
+- `constantHeatTransfer` fvOptions in `chtMultiRegionSimpleFoam` and
+  `chtMultiRegionFoam` cases: heat exchanged between the cells of two
+  regions (solid or fluid) that overlap in space, mapped with exact
+  cell-volume weights (`interpolationMethod cellVolumeWeight`), explicit
+  or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
+  (steady and transient, ~1e-13) and a solid block inside a fluid region
+  (~4e-9) in `tests/cht/cht_validation.sh`.
 - LES model `dynamicKEqn` (dynamic one-equation model with locally computed
   Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
@@ -57,6 +81,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   directional and inverseDistance diffusivity; fixed, slip, wedge,
   symmetryPlane and empty point constraints), validated against OpenFOAM
   v1912 on movingCone with inverseDistance (to 5e-9).
+- Mesh-motion diffusivities `inverseVolume`, `quadratic` and `exponential`
+  (around any other diffusivity), validated against OpenFOAM v1912 on
+  movingCone (to 5e-9).
+- Solid-body moving meshes in decomposed (multi-process, multi-GPU)
+  `pimpleFoam` runs: processor patches and split `cyclicAMI` weights are
+  rebuilt after each move. Validated against OpenFOAM v1912's decomposed
+  runs on mixerVesselAMI2D (2 and 4 processes, 1e-11) and a translated
+  movingCone (2 and 3, 2e-8). A `solidBody` motion without `cellZone`
+  moves the whole mesh, as in OpenFOAM.
+- Restarting moving-mesh `pimpleFoam` runs (solidBody and the Laplacian
+  solvers) from a written time: points, `Uf` and the motion fields are
+  read back. Validated against v1912 restarts of movingCone (both Laplacian
+  solvers, to 5e-9) and mixerVesselAMI2D (to 1e-11).
 
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with
@@ -613,6 +650,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
+- Restarts with `adjustTimeStep` continue from the time step written in
+  `<time>/uniform/time`, as OpenFOAM does, instead of controlDict's
+  `deltaT`.
 - Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
   corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
   values before re-evaluating them, as OpenFOAM does, so a mapped patch
@@ -642,6 +682,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   evaluates the patch in its `updateCoeffs()`.
 - The pressure-equation flux correction is zero on `cyclicAMI` faces, as
   OpenFOAM's `ddtCouplingCoeff`.
+- Decomposed runs with a `fixedFluxPressure` patch that only some
+  processors hold (compressible, buoyant and incompressible pressure
+  equations): the processors exchanged halos a different number of times
+  and the run stopped with an MPI error. The pressure's boundary conditions
+  are now corrected once, on every processor.
+- fvOptions selected by `points` in decomposed runs could select a cell on
+  two processors (the point test used the face numbering of the FvMesh,
+  which differs from the polyMesh's next to processor patches).
+
 - `buoyantSimpleFoam`/`buoyantPimpleFoam` overwrote fixed-value `p_rgh`
   patches when forcing `p_rgh = p - rho g.h` at start-up; OpenFOAM keeps
   them. Open-outlet cases with gravity and a compressible gas were off by

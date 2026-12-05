@@ -178,7 +178,8 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     } else if (c.found("cellSet")) {
         io::refuse("dynamicMesh", c.path() + "/cellSet: select the moving cells with a cellZone");
     } else {
-        throw std::runtime_error(c.path() + ": solidBody needs a cellZone (or cellZone none)");
+        // Neither: the whole mesh (as cellZone none).
+        std::fill(cellIn.begin(), cellIn.end(), 1);
     }
     std::vector<char> pointIn(static_cast<std::size_t>(mesh.nPoints()), 0);
     for (label f = 0; f < mesh.nFaces(); ++f) {
