@@ -144,8 +144,11 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Next: MRF (needs a working reference: OpenFOAM v1912's
   interFoam diverges on its MRF tutorial).
 - Waves: wave inlet conditions and wave makers.
-- Mesh motion: solid-body and six-degree-of-freedom motion,
-  `displacementLaplacian`, adaptive mesh refinement, and ACMI patches.
+- Mesh motion: solid-body motion of `pimpleFoam` cases done (rotating,
+  linear and oscillating linear motion, sliding `cyclicAMI`); next
+  `displacementLaplacian`, more motion functions, six-degree-of-freedom
+  motion, moving meshes in the other solvers and in decomposed runs,
+  adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
 

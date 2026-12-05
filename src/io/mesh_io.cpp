@@ -337,6 +337,22 @@ void writeZones(const std::vector<Zone>& zones, const std::string& path, const c
 
 }  // namespace
 
+void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
+                 const WriteOptions& opts) {
+    std::error_code ec;
+    fs::create_directories(fs::path(dir), ec);
+    std::vector<double> xyz(points.size() * 3);
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        xyz[3 * i] = points[i].x;
+        xyz[3 * i + 1] = points[i].y;
+        xyz[3 * i + 2] = points[i].z;
+    }
+    std::string s = fileHeader("vectorField", location, "points", opts);
+    appendScalarList(s, xyz.data(), points.size(), 3, opts);
+    s += fileFooter();
+    writeFileContents((fs::path(dir) / "points").string(), s, opts.compress);
+}
+
 void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras) {
     const fs::path base(dir);
     std::error_code ec;
@@ -344,18 +360,7 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     const std::string loc = "constant/polyMesh";
     const std::string note = meshNote(mesh);
 
-    {
-        std::vector<double> xyz(mesh.points.size() * 3);
-        for (std::size_t i = 0; i < mesh.points.size(); ++i) {
-            xyz[3 * i] = mesh.points[i].x;
-            xyz[3 * i + 1] = mesh.points[i].y;
-            xyz[3 * i + 2] = mesh.points[i].z;
-        }
-        std::string s = fileHeader("vectorField", loc, "points", opts);
-        appendScalarList(s, xyz.data(), mesh.points.size(), 3, opts);
-        s += fileFooter();
-        writeFileContents((base / "points").string(), s, opts.compress);
-    }
+    writePoints(mesh.points, dir, loc, opts);
     if (opts.binary) {
         std::string s = fileHeader("faceCompactList", loc, "faces", opts);
         appendLabelList(s, mesh.faceOffsets.data(), mesh.faceOffsets.size(), opts);

@@ -20,6 +20,7 @@
 #include "vela/fv/fv_dicts.hpp"
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/fv/fv_options.hpp"
+#include "vela/fv/mesh_motion.hpp"
 #include "vela/fv/mrf.hpp"
 #include "vela/io/case.hpp"
 #include "vela/mesh/fv_mesh.hpp"
@@ -222,6 +223,24 @@ public:
     int logPrecision() const;
     std::string num(double x) const;
 
+    // ---- moving mesh (pimpleFoam with a dynamicMeshDict) ----
+    // Reads constant/dynamicMeshDict (when setup_.movingMesh) and creates
+    // the mesh-face velocity Uf.
+    void setupMeshMotion();
+    // mesh.update() of the first outer corrector: moves the points to the
+    // current time, updates the geometry, the mesh fluxes and the moving
+    // walls, and with correctPhi makes phi the corrected absolute flux of
+    // Uf, then relative to the mesh motion.
+    void moveMesh(bool correctPhi);
+    // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian.
+    void correctPhiAfterMotion();
+    // fvc::correctUf: Uf = interpolate(U) with its normal part from the
+    // (absolute) flux phi.
+    void correctUf();
+    // phi -= meshPhi (fvc::makeRelative) and its inverse.
+    void makeRelative(fv::surfaceScalarField& phi, scalar sign = 1);
+    bool meshMoving() const { return motion_ != nullptr; }
+
 protected:
     // Set-up variants for solvers built on this class.
     struct Setup {
@@ -246,6 +265,9 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // The solver can move the mesh (constant/dynamicMeshDict with a
+        // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
+        bool movingMesh = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -284,6 +306,15 @@ protected:
     // Creates and validates the momentum transport model (the compressible
     // solvers call it once their density exists).
     void createTurbulence();
+
+    // ---- moving mesh (see the public methods) ----
+    std::unique_ptr<fv::MeshMotion> motion_;
+    std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    std::vector<Vec3> stepStartPoints_;    // the points at the start of the time step
+    long long motionTimeIndex_ = -1;       // time step of the last move
+    Array<Vec3> Uf_, UfOld_;               // mesh-face velocity and its old time level
+    Array<scalar> meshPhi_;                // swept volume / deltaT per face
+    std::vector<scalar> meshPhiHost_;
 
     class SolverServices;
     class FunctionObjectHost;
@@ -405,6 +436,9 @@ private:
 class PimpleSolver : public IncompressibleSolver {
 public:
     PimpleSolver(const std::string& caseDir, std::ostream& log);
+    // movingMesh: whether the solver moves the mesh of a dynamicMeshDict
+    // (pimpleFoam does; icoFoam and nonNewtonianIcoFoam do not).
+    PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh);
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
     void step();

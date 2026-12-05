@@ -145,6 +145,8 @@ Notices& notices();
 // the answer if skipped (fvOptions/fvModels/fvConstraints, MRF, dynamic
 // meshes, decomposed-only cases); calls refuse() for those and records
 // notices for harmless ones (function objects, libs, ...).
-void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict);
+// movingMesh: the solver moves meshes (a dynamicMotionSolverFvMesh is then
+// checked by the motion itself, vela/fv/mesh_motion.hpp).
+void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false);
 
 }  // namespace vela::io

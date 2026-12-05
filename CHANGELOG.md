@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with PCG preconditioned by GAMG, which needs several times fewer
   V-cycles where the multicolour smoother converges slowly. Off by
   default; results then match OpenFOAM's GAMG as before.
+- Moving meshes in `pimpleFoam` cases: `dynamicMotionSolverFvMesh` with
+  the `solidBody` motion solver (`rotatingMotion`, `linearMotion`,
+  `oscillatingLinearMotion`; a `cellZone` or the whole mesh), with mesh
+  fluxes, `correctPhi`, `moveMeshOuterCorrectors`, `movingWallVelocity`
+  walls and `cyclicAMI` weights recomputed every step. Validated against
+  OpenFOAM v1912 on mixerVesselAMI2D (to 1e-10).
+
 - Turbulence (RAS and LES) in `compressibleInterFoam` cases: one
   compressible model on the mixture density, viscosity and `rhoPhi`, with
   `alphat` in the temperature equation; and in `multiphaseInterFoam` cases,
@@ -544,6 +551,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as OpenFOAM's `U = HbyA - rAU*fvc::grad(p)` (with the blending of
   `inletOutlet` and `pressureInletOutletVelocity`). A patch whose condition
   reads another patch evaluated after it saw that patch's previous values.
+- `cyclicAMI` weights on curved or tilted interfaces: the face overlaps are
+  now taken along the two faces' mean normal and measured on the face, as
+  OpenFOAM's faceAreaWeightAMI does (they were projected onto the source
+  face, which differs where the faces are not parallel). Planar interfaces
+  are unchanged.
+
 - `leastSquares` gradients use OpenFOAM v1912's face weights (|Sf|, the
   interpolation weight and the patch-normal boundary delta); they used
   plain 1/|d|^2 weights and differed from OpenFOAM on non-uniform meshes.

@@ -80,7 +80,8 @@ named error and exit code 2: `unsupported [fvOptions]` (option types or
 settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 `[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
 (unsupported MRF settings), `[dynamicMesh]` (a
-moving or changing mesh), `[decomposedCase]` (only `processor*`
+moving or changing mesh other than the solid-body motion of `pimpleFoam`
+cases, see [Moving meshes](#moving-meshes)), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
 `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
@@ -133,6 +134,46 @@ controlDict `deltaT`, `endTime`, `writeControl` (`timeStep`, `runTime`,
 Relaxation on the final PIMPLE outer iteration uses only `<name>Final`
 factors (regex keys and `default` included), so it is unrelaxed unless such
 a factor is given. This matches OpenFOAM v1912 and current OpenFOAM-dev.
+
+## Moving meshes
+
+`pimpleFoam` cases with a `constant/dynamicMeshDict` that selects
+`dynamicMotionSolverFvMesh` with the `solidBody` motion solver move their
+mesh (OpenFOAM v1912's pimpleFoam algorithm):
+
+```
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolver    solidBody;
+cellZone        rotor;          // or none: the whole mesh
+solidBodyMotionFunction  rotatingMotion;
+origin (0 0 0); axis (0 0 1); omega 6.2832;
+```
+
+Motion functions: `rotatingMotion` (constant `omega`), `linearMotion`
+(`velocity`) and `oscillatingLinearMotion` (`amplitude`, `omega`); the
+coefficients may sit in a `<function>Coeffs` sub-dictionary.
+
+Each time step, at the first outer corrector (every one with
+`moveMeshOuterCorrectors yes`), the points of the zone's cells are moved
+rigidly from their initial positions to those of the new time. The face
+and cell geometry, the `cyclicAMI` weights (on curved sliding interfaces
+too) and the matrix addressing are rebuilt, and each face's swept volume
+over the step gives the mesh flux `meshPhi`. With `correctPhi` (default on)
+the flux becomes that of the mesh-face velocity `Uf` through the moved
+faces, made divergence free by a `pcorr` Laplacian (solver settings
+`pcorr`), and then relative to the mesh motion. `ddt` uses the old cell
+volumes, the pressure equation's flux correction uses `Uf`'s old time level
+and, after each pressure correction, `Uf` takes its normal part from the new
+flux (`fvc::correctUf`). `movingWallVelocity` walls move with the mesh.
+The moved points are written to `<time>/polyMesh/points` and the mesh flux
+to `<time>/meshPhi`.
+
+Not yet: turbulence models on a moving mesh (laminar flow only so far),
+`displacementLaplacian` and the other mesh-motion solvers, other motion
+functions, time-varying `omega`, `backward` and `CrankNicolson`
+time schemes, MRF zones, `cyclicACMI` patches and decomposed runs on a moving
+mesh, restarting from a written `Uf`, and moving meshes in solvers other than
+`pimpleFoam` (each refused with `[dynamicMesh]`).
 
 ## Turbulence models
 
@@ -484,6 +525,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
+| mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations, a developed and non-uniform state. On a uniform field the
@@ -577,6 +619,7 @@ To see where the time goes, set `VELA_PROFILE`:
   both codes (the right-hand side is ~1e-18), so it differs between them.
 - fvOptions and MRF: see [fv-options.md](fv-options.md).
 - Not yet implemented: other turbulence models, LES,
-  moving meshes, decomposed (multi-GPU) cases. Function objects: see
+  mesh motion other than solid-body (see [Moving meshes](#moving-meshes)),
+  decomposed (multi-GPU) cases. Function objects: see
   [function-objects.md](function-objects.md). See the
   [roadmap](roadmap.md).

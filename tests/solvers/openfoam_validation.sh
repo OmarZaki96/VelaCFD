@@ -927,6 +927,31 @@ EOF
 cases+=("channelPeriodicAMI pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
 tolerance[channelPeriodicAMI]=1e-9
 
+# mixerVesselAMI2D: a rotor zone turning inside a stator (solidBody
+# rotatingMotion, dynamicMotionSolverFvMesh) with a sliding cyclicAMI
+# between them, laminar, at the tutorial's adjustable time step (maxCo 0.5)
+# to t = 0.1: the moved points, mesh fluxes (meshPhi), the AMI weights
+# recomputed every step on the curved interface, correctPhi's pcorr and the
+# moving rotor walls (movingWallVelocity). A second copy moves the mesh in
+# every outer corrector without correctPhi.
+mixerCase() {  # dst
+    local c=$1
+    newCase "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"
+    (cd "$c" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1) ||
+        { echo "mixerCase $c: mesh generation failed"; exit 1; }
+    tight "$c" p pFinal U UFinal '"pcorr.*"'
+    fd -entry endTime -set 0.1 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+}
+mixerCase "$WORK/mixerVesselAMI2D"
+cases+=("mixerVesselAMI2D pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2D]=1e-9
+mixerCase "$WORK/mixerVesselAMI2DOuter"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
+fd -entry PIMPLE/correctPhi -set no "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
+cases+=("mixerVesselAMI2DOuter pimpleFoam velaPimple 0.1 U p phi meshPhi")
+tolerance[mixerVesselAMI2DOuter]=1e-9
+
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
 # that the comparison runs on a developed, non-uniform flow: 10 steps.

@@ -107,6 +107,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_options.cpp
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
+  src/fv/mesh_motion.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
@@ -126,6 +127,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/simple.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
+  src/solvers/moving_mesh.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
