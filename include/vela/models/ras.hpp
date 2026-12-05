@@ -329,12 +329,14 @@ class KOmegaSSTSAS : public KOmegaSST {
 public:
     KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTSAS"; }
-    bool supportsMeshMotion() const override { return false; }
+    // The LES delta follows the mesh (OpenFOAM's LESdelta on a changing mesh).
+    void meshMoved() override;
     bool omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,
                           Array<scalar>& out) const override;
 
 private:
     scalar Cs_ = 0.11, kappa_ = 0.41, zeta2_ = 3.51, sigmaPhi_ = scalar(2.0 / 3.0), C_ = 2;
+    io::Dictionary coeffs_;  // the delta entries
     Array<scalar> delta_;
 };
 
@@ -362,7 +364,6 @@ class KOmegaSSTLM : public KOmegaSST {
 public:
     KOmegaSSTLM(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTLM"; }
-    bool supportsMeshMotion() const override { return false; }
     void correct(bool finalIter) override;
     void storeOldTimes() override;
     std::vector<io::FieldData> writeData() const override;
@@ -416,7 +417,6 @@ class V2f : public KEpsilon {
 public:
     V2f(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "v2f"; }
-    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -453,7 +453,6 @@ class KEpsilonPhitF : public KEpsilon {
 public:
     KEpsilonPhitF(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kEpsilonPhitF"; }
-    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -488,7 +487,6 @@ class LaunderSharmaKE : public KEpsilon {
 public:
     LaunderSharmaKE(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "LaunderSharmaKE"; }
-    bool supportsMeshMotion() const override { return false; }
     void validate() override;
     void correct(bool finalIter) override;
 
@@ -507,6 +505,9 @@ class SpalartAllmaras : public EddyViscosity {
 public:
     SpalartAllmaras(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "SpalartAllmaras"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The wall distance follows the mesh.
+    void meshMoved() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -592,6 +593,9 @@ class LRR : public ReynoldsStress {
 public:
     LRR(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return ssg_ ? "SSG" : "LRR"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The wall distance and normals of the wall reflection follow the mesh.
+    void meshMoved() override;
     void validate() override { correctNut(); }
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -629,8 +633,8 @@ protected:
     io::FieldData epsData_;
     fv::volScalarField epsilon_;
     std::vector<label> epsWallPatches_;
-    Array<scalar> yWall_;     // wall distance of the cells (wall reflection)
-    Array<Vec3> nWall_;       // nearest-wall normal of the cells (wall reflection)
+    Array<scalar> yWall_;      // wall distance of the cells (wall reflection)
+    Array<Vec3> nWall_;        // nearest-wall normal of the cells (wall reflection)
     Array<label> nWallFaces_;  // wall faces of each cell
 
 private:
