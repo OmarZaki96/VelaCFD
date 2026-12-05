@@ -121,7 +121,7 @@ damBreak() { tutorialCase damBreak/damBreak "$@"; }
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A tolerance=() extraFields=() aliased=()
+declare -A tolerance=() extraFields=() aliased=() refined=()
 
 c="$WORK/damBreak"
 damBreak "$c" 0.05 0.001 no 0.05
@@ -405,6 +405,39 @@ fd -entry boundaryField/walls -set \
     "$c/0/alpha.water"
 cases+=("capillaryRiseDynamic 0.0003")
 
+# Adaptive mesh refinement: the v1912 damBreakWithObstacle tutorial
+# (dynamicRefineFvMesh on alpha.water, two levels, one buffer layer, the
+# obstacle cut out with topoSet and subsetMesh) on a 16^3 mesh with a fixed
+# step, 50 steps that refine and, from t = 0.084, also unrefine (4032 to
+# ~21000 cells). The codes number new cells and faces differently, so the
+# fields are compared cell by cell matched by position (compare_refined.py);
+# rAU and the dumpLevel cellLevel field are written as OpenFOAM does.
+c="$WORK/damBreakWithObstacle"
+rm -rf "$c" && cp -r "$TUT/multiphase/interFoam/laminar/damBreakWithObstacle" "$c" && chmod -R u+w "$c"
+rm -rf "$c/0" && cp -r "$c/0.orig" "$c/0" && rm -f "$c"/0/k "$c"/0/nut "$c"/0/omega
+sed -i 's/(32 32 32)/(16 16 16)/' "$c/system/blockMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh -overwrite c0 -patch walls > log.subsetMesh 2>&1 &&
+    cp 0/alpha.water.orig 0/alpha.water && setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+rm -rf "$c/constant/polyMesh/sets" "$c/0/alpha.water.orig"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry deltaT -set 0.002 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set runTime "$c/system/controlDict"
+fd -entry writeInterval -set 0.1 "$c/system/controlDict"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry solvers/p_rgh -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }' "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }' "$c/system/fvSolution"
+fd -entry 'solvers/"pcorr.*"/tolerance' -set 1e-13 "$c/system/fvSolution"
+# p_rgh has a fixed level (the atmosphere): OpenFOAM does not read these either.
+fd -entry PIMPLE/pRefPoint -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("damBreakWithObstacle 0.1")
+refined[damBreakWithObstacle]=1
+tolerance[damBreakWithObstacle]=1e-8
+extraFields[damBreakWithObstacle]="Uf rAU cellLevel"
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
 fail=0
@@ -413,6 +446,15 @@ vela() {  # case-dir log-file
         OMP_NUM_THREADS=4 "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
     else
         "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    fi
+}
+cmpFields() {  # vela-time-dir reference-time-dir tolerance fields... (case: $name)
+    if [ -n "${refined[$name]:-}" ]; then
+        local a=$1 b=$2 tol=$3
+        shift 3
+        python3 "$HERE/../solvers/compare_refined.py" "${a%/*}" "${a##*/}" "${b%/*}" "${b##*/}" "$tol" "$@"
+    else
+        python3 "$COMPARE" "$@"
     fi
 }
 # The Debian v1912 build's reconstruct defect hits every odd or every even
@@ -435,7 +477,7 @@ for entry in "${cases[@]}"; do
         for aliasMode in odd even; do
             rm -rf "$v" && cp -r "${v}_pristine" "$v"
             VELA_EMULATE_V1912_ALIASING=$aliasMode vela "$v" "$v/log.vela" || break
-            python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > /dev/null && break
+            cmpFields "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > /dev/null && break
         done
         export VELA_EMULATE_V1912_ALIASING=$aliasMode
         echo "== $name: VELA_EMULATE_V1912_ALIASING=$aliasMode"
@@ -444,7 +486,7 @@ for entry in "${cases[@]}"; do
     fi
     grep -q "^VelaCFD .* vela (interFoam)" "$v/log.vela" || { echo "$name: vela did not run interFoam"; fail=1; }
     echo "== $name (t = $t)"
-    python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} || fail=1
+    cmpFields "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.interFoam" || true)
     if [ "$a" = "$b" ]; then
@@ -455,7 +497,7 @@ for entry in "${cases[@]}"; do
     # Must-fail control: water viscosity x 1.001.
     python3 "$HERE/perturb_phase.py" "${v}_control" water nu 1.001 > /dev/null
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
+    if cmpFields "${v}_control/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see nu.water x 1.001"
         cat "${v}_control/compare.txt"; fail=1
     else

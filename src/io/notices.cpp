@@ -130,16 +130,15 @@ void Notices::approximated(const Dictionary& d, const std::string& key, const st
 // ---- unread keywords ------------------------------------------------------------------
 
 namespace {
-// Entries of `to` looked up in `from` (the same file read before) count as
-// read: a file read again (the controlDict of every region, a reloaded
-// dictionary) keeps what the first copy's readers looked up.
+// Entries of `from` that were used mark the same entries of `to` used (a
+// re-read file keeps what was read from the earlier copy: a rebuilt solver).
 void carryUsed(const Dictionary& from, const Dictionary& to) {
     for (const Entry* e : from.entries()) {
         if (!e->used()) continue;
-        const Entry* n = to.findEntry(e->keyword(), false, false);
-        if (!n) continue;
-        n->markUsed();
-        if (e->isDict() && n->isDict()) carryUsed(e->dict(), n->dict());
+        const Entry* t = to.findEntry(e->keyword(), false, false);
+        if (!t) continue;
+        t->markUsed();
+        if (e->isDict() && t->isDict()) carryUsed(e->dict(), t->dict());
     }
 }
 }  // namespace
@@ -317,7 +316,7 @@ std::string join(const std::vector<std::string>& v) {
 
 }  // namespace
 
-void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh) {
+void checkCaseSupport(const std::string& caseDir, const Dictionary& control, bool movingMesh, bool refiningMesh) {
     ParseOptions po;
     po.caseDir = caseDir;
     const fs::path c(caseDir);
@@ -342,11 +341,15 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
-        if (orgMotion || (type != "staticFvMesh" && !(movingMesh && type == "dynamicMotionSolverFvMesh")))
+        const bool supported = (movingMesh && type == "dynamicMotionSolverFvMesh") ||
+                               (refiningMesh && type == "dynamicRefineFvMesh");
+        if (orgMotion || (type != "staticFvMesh" && !supported))
             refuse("dynamicMesh",
                    "constant/dynamicMeshDict selects a moving or changing mesh (" +
                        (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
-                       (movingMesh || type != "dynamicMotionSolverFvMesh"
+                       (type == "dynamicRefineFvMesh"
+                            ? std::string("only pimpleFoam and interFoam refine meshes so far")
+                        : movingMesh || type != "dynamicMotionSolverFvMesh"
                             ? std::string("this kind of dynamic mesh is not supported yet")
                             : std::string("only pimpleFoam, interFoam and rhoPimpleFoam move meshes so far")));
     }

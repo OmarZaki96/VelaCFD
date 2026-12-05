@@ -139,6 +139,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
 - Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
   `interPhaseChangeFoam` and `multiphaseInterFoam`.
+- Done: `driftFluxFoam` cases (settling of a dispersed phase: simple and
+  general relative velocity, plastic, BinghamPlastic and slurry mixture
+  viscosity, kEpsilon and buoyantKEpsilon), validated against OpenFOAM on
+  the dahl tutorial.
+- Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
+  against OpenFOAM on the lockExchange tutorial.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's

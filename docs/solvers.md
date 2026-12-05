@@ -10,7 +10,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaSimple` | `simpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`) | `SIMPLE` |
 | `velaPimple` | `pimpleFoam`, `pisoFoam` | transient PIMPLE; PISO with `nOuterCorrectors 1` | `PIMPLE` (or `PISO`) |
 | `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
-| `vela` | `reactingFoam` | multi-species compressible flow (janaf/sutherland mixtures, chemistry off), PIMPLE; see [combustion.md](combustion.md) | `PIMPLE` |
+| `vela` | `reactingFoam` | multi-species compressible flow with finite-rate chemistry (janaf/sutherland mixtures, Arrhenius / third-body / fall-off reactions, EulerImplicit and ODE solvers), PIMPLE; see [combustion.md](combustion.md) | `PIMPLE` |
+| `vela` | `rhoReactingFoam` | reactingFoam with `heRhoThermo` and rhoPimpleFoam's pressure corrector; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
@@ -20,6 +21,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
+| `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
+| `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
@@ -36,7 +39,7 @@ solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
 `pisoFoam` with `velaPimple`'s, `icoFoam` and `nonNewtonianIcoFoam` with
 their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPimpleFoam` and
 `rhoCentralFoam` with the compressible solvers
-([compressible.md](compressible.md)), `reactingFoam` with the
+([compressible.md](compressible.md)), `reactingFoam` and `rhoReactingFoam` with the
 multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` with the
 compressible two-phase solver
 ([multiphase.md](multiphase.md#compressibleinterfoam-cases)),
@@ -85,7 +88,7 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 `[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
 (unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh other than the solid-body and Laplacian motions of
-`pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs), `[decomposedCase]` (only `processor*`
+`pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs; and the adaptive refinement of [Adaptive mesh refinement](#adaptive-mesh-refinement)), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
 `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
@@ -116,7 +119,8 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
 2. `phiHbyA = flux(HbyA)`, plus `interpolate(rAU)*ddtCorr(U, phi)` for
    transient runs (Euler and backward forms, with OpenFOAM's
    `ddtCouplingCoeff`, zero on fixed-value patches).
-3. `adjustPhi` when p has no fixed level.
+3. `adjustPhi` when p has no fixed level (outflow through `inletOutlet`
+   patches is adjustable, as OpenFOAM's).
 4. SIMPLEC: `rAtU = 1/(1/rAU - H1)` (PIMPLE limits it to `0.1/rAU`), with the
    matching `phiHbyA` and `HbyA` corrections.
 5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`.
@@ -267,11 +271,60 @@ time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 
+## Adaptive mesh refinement
+
+`pimpleFoam` and `interFoam` cases with a `constant/dynamicMeshDict` that
+selects `dynamicRefineFvMesh` refine and unrefine hexahedral cells as
+OpenFOAM v1912 does:
+
+```
+dynamicFvMesh   dynamicRefineFvMesh;
+dynamicRefineFvMeshCoeffs
+{
+    refineInterval  1;
+    field           alpha.water;
+    lowerRefineLevel 0.001;
+    upperRefineLevel 0.999;
+    unrefineLevel   10;
+    nBufferLayers   1;
+    maxRefinement   2;
+    maxCells        200000;
+    correctFluxes   ((phi none) (nHatf none) (rhoPhi none) (alphaPhi0.water none) (ghf none));
+    dumpLevel       true;
+}
+```
+
+The mesh changes at the start of every `refineInterval`-th step. A cell is
+refined when one of its points lies strictly between `lowerRefineLevel` and
+`upperRefineLevel` (point values are the plain mean of the point's cells),
+its level is below `maxRefinement`, and the mesh stays 2:1 balanced across
+faces; `nBufferLayers` layers of neighbours follow. Split points whose
+cells all lie below `unrefineLevel` (and none was just refined) merge back.
+The new cells copy their parent's values, sub-faces their parent face's
+value, and merged cells take the volume-weighted mean of their children;
+fluxes on new internal faces are interpolated as OpenFOAM does, and
+`correctPhi` then makes the flux conservative. The solver is rebuilt on
+each new mesh and carries on with the same time step, run state and
+starting-mesh constants (the `pRefPoint` cell, interFoam's `deltaN`).
+
+The mesh is written to `<time>/polyMesh` with `cellLevel`, `pointLevel`,
+`level0Edge` and `refinementHistory`, and with `dumpLevel` a `cellLevel`
+field. VelaCFD numbers new cells, faces and points differently from
+OpenFOAM; the geometry is the same. `tests/solvers/compare_refined.py`
+compares two such runs by cell and face position.
+
+Not yet (refused with `[dynamicMesh]`): 2-D meshes (v1912 refines `empty`
+and `wedge` meshes in 3-D), coupled patches, mesh zones, decomposed runs,
+`correctFluxes` with a velocity field other than `none`, interFoam with
+`correctPhi no`, turbulence models (laminar only so far), restarts from a
+refined mesh, function objects, and refinement in solvers other than
+`pimpleFoam` and `interFoam`.
+
 ## Turbulence models
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
+kEpsilon, buoyantKEpsilon (driftFluxFoam), RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, or the Reynolds-stress models
 LRR and SSG; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
@@ -361,6 +414,14 @@ sigmaEps 1.3, sigmaPhit 1.
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**buoyantKEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
+`buoyantKEpsilon`, for solvers with a density field (driftFluxFoam): the
+kEpsilon equations with the buoyancy coefficient Gcoef = Cg Cmu k (g &
+grad(rho))/(epsilon + epsilonMin) as an implicit-or-explicit source
+(`SuSp`), -Gcoef in the k equation and -C1 tanh(|v|/|u|) Gcoef in the
+epsilon equation, v the velocity along gravity and u the rest. Cg defaults to
+1 (the dahl tutorial sets 0.85); the other coefficients are kEpsilon's.
 
 **kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
 `kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =
@@ -583,6 +644,62 @@ v1912 build's aliased `tensor & tmp<vector>` product (see nonNewtonianIcoFoam)
 changes the odd porous cells there; Vela computes the correct product
 otherwise.
 
+## Single rotating frame: SRFSimpleFoam and SRFPimpleFoam
+
+The solved velocity is `Urel`, relative to the frame of
+`constant/SRFProperties` (`SRFModel rpm`, `origin`, `axis`,
+`rpmCoeffs/rpm`; omega = axis 2 pi rpm/60). The momentum equation adds the
+Coriolis and centrifugal forces, `2 omega ^ Urel + omega ^ (omega ^ (C -
+origin))`, and its scheme names use `Urel` (`div(phi,Urel)`,
+`div((nuEff*dev2(T(grad(Urel)))))`, ...). The absolute velocity `U = Urel +
+omega ^ r` (r measured from the axis) is updated after each pressure
+correction and written; the turbulence model sees `U`. As OpenFOAM v1912's
+solvers, `HbyA` is a copy of `Urel` with its boundary conditions (no
+`constrainHbyA`), SRFPimpleFoam always solves the momentum predictor, and
+SRFSimpleFoam supports SIMPLEC (`consistent`). MRF zones and fvOptions are
+not combined with SRF.
+
+Boundary conditions:
+
+- `SRFVelocity`: `inletValue`, minus the frame velocity at the face centres
+  unless `relative yes`. Until its first update the patch holds the file's
+  `value`, which the initial flux and turbulence fields see (as OpenFOAM).
+- `SRFFreestreamVelocity`: an inletOutlet condition with refValue `UInf`
+  (rotated by omega t in transient runs) minus the frame velocity, and
+  valueFraction `1 - pos0(refValue & Sf)`.
+- `SRFWallVelocity`: minus the frame velocity at the face centres, without
+  its component normal to the face.
+
+Validation: the mixer tutorial (SRFSimpleFoam, cyclic 60-degree sector, 5000
+rpm, kOmegaSST, SIMPLEC) matches v1912 to 1e-11 after 20 iterations; the
+rotor2D tutorial (SRFPimpleFoam, 60 rpm, k-epsilon, SRFFreestreamVelocity)
+to 2e-12 after 20 steps.
+
+## adjointShapeOptimizationFoam
+
+As OpenFOAM v1912's solver, each SIMPLE iteration
+
+1. relaxes the porosity towards the sensitivity: `alpha += r (min(max(alpha +
+   lambda (Ua & U), 0), alphaMax) - alpha)` with `r` the field relaxation
+   factor of `alpha`, and `alpha = 0` in the cells next to the patch
+   `inlet`;
+2. runs the primal SIMPLE corrector with the blockage `Sp(alpha, U)` (the
+   predictor is always solved, no SIMPLEC);
+3. runs the adjoint corrector on `Ua`, `pa` and `phia`: `div(-phi,Ua) -
+   (grad(Ua) & U) + divDevReff(Ua) + Sp(alpha, Ua) == -grad(pa)` (the
+   transposed convection is zero next to `inlet`), with `HbyAa` a copy of
+   `Ua` and its own `pa` relaxation;
+4. corrects the turbulence model (on `U`).
+
+`lambda` and `alphaMax` come from `transportProperties`; `alpha` is read
+from the start time if present, else `lambda max(Ua & U, 0)`. The outlet
+conditions `adjointOutletPressure` (`(phia/|Sf| - 1) phi/|Sf| + U & Ua`) and
+`adjointOutletVelocity` (`phia Sf/|Sf|^2 + (U - n |n & U|)/(|n & U| +
+SMALL)`) are supported. A `pa` that needs a reference level is refused.
+
+Validation: the pitzDaily tutorial (k-epsilon) matches v1912 to 2e-10 after
+10 iterations.
+
 ## nonNewtonianIcoFoam
 
 As OpenFOAM v1912's solver: each time step updates the viscosity of
@@ -689,6 +806,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
+| cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

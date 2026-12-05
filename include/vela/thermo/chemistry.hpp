@@ -1,0 +1,148 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Finite-rate chemistry (OpenFOAM v1912 StandardChemistryModel with the
+// laminar combustion model): per cell, the molar concentrations c = rho Y/W
+// are integrated over the time step with a chemistry solver, and the
+// reaction rates are RR_i = (c_i - c0_i) W_i / deltaT. The heat release is
+// Qdot = -sum_i Hc_i RR_i (Hc: the enthalpy of formation per unit mass).
+//
+// Reactions: (ir)reversible Arrhenius, third-body Arrhenius and
+// Lindemann / Troe fall-off rates; the reverse rate is kf/Kc with Kc from
+// the janaf Gibbs energy of the reaction. Solvers: EulerImplicit
+// (linearised implicit Euler sub-steps with OpenFOAM's time-step estimate)
+// and ode (seulex or Rosenbrock34 on the concentrations, the temperature
+// and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
+// with its work arrays in a global scratch buffer.
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/core/memory.hpp"
+#include "vela/io/case.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
+
+namespace vela::fv {
+class FvContext;
+}
+
+namespace vela::thermo {
+
+// Limit of the species on one side of a reaction.
+constexpr int kMaxReactionTerms = 6;
+
+struct ReactionTerm {
+    int index = -1;
+    scalar stoich = 1;
+    scalar exponent = 1;
+};
+
+struct ArrheniusCoeffs {
+    scalar A = 0, beta = 0, Ta = 0;
+};
+
+// One reaction: lhs = rhs. Forward rate: Arrhenius k (A T^beta
+// exp(-Ta/T)); thirdBody: M k with M = sum_i eff_i c_i; fall-off: kInf
+// Pr/(1 + Pr) F with Pr = k0 M/kInf (k = kInf). Reversible reactions have
+// kr = kf/max(Kc, 1e-6), Kc from the reaction thermo (rhs minus lhs,
+// OpenFOAM's specie/janaf operator==).
+struct ReactionData {
+    enum Rate : int { Arrhenius = 0, ThirdBody = 1, Lindemann = 2, Troe = 3 };
+    int nl = 0, nr = 0;
+    ReactionTerm lhs[kMaxReactionTerms];
+    ReactionTerm rhs[kMaxReactionTerms];
+    int rate = Arrhenius;
+    int reversible = 0;
+    int eff = -1;  // offset of the third-body efficiencies (nSpecie values)
+    ArrheniusCoeffs k, k0;
+    scalar alpha = 0, Tsss = 0, Ts = 0, Tss = 0;  // Troe
+    // Reaction thermo: mass Y, molecular weight W, janaf coefficients.
+    scalar Y = 0, W = 0, Tcommon = 0;
+    scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
+    scalar hi[7] = {0, 0, 0, 0, 0, 0, 0};
+};
+
+// The parsed mechanism: the reactions and the third-body efficiencies.
+struct Mechanism {
+    std::vector<ReactionData> reactions;
+    std::vector<scalar> efficiencies;
+};
+
+// constant/chemistryProperties.
+struct ChemistrySettings {
+    bool on = false;
+    // combustionProperties: laminar, PaSR or EDC ("" with no combustion).
+    std::string combustionModel;
+    scalar Cmix = 0;  // PaSR
+    // EDC: version index (v1981, v1996, v2005, v2016) and coefficients.
+    int edcVersion = 2;
+    scalar C1 = 0, C2 = 0, Cgamma = 0, Ctau = 0, exp1 = 0, exp2 = 0;
+    std::string solver;     // EulerImplicit or ode
+    std::string odeSolver;  // ode: seulex or Rosenbrock34
+    scalar deltaTChemIni = 0;
+    scalar deltaTChemMax = scalar(1e15);  // OpenFOAM GREAT
+    scalar Treact = 0;
+    // EulerImplicit
+    scalar cTauChem = 1;
+    bool eqRateLimiter = false;
+    // ode (odeCoeffs)
+    scalar absTol = scalar(1e-15), relTol = scalar(1e-4);
+    int maxSteps = 10000;
+    scalar safeScale = scalar(0.9), alphaInc = scalar(0.2), alphaDec = scalar(0.25), minScale = scalar(0.2),
+           maxScale = 10;
+};
+
+// Reads constant/chemistryProperties and combustionProperties; refuses
+// what is not implemented. on = false when the chemistry is off or the
+// combustion model is none or inactive.
+ChemistrySettings readChemistrySettings(const io::Case& c);
+
+// Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
+// against the species and their thermo; refuses unsupported reaction types.
+Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
+                        const std::vector<ThermoProperties>& thermo);
+
+class Chemistry {
+public:
+    Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings);
+
+    // Integrates the chemistry over deltaT in every cell (OpenFOAM
+    // StandardChemistryModel::solve): rho = psi p, T, p and Y from the
+    // thermo. Fills the reaction rates.
+    void solve(scalar deltaT);
+    // The same with a time span per cell (EDC: the residence time of the
+    // fine structures).
+    void solve(const scalar* deltaTCells);
+    // Chemical time scale per cell (StandardChemistryModel::tc): nReaction
+    // sum(c) / sum over reactions and products of stoich pf cf; SMALL
+    // without chemistry.
+    void tc(scalar* out) const;
+    bool on() const { return settings_.on; }
+    // Reaction rate of specie i [kg/m^3/s], one value per cell.
+    const scalar* RR(label i) const { return RR_.data() + static_cast<std::size_t>(i) * nCells_; }
+    // Qdot = -sum_i Hc_i RR_i [W/m^3], per cell.
+    void Qdot(scalar* out) const;
+    label nReactions() const { return static_cast<label>(reactions_.size()); }
+
+    // Public because it holds device lambdas (nvcc rejects extended
+    // lambdas in private member functions).
+    void solveImpl(scalar deltaT, const scalar* deltaTCells);
+
+private:
+    const FluidThermo& thermo_;
+    ChemistrySettings settings_;
+    label nCells_ = 0;
+    int nSpecie_ = 0;
+    Array<ReactionData> reactions_;
+    Array<scalar> efficiencies_;
+    Array<scalar> deltaTChem_;
+    Array<scalar> work_;
+    Array<int> iwork_;
+    Array<int> failed_;
+    Array<scalar> RR_;
+    Array<scalar> Hc_;
+};
+
+}  // namespace vela::thermo

@@ -53,6 +53,9 @@ public:
     // Two-phase (interFoam) solvers: the mixture's laminar kinematic
     // viscosity field, which the (incompressible) model uses as its nu.
     virtual const fv::volScalarField* laminarNu() const { return nullptr; }
+    // Gravity (constant/g of the p_rgh solvers; zero when not read), for
+    // buoyantKEpsilon.
+    virtual Vec3 gravity() const { return Vec3{}; }
     // Moving meshes: the mesh flux (device, one value per face), which makes
     // the relative flux phi absolute (OpenFOAM fvc::absolute); null for a
     // static mesh.
@@ -84,6 +87,9 @@ public:
     virtual const fv::volScalarField& nuEff() const = 0;
     // Called once after construction (OpenFOAM turbulence->validate()).
     virtual void validate() {}
+    // validate() for a model rebuilt on a refined mesh from mapped fields:
+    // OpenFOAM validates once, on the starting mesh, and maps nut after.
+    virtual void validateMapped() { validate(); }
     // Update the model (solve transport equations) after the pressure
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.

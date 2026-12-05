@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/core/memory.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -554,6 +555,18 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
     wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+}
+
+void EddyViscosity::validateMapped() {
+    const std::size_t ni = nut_.internal().size(), nb = nut_.boundary().size();
+    Array<scalar> cells(static_cast<label>(ni)), faces(static_cast<label>(nb));
+    mem::copyBackendToBackend(cells.data(), nut_.internal().data(), sizeof(scalar) * ni);
+    mem::copyBackendToBackend(faces.data(), nut_.boundary().data(), sizeof(scalar) * nb);
+    validate();
+    mem::copyBackendToBackend(nut_.internal().data(), cells.data(), sizeof(scalar) * ni);
+    mem::copyBackendToBackend(nut_.boundary().data(), faces.data(), sizeof(scalar) * nb);
+    fixNutPatchValues();
+    updateNuEff();
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
