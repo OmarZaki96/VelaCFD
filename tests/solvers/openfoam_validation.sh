@@ -755,6 +755,42 @@ fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpa/constant/porosityPr
 fd -entry porosity1/f -set "(20 10 5)" "$cpa/constant/porosityProperties"
 cases+=("angledDuctPorousImplicitAligned porousSimpleFoam vela 10 U p phi k epsilon nut")
 
+# laplacianFoam flange tutorial (ANSYS tetrahedral mesh, 2 non-orthogonal
+# correctors), 20 steps; DT from transportProperties. The write-time fields
+# gradTx, gradTy, gradTz and flux are compared too.
+clap="$WORK/flangeLaplacian"
+newCase "$TUT/basic/laplacianFoam/flange" "$clap"
+(cd "$clap" && ansysToFoam flange.ans -scale 0.001 > log.ansysToFoam 2>&1)
+tight "$clap" T
+fd -entry endTime -set 0.1 "$clap/system/controlDict"
+fd -entry writeInterval -set 0.05 "$clap/system/controlDict"
+cases+=("flangeLaplacian laplacianFoam vela 0.1 T DT gradTx gradTy gradTz flux")
+# The same with a non-uniform DT field (0/DT, read in place of
+# transportProperties).
+clap2="$WORK/flangeLaplacianDTField"
+newCase "$clap" "$clap2"
+python3 - "$clap2" <<'EOF2'
+import sys
+case = sys.argv[1]
+with open(case + "/constant/polyMesh/owner") as f:
+    text = f.read()
+n = int([w for w in text.split() if w.startswith("nCells:")][0].split(":")[1])
+vals = "\n".join(repr(4e-05 * (1 + 0.5 * ((7 * i) % 11) / 10)) for i in range(n))
+with open(case + "/0/DT", "w") as f:
+    f.write("FoamFile { version 2.0; format ascii; class volScalarField; object DT; }\n"
+            "dimensions [0 2 -1 0 0 0 0];\n"
+            f"internalField nonuniform List<scalar> {n}\n(\n{vals}\n)\n;\n"
+            "boundaryField { \".*\" { type zeroGradient; } }\n")
+EOF2
+cases+=("flangeLaplacianDTField laplacianFoam vela 0.1 T DT gradTx gradTy gradTz flux")
+
+# financialFoam europeanCall tutorial (1D Black-Scholes), 250 steps. The raw
+# graphs it writes (graphs/<time>/V.xy and delta.xy) are compared below.
+cfin="$WORK/europeanCall"
+newCase "$TUT/financial/financialFoam/europeanCall" "$cfin"
+tight "$cfin" V
+cases+=("europeanCall financialFoam vela 0.5 V delta")
+
 # T3A flat plate (simpleFoam tutorial) with the kOmegaSSTLM transition
 # model, 10 iterations from the tutorial's initial fields (linearUpwind
 # throughout). The k, omega, gammaInt and ReThetat solvers run to 1e-15:
@@ -1495,6 +1531,24 @@ boundary
 );
 EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
+
+# financialFoam graphs: the same cells and values (to the comparison
+# tolerance) as OpenFOAM's raw writeCellGraph files.
+if [ -d "$WORK/europeanCall_vela/graphs" ]; then
+    for g in V delta; do
+        python3 - "$WORK/europeanCall/graphs/0.5/$g.xy" "$WORK/europeanCall_vela/graphs/0.5/$g.xy" <<'EOF2' || fail=1
+import sys
+a = [list(map(float, l.split())) for l in open(sys.argv[1])]
+b = [list(map(float, l.split())) for l in open(sys.argv[2])]
+assert len(a) == len(b) and all(len(r) == 2 for r in b), "graph shapes differ"
+scale = max(abs(r[1]) for r in a)
+dx = max(abs(p[0] - q[0]) for p, q in zip(a, b))
+dy = max(abs(p[1] - q[1]) for p, q in zip(a, b)) / scale
+print(f"  graph {sys.argv[2].split('/')[-1]}: x identical: {dx == 0}, rel diff {dy:.2e}")
+sys.exit(0 if dx == 0 and dy < 1e-6 else 1)
+EOF2
+    done
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
