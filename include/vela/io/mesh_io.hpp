@@ -50,6 +50,10 @@ std::string polyMeshDir(const std::string& caseDir, const std::string& region = 
 // unless `validate` is false.
 PolyMesh readPolyMesh(const std::string& polyMeshDirectory, MeshExtras* extras = nullptr, bool validate = true);
 
+// Read a points file (a polyMesh's, or a moving mesh's <time>/polyMesh/points);
+// binary, if given, is set to whether the file was binary.
+std::vector<Vec3> readPoints(const std::string& path, bool* binary = nullptr);
+
 // Read a cellSet/faceSet/pointSet file (constant/polyMesh/sets/<name>).
 std::vector<label> readSetLabels(const std::string& path);
 

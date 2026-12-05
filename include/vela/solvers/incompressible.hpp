@@ -42,6 +42,12 @@ class LaplacianMotion;
 class RunTime {
 public:
     RunTime(const io::ControlDict& control, double startTime, long long startIndex = 0);
+    // A restart with adjustTimeStep: the time step and the previous one, as
+    // written in <time>/uniform/time.
+    void setRestartDeltaT(double dt, double dt0) {
+        dt_ = dt;
+        dt0_ = dt0;
+    }
 
     double value() const { return t_; }
     double deltaT() const { return dt_; }
@@ -318,6 +324,7 @@ protected:
     std::unique_ptr<fv::MeshMotion> motion_;
     std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
     std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
     std::vector<Vec3> stepStartPoints_;                 // the points at the start of the time step
     long long motionTimeIndex_ = -1;                    // time step of the last move
     Array<Vec3> Uf_, UfOld_;                            // mesh-face velocity and its old time level
