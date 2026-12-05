@@ -941,21 +941,13 @@ FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const
     return laplacianImplicit(gms, psi, s, gs, &flux);
 }
 
+namespace {
+// Gauss convection with the given face weights (and explicit correction).
 template <class T>
-FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& s, const GradScheme& gs) {
-    psi.updateGhosts();
+FvMatrix<T> assembleDiv(const surfaceScalarField& phi, VolField<T>& psi, const Array<scalar>& w,
+                        const std::unique_ptr<Array<T>>& corr, bool bounded) {
     const FvContext& ctx = psi.context();
     const FvView v = ctx.view();
-    PatchUpdateArgs args;
-    args.phiBoundary = phi.boundaryData();
-    // Coefficients only: the stored boundary values stay as they are until
-    // psi is next evaluated, as in OpenFOAM (fvPatchField::updateCoeffs).
-    psi.updateCoeffs(args);
-
-    Array<scalar> w;
-    std::unique_ptr<Array<T>> corr;
-    convectionScheme(phi, psi, s.interp, gs, w, corr);
-
     FvMatrix<T> M(psi);
     {
         scalar* lo = M.ldu().lower().data();  // asymmetric
@@ -997,13 +989,90 @@ FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
 
-    if (s.bounded) {
+    if (bounded) {
         // - fvm::Sp(fvc::div(phi), psi): diag -= sum_f sign*phi
         Array<scalar> sumPhi(ctx.nCells());
         surfaceSumKernel(v, phi.values().data(), 1, false, false, sumPhi.data());
         linalg::axpy(M.ldu().diag(), -1, sumPhi.cspan());
     }
     return M;
+}
+
+template <class T>
+void prepareDiv(const surfaceScalarField& phi, VolField<T>& psi) {
+    psi.updateGhosts();
+    PatchUpdateArgs args;
+    args.phiBoundary = phi.boundaryData();
+    // Coefficients only: the stored boundary values stay as they are until
+    // psi is next evaluated, as in OpenFOAM (fvPatchField::updateCoeffs).
+    psi.updateCoeffs(args);
+}
+}  // namespace
+
+template <class T>
+FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& s, const GradScheme& gs) {
+    prepareDiv(phi, psi);
+    Array<scalar> w;
+    std::unique_ptr<Array<T>> corr;
+    convectionScheme(phi, psi, s.interp, gs, w, corr);
+    return assembleDiv(phi, psi, w, corr, s.bounded);
+}
+
+FvMatrix<scalar> div(const surfaceScalarField& phi, volScalarField& psi, const Array<scalar>& weights, bool bounded) {
+    prepareDiv(phi, psi);
+    return assembleDiv<scalar>(phi, psi, weights, nullptr, bounded);
+}
+
+Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vector<const volScalarField*>& fields,
+                                  const InterpScheme& s, const std::vector<GradScheme>& gradSchemes) {
+    if (fields.empty()) throw std::runtime_error("multivariate convection: no fields");
+    const FvContext& ctx = fields.front()->context();
+    const FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    Array<scalar> w(nf);
+    scalar* pw = w.data();
+    const scalar* pphi = phi.values().data();
+    switch (s.kind) {
+        case Interp::linear:
+            linalg::copy(w.span(), Span<const scalar>(v.m.weights, nf));
+            return w;
+        case Interp::upwind:
+            simpleWeights(v, pphi, 0, pw);
+            return w;
+        default:
+            break;
+    }
+    if (!s.isTVD())
+        throw std::runtime_error("multivariate convection: only linear, upwind and TVD-limited schemes are supported");
+    // multivariateScheme: the smallest limiter over all fields per face,
+    // then limiter*linear + (1 - limiter)*upwind.
+    Array<scalar> lim(nf);
+    scalar* pl = lim.data();
+    parallel_for(nf, VELA_LAMBDA(label f) { pl[f] = std::numeric_limits<scalar>::max(); });
+    const Interp kind = s.kind;
+    const scalar k = s.coeff;
+    for (std::size_t i = 0; i < fields.size(); ++i) {
+        const volScalarField& vf = *fields[i];
+        const auto gp = fvc::gradShared(vf, gradSchemes.at(i));
+        const scalar* vi = vf.internal().data();
+        const Vec3* g = gp->internal().data();
+        parallel_for(
+            v.m.nInternalFaces, VELA_LAMBDA(label f) {
+                const label o = v.m.owner[f], n = v.m.neighbour[f];
+                const scalar r = tvdR(pphi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
+                const scalar l = tvdLimiter(kind, r, k);
+                pl[f] = l < pl[f] ? l : pl[f];
+            });
+    }
+    parallel_for(
+        v.nActiveFaces, VELA_LAMBDA(label f) {
+            if (f >= v.m.nInternalFaces) {
+                pw[f] = 1;
+                return;
+            }
+            pw[f] = pl[f] * v.m.weights[f] + (1 - pl[f]) * pos0(pphi[f]);
+        });
+    return w;
 }
 
 template <class T>

@@ -97,6 +97,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/krylov.cpp
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
+  src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
@@ -152,6 +153,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
+  src/solvers/reacting.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp

@@ -378,6 +378,9 @@ extraFields[damBreakRASLTS]="k epsilon nut"
 c="$WORK/capillaryRise"
 tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
 cases+=("capillaryRise 0.003")
+# Exact on a workstation; on the CI runners the contact-angle line differs
+# by 0.7-2.5e-7 of phi (thread reductions), against 1e-2 for the control.
+tolerance[capillaryRise]=1e-6
 # The same with the angle varying in time (45 to 60 degrees over the run)
 # and with the velocity-dependent dynamic angle.
 c="$WORK/capillaryRiseTimeVarying"
@@ -389,19 +392,18 @@ cases+=("capillaryRiseTimeVarying 0.003")
 # The dynamic angle is decided by round-off where alpha is uniform: there the
 # phase-fraction gradient is ~1e-12, its direction is noise, and the angle
 # changes by (thetaA - thetaR) tanh(u/uTheta) with the sign of that noise.
-# The codes agree to round-off for 160 steps; after one differing bit the
-# runs separate (to ~1e-4), so the gate stops at 0.0009 (~140 steps).
+# One differing bit grows by about 10x every 10 steps (1e-8 after 25 steps,
+# 1e-3 after 140), and which bits agree depends on the time-step sequence
+# (the write times adjust it), so the gate stops at 0.0003 (~25 steps).
 # The CPU build's parallel sums (the PCG dot products) round differently
-# with each OpenMP thread count, and with 1, 2 or 3 threads one of those
-# noise-decided angles comes out differently between 0.0001 and 0.0002
-# (1e-6 to 1e-3 at 0.0009). With 4 threads the run follows OpenFOAM's to
-# ~1e-12, so this case always runs with 4 threads, whatever the machine.
+# with each OpenMP thread count, which moves those noise-decided angles, so
+# this case always runs with 4 threads, whatever the machine.
 c="$WORK/capillaryRiseDynamic"
-tutorialCase capillaryRise "$c" 0.0009 1e-5 yes 0.0009
+tutorialCase capillaryRise "$c" 0.0003 1e-5 yes 0.0003
 fd -entry boundaryField/walls -set \
     '{ type dynamicAlphaContactAngle; theta0 45; uTheta 0.1; thetaA 70; thetaR 20; limit gradient; value uniform 0; }' \
     "$c/0/alpha.water"
-cases+=("capillaryRiseDynamic 0.0009")
+cases+=("capillaryRiseDynamic 0.0003")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.water U p_rgh p phi"
