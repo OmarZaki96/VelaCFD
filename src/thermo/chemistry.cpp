@@ -1117,6 +1117,12 @@ void workSizes(const ChemistrySettings& s, int n, label& nScalar, label& nInt) {
     }
 }
 
+// Device lambdas cannot live in a constructor (nvcc), hence this helper.
+void fillArray(Array<scalar>& a, scalar v) {
+    scalar* d = a.data();
+    parallel_for(a.size(), VELA_LAMBDA(label i) { d[i] = v; });
+}
+
 }  // namespace
 
 Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const ChemistrySettings& settings)
@@ -1133,16 +1139,9 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
     if (!mech.efficiencies.empty()) efficiencies_.assign(mech.efficiencies);
     nCells_ = ctx.nCells();
     deltaTChem_ = Array<scalar>(nCells_);
-    {
-        scalar* d = deltaTChem_.data();
-        const scalar v = settings.deltaTChemIni;
-        parallel_for(nCells_, VELA_LAMBDA(label c) { d[c] = v; });
-    }
+    fillArray(deltaTChem_, settings.deltaTChemIni);
     RR_ = Array<scalar>(static_cast<label>(nSpecie_) * nCells_);
-    {
-        scalar* r = RR_.data();
-        parallel_for(RR_.size(), VELA_LAMBDA(label k) { r[k] = 0; });
-    }
+    fillArray(RR_, scalar(0));
     std::vector<scalar> hc;
     for (const ThermoProperties& p : ts.speciesProps) hc.push_back(p.janafHc());
     Hc_.assign(hc);
