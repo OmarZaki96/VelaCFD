@@ -91,9 +91,8 @@ moving or changing mesh other than the solid-body and Laplacian motions of
 `pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
-`[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
-or `[cyclicPeriodicAMI]` for such a pair split between processors, and
-`[cyclicPeriodicAMI]` for a rotational `periodicPatch`),
+`[cyclicRepeatAMI]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
+or `[cyclicPeriodicAMI]` for such a pair split between processors),
 `[cyclicNonuniformTransform]`, plus the existing errors for unknown schemes, boundary
 conditions and models. `-strict` also stops on any `ignored` or loud
 `unread` notice, which the validation gates use.
