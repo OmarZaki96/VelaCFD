@@ -93,19 +93,16 @@ void lsGradKernel(const FvView v, const T* vi, const T* vb, GradType<T>* g) {
             const scalar* inv = v.lsInvDd + 6 * c;
             for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
                 const label f = v.m.cellFaces[k];
-                Vec3 d;
                 T dv;
                 if (f < v.m.nInternalFaces) {
-                    const label o = v.m.otherCell(c, f);
-                    d = v.m.C[o] - v.m.C[c];
-                    dv = vi[o] - vi[c];
+                    dv = vi[v.m.otherCell(c, f)] - vi[c];
                 } else {
                     const label bf = f - v.m.nInternalFaces;
                     if (v.boundaryActive[bf] == 0) continue;
-                    d = v.m.Cf[f] - v.m.C[c];
                     dv = vb[bf] - vi[c];
                 }
-                const Vec3 lsv = symMul(inv, d) / magSqr(d);
+                const Vec3 d = lsDelta(v, c, f);
+                const Vec3 lsv = symMul(inv, d) * (lsFaceWeight(v, c, f) / magSqr(d));
                 G += outerProduct(lsv, dv);
             }
             g[c] = G;

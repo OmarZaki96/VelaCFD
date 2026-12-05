@@ -22,6 +22,11 @@
 
 namespace vela::linalg {
 
+// A coarsest-level pivot below this fraction of the largest diagonal marks
+// the matrix as singular (pure Neumann pressure). In single precision the
+// coarse matrix of a singular system is only singular to float rounding.
+constexpr double singularPivotRatio = sizeof(scalar) == sizeof(double) ? 1e-10 : 1e-5;
+
 using detail::cspan;
 using detail::ensureSize;
 
@@ -801,7 +806,7 @@ void invertOnDevice(const DeviceInverse& Dg) {
         const scalar maxDiag = ctx.reduce(part, [](scalar a, scalar b) { return a < b ? b : a; });
         assembleAugmented(ctx, D, 0);
         const scalar minPivot = gaussJordan(ctx, D);
-        if (minPivot < 1e-10 * maxDiag) {
+        if (minPivot < scalar(singularPivotRatio) * maxDiag) {
             assembleAugmented(ctx, D, maxDiag / n);
             gaussJordan(ctx, D);
         }
@@ -1329,7 +1334,7 @@ void GAMGHierarchy::updateCoarsest() {
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(n, work, inv);
-    if (minPivot < 1e-10 * maxDiag) {
+    if (minPivot < singularPivotRatio * maxDiag) {
         // Singular (e.g. pressure with only Neumann conditions): remove the
         // constant null space with a rank-one shift. For consistent
         // right-hand sides this yields the zero-mean solution.
@@ -1423,7 +1428,7 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(N, work, inv);
-    if (minPivot < 1e-10 * maxDiag) {
+    if (minPivot < singularPivotRatio * maxDiag) {
         // Singular (pressure with only Neumann conditions): rank-one shift,
         // as for the single-process dense coarsest level.
         const double shift = maxDiag / N;
@@ -2074,11 +2079,53 @@ std::vector<SolverPerformance> GAMGSolver::solveComponents(LduMatrix& A, const s
     return perfs;
 }
 
-GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c) : amg_(std::make_unique<GAMGHierarchy>(c)) {}
+GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c)
+    : amg_(std::make_unique<GAMGHierarchy>(c)), nVcycles_(c.nVcycles) {}
 GAMGPreconditioner::~GAMGPreconditioner() = default;
 
-void GAMGPreconditioner::update(const LduMatrix& A) { amg_->update(A); }
+void GAMGPreconditioner::update(const LduMatrix& A) {
+    amg_->update(A);
+    A_ = &A;
+}
 
-void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { amg_->vcycle(w, r, true); }
+// nVcycles V-cycles on A w = r from w = 0: after the first, each cycle
+// corrects w with the cycle applied to the residual r - A w.
+void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
+    amg_->vcycle(w, r, true);
+    if (nVcycles_ < 2) return;
+    ensureSize(res_, w.size());
+    for (label cycle = 1; cycle < nVcycles_; ++cycle) {
+        A_->residual(res_.span(), cspan(w), r);
+        amg_->vcycle(w, res_.cspan(), true, true);
+    }
+}
+
+GAMGKrylovSolver::GAMGKrylovSolver(const SolverControls& c) : LinearSolver(c) {}
+GAMGKrylovSolver::~GAMGKrylovSolver() = default;
+
+LinearSolver& GAMGKrylovSolver::pick(const LduMatrix& A) {
+    if (A.symmetric()) {
+        if (!pcg_) {
+            SolverControls c = controls_;
+            c.solver = "PCG";
+            c.preconditioner = "GAMG";
+            pcg_ = std::make_unique<PCG>(c);
+        }
+        return *pcg_;
+    }
+    if (!gamg_) gamg_ = std::make_unique<GAMGSolver>(controls_);
+    return *gamg_;
+}
+
+SolverPerformance GAMGKrylovSolver::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    return pick(A).solve(A, x, b);
+}
+
+std::vector<SolverPerformance> GAMGKrylovSolver::solveComponents(LduMatrix& A,
+                                                                 const std::vector<Span<const scalar>>& diags,
+                                                                 const std::vector<Span<scalar>>& xs,
+                                                                 const std::vector<Span<const scalar>>& bs) {
+    return pick(A).solveComponents(A, diags, xs, bs);
+}
 
 }  // namespace vela::linalg

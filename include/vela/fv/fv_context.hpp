@@ -49,6 +49,23 @@ struct FvView {
     }
 };
 
+// Least-squares weight of face f for cell c (OpenFOAM v1912
+// leastSquaresVectors, without the 1/|d|^2): |Sf| times 1 - w_f for the
+// owner and w_f for the neighbour of an internal or coupled face, |Sf| on a
+// boundary face.
+// Least-squares delta of face f seen from cell c: C_other - C_c across an
+// internal or coupled face, OpenFOAM's fvPatch::delta() (the patch-normal
+// part of Cf - C) on a boundary face.
+VELA_HD inline Vec3 lsDelta(const FvView& v, label c, label f) {
+    if (f < v.m.nInternalFaces) return v.m.C[v.m.otherCell(c, f)] - v.m.C[c];
+    const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
+    return n * dot(n, v.m.Cf[f] - v.m.C[c]);
+}
+VELA_HD inline scalar lsFaceWeight(const FvView& v, label c, label f) {
+    if (f >= v.m.nInternalFaces) return v.m.magSf[f];
+    return v.m.magSf[f] * (v.m.owner[f] == c ? scalar(1) - v.m.weights[f] : v.m.weights[f]);
+}
+
 template <class T>
 class VolField;
 template <class T>

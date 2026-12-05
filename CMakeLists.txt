@@ -128,6 +128,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/basic.cpp
   src/solvers/pimple.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
