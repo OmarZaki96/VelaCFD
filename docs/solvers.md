@@ -271,7 +271,7 @@ decomposed runs with the Laplacian solvers, and moving meshes in solvers other t
 
 `constant/turbulenceProperties` (or `momentumTransport`) selects the model:
 `simulationType laminar` (Stokes); `simulationType RAS` with `RASModel`
-kEpsilon, RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
+kEpsilon, buoyantKEpsilon (driftFluxFoam), RNGkEpsilon, realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST,
 kOmegaSSTSAS, kOmegaSSTLM, SpalartAllmaras, or the Reynolds-stress models
 LRR and SSG; or
 `simulationType LES` with `LESModel` Smagorinsky, WALE, kEqn, dynamicKEqn,
@@ -361,6 +361,14 @@ sigmaEps 1.3, sigmaPhit 1.
 eta (1 - eta/eta0)/(1 + beta eta^3) and eta = sqrt(|GbyNu|) k/epsilon.
 Coefficients Cmu 0.0845, C1 1.42, C2 1.68, C3 0, sigmak and sigmaEps
 0.71942, eta0 4.38, beta 0.012. It uses the k-epsilon wall functions.
+
+**buoyantKEpsilon** (`src/models/k_epsilon.cpp`) follows OpenFOAM v1912
+`buoyantKEpsilon`, for solvers with a density field (driftFluxFoam): the
+kEpsilon equations with the buoyancy coefficient Gcoef = Cg Cmu k (g &
+grad(rho))/(epsilon + epsilonMin) as an implicit-or-explicit source
+(`SuSp`), -Gcoef in the k equation and -C1 tanh(|v|/|u|) Gcoef in the
+epsilon equation, v the velocity along gravity and u the rest. Cg defaults to
+1 (the dahl tutorial sets 0.85); the other coefficients are kEpsilon's.
 
 **kOmegaSSTSAS** (`src/models/k_omega_sst_sas.cpp`) follows OpenFOAM v1912
 `kOmegaSSTSAS`: kOmegaSST plus the explicit omega source Qsas =

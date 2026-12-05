@@ -654,6 +654,52 @@ RNGkEpsilon::RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     beta_ = coeff(coeffs, "beta", 0.012);
 }
 
+// ======================================================== buoyantKEpsilon
+
+BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KEpsilon(mc, FieldsOnly{}, "buoyantKEpsilon") {
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    C3_ = coeff(coeffs, "C3", C3_);
+    sigmak_ = coeff(coeffs, "sigmak", sigmak_);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+    Cg_ = coeff(coeffs, "Cg", 1.0);
+    buoyant_ = true;
+}
+
+Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
+    const Vec3 g = svc_.gravity();
+    const fv::volScalarField* rho = svc_.rho();
+    // OpenFOAM SMALL.
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    if (!buoyant_ || !rho || !(std::sqrt(dot(g, g)) > small)) return Array<scalar>();
+    const label nc = k_.context().nCells();
+    const auto gradRho = fv::fvc::grad(*rho, schemes_.grad("grad(" + rho->name() + ")"));
+    Array<scalar> out(nc);
+    scalar* o = out.data();
+    const Vec3* gr = gradRho.internal().data();
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = epsilon_.internal().data();
+    const Vec3* Ui = U_.internal().data();
+    const scalar cgCmu = Cg_ * Cmu_, epsMin = epsilonMin_, C1 = C1_;
+    const scalar magG = std::sqrt(dot(g, g));
+    const Vec3 gHat = (scalar(1) / magG) * g;
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar Gcoef = cgCmu * ki[c] * dot(g, gr[c]) / (ei[c] + epsMin);
+            if (epsilonEqn) {
+                const scalar vv = dot(gHat, Ui[c]);
+                const Vec3 perp = Ui[c] - vv * gHat;
+                const scalar u = std::sqrt(dot(perp, perp)) + small;
+                o[c] = C1 * std::tanh(std::abs(vv) / u) * Gcoef;
+            } else {
+                o[c] = Gcoef;
+            }
+        });
+    return out;
+}
+
 KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
     // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
@@ -769,6 +815,10 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
+        if (buoyant_) {
+            const Array<scalar> b = buoyancyCoeff(true);
+            if (b.size() > 0) eqn.addSuSp(b);
+        }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
@@ -791,6 +841,10 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);
+        if (buoyant_) {
+            const Array<scalar> b = buoyancyCoeff(false);
+            if (b.size() > 0) eqn.addSuSp(b);
+        }
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(k_, kMin_);
