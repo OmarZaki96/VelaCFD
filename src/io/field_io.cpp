@@ -183,6 +183,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 return false;
             };
             if (pi.type == "empty" && (!pd || !literal())) {
+                // A wildcard entry used this way counts as read.
+                if (pd)
+                    for (const std::string& k : pd->keys()) pd->findEntry(k);
                 // OpenFOAM gives an empty patch without an entry the empty
                 // condition (e.g. blockMesh's defaultFaces).
                 PatchFieldData p;
