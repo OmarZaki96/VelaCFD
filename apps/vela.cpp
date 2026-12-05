@@ -24,6 +24,7 @@
 #include "vela/solvers/inter_phase_change.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/solid_displacement.hpp"
 
 namespace {
 
@@ -51,6 +52,8 @@ enum class Kind {
     chtSimple,
     cht,
     scalarTransport,
+    solidDisplacement,
+    solidEquilibriumDisplacement,
     potential
 };
 
@@ -69,6 +72,10 @@ const std::vector<Application> applications = {
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
     {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
+    {"solidDisplacementFoam", Kind::solidDisplacement,
+     "small-strain linear-elastic solid displacement, with optional thermal stress"},
+    {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
+     "steady linear-elastic solid displacement by accelerated corrections"},
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
@@ -214,6 +221,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::solidDisplacement:
+                return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
+            case Kind::solidEquilibriumDisplacement:
+                return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

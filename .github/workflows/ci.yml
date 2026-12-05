@@ -161,6 +161,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/multiphase_openfoam_validation.sh build "$RUNNER_TEMP/multiphaseN"
+      - name: Stress-analysis validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/stressAnalysis/openfoam_validation.sh build "$RUNNER_TEMP/stressAnalysis"
       - name: Buoyant heat-transfer validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
