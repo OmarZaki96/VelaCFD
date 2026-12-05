@@ -253,10 +253,12 @@ jobs:
           tests/lagrangian/collision_validation.sh build "$RUNNER_TEMP/collisions"
 
   lagrangian-dpm:
-    # DPMFoam on the Goldschmidt tutorial against OpenFOAM: exact for 150
+    # DPMFoam on the Goldschmidt tutorial against OpenFOAM: exact for 100
     # steps, an OpenFOAM restart from VelaCFD's output, then statistically
-    # within OpenFOAM's own scatter (tests/lagrangian/dpm_validation.sh).
-    name: DPMFoam validation
+    # within OpenFOAM's own scatter (tests/lagrangian/dpm_validation.sh);
+    # MPPICFoam on the Goldschmidt and column tutorials the same way
+    # (tests/lagrangian/mppic_validation.sh).
+    name: DPMFoam and MPPICFoam validation
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -273,3 +275,7 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/dpm_validation.sh build "$RUNNER_TEMP/dpm"
+      - name: MPPICFoam validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/mppic_validation.sh build "$RUNNER_TEMP/mppic"

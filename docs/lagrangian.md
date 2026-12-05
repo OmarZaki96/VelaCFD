@@ -12,13 +12,14 @@ summary and patch statistics are copied back to the host.
 |---|---|---|
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar continuous phase); validated on the Goldschmidt tutorial |
-| | `MPPICFoam` | planned |
+| `velaMPPIC`, `vela` | `MPPICFoam` | done for manual injection (laminar continuous phase); validated on the Goldschmidt and column tutorials |
 | | `sprayFoam` | planned, after the reacting solvers |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
 velaIcoUncoupledKinematicParcel -case c -cloud myCloud
 vela -case Goldschmidt                     # application DPMFoam
+vela -case column                          # application MPPICFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -134,6 +135,41 @@ than laminar Stokes), time schemes other than Euler, `adjustTimeStep`,
 coupled (cyclic) patches and `-parallel`; MRF zones and `fvOptions` are
 ignored with a notice (DPMFoam has none).
 
+## MPPICFoam cases
+
+MPPICFoam is DPMFoam with an MPPIC cloud (`basicKinematicMPPICCloud`): no
+collision model; instead, after the parcels have moved, the cloud's
+sub-models correct their velocities from averages of the parcels around
+them, as OpenFOAM v1912's `MPPICCloud::motion` does:
+
+- `averagingMethod` (in `solution`): `basic` (cell values) or `dual` (cell
+  and point values, each parcel weighted by its barycentric coordinates).
+  The averages (volume fraction, Sauter radius, density, mean velocity,
+  velocity variance, collision frequency) are summed per cell and point
+  in parcel order, one thread per cell or point, so they round as
+  OpenFOAM's sequential sums do;
+- `dampingModel`: `none` or `relaxation` (towards the mean velocity over
+  the `isotropic`, `nonEquilibrium` or `equilibrium` time scale); the
+  correction is computed without moving, then the parcels move by it;
+- `packingModel`: `none`, `explicit` (the gradient of the
+  `HarrisCrighton` particle stress where a parcel moves up the
+  volume-fraction gradient, limited by `noCorrectionLimiting`, `absolute`
+  or `relative`) or `implicit` (a diffusion equation for the volume
+  fraction, with gravity and limiting against the mean parcel flux,
+  solved with the carrier's finite-volume operators and its
+  `<cloud>:alpha` entry of `fvSolution`; its flux moves the parcels);
+- `isotropyModel`: `none` or `stochastic` (velocities redrawn about the
+  mean, then rescaled so the mean and variance are kept). The random
+  numbers are OpenFOAM's: its 48-bit generator and its conversion to
+  doubles, drawn on the host in parcel order, so a VelaCFD run draws the
+  same numbers as OpenFOAM's for the same parcels (restarts reseed it, as
+  OpenFOAM does).
+
+Parcels write `UCorrect` and read it back on restart. Refused: the
+`Lun` and `exponential` particle stress models, the explicit packing model
+with `basic` averaging, steady clouds and injection models other than
+`manualInjection` (`patchInjection` is next).
+
 ## Validation
 
 `tests/lagrangian/kinematic_validation.sh <build-dir>` runs OpenFOAM v1912
@@ -177,10 +213,11 @@ A must-fail control (the pair friction coefficient changed from 0.52 to
 The cloud has no random numbers here, so the comparison is to round-off:
 on the CPU backend every written parcel file is text-identical to
 OpenFOAM's. A must-fail control (particle density changed by 0.1%) has to
-be detected. Clouds with random injection or dispersion (DPMFoam,
-MPPICFoam, sprayFoam tutorials) cannot match parcel by parcel; they will be
-compared statistically (parcel counts, mass, momentum, and size and
-position distributions against several OpenFOAM runs).
+be detected. Clouds that draw random numbers use OpenFOAM's generator in
+OpenFOAM's order, so they can be compared parcel by parcel too; where the
+flow is chaotic or the models switch (collisions, MPPIC packing), only the
+first steps match parcel by parcel and the rest is compared statistically
+against several OpenFOAM runs.
 
 `tests/lagrangian/dpm_validation.sh <build-dir>` runs DPMFoam on the
 Goldschmidt tutorial (24750 glass beads fluidised by air: coupled cloud,
@@ -203,3 +240,23 @@ Then:
   three times OpenFOAM's scatter plus a tenth of the default floor. A
   must-fail control (air viscosity raised by 20%) falls outside these bands
   at every time.
+
+`tests/lagrangian/mppic_validation.sh <build-dir>` runs MPPICFoam on two
+tutorials, with the same tightened solvers:
+
+- Goldschmidt (explicit packing, stochastic isotropy, dual averaging,
+  `PlessisMasliyahDrag`): the cloud summary of every step agrees to about
+  1e-13 for 6 steps, every parcel at 0.0012 s to 1e-8 and the carrier
+  fields to 1e-9. The MPPIC corrections are discontinuous (the packing
+  model acts only where a parcel moves up the volume-fraction gradient;
+  the limiter and the random draws switch), so a round-off difference
+  eventually flips one of them: OpenFOAM's own runs with the particle
+  density changed by 1e-9 already differ by 1e-4 in single parcel
+  velocities after 6 steps. A restart of both codes from VelaCFD's
+  0.0006 s output agrees to about 1e-15. From 0.05 to 0.25 s the cloud
+  statistics stay within OpenFOAM's scatter, and the must-fail control
+  (air viscosity raised by 20%) falls outside the bands at every time;
+- column (implicit packing with gravity and limiting, stochastic
+  isotropy): exact for 1250 steps (every parcel at 0.25 s to about 1e-13,
+  the carrier fields to 1e-9), and a restart of both codes from VelaCFD's
+  0.125 s output.

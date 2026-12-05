@@ -5,11 +5,13 @@
 // and KinematicParcel, written from their documented behaviour.
 #include "vela/lagrangian/kinematic_cloud.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -138,9 +140,19 @@ std::vector<Vec3> readVectorList(const std::string& path) {
         const label n = std::stol(tok[0]);
         v = readNumbers(path, n, 3);
     } else {
-        // "( ... )" without a size
-        for (const std::string& t : tok)
-            if (t != "(" && t != ")") v.push_back(std::stod(t));
+        // "( ... )" without a size; what follows its closing parenthesis is
+        // not read (OpenFOAM stops there: the column tutorial's file ends in
+        // a malformed comment line).
+        int depth = 0;
+        for (const std::string& t : tok) {
+            if (t == "(") {
+                ++depth;
+            } else if (t == ")") {
+                if (--depth == 0) break;
+            } else {
+                v.push_back(std::stod(t));
+            }
+        }
         if (v.size() % 3 != 0) throw std::runtime_error(path + ": cannot read the list of vectors");
     }
     std::vector<Vec3> out;
@@ -173,8 +185,10 @@ VELA_HD inline scalar CdReSphere(scalar Re) {
 }  // namespace
 
 KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g,
-                               std::ostream& log, const std::string& phase)
+                               std::ostream& log, const std::string& phase, bool mppic)
     : name_(name), phase_(phase), case_(c), mesh_(mesh), g_(g), log_(log) {
+    mppicCloud_ = mppic;
+    colliding_ = !mppic;
     readProperties();
     failed_ = Array<label>(1);
 }
@@ -187,6 +201,7 @@ void HostParcels::append(const HostParcels& o, std::size_t k) {
     f.push_back(o.f[k]);
     angularMomentum.push_back(o.angularMomentum[k]);
     torque.push_back(o.torque[k]);
+    UCorrect.push_back(o.UCorrect[k]);
     d.push_back(o.d[k]);
     rho.push_back(o.rho[k]);
     nParticle.push_back(o.nParticle[k]);
@@ -213,6 +228,7 @@ HostParcels ParcelArrays::download() const {
     h.f = f.toHost();
     h.angularMomentum = angularMomentum.toHost();
     h.torque = torque.toHost();
+    h.UCorrect = UCorrect.toHost();
     h.d = d.toHost();
     h.rho = rho.toHost();
     h.nParticle = nParticle.toHost();
@@ -235,6 +251,7 @@ void ParcelArrays::upload(const HostParcels& h) {
     f.assign(h.f);
     angularMomentum.assign(h.angularMomentum);
     torque.assign(h.torque);
+    UCorrect.assign(h.UCorrect);
     d.assign(h.d);
     rho.assign(h.rho);
     nParticle.assign(h.nParticle);
@@ -252,13 +269,14 @@ void ParcelArrays::upload(const HostParcels& h) {
 }
 
 // A new parcel's host data (no collision state).
-static void pushNewParcel(HostParcels& h, const TrackState& s, const Vec3& U, scalar d, scalar rho, scalar nP, label oid,
-                   label tid) {
+static void pushNewParcel(HostParcels& h, const TrackState& s, const Vec3& U, scalar d, scalar rho, scalar nP,
+                          label oid, label tid) {
     h.state.push_back(s);
     h.U.push_back(U);
     h.f.push_back(Vec3{0, 0, 0});
     h.angularMomentum.push_back(Vec3{0, 0, 0});
     h.torque.push_back(Vec3{0, 0, 0});
+    h.UCorrect.push_back(Vec3{0, 0, 0});
     h.d.push_back(d);
     h.rho.push_back(rho);
     h.nParticle.push_back(nP);
@@ -343,8 +361,7 @@ void KinematicCloud::readProperties() {
             if (k == "WenYuDrag") model = 3;
             if (k == "PlessisMasliyahDrag") model = 4;
             if (model) {
-                if (dragModel_)
-                    refuse("particleForces", rel + ": more than one drag force is not supported yet");
+                if (dragModel_) refuse("particleForces", rel + ": more than one drag force is not supported yet");
                 dragModel_ = model;
                 if (model >= 2) alphacName_ = pf.subDict(k).get<std::string>("alphac");
             } else if (k == "gravity") {
@@ -363,13 +380,15 @@ void KinematicCloud::readProperties() {
     noneModel("dispersionModel");
     noneModel("surfaceFilmModel");
     noneModel("stochasticCollisionModel");
-    {
+    if (!mppicCloud_) {
+        // A CollidingCloud (DPMFoam, icoUncoupledKinematicParcelFoam); an
+        // MPPIC cloud has no collision model.
         const std::string cm = sm.getOrDefault<std::string>("collisionModel", "none");
         if (cm == "pairCollision") {
             const io::Dictionary& cp = dict.subDict("constantProperties");
-            collision_ = std::make_unique<PairCollision>(
-                sm.subDict("pairCollisionCoeffs"), mesh_, static_cast<scalar>(cp.get<double>("youngsModulus")),
-                static_cast<scalar>(cp.get<double>("poissonsRatio")), rel);
+            collision_ = std::make_unique<PairCollision>(sm.subDict("pairCollisionCoeffs"), mesh_,
+                                                         static_cast<scalar>(cp.get<double>("youngsModulus")),
+                                                         static_cast<scalar>(cp.get<double>("poissonsRatio")), rel);
         } else if (cm != "none") {
             refuse("collisionModel", rel + ": collision model " + cm + " is not supported yet (none, pairCollision)");
         }
@@ -533,9 +552,10 @@ void KinematicCloud::readProperties() {
         for (scalar x : injDiameters_) v += std::pow(static_cast<double>(x), 3);
         volumeTotal_ = v * 3.14159265358979323846 / 6.0;
     }
+    if (mppicCloud_) mppic_ = std::make_unique<MPPIC>(dict, mesh_, rel, name_, g_);
 }
 
-void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/) {
+void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/, bool correct) {
     const label n = P.size();
     if (n == 0) return;
     const TrackMeshView m = mesh_.view();
@@ -551,6 +571,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
     if (P.sysEscape.size() != n) P.sysEscape.resize(n);
     label* sysEsc = P.sysEscape.data();
     const bool coupled = coupled_;
+    if (correct && P.UCorrect.size() != n) throw std::logic_error("KinematicCloud::move: no velocity corrections");
+    const Vec3* UCorr = correct ? P.UCorrect.data() : nullptr;
     if (coupled && P.srcN.size() != n) {
         P.srcN.resize(n);
         P.srcCell.resize(n * kSourceSlots);
@@ -588,6 +610,10 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
             if (!keep[i]) return;
             TrackState s = st[i];
             Vec3 Up = U[i];
+            // tpCorrectTrack: the parcel moves with (1 - stepFraction)
+            // UCorrect, the stepFraction being 0 here.
+            const Vec3 U0 = Up;
+            if (correct) Up = UCorr[i];
             const scalar d = dP[i], rhoP = rhoPcl[i];
             bool isActive = active[i] != 0;
             bool keepP = true;
@@ -621,7 +647,8 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
                     s.stepFraction += f;
                 if (!ok) break;
                 const scalar dt = (s.stepFraction - sfrac) * trackTime;
-                if (dt > kRootVSmallS) {
+                // The forces are switched off in the corrector moves.
+                if (!correct && dt > kRootVSmallS) {
                     // setCellValues
                     label tri[3];
                     faceTriIs(m, s.cell, s.tetFace, s.tetPt, tri);
@@ -697,7 +724,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
                         ++nSrc;
                     }
                 }
-                age[i] += dt;
+                if (!correct) age[i] += dt;  // tpCorrectTrack restores the age
                 if (isActive && onFace(s) && keepP) {
                     // hitFace
                     if (onInternalFace(m, s)) {
@@ -746,7 +773,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/)
             }
             sysEsc[i] = nSysEsc;
             st[i] = s;
-            U[i] = Up;
+            U[i] = correct ? U0 + s.stepFraction * UCorr[i] : Up;
             active[i] = isActive ? 1 : 0;
             keep[i] = keepP ? 1 : 0;
         });
@@ -1003,15 +1030,17 @@ void KinematicCloud::evolve(double time, double deltaT) {
         }
         Vec3* ut = UTrans_.data();
         scalar* uc = UCoeff_.data();
-        parallel_for(nc, VELA_LAMBDA(label c) {
-            ut[c] = Vec3{0, 0, 0};
-            uc[c] = 0;
-        });
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                ut[c] = Vec3{0, 0, 0};
+                uc[c] = 0;
+            });
     }
     inject(time, deltaT);
     if (!collision_) {
         // KinematicCloud::motion: Cloud::move over the whole step.
         linearTrack(static_cast<scalar>(deltaT));
+        if (mppic_) mppicMotion(static_cast<scalar>(deltaT));
     } else {
         // CollidingCloud::motion: move-collide sub-cycles.
         const label nSub = collision_->nSubCycles(parcels_, deltaT);
@@ -1029,10 +1058,11 @@ void KinematicCloud::evolve(double time, double deltaT) {
         const scalar coeff = static_cast<scalar>(sourceCoeffU_);
         Vec3* ut = UTrans_.data();
         scalar* uc = UCoeff_.data();
-        parallel_for(mesh_.mesh().nCells, VELA_LAMBDA(label c) {
-            ut[c] *= coeff;
-            uc[c] *= coeff;
-        });
+        parallel_for(
+            mesh_.mesh().nCells, VELA_LAMBDA(label c) {
+                ut[c] *= coeff;
+                uc[c] *= coeff;
+            });
     }
     info();
 }
@@ -1055,14 +1085,34 @@ void KinematicCloud::halfStep(scalar dt) {
         });
 }
 
-void KinematicCloud::linearTrack(scalar dt) {
+void KinematicCloud::mppicMotion(scalar dt) {
+    // MPPICCloud::motion after the linear track: damping and packing
+    // corrections (computed without moving, then a corrector move), then
+    // the isotropy model.
+    if (mppic_->dampingActive()) {
+        mppic_->updateAverages(parcels_);
+        mppic_->dampingCorrection(parcels_, dt);
+        linearTrack(dt, true);
+    }
+    if (mppic_->packingActive()) {
+        mppic_->updateAverages(parcels_);
+        mppic_->packingCorrection(parcels_, dt);
+        linearTrack(dt, true);
+    }
+    if (mppic_->isotropyActive()) {
+        mppic_->updateAverages(parcels_);
+        mppic_->isotropy(parcels_, dt);
+    }
+}
+
+void KinematicCloud::linearTrack(scalar dt, bool correct) {
     // Cloud::move from stepFraction 0 over dt, then the deleted parcels are
     // removed (keeping the order).
     const label n = parcels_.size();
     if (n == 0) return;
     TrackState* s = parcels_.state.data();
     parallel_for(n, VELA_LAMBDA(label i) { s[i].stepFraction = 0; });
-    move(parcels_, dt, false);
+    move(parcels_, dt, false, correct);
     const auto keep = parcels_.keep.toHost();
     bool any = false;
     for (label k : keep) any = any || !k;
@@ -1125,6 +1175,34 @@ void KinematicCloud::info() const {
              << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total()) << "\n";
     }
     if (colliding_) log_ << "    Rotational kinetic energy       = " << num(rke) << "\n";
+    if (mppic_) {
+        // MPPICCloud::info: the extremes of theta and the fewest parcels a
+        // cell would hold at the largest volume fraction.
+        const auto st = parcels_.state.toHost();
+        const auto& V = mesh_.geometry().cellVolumes;
+        const std::size_t nc = V.size();
+        std::vector<scalar> th(nc, 0);
+        std::vector<label> occ(nc, 0);
+        for (std::size_t k = 0; k < st.size(); ++k) {
+            const auto c = static_cast<std::size_t>(st[k].cell);
+            th[c] += nP[k] * (kPi / scalar(6) * (d[k] * d[k] * d[k]));
+            ++occ[c];
+        }
+        scalar aMin = std::numeric_limits<scalar>::max(), aMax = -std::numeric_limits<scalar>::max();
+        for (std::size_t c = 0; c < nc; ++c) {
+            th[c] /= V[c];
+            aMin = std::min(aMin, th[c]);
+            aMax = std::max(aMax, th[c]);
+        }
+        log_ << "    Min cell volume fraction        = " << num(aMin) << "\n"
+             << "    Max cell volume fraction        = " << num(aMax) << "\n";
+        if (aMax >= scalar(1e-15)) {
+            scalar nMin = scalar(1e15);  // GREAT
+            for (std::size_t c = 0; c < nc; ++c)
+                if (occ[c] > 0) nMin = std::min(nMin, occ[c] * aMax / th[c]);
+            log_ << "    Min dense number of parcels     = " << num(nMin) << "\n";
+        }
+    }
     log_ << "\n";
 }
 
@@ -1230,62 +1308,66 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     writeList(out + "/origProcId", "labelField", loc, "origProcId", std::vector<label>(d.size(), 0), lb);
     writeList(out + "/typeId", "labelField", loc, "typeId", tid, lb);
     writeList(out + "/active", "labelField", loc, "active", act, lb);
-    // CollidingParcel fields and collision records.
     const HostParcels h = parcels_.download();
-    writeList(out + "/f", "vectorField", loc, "f", h.f, vec);
-    writeList(out + "/angularMomentum", "vectorField", loc, "angularMomentum", h.angularMomentum, vec);
-    writeList(out + "/torque", "vectorField", loc, "torque", h.torque, vec);
-    // One sub-list per parcel: N{v} when uniform (N > 1), N(...) on one
-    // line up to 10 entries, else one entry per line.
-    auto subList = [](const std::vector<std::string>& items, bool uniform) {
-        const std::size_t n = items.size();
-        if (n > 1 && uniform) return std::to_string(n) + "{" + items[0] + "}";
-        std::string r = std::to_string(n);
-        if (n <= 10) {
-            r += "(";
-            for (std::size_t k = 0; k < n; ++k) r += (k ? " " : "") + items[k];
-            return r + ")";
-        }
-        r += "\n(\n";
-        for (const auto& x : items) r += x + "\n";
-        return r + ")";
-    };
-    auto records = [&](const char* name, const char* cls2, int slots, const std::vector<label>& count,
-                       auto item, auto same) {
-        std::vector<std::string> lines;
-        for (std::size_t k = 0; k < h.size(); ++k) {
-            std::vector<std::string> items;
-            bool uniform = true;
-            for (label i = 0; i < count[k]; ++i) {
-                items.push_back(item(k * static_cast<std::size_t>(slots) + static_cast<std::size_t>(i)));
-                if (i > 0) uniform = uniform && same(k * static_cast<std::size_t>(slots) + static_cast<std::size_t>(i),
-                                                     k * static_cast<std::size_t>(slots));
+    if (mppic_) writeList(out + "/UCorrect", "vectorField", loc, "UCorrect", h.UCorrect, vec);
+    if (colliding_) {
+        // CollidingParcel fields and collision records.
+        writeList(out + "/f", "vectorField", loc, "f", h.f, vec);
+        writeList(out + "/angularMomentum", "vectorField", loc, "angularMomentum", h.angularMomentum, vec);
+        writeList(out + "/torque", "vectorField", loc, "torque", h.torque, vec);
+        // One sub-list per parcel: N{v} when uniform (N > 1), N(...) on one
+        // line up to 10 entries, else one entry per line.
+        auto subList = [](const std::vector<std::string>& items, bool uniform) {
+            const std::size_t n = items.size();
+            if (n > 1 && uniform) return std::to_string(n) + "{" + items[0] + "}";
+            std::string r = std::to_string(n);
+            if (n <= 10) {
+                r += "(";
+                for (std::size_t k = 0; k < n; ++k) r += (k ? " " : "") + items[k];
+                return r + ")";
             }
-            lines.push_back(subList(items, uniform));
-        }
-        writeList(out + "/" + name, cls2, loc, name, lines, [](const std::string& x) { return x; }, false);
-    };
-    auto zero = [](std::size_t) { return std::string("0"); };
-    auto alwaysSame = [](std::size_t, std::size_t) { return true; };
-    records("collisionRecordsPairAccessed", "labelFieldField", kPairRecords, h.nPair, zero, alwaysSame);
-    records("collisionRecordsPairOrigProcOfOther", "labelFieldField", kPairRecords, h.nPair, zero, alwaysSame);
-    records(
-        "collisionRecordsPairOrigIdOfOther", "labelFieldField", kPairRecords, h.nPair,
-        [&](std::size_t i) { return std::to_string(h.pairId[i]); },
-        [&](std::size_t a, std::size_t b) { return h.pairId[a] == h.pairId[b]; });
-    records(
-        "collisionRecordsPairData", "vectorFieldField", kPairRecords, h.nPair,
-        [&](std::size_t i) { return vec(h.pairData[i]); },
-        [&](std::size_t a, std::size_t b) { return sameValue(h.pairData[a], h.pairData[b]); });
-    records("collisionRecordsWallAccessed", "labelFieldField", kWallRecords, h.nWall, zero, alwaysSame);
-    records(
-        "collisionRecordsWallPRel", "vectorFieldField", kWallRecords, h.nWall,
-        [&](std::size_t i) { return vec(h.wallPRel[i]); },
-        [&](std::size_t a, std::size_t b) { return sameValue(h.wallPRel[a], h.wallPRel[b]); });
-    records(
-        "collisionRecordsWallData", "vectorFieldField", kWallRecords, h.nWall,
-        [&](std::size_t i) { return vec(h.wallData[i]); },
-        [&](std::size_t a, std::size_t b) { return sameValue(h.wallData[a], h.wallData[b]); });
+            r += "\n(\n";
+            for (const auto& x : items) r += x + "\n";
+            return r + ")";
+        };
+        auto records = [&](const char* name, const char* cls2, int slots, const std::vector<label>& count, auto item,
+                           auto same) {
+            std::vector<std::string> lines;
+            for (std::size_t k = 0; k < h.size(); ++k) {
+                std::vector<std::string> items;
+                bool uniform = true;
+                for (label i = 0; i < count[k]; ++i) {
+                    items.push_back(item(k * static_cast<std::size_t>(slots) + static_cast<std::size_t>(i)));
+                    if (i > 0)
+                        uniform = uniform && same(k * static_cast<std::size_t>(slots) + static_cast<std::size_t>(i),
+                                                  k * static_cast<std::size_t>(slots));
+                }
+                lines.push_back(subList(items, uniform));
+            }
+            writeList(out + "/" + name, cls2, loc, name, lines, [](const std::string& x) { return x; }, false);
+        };
+        auto zero = [](std::size_t) { return std::string("0"); };
+        auto alwaysSame = [](std::size_t, std::size_t) { return true; };
+        records("collisionRecordsPairAccessed", "labelFieldField", kPairRecords, h.nPair, zero, alwaysSame);
+        records("collisionRecordsPairOrigProcOfOther", "labelFieldField", kPairRecords, h.nPair, zero, alwaysSame);
+        records(
+            "collisionRecordsPairOrigIdOfOther", "labelFieldField", kPairRecords, h.nPair,
+            [&](std::size_t i) { return std::to_string(h.pairId[i]); },
+            [&](std::size_t a, std::size_t b) { return h.pairId[a] == h.pairId[b]; });
+        records(
+            "collisionRecordsPairData", "vectorFieldField", kPairRecords, h.nPair,
+            [&](std::size_t i) { return vec(h.pairData[i]); },
+            [&](std::size_t a, std::size_t b) { return sameValue(h.pairData[a], h.pairData[b]); });
+        records("collisionRecordsWallAccessed", "labelFieldField", kWallRecords, h.nWall, zero, alwaysSame);
+        records(
+            "collisionRecordsWallPRel", "vectorFieldField", kWallRecords, h.nWall,
+            [&](std::size_t i) { return vec(h.wallPRel[i]); },
+            [&](std::size_t a, std::size_t b) { return sameValue(h.wallPRel[a], h.wallPRel[b]); });
+        records(
+            "collisionRecordsWallData", "vectorFieldField", kWallRecords, h.nWall,
+            [&](std::size_t i) { return vec(h.wallData[i]); },
+            [&](std::size_t a, std::size_t b) { return sameValue(h.wallData[a], h.wallData[b]); });
+    }
 
     // uniform/lagrangian/<cloud>: particle count and sub-model state (read
     // back on restart).
@@ -1410,8 +1492,7 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     auto vectors = [&](const char* f) {
         const auto v = readNumbers(dir + "/" + f, n, 3);
         std::vector<Vec3> out;
-        for (label k = 0; k < n; ++k)
-            out.push_back(Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])});
+        for (label k = 0; k < n; ++k) out.push_back(Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])});
         return out;
     };
     const auto U = vectors("U");
@@ -1428,6 +1509,7 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     if (has("f")) h.f = vectors("f");
     if (has("angularMomentum")) h.angularMomentum = vectors("angularMomentum");
     if (has("torque")) h.torque = vectors("torque");
+    if (mppic_ && has("UCorrect")) h.UCorrect = vectors("UCorrect");
     if (has("collisionRecordsPairOrigIdOfOther") && has("collisionRecordsPairData")) {
         const auto ids = readFieldField(dir + "/collisionRecordsPairOrigIdOfOther", n, 1);
         const auto data = readFieldField(dir + "/collisionRecordsPairData", n, 3);

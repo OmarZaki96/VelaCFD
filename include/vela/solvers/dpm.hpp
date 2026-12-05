@@ -28,6 +28,8 @@ class DPMSolver : public IncompressibleSolver {
 public:
     // -cloud <name> (set by the app before construction).
     static std::string& cloudName();
+    // MPPICFoam: the cloud is an MPPIC cloud (set before construction).
+    static bool& mppic();
 
     DPMSolver(const std::string& caseDir, std::ostream& log);
     ~DPMSolver() override;
@@ -42,6 +44,8 @@ public:
     void correctPressureDPM(fv::fvVectorMatrix& UcEqn, bool finalInner);
     void continuityErrorsDPM();
     void updatePointValues();
+    // The volume-fraction equation of the implicit MPPIC packing model.
+    void implicitPacking(lagrangian::ImplicitPackingData& d);
 
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;

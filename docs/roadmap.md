@@ -153,8 +153,12 @@ case-setup utilities that cases commonly call (`setFields` is done).
 - `DPMFoam` cases (coupled cloud with the carrier volume fraction,
   `localInteraction`, dense drag models, `wallSpringSliderDashpot`): done;
   validated on the Goldschmidt tutorial.
-- Next: `MPPICFoam` (statistical validation where random numbers
-  differ), then `sprayFoam` after the reacting solvers.
+- `MPPICFoam` cases (dual and basic averaging, explicit and implicit
+  packing, relaxation damping, stochastic isotropy with OpenFOAM's random
+  stream): done for manual injection; validated on the Goldschmidt and
+  column tutorials.
+- Next: `patchInjection` (MPPICFoam cyclone and injectionChannel), then
+  `sprayFoam` after the reacting solvers.
 
 ## Release cadence
 

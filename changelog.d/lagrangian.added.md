@@ -22,3 +22,13 @@
   cellPoint interpolation on meshes with symmetry patches and the
   `interstitialInletVelocity` condition. Matches OpenFOAM v1912 on the
   Goldschmidt tutorial (new gate `tests/lagrangian/dpm_validation.sh`).
+- MPPICFoam cases (`velaMPPIC`, or `vela` with `application MPPICFoam`):
+  DPMFoam with an MPPIC cloud: `basic` and `dual` averaging, `explicit`
+  and `implicit` packing (`HarrisCrighton` stress, correction limiting),
+  `relaxation` damping and `stochastic` isotropy drawing OpenFOAM's random
+  numbers. Matches OpenFOAM v1912 on the Goldschmidt tutorial (exact for
+  the first steps, then statistically) and the column tutorial (exact for
+  1250 steps) (new gate `tests/lagrangian/mppic_validation.sh`).
+- Fields are named by their file, as OpenFOAM does, not by the header's
+  `object` entry (the MPPICFoam column tutorial's `0/U.air` says
+  `object U`).

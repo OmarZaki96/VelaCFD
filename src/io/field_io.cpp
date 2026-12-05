@@ -141,7 +141,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
     FileHeader h;
     Dictionary d = readDictionary(path, opts, &h);
     FieldData f;
-    f.name = h.object.empty() ? fs::path(path).filename().string() : h.object;
+    // OpenFOAM names a field by its file (the IOobject), not by the header's
+    // object entry: the MPPICFoam column tutorial's 0/U.air says "object U".
+    f.name = fs::path(path).filename().string();
     if (f.name.size() > 3 && f.name.compare(f.name.size() - 3, 3, ".gz") == 0) f.name.resize(f.name.size() - 3);
     f.className = h.className;
     f.nComponents = fieldComponents(h.className);

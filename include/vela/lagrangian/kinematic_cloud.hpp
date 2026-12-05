@@ -25,6 +25,7 @@
 
 #include "vela/core/memory.hpp"
 #include "vela/io/case.hpp"
+#include "vela/lagrangian/mppic.hpp"
 #include "vela/lagrangian/pair_collision.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 
@@ -58,7 +59,7 @@ struct WriteSum {
 // Parcel data on the host (for injection, compaction, I/O).
 struct HostParcels {
     std::vector<TrackState> state;
-    std::vector<Vec3> U, f, angularMomentum, torque;
+    std::vector<Vec3> U, f, angularMomentum, torque, UCorrect;
     std::vector<scalar> d, rho, nParticle, age;
     std::vector<label> origId, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
@@ -89,6 +90,7 @@ struct ParcelArrays {
     // collision records (pair: other origId and tangential overlap; wall:
     // relative position and tangential overlap).
     Array<Vec3> f, angularMomentum, torque;
+    Array<Vec3> UCorrect;  // MPPICParcel velocity correction
     Array<label> nPair, pairId, nWall;
     Array<Vec3> pairData, wallPRel, wallData;
     label size() const { return state.size(); }
@@ -104,8 +106,10 @@ class KinematicCloud {
 public:
     // `phase`: the carrier fields are rho.<phase>, U.<phase> and mu.<phase>
     // (DPMFoam's continuous phase), as the interpolationSchemes name them.
+    // mppic: an MPPIC cloud (MPPICFoam's basicKinematicMPPICCloud: no
+    // collision model, packing/damping/isotropy corrections after the move).
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
-                   const std::string& phase = "");
+                   const std::string& phase = "", bool mppic = false);
     ~KinematicCloud();
 
     const std::string& name() const { return name_; }
@@ -154,15 +158,24 @@ public:
     void theta(const Array<scalar>& V, Array<scalar>& out) const;
     // constantProperties alphaMax (DPMFoam's alphacMin = 1 - alphaMax).
     scalar alphaMax() const { return alphaMax_; }
+    // An MPPIC cloud with the implicit packing model needs the solver's
+    // volume-fraction equation (mppic.hpp).
+    bool implicitPacking() const { return mppic_ && mppic_->implicitPacking(); }
+    void setImplicitPackingSolver(ImplicitPackingSolver s) {
+        if (mppic_) mppic_->setImplicitPackingSolver(std::move(s));
+    }
 
     // Moves every parcel (KinematicParcel::move); public for nvcc lambdas.
-    void move(ParcelArrays& p, scalar trackTime, bool injection);
+    // correct: MPPICParcel's tpCorrectTrack (forces off, the parcels move
+    // with UCorrect, which is then added to their velocity).
+    void move(ParcelArrays& p, scalar trackTime, bool injection, bool correct = false);
 
 private:
     void readProperties();
     void inject(double time, double deltaT);
     void halfStep(scalar dt);
-    void linearTrack(scalar dt);
+    void linearTrack(scalar dt, bool correct = false);
+    void mppicMotion(scalar dt);
     void info() const;
     void accumulateSources(const ParcelArrays& p);
 
@@ -181,6 +194,8 @@ private:
     Array<label> srcOffsets_, srcList_;
     scalar alphaMax_ = 1;
     bool colliding_ = true;  // a CollidingCloud (basicKinematicCollidingCloud)
+    bool mppicCloud_ = false;
+    std::unique_ptr<MPPIC> mppic_;
     std::unique_ptr<PairCollision> collision_;
     const Array<Vec3>* Ub_ = nullptr;
     scalar maxCo_ = 1;

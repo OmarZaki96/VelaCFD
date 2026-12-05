@@ -1,0 +1,743 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// MPPIC models of a kinematic cloud: the algorithms of OpenFOAM v1912's
+// MPPICCloud sub-models (averaging methods, packing, damping and isotropy
+// models), written from their documented equations.
+#include "vela/lagrangian/mppic.hpp"
+
+#include <cmath>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/core/tensor.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/lagrangian/kinematic_cloud.hpp"
+
+namespace vela::lagrangian {
+
+namespace {
+
+constexpr scalar kSmall = scalar(1e-15);  // OpenFOAM SMALL
+constexpr scalar kPi = scalar(3.14159265358979323846);
+
+[[noreturn]] void refuse(const std::string& key, const std::string& msg) { io::refuse(key, msg); }
+
+// AveragingMethod::interpolate: the cell value (basic), or the cell and
+// point values weighted by the barycentric coordinates (dual).
+template <class T>
+VELA_HD inline T avgInterp(const T* cell, const T* dual, int dualM, label c, const label* t, const Bary& y) {
+    if (!dualM) return cell[c];
+    return ((y.a * cell[c] + y.b * dual[t[0]]) + y.c * dual[t[1]]) + y.d * dual[t[2]];
+}
+
+// Dual::interpolateGrad of a scalar: the gradient of the linear function
+// through the tet's cell and point values.
+VELA_HD inline Vec3 avgGrad(const scalar* cell, const scalar* dual, const Vec3* pts, const Vec3* cc, label c,
+                            const label* t) {
+    const Vec3 C = cc[c];
+    const Vec3 a = pts[t[0]] - C, b = pts[t[1]] - C, e = pts[t[2]] - C;
+    const Tensor T = inv(Tensor{a.x, a.y, a.z, b.x, b.y, b.z, e.x, e.y, e.z});
+    // t = -T^T.x - T^T.y - T^T.z (minus the sum of T's columns)
+    const Vec3 tv = (Vec3{-T.xx, -T.yx, -T.zx} - Vec3{T.xy, T.yy, T.zy}) - Vec3{T.xz, T.yz, T.zz};
+    const scalar s0 = dual[t[0]], s1 = dual[t[1]], s2 = dual[t[2]];
+    const Vec3 TS{T.xx * s0 + T.xy * s1 + T.xz * s2, T.yx * s0 + T.yy * s1 + T.yz * s2,
+                  T.zx * s0 + T.zy * s1 + T.zz * s2};
+    return TS + tv * cell[c];
+}
+
+VELA_HD inline scalar magSqrOF(const Vec3& v) { return dotOF(v, v); }
+// KinematicParcel::volume and mass.
+VELA_HD inline scalar volumeOf(scalar d) { return kPi / scalar(6) * (d * d * d); }
+VELA_HD inline scalar massOf(scalar np, scalar rho, scalar d) { return np * (rho * volumeOf(d)); }
+VELA_HD inline scalar minModS(scalar a, scalar b) { return (a < 0 ? -a : a) < (b < 0 ? -b : b) ? a : b; }
+
+// Entries by target (CSR), each target's entries in the given order.
+void targetLists(const std::vector<label>& targetOf, label nTargets, std::vector<label>& off, std::vector<label>& list,
+                 const std::vector<label>& entryOf) {
+    off.assign(static_cast<std::size_t>(nTargets) + 1, 0);
+    for (label c : targetOf) ++off[static_cast<std::size_t>(c) + 1];
+    for (label c = 0; c < nTargets; ++c) off[static_cast<std::size_t>(c) + 1] += off[static_cast<std::size_t>(c)];
+    std::vector<label> fill(off.begin(), off.end() - 1);
+    list.assign(targetOf.size(), 0);
+    for (std::size_t k = 0; k < targetOf.size(); ++k)
+        list[static_cast<std::size_t>(fill[static_cast<std::size_t>(targetOf[k])]++)] = entryOf[k];
+}
+
+void assignOrDummy(Array<label>& a, const std::vector<label>& v) { a.assign(v.empty() ? std::vector<label>{0} : v); }
+
+int timeScaleKind(const io::Dictionary& d, const std::string& rel, scalar& alphaPacked, scalar& a) {
+    const std::string type = d.get<std::string>("type");
+    alphaPacked = static_cast<scalar>(d.get<double>("alphaPacked"));
+    const double e = d.get<double>("e");
+    const double pi = 3.14159265358979323846;
+    // The models' constant a (a function static in OpenFOAM).
+    if (type == "isotropic") {
+        a = static_cast<scalar>(8.0 * std::sqrt(2.0) / (5.0 * pi) * 0.25 * (3.0 - e) * (1.0 + e));
+        return 0;
+    }
+    if (type == "nonEquilibrium") {
+        a = static_cast<scalar>(8.0 * std::sqrt(2.0) / (3.0 * pi) * 0.25 * (1.0 - e * e));
+        return 1;
+    }
+    if (type == "equilibrium") {
+        a = static_cast<scalar>(16.0 / std::sqrt(3.0 * pi) * 0.25 * (1.0 - e * e));
+        return 2;
+    }
+    refuse("timeScaleModel", rel + ": time scale model " + type + " (isotropic, nonEquilibrium, equilibrium)");
+}
+
+}  // namespace
+
+MPPIC::MPPIC(const io::Dictionary& dict, const TrackMesh& mesh, const std::string& rel, const std::string& cloudName,
+             const Vec3& g)
+    : mesh_(mesh), g_(g) {
+    const io::Dictionary& sol = dict.subDict("solution");
+    const std::string am = sol.get<std::string>("averagingMethod");
+    if (am == "dual")
+        dual_ = 1;
+    else if (am == "basic")
+        dual_ = 0;
+    else
+        refuse("averagingMethod", rel + ": averaging method " + am + " is not supported yet (basic, dual)");
+
+    const io::Dictionary& sm = dict.subDict("subModels");
+    const std::string pm = sm.getOrDefault<std::string>("packingModel", "none");
+    if (pm == "explicit" || pm == "implicit") {
+        packing_ = pm == "explicit" ? 1 : 2;
+        const io::Dictionary& cd = sm.subDict(pm + "Coeffs");
+        const io::Dictionary& ps = cd.subDict("particleStressModel");
+        const std::string pst = ps.get<std::string>("type");
+        if (pst != "HarrisCrighton")
+            refuse("particleStressModel",
+                   rel + ": particle stress model " + pst + " is not supported yet (HarrisCrighton)");
+        stressAlphaPacked_ = static_cast<scalar>(ps.get<double>("alphaPacked"));
+        pSolid_ = static_cast<scalar>(ps.get<double>("pSolid"));
+        beta_ = static_cast<scalar>(ps.get<double>("beta"));
+        eps_ = static_cast<scalar>(ps.get<double>("eps"));
+    }
+    if (pm == "implicit") {
+        const io::Dictionary& cd = sm.subDict("implicitCoeffs");
+        applyLimiting_ = cd.get<bool>("applyLimiting");
+        applyGravity_ = cd.get<bool>("applyGravity");
+        alphaMin_ = static_cast<scalar>(cd.get<double>("alphaMin"));
+        rhoMin_ = static_cast<scalar>(cd.get<double>("rhoMin"));
+        ipd_.alphaName = cloudName + ":alpha";
+        ipd_.applyLimiting = applyLimiting_;
+        ipd_.applyGravity = applyGravity_;
+        ipd_.g = g;
+    } else if (pm == "explicit") {
+        const io::Dictionary& cd = sm.subDict("explicitCoeffs");
+        const io::Dictionary& cl = cd.subDict("correctionLimitingMethod");
+        const std::string clt = cl.get<std::string>("type");
+        if (clt == "noCorrectionLimiting") {
+            limiting_ = 0;
+        } else if (clt == "absolute" || clt == "relative") {
+            limiting_ = clt == "absolute" ? 1 : 2;
+            limitE_ = static_cast<scalar>(cl.get<double>("e"));
+        } else {
+            refuse("correctionLimitingMethod",
+                   rel + ": correction limiting method " + clt + " (noCorrectionLimiting, absolute, relative)");
+        }
+        if (!dual_)
+            refuse("packingModel", rel +
+                                       ": the explicit packing model with averagingMethod basic is not supported "
+                                       "yet (use dual)");
+    } else if (pm != "none") {
+        refuse("packingModel", rel + ": packing model " + pm + " is not supported yet (none, explicit, implicit)");
+    }
+    const std::string dm = sm.getOrDefault<std::string>("dampingModel", "none");
+    if (dm == "relaxation") {
+        damping_ = 1;
+        dampingTs_ = timeScaleKind(sm.subDict("relaxationCoeffs").subDict("timeScaleModel"), rel, dampingAlphaPacked_,
+                                   dampingA_);
+    } else if (dm != "none") {
+        refuse("dampingModel", rel + ": damping model " + dm + " is not supported yet (none, relaxation)");
+    }
+    const std::string im = sm.getOrDefault<std::string>("isotropyModel", "none");
+    if (im == "stochastic") {
+        isotropy_ = 1;
+        isotropyTs_ = timeScaleKind(sm.subDict("stochasticCoeffs").subDict("timeScaleModel"), rel, isotropyAlphaPacked_,
+                                    isotropyA_);
+        // The constant is a static of the time scale model's oneByTau: the
+        // damping model (evaluated first) sets it if it has the same type.
+        if (damping_ && dampingTs_ == isotropyTs_) isotropyA_ = dampingA_;
+    } else if (im != "none") {
+        refuse("isotropyModel", rel + ": isotropy model " + im + " is not supported yet (none, stochastic)");
+    }
+
+    // Cell volumes and the dual (point) volumes: the tets' volumes summed
+    // at their face-triangle points, cell by cell and face by face.
+    const MeshGeometry& geo = mesh_.geometry();
+    const PolyMesh& pmesh = mesh_.mesh();
+    V_.assign(geo.cellVolumes);
+    if (dual_) {
+        std::vector<scalar> vd(static_cast<std::size_t>(pmesh.nPoints()), 0);
+        const auto& co = mesh_.cellOffsets();
+        const auto& cf = mesh_.cellFaces();
+        const auto& base = mesh_.tetBasePtIs();
+        for (label c = 0; c < pmesh.nCells; ++c) {
+            const Vec3 C = geo.cellCentres[static_cast<std::size_t>(c)];
+            for (label j = co[static_cast<std::size_t>(c)]; j < co[static_cast<std::size_t>(c) + 1]; ++j) {
+                const label f = cf[static_cast<std::size_t>(j)];
+                const label* fv = pmesh.faceVertices.data() + pmesh.faceOffsets[static_cast<std::size_t>(f)];
+                const label n =
+                    pmesh.faceOffsets[static_cast<std::size_t>(f) + 1] - pmesh.faceOffsets[static_cast<std::size_t>(f)];
+                label b = base[static_cast<std::size_t>(f)];
+                if (b < 0) b = 0;
+                for (label tp = 1; tp < n - 1; ++tp) {
+                    label facePt = (tp + b) % n;
+                    label otherPt = facePt == n - 1 ? 0 : facePt + 1;
+                    if (pmesh.owner[static_cast<std::size_t>(f)] != c) std::swap(facePt, otherPt);
+                    const label t0 = fv[b], t1 = fv[facePt], t2 = fv[otherPt];
+                    const Vec3 p0 = pmesh.points[static_cast<std::size_t>(t0)];
+                    const Vec3 p1 = pmesh.points[static_cast<std::size_t>(t1)];
+                    const Vec3 p2 = pmesh.points[static_cast<std::size_t>(t2)];
+                    const scalar v = scalar(1.0 / 6.0) * dotOF(crossOF(p0 - C, p1 - C), p2 - C);
+                    vd[static_cast<std::size_t>(t0)] += v;
+                    vd[static_cast<std::size_t>(t1)] += v;
+                    vd[static_cast<std::size_t>(t2)] += v;
+                }
+            }
+        }
+        Vdual_.assign(vd);
+    }
+    if (packing_ == 2) {
+        // The face area vectors as face::areaNormal sums them: one triangle
+        // for a triangle, else the triangles about the mean point.
+        std::vector<Vec3> fa(static_cast<std::size_t>(pmesh.nFaces()));
+        for (label f = 0; f < pmesh.nFaces(); ++f) {
+            const label* fv = pmesh.faceVertices.data() + pmesh.faceOffsets[static_cast<std::size_t>(f)];
+            const label n =
+                pmesh.faceOffsets[static_cast<std::size_t>(f) + 1] - pmesh.faceOffsets[static_cast<std::size_t>(f)];
+            auto P = [&](label k) { return pmesh.points[static_cast<std::size_t>(fv[k])]; };
+            if (n == 3) {
+                fa[static_cast<std::size_t>(f)] = scalar(0.5) * crossOF(P(1) - P(0), P(2) - P(0));
+                continue;
+            }
+            Vec3 c{0, 0, 0};
+            for (label k = 0; k < n; ++k) c += P(k);
+            c /= static_cast<scalar>(n);
+            Vec3 a{0, 0, 0};
+            for (label k = 0; k < n; ++k) {
+                const Vec3 next = k < n - 1 ? P(k + 1) : P(0);
+                a += scalar(0.5) * crossOF(next - P(k), c - P(k));
+            }
+            fa[static_cast<std::size_t>(f)] = a;
+        }
+        faceArea_.assign(fa);
+        // The constructor's alpha (theta of the cloud before its parcels are
+        // read) is the first step's old level: zero.
+        alphaOld_.resize(pmesh.nCells);
+        scalar* ao = alphaOld_.data();
+        parallel_for(pmesh.nCells, VELA_LAMBDA(label c) { ao[c] = 0; });
+    }
+    for (AvgField<scalar>* f : {&volume_, &radius_, &rhoAvg_, &uSqr_, &frequency_, &mass_, &weight_, &work_, &work2_})
+        allocate(*f);
+    allocate(u_);
+    allocate(uTilde_);
+}
+
+template <class T>
+void MPPIC::allocate(AvgField<T>& f) const {
+    f.cell.resize(mesh_.mesh().nCells);
+    if (dual_) f.dual.resize(mesh_.mesh().nPoints());
+}
+
+template <class T>
+void MPPIC::fill(AvgField<T>& f, T v) const {
+    T* c = f.cell.data();
+    parallel_for(f.cell.size(), VELA_LAMBDA(label i) { c[i] = v; });
+    if (dual_) {
+        T* d = f.dual.data();
+        parallel_for(f.dual.size(), VELA_LAMBDA(label i) { d[i] = v; });
+    }
+}
+
+template <class T>
+void MPPIC::copy(AvgField<T>& to, const AvgField<T>& from) const {
+    T* c = to.cell.data();
+    const T* fc = from.cell.data();
+    parallel_for(to.cell.size(), VELA_LAMBDA(label i) { c[i] = fc[i]; });
+    if (dual_) {
+        T* d = to.dual.data();
+        const T* fd = from.dual.data();
+        parallel_for(to.dual.size(), VELA_LAMBDA(label i) { d[i] = fd[i]; });
+    }
+}
+
+void MPPIC::buildLists(const ParcelArrays& P) {
+    const label n = P.size();
+    const label nc = mesh_.mesh().nCells;
+    std::vector<label> cellOf(static_cast<std::size_t>(n)), entries(static_cast<std::size_t>(n)), off, list;
+    {
+        const auto st = P.state.toHost();
+        for (label i = 0; i < n; ++i) {
+            cellOf[static_cast<std::size_t>(i)] = st[static_cast<std::size_t>(i)].cell;
+            entries[static_cast<std::size_t>(i)] = i;
+        }
+    }
+    targetLists(cellOf, nc, off, list, entries);
+    cellOff_.assign(off);
+    assignOrDummy(cellList_, list);
+    tri_.resize(n > 0 ? 3 * n : 3);
+    if (n > 0) {
+        const TrackMeshView m = mesh_.view();
+        const TrackState* st = P.state.data();
+        label* tri = tri_.data();
+        parallel_for(n, VELA_LAMBDA(label i) { faceTriIs(m, st[i].cell, st[i].tetFace, st[i].tetPt, tri + 3 * i); });
+    }
+    if (!dual_) return;
+    // A parcel adds to its three face-triangle points, in that order.
+    const auto th = tri_.toHost();
+    std::vector<label> ptOf(static_cast<std::size_t>(3 * n)), ent(static_cast<std::size_t>(3 * n));
+    for (label e = 0; e < 3 * n; ++e) {
+        ptOf[static_cast<std::size_t>(e)] = th[static_cast<std::size_t>(e)];
+        ent[static_cast<std::size_t>(e)] = e;
+    }
+    targetLists(ptOf, mesh_.mesh().nPoints(), off, list, ent);
+    ptOff_.assign(off);
+    assignOrDummy(ptList_, list);
+}
+
+template <class T>
+void MPPIC::add(AvgField<T>& f, const Array<T>& value, const ParcelArrays& P) const {
+    // AveragingMethod::add for every parcel in order.
+    if (P.size() == 0) return;
+    const TrackState* st = P.state.data();
+    const T* v = value.data();
+    const int dualM = dual_;
+    {
+        const label* o = cellOff_.data();
+        const label* l = cellList_.data();
+        const scalar* V = V_.data();
+        T* fc = f.cell.data();
+        parallel_for(
+            mesh_.mesh().nCells, VELA_LAMBDA(label c) {
+                T s = fc[c];
+                for (label j = o[c]; j < o[c + 1]; ++j) {
+                    const label i = l[j];
+                    if (dualM)
+                        s += (st[i].y.a * v[i]) / (scalar(0.25) * V[c]);
+                    else
+                        s += v[i] / V[c];
+                }
+                fc[c] = s;
+            });
+    }
+    if (!dualM) return;
+    const label* o = ptOff_.data();
+    const label* l = ptList_.data();
+    const scalar* Vd = Vdual_.data();
+    T* fd = f.dual.data();
+    parallel_for(
+        mesh_.mesh().nPoints(), VELA_LAMBDA(label p) {
+            T s = fd[p];
+            for (label j = o[p]; j < o[p + 1]; ++j) {
+                const label e = l[j];
+                const label i = e / 3;
+                s += (st[i].y[e - 3 * i + 1] * v[i]) / (scalar(0.25) * Vd[p]);
+            }
+            fd[p] = s;
+        });
+}
+
+template <class T>
+void MPPIC::average(AvgField<T>& f, const AvgField<scalar>* weight) const {
+    // AveragingMethod::average: divided by max(weight, SMALL) if weighted.
+    if (!weight) return;
+    T* c = f.cell.data();
+    const scalar* wc = weight->cell.data();
+    parallel_for(f.cell.size(), VELA_LAMBDA(label i) { c[i] /= (wc[i] > kSmall ? wc[i] : kSmall); });
+    if (dual_) {
+        T* d = f.dual.data();
+        const scalar* wd = weight->dual.data();
+        parallel_for(f.dual.size(), VELA_LAMBDA(label i) { d[i] /= (wd[i] > kSmall ? wd[i] : kSmall); });
+    }
+}
+
+void MPPIC::updateAverages(const ParcelArrays& P) {
+    // MPPICParcel::trackingData::updateAverages.
+    buildLists(P);
+    const label n = P.size();
+    for (AvgField<scalar>* f : {&volume_, &radius_, &rhoAvg_, &uSqr_, &frequency_, &mass_}) fill(*f, scalar(0));
+    fill(u_, Vec3{0, 0, 0});
+    if (pv_.size() < n) pv_.resize(n);
+    if (pvv_.size() < n) pvv_.resize(n);
+    Array<scalar> v2(n > 0 ? n : 1);
+    const TrackState* st = P.state.data();
+    const Vec3* U = P.U.data();
+    const scalar* d = P.d.data();
+    const scalar* rho = P.rho.data();
+    const scalar* np = P.nParticle.data();
+    scalar* pv = pv_.data();
+    Vec3* pvv = pvv_.data();
+    scalar* w2 = v2.data();
+    const label* tri = tri_.data();
+    const int dualM = dual_;
+
+    // Sums of volume, mass-weighted density and velocity, and mass.
+    parallel_for(n, VELA_LAMBDA(label i) { pv[i] = np[i] * volumeOf(d[i]); });
+    add(volume_, pv_, P);
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar m = massOf(np[i], rho[i], d[i]);
+            pv[i] = m * rho[i];
+            pvv[i] = m * U[i];
+        });
+    add(rhoAvg_, pv_, P);
+    add(u_, pvv_, P);
+    parallel_for(n, VELA_LAMBDA(label i) { pv[i] = massOf(np[i], rho[i], d[i]); });
+    add(mass_, pv_, P);
+    average(rhoAvg_, &mass_);
+    average(u_, &mass_);
+
+    // Squared velocity deviation.
+    {
+        const Vec3* uc = u_.cell.data();
+        const Vec3* ud = dualM ? u_.dual.data() : nullptr;
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                const Vec3 u = avgInterp(uc, ud, dualM, st[i].cell, tri + 3 * i, st[i].y);
+                pv[i] = massOf(np[i], rho[i], d[i]) * magSqrOF(U[i] - u);
+            });
+        add(uSqr_, pv_, P);
+        average(uSqr_, &mass_);
+    }
+
+    // Sauter mean radius: the volume average weighted by np V^(2/3).
+    copy(radius_, volume_);
+    fill(weight_, scalar(0));
+    parallel_for(n, VELA_LAMBDA(label i) { pv[i] = np[i] * std::pow(volumeOf(d[i]), scalar(2.0 / 3.0)); });
+    add(weight_, pv_, P);
+    average(radius_, &weight_);
+
+    // Collision frequency.
+    fill(weight_, scalar(0));
+    {
+        const scalar* ac = volume_.cell.data();
+        const scalar* ad = dualM ? volume_.dual.data() : nullptr;
+        const scalar* rc = radius_.cell.data();
+        const scalar* rd = dualM ? radius_.dual.data() : nullptr;
+        const Vec3* uc = u_.cell.data();
+        const Vec3* ud = dualM ? u_.dual.data() : nullptr;
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                const label* t = tri + 3 * i;
+                const scalar a = avgInterp(ac, ad, dualM, st[i].cell, t, st[i].y);
+                const scalar r = avgInterp(rc, rd, dualM, st[i].cell, t, st[i].y);
+                const Vec3 u = avgInterp(uc, ud, dualM, st[i].cell, t, st[i].y);
+                const scalar s = scalar(0.5) * d[i] + r;
+                const scalar f = scalar(0.75) * a / (r * r * r) * (s * s) * std::sqrt(magSqrOF(U[i] - u));
+                pv[i] = np[i] * f * f;
+                w2[i] = np[i] * f;
+            });
+    }
+    add(frequency_, pv_, P);
+    add(weight_, v2, P);
+    average(frequency_, &weight_);
+}
+
+void MPPIC::oneByTau(int kind, scalar alphaPacked, scalar a, AvgField<scalar>& out, scalar factor, bool expo) const {
+    // TimeScaleModel::oneByTau(volume, radius, uSqr, frequency) on the cell
+    // and point values; exp(factor oneByTau) if expo.
+    for (int part = 0; part < (dual_ ? 2 : 1); ++part) {
+        const label n = part ? volume_.dual.size() : volume_.cell.size();
+        const scalar* al = part ? volume_.dual.data() : volume_.cell.data();
+        const scalar* r32 = part ? radius_.dual.data() : radius_.cell.data();
+        const scalar* us = part ? uSqr_.dual.data() : uSqr_.cell.data();
+        const scalar* fr = part ? frequency_.dual.data() : frequency_.cell.data();
+        scalar* o = part ? out.dual.data() : out.cell.data();
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                const scalar den0 = alphaPacked - al[i];
+                const scalar den = den0 > kSmall ? den0 : kSmall;
+                scalar v;
+                if (kind == 2) {
+                    const scalar u2 = us[i] > 0 ? us[i] : scalar(0);
+                    const scalar r = r32[i] > kSmall ? r32[i] : kSmall;
+                    v = a * al[i] * std::sqrt(u2) / r * alphaPacked / den;
+                } else {
+                    v = a * fr[i] * alphaPacked / den;
+                }
+                o[i] = expo ? std::exp(factor * v) : v;
+            });
+    }
+}
+
+void MPPIC::dampingCorrection(ParcelArrays& P, scalar deltaT) {
+    // DampingModels::Relaxation: (u - U) x/(x + 2), x = deltaT/tau.
+    const label n = P.size();
+    if (P.UCorrect.size() != n) P.UCorrect.resize(n);
+    if (n == 0) return;
+    oneByTau(dampingTs_, dampingAlphaPacked_, dampingA_, work_, 1, false);
+    const TrackState* st = P.state.data();
+    const Vec3* U = P.U.data();
+    Vec3* UC = P.UCorrect.data();
+    const label* tri = tri_.data();
+    const int dualM = dual_;
+    const scalar* wc = work_.cell.data();
+    const scalar* wd = dualM ? work_.dual.data() : nullptr;
+    const Vec3* uc = u_.cell.data();
+    const Vec3* ud = dualM ? u_.dual.data() : nullptr;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label* t = tri + 3 * i;
+            const scalar x = deltaT * avgInterp(wc, wd, dualM, st[i].cell, t, st[i].y);
+            const Vec3 u = avgInterp(uc, ud, dualM, st[i].cell, t, st[i].y);
+            UC[i] = (u - U[i]) * x / (x + scalar(2));
+        });
+}
+
+void MPPIC::packingCorrection(ParcelArrays& P, scalar deltaT) {
+    if (packing_ == 2) {
+        implicitCorrection(P, deltaT);
+        return;
+    }
+    // PackingModels::Explicit: the particle stress (HarrisCrighton) from
+    // the volume average, its gradient where the parcel moves up the
+    // volume-fraction gradient, then the correction limiting method.
+    const label n = P.size();
+    if (P.UCorrect.size() != n) P.UCorrect.resize(n);
+    if (n == 0) return;
+    const scalar aP = stressAlphaPacked_, pS = pSolid_, be = beta_, ep = eps_;
+    for (int part = 0; part < 2; ++part) {
+        const label nv = part ? volume_.dual.size() : volume_.cell.size();
+        const scalar* al = part ? volume_.dual.data() : volume_.cell.data();
+        scalar* o = part ? work_.dual.data() : work_.cell.data();
+        parallel_for(
+            nv, VELA_LAMBDA(label i) {
+                const scalar a = al[i];
+                const scalar e1 = ep * (scalar(1) - a);
+                const scalar e2 = e1 > kSmall ? e1 : kSmall;
+                const scalar d0 = aP - a;
+                const scalar den = d0 > e2 ? d0 : e2;
+                o[i] = pS * std::pow(a, be) / den;
+            });
+    }
+    const TrackState* st = P.state.data();
+    const Vec3* U = P.U.data();
+    const scalar* rho = P.rho.data();
+    Vec3* UC = P.UCorrect.data();
+    const label* tri = tri_.data();
+    const TrackMeshView m = mesh_.view();
+    const Vec3* pts = m.points;
+    const Vec3* cc = m.cellCentres;
+    const scalar* ac = volume_.cell.data();
+    const scalar* ad = volume_.dual.data();
+    const scalar* sc = work_.cell.data();
+    const scalar* sd = work_.dual.data();
+    const Vec3* uc = u_.cell.data();
+    const Vec3* ud = u_.dual.data();
+    const int lim = limiting_;
+    const scalar le = limitE_;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label* t = tri + 3 * i;
+            const label c = st[i].cell;
+            const scalar alpha = avgInterp(ac, ad, 1, c, t, st[i].y);
+            const Vec3 alphaGrad = avgGrad(ac, ad, pts, cc, c, t);
+            const Vec3 uMean = avgInterp(uc, ud, 1, c, t, st[i].y);
+            const Vec3 tauGrad = avgGrad(sc, sd, pts, cc, c, t);
+            const Vec3 uRel = U[i] - uMean;
+            Vec3 dU{0, 0, 0};
+            if (dotOF(uRel, alphaGrad) > 0) dU = (-deltaT) * tauGrad / (rho[i] * alpha);
+            if (lim == 0) {
+                UC[i] = dU;
+                return;
+            }
+            Vec3 b = (-(scalar(1) + le)) * uRel;
+            if (lim == 1) {
+                const scalar mr = std::sqrt(magSqrOF(uRel));
+                b = b * std::sqrt(magSqrOF(U[i])) / (mr > kSmall ? mr : kSmall);
+            }
+            UC[i] = Vec3{minModS(dU.x, b.x), minModS(dU.y, b.y), minModS(dU.z, b.z)};
+        });
+}
+
+void MPPIC::implicitCorrection(ParcelArrays& P, scalar deltaT) {
+    // PackingModels::Implicit: alpha = max(theta, alphaMin), rho =
+    // max(rhoAverage, rhoMin) and tauPrime = dTaudTheta on the cells; the
+    // solver solves the volume-fraction equation; each parcel then takes
+    // uCorrect plus the difference between the face flux and uCorrect's
+    // normal component, weighted by its distance from the cell centre.
+    if (!implicitSolver_)
+        throw std::logic_error("MPPIC: the implicit packing model needs the solver's volume-fraction equation");
+    const label n = P.size();
+    if (P.UCorrect.size() != n) P.UCorrect.resize(n);
+    const label nc = mesh_.mesh().nCells;
+    ImplicitPackingData& d = ipd_;
+    d.deltaT = deltaT;
+    d.alphaOld = &alphaOld_;
+    if (d.alpha.size() != nc) {
+        d.alpha.resize(nc);
+        d.rho.resize(nc);
+        d.tauPrime.resize(nc);
+        d.uAverage.resize(nc);
+    }
+    {
+        const label* o = cellOff_.data();
+        const label* l = cellList_.data();
+        const scalar* V = V_.data();
+        const scalar* dp = n ? P.d.data() : nullptr;
+        const scalar* np = n ? P.nParticle.data() : nullptr;
+        const scalar* ra = rhoAvg_.cell.data();
+        const Vec3* ua = u_.cell.data();
+        scalar* al = d.alpha.data();
+        scalar* rh = d.rho.data();
+        scalar* tp = d.tauPrime.data();
+        Vec3* uo = d.uAverage.data();
+        const scalar aMin = alphaMin_, rMin = rhoMin_, aP = stressAlphaPacked_, pS = pSolid_, be = beta_, ep = eps_;
+        parallel_for(
+            nc, VELA_LAMBDA(label c) {
+                scalar th = 0;  // KinematicCloud::theta
+                for (label j = o[c]; j < o[c + 1]; ++j) th += np[l[j]] * volumeOf(dp[l[j]]);
+                th /= V[c];
+                const scalar a = th > aMin ? th : aMin;
+                al[c] = a;
+                rh[c] = ra[c] > rMin ? ra[c] : rMin;
+                // HarrisCrighton::dTaudTheta
+                const scalar e1 = ep * (scalar(1) - a);
+                const scalar e2 = e1 > kSmall ? e1 : kSmall;
+                const scalar d0 = aP - a;
+                const scalar den = d0 > e2 ? d0 : e2;
+                tp[c] = pS * std::pow(a, be) / den * (be / a + scalar(1) / den);
+                uo[c] = ua[c];
+            });
+    }
+    implicitSolver_(d);
+    {
+        const scalar* al = d.alpha.data();
+        scalar* ao = alphaOld_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ao[c] = al[c]; });
+    }
+    if (n == 0) return;
+    const TrackState* st = P.state.data();
+    Vec3* UC = P.UCorrect.data();
+    const Vec3* fa = faceArea_.data();
+    const scalar* phi = d.phiCorrect.data();
+    const Vec3* uc = d.uCorrect.data();
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 U = uc[st[i].cell];
+            const label f = st[i].tetFace;
+            Vec3 nHat = fa[f];
+            const scalar nMag = std::sqrt(magSqrOF(nHat));
+            nHat /= nMag;
+            const scalar t = st[i].y.a;
+            UC[i] = U + (scalar(1) - t) * nHat * (phi[f] / nMag - dotOF(U, nHat));
+        });
+}
+
+double MPPIC::sampleGauss() {
+    // IsotropyModels::Stochastic::sampleGauss (Marsaglia polar method, the
+    // second value kept for the next call).
+    if (gaussCached_) {
+        gaussCached_ = false;
+        return gaussX_;
+    }
+    double f, m, x, y;
+    do {
+        x = 2.0 * rnd_.sample01() - 1.0;
+        y = 2.0 * rnd_.sample01() - 1.0;
+        m = x * x + y * y;
+    } while (m >= 1.0 || m == 0.0);
+    f = std::sqrt(-2.0 * std::log(m) / m);
+    gaussX_ = x * f;
+    gaussCached_ = true;
+    return y * f;
+}
+
+void MPPIC::isotropy(ParcelArrays& P, scalar deltaT) {
+    // IsotropyModels::Stochastic::calculate.
+    const label n = P.size();
+    if (n == 0) return;
+    oneByTau(isotropyTs_, isotropyAlphaPacked_, isotropyA_, work_, -deltaT, true);
+    const TrackState* st = P.state.data();
+    Vec3* U = P.U.data();
+    const scalar* d = P.d.data();
+    const scalar* rho = P.rho.data();
+    const scalar* np = P.nParticle.data();
+    const label* tri = tri_.data();
+    const int dualM = dual_;
+    scalar* pv = pv_.data();
+    Vec3* pvv = pvv_.data();
+    {
+        const scalar* wc = work_.cell.data();
+        const scalar* wd = dualM ? work_.dual.data() : nullptr;
+        parallel_for(n, VELA_LAMBDA(label i) { pv[i] = avgInterp(wc, wd, dualM, st[i].cell, tri + 3 * i, st[i].y); });
+    }
+    // Random sampling, in parcel order: a parcel is redrawn if the
+    // exponent is below a uniform sample. The three Gaussian samples of a
+    // vector are drawn z first (the argument order of the build OpenFOAM's
+    // results come from).
+    std::vector<scalar> xh(static_cast<std::size_t>(n));
+    {
+        const auto all = pv_.toHost();
+        for (label i = 0; i < n; ++i) xh[static_cast<std::size_t>(i)] = all[static_cast<std::size_t>(i)];
+    }
+    std::vector<Vec3> rh(static_cast<std::size_t>(n), Vec3{0, 0, 0});
+    std::vector<label> hit(static_cast<std::size_t>(n), 0);
+    bool any = false;
+    for (label i = 0; i < n; ++i) {
+        if (xh[static_cast<std::size_t>(i)] < rnd_.sample01()) {
+            const double z = sampleGauss();
+            const double y = sampleGauss();
+            const double x = sampleGauss();
+            rh[static_cast<std::size_t>(i)] = Vec3{scalar(x), scalar(y), scalar(z)};
+            hit[static_cast<std::size_t>(i)] = 1;
+            any = true;
+        }
+    }
+    const scalar* uSc = uSqr_.cell.data();
+    const scalar* uSd = dualM ? uSqr_.dual.data() : nullptr;
+    const Vec3* uc = u_.cell.data();
+    const Vec3* ud = dualM ? u_.dual.data() : nullptr;
+    const scalar oneBySqrtThree = std::sqrt(scalar(1.0 / 3.0));
+    if (any) {
+        Array<Vec3> rD(rh);
+        Array<label> hD(hit);
+        const Vec3* r = rD.data();
+        const label* h = hD.data();
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                if (!h[i]) return;
+                const label* t = tri + 3 * i;
+                const Vec3 u = avgInterp(uc, ud, dualM, st[i].cell, t, st[i].y);
+                const scalar s = avgInterp(uSc, uSd, dualM, st[i].cell, t, st[i].y);
+                const scalar uRms = std::sqrt(s > 0 ? s : scalar(0));
+                U[i] = u + r[i] * uRms * oneBySqrtThree;
+            });
+    }
+    // The mean and variance of the new velocities, then the correction
+    // that restores the old ones.
+    fill(uTilde_, Vec3{0, 0, 0});
+    parallel_for(n, VELA_LAMBDA(label i) { pvv[i] = massOf(np[i], rho[i], d[i]) * U[i]; });
+    add(uTilde_, pvv_, P);
+    average(uTilde_, &mass_);
+    fill(work2_, scalar(0));
+    const Vec3* tc = uTilde_.cell.data();
+    const Vec3* td = dualM ? uTilde_.dual.data() : nullptr;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 ut = avgInterp(tc, td, dualM, st[i].cell, tri + 3 * i, st[i].y);
+            pv[i] = massOf(np[i], rho[i], d[i]) * magSqrOF(U[i] - ut);
+        });
+    add(work2_, pv_, P);
+    average(work2_, &mass_);
+    const scalar* t2c = work2_.cell.data();
+    const scalar* t2d = dualM ? work2_.dual.data() : nullptr;
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label* t = tri + 3 * i;
+            const Vec3 u = avgInterp(uc, ud, dualM, st[i].cell, t, st[i].y);
+            const scalar s = avgInterp(uSc, uSd, dualM, st[i].cell, t, st[i].y);
+            const scalar uRms = std::sqrt(s > 0 ? s : scalar(0));
+            const Vec3 ut = avgInterp(tc, td, dualM, st[i].cell, t, st[i].y);
+            const scalar s2 = avgInterp(t2c, t2d, dualM, st[i].cell, t, st[i].y);
+            const scalar utRms = std::sqrt(s2 > 0 ? s2 : scalar(0));
+            U[i] = u + (U[i] - ut) * uRms / (utRms > kSmall ? utRms : kSmall);
+        });
+}
+
+}  // namespace vela::lagrangian
