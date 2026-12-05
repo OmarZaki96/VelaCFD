@@ -41,7 +41,9 @@ jobs:
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_SINGLE_PRECISION=$SP \
                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
       - name: Build
-        # Bounded: an unbounded -j runs out of the runner's memory (cc1plus killed).
+        # One compile per core: an unbounded -j starts every translation
+        # unit at once and runs the 16 GB runner out of memory (the runner
+        # is then shut down).
         run: cmake --build build -j "$(nproc)"
       - name: Test
         run: ctest --test-dir build --output-on-failure
