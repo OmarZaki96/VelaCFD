@@ -92,9 +92,10 @@ public:
     // rhoIO false: the density is neither read nor written (reactingFoam).
     // movingMesh: the solver moves the mesh of a dynamicMeshDict
     // (rhoPimpleFoam).
+    // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true,
-                       bool movingMesh = false);
+                       bool movingMesh = false, bool premixed = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -256,6 +257,9 @@ protected:
     // reactingFoam's pressure corrector (pEqn.H of v1912 reactingFoam):
     // phiHbyA = flux(rho*HbyA), fvm::ddt(psi, p), rhoEqn after the solve.
     bool legacyPressure_ = false;
+    // XiFoam's variant of it: no p.relax, pressure limits or rho =
+    // thermo.rho() at its end.
+    bool xiPressure_ = false;
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
