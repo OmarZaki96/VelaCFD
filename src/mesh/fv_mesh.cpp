@@ -153,12 +153,14 @@ void FvMesh::build(const PolyMesh& mesh) {
     }
 }
 
-void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep) {
+void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep,
+                        const Couplings* couplings) {
     for (const Patch& p : moved.patches) {
-        if (p.type == "processor" || p.type == "processorCyclic") {
-            io::refuse("dynamicMesh", "moving meshes in decomposed runs are not supported yet");
+        if (!couplings && (p.type == "processor" || p.type == "processorCyclic")) {
+            throw std::logic_error("FvMesh::movePoints: a decomposed mesh needs the moved couplings");
         }
-        if (p.type == "cyclicACMI") io::refuse("dynamicMesh", "moving meshes with cyclicACMI patches are not supported yet");
+        if (p.type == "cyclicACMI")
+            io::refuse("dynamicMesh", "moving meshes with cyclicACMI patches are not supported yet");
     }
     if (static_cast<label>(oldPoints.size()) != moved.nPoints() || moved.nCells != nCells_) {
         throw std::invalid_argument("FvMesh::movePoints: the moved mesh does not match");
@@ -171,7 +173,14 @@ void FvMesh::movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoint
 
     const std::vector<scalar> sv = faceSweptVolumes(moved, oldPoints, moved.points);
     geometry_ = computeGeometry(moved);
-    couplings_ = buildCouplings(moved, geometry_);
+    if (couplings) {
+        if (couplings->nGhosts != couplings_.nGhosts) {
+            throw std::invalid_argument("FvMesh::movePoints: the moved couplings change the ghosts");
+        }
+        couplings_ = *couplings;
+    } else {
+        couplings_ = buildCouplings(moved, geometry_);
+    }
     build(moved);
     std::vector<scalar> swept(static_cast<std::size_t>(nFaces_));
     for (label f = 0; f < nFaces_; ++f) swept[f] = sv[polyFace_[f]];

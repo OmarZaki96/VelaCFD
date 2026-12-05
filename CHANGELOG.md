@@ -55,6 +55,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mesh-motion diffusivities `inverseVolume`, `quadratic` and `exponential`
   (around any other diffusivity), validated against OpenFOAM v1912 on
   movingCone (to 5e-9).
+- Solid-body moving meshes in decomposed (multi-process, multi-GPU)
+  `pimpleFoam` runs: processor patches and split `cyclicAMI` weights are
+  rebuilt after each move. Validated against OpenFOAM v1912's decomposed
+  runs on mixerVesselAMI2D (2 and 4 processes, 1e-11) and a translated
+  movingCone (2 and 3, 2e-8). A `solidBody` motion without `cellZone`
+  moves the whole mesh, as in OpenFOAM.
 - Restarting moving-mesh `pimpleFoam` runs (solidBody and the Laplacian
   solvers) from a written time: points, `Uf` and the motion fields are
   read back. Validated against v1912 restarts of movingCone (both Laplacian

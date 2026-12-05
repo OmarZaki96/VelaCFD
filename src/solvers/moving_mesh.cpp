@@ -39,7 +39,6 @@ constexpr scalar kVSmallMotion = scalar(1e-300);
 void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
-    if (parallel::active()) io::refuse("dynamicMesh", "moving meshes in decomposed runs are not supported yet");
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
     if (t0 != 0) {
@@ -49,8 +48,8 @@ void IncompressibleSolver::createMeshMotion(double t0) {
         if (io::fileExists(f)) {
             movedMesh_->points = io::readPoints(f);
             if (movedMesh_->points.size() != polyMesh_->points.size()) {
-                throw std::runtime_error(f + ": " + std::to_string(movedMesh_->points.size()) + " points, the mesh has " +
-                                         std::to_string(polyMesh_->points.size()));
+                throw std::runtime_error(f + ": " + std::to_string(movedMesh_->points.size()) +
+                                         " points, the mesh has " + std::to_string(polyMesh_->points.size()));
             }
         } else if (motion_->solidBody()) {
             movedMesh_->points = motion_->points(t0);
@@ -121,8 +120,16 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     } else {
         movedMesh_->points = motion_->points(time_->value());
     }
-    mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
-    ctx_->meshMoved();
+    if (decomposedCouplings_) {
+        std::shared_ptr<const parallel::AmiHalo> amiHalo;
+        label haloOffset = 0;
+        const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
+        mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
+        ctx_->meshMoved(amiHalo);
+    } else {
+        mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
+        ctx_->meshMoved();
+    }
     if (turbulence_) turbulence_->meshMoved();
 
     // meshPhi = swept volume / deltaT (zero on empty faces).

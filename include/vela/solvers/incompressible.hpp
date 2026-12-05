@@ -325,10 +325,13 @@ protected:
     std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
     std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
     std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
-    std::vector<Vec3> stepStartPoints_;                 // the points at the start of the time step
-    long long motionTimeIndex_ = -1;                    // time step of the last move
-    Array<Vec3> Uf_, UfOld_;                            // mesh-face velocity and its old time level
-    Array<scalar> meshPhi_;                             // swept volume / deltaT per face
+    // Decomposed runs: the couplings of a (moved) mesh, processor and split
+    // AMI patches included, and the AMI halo of its split AMI weights.
+    std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
+    std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
+    long long motionTimeIndex_ = -1;     // time step of the last move
+    Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
+    Array<scalar> meshPhi_;              // swept volume / deltaT per face
     std::vector<scalar> meshPhiHost_;
 
     class SolverServices;
