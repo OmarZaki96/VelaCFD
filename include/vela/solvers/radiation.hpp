@@ -27,6 +27,10 @@
 // walls (constant[/<region>]/finalAgglom, globalFaceFaces, F of OpenFOAM's
 // faceAgglomerate and viewFactorsGen); qr on greyDiffusiveRadiationViewFactor
 // patches, no gas source.
+//
+// solarLoad: direct, sky-diffuse and ground-reflected sunlight per band on
+// the walls (qr, qprimaryRad_<band>) with v1912's shading rays; no gas
+// source, single-region solvers only.
 
 #include <functional>
 #include <memory>

@@ -159,8 +159,33 @@ sootModel       none;
   wall. Solved after the energy equation on the first iteration and then
   every `solverFreq`, like the other models; `qr` is written with its
   conditions. Serial runs only for now.
+- **solarLoad** (sunlight on the walls, `solarLoadCoeffs`): the direct
+  beam, sky-diffuse and ground-reflected flux on every wall, split into
+  the bands of `spectralDistribution` (normalised) and absorbed with each
+  patch's `multiBandAbsorption` absorptivities from
+  `boundaryRadiationProperties` (`opaqueDiffusive` and `opaqueReflective`
+  walls absorb, `transparent` patches let the light through). The sun
+  direction is `sunDirection` (`sunDirConstant`) or follows the calendar
+  (`sunDirTracking`, transient runs only, recomputed when
+  `sunTrackingUpdateInterval` seconds have passed since the last update,
+  the clock starting at `startDay`/`startTime`); the altitude for the
+  loads always comes from the calendar (`latitude`, `longitude`,
+  `localStandardMeridian`, Cooper's declination and v1912's equation of
+  time). Loads: `sunLoadConstant` (`directSolarRad`, `diffuseSolarRad`),
+  `sunLoadFairWeatherConditions` (`A`, `B`, `C`, `groundReflectivity`) and
+  `sunLoadTheoreticalMaximum` (`Setrn`, `SunPrime`, `C`,
+  `groundReflectivity`). A face facing the sun is lit unless the ray from
+  its centre towards the sun crosses an opaque face; as in v1912 the ray
+  starts 0.5% of the mesh's bounding-box diagonal away from the face, and
+  quads are split along their shorter diagonal, which decides shadows
+  cast by warped faces. The total is written as `qr` on wall patches when
+  `wallCoupled` is true (zero otherwise) and the direct part of each band
+  as `qprimaryRad_<band>`. As v1912 with a fixed sun direction, the
+  theoretical-maximum load leaves the sun's altitude out of the
+  ground-reflected part. The gas absorbs nothing. Serial runs only.
 
-Other radiation models (`solarLoad`), non-zero `qro`, fvDOM's
+Reflected rays (`useReflectedRays true`), solarLoad in multi-region
+cases, non-zero `qro`, fvDOM's
 `useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
 direction is not z, absorption/emission models, scatter and soot models
 are refused by name,
@@ -192,9 +217,11 @@ regions and decomposed runs are refused by name.
 
 ## Not supported yet
 
-- Radiation models other than P1, fvDOM and viewFactor (see
-  [above](#radiation)), so
-  the simpleCarSolarPanel and solarBeamWithTrees tutorials do not run.
+- Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
+  [above](#radiation)), and solarLoad's reflected rays, so the
+  simpleCarSolarPanel tutorial runs only with `useReflectedRays false`
+  (and a supported roof pressure condition instead of
+  `prghTotalPressure`) and solarBeamWithTrees does not run.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 - The 3D thermal baffle (the `thermalBaffle` region model of
@@ -222,6 +249,15 @@ their files) and the same on a 2-D mesh; they agree to about 1e-11 (rays
 1e-15 after one step). circuitBoardBaffle1D runs the circuitBoardCooling
 tutorial with its 1D baffle for 20 iterations (T to ~1e-10, the other
 fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
+
+`tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
+fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
+to ~1e-14): the simpleCarSolarPanel tutorial without reflected rays, the
+tutorial's block mesh with three corners moved (warped faces) under sun
+tracking over 800 s and under the theoretical-maximum load, a fin whose
+shadow edge sits within the rays' start distance, and a block topped by
+one warped quad. Each control scales every absorptivity by 0.1%, and the
+unmodified tutorial must be refused for its reflected rays.
 
 The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
 pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour
