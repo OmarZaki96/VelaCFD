@@ -282,7 +282,8 @@ private:
     std::vector<T> pointValues_;  // one per point
     std::unique_ptr<fv::VolField<T>> cellMotion_;
     Diffusivity diffusivity_;
-    std::vector<Vec3> points0_;  // displacement: the initial points
+    std::vector<Vec3> points0_;        // displacement: the initial points
+    std::vector<label> frozenPoints_;  // displacement: frozenPointsZone
     TwoDCorrector twoD_;
 };
 
@@ -319,8 +320,23 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                                      diffusivity_.description());
         }
     }
-    for (const char* k : {"frozenPointsZone", "fvOptions"}) {
-        if (coeffs.found(k)) io::refuse("dynamicMesh", coeffs.path() + "/" + k + " is not supported yet");
+    if (coeffs.found("fvOptions")) io::refuse("dynamicMesh", coeffs.path() + "/fvOptions is not supported yet");
+    if (const io::Entry* e = coeffs.findEntry("frozenPointsZone")) {
+        if constexpr (kVector) {
+            // Points of the zone keep their initial position; the
+            // displacement equation itself is unchanged.
+            const std::string name = io::toString(e->stream());
+            const std::vector<io::Zone>& zones = c.meshExtras().pointZones;
+            auto it = std::find_if(zones.begin(), zones.end(), [&](const io::Zone& z) { return z.name == name; });
+            if (it == zones.end()) {
+                throw std::runtime_error(coeffs.path() + "/frozenPointsZone: no pointZone '" + name + "'");
+            }
+            frozenPoints_ = it->labels;
+        } else {
+            // OpenFOAM v1912's velocityComponentLaplacian does not read it.
+            io::notices().ignored(coeffs, "frozenPointsZone",
+                                  "velocityComponentLaplacian moves every point, as OpenFOAM v1912 does");
+        }
     }
 
     // The point field: point patch sizes are their point counts.
@@ -620,6 +636,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
         (void)deltaT;
         p = points0_;
         for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
+        for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = points0_[static_cast<std::size_t>(i)];
     } else {
         p = mesh.points;
         const scalar dt = static_cast<scalar>(deltaT);
