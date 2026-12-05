@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `financialFoam` (Black-Scholes, with its raw `V` and `delta` graphs),
   validated against OpenFOAM v1912 on the flange and europeanCall tutorials
   (fields agree to about 2e-10).
+- `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` temperature
+  baffles (thin conducting sheets with a heat flux `qs`) in the compressible
+  and buoyant solvers and CHT fluid regions; `libs (thermalBaffleModels)` is
+  accepted. Validated against OpenFOAM v1912 on the circuitBoardCooling
+  tutorial's 1D baffle.
 - fvDOM radiation (discrete ordinates) in `buoyantSimpleFoam`,
   `buoyantPimpleFoam` and CHT fluid regions: 3-D and x-y 2-D ray sets,
   `greyDiffusiveRadiation` walls with reflection, emission `E`, ray
