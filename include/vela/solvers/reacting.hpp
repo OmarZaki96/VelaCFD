@@ -39,12 +39,14 @@ public:
     fv::volScalarField muEff() const;
     void addEnergySource(fv::fvScalarMatrix& E) override;
     void addWriteData(std::vector<io::FieldData>& data) const override;
-
-private:
+    // Public because they hold device lambdas (nvcc rejects extended
+    // lambdas in private member functions).
     // eqn == rate (per cell): source += V*rate (times kappa when given).
     void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
     // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
     void correctReaction();
+
+private:
 
     label inert_ = -1;
     std::unique_ptr<thermo::Chemistry> chemistry_;

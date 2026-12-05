@@ -126,8 +126,11 @@ public:
     void Qdot(scalar* out) const;
     label nReactions() const { return static_cast<label>(reactions_.size()); }
 
-private:
+    // Public because it holds device lambdas (nvcc rejects extended
+    // lambdas in private member functions).
     void solveImpl(scalar deltaT, const scalar* deltaTCells);
+
+private:
     const FluidThermo& thermo_;
     ChemistrySettings settings_;
     label nCells_ = 0;
