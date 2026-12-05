@@ -484,6 +484,19 @@ c23="$WORK/pitzDailyMapped"
 newCase "$c23s" "$c23"
 rm -rf "$c23/0" && cp -r "$c23s/0.0002" "$c23/0" && rm -rf "$c23/0/uniform"
 cases+=("pitzDailyMapped pisoFoam velaPimple 0.0002 U p phi nut k")
+# The same with sampleMode nearestPatchFace: the inlet takes the boundary
+# values of the outlet faces nearest to its face centres moved by (0.36,
+# -0.0043, 0); the upper inlet faces map past the outlet's top edge onto its
+# last face, where the flow enters. The inlet comes before the outlet in
+# patch order, so after each pressure correction it samples the outlet's
+# values as assigned by U = HbyA - rAU grad(p) (inletOutlet keeping its
+# inlet value where the flux enters), before the outlet is re-evaluated.
+c24="$WORK/pitzDailyMappedPatchFace"
+newCase "$c23" "$c24"
+sed -i '/^    inlet$/,/^    }$/{s/nearestCell;/nearestPatchFace;/;s/samplePatch .*;/samplePatch     outlet;/;s/^\( *\)offset \+(.*);/\1offset          (0.36 -0.0043 0);/}' \
+    "$c24/constant/polyMesh/boundary"
+grep -q "nearestPatchFace" "$c24/constant/polyMesh/boundary" || { echo "pitzDailyMappedPatchFace: boundary edit failed"; exit 1; }
+cases+=("pitzDailyMappedPatchFace pisoFoam velaPimple 0.0002 U p phi nut k")
 
 # Detached-eddy simulation on the same LES pitzDaily set-up: Spalart-Allmaras
 # DES/DDES/IDDES (nuTilda = 4 nu at the inlet, Spalding wall function) and k-omega

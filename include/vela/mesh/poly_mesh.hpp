@@ -43,7 +43,11 @@ struct PatchMapping {
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};
-    std::vector<label> sampleCells;  // one per face; -1 if sampled on another rank
+    // One per face; -1 if sampled on another rank. A cell index for
+    // nearestCell; a boundary-face index (polyMesh face - nInternalFaces)
+    // for nearestPatchFace, which samples the boundary value of that face.
+    std::vector<label> sampleCells;
+    bool samplesFaces{false};  // nearestPatchFace: sampleCells/sendCells are boundary faces
     // Decomposed runs: the cells this rank samples for other ranks and the
     // faces whose value comes from another rank, CSR by rank (the send and
     // receive lists of a rank pair are in the same order).

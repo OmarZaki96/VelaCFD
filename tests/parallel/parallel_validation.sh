@@ -191,6 +191,14 @@ c5="$WORK/pitzDailyMapped"
 newCase "$c5s" "$c5"
 rm -rf "$c5/0" && cp -r "$c5s/0.0002" "$c5/0" && rm -rf "$c5/0/uniform"
 cases+=("pitzDailyMapped pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+# sampleMode nearestPatchFace (as in tests/solvers): the inlet on processor0
+# samples the outlet faces on processor9.
+c5f="$WORK/pitzDailyMappedPatchFace"
+newCase "$c5" "$c5f"
+sed -i '/^    inlet$/,/^    }$/{s/nearestCell;/nearestPatchFace;/;s/samplePatch .*;/samplePatch     outlet;/;s/^\( *\)offset \+(.*);/\1offset          (0.36 -0.0043 0);/}' \
+    "$c5f/constant/polyMesh/boundary"
+grep -q "nearestPatchFace" "$c5f/constant/polyMesh/boundary" || { echo "pitzDailyMappedPatchFace: boundary edit failed"; exit 1; }
+cases+=("pitzDailyMappedPatchFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
 
 # The pipeCyclic tutorial with its rotational cyclicAMI sides, the cells next
 # to part of side1 refined (non-matching faces), cut so that the two halves of
