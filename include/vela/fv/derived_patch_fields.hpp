@@ -258,6 +258,19 @@ public:
     std::unique_ptr<Function1<scalar>> ramp_;
 };
 
+// rotatingWallVelocity: the velocity of a wall turning at omega(t) about
+// the axis through origin, without its normal component:
+// U = -omega (Cf - origin) x a, minus n (n . U).
+class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> omega_;
+};
+
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
 template <class T>
 class UniformFixedValuePatchField : public MixedPatchField<T> {
@@ -403,11 +416,21 @@ public:
 
     // Rotation from the centre plane to the wedge plane (faceT) and across
     // the cell (cellT = faceT . faceT).
-    const Tensor& faceT() const { return faceT_; }
-    const Tensor& cellT() const { return cellT_; }
+    // Recomputed after the mesh moves (OpenFOAM's wedge patch geometry
+    // follows the points).
+    const Tensor& faceT() const {
+        refresh();
+        return faceT_;
+    }
+    const Tensor& cellT() const {
+        refresh();
+        return cellT_;
+    }
 
 private:
-    Tensor faceT_, cellT_;
+    void refresh() const;
+    mutable Tensor faceT_, cellT_;
+    mutable long moves_ = -1;
 };
 
 // codedFixedValue and codedMixed: a fixed value, or the refValue, refGrad

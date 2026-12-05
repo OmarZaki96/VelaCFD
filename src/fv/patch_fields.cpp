@@ -604,6 +604,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "extrapolatedCalculated",
             "noSlip",
             "movingWallVelocity",
+            "rotatingWallVelocity",
             "inletOutlet",
             "outletInlet",
             "mixed",
@@ -832,9 +833,11 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         if (t == "partialSlip") return std::make_unique<PartialSlipPatchField>(ctx, patchi, spec);
         if (t == "maxwellSlipU") return std::make_unique<MaxwellSlipUPatchField>(ctx, patchi, spec);
         if (t == "supersonicFreestream") return std::make_unique<SupersonicFreestreamPatchField>(ctx, patchi, spec);
+        if (t == "rotatingWallVelocity") return std::make_unique<RotatingWallVelocityPatchField>(ctx, patchi, spec);
     } else {
         if (t == "pressureInletOutletVelocity" || t == "flowRateInletVelocity" || t == "surfaceNormalFixedValue" ||
-            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream")
+            t == "freestreamVelocity" || t == "partialSlip" || t == "maxwellSlipU" || t == "supersonicFreestream" ||
+            t == "rotatingWallVelocity")
             wrongRank<T>(t, p, "vector");
     }
     std::string list;

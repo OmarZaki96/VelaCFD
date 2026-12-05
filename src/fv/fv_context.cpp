@@ -3,6 +3,7 @@
 #include "vela/fv/fv_context.hpp"
 
 #include <cmath>
+#include <stdexcept>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
@@ -28,8 +29,8 @@ void computeCorrVecs(const FvMeshView m, Vec3* k) {
 }
 }  // namespace
 
-FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
-    autoGraphHint(mesh.view().nCells);
+void FvContext::buildAddressing() {
+    const FvMesh& mesh = mesh_;
     // LDU addressing from the device owner/neighbour lists: the polyMesh
     // internal faces are two-sided faces, the coupled faces one-sided
     // interface entries (coefficient index = face index) from the patch
@@ -70,9 +71,19 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         o.resize(nPI);
         n.resize(nPI);
         if (ifc.empty()) {
-            ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n);
+            linalg::LduAddressing a(mesh.nCells(), o, n);
+            if (ldu_) {
+                *ldu_ = std::move(a);
+            } else {
+                ldu_ = std::make_unique<linalg::LduAddressing>(std::move(a));
+            }
         } else {
-            ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n, std::move(ifc));
+            linalg::LduAddressing a(mesh.nCells(), o, n, std::move(ifc));
+            if (ldu_) {
+                *ldu_ = std::move(a);
+            } else {
+                ldu_ = std::make_unique<linalg::LduAddressing>(std::move(a));
+            }
         }
         // GAMG faceAreaPair weights of the internal faces, as OpenFOAM
         // defines them: |Sf/sqrt|Sf| * (1, 1.01, 1.02)|, i.e. the square
@@ -94,6 +105,11 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         }
         ldu_->setFaceAreas(std::move(a), std::move(am));
     }
+}
+
+FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
+    autoGraphHint(mesh.view().nCells);
+    buildAddressing();
 
     const label nif = mesh.nInternalFaces();
     std::vector<scalar> act(mesh.nFaces() - nif, scalar(1));
@@ -127,6 +143,19 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
 
     corrVecs_ = Array<Vec3>(mesh.nFaces());
     computeCorrVecs(mesh.view(), corrVecs_.data());
+}
+
+void FvContext::meshMoved() {
+    if (halo_ || amiHalo_) throw std::logic_error("FvContext::meshMoved: decomposed runs cannot move the mesh");
+    // The addressing object keeps its address (matrices point to it); its
+    // interface entries follow the new AMI donors.
+    buildAddressing();
+    corrVecs_ = Array<Vec3>(mesh_.nFaces());
+    computeCorrVecs(mesh_.view(), corrVecs_.data());
+    lsInvDd_ = Array<scalar>();
+    detail::invalidateGraphs();
+    ++meshMoves_;
+    wedgeCache_.clear();
 }
 
 label FvContext::patchIndex(const std::string& name) const {

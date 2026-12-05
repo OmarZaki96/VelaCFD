@@ -192,11 +192,21 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
-    // Wedge transforms (faceT, cellT) by patch, computed once (they need a
-    // global average over the patch faces).
+    // Wedge transforms (faceT, cellT) by patch, computed once per mesh
+    // (they need a global average over the patch faces); cleared when the
+    // mesh moves.
     std::map<label, std::pair<Tensor, Tensor>>& wedgeTransformCache() const { return wedgeCache_; }
+    // After FvMesh::movePoints: rebuilds the matrix addressing (the same
+    // LduAddressing object, with the new AMI interface entries), the
+    // correction vectors and the least-squares data.
+    void meshMoved();
+    // Counts the mesh moves, for objects that cache geometry (wedge
+    // transforms).
+    long meshMoves() const { return meshMoves_; }
 
 private:
+    long meshMoves_ = 0;
+    void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
     std::shared_ptr<const parallel::ProcessorHalo> halo_;

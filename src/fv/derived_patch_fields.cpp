@@ -635,6 +635,36 @@ void SurfaceNormalFixedValuePatchField::updateCoeffs(const PatchUpdateArgs&) {
                        refValue().data());
 }
 
+// ---------------------------------------------------- rotatingWallVelocity
+namespace {
+void rotatingWallKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar omega, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const Vec3 nf = m.Sf[f] / m.magSf[f];
+            const Vec3 up = (-omega) * cross(m.Cf[f] - origin, a);
+            rv[i] = up - nf * dot(nf, up);
+        });
+}
+}  // namespace
+
+RotatingWallVelocityPatchField::RotatingWallVelocityPatchField(const FvContext& ctx, label patchi,
+                                                               const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "rotatingWallVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "rotatingWallVelocity");
+    origin_ = d.get<Vec3>("origin");
+    axis_ = d.get<Vec3>("axis");
+    if (mag(axis_) == 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": rotatingWallVelocity axis is zero");
+    omega_ = Function1<scalar>::New("omega", d);
+}
+
+void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    rotatingWallKernel(ctx_.mesh().view(), start_, size_, origin_, axis_ / mag(axis_),
+                       omega_->value(ctx_.registry().time()), refValue().data());
+}
+
 // ------------------------------------------------------- uniformFixedValue
 namespace {
 template <class T>
@@ -1155,15 +1185,22 @@ void wedgeTransforms(const Vec3& n, Tensor& faceT, Tensor& cellT) {
 
 template <class T>
 WedgePatchField<T>::WedgePatchField(const FvContext& ctx, label patchi) : PatchField<T>(ctx, patchi) {
-    auto& cache = ctx.wedgeTransformCache();
-    if (const auto it = cache.find(patchi); it != cache.end()) {
+    refresh();
+}
+
+template <class T>
+void WedgePatchField<T>::refresh() const {
+    if (moves_ == this->ctx_.meshMoves()) return;
+    moves_ = this->ctx_.meshMoves();
+    auto& cache = this->ctx_.wedgeTransformCache();
+    if (const auto it = cache.find(this->patchi_); it != cache.end()) {
         faceT_ = it->second.first;
         cellT_ = it->second.second;
         return;
     }
     // The average of the face unit normals over all ranks (OpenFOAM's
     // gAverage, not renormalised: a slightly warped wedge keeps |n| < 1).
-    const auto& g = ctx.mesh().hostGeometry().faceAreas;
+    const auto& g = this->ctx_.mesh().hostGeometry().faceAreas;
     scalar s[3] = {0, 0, 0};
     for (label i = 0; i < this->size_; ++i) {
         const Vec3 nf = g[this->start_ + i] / mag(g[this->start_ + i]);
@@ -1179,7 +1216,7 @@ WedgePatchField<T>::WedgePatchField(const FvContext& ctx, label patchi) : PatchF
         const scalar rn = scalar(n);
         wedgeTransforms(Vec3{s[0] / rn, s[1] / rn, s[2] / rn}, faceT_, cellT_);
     }
-    cache.emplace(patchi, std::make_pair(faceT_, cellT_));
+    cache.emplace(this->patchi_, std::make_pair(faceT_, cellT_));
 }
 
 namespace {
@@ -1251,27 +1288,27 @@ void wedgeGBC(const FvMeshView m, label start, label n, Tensor cT, const T* inte
 
 template <class T>
 void WedgePatchField<T>::snGrad(const T* internal, T* out) const {
-    wedgeSnGrad(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, internal, out + this->bstart_);
+    wedgeSnGrad(this->ctx_.mesh().view(), this->start_, this->size_, cellT(), internal, out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::evaluate(const T* internal, T* boundary) const {
-    wedgeEvaluate(this->ctx_.mesh().view(), this->start_, this->size_, faceT_, internal, boundary + this->bstart_);
+    wedgeEvaluate(this->ctx_.mesh().view(), this->start_, this->size_, faceT(), internal, boundary + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::valueInternalCoeffs(T* out) const {
-    wedgeVIC(this->size_, cellT_, out + this->bstart_);
+    wedgeVIC(this->size_, cellT(), out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::valueBoundaryCoeffs(const T* internal, const T*, T* out) const {
-    wedgeVBC(this->ctx_.mesh().view(), this->start_, this->size_, faceT_, cellT_, internal, out + this->bstart_);
+    wedgeVBC(this->ctx_.mesh().view(), this->start_, this->size_, faceT(), cellT(), internal, out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::gradientInternalCoeffs(T* out) const {
-    wedgeGIC(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, out + this->bstart_);
+    wedgeGIC(this->ctx_.mesh().view(), this->start_, this->size_, cellT(), out + this->bstart_);
 }
 template <class T>
 void WedgePatchField<T>::gradientBoundaryCoeffs(const T* internal, const T*, T* out) const {
-    wedgeGBC(this->ctx_.mesh().view(), this->start_, this->size_, cellT_, internal, out + this->bstart_);
+    wedgeGBC(this->ctx_.mesh().view(), this->start_, this->size_, cellT(), internal, out + this->bstart_);
 }
 
 // ------------------------------------------------- partialSlip / maxwellSlipU

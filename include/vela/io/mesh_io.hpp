@@ -62,6 +62,11 @@ std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::v
 void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
                    const MeshExtras* extras = nullptr);
 
+// Write only the points file into `polyMeshDirectory` (a moving mesh's
+// <time>/polyMesh/points); `location` goes into the header.
+void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDirectory, const std::string& location,
+                 const WriteOptions& opts = {});
+
 // True for patch types OpenFOAM treats as constraint types (empty, cyclic,
 // symmetryPlane, wedge, processor, ...).
 bool isConstraintPatchType(const std::string& type);
