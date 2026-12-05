@@ -8,6 +8,7 @@
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/io/values.hpp"
 
 namespace fs = std::filesystem;
 
@@ -102,13 +103,32 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
 // that is present (offsets, distance, offset).
-void readMapping(const Dictionary& d, PatchMapping& m) {
+void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
     d.readIfPresent("sampleMode", m.sampleMode);
     d.readIfPresent("sampleRegion", m.sampleRegion);
     d.readIfPresent("samplePatch", m.samplePatch);
     d.readIfPresent("offset", m.offset);
     d.readIfPresent("distance", m.distance);
-    if (d.found("offsets")) m.offsets = d.get<std::vector<Vec3>>("offsets");
+    // offsets: a plain list, or a field value ("uniform (x y z)",
+    // "nonuniform List<vector> N(...)", as decomposePar writes it).
+    if (d.found("offsets")) {
+        TokenStream ts(d.lookupStream("offsets"), d.sourceName() + ": " + d.path() + "/offsets");
+        if (ts.peek().isWord("uniform") || ts.peek().isWord("nonuniform")) {
+            bool uniform = true;
+            std::vector<double> v;
+            readFieldValue(ts, 3, uniform, v);
+            ts.expectEnd();
+            const std::size_t n = uniform ? static_cast<std::size_t>(nFaces) : v.size() / 3;
+            m.offsets.resize(n);
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::size_t k = uniform ? 0 : 3 * i;
+                m.offsets[i] =
+                    Vec3{static_cast<scalar>(v[k]), static_cast<scalar>(v[k + 1]), static_cast<scalar>(v[k + 2])};
+            }
+        } else {
+            m.offsets = d.get<std::vector<Vec3>>("offsets");
+        }
+    }
     if (!d.readIfPresent("offsetMode", m.offsetMode)) {
         m.offsetMode = d.found("offsets") ? "nonuniform" : d.found("distance") ? "normal" : "uniform";
     }
@@ -173,7 +193,7 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
             if (info.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
-            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.mapping);
+            if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
             patches->push_back(std::move(p));
         }
         info.dict = std::move(d);

@@ -664,7 +664,11 @@ void gatherKernel(label n, const label* cells, const T* internal, T* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label c = cells[i];
-            if (c >= 0) out[i] = internal[c];
+            if (c >= 0) {
+                out[i] = internal[c];
+            } else if (c == kZeroSample) {
+                out[i] = FieldTraits<T>::uniform(0);
+            }
         });
 }
 template <class T>
