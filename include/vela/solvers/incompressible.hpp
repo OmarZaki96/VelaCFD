@@ -56,10 +56,12 @@ public:
     // Force a write at the current time (writeNow / converged).
     void forceWrite() { writeTime_ = true; }
     // Jump to an existing time (post-processing).
-    void setTime(double t, const std::string& name) {
+    // The index is the one in <time>/uniform/time (index >= 0), as
+    // OpenFOAM's -postProcess; one more than before without it.
+    void setTime(double t, const std::string& name, long long index = -1) {
         t_ = t;
         name_ = name;
-        ++index_;
+        index_ = index >= 0 ? index : index_ + 1;
     }
     double endTime() const { return control_.endTime; }
     const io::ControlDict& control() const { return control_; }
@@ -110,6 +112,8 @@ public:
     // given time directories (the first is the start time the solver was
     // built at), as write times, without solving (OpenFOAM's -postProcess).
     int postProcess(const std::vector<std::string>& times);
+    // The index in <time>/uniform/time (-1 without one).
+    long long uniformTimeIndex(const std::string& timeName) const;
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }

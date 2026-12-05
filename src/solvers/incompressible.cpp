@@ -226,17 +226,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     io::checkCaseSupport(caseDir, control.dict);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
-    long long startIndex = 0;
-    {
-        const std::string tf = case_.dataDir() + "/" + t0.name + "/uniform/time";
-        if (io::fileExists(tf)) {
-            io::ParseOptions po;
-            po.caseDir = caseDir;
-            const io::Dictionary d = io::readDictionary(tf, po);
-            std::int64_t idx = 0;
-            if (d.readIfPresent("index", idx)) startIndex = idx;
-        }
-    }
+    const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
     time_ = std::make_unique<RunTime>(control, t0.value, startIndex);
     startTimeName_ = t0.name;
     startTimeValue_ = t0.value;
@@ -524,6 +514,16 @@ void IncompressibleSolver::executeFunctionObjects() {
     profileMark("function objects");
 }
 
+long long IncompressibleSolver::uniformTimeIndex(const std::string& timeName) const {
+    const std::string tf = case_.dataDir() + "/" + timeName + "/uniform/time";
+    if (!io::fileExists(tf)) return -1;
+    io::ParseOptions po;
+    po.caseDir = case_.dir();
+    const io::Dictionary d = io::readDictionary(tf, po);
+    std::int64_t idx = 0;
+    return d.readIfPresent("index", idx) ? static_cast<long long>(idx) : -1;
+}
+
 int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
     // Tables go to postProcessing/<name>/<controlDict start time>/ as in
     // OpenFOAM's -postProcess (probes: the first processed time).
@@ -544,7 +544,10 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
             double value = 0;
             for (const auto& td : all)
                 if (td.name == t) value = td.value;
-            time_->setTime(value, t);
+            // As OpenFOAM: the index of <t>/uniform/time, else the position
+            // in the list of times.
+            const long long index = uniformTimeIndex(t);
+            time_->setTime(value, t, index >= 0 ? index : static_cast<long long>(i));
             ctx_->registry().setTime(value);
             ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), t);
             log_ << "Reading fields of time " << t << "\n";

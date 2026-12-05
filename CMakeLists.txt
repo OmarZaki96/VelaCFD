@@ -118,6 +118,10 @@ set(VELA_CUDA_SOURCES
   src/models/k_epsilon_phit_f.cpp
   src/models/spalart_allmaras.cpp
   src/models/les.cpp
+  src/models/les_filter.cpp
+  src/models/dynamic_k_eqn.cpp
+  src/models/dynamic_lagrangian.cpp
+  src/models/reynolds_stress.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
   src/models/viscosity.cpp
@@ -148,6 +152,8 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_utilities.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
+  src/functionObjects/vtk_write.cpp
+  src/functionObjects/ensight_write.cpp
   src/parallel/device_comm.cpp
   src/parallel/processor_patches.cpp
   src/parallel/ami_halo.cpp

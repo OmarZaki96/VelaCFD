@@ -250,13 +250,15 @@ DatFile& FunctionObject::file(const std::string& fileName, const std::string& ex
 const fv::volScalarField* FunctionObject::scalarField(const std::string& name) const {
     if (const fv::volScalarField* f = host_.findScalarField(name)) return f;
     const auto it = host_.functionObjectScalars.find(name);
-    return it == host_.functionObjectScalars.end() ? nullptr : it->second;
+    if (it != host_.functionObjectScalars.end()) return it->second;
+    return host_.context().registry().scalarField(name);  // readFields
 }
 
 const fv::volVectorField* FunctionObject::vectorField(const std::string& name) const {
     if (name == host_.U().name()) return &host_.U();
     const auto it = host_.functionObjectVectors.find(name);
-    return it == host_.functionObjectVectors.end() ? nullptr : it->second;
+    if (it != host_.functionObjectVectors.end()) return it->second;
+    return host_.context().registry().vectorField(name);  // readFields
 }
 
 void FunctionObject::publish(const fv::volScalarField& f, const io::DimensionSet* dims) const {
@@ -361,6 +363,7 @@ FunctionObjectList::FunctionObjectList(Host& host, const io::Dictionary& control
         item->writeControl = TimeControl(d, "write");
         d.readIfPresent("timeStart", item->timeStart);
         d.readIfPresent("timeEnd", item->timeEnd);
+        host_.functionObjectsByName[item->fo->name()] = item->fo.get();
         items_.push_back(std::move(item));
     }
 }
@@ -370,6 +373,7 @@ FunctionObjectList::~FunctionObjectList() {
     host_.functionObjectVectors.clear();
     host_.functionObjectDimensions.clear();
     host_.functionObjectSurfaces.clear();
+    host_.functionObjectsByName.clear();
 }
 
 void FunctionObjectList::execute() {
@@ -402,6 +406,7 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
 
 std::vector<std::string> availableTypes() {
     std::vector<std::string> t = {"CourantNo",
+                                  "Curle",
                                   "DESModelRegions",
                                   "Lambda2",
                                   "MachNo",
@@ -409,12 +414,16 @@ std::vector<std::string> availableTypes() {
                                   "Q",
                                   "abort",
                                   "add",
+                                  "blendingFactor",
+                                  "columnAverage",
                                   "components",
                                   "continuityError",
                                   "ddt",
                                   "ddt2",
                                   "derivedFields",
                                   "div",
+                                  "energyTransport",
+                                  "ensightWrite",
                                   "enstrophy",
                                   "fieldAverage",
                                   "fieldCoordinateSystemTransform",
@@ -422,6 +431,7 @@ std::vector<std::string> availableTypes() {
                                   "fieldMinMax",
                                   "fieldValueDelta",
                                   "flux",
+                                  "fluxSummary",
                                   "flowType",
                                   "forceCoeffs",
                                   "forces",
@@ -434,33 +444,43 @@ std::vector<std::string> availableTypes() {
                                   "mag",
                                   "magSqr",
                                   "momentum",
+                                  "nearWallFields",
                                   "pressure",
                                   "probes",
                                   "processorField",
                                   "proudmanAcousticPower",
+                                  "randomise",
                                   "readFields",
                                   "removeRegisteredObject",
                                   "reference",
+                                  "regionSizeDistribution",
                                   "residuals",
                                   "runTimeControl",
                                   "scalarTransport",
+                                  "setFlow",
                                   "setTimeStep",
                                   "sets",
                                   "solverInfo",
+                                  "stabilityBlendingFactor",
                                   "streamLine",
+                                  "streamFunction",
                                   "subtract",
+                                  "surfaceDistance",
                                   "surfaceFieldValue",
                                   "surfaceInterpolate",
                                   "surfaces",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
                                   "turbulenceFields",
+                                  "valueAverage",
                                   "volFieldValue",
                                   "vorticity",
+                                  "vtkWrite",
                                   "wallHeatFlux",
                                   "wallShearStress",
                                   "writeCellCentres",
                                   "writeCellVolumes",
+                                  "writeDictionary",
                                   "writeObjects",
                                   "yPlus",
                                   "zeroGradient"};
@@ -473,6 +493,8 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "runTimeControl") return std::make_unique<RunTimeControl>(host, name, dict);
     if (type == "fieldExtents") return std::make_unique<FieldExtents>(host, name, dict);
     if (type == "histogram") return std::make_unique<Histogram>(host, name, dict);
+    if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
+    if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
@@ -481,12 +503,26 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "fieldCoordinateSystemTransform")
         return std::make_unique<FieldCoordinateSystemTransform>(host, name, dict);
     if (type == "processorField") return std::make_unique<ProcessorField>(host, name, dict);
+    if (type == "surfaceDistance") return std::make_unique<SurfaceDistance>(host, name, dict);
+    if (type == "blendingFactor") return std::make_unique<BlendingFactor>(host, name, dict);
+    if (type == "nearWallFields") return std::make_unique<NearWallFields>(host, name, dict);
+    if (type == "streamFunction") return std::make_unique<StreamFunction>(host, name, dict);
+    if (type == "vtkWrite") return std::make_unique<VtkWrite>(host, name, dict);
+    if (type == "setFlow") return std::make_unique<SetFlow>(host, name, dict);
+    if (type == "valueAverage") return std::make_unique<ValueAverage>(host, name, dict);
+    if (type == "writeDictionary") return std::make_unique<WriteDictionary>(host, name, dict);
     if (type == "heatTransferCoeff") return std::make_unique<HeatTransferCoeff>(host, name, dict);
     if (type == "DESModelRegions") return std::make_unique<DESModelRegions>(host, name, dict);
+    if (type == "fluxSummary") return std::make_unique<FluxSummary>(host, name, dict);
     if (type == "proudmanAcousticPower") return std::make_unique<ProudmanAcousticPower>(host, name, dict);
     if (type == "timeActivatedFileUpdate") return std::make_unique<TimeActivatedFileUpdate>(host, name, dict);
     if (type == "removeRegisteredObject") return std::make_unique<RemoveRegisteredObject>(host, name, dict);
     if (type == "fieldValueDelta") return std::make_unique<FieldValueDelta>(host, name, dict);
+    if (type == "Curle") return std::make_unique<Curle>(host, name, dict);
+    if (type == "randomise") return std::make_unique<Randomise>(host, name, dict);
+    if (type == "columnAverage") return std::make_unique<ColumnAverage>(host, name, dict);
+    if (type == "energyTransport") return std::make_unique<EnergyTransport>(host, name, dict);
+    if (type == "ensightWrite") return std::make_unique<EnsightWrite>(host, name, dict);
     if (type == "ddt") return std::make_unique<TimeDerivative>(host, name, dict, false);
     if (type == "ddt2") return std::make_unique<TimeDerivative>(host, name, dict, true);
     if (type == "zeroGradient") return std::make_unique<ZeroGradient>(host, name, dict);

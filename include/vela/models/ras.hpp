@@ -185,6 +185,19 @@ protected:
 // settings (meshWave, correctWalls); refuses other methods.
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false);
 
+// epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
+// in the wall cells from the cell k, the wall nut and the wall velocity
+// gradient, then epsilon on the wall faces (`patches`) from the cell values.
+void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu, const scalar* nuFaces,
+                         const fv::volScalarField& k, const fv::volScalarField& nut, const fv::volVectorField& U,
+                         fv::volScalarField& epsilon, Array<scalar>& G, const std::vector<label>& patches);
+
+// Checks the epsilon boundary conditions of a model: returns the patches
+// with epsilonWallFunction (flagged per patch in `isWall`); refuses other
+// epsilon wall functions and wall functions on patches that are not walls.
+std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::FvContext& ctx,
+                                              const std::string& model, std::vector<bool>& isWall);
+
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
 class KEpsilon : public EddyViscosity {
@@ -511,6 +524,110 @@ protected:
     fv::volScalarField nuTilda_;
     fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
     Array<scalar> y_;
+};
+
+// Base of the Reynolds-stress RAS models (OpenFOAM ReynoldsStress): the
+// symmetric stress tensor R (read from <time>/R) is solved for, nut (read
+// from <time>/nut) is kept for the wall functions and the implicit part of
+// the momentum diffusion, and the momentum stress term is
+//   laplacian(nut, U) + div(R) - div(nu dev2(T(grad(U)))) - laplacian(nuEff, U)
+// with the first three terms explicit; a couplingFactor cf (0 to 1) moves
+// cf nut grad(U) from the laplacian into the divergence term.
+class ReynoldsStress : public EddyViscosity {
+public:
+    ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    const fv::VolField<SymmTensor>& R() const { return R_; }
+    const fv::volScalarField& k() const { return k_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "k") return &k_;
+        return EddyViscosity::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // R = max(R, (kMin, -GREAT, -GREAT, kMin, -GREAT, kMin)) on cells and
+    // boundary faces (OpenFOAM boundNormalStress).
+    void boundNormalStress();
+    // R on the wall faces = -2 nut_w dev(symm(n snGrad(U))) (OpenFOAM
+    // correctWallShearStress); kept until R's next boundary update.
+    void correctWallShearStress();
+    // k = tr(R)/2 on cells and boundary faces.
+    void updateK();
+    // Relaxation and solution of the R equation with the "R[Final]" settings.
+    void relaxR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) const;
+    void solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter);
+    // ddt(R) + div(phi, R) - laplacian(D, R) with the case schemes.
+    fv::FvMatrix<SymmTensor> transportMatrixR(const fv::VolField<SymmTensor>& D);
+    // (C (k/epsilon)) R + nu I on cells and boundary faces (OpenFOAM's DREff,
+    // DepsilonEff and the DeardorffDiffStress diffusivity).
+    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C,
+                                               const fv::volScalarField& epsilon) const;
+
+protected:
+    io::FieldData RData_;
+    fv::VolField<SymmTensor> R_;
+    fv::volScalarField k_;
+    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar couplingFactor_ = 0;
+    std::vector<label> wallPatches_;  // patches of type wall
+};
+
+// Launder-Reece-Rodi (OpenFOAM LRR) and Speziale-Sarkar-Gatski (OpenFOAM
+// SSG) Reynolds-stress models with the epsilon equation, epsilonWallFunction
+// and nutkWallFunction; LRR with the Gibson-Launder wall reflection.
+class LRR : public ReynoldsStress {
+public:
+    LRR(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return ssg_ ? "SSG" : "LRR"; }
+    void validate() override { correctNut(); }
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField& epsilon() const { return epsilon_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "epsilon") return &epsilon_;
+        return ReynoldsStress::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
+    void correctNut();
+    // The production tensor P = -twoSymm(R & grad(U)) and G = |tr(P)|/2.
+    void production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const;
+    // ddt(epsilon) + div(phi, epsilon) - laplacian(D, epsilon).
+    fv::fvScalarMatrix epsilonMatrix(const fv::VolField<SymmTensor>& D);
+    // Epsilon sources Ceps1 G eps/k (explicit) and Ceps2 eps/k (implicit).
+    void epsilonSources(const Array<scalar>& G, Array<scalar>& sp, Array<scalar>& su) const;
+    // P *= min(G/(|tr(P)|/2 + SMALL), 1) once per wall face of each cell.
+    void limitWallProduction(Array<SymmTensor>& P, const Array<scalar>& G) const;
+    // Sources of the R equation: implicit coefficient and explicit source.
+    void stressSources(const Array<Tensor>& gradU, const Array<SymmTensor>& P, const Array<scalar>& G,
+                       Array<scalar>& sp, Array<SymmTensor>& su) const;
+
+protected:
+    struct SSGTag {};
+    LRR(const ModelContext& mc, const io::Dictionary& coeffs, SSGTag);
+
+    bool ssg_ = false;
+    scalar Cmu_ = 0.09, C1_ = 1.8, C2_ = 0.6, Ceps1_ = 1.44, Ceps2_ = 1.92, Cs_ = 0.25, Ceps_ = 0.15;
+    bool wallReflection_ = true;
+    scalar kappa_ = 0.41, Cref1_ = 0.5, Cref2_ = 0.3;
+    scalar C1s_ = 1.8, C3_ = 0.8, C3s_ = 1.3, C4_ = 1.25, C5_ = 0.4;  // SSG
+    io::FieldData epsData_;
+    fv::volScalarField epsilon_;
+    std::vector<label> epsWallPatches_;
+    Array<scalar> yWall_;     // wall distance of the cells (wall reflection)
+    Array<Vec3> nWall_;       // nearest-wall normal of the cells (wall reflection)
+    Array<label> nWallFaces_;  // wall faces of each cell
+
+private:
+    void setup(const ModelContext& mc, const io::Dictionary& coeffs);
+};
+
+// Speziale-Sarkar-Gatski, OpenFOAM SSG.
+class SSG : public LRR {
+public:
+    SSG(const ModelContext& mc, const io::Dictionary& coeffs) : LRR(mc, coeffs, SSGTag{}) {}
 };
 
 }  // namespace vela::models

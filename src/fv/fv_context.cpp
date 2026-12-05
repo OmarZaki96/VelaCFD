@@ -253,6 +253,8 @@ void FvContext::setLduHalo() {
 template void FvContext::fillGhosts<scalar>(scalar*) const;
 template void FvContext::fillGhosts<Vec3>(Vec3*) const;
 template void FvContext::fillGhosts<Tensor>(Tensor*) const;
+template void FvContext::fillGhosts<SymmTensor>(SymmTensor*) const;
+template void FvContext::fillGhosts<SymmTensorGrad>(SymmTensorGrad*) const;
 
 // ------------------------------------------------------------ registry
 void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }

@@ -115,7 +115,8 @@ public:
 
     // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
-    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
+    // Reynolds-stress models override it.
+    virtual fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
 
     scalar nu() const { return nu_; }
 

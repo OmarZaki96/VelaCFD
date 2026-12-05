@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- LES model `dynamicKEqn` (dynamic one-equation model with locally computed
+  Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
+  fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily
+  tutorial (fields agree to about 3e-10). Adds a `SymmTensor` type with
+  OpenFOAM's summation order.
+- LES model `dynamicLagrangian` (Lagrangian-averaged dynamic Smagorinsky,
+  with transported flm and fmm), validated against OpenFOAM v1912 on the
+  pisoFoam LES pitzDaily case.
 - `VELA_PCG_GAMG=1`, an opt-in switch that runs every PCG solver entry
   on systems of at least 20000 cells (`VELA_PCG_GAMG_MIN_CELLS`) with a
   GAMG preconditioner (one V-cycle) in place of DIC, FDIC, diagonal or
@@ -244,6 +252,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   function object (volume scalar and vector fields, e.g. the `URef` of
   acoustic damping), each validated against OpenFOAM v1912 with a must-fail
   control.
+- Reynolds-stress models: RAS `LRR` (with wall reflection) and `SSG`, LES
+  `DeardorffDiffStress`. The symmTensor R equation with anisotropic
+  diffusivity, epsilonWallFunction, kqRWallFunction, the wall shear stress
+  and the div(R) momentum term; validated against OpenFOAM v1912 on steady
+  and transient pitzDaily cases and the pisoFoam LES pitzDaily case (fields
+  agree to about 1e-9). Limited convection schemes now apply to symmTensor
+  fields (limited on the trace, as OpenFOAM).
 - Compressible solvers `velaRhoSimple` and `velaRhoPimple`: `vela` runs
   `rhoSimpleFoam` and `rhoPimpleFoam` cases (laminar for now) with
   `hePsiThermo`/`heRhoThermo`, perfect gas, constant or Sutherland
@@ -342,6 +357,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proudmanAcousticPower`, `DESModelRegions` and `removeRegisteredObject`
   function objects, validated against OpenFOAM v1912; runTimeControl and
   abort now stop every solver.
+- `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`,
+  `streamFunction` and `vtkWrite` function objects, validated against
+  OpenFOAM v1912 (fluxSummary tables and vtkWrite files identical).
+- `setFlow` (function mode), `valueAverage`, `writeDictionary`, `Curle`,
+  `randomise`, `columnAverage` and `energyTransport` (transient, single
+  phase) function objects, validated against OpenFOAM v1912 (randomise
+  and columnAverage fields identical).
+- `ensightWrite` function object: EnSight Gold output (ascii and C binary)
+  identical to OpenFOAM v1912's on hexahedral, prismatic and polyhedral
+  meshes.
+- `regionSizeDistribution` function object: droplet size distributions
+  and liquid-core/background fields, identical to OpenFOAM v1912's output.
+- `stabilityBlendingFactor` function object (non-orthogonality, skewness,
+  face weight and cell-centre gradient criteria), identical to OpenFOAM
+  v1912's counts and indicator field. Function objects now also see the
+  fields loaded by `readFields`, and fields on empty patches written as
+  `calculated` with `patchType empty` (checkMesh `-writeFields`) are read.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -426,6 +458,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
+  that exchange through NCCL; queued launches are flushed before every
+  exchange.
 - `PBiCGStab` runs as a device loop, like `PCG`: every scalar of the
   iteration stays on the device, so a solve no longer waits for the host
   at each of its five reductions per iteration (`VELA_PBICGSTAB_DEVICE=0`
@@ -538,6 +573,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `adjustPhi` (pressure without a fixed level) now treats the outflow
   through `inletOutlet` velocity patches as adjustable, as OpenFOAM does.
+- `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
+- `-postProcess` takes each time's index from `<time>/uniform/time` (else its
+  position in the list of times), as OpenFOAM; it counted the processed times.
 - Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
   corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
   values before re-evaluating them, as OpenFOAM does, so a mapped patch
@@ -612,6 +650,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `meanVelocityForce` re-evaluates the velocity boundary values after its
   correction, as OpenFOAM does; this matters when the selection touches a
   boundary.
+- GAMG: the coarsest-level inverse no longer writes past its workspace when
+  the matrix holds NaN (it now reports a zero pivot).
 - Wall distance across `cyclicAMI` patches paired faces by index, which
   reads the wrong faces (or past the patch) when the two halves differ;
   each face now takes the nearest wall point of the faces it overlaps,
