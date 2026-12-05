@@ -40,6 +40,20 @@
 #                        boundaryRadiationProperties, a
 #                        MarshakRadiationFixedTemperature ceiling, solverFreq
 #                        2 and 2 outer correctors (G and GFinal solvers)
+#   hotRadiationRoomFvDOM  buoyantSimpleFoam hotRadiationRoomFvDOM (fvDOM, 60
+#                        rays, greyDiffusiveRadiation black walls, ray
+#                        relaxation), coarsened, solverFreq 1; G, four rays
+#                        and qr compared
+#   radiationRoomFvDOM   the same with 32 rays, grey walls (emissivity 0.6,
+#                        box 0.9, so the walls reflect), E = 200, a gas
+#                        emissivity that fvDOM ignores, solverFreq 2 and at
+#                        most 3 sweeps (rays converge and drop out)
+#   thermocoupleFvDOM    buoyantPimpleFoam thermocoupleTestCase (fvDOM,
+#                        laminar), coarsened, solverFreq 2, continued from
+#                        OpenFOAM's t = 0.2 (the rays read their restart
+#                        files)
+#   thermocouple2DFvDOM  the same case on a 2-D mesh (empty front and back:
+#                        12 rays in the x-y plane)
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -217,17 +231,92 @@ app[radiationRoom]=buoyantPimpleFoam
 fieldList[radiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
 qrPatches[radiationRoom]="floor ceiling fixedWalls"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom; do
+# fvDOM radiation (discrete ordinates). The rays' GAMG solver is tightened
+# like the others; a few rays are compared besides G and qr.
+c="$WORK/hotRadiationRoomFvDOM"
+tutorialCase buoyantSimpleFoam/hotRadiationRoomFvDOM "$c" 3 1 "3 3 3"
+fd -entry solverFreq -set 1 "$c/constant/radiationProperties"
+cases+=("hotRadiationRoomFvDOM 3")
+app[hotRadiationRoomFvDOM]=buoyantSimpleFoam
+domFields="G ILambda_0_0 ILambda_17_0 ILambda_42_0 ILambda_59_0"
+fieldList[hotRadiationRoomFvDOM]="U p_rgh p T phi alphat nut k epsilon $domFields"
+qrPatches[hotRadiationRoomFvDOM]="floor ceiling fixedWalls box"
+
+c="$WORK/radiationRoomFvDOM"
+cp -r "$WORK/hotRadiationRoomFvDOM" "$c"
+rm -rf "$c"/[1-9]* "$c"/log.*
+fd -entry endTime -set 4 "$c/system/controlDict"
+cat > "$c/constant/radiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }
+radiation on;
+radiationModel fvDOM;
+fvDOMCoeffs { nPhi 2; nTheta 4; tolerance 1e-3; maxIter 3; }
+solverFreq 2;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.3;
+    E E [1 -1 -3 0 0 0 0] 200;
+}
+scatterModel none;
+sootModel none;
+EOF
+cat > "$c/constant/boundaryRadiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object boundaryRadiationProperties; }
+".*" { type lookup; emissivity 0.6; absorptivity 0.6; transmissivity 0; }
+box { type lookup; emissivity 0.9; absorptivity 0.9; transmissivity 0; }
+EOF
+cases+=("radiationRoomFvDOM 4")
+app[radiationRoomFvDOM]=buoyantSimpleFoam
+fieldList[radiationRoomFvDOM]="U p_rgh p T phi alphat nut k epsilon G ILambda_0_0 ILambda_11_0 ILambda_20_0 ILambda_31_0"
+qrPatches[radiationRoomFvDOM]="floor ceiling fixedWalls box"
+
+c="$WORK/thermocoupleFvDOM"
+tutorialCase buoyantPimpleFoam/thermocoupleTestCase "$c" 0.6 2 "6 6 6"
+fd -entry solverFreq -set 2 "$c/constant/radiationProperties"
+cases+=("thermocoupleFvDOM 0.6")
+app[thermocoupleFvDOM]=buoyantPimpleFoam
+fieldList[thermocoupleFvDOM]="U p_rgh p T phi $domFields"
+qrPatches[thermocoupleFvDOM]="walls"
+warm[thermocoupleFvDOM]=0.2
+
+c="$WORK/thermocouple2DFvDOM"
+tutorialCase buoyantPimpleFoam/thermocoupleTestCase "$c" 0.4 2 "8 8 1"
+python3 - "$c" <<'EOF'
+import glob, sys
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+t = open(p).read()
+faces = "            (0 3 2 1)\n            (4 5 6 7)\n"
+assert faces in t
+t = t.replace(faces, "").replace("    }\n);\n", "    }\n    frontBack { type empty; faces ( (0 3 2 1) (4 5 6 7) ); }\n);\n", 1)
+open(p, "w").write(t)
+for f in glob.glob(c + "/0/*"):
+    t = open(f).read()
+    i = t.index("{", t.index("boundaryField"))
+    open(f, "w").write(t[: i + 1] + "\n    frontBack { type empty; }\n" + t[i + 1 :])
+EOF
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry solverFreq -set 2 "$c/constant/radiationProperties"
+cases+=("thermocouple2DFvDOM 0.4")
+app[thermocouple2DFvDOM]=buoyantPimpleFoam
+fieldList[thermocouple2DFvDOM]="U p_rgh p T phi G ILambda_0_0 ILambda_5_0 ILambda_11_0"
+qrPatches[thermocouple2DFvDOM]="walls"
+
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom \
+    hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
 done
-# The radiation controls scale the absorption coefficient (0.5 in both
-# cases) instead.
+# The radiation controls scale the absorption coefficient instead.
 perturbAbsorptivity() {  # case-dir factor
-    sed -i -E "s/(absorptivity +absorptivity +\[[^]]*\] +)([0-9.eE+-]+)/\1$(python3 -c "print(0.5 * $2)")/" \
-        "$1/constant/radiationProperties"
-    grep -q "absorptivity .* $(python3 -c "print(0.5 * $2)");" "$1/constant/radiationProperties" ||
-        { echo "$1: absorptivity not scaled"; exit 1; }
+    local f="$1/constant/radiationProperties" a
+    a=$(sed -n -E "s/.*absorptivity +absorptivity +\[[^]]*\] +([0-9.eE+-]+);.*/\1/p" "$f")
+    [ -n "$a" ] || { echo "$1: absorptivity not found"; exit 1; }
+    a=$(python3 -c "print($a * $2)")
+    sed -i -E "s/(absorptivity +absorptivity +\[[^]]*\] +)([0-9.eE+-]+)/\1$a/" "$f"
+    grep -q "absorptivity .* $a;" "$f" || { echo "$1: absorptivity not scaled"; exit 1; }
 }
 
 # --- run and compare -----------------------------------------------------------
@@ -251,10 +340,12 @@ for entry in "${cases[@]}"; do
         w=${warm[$name]}
         rm -rf "$c"/[1-9]*
         fd -entry endTime -set "$w" "$c/system/controlDict"
+        fd -entry writeControl -set runTime "$c/system/controlDict"
         fd -entry writeInterval -set "$w" "$c/system/controlDict"
         (cd "$c" && $a > "log.warm" 2>&1) || { echo "$name: $a (warm start) failed"; tail "$c/log.warm"; exit 1; }
         fd -entry startFrom -set latestTime "$c/system/controlDict"
         fd -entry endTime -set "$t" "$c/system/controlDict"
+        fd -entry writeControl -set timeStep "$c/system/controlDict"
         fd -entry writeInterval -set 1 "$c/system/controlDict"
     fi
     cp -r "$c" "$v"

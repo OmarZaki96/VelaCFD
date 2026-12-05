@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- fvDOM radiation (discrete ordinates) in `buoyantSimpleFoam`,
+  `buoyantPimpleFoam` and CHT fluid regions: 3-D and x-y 2-D ray sets,
+  `greyDiffusiveRadiation` walls with reflection, emission `E`, ray
+  relaxation and v1912's per-ray convergence, writing `G`, `qr`, `qin` and
+  the ray fields. Validated against OpenFOAM v1912 on the
+  hotRadiationRoomFvDOM and thermocoupleTestCase tutorials (also restarted
+  and on a 2-D mesh), a grey-wall variant and a CHT fluid region.
 - `solidEquilibriumDisplacementFoam` cases: steady linear-elastic
   displacement through a `Dcorr` correction with `accelerationFactor`.
   Validated against OpenFOAM v1912 on beamEndLoad (linear interpolation) and
