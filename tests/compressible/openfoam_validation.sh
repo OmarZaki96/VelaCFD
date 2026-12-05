@@ -120,6 +120,20 @@ fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|e|R|k|epsilon|omega)/' "$c/system/fvSolution"
 cases+=("cavityE rhoPimpleFoam 0.05 U p T rho phi")
 
+# Same cavity with janaf thermo (N2) and Sutherland transport in a pure
+# mixture: the janaf enthalpy (minus the enthalpy of formation) and the
+# temperature iteration on janaf Cp.
+c="$WORK/cavityJanaf"
+newCase "$WORK/cavity" "$c"
+thermo "$c" thermoType/transport sutherland
+thermo "$c" thermoType/thermo janaf
+thermo "$c" mixture/specie/molWeight 28.0134
+thermo "$c" mixture/thermodynamics "{ Tlow 200; Thigh 5000; Tcommon 1000;
+    highCpCoeffs ( 2.92664 0.00148798 -5.68476e-07 1.0097e-10 -6.75335e-15 -922.798 5.98053 );
+    lowCpCoeffs ( 3.29868 0.00140824 -3.96322e-06 5.64152e-09 -2.44486e-12 -1020.9 3.95037 ); }"
+thermo "$c" mixture/transport "{ As 1.67212e-06; Ts 170.672; }"
+cases+=("cavityJanaf rhoPimpleFoam 0.1 U p T rho phi")
+
 # A laminar channel whose inlet velocity is mapped (sampleMode
 # nearestPatchFace) from the outlet patch, which comes later in the patch
 # order: the inlet samples the outlet values U = HbyA - rAU*grad(p) assigns
