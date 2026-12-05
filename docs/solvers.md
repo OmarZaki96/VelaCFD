@@ -83,7 +83,7 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 `[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
 (unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh other than the solid-body and Laplacian motions of
-`pimpleFoam` cases, see [Moving meshes](#moving-meshes)), `[decomposedCase]` (only `processor*`
+`pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
 `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
@@ -147,7 +147,7 @@ mesh (OpenFOAM v1912's pimpleFoam algorithm):
 ```
 dynamicFvMesh   dynamicMotionSolverFvMesh;
 motionSolver    solidBody;
-cellZone        rotor;          // or none: the whole mesh
+cellZone        rotor;          // none, or no cellZone entry: the whole mesh
 solidBodyMotionFunction  rotatingMotion;
 origin (0 0 0); axis (0 0 1); omega 6.2832;
 ```
@@ -216,9 +216,13 @@ Diffusivities: `uniform`, `directional (dx dy dz)` and
 patches (exact near the patches, interpolated linearly to the faces; the
 patches' own faces get 1/SMALL, which makes the solver's normalised
 residual tiny from the first iteration, in OpenFOAM too, so give the
-`cellDisplacement` solver a `minIter` when the motion matters). A restart
-from a later time, `moveMeshOuterCorrectors`, `frozenPointsZone` and
-`fvOptions` are refused with the Laplacian solvers for now.
+`cellDisplacement` solver a `minIter` when the motion matters),
+`inverseVolume (patches)`, one over the cell volume interpolated linearly
+to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
+`exponential <alpha> <diffusivity>` (exp(-alpha/diffusivity)), e.g.
+`quadratic inverseDistance (movingWall)`. `moveMeshOuterCorrectors`,
+`frozenPointsZone` and `fvOptions` are refused with the Laplacian solvers
+for now.
 
 Turbulence: `kEpsilon`, `RNGkEpsilon`, `realizableKE`, `kOmega` and
 `kOmegaSST` follow the mesh: the wall-function near-wall distances and the
@@ -227,14 +231,19 @@ epsilon sources uses the absolute flux. The other models (low-Re, LES,
 DES, SAS, Spalart-Allmaras, transition) are refused on a moving mesh for now.
 
 The moved points are written to `<time>/polyMesh/points` and the mesh flux
-to `<time>/meshPhi`.
+to `<time>/meshPhi`. A run restarts from a written time as OpenFOAM's does:
+the points from `<time>/polyMesh/points` (displacements stay relative to
+`constant/polyMesh/points`), `Uf`, the point motion field and, as the
+solver's initial guess, the cell motion field; with `adjustTimeStep` the
+time step continues from `<time>/uniform/time` (this holds for every
+solver).
 
 Not yet: the turbulence models listed above as refused,
 the other mesh-motion solvers and diffusivities, coupled patches with the
 Laplacian solvers, other motion
 functions, time-varying `omega`, `backward` and `CrankNicolson`
-time schemes, MRF zones, `cyclicACMI` patches and decomposed runs on a moving
-mesh, restarting from a written `Uf`, and moving meshes in solvers other than
+time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
+decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
 
 ## Turbulence models
@@ -703,6 +712,7 @@ in solver iteration paths do not hide discretisation differences:
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
+| movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind

@@ -121,8 +121,11 @@ public:
     // fluxes. oldPoints are the points at the start of the time step: a
     // second move in the same step (newTimeStep false) keeps V0 and the old
     // face centres of the first and sweeps from the same old points, as
-    // OpenFOAM's fvMesh::movePoints. Not for decomposed runs.
-    void movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep = true);
+    // OpenFOAM's fvMesh::movePoints. A mesh built with explicit couplings
+    // (decomposed runs) must be given the couplings of the moved mesh, built
+    // the same way (they must keep the ghost count and order).
+    void movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep = true,
+                    const Couplings* couplings = nullptr);
     // True once movePoints has been called.
     bool moving() const { return moving_; }
     // Volume swept by each face in the last movePoints (zero before).
