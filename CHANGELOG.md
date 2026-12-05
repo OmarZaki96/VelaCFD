@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both new validation gates.
 - fieldAverage means are visible to fvOptions (`URef UMean` of
   `acousticDampingSource`, as in the sineWaveDamping tutorial).
+- `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` temperature
+  baffles (thin conducting sheets with a heat flux `qs`) in the compressible
+  and buoyant solvers and CHT fluid regions; `libs (thermalBaffleModels)` is
+  accepted. Validated against OpenFOAM v1912 on the circuitBoardCooling
+  tutorial's 1D baffle.
 - fvDOM radiation (discrete ordinates) in `buoyantSimpleFoam`,
   `buoyantPimpleFoam` and CHT fluid regions: 3-D and x-y 2-D ray sets,
   `greyDiffusiveRadiation` walls with reflection, emission `E`, ray
@@ -718,6 +723,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for temperature conditions that depend on psi (`totalTemperature`).
 - `acousticDampingSource` reads its fields as OpenFOAM v1912 (`UNames`, or
   `U` with default U) instead of `fields`.
+- Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
+  `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
+  read unset wall values in their first evaluation; they now start from
+  OpenFOAM's constructed value (the cell value plus the stored gradient).
+  Volume fields' boundary values start at zero. The interFoam
+  capillaryRiseDynamic gate runs with 4 OpenMP threads, since its
+  noise-decided contact angle makes the result depend on the order of the
+  parallel sums.
 - Laplacian mesh motion now evaluates fixed-value and slip point
   conditions in patch order, as OpenFOAM does: where a slip wall meets a
   later fixed-value patch (a sliding lid's corner points), the fixed value
