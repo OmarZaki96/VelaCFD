@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `laplacianFoam` (diffusion of `T` with `DT` from transportProperties or
+  a `DT` field; writes `gradTx`, `gradTy`, `gradTz` and `flux`) and
+  `financialFoam` (Black-Scholes, with its raw `V` and `delta` graphs),
+  validated against OpenFOAM v1912 on the flange and europeanCall tutorials
+  (fields agree to about 2e-10).
 - LES model `dynamicKEqn` (dynamic one-equation model with locally computed
   Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily

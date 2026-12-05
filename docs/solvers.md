@@ -20,6 +20,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
+| `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
+| `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -590,6 +592,29 @@ pitzDaily mesh) and its `-writep` pressure (4.5% on the step), so those
 two fields are checked by tests/solvers/potential_check.py: an independent
 rebuild that reproduces OpenFOAM to 1e-14 when it repeats the defect and
 Vela to 4e-10 when it does not. Vela computes the intended values.
+
+## laplacianFoam and financialFoam
+
+- **laplacianFoam** reads `T` and the diffusivity `DT`: the field
+  `<time>/DT` when the file exists, else `DT` from
+  `constant/transportProperties`. Each time step solves
+  `ddt(T) - laplacian(DT,T) = fvOptions` `SIMPLE/nNonOrthogonalCorrectors`
+  + 1 times (`residualControl` ends the run as in OpenFOAM). At write times
+  it also writes `DT`, `gradTx`, `gradTy`, `gradTz` and `flux`
+  (`DT*grad(T)`).
+- **financialFoam** reads `strike`, `r` and `sigma` from
+  `constant/financialProperties`, sets `V = max(x - strike, 0)` on the cells
+  and all patches, and solves
+  `ddt(V) + div(phi,V) - Sp(div(phi),V) - laplacian(DV,V) = -Sp(r,V)` with
+  `phi = (sigma^2 - r)(Cf & Sf)` and `DV = sigma^2 x^2/2`. It writes `V` and
+  `delta = d(V)/dx` (from the step's starting `V`, as OpenFOAM) and the raw
+  graphs `graphs/<time>/V.xy` and `delta.xy` (`graphFormat raw` only).
+
+Validation (tests/solvers/openfoam_validation.sh): the laplacianFoam flange
+tutorial (ANSYS tetrahedral mesh) matches v1912 to 2e-10 in all written
+fields after 20 steps, with `DT` from transportProperties and as a
+non-uniform field; the financialFoam europeanCall tutorial matches `V`,
+`delta` and both graphs to 3e-10 after 250 steps.
 
 ## Validation
 
