@@ -133,8 +133,8 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
     // Compressible: div((rho*R)) and div(((rho*(thermo:mu|rho))*dev2(T(grad(U))))).
     const bool comp = compressible();
     const std::string divR = couplingFactor_ > 0 ? std::string("div(devRhoReff)")
-                             : comp               ? "div((rho*" + R_.name() + "))"
-                                                  : "div(" + R_.name() + ")";
+                             : comp              ? "div((rho*" + R_.name() + "))"
+                                                 : "div(" + R_.name() + ")";
     const std::string divTau =
         comp ? std::string("div(((rho*(thermo:mu|rho))*dev2(T(grad(U)))))") : "div((nu*dev2(T(grad(U)))))";
     for (const std::string& k : {divR, divTau}) {
@@ -228,14 +228,13 @@ fv::fvVectorMatrix ReynoldsStress::divDevReff(fv::volVectorField& U) const {
     const fv::volScalarField* rhoF = svc_.rho();
     const scalar* rc = rhoF ? rhoF->internal().data() : nullptr;
     const scalar* rb = rhoF ? rhoF->boundary().data() : nullptr;
-    fv::volTensorField tau(ctx, rhoF ? "((rho*nu)*dev2(T(grad(U))))" : "(nu*dev2(T(grad(U))))", Tensor{},
-                           "calculated");
+    fv::volTensorField tau(ctx, rhoF ? "((rho*nu)*dev2(T(grad(U))))" : "(nu*dev2(T(grad(U))))", Tensor{}, "calculated");
     fv::volTensorField Rt(ctx, cf > 0 ? "devRhoReff" : R_.name(), Tensor{}, "calculated");
     std::unique_ptr<fv::volScalarField> nutS;
     if (cf > 0 || rhoF) nutS = std::make_unique<fv::volScalarField>(ctx, "nut", scalar(0), "calculated");
     stressFields(ctx.view(), nu_, nuCells(), nuFaces(), gradU.internal().data(), gradU.boundary().data(),
-                 R_.internal().data(), R_.boundary().data(), cf, nut_.internal().data(), nut_.boundary().data(), rc,
-                 rb, tau.internal().data(), tau.boundary().data(), Rt.internal().data(), Rt.boundary().data(),
+                 R_.internal().data(), R_.boundary().data(), cf, nut_.internal().data(), nut_.boundary().data(), rc, rb,
+                 tau.internal().data(), tau.boundary().data(), Rt.internal().data(), Rt.boundary().data(),
                  nutS ? nutS->internal().data() : nullptr, nutS ? nutS->boundary().data() : nullptr);
     tau.updateGhosts();
     Rt.updateGhosts();
@@ -246,8 +245,7 @@ fv::fvVectorMatrix ReynoldsStress::divDevReff(fv::volVectorField& U) const {
     const auto lapNut = fv::fvc::laplacian(nutS ? *nutS : nut_, U, ls, gs);
 
     Array<Vec3> F(ctx.nCells());
-    combineStress(ctx.nCells(), lapNut.internal().data(), divR.internal().data(), divTau.internal().data(),
-                  F.data());
+    combineStress(ctx.nCells(), lapNut.internal().data(), divR.internal().data(), divTau.internal().data(), F.data());
     std::unique_ptr<fv::volScalarField> muEff;
     if (rhoF) {
         // alpha*rho*nuEff
@@ -294,7 +292,6 @@ void ReynoldsStress::solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) {
     const std::string& n = eqn.psi().name();
     svc_.logSolve(eqn.solve(svc_.linearSolver(finalIter ? n + "Final" : n)));
 }
-
 
 // ================================================================= LRR
 
@@ -666,8 +663,7 @@ void DeardorffDiffStress::correctNut() {
     updateNuEff();
 }
 
-void DeardorffDiffStress::stressSources(const Array<Tensor>& gradU, Array<scalar>& sp,
-                                        Array<SymmTensor>& su) const {
+void DeardorffDiffStress::stressSources(const Array<Tensor>& gradU, Array<scalar>& sp, Array<SymmTensor>& su) const {
     const Tensor* gu = gradU.data();
     const scalar* d = delta_.data();
     const scalar* ki = k_.internal().data();

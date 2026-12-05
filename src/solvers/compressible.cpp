@@ -1881,8 +1881,9 @@ void CompressibleSolver::addRhoDdtT(fv::FvMatrix<Type>& eqn, const fv::VolField<
     const scalar* d0 = nullptr;
     if constexpr (!std::is_same_v<Type, scalar>) {
         if (cn)
-            io::refuse("ddtSchemes", "CrankNicolson for " + term + " is not implemented (Euler, backward and "
-                                     "localEuler are)");
+            io::refuse("ddtSchemes", "CrankNicolson for " + term +
+                                         " is not implemented (Euler, backward and "
+                                         "localEuler are)");
     } else if (cn) {
         CnDdt0<scalar>& z = cnScalar("ddt0(rho," + psi.name() + ")", 0);
         st = cnStep(term, z.start);

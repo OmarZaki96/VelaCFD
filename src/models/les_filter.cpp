@@ -101,8 +101,7 @@ LESFilter::LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, con
     const fv::FvView v = ctx.view();
     const scalar rw = static_cast<scalar>(w);
     scalar* ci = coeff_->internal().data();
-    parallel_for(
-        v.m.nCells, VELA_LAMBDA(label c) { ci[c] = std::pow(v.m.V[c], scalar(2.0 / 3.0)) / rw; });
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ci[c] = std::pow(v.m.V[c], scalar(2.0 / 3.0)) / rw; });
 }
 
 template <class T>
@@ -141,8 +140,7 @@ template Array<Vec3> SimpleFilter::operator()(const Vec3*, const Vec3*) const;
 template Array<SymmTensor> SimpleFilter::operator()(const SymmTensor*, const SymmTensor*) const;
 template CellBoundary<scalar> LESFilter::operator()(const scalar*, const scalar*, const std::string&) const;
 template CellBoundary<Vec3> LESFilter::operator()(const Vec3*, const Vec3*, const std::string&) const;
-template CellBoundary<SymmTensor> LESFilter::operator()(const SymmTensor*, const SymmTensor*,
-                                                        const std::string&) const;
+template CellBoundary<SymmTensor> LESFilter::operator()(const SymmTensor*, const SymmTensor*, const std::string&) const;
 template Array<scalar> boundaryFromCells(const fv::FvContext&, const scalar*);
 template Array<Vec3> boundaryFromCells(const fv::FvContext&, const Vec3*);
 template Array<SymmTensor> boundaryFromCells(const fv::FvContext&, const SymmTensor*);

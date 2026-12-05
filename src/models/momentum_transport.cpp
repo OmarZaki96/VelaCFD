@@ -137,15 +137,15 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         return std::make_unique<LaminarStokes>(mc);
     }
     if (mc.services.rho()) {
-        static const char* const ok[] = {"kEpsilon",     "kOmegaSST",       "RNGkEpsilon",     "kOmega",
-                                         "realizableKE", "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS",
-                                         "v2f",          "kEpsilonPhitF",   "kOmegaSSTLM",     "buoyantKEpsilon", "LRR",
-                                         "SSG"};
+        static const char* const ok[] = {
+            "kEpsilon",        "kOmegaSST",       "RNGkEpsilon",  "kOmega", "realizableKE",
+            "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS", "v2f",    "kEpsilonPhitF",
+            "kOmegaSSTLM",     "buoyantKEpsilon", "LRR",          "SSG"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {
             "Smagorinsky",          "WALE",         "kEqn",          "SpalartAllmarasDES", "SpalartAllmarasDDES",
-            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES", "dynamicKEqn",
+            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES",     "dynamicKEqn",
             "dynamicLagrangian"};
         bool foundLes = false;
         for (const char* m : les) foundLes = foundLes || props.model == m;
@@ -153,9 +153,10 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
         // its R equation (laplacian without rho) fails the dimension check and aborts.
         if (props.simulationType == "LES" && props.model == "DeardorffDiffStress")
             io::refuse("compressibleTurbulence",
-                       props.file + ": LES model DeardorffDiffStress with compressible flow is not available "
-                                    "(OpenFOAM v1912's compressible DeardorffDiffStress stops with incompatible "
-                                    "dimensions in its R equation)");
+                       props.file +
+                           ": LES model DeardorffDiffStress with compressible flow is not available "
+                           "(OpenFOAM v1912's compressible DeardorffDiffStress stops with incompatible "
+                           "dimensions in its R equation)");
         if (!(props.simulationType == "RAS" && found) && !(props.simulationType == "LES" && foundLes))
             io::refuse("compressibleTurbulence",
                        props.file + ": " + props.simulationType + " model " + props.model +

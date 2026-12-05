@@ -37,7 +37,9 @@ using detail::sqr;
 
 namespace {
 
-VELA_HD inline Tensor fullT(const SymmTensor& s) { return Tensor{s.xx, s.xy, s.xz, s.xy, s.yy, s.yz, s.xz, s.yz, s.zz}; }
+VELA_HD inline Tensor fullT(const SymmTensor& s) {
+    return Tensor{s.xx, s.xy, s.xz, s.xy, s.yy, s.yz, s.xz, s.yz, s.zz};
+}
 
 // st & t (OpenFOAM's summation order).
 VELA_HD inline Tensor dotST(const SymmTensor& a, const Tensor& t) {
@@ -51,8 +53,7 @@ VELA_HD inline Tensor dotST(const SymmTensor& a, const Tensor& t) {
 VELA_HD inline Tensor dotTT(const Tensor& a, const Tensor& b) {
     Tensor r;
     for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j)
-            r[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
+        for (int j = 0; j < 3; ++j) r[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
     return r;
 }
 VELA_HD inline SymmTensor twoSymmT(const Tensor& t) {
@@ -104,7 +105,7 @@ VELA_HD inline void nonlinearPoint(const NLCoeffs& c, scalar k, scalar eps, scal
     const SymmTensor A = (sqr(kEps) / (c.Cbeta + sBar * (sBar * sBar))) * Q;
     const scalar cke = Cmu * k / eps;
     const SymmTensor B = (cke * (cke * cke)) * ((c.Cgamma1 * magSqr(S) - c.Cgamma2 * magSqr(W)) * S +
-                                              c.Cgamma4 * twoSymmT(dotST(innerSqrS(S), W)));
+                                                c.Cgamma4 * twoSymmT(dotST(innerSqrS(S), W)));
     tau = (fMu * k) * (A - B);
 }
 
@@ -140,7 +141,8 @@ NonlinearKEpsilon::NonlinearKEpsilon(const ModelContext& mc, const io::Dictionar
     // divSchemes and fails without it).
     const std::string e = schemes_.entry("divSchemes", "div(nonlinearStress)");
     if (e != "Gauss linear")
-        io::refuse("divSchemes", type() + ": divSchemes div(nonlinearStress) '" + e + "' is not implemented (Gauss linear)");
+        io::refuse("divSchemes",
+                   type() + ": divSchemes div(nonlinearStress) '" + e + "' is not implemented (Gauss linear)");
 }
 
 void NonlinearKEpsilon::validate() {
@@ -150,8 +152,20 @@ void NonlinearKEpsilon::validate() {
 
 void NonlinearKEpsilon::correctNonlinearStress(const fv::volTensorField& gradU) {
     const fv::FvView v = k_.context().view();
-    const NLCoeffs c{kind_ == Kind::LienCubic, nu_, Cmu_, Cmu1_, Cmu2_, Cbeta_, Cbeta1_, Cbeta2_, Cbeta3_,
-                     Cgamma1_, Cgamma2_, Cgamma4_, kappa_, Anu_};
+    const NLCoeffs c{kind_ == Kind::LienCubic,
+                     nu_,
+                     Cmu_,
+                     Cmu1_,
+                     Cmu2_,
+                     Cbeta_,
+                     Cbeta1_,
+                     Cbeta2_,
+                     Cbeta3_,
+                     Cgamma1_,
+                     Cgamma2_,
+                     Cgamma4_,
+                     kappa_,
+                     Anu_};
     const scalar* vc = nuCells();
     const scalar* vf = nuFaces();
     const scalar* ki = k_.internal().data();
@@ -192,8 +206,7 @@ void NonlinearKEpsilon::production(const fv::volTensorField& gradU, Array<scalar
     const scalar* ni = nut_.internal().data();
     const SymmTensor* ti = nonlinearStress_.internal().data();
     scalar* g = G.data();
-    parallel_for(
-        nc, VELA_LAMBDA(label c) { g[c] = ddotST(ni[c] * twoSymmT(gi[c]) - ti[c], gi[c]); });
+    parallel_for(nc, VELA_LAMBDA(label c) { g[c] = ddotST(ni[c] * twoSymmT(gi[c]) - ti[c], gi[c]); });
 }
 
 void NonlinearKEpsilon::epsilonSources(const Array<scalar>& G, Array<scalar>& su, Array<scalar>& sp,

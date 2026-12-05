@@ -86,8 +86,8 @@ void LowReKEpsilon::correctNutLowRe() {
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             const scalar nu = vc ? vc[c] : nu0;
-            const scalar fMu = lb ? lamBremhorstFMu(ki[c], nu, ei[c], yc[c])
-                                  : lienLeschzinerFMu(ki[c], nu, yc[c], Anu, Aeps);
+            const scalar fMu =
+                lb ? lamBremhorstFMu(ki[c], nu, ei[c], yc[c]) : lienLeschzinerFMu(ki[c], nu, yc[c], Anu, Aeps);
             ni[c] = Cmu * fMu * (ki[c] * ki[c]) / ei[c];
         });
     parallel_for(
@@ -97,8 +97,8 @@ void LowReKEpsilon::correctNutLowRe() {
                 return;
             }
             const scalar nu = vf ? vf[b] : nu0;
-            const scalar fMu = lb ? lamBremhorstFMu(kb[b], nu, eb[b], yb[b])
-                                  : lienLeschzinerFMu(kb[b], nu, yb[b], Anu, Aeps);
+            const scalar fMu =
+                lb ? lamBremhorstFMu(kb[b], nu, eb[b], yb[b]) : lienLeschzinerFMu(kb[b], nu, yb[b], Anu, Aeps);
             nb[b] = Cmu * fMu * (kb[b] * kb[b]) / eb[b];
         });
     nutWallFunctions(k_);

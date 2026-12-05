@@ -26,17 +26,17 @@
 namespace vela::models {
 
 using detail::coeff;
-using detail::readModelField;
 using detail::kRootVSmall;
 using detail::maxS;
 using detail::minS;
+using detail::readModelField;
 using detail::sqr;
 
 namespace {
 
 struct KkPoint {
-    scalar nut, alphaT;                                            // all points
-    scalar Pkt, Pkl, R, fw, lambdaEff, lambdaT, Omega, S2;         // cells
+    scalar nut, alphaT;                                     // all points
+    scalar Pkt, Pkl, R, fw, lambdaEff, lambdaT, Omega, S2;  // cells
 };
 
 VELA_HD inline scalar fvFn(const KkLOmega::Coeffs& c, scalar Ret) { return 1.0 - std::exp(-std::sqrt(Ret) / c.Av); }

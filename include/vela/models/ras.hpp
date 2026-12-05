@@ -648,8 +648,7 @@ public:
                     Array<scalar>& Pkt, Array<scalar>& Pkl, Array<scalar>& R, Array<scalar>& omegaSu,
                     Array<scalar>& omegaSp, Array<scalar>& omegaSuSp, Array<scalar>& omegaWall) const;
     // alphaT/sigma + nu on cells and boundary faces.
-    fv::volScalarField alphaDiffusivity(const std::string& name, const fv::volScalarField& alphaT,
-                                        scalar sigma) const;
+    fv::volScalarField alphaDiffusivity(const std::string& name, const fv::volScalarField& alphaT, scalar sigma) const;
     // nu |grad(sqrt(k))|^2 on cells.
     void dissipationD(const fv::volScalarField& k, Array<scalar>& D) const;
 
@@ -791,8 +790,8 @@ protected:
     io::FieldData epsData_;
     fv::volScalarField epsilon_;
     std::vector<label> epsWallPatches_;
-    Array<scalar> yWall_;     // wall distance of the cells (wall reflection)
-    Array<Vec3> nWall_;       // nearest-wall normal of the cells (wall reflection)
+    Array<scalar> yWall_;      // wall distance of the cells (wall reflection)
+    Array<Vec3> nWall_;        // nearest-wall normal of the cells (wall reflection)
     Array<label> nWallFaces_;  // wall faces of each cell
 
 private:
