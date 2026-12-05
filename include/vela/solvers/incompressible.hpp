@@ -304,6 +304,13 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // Whether a pressure without a fixed level gets a reference cell
+        // (setRefCell): dnsFoam sets none and solves the singular equation.
+        bool pressureReference = true;
+        // dnsFoam's PISO loop: always a momentum predictor, no
+        // non-orthogonal correctors, and never the "Final" pressure solver
+        // (its loop never completes pisoControl's non-orthogonal count).
+        bool plainPiso = false;
     };
     IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                          const Setup& setup);
@@ -489,6 +496,7 @@ public:
     // movingMesh: whether the solver moves the mesh of a dynamicMeshDict
     // (pimpleFoam does; icoFoam and nonNewtonianIcoFoam do not).
     PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh);
+    PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
     int run() override;
     // One time step (all outer and PISO correctors), after time increment.
     void step();
@@ -507,12 +515,18 @@ class NonNewtonianIcoSolver : public PimpleSolver {
 public:
     NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
     fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+
+protected:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // icoFoam: the same with a constant nu (the stress is -laplacian(nu, U)).
 class IcoSolver : public NonNewtonianIcoSolver {
 public:
     IcoSolver(const std::string& caseDir, std::ostream& log);
+
+protected:
+    IcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 }  // namespace vela::solvers

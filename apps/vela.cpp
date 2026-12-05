@@ -19,6 +19,7 @@
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/dns.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
@@ -40,6 +41,7 @@ enum class Kind {
     pimple,
     nonNewtonianIco,
     ico,
+    dns,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -69,6 +71,7 @@ const std::vector<Application> applications = {
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
+    {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
     {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
@@ -186,6 +189,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str());
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
+            case Kind::dns:
+                return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
