@@ -38,7 +38,7 @@ Entry strings are parsed by `parseGradScheme`, `parseDivScheme`,
   `inv(symmTensorField)` does (the empty direction is decided by the first
   cell). It is therefore exact for linear fields only away from the boundary.
 - **divSchemes**: `Gauss` with `upwind`, `linear`, `linearUpwind grad(...)`,
-  `LUST grad(...)`, `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
+  `LUST grad(...)`, `cubic` (scalar and vector fields), `limitedLinear <k>`, `vanLeer`, `vanAlbada`, `MUSCL`, `Minmod`, the `V`
   variants (`limitedLinearV`, `linearUpwindV`), the `01` variants (treated as
   their parent), and the `bounded` prefix. TVD limiters use OpenFOAM's
   `NVDTVD` / `NVDVTVDV` gradient ratio; for vectors without the `V` suffix the

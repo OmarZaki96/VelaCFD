@@ -15,11 +15,14 @@ namespace vela::solvers {
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log) : PimpleSolver(caseDir, log, true) {}
 
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
-    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), [movingMesh] {
+    : PimpleSolver(caseDir, log, [movingMesh] {
           Setup s;
           s.movingMesh = movingMesh;
           return s;
-      }()) {
+      }()) {}
+
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {
     setupMeshMotion();
 }
 
@@ -58,12 +61,12 @@ void PimpleSolver::step() {
     const io::Dictionary& d = dict();
     const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
     const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
-    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool momentumPredictor = setup_.plainPiso || d.getOrDefault<bool>("momentumPredictor", true);
     const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
     PressureCorrectorOptions o;
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
-    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    o.nNonOrthCorr = setup_.plainPiso ? 0 : d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshMoving());
     const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
@@ -84,7 +87,7 @@ void PimpleSolver::step() {
         if (momentumPredictor) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
-            o.finalCorrector = corr == nCorr;
+            o.finalCorrector = corr == nCorr && !setup_.plainPiso;
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }

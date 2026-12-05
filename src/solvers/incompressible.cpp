@@ -322,7 +322,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
-    if (!setup_.passive && p_->needReference() &&
+    if (!setup_.passive && setup_.pressureReference && p_->needReference() &&
         !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
