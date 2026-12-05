@@ -177,7 +177,7 @@ public:
     scalar nu() const override { return s_.nu_; }
     bool nuIsField() const override { return s_.nuIsField_; }
     const fv::volScalarField* findScalarField(const std::string& name) const override {
-        if (!s_.setup_.passive && name == s_.p_->name()) return s_.p_.get();
+        if (s_.hasPressure() && name == s_.p_->name()) return s_.p_.get();
         if (const fv::volScalarField* f = s_.findExtraScalarField(name)) return f;
         return s_.turbulence_->findField(name);
     }
@@ -268,7 +268,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
 
-    if (setup_.passive) {
+    if (!hasPressure()) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
     } else {
         log_ << "Reading field " << setup_.pressureName << "\n\n";
@@ -291,7 +291,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     }
     // Fields that boundary conditions may look up (totalPressure reads U and
     // phi, turbulence inlet conditions read U, ...).
-    if (!setup_.passive) ctx_->registry().add(*p_);
+    if (hasPressure()) ctx_->registry().add(*p_);
     ctx_->registry().add(*U_);
     ctx_->registry().add(*phi_);
 
@@ -300,7 +300,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
-    if (!setup_.passive && p_->needReference() &&
+    if (hasPressure() && p_->needReference() &&
         !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
         if (!ad) throw std::runtime_error("fvSolution: missing " + algorithm_ + " dictionary");
@@ -436,8 +436,8 @@ void IncompressibleSolver::createTurbulence() {
     const io::TurbulenceProperties& turb = *turbulenceProps_;
     log_ << "Selecting momentum transport model type "
          << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << "\n";
-    const models::ModelContext mc{
-        *U_, turbulenceFlux(), nu_, schemes_, *services_, case_, startTimeName_, *polyMesh_, transportProps_.get()};
+    const models::ModelContext mc{*U_,        turbulenceFlux(),     nu_, schemes_, *services_, case_, startTimeName_,
+                                  *polyMesh_, transportProps_.get()};
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
@@ -564,7 +564,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 field.internal().assign(tmp.internalToHost());
                 field.boundary().assign(tmp.boundaryToHost());
             };
-            if (!setup_.passive) load(*p_, p_->name());
+            if (hasPressure()) load(*p_, p_->name());
             if (setup_.readU) load(*U_, U_->name());
             if (case_.hasField("phi", t)) {
                 const fv::surfaceScalarField f = makeSurfaceField(*ctx_, case_.readField("phi", t));
@@ -955,8 +955,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
-            parallel_for(
-                nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
+            parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
         const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
         const scalar* poo = backward ? phiOldOld_.data() : po;
@@ -1210,8 +1209,8 @@ void IncompressibleSolver::writeFields() {
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<io::FieldData> data;
     if (setup_.readU) data.push_back(toFieldData(*U_, Udata_));
-    if (!setup_.passive) data.push_back(toFieldData(*p_, pdata_));
-    if (setup_.readU) data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
+    if (hasPressure()) data.push_back(toFieldData(*p_, pdata_));
+    if (setup_.readU && setup_.writePhi) data.push_back(toFieldData(*phi_, dimensions(0, 3, -1)));
     if (meshMoving()) {
         fv::surfaceScalarField mp(*ctx_, "meshPhi");
         mp.values() = meshPhi_.clone();

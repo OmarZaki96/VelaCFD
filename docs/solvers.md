@@ -20,6 +20,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
+| `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -590,6 +591,30 @@ pitzDaily mesh) and its `-writep` pressure (4.5% on the step), so those
 two fields are checked by tests/solvers/potential_check.py: an independent
 rebuild that reproduces OpenFOAM to 1e-14 when it repeats the defect and
 Vela to 4e-10 when it does not. Vela computes the intended values.
+
+## boundaryFoam
+
+`vela` runs OpenFOAM v1912's boundaryFoam: a 1D mesh between two parallel
+wall faces (cyclic in the flow direction), no pressure field, and `Ubar`
+(the mean velocity) in `constant/transportProperties`. Each time step
+solves `divDevReff(U) == gradP + fvOptions` with the matrix source
+projected on the flow direction and `relaxationFactors` (equations `U`),
+then shifts `U` by `Ubar - UbarStar` (the volume-weighted mean along the
+flow) and `gradP` by that shift over the mean of `1/A`, and corrects the
+momentum transport model. At write times it writes `U`, the model fields
+and the Reynolds stress `R` (with `k`'s patch types), and the raw graphs
+`graphs/<time>/{Uf,k,epsilon,Rff,Rww,Rfw,u,v,w,uv,gammaDot}.xy` and
+`graphs/<start time>/nu.xy` against the wall distance. `R` and the graphs
+need a linear eddy-viscosity model with `k`, `epsilon` and `nut`; others
+are refused. The near-wall summary line (`Rey`, `y+`, ...) is not printed,
+and decomposed runs are refused.
+
+Validation (tests/solvers/openfoam_validation.sh): the
+boundaryWallFunctions (kEpsilon) and boundaryLaunderSharma tutorials match
+v1912 to 2e-11 in `U`, `k`, `epsilon`, `nut` and `R`, and to 1e-10 in every
+graph, after 400 steps. Vela normalises the epsilon residual differently on
+wall-function cells, so the gate runs a fixed number of k and epsilon
+sweeps instead of a residual tolerance.
 
 ## Validation
 
