@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
+- `moveMeshOuterCorrectors` with the Laplacian mesh-motion solvers and
+  `frozenPointsZone` for `displacementLaplacian`, validated against
+  OpenFOAM v1912 on the movingCone tutorial (fields agree to about 7e-9).
 - LES model `dynamicKEqn` (dynamic one-equation model with locally computed
   Ck and Ce) and the `simple` LES filter over scalar, vector and symmTensor
   fields, validated against OpenFOAM v1912 on the pisoFoam LES pitzDaily

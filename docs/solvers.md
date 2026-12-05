@@ -220,9 +220,16 @@ residual tiny from the first iteration, in OpenFOAM too, so give the
 `inverseVolume (patches)`, one over the cell volume interpolated linearly
 to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
 `exponential <alpha> <diffusivity>` (exp(-alpha/diffusivity)), e.g.
-`quadratic inverseDistance (movingWall)`. `moveMeshOuterCorrectors`,
-`frozenPointsZone` and `fvOptions` are refused with the Laplacian solvers
-for now.
+`quadratic inverseDistance (movingWall)`. With `moveMeshOuterCorrectors
+yes` the Laplacian solvers move the mesh in every outer corrector, solving
+`cellMotionUxFinal` / `cellDisplacementFinal` in the last one:
+`velocityComponentLaplacian` moves the points on from where the previous
+corrector left them, `displacementLaplacian` sets them from the initial
+points, as OpenFOAM v1912 does. `frozenPointsZone <pointZone>` in
+`displacementLaplacianCoeffs` keeps the zone's points at their initial
+positions (the displacement solve is unchanged); OpenFOAM v1912's
+`velocityComponentLaplacian` does not read it, so VelaCFD reports it as
+ignored there. `fvOptions` in the motion coefficients is refused for now.
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for
@@ -681,6 +688,8 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
+| movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
+| movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | deforming channel, pimpleFoam (moving mesh) | 2-D channel whose top wall moves down (displacementLaplacian, one empty patch for both planes), laminar and with each of 25 RAS, LES and DES models from uniform start fields, 20 steps | U, p, phi, meshPhi and the model fields agree to 1e-8 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
 | simpleRotor, overPimpleDyMFoam (overset) | the tutorial (rotor zone turning inside a background zone, inverseDistance, PISO without momentum predictor, adjustable time step) to t = 0.1, p solved to 1e-14 | identical cell types and time steps; U, p, phi, Uf and meshPhi agree to about 1e-11 |

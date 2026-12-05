@@ -1325,6 +1325,43 @@ restartGate movingConeDisplacementRestart movingConeDisplacement 5e-5 0.0001 cel
 restartGate mixerVesselAMI2DRestart mixerVesselAMI2D 0.05 0.1
 tolerance[mixerVesselAMI2DRestart]=1e-9
 
+# moveMeshOuterCorrectors: the cones with two outer correctors, the mesh
+# moved in each. velocityComponentLaplacian moves the points on from where
+# the previous corrector left them (twice per step); displacementLaplacian
+# sets them from the initial points, so its second move repeats the first.
+outerGate() {  # name base-case fields...
+    local n=$1 c=$WORK/$1 base=$WORK/$2; shift 2
+    rm -rf "$c" && cp -r "$base" "$c"
+    fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+    fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$c/system/fvSolution"
+    if foamDictionary -entry solvers/cellMotionUx "$c/system/fvSolution" > /dev/null 2>&1; then
+        fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
+        fd -entry 'solvers/"cellMotionUx.*"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    fi
+    cases+=("$n pimpleFoam velaPimple 0.0001 U p phi meshPhi $*")
+    tolerance[$n]=1e-8
+}
+outerGate movingConeOuter movingCone cellMotionUx pointMotionUx
+outerGate movingConeDisplacementOuter movingConeDisplacement cellDisplacement pointDisplacement
+
+# frozenPointsZone (displacementLaplacian): the points of a pointZone near
+# the cone tip keep their initial positions; the displacement solve itself
+# is unchanged. Without the zone the fields differ by 2.5e-2 at t = 1e-4.
+c=$WORK/movingConeFrozen
+rm -rf "$c" && cp -r "$WORK/movingConeDisplacement" "$c"
+cat > "$c/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name fp; type pointSet; action new; source boxToPoint; boxes ((-0.002 0 -1) (0 0.002 1)); }
+    { name tip; type pointZoneSet; action new; source setToPointZone; set fp; }
+);
+EOF2
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) || { echo "movingConeFrozen: mesh setup failed"; exit 1; }
+fd -entry displacementLaplacianCoeffs/frozenPointsZone -add tip "$c/constant/dynamicMeshDict"
+cases+=("movingConeFrozen pimpleFoam velaPimple 0.0001 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingConeFrozen]=1e-8
+
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so
 # that the comparison runs on a developed, non-uniform flow: 10 steps.
