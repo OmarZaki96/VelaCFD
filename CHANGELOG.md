@@ -689,8 +689,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Moving meshes: GAMG solvers of the same mesh share one agglomeration (p
   and pcorr), as OpenFOAM keeps one per mesh, and a mesh move that keeps the
   coupled faces reuses the face addressing instead of uploading it again.
-  mixerVesselAMI2D at 110k cells: 0.48 -> 0.36 s per step on the CPU.
-  Bit-identical.
+  The moved mesh's face geometry and swept volumes are computed on all CPU
+  cores (GPU builds too). mixerVesselAMI2D at 110k cells: 0.48 -> 0.36 s
+  per step on the CPU. Bit-identical.
 - `compressibleInterFoam` builds its pressure face mask once instead of in
   every corrector. Bit-identical.
 

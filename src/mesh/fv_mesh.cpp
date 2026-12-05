@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "vela/core/host_parallel.hpp"
 #include "vela/io/notices.hpp"
 
 namespace vela {
@@ -57,10 +58,10 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     geometry_.cellVolumes = pg.cellVolumes;
     geometry_.faceAreas.resize(nFaces_);
     geometry_.faceCentres.resize(nFaces_);
-    for (label f = 0; f < nFaces_; ++f) {
+    hostParallelFor(nFaces_, [&](label f) {
         geometry_.faceAreas[f] = pg.faceAreas[polyFace[f]];
         geometry_.faceCentres[f] = pg.faceCentres[polyFace[f]];
-    }
+    });
     const MeshGeometry& g = geometry_;
 
     std::vector<label> owner(nFaces_), neighbour(nInternalFaces_);
@@ -77,7 +78,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
     }
 
     std::vector<scalar> magSf(nFaces_), w(nFaces_), dc(nFaces_), ndc(nFaces_);
-    for (label f = 0; f < nFaces_; ++f) {
+    hostParallelFor(nFaces_, [&](label f) {
         magSf[f] = mag(g.faceAreas[f]);
         const Vec3 nf = g.faceAreas[f] / std::max(magSf[f], scalar(1e-300));
         const Vec3& Co = g.cellCentres[owner[f]];
@@ -102,7 +103,7 @@ void FvMesh::build(const PolyMesh& mesh, bool sameTopology) {
         const scalar magD = std::max(mag(d), scalar(1e-300));
         dc[f] = 1 / magD;
         ndc[f] = 1 / std::max(dot(nf, d), scalar(0.05) * magD);
-    }
+    });
 
     if (!sameTopology) {
         // Cell -> faces CSR, faces of each cell in increasing face order.
