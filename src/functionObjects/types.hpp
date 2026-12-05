@@ -199,7 +199,14 @@ public:
     void execute() override {}
     void write() override;
 
-private:
+protected:
+    // Rows of `field`: 0 the sampled values, 1 the values in `vals` (set
+    // here, 3 per probe), 2 none (header only).
+    virtual int rowMode(const std::string& field, std::vector<scalar>& vals) const {
+        (void)field;
+        (void)vals;
+        return 0;
+    }
     template <class T>
     std::vector<T> sample(const fv::VolField<T>& f) const;
 
@@ -214,6 +221,38 @@ private:
     std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
     std::set<std::string> laterFields_;  // made by other function objects
+};
+
+// thermoCoupleProbes: probes whose T is a thermocouple bead (diameter d,
+// density rho, heat capacity Cp, emissivity epsilon) heated by convection
+// from the fluid (Whitaker sphere correlation) and by the radiation field G,
+// integrated over one time step whenever the object executes or writes (at
+// most once a step), as OpenFOAM v1912. Other fields: header only.
+class ThermoCoupleProbes : public Probes {
+public:
+    ThermoCoupleProbes(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "thermoCoupleProbes"; }
+    void execute() override { advance(); }
+    void write() override {
+        advance();
+        Probes::write();
+    }
+    // At a write time, after this step's heating (OpenFOAM writes the state
+    // after the function objects run).
+    void afterStep() override {
+        if (host_.writeTime()) writeData();
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+protected:
+    int rowMode(const std::string& field, std::vector<scalar>& vals) const override;
+
+private:
+    void advance();
+    double rho_ = 0, Cp_ = 0, d_ = 0, epsilon_ = 0;
+    std::string radiationField_;
+    std::vector<double> Tc_;
+    double lastTime_ = 0;
 };
 
 // surfaceFieldValue on a patch: sum, sumMag, average, areaAverage,

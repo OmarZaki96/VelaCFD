@@ -1083,6 +1083,68 @@ PY
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # thermoCoupleProbes: bead temperatures heated by convection (Whitaker
+    # sphere correlation) and by a radiation field G read with readFields.
+    # It executes every third step and writes every second, so the bead is
+    # heated over one time step only in steps where it executes or writes.
+    # Tight RKCK45 tolerances (OpenFOAM's error is then below 1e-9), then a
+    # restart from 0.001 that reads the bead temperatures OpenFOAM stored in
+    # uniform/functionObjects/functionObjectProperties.
+    c="$WORK/rhoCavityThermoCouple"
+    newCase "$WORK/rhoCavity_h" "$c"
+    rm -rf "$c"/0.0* "$c/postProcessing"
+    fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+    fd -entry endTime -set 0.002 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.001 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class volScalarField; object G; }' \
+        'dimensions [1 0 -3 0 0 0 0];' 'internalField uniform 1000;' \
+        'boundaryField { movingWall { type zeroGradient; } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }' \
+        > "$c/0/G"
+    setFunctions "$c" '
+    rf { type readFields; libs ("libfieldFunctionObjects.so"); fields (G); }
+    tcprobes
+    {
+        type thermoCoupleProbes; libs ("libutilityFunctionObjects.so");
+        probeLocations ((0.05 0.05 0.005) (0.02 0.08 0.005) (0.05 0.095 0.005) (0.003 0.003 0.005));
+        fields (T); radiationField G; rho 1000; Cp 100; d 0.001; epsilon 0.8;
+        solver RKCK45; absTol 1e-12; relTol 1e-12;
+        executeControl timeStep; executeInterval 3; writeControl timeStep; writeInterval 2;
+    }'
+    v="${c}_vela"
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    sed -i 's/Cp 100;/Cp 100.1;/' "${v}_control/system/controlDict"
+    (cd "$c" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCouple: rhoPimpleFoam failed"; tail "$c/log.rhoPimpleFoam"; exit 1; }
+    # The restart: OpenFOAM's fields and bead state at 0.001.
+    r="$WORK/rhoCavityThermoCoupleRestart"
+    rm -rf "$r" "${r}_vela" && mkdir "$r" && cp -r "$c"/{0,0.001,constant,system} "$r/" && cp "$c/0/G" "$r/0.001/"
+    cp -r "$r" "${r}_vela"
+    (cd "$r" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCoupleRestart: rhoPimpleFoam failed"; tail "$r/log.rhoPimpleFoam"; exit 1; }
+    echo "== rhoCavityThermoCouple (vela -strict as rhoPimpleFoam): thermoCoupleProbes, run and restart"
+    for pair in "$v:$c" "${r}_vela:$r"; do
+        a=${pair%%:*} b=${pair#*:}
+        if "$BUILD/vela" -strict -case "$a" > "$a/log.vela" 2>&1; then
+            python3 "$HERE/compare_postprocessing.py" "$a" "$b" 1e-9 || fail=1
+            cmp "$a/0.002/uniform/functionObjects/functionObjectProperties" \
+                "$b/0.002/uniform/functionObjects/functionObjectProperties" >/dev/null ||
+                [ "$(grep Tc "$a/0.002/uniform/functionObjects/functionObjectProperties")" = \
+                    "$(grep Tc "$b/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+                { echo "  $(basename "$a"): stored bead temperatures differ at 0.002"; fail=1; }
+        else
+            echo "  vela failed"; tail "$a/log.vela"; fail=1
+        fi
+    done
+    # Must-fail control: the bead Cp x 1.001.
+    if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-9 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead Cp"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
 fi

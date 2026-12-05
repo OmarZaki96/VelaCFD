@@ -470,6 +470,7 @@ std::vector<std::string> availableTypes() {
                                   "surfaceInterpolate",
                                   "surfaces",
                                   "systemCall",
+                                  "thermoCoupleProbes",
                                   "timeActivatedFileUpdate",
                                   "timeInfo",
                                   "turbulenceFields",
@@ -497,6 +498,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     if (type == "regionSizeDistribution") return std::make_unique<RegionSizeDistribution>(host, name, dict);
     if (type == "stabilityBlendingFactor") return std::make_unique<StabilityBlendingFactor>(host, name, dict);
     if (type == "systemCall") return std::make_unique<SystemCall>(host, name, dict);
+    if (type == "thermoCoupleProbes") return std::make_unique<ThermoCoupleProbes>(host, name, dict);
     if (type == "limitFields") return std::make_unique<LimitFields>(host, name, dict);
     if (type == "reference") return std::make_unique<Reference>(host, name, dict);
     if (type == "momentum") return std::make_unique<Momentum>(host, name, dict);
