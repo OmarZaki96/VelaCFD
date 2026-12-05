@@ -666,7 +666,6 @@ private:
         label patch = -1, bstart = 0, size = 0;
         std::vector<label> coarse;  // coarse face of each face
     };
-    const fv::FvContext& ctx_;
     thermo::FluidThermo& thermo_;
     scalar sigma_ = 0;
     io::FieldData qrData_;
@@ -682,7 +681,7 @@ private:
 
 ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
                        thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq)
-    : Radiation(solverFreq), ctx_(ctx), thermo_(thermo) {
+    : Radiation(solverFreq), thermo_(thermo) {
     sigma_ = static_cast<scalar>(stefanBoltzmann());
     log << "Selecting radiationModel viewFactor\n";
     if (parallel::active())
