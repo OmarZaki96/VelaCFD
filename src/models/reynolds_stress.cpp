@@ -360,6 +360,14 @@ void LRR::setup(const ModelContext& mc, const io::Dictionary& /*coeffs*/) {
     updateK();
 }
 
+void LRR::meshMoved() {
+    EddyViscosity::meshMoved();
+    if (!wallReflection_) return;
+    const WallDistance wd = caseWallDistance(mc_, type(), true);
+    yWall_.assign(wd.cells);
+    nWall_.assign(wd.normals);
+}
+
 void LRR::storeOldTimes() {
     R_.storeOldTime();
     epsilon_.storeOldTime();
@@ -620,6 +628,7 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     Cs_ = coeff(props.coeffs, "Cs", Cs_);
     kMin_ = coeff(les, "kMin", kMin_);
+    les_ = les;
     delta_.assign(lesDelta(mc, les, model));
     if (les.get<std::string>("delta") == "vanDriest") vanDriest_ = std::make_unique<VanDriestDelta>(mc, les, model);
     readNutWallFunctions(model);
@@ -627,6 +636,12 @@ DeardorffDiffStress::DeardorffDiffStress(const ModelContext& mc, const io::Turbu
                          std::vector<bool>(mc.U.context().patches().size(), false));
     boundNormalStress();
     updateK();
+}
+
+void DeardorffDiffStress::meshMoved() {
+    EddyViscosity::meshMoved();
+    delta_.assign(lesDelta(mc_, les_, type()));
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, type());
 }
 
 DeardorffDiffStress::~DeardorffDiffStress() = default;

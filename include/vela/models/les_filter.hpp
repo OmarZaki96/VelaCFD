@@ -37,6 +37,8 @@ struct CellBoundary {
 class SimpleFilter {
 public:
     SimpleFilter(const fv::FvContext& ctx, const std::string& model);
+    // After the mesh moved: the face-area sums.
+    void meshMoved();
 
     template <class T>
     Array<T> operator()(const T* cells, const T* boundary) const;
@@ -63,6 +65,9 @@ class LESFilter {
 public:
     LESFilter(const fv::FvContext& ctx, const fv::FvSchemes& schemes, const io::Dictionary& coeffs,
               const std::string& model);
+    // After the mesh moved: the simple filter's face-area sums. OpenFOAM's
+    // laplace coefficient is computed once, in the constructor, so it stays.
+    void meshMoved() { simple_.meshMoved(); }
     // `name` is the name of OpenFOAM's expression, for the scheme lookups.
     template <class T>
     CellBoundary<T> operator()(const T* cells, const T* boundary, const std::string& name) const;

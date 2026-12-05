@@ -63,6 +63,10 @@ class LESEddyViscosity : public EddyViscosity {
 public:
     LESEddyViscosity(const ModelContext& mc, const io::TurbulenceProperties& props, const std::string& model);
     ~LESEddyViscosity() override;
+    bool supportsMeshMotion() const override { return true; }
+    // The filter width follows the mesh (OpenFOAM's LESdelta on a changing
+    // mesh), with the wall distances of the wall functions and van Driest.
+    void meshMoved() override;
     void validate() override { correctNut(); }
     // Start of correct() (OpenFOAM LESModel::correct, delta().correct()):
     // recomputes a flow-dependent filter width (vanDriest).
@@ -78,6 +82,7 @@ public:
 
 protected:
     std::string model_;
+    io::Dictionary les_;  // the LES dictionary (delta entries)
     scalar Ce_ = 1.048;
     scalar kMin_ = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
     Array<scalar> delta_;  // [nCells]
@@ -151,6 +156,11 @@ class DynamicKEqn : public LESEddyViscosity {
 public:
     DynamicKEqn(const ModelContext& mc, const io::TurbulenceProperties& props);
     std::string type() const override { return "dynamicKEqn"; }
+    void meshMoved() override {
+        LESEddyViscosity::meshMoved();
+        simpleFilter_.meshMoved();
+        filter_.meshMoved();
+    }
     void correct(bool finalIter) override;
     // nut with the dynamic Ck from symm(grad U) (no dev) and KK without its
     // lower bound, as OpenFOAM's correctNut().
@@ -189,6 +199,10 @@ class DynamicLagrangian : public LESEddyViscosity {
 public:
     DynamicLagrangian(const ModelContext& mc, const io::TurbulenceProperties& props);
     std::string type() const override { return "dynamicLagrangian"; }
+    void meshMoved() override {
+        LESEddyViscosity::meshMoved();
+        filter_.meshMoved();
+    }
     void correct(bool finalIter) override;
     void correctNut() override;
     void storeOldTimes() override {
@@ -226,6 +240,9 @@ public:
     DeardorffDiffStress(const ModelContext& mc, const io::TurbulenceProperties& props);
     ~DeardorffDiffStress() override;
     std::string type() const override { return "DeardorffDiffStress"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The filter width follows the mesh.
+    void meshMoved() override;
     void validate() override { correctNut(); }
     void correct(bool finalIter) override;
     void storeOldTimes() override { R_.storeOldTime(); }
@@ -242,6 +259,7 @@ public:
 
 private:
     scalar Ck_ = 0.094, Cm_ = 4.13, Ce_ = 1.05, Cs_ = 0.25;
+    io::Dictionary les_;  // the LES dictionary (delta entries)
     Array<scalar> delta_;
     std::unique_ptr<VanDriestDelta> vanDriest_;
     fv::volScalarField eps_;  // Ce k^1.5/delta (not solved)

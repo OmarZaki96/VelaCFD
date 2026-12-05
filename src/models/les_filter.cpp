@@ -69,6 +69,8 @@ SimpleFilter::SimpleFilter(const fv::FvContext& ctx, const std::string& model) :
     sumMagSfKernel(v, sumMagSf_.data());
 }
 
+void SimpleFilter::meshMoved() { sumMagSfKernel(ctx_.view(), sumMagSf_.data()); }
+
 template <class T>
 Array<T> SimpleFilter::operator()(const T* cells, const T* boundary) const {
     Array<T> out(ctx_.nCells());
