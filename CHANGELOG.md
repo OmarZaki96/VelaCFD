@@ -686,6 +686,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.
+- Moving meshes: GAMG solvers of the same mesh share one agglomeration (p
+  and pcorr), as OpenFOAM keeps one per mesh, and a mesh move that keeps the
+  coupled faces reuses the face addressing instead of uploading it again.
+  mixerVesselAMI2D at 110k cells: 0.48 -> 0.36 s per step on the CPU.
+  Bit-identical.
+- `compressibleInterFoam` builds its pressure face mask once instead of in
+  every corrector. Bit-identical.
 
 ### Fixed
 

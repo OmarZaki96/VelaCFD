@@ -627,8 +627,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                     si[c] = maxS(pi[c] + r * gi[c], pMin);
                     pi[c] = si[c] - r * gi[c];
                 });
-            const Array<scalar> assign = assignableFaces(p);
-            const scalar* am = assign.data();
+            if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);  // the patch types stay
+            const scalar* am = pAssignable_.data();
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
                     const scalar r = a1b[b] * r1b[b] + a2b[b] * r2b[b];
@@ -709,8 +709,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         const scalar* gi = gh_->internal().data();
         const scalar* gb = gh_->boundary().data();
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - ri[c] * gi[c]; });
-        const Array<scalar> assign = assignableFaces(p);
-        const scalar* am = assign.data();
+        if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);
+        const scalar* am = pAssignable_.data();
         parallel_for(
             nb, VELA_LAMBDA(label b) {
                 if (am[b] != 0) pb[b] = sb[b] - rb[b] * gb[b];
