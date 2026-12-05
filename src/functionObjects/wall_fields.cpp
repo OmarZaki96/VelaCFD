@@ -104,6 +104,11 @@ MinMax patchStats(const std::vector<scalar>& s, label b0, label n) {
     return r;
 }
 
+// q -= qr on the faces of one patch.
+void subtractPatch(label start, label n, const scalar* qr, scalar* q) {
+    parallel_for(n, VELA_LAMBDA(label k) { q[start + k] -= qr[start + k]; });
+}
+
 MinMax patchStats(const std::vector<Vec3>& s, label b0, label n) {
     MinMax r{{kBig, kBig, kBig}, {-kBig, -kBig, -kBig}, 0};
     for (label k = 0; k < n; ++k) {
@@ -139,7 +144,9 @@ WallFunctionObject::WallFunctionObject(Host& host, std::string name, const io::D
         q_ = std::make_unique<fv::volScalarField>(ctx, "wallHeatFlux", scalar(0), "calculated");
         host.log() << "wallHeatFlux " << name_ << ":\n    processing "
                    << (dict.found("patches") ? "selected" : "all wall") << " patches\n\n";
-        io::notices().ignored(dict, "qr", "wallHeatFlux: no radiation model, so no radiative heat flux");
+        // The radiative flux (written by the radiation model) is subtracted
+        // when the solver has one.
+        qrName_ = dict.getOrDefault<std::string>("qr", "qr");
     } else {
         tau_ = std::make_unique<fv::volVectorField>(ctx, "wallShearStress", Vec3{}, "calculated");
         host.log() << "wallShearStress " << name_ << ":\n    processing "
@@ -240,9 +247,11 @@ void WallFunctionObject::computeWallHeatFlux() {
     const fv::volScalarField* alphat = host_.findScalarField("alphat");
     const fv::volScalarField alphaEff = alphat ? th.alphaEff(*alphat) : th.alphahe();
     const label nInt = ctx.nInternalFaces();
+    const fv::volScalarField* qr = host_.findScalarField(qrName_);
     for (label i : patches_) {
         wallHeatFluxPatch(ctx.view(), pl[i].start - nInt, pl[i].size, th.he().internal().data(),
                           th.he().boundary().data(), alphaEff.boundary().data(), q_->boundary().data());
+        if (qr) subtractPatch(pl[i].start - nInt, pl[i].size, qr->boundary().data(), q_->boundary().data());
     }
 }
 

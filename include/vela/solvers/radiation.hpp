@@ -1,0 +1,70 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Thermal radiation of the compressible and buoyant solvers
+// (constant/radiationProperties, OpenFOAM's radiationModel):
+//
+//   radiation on; radiationModel P1; solverFreq 1;
+//   absorptionEmissionModel constantAbsorptionEmission;
+//   constantAbsorptionEmissionCoeffs { absorptivity ...; emissivity ...; E ...; }
+//
+// P1: the incident radiation G solves
+//   laplacian(gammaRad, G) - a G = -4 e sigma T^4 - E,  gammaRad = 1/(3a + sigmaEff),
+// with MarshakRadiation(FixedTemperature) walls (emissivity from
+// constant/boundaryRadiationProperties), and the energy equation gets
+//   Sh = Ru - fvm::Sp(4 Rp T^3/Cpv, he) - Rp T^3 (T - 4 he/Cpv),
+//   Ru = a G - E, Rp = 4 e sigma.
+// The wall heat flux qr = -gammaRad snGrad(G) is written with G and a.
+// G is solved after the energy equation (and the thermo update) on the
+// first iteration and then every solverFreq time steps or iterations.
+
+#include <memory>
+#include <ostream>
+#include <string>
+#include <vector>
+
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/io/case.hpp"
+#include "vela/io/field_io.hpp"
+
+namespace vela::thermo {
+class FluidThermo;
+}
+
+namespace vela::solvers {
+
+class Radiation {
+public:
+    // constant[/<region>]/radiationProperties; null when the file is absent,
+    // radiation is off or the model is none. Refuses other models.
+    static std::unique_ptr<Radiation> New(const fv::FvContext& ctx, const io::Case& c, const fv::FvSchemes& schemes,
+                                          const std::string& startTime, thermo::FluidThermo& thermo, std::ostream& log);
+    virtual ~Radiation() = default;
+
+    // radiation->correct(): solves on the first call and every solverFreq
+    // time indices (solver "GFinal" on the final outer corrector of a
+    // transient step).
+    void correct(long long timeIndex, bool finalIter);
+    // EEqn == radiation->Sh(thermo, he).
+    virtual void addSh(fv::fvScalarMatrix& E) const = 0;
+    // Fields written at write times.
+    virtual std::vector<io::FieldData> writeData() const = 0;
+    // Radiative heat flux on the boundary faces (qr), for coupled walls.
+    virtual const fv::volScalarField& qr() const = 0;
+
+protected:
+    explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}
+    virtual void calculate(bool finalIter) = 0;
+
+private:
+    long long solverFreq_ = 1;
+    bool first_ = true;
+};
+
+// Stefan-Boltzmann constant as OpenFOAM computes it from the constants of
+// its etc/controlDict (k 1.38065e-23, h 6.62607e-34, c 2.99792e8).
+double stefanBoltzmann();
+
+}  // namespace vela::solvers
