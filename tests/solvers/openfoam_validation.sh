@@ -345,12 +345,12 @@ done
 # epsilon's boundary types), isotropic and anisotropic fMu, from the low-Re
 # start.
 for m in qZeta qZetaAnisotropic; do
-    c="$WORK/pitzDaily$m"
-    newCase "$c20l" "$c"
-    fd -entry RAS/RASModel -set qZeta "$c/constant/turbulenceProperties"
-    [ $m = qZetaAnisotropic ] && fd -entry RAS/qZetaCoeffs -set "{ anisotropic true; }" "$c/constant/turbulenceProperties"
-    for q in q zeta; do fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$c/system/fvSchemes"; done
-    sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|q|zeta)"/' "$c/system/fvSolution"
+    cq="$WORK/pitzDaily$m"
+    newCase "$c20l" "$cq"
+    fd -entry RAS/RASModel -set qZeta "$cq/constant/turbulenceProperties"
+    [ $m = qZetaAnisotropic ] && fd -entry RAS/qZetaCoeffs -set "{ anisotropic true; }" "$cq/constant/turbulenceProperties"
+    for q in q zeta; do fd -entry "divSchemes/div(phi,$q)" -set "bounded Gauss limitedLinear 1" "$cq/system/fvSchemes"; done
+    sed -i 's/"(U|k|epsilon|omega|f|v2)"/"(U|k|epsilon|omega|f|v2|q|zeta)"/' "$cq/system/fvSolution"
     cases+=("pitzDaily$m simpleFoam velaSimple 10 U p phi k epsilon nut q zeta")
 done
 
