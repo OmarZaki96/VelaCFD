@@ -85,7 +85,7 @@ settings VelaCFD does not implement, see [fv-options.md](fv-options.md)),
 `[fvModels]` (OpenFOAM.org `fvModels`/`fvConstraints` files), `[MRF]`
 (unsupported MRF settings), `[dynamicMesh]` (a
 moving or changing mesh other than the solid-body and Laplacian motions of
-`pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs), `[decomposedCase]` (only `processor*`
+`pimpleFoam` cases, see [Moving meshes](#moving-meshes); solid-body motion also in decomposed runs; and the adaptive refinement of [Adaptive mesh refinement](#adaptive-mesh-refinement)), `[decomposedCase]` (only `processor*`
 directories), `[application]`, `[foundationDialect]` (`foamRun`),
 `[parallel]`, coupled patch types other than `cyclic`, `cyclicAMI`, `cyclicACMI`, `cyclicPeriodicAMI` and `processor` (named by their type:
 `[cyclicSlip]`, ...; `[processor]` outside a `-parallel` run; `[cyclicACMI]`
@@ -266,6 +266,55 @@ functions, time-varying `omega`, `backward` and `CrankNicolson`
 time schemes, MRF zones and `cyclicACMI` patches on a moving mesh,
 decomposed runs with the Laplacian solvers, and moving meshes in solvers other than
 `pimpleFoam` (each refused with `[dynamicMesh]`).
+
+## Adaptive mesh refinement
+
+`pimpleFoam` and `interFoam` cases with a `constant/dynamicMeshDict` that
+selects `dynamicRefineFvMesh` refine and unrefine hexahedral cells as
+OpenFOAM v1912 does:
+
+```
+dynamicFvMesh   dynamicRefineFvMesh;
+dynamicRefineFvMeshCoeffs
+{
+    refineInterval  1;
+    field           alpha.water;
+    lowerRefineLevel 0.001;
+    upperRefineLevel 0.999;
+    unrefineLevel   10;
+    nBufferLayers   1;
+    maxRefinement   2;
+    maxCells        200000;
+    correctFluxes   ((phi none) (nHatf none) (rhoPhi none) (alphaPhi0.water none) (ghf none));
+    dumpLevel       true;
+}
+```
+
+The mesh changes at the start of every `refineInterval`-th step. A cell is
+refined when one of its points lies strictly between `lowerRefineLevel` and
+`upperRefineLevel` (point values are the plain mean of the point's cells),
+its level is below `maxRefinement`, and the mesh stays 2:1 balanced across
+faces; `nBufferLayers` layers of neighbours follow. Split points whose
+cells all lie below `unrefineLevel` (and none was just refined) merge back.
+The new cells copy their parent's values, sub-faces their parent face's
+value, and merged cells take the volume-weighted mean of their children;
+fluxes on new internal faces are interpolated as OpenFOAM does, and
+`correctPhi` then makes the flux conservative. The solver is rebuilt on
+each new mesh and carries on with the same time step, run state and
+starting-mesh constants (the `pRefPoint` cell, interFoam's `deltaN`).
+
+The mesh is written to `<time>/polyMesh` with `cellLevel`, `pointLevel`,
+`level0Edge` and `refinementHistory`, and with `dumpLevel` a `cellLevel`
+field. VelaCFD numbers new cells, faces and points differently from
+OpenFOAM; the geometry is the same. `tests/solvers/compare_refined.py`
+compares two such runs by cell and face position.
+
+Not yet (refused with `[dynamicMesh]`): 2-D meshes (v1912 refines `empty`
+and `wedge` meshes in 3-D), coupled patches, mesh zones, decomposed runs,
+`correctFluxes` with a velocity field other than `none`, interFoam with
+`correctPhi no`, turbulence models (laminar only so far), restarts from a
+refined mesh, function objects, and refinement in solvers other than
+`pimpleFoam` and `interFoam`.
 
 ## Turbulence models
 
@@ -689,6 +738,7 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, laminar | CrossPowerLaw (shear-thinning) fluid; 50 iterations | fields agree to about 1e-10 |
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
+| cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

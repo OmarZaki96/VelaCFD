@@ -109,13 +109,21 @@ its source.
   flux. Alpha sub-cycling works on a moving mesh (each sub-cycle with the
   step's old and new cell volumes, as interFoam). Euler time stepping
   only; local time stepping is refused on a moving mesh.
+- **Adaptive refinement** (`dynamicRefineFvMesh`, see
+  [solvers.md](solvers.md#adaptive-mesh-refinement)): after each mesh change
+  the flux is rebuilt from the mapped `Uf`, corrected with the mapped `rAU`
+  and the mixture is updated. Validated against OpenFOAM v1912 on
+  damBreakWithObstacle (16^3, 50 steps with refinement and unrefinement,
+  2e-10).
 - **Output**: `alpha.<phase1>`, `U`, `p_rgh`, `p`, `phi` and
   `alphaPhi0.<phase1>` are written in OpenFOAM's layout, so OpenFOAM can
   restart from them.
 
 ## Refused (with an error, or with -strict)
 
-- `temperatureDependentAlphaContactAngle`, waves and adaptive refinement.
+- `temperatureDependentAlphaContactAngle` and waves. Adaptive refinement
+  (`dynamicRefineFvMesh`) works in `interFoam` only; see
+  [Adaptive mesh refinement](solvers.md#adaptive-mesh-refinement).
 - Mesh motion with local time stepping or a ddt scheme other than Euler, and mesh motion in compressibleInterFoam,
   multiphaseInterFoam and interPhaseChangeFoam.
 - `MRF`. The terms are in place, but OpenFOAM v1912's `interFoam` diverges

@@ -184,7 +184,7 @@ void CompressibleInterSolver::initCompressibleFields() {
     {
         scalar s[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; }), static_cast<scalar>(nc)};
         parallel::sum(s, 2);
-        deltaN_ = scalar(1e-8) / std::cbrt(s[0] / s[1]);
+        deltaN_ = startValue("deltaN", scalar(1e-8) / std::cbrt(s[0] / s[1]));
     }
     K_ = std::make_unique<fv::volScalarField>(calculated(ctx, "interfaceProperties:K"));
     nHatf_ = std::make_unique<fv::surfaceScalarField>(ctx, "nHatf", scalar(0));

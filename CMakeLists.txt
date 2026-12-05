@@ -51,6 +51,8 @@ set(VELA_HOST_SOURCES
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
+  src/mesh/hex_refinement.cpp
+  src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
   src/io/lexer.cpp
   src/io/values.cpp
@@ -137,6 +139,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp
+  src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp

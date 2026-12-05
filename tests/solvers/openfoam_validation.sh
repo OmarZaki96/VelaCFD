@@ -61,7 +61,7 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -1367,11 +1367,67 @@ fd -entry endTime -set 2 "$c25/system/controlDict"
 fd -entry writeInterval -set 10 "$c25/system/controlDict"
 cases+=("channel395 pimpleFoam velaPimple 2 U p phi nut")
 
+# Adaptive mesh refinement (dynamicRefineFvMesh) on a 3-D lid-driven
+# cavity: refinement on p up to two levels with one buffer layer, so that
+# cells are refined and unrefined in alternate steps (512 to ~25000 cells).
+# The two codes number the new cells, faces and points differently, so the
+# fields are compared cell by cell matched by position (compare_refined.py,
+# which also requires the same cells); cellLevel is the dumpLevel field.
+c="$WORK/cavityRefine"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+sed -i 's/(20 20 1)/(8 8 8)/; s/empty/wall/; s/ 0\.1)/ 1)/' "$c/system/blockMeshDict"
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 4 "$c/system/controlDict"
+fd -entry writePrecision -set 16 "$c/system/controlDict"
+fd -entry transportModel -add Newtonian "$c/constant/transportProperties"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+bc "$c" U frontAndBack "type noSlip;"
+bc "$c" p frontAndBack "type zeroGradient;"
+fd -entry 'divSchemes/div((nuEff*dev2(T(grad(U)))))' -add 'Gauss linear' "$c/system/fvSchemes"
+cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "p|pFinal" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }
+    "U|UFinal" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF2
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1;
+field p;
+lowerRefineLevel 0.02;
+upperRefineLevel 10;
+unrefineLevel 0.01;
+nBufferLayers 1;
+maxRefinement 2;
+maxCells 200000;
+correctFluxes ((phi none));
+dumpLevel true;
+EOF2
+cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
+tolerance[cavityRefine]=1e-10
+refined[cavityRefine]=1
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file (environment: $runEnv)
     # shellcheck disable=SC2086
     env ${runEnv:-} "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+cmpFields() {  # vela-case reference-case time tolerance fields... (case: $name)
+    local a=$1 b=$2 t=$3 tol=$4
+    shift 4
+    if [ -n "${refined[$name]:-}" ]; then
+        python3 "$HERE/compare_refined.py" "$a" "$t" "$b" "$t" "$tol" "$@"
+    else
+        python3 "$HERE/compare_fields.py" "$a/$t" "$b/$t" "$tol" "$@"
+    fi
 }
 for entry in "${cases[@]}"; do
     read -r name ofSolver velaSolver t fields <<<"$entry"
@@ -1392,7 +1448,7 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
-    python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then
@@ -1404,7 +1460,7 @@ for entry in "${cases[@]}"; do
     nuScale=${controlNu[$name]:-1.001}
     python3 "$HERE/perturb_nu.py" "${v}_control" "$nuScale"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if python3 "$HERE/compare_fields.py" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
+    if cmpFields "${v}_control" "$c" "$t" "$tol" $fields > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see nu x $nuScale"
         cat "${v}_control/compare.txt"; fail=1
     else
@@ -1416,7 +1472,7 @@ for entry in "${cases[@]}"; do
         cp -r "$c" "${v}_exact"
         rm -rf "${v}_exact"/[1-9]* "${v}_exact"/0.[0-9]*
         runEnv="" vela "${v}_exact" "${v}_exact/log.vela" || { echo "$name: run without $runEnv failed"; fail=1; continue; }
-        if python3 "$HERE/compare_fields.py" "${v}_exact/$t" "$c/$t" "$tol" $fields > "${v}_exact/compare.txt"; then
+        if cmpFields "${v}_exact" "$c" "$t" "$tol" $fields > "${v}_exact/compare.txt"; then
             echo "  without $runEnv: PASSED the comparison, so the emulation is not needed"; fail=1
         else
             echo "  without $runEnv: differs from OpenFOAM (the v1912 defect, as expected)"

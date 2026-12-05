@@ -61,15 +61,19 @@ void IncompressibleSolver::createMeshMotion(double t0) {
 }
 
 void IncompressibleSolver::setupMeshMotion() {
-    if (!motion_) return;
+    if (!meshDynamic()) return;
     if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
-    if (turbulence_ && !turbulence_->supportsMeshMotion()) {
-        io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+    if (motion_) {
+        if (turbulence_ && !turbulence_->supportsMeshMotion()) {
+            io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+        }
+        if (!motion_->solidBody()) {
+            laplacianMotion_ =
+                LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
+        }
+        log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
+             << "\n\n";
     }
-    if (!motion_->solidBody()) {
-        laplacianMotion_ = LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
-    }
-    log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description()) << "\n\n";
     meshPhi_ = Array<scalar>(ctx_->nFaces());
     {
         scalar* m = meshPhi_.data();
@@ -247,10 +251,12 @@ void IncompressibleSolver::correctPhiAfterMotion() {
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
-    if (!meshMoving()) return;
-    fv::surfaceScalarField mp(*ctx_, "meshPhi");
-    mp.values() = meshPhi_.clone();
-    data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    if (!meshDynamic()) return;
+    if (meshMoving()) {
+        fv::surfaceScalarField mp(*ctx_, "meshPhi");
+        mp.values() = meshPhi_.clone();
+        data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    }
     if (momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
     else

@@ -7,6 +7,8 @@
 #include <cmath>
 #include <ostream>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
@@ -300,13 +302,13 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
-        if (meshMoving()) {
+        if (meshDynamic()) {
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
-        const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
+        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // With MRF zones the correction is zeroed on the zone faces
@@ -409,7 +411,23 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
     }
+    // The other conditions take their values for this step (updateCoeffs).
+    // In the step after a mesh refinement, fixedFluxPressure keeps its
+    // mapped value until the solve (setSnGrad sets only the gradient), which
+    // the non-orthogonal correction's gradient sees.
+    std::vector<std::pair<label, Array<scalar>>> kept;
+    for (label i = 0; i < p.nPatches() && topoChanged_; ++i) {
+        const fv::PatchField<scalar>& pf = p.patchField(i);
+        if (pf.type() != "fixedFluxPressure" || pf.size() == 0) continue;
+        Array<scalar> vals(pf.size());
+        mem::copyBackendToBackend(vals.data(), p.boundary().data() + pf.boundaryStart(), sizeof(scalar) * pf.size());
+        kept.emplace_back(i, std::move(vals));
+    }
     p.correctBoundaryConditions();
+    for (const auto& [i, vals] : kept) {
+        const fv::PatchField<scalar>& pf = p.patchField(i);
+        mem::copyBackendToBackend(p.boundary().data() + pf.boundaryStart(), vals.data(), sizeof(scalar) * pf.size());
+    }
     return out;
 }
 
@@ -498,10 +516,10 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
         motionRAU_->boundary() = rAU.boundary().clone();
         if (ctx.nGhosts() > 0) motionRAU_->updateGhosts();
     }
-    if (meshMoving()) {
+    if (meshDynamic()) {
         // fvc::correctUf, then the flux relative to the mesh motion.
         correctUf();
-        makeRelative(*phi_);
+        if (meshMoving()) makeRelative(*phi_);
     }
     updateStaticPressure(true);
 }
