@@ -28,6 +28,7 @@
 #include "vela/parallel/split_ami.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
+#include "vela/solvers/sixdof_motion.hpp"
 
 namespace vela::solvers {
 
@@ -566,8 +567,13 @@ bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
     return name != "nut" && turbulence_ && turbulence_->findField(name) != nullptr;
 }
 
+functionObjects::Host& IncompressibleSolver::functionObjectHost() {
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    return *foHost_;
+}
+
 void IncompressibleSolver::startFunctionObjects() {
-    foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
     resetProfileMark();
 }
@@ -977,7 +983,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             Vec3* hbb = HbyA.boundary().data();
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tensorDotV1912(ti[c], ph[c], aliased && c % 2 == 1); });
             parallel_for(
-                nb, VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+                nb,
+                VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
             HbyA.correctBoundaryConditions();
@@ -1191,8 +1198,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
         if (!mp || mp->type() != "fixedFluxPressure") continue;
         if (o.trTU)
-            io::refuse("0/" + pName, "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
-                                     "set its gradient (no constrainPressure)");
+            io::refuse("0/" + pName,
+                       "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
+                       "set its gradient (no constrainPressure)");
         anyFixedFlux = true;  // the same on every processor (the patch list is)
         if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();

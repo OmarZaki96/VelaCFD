@@ -29,7 +29,9 @@
 
 namespace vela::functionObjects {
 class FunctionObjectList;
-}
+class PatchForces;
+class Host;
+}  // namespace vela::functionObjects
 
 namespace vela::thermo {
 class FluidThermo;
@@ -38,6 +40,7 @@ class FluidThermo;
 namespace vela::solvers {
 
 class LaplacianMotion;
+class SixDoFMotion;
 struct MeshRefinement;
 
 // OpenFOAM's Time: current time, step and write control.
@@ -399,6 +402,10 @@ protected:
     // equations (models::TransportServices).
     virtual const fv::volScalarField* densityField() const { return nullptr; }
     virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
+    // The density of the forces on moving bodies (sixDoFRigidBodyMotion's
+    // rho): the density field, also in solvers whose transport models see
+    // none (interFoam).
+    virtual const fv::volScalarField* forceDensityField() const { return densityField(); }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
     virtual const fv::volScalarField* laminarViscosityField() const { return nullptr; }
@@ -423,8 +430,15 @@ protected:
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
-    std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
-    std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
+    // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
+    // force on its patches.
+    std::unique_ptr<SixDoFMotion> sixDoF_;
+    std::unique_ptr<functionObjects::PatchForces> sixDoFForces_;
+    void moveSixDoF(bool firstIter);
+    functionObjects::Host& functionObjectHost();
+    void writeSixDoFState() const;
+    std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
+    std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
     // AMI patches included, and the AMI halo of its split AMI weights.
     std::function<Couplings(const PolyMesh&, std::shared_ptr<const parallel::AmiHalo>*, label*)> decomposedCouplings_;
@@ -483,6 +497,7 @@ protected:
     std::unique_ptr<fv::OptionsHost> optionsHost_;
     // Gravity (p_rgh solvers): g, hRef, gh, ghf and the static pressure p.
     Vec3 g_{};
+    bool gravityRead_ = false;  // constant/g read (p_rgh solvers)
     scalar hRef_ = 0;
     std::unique_ptr<fv::volScalarField> gh_, pStatic_;
     std::unique_ptr<fv::surfaceScalarField> ghf_;
