@@ -21,6 +21,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `slurry`, and laminar, `kEpsilon` or the new `buoyantKEpsilon` model.
   Validated against OpenFOAM v1912 on the dahl tutorial (nine variants,
   ~3e-10) in `tests/multiphase/drift_flux_openfoam_validation.sh`.
+- Anisotropic solids in multi-region cases (`heSolidThermo` with transport
+  `constAnIso`, `kappa` along the axes of a cartesian `coordinateSystem`):
+  tensor diffusion in the solid's energy equation, `|kappa|` in the coupled
+  condition and `maxDi`, as v1912. Validated against OpenFOAM v1912 (steady,
+  adaptive transient and decomposed) in `tests/cht/cht_validation.sh`.
+- `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` temperature
+  baffles (thin conducting sheets with a heat flux `qs`) in the compressible
+  and buoyant solvers and CHT fluid regions; `libs (thermalBaffleModels)` is
+  accepted. Validated against OpenFOAM v1912 on the circuitBoardCooling
+  tutorial's 1D baffle.
 - fvDOM radiation (discrete ordinates) in `buoyantSimpleFoam`,
   `buoyantPimpleFoam` and CHT fluid regions: 3-D and x-y 2-D ray sets,
   `greyDiffusiveRadiation` walls with reflection, emission `E`, ray
@@ -573,6 +583,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Decomposed GPU runs gather linear systems of at most 100000 cells over
+  all processes (`VELA_GATHER_SOLVE_CELLS`; CPU runs only when it is set)
+  and solve them on every process as in a serial run, instead of
+  exchanging halos and reducing over the processes at every iteration, so
+  small cases no longer slow down on several GPUs.
 - Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
   that exchange through NCCL; queued launches are flushed before every
   exchange.
@@ -707,7 +722,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
   the front and the back plane: the points are held in the plane of their
   own faces (the patch's mean normal was zero and the points became NaN).
-
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
