@@ -7,6 +7,8 @@ same case, without OpenFOAM's reconstructPar (internal fields, ASCII).
 
     compare_decomposed.py <decomposed-case> <serial-case> <rel-tol> <field>...
 
+A field "<region>/<name>" is read from the region's directories.
+
 COMPARE_TIME=<time> compares that time instead of the latest.
 """
 import glob
@@ -44,10 +46,12 @@ def main():
     ts = os.environ.get("COMPARE_TIME") or latest(ser)
     ok = True
     for f in fields:
+        # "region/field" in multi-region cases.
+        region = os.path.dirname(f)
         ref = read_list(os.path.join(ser, ts, f), "internalField")
         got = [None] * len(ref)
         for p in procs:
-            addr = read_list(os.path.join(p, "constant", "polyMesh", "cellProcAddressing"), None)
+            addr = read_list(os.path.join(p, "constant", region, "polyMesh", "cellProcAddressing"), None)
             vals = read_list(os.path.join(p, t, f), "internalField")
             for (g,), v in zip(addr, vals):
                 got[int(g)] = v
