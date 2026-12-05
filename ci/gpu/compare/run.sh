@@ -2,6 +2,9 @@
 # Runs ON the GPU pod: VelaCFD vs brae on identical cases (prepared by prepare.sh).
 # Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
+# For the full benchmark, RUN_CODES may also name spuma (needs /tmp/spuma-bundle.tgz
+# from ci/gpu/bench/build-spuma.sh; GPL, only built and run) and openfoam (OpenFOAM
+# v2412 from the openfoam.com packages, on all of the pod's CPU cores with MPI).
 # Env: CASE_TIMEOUT (s per run, default 600), RUN_CODES (default "vela brae"),
 # PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
 # changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars;
@@ -16,7 +19,8 @@ VELA_BIN=/opt/vela/build; VELA_TAG=""; SKIP_VELA=""  # VELA_TAG labels the vela 
 echo "== GPU"; timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || exit 1
 $SUDO mkdir -p /opt/vela /opt/brae && $SUDO chown "$(id -u)" /opt/vela /opt/brae
 tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
-tar -xzf /tmp/brae-bundle.tgz -C /opt/brae || exit 1
+has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
+if has brae; then tar -xzf /tmp/brae-bundle.tgz -C /opt/brae || exit 1; fi
 echo "== Installing brae's runtime libraries (OpenMPI, SCOTCH)"
 $SUDO apt-get update -qq 2>&1 | grep -vi 'legacy trusted.gpg' | tail -3
 $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -40,8 +44,18 @@ runOne() {
   case $code in
     vela) cmd="$VELA_BIN/$app -case $w" ;;
     brae) cmd="stdbuf -oL -eL /opt/brae/bin/brae -case $w" ;;  # line-buffered: brae block-buffers a pipe  # run with libcuda preloaded (see below)
+    # SPUMA: the case's own application, with the fixed-size device memory
+    # pool its README asks for on GPUs.
+    spuma) cmd="bash /tmp/spuma-run.sh $w" ;;
+    # OpenFOAM: decomposed over every core (scotch), as a CPU user would run it.
+    openfoam) cmd="bash /tmp/openfoam-run.sh $w" ;;
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
+  if [ "$code" = openfoam ]; then  # decomposition is set-up, not timed
+    (set +u; source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1
+     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod scotch;\n' "$(nproc)" > "$w/system/decomposeParDict"
+     decomposePar -case "$w" > "$OUT/logs/$tag.decomposePar.log" 2>&1)
+  fi
   echo "-- $tag: $* $cmd"
   local base; base=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
   # One nvidia-smi call per sample (its own -lms loop block-buffers into the file).
@@ -94,6 +108,19 @@ PY
 }
 
 command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
+cat > /tmp/spuma-run.sh <<'SH'
+set +u
+export LD_LIBRARY_PATH=/opt/spuma/nvlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+source /opt/spuma/etc/bashrc > /dev/null 2>&1
+app=$(foamDictionary -entry application -value "$1/system/controlDict")
+exec "$app" -case "$1" -pool fixedSizeMemoryPool -poolSize "${SPUMA_POOL_GB:-40}"
+SH
+cat > /tmp/openfoam-run.sh <<'SH'
+set +u
+source /usr/lib/openfoam/openfoam2412/etc/bashrc > /dev/null 2>&1
+app=$(foamDictionary -entry application -value "$1/system/controlDict")
+exec mpirun --allow-run-as-root --oversubscribe -np "$(nproc)" "$app" -parallel -case "$1"
+SH
 printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\tall_last_initial_residuals\n' > "$OUT/summary.tsv"
 # The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
 # library, and it lacks some symbols brae binds directly (e.g. cuLaunchKernel_ptsz,
@@ -173,8 +200,19 @@ if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
     exit 3
   fi
 fi
+if has spuma; then
+  echo "== SPUMA"
+  tar -xzf /tmp/spuma-bundle.tgz -C /opt || exit 1
+  cat /opt/spuma/BUILD_INFO
+fi
+if has openfoam; then
+  echo "== OpenFOAM v2412 (CPU reference, $(nproc) cores)"
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null 2>&1
+  curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | $SUDO bash >/dev/null 2>&1
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openfoam2412-default 2>&1 | tail -1
+  ls /usr/lib/openfoam/openfoam2412/etc/bashrc || { echo "OpenFOAM v2412 install failed; skipping it"; RUN_CODES=${RUN_CODES/openfoam/}; }
+fi
 echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
-has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
 # CASE_VARIANTS: "case:variant ..." copies of a case with the GAMG p solver changed
 # (VelaCFD only), run as <case>-<variant>. Variants: mixed (mixedPrecision yes),
 # pre1 (nPreSweeps 1), pcg (PCG preconditioned by GAMG, same tolerance and relTol).
@@ -198,6 +236,8 @@ while read -r name kind _; do
   [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
   case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
   case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
+  has spuma && runOne spuma "$name" ""
+  has openfoam && runOne openfoam "$name" ""
   has brae || continue
   [ "$kind" = cli ] && continue   # `vela` CLI cases: no brae equivalent wired up
   # brae's pimpleFoam sweeps U/k/epsilon Gauss-Seidel on one CPU thread unless told not to.
