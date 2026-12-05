@@ -145,11 +145,14 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
     computeCorrVecs(mesh.view(), corrVecs_.data());
 }
 
-void FvContext::meshMoved() {
-    if (halo_ || amiHalo_) throw std::logic_error("FvContext::meshMoved: decomposed runs cannot move the mesh");
+void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
     // The addressing object keeps its address (matrices point to it); its
-    // interface entries follow the new AMI donors.
+    // interface entries follow the new AMI donors, and the halo exchanges
+    // (processor patches, split AMI patches with their new weights) are set
+    // on it again.
     buildAddressing();
+    if (amiHalo) amiHalo_ = std::move(amiHalo);
+    setLduHalo();
     corrVecs_ = Array<Vec3>(mesh_.nFaces());
     computeCorrVecs(mesh_.view(), corrVecs_.data());
     lsInvDd_ = Array<scalar>();

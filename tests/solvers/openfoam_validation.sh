@@ -1177,25 +1177,27 @@ tolerance[movingCone]=1e-8
 # the inverseDistance diffusivity (to the cone), the point displacement
 # constrained on the slip and wedge patches. The diffusivity is 1/SMALL on
 # the cone faces, which makes the solver's normalised residual meaningless,
-# so both codes iterate a fixed 400 times.
-c=$WORK/movingConeDisplacement
-newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
-tight "$c" p pFinal U UFinal '"pcorr.*"'
-fd -entry functions -remove "$c/system/controlDict" || true
-fd -entry endTime -set 1e-4 "$c/system/controlDict"
-fd -entry writeInterval -set 20 "$c/system/controlDict"
-fd -entry writeFormat -set ascii "$c/system/controlDict"
-fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
-fd -entry 'solvers/"cellDisplacement.*"' -set "{ solver PCG; preconditioner DIC; tolerance 0; relTol 0; minIter 400; maxIter 400; }" "$c/system/fvSolution"
-cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+# so both codes iterate a fixed 400 times. The variants use the other
+# diffusivities (each one moves the mesh differently from uniform).
+movingConeDisplacement() {  # name diffusivity
+    local c=$WORK/$1
+    newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+    tight "$c" p pFinal U UFinal '"pcorr.*"'
+    fd -entry functions -remove "$c/system/controlDict" || true
+    fd -entry endTime -set 1e-4 "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
+    fd -entry 'solvers/"cellDisplacement.*"' -set "{ solver PCG; preconditioner DIC; tolerance 0; relTol 0; minIter 400; maxIter 400; }" "$c/system/fvSolution"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
 FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
 dynamicFvMesh   dynamicMotionSolverFvMesh;
 motionSolverLibs (fvMotionSolvers);
 motionSolver    displacementLaplacian;
-displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
+displacementLaplacianCoeffs { diffusivity $2; }
 EOF2
-rm "$c/0/pointMotionUx"
-cat > "$c/0/pointDisplacement" <<'EOF2'
+    rm "$c/0/pointMotionUx"
+    cat > "$c/0/pointDisplacement" <<'EOF2'
 FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
 dimensions [0 1 0 0 0 0 0];
 internalField uniform (0 0 0);
@@ -1210,8 +1212,36 @@ boundaryField
     front { type wedge; }
 }
 EOF2
-cases+=("movingConeDisplacement pimpleFoam velaPimple 0.0001 U p phi meshPhi cellDisplacement pointDisplacement")
-tolerance[movingConeDisplacement]=1e-8
+    cases+=("$1 pimpleFoam velaPimple 0.0001 U p phi meshPhi cellDisplacement pointDisplacement")
+    tolerance[$1]=1e-8
+}
+movingConeDisplacement movingConeDisplacement "inverseDistance (movingWall)"
+movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWall)"
+movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
+movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
+
+# Restarts of moving-mesh runs: OpenFOAM runs the base case to the middle
+# time here, then both codes continue from what it wrote there (points,
+# the point and cell motion fields, Uf, and with adjustTimeStep the time
+# step in uniform/time) to the end.
+restartGate() {  # name base-case middle-time end-time fields...
+    local n=$1 c=$WORK/$1 base=$WORK/$2 mid=$3 end=$4; shift 4
+    rm -rf "$c" && cp -r "$base" "$c"
+    if [ ! -f "$c/constant/polyMesh/owner" ]; then (cd "$c" && blockMesh > log.blockMesh 2>&1); fi
+    fd -entry endTime -set "$mid" "$c/system/controlDict"
+    (cd "$c" && pimpleFoam > log.start 2>&1) || { echo "$n: the OpenFOAM start run failed"; tail "$c/log.start"; exit 1; }
+    rm -rf "$c/0"
+    fd -entry endTime -set "$end" "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    cases+=("$n pimpleFoam velaPimple $end U p phi meshPhi $*")
+    tolerance[$n]=1e-8
+}
+fd -entry writeInterval -set 10 "$WORK/movingCone/system/controlDict"
+fd -entry writeInterval -set 10 "$WORK/movingConeDisplacement/system/controlDict"
+restartGate movingConeRestart movingCone 5e-5 0.0001 cellMotionUx pointMotionUx
+restartGate movingConeDisplacementRestart movingConeDisplacement 5e-5 0.0001 cellDisplacement pointDisplacement
+restartGate mixerVesselAMI2DRestart mixerVesselAMI2D 0.05 0.1
+tolerance[mixerVesselAMI2DRestart]=1e-9
 
 # channel395 (WALE LES, cyclic in x and z, meanVelocityForce) from the
 # tutorial's turbulent start fields (0/*.gz, not the uniform 0.orig), so

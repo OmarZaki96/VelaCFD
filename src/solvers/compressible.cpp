@@ -424,6 +424,7 @@ const fv::volScalarField* CompressibleSolver::findExtraScalarField(const std::st
     if (thermo_ && name == thermo_->he().name()) return &thermo_->he();
     if (name == "K" && K_) return K_.get();
     if (alphat_ && name == alphat_->name()) return alphat_.get();
+    if (radiation_ && name == "qr") return &radiation_->qr();
     return nullptr;
 }
 
@@ -847,7 +848,8 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
                                 schemes_.grad("grad(" + hn + ")"));
     }
     addEnergySource(E);
-    fvOptions_->addSup(E);  // == fvOptions(rho, he)
+    if (radiation_) radiation_->addSh(E);  // == radiation->Sh(thermo, he)
+    fvOptions_->addSup(E);                 // == fvOptions(rho, he)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", hn, transient_ && finalIter);
     if (alpha > 0) E.relax(static_cast<scalar>(alpha));
     fvOptions_->constrain(E);
@@ -855,6 +857,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     logSolve(E.solve(linearSolver(transient_ && finalIter ? hn + "Final" : hn)));
     fvOptions_->correct(he);
     thermo_->correct();
+    if (radiation_) radiation_->correct(time_->timeIndex(), transient_ && finalIter);
     profileMark("energy solve");
     (void)nb;
 }
@@ -1473,9 +1476,12 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
         parallel_for(nb, VELA_LAMBDA(label b) { uf[b] = dot(mv.Sf[mv.nInternalFaces + b], ub[b]); });
         mrf_->makeRelativeBoundary(UbFlux);
     }
+    bool any = false;
     for (label i = 0; i < p.nPatches(); ++i) {
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
-        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        if (!mp || mp->type() != "fixedFluxPressure") continue;
+        any = true;  // the same on every processor (the patch list is)
+        if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
         const scalar* ph = phiHbyA.values().data();
         const Vec3* ub = U.boundary().data();
@@ -1489,8 +1495,10 @@ void CompressibleSolver::constrainPressureRho(fv::volScalarField& p, const fv::s
                 const scalar fluxU = uf ? uf[b0 + k] : dot(mv.Sf[f], ub[b0 + k]);
                 g[k] = (ph[f] - rb[b0 + k] * fluxU) / (mv.magSf[f] * gam[b0 + k]);
             });
-        p.correctBoundaryConditions();
     }
+    // Once, on every processor: it exchanges the processor halo, so it must
+    // not depend on which processors hold faces of the patches.
+    if (any) p.correctBoundaryConditions();
 }
 
 void CompressibleSolver::pressureDdtTerms(Array<scalar>& ddtRho, Array<scalar>& corrDiag, Array<scalar>& corrSource) {
@@ -1941,6 +1949,9 @@ void CompressibleSolver::writeFieldsRho() {
         data.push_back(toFieldData(*f, dimensions(1, -2, -2)));
     if (functionObjects_) {
         for (auto& f : functionObjects_->writeData()) data.push_back(std::move(f));
+    }
+    if (radiation_) {
+        for (auto& f : radiation_->writeData()) data.push_back(std::move(f));
     }
     std::vector<const io::FieldData*> ptrs;
     for (const auto& f : data) ptrs.push_back(&f);

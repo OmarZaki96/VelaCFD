@@ -17,6 +17,7 @@
 #include <string>
 
 #include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/radiation.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -219,6 +220,8 @@ protected:
     std::map<std::string, CnDdt0<scalar>> cnScalar_;
     std::map<std::string, CnDdt0<Vec3>> cnVector_;
     std::unique_ptr<thermo::FluidThermo> thermo_;
+    // Thermal radiation (buoyant solvers; null without a model).
+    std::unique_ptr<Radiation> radiation_;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi

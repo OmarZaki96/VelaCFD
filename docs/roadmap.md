@@ -156,7 +156,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Mesh motion: solid-body motion of `pimpleFoam` cases done (rotating,
   linear and oscillating linear motion, sliding `cyclicAMI`); next
   `displacementLaplacian`, more motion functions, six-degree-of-freedom
-  motion, moving meshes in the other solvers and in decomposed runs,
+  motion, moving meshes in the other solvers and Laplacian motion in
+  decomposed runs (solid-body motion runs decomposed),
   adaptive mesh refinement, and ACMI patches.
 
 ## 0.6: high-speed compressible flow
@@ -169,13 +170,16 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)); next radiation,
+  [heat-transfer.md](heat-transfer.md)), with P1 radiation; next fvDOM and
+  viewFactor radiation,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid
   and fluid regions, their coupling (with contact-resistance layers) and
-  their fvOptions (heat sources, Joule heating) done; next the
-  `interRegion` fvOptions, decomposed runs, radiation.
+  their fvOptions (heat sources, Joule heating, `constantHeatTransfer`
+  between overlapping regions), decomposed runs and P1 radiation in fluid
+  regions done; next radiation in coupled walls and solids,
+  the other `interRegion` options.
 - Many small cases on one GPU at once, for parameter sweeps and
   optimisation.
 - The OpenFOAM Foundation case dialect (`foamRun -solver
