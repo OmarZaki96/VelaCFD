@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
+  fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
+  `viewFactorsGen` (with v1912's row smoothing), grey walls with
+  `lookup` or `solidAbsorption` emissivities, and
+  `compressible::turbulentTemperatureRadCoupledMixed` coupled walls (`qr`,
+  `qrNbr`); `opaqueSolid` radiation in solid regions is accepted.
+  Validated against OpenFOAM v1912 on the multiRegionHeaterRadiation
+  tutorial (`qr` on the walls included).
+
 - sonicFoam cases (`velaSonic`, or `vela` with `application sonicFoam`):
   transient trans-sonic and supersonic gas flow with the transonic
   pressure equation, laminar and turbulent. Validated against OpenFOAM
@@ -38,15 +47,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both new validation gates.
 - fieldAverage means are visible to fvOptions (`URef UMean` of
   `acousticDampingSource`, as in the sineWaveDamping tutorial).
-- viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
-  fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
-  `viewFactorsGen` (with v1912's row smoothing), grey walls with
-  `lookup` or `solidAbsorption` emissivities, and
-  `compressible::turbulentTemperatureRadCoupledMixed` coupled walls (`qr`,
-  `qrNbr`); `opaqueSolid` radiation in solid regions is accepted.
-  Validated against OpenFOAM v1912 on the multiRegionHeaterRadiation
-  tutorial (`qr` on the walls included).
-
 - `reactingFoam` cases with the chemistry switched off: multi-species
   compressible flow (`hePsiThermo` with `multiComponentMixture` or
   `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
@@ -745,6 +745,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `pressureInletOutletVelocity` now re-reads the flux sign at every
+  boundary update, as OpenFOAM (whose update evaluates the patch and so
+  clears its updated flag). Before, the inflow mask set when the momentum
+  equation was assembled was kept until the next assembly, so a face whose
+  flux turned to inflow in one pressure corrector kept zero gradient in the
+  next (and `totalPressure` saw that velocity).
 - The pressure flux of the transonic pressure equation (rhoSimpleFoam,
   rhoPimpleFoam and sonicFoam cases) no longer includes the explicit
   correction of a corrected convection scheme (`linearUpwind`, `LUST`) on
@@ -752,7 +758,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Boundary conditions that name a flux (`phi` keyword: `inletOutlet`,
   `waveTransmissive`, ...) read that flux inside a convection term that
   convects with another one (sonicFoam's `div(phid,p)`), as OpenFOAM does.
-
 - rhoCentralFoam: after the density update the wedge and symmetry patches
   of rho take the new cell values (OpenFOAM's solve corrects them), so
   axisymmetric (wedge) cases match; and the energy patches are updated
@@ -760,12 +765,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   for temperature conditions that depend on psi (`totalTemperature`).
 - `acousticDampingSource` reads its fields as OpenFOAM v1912 (`UNames`, or
   `U` with default U) instead of `fields`.
-- `pressureInletOutletVelocity` now re-reads the flux sign at every
-  boundary update, as OpenFOAM (whose update evaluates the patch and so
-  clears its updated flag). Before, the inflow mask set when the momentum
-  equation was assembled was kept until the next assembly, so a face whose
-  flux turned to inflow in one pressure corrector kept zero gradient in the
-  next (and `totalPressure` saw that velocity).
 - Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
   `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
   read unset wall values in their first evaluation; they now start from
