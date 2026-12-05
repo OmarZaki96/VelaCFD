@@ -4,15 +4,17 @@
 #
 # Validation gates of the multi-species solver: VelaCFD (the `vela` command,
 # as reactingFoam) against a real OpenFOAM installation, on the reactingFoam
-# tutorial counterFlowFlame2D with the chemistry switched off (species
-# transport, janaf/sutherland mixture properties, the multivariate
-# convection scheme, the inert specie):
+# tutorial counterFlowFlame2D (species transport, janaf/sutherland mixture
+# properties, the multivariate convection scheme, the inert specie), with
+# the chemistry switched off except in counterFlowFlame2DChemistry:
 #   - counterFlowFlame2D: the tutorial's limitedLinear multivariate scheme
 #     div(phi,Yi_h), 50 steps of 1e-6 s;
 #   - counterFlowFlame2DUpwind: div(phi,Yi_h) Gauss upwind with the
 #     tutorial's adjustTimeStep (maxCo 0.4) and DILU solvers, to 2 ms,
 #     compared tightly;
-#   - counterFlowFlame2DKEpsilon: the same with RAS kEpsilon (muEff = mu +
+#   - counterFlowFlame2DChemistry: the same with the tutorial's chemistry
+#     (irreversible Arrhenius, EulerImplicit), to 0.1 s;
+#   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
 #     rho*nut in the species, alphat in the energy), to 1 ms.
 # The limitedLinear case solves Yi, U and h without a preconditioner and
 # is compared at 1e-5: OpenFOAM's multivariate limiter takes the smallest
@@ -120,6 +122,16 @@ for k in p pFinal; do
 done
 cases+=("counterFlowFlame2DUpwind 0.002 $FIELDS")
 tolerance[counterFlowFlame2DUpwind]=1e-8
+
+# The tutorial's chemistry (CH4 + 2O2 = CO2 + 2H2O, irreversible Arrhenius,
+# EulerImplicit), to 0.1 s: the reaction starts in the mixing layer and the
+# heat release reaches about 1e8 W/m^3.
+c="$WORK/counterFlowFlame2DChemistry"
+newCase "$WORK/counterFlowFlame2DUpwind" "$c"
+fd -entry chemistry -set on "$c/constant/chemistryProperties"
+endTime "$c" 0.1
+cases+=("counterFlowFlame2DChemistry 0.1 $FIELDS")
+tolerance[counterFlowFlame2DChemistry]=1e-7
 
 # RAS kEpsilon: k and epsilon fixed at the inlets, inletOutlet at the
 # outlet; nut and alphat calculated.

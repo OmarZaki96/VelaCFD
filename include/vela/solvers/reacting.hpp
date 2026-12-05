@@ -12,13 +12,14 @@
 // energy and reactingFoam's pressure corrector (fvm::ddt(psi, p),
 // phiHbyA = flux(rho*HbyA)).
 //
-// Chemistry is not solved yet: the case must switch it off (chemistry off
-// in chemistryProperties, or combustionModel none / active false); the
-// reaction rates and the heat release Qdot are then zero.
+// Chemistry: the laminar combustion model (vela/thermo/chemistry.hpp) gives
+// the reaction rates R(Yi) and the heat release Qdot; with the chemistry
+// off (or combustionModel none / active false) both are zero.
 
 #include <string>
 
 #include "vela/solvers/compressible.hpp"
+#include "vela/thermo/chemistry.hpp"
 
 namespace vela::solvers {
 
@@ -40,7 +41,11 @@ public:
     void addWriteData(std::vector<io::FieldData>& data) const override;
 
 private:
+    // eqn == rate (per cell): source += V*rate.
+    void addRate(fv::fvScalarMatrix& eqn, const scalar* rate) const;
+
     label inert_ = -1;
+    std::unique_ptr<thermo::Chemistry> chemistry_;
     Array<scalar> mvWeights_;
     std::unique_ptr<fv::volScalarField> Qdot_;
     io::FieldData QdotData_;

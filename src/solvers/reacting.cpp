@@ -10,31 +10,9 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/chemistry.hpp"
 
 namespace vela::solvers {
-
-namespace {
-
-// combustionProperties / chemistryProperties: true when reactions are
-// solved (reactingFoam's laminar combustion model with chemistry on).
-bool chemistryActive(const io::Case& c) {
-    const std::string cp = c.constantDir() + "/combustionProperties";
-    if (io::fileExists(cp)) {
-        const io::Dictionary d = io::readDictionary(cp, c.parseOptions());
-        const std::string model = d.getOrDefault<std::string>("combustionModel", "none");
-        if (model == "none" || !d.getOrDefault<bool>("active", true)) return false;
-        if (model != "laminar")
-            io::refuse("combustionModel", cp + ": combustionModel " + model + " is not supported yet");
-    } else {
-        return false;
-    }
-    const std::string ch = c.constantDir() + "/chemistryProperties";
-    if (!io::fileExists(ch)) return false;
-    const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
-    return d.getOrDefault<bool>("chemistry", true);
-}
-
-}  // namespace
 
 ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "PIMPLE", false, "", false) {
@@ -47,10 +25,8 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log)
     if (inert_ < 0)
         throw std::runtime_error("reactingFoam: inertSpecie '" + thermo_->settings().inertSpecie +
                                  "' not found in the species");
-    if (chemistryActive(case_))
-        io::refuse("chemistry",
-                   "finite-rate chemistry is not supported yet; set chemistry off in "
-                   "constant/chemistryProperties (or combustionModel none)");
+    const thermo::ChemistrySettings chem = thermo::readChemistrySettings(case_);
+    if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
     const io::Dictionary& d = algorithmDict();
     if (transonic_) io::refuse("PIMPLE", "reactingFoam: transonic is not supported yet");
     if (d.getOrDefault<bool>("consistent", false))
@@ -131,6 +107,12 @@ void ReactingSolver::solveSpecies() {
         mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         heConvectionWeights_ = &mvWeights_;
     }
+    // reaction->correct(); Qdot = reaction->Qdot().
+    if (chemistry_) {
+        chemistry_->solve(static_cast<scalar>(time_->deltaT()));
+        chemistry_->Qdot(Qdot_->internal().data());
+        profileMark("chemistry");
+    }
     const fv::volScalarField mu = muEff();
     Array<scalar> sumC(nc), sumB(nb);
     {
@@ -149,6 +131,7 @@ void ReactingSolver::solveSpecies() {
         eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(muEff," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
+        if (chemistry_) addRate(eqn, chemistry_->RR(i));  // == R(Yi)
         fvOptions_->addSup(eqn);
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, false);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
@@ -176,8 +159,16 @@ void ReactingSolver::solveSpecies() {
     profileMark("species");
 }
 
-void ReactingSolver::addEnergySource(fv::fvScalarMatrix& /*E*/) {
-    // == Qdot: zero while chemistry is off.
+void ReactingSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    // == Qdot
+    if (chemistry_) addRate(E, Qdot_->internal().data());
+}
+
+void ReactingSolver::addRate(fv::fvScalarMatrix& eqn, const scalar* rate) const {
+    // == rate: source += V*rate (OpenFOAM's fvMatrix == DimensionedField).
+    const FvMeshView m = ctx_->mesh().view();
+    scalar* S = eqn.source().data();
+    parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * rate[c]; });
 }
 
 void ReactingSolver::addWriteData(std::vector<io::FieldData>& data) const {
