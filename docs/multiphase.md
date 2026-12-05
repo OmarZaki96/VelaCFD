@@ -604,12 +604,26 @@ thermophysical model, one dispersed in the other
     corrector, to the relative flux before MULES and implicitly after it
     (`laplacian(alpha1f alpha2f pPrimeByA, alpha1)`, the `bounded`
     schemes), once a pressure corrector has run.
+  - RAS `kineticTheory` for a granular phase (`equilibrium off`): the
+    granular temperature `Theta.<phase>` from its transport equation
+    (production by the particle stress, the granular pressure work as a
+    SuSp term, collisional dissipation, and the drag's damping J1 and
+    fluctuation source J2), then the particle viscosity, the bulk
+    viscosity `lambda` and the JohnsonJackson frictional viscosity
+    `nuFric.<phase>` (nut limited by `maxNut`). Its stress is `-laplacian(rho
+    nut, U) - div(rho nut dev2(T(grad U)) + rho lambda div(phi) I)` (not
+    weighted by the fraction, as v1912) and its `pPrime` (Lun granular
+    pressure derivative times Theta plus the frictional one) acts as
+    phasePressure's. Submodels: viscosity and conductivity `Gidaspow`,
+    `Lun` granular pressure, `SinclairJackson` radial distribution,
+    `JohnsonJackson` friction; others are refused.
 - **`interstitialInletVelocity`** inlet: `U = inletVelocity/alpha` with
   the face value of the fraction named by `alpha`, updated, as OpenFOAM's,
   when the momentum equations are constructed (before the drag) and
   carried to the phase's fixed boundary flux at each pressure corrector.
 
-Refused: other phase turbulence models (other LES models, kinetic theory),
+Refused: other phase turbulence models (other LES models, other kinetic
+theory submodels and `equilibrium on`),
 lift, wall lubrication and
 turbulent dispersion, other drag, virtual mass, heat transfer, blending
 and diameter models, `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
@@ -632,6 +646,7 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLES | LES tutorial (continuousGasKEqn, NicenoKEqn), linear energy and k convection | 0.05 | ~9e-9 |
 | bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter), linear energy and kappai convection | 0.1 | ~1.2e-8 |
 | bubbleColumnSmagorinskyZhang | as bubbleColumnLES with Smagorinsky (air) and SmagorinskyZhang (water) | 0.05 | ~2e-8 |
+| fluidisedBedKineticTheory | RAS fluidisedBed tutorial (particles kineticTheory, air kEpsilon), linear energy, Theta solved to 1e-18 | 0.001 | ~2e-8 |
 | fluidisedBed | laminar fluidisedBed tutorial (particles with phasePressure and implicitPhasePressure, GidaspowErgunWenYu drag, no blending, interstitialInletVelocity inlet), linear energy | 0.002 | ~1.5e-7 (dgdt; the rest ~2e-8) |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,

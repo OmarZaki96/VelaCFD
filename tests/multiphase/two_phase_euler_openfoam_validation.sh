@@ -109,7 +109,7 @@ cases=()
 declare -A gate
 # Per-case overrides: the fields compared, and the must-fail control's file
 # (relative to the case) and its sed edit.
-declare -A caseFields ctrlFile ctrlSed
+declare -A caseFields ctrlFile ctrlSed extraFields
 
 columnCase "$WORK/bubbleColumn" 0.1
 cases+=("bubbleColumn 0.1")
@@ -331,10 +331,45 @@ caseFields[fluidisedBed]="alpha.particles p_rgh p U.particles U.air T.particles 
 ctrlFile[fluidisedBed]="constant/thermophysicalProperties.particles"
 ctrlSed[fluidisedBed]='s/^\( *rho  *\)2500;/\12502.5;/'
 
+# The RAS fluidisedBed tutorial: the particles' kineticTheory model
+# (granular temperature equation, Gidaspow viscosity and conductivity, Lun
+# granular pressure, SinclairJackson radial distribution, JohnsonJackson
+# friction) with implicitPhasePressure, kEpsilon in the air. Theta.particles
+# has a referenceLevel (added to its values, as OpenFOAM reads it). Theta
+# is solved to 1e-18: in the particle-free air its values are 1e-8 and the
+# particles' velocity there follows them closely, so the solver's stopping
+# point would otherwise show. To 0.001 s (5 steps): the frictional viscosity
+# (nut.particles) grows 100x faster than the fraction it follows, and one
+# ULP of the particle density moves OpenFOAM's own nut by 2e-7 at 0.002 s.
+c="$WORK/fluidisedBedKineticTheory"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/RAS/fluidisedBed" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.particles.orig 0/alpha.particles && cp 0/alpha.air.orig 0/alpha.air &&
+    blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.001 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0002 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"(h|e).*"' '"Theta.*"' '"(k|epsilon).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+fd -entry 'solvers/"Theta.*"/tolerance' -set 1e-18 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/tolerance' -set 1e-13 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/maxIter' -set 5000 "$c/system/fvSolution"
+linearEnergy "$c"
+grep -q "RASModel kineticTheory;" "$c/constant/turbulenceProperties.particles" || { echo "$c: not kineticTheory"; exit 1; }
+cases+=("fluidisedBedKineticTheory 0.001")
+caseFields[fluidisedBedKineticTheory]=${caseFields[fluidisedBed]}
+extraFields[fluidisedBedKineticTheory]="Theta.particles nut.particles k.air epsilon.air nut.air"
+ctrlFile[fluidisedBedKineticTheory]=${ctrlFile[fluidisedBed]}
+ctrlSed[fluidisedBedKineticTheory]=${ctrlSed[fluidisedBed]}
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
 # Turbulent cases also compare the phases' model fields.
-declare -A extraFields
 extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
 extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
 extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"

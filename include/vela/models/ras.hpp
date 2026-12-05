@@ -250,10 +250,6 @@ public:
 };
 
 // One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
-// OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
-// phase's k, epsilon and nut with their wall functions; the coupled
-// mixture equations need both phases and the interfacial models, so the
-// two-phase solver solves them (correct() does nothing here).
 // phasePressure (twoPhaseEulerFoam's particle phase): no stress and nut 0;
 // the particle pressure derivative pPrime = g0 min(exp(preAlphaExp (alpha -
 // alphaMax)), expMax), zero on the boundary, enters the solver's pressure
@@ -273,6 +269,45 @@ private:
     scalar alphaMax_ = 0, preAlphaExp_ = 0, expMax_ = 0, g0_ = 0;
 };
 
+// kineticTheory (twoPhaseEulerFoam's particle phase): the granular
+// temperature Theta.<phase>, the particle viscosity nut (kinetic plus
+// frictional) and bulk viscosity lambda. The equations need the other
+// phase and the drag, so the two-phase solver corrects them (correct()
+// does nothing here); this holds the fields and coefficients. Submodels:
+// viscosity and conductivity Gidaspow, granular pressure Lun, radial
+// distribution SinclairJackson, frictional stress JohnsonJackson.
+class KineticTheory : public EddyViscosity {
+public:
+    KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kineticTheory"; }
+    void correct(bool) override {}
+    void storeOldTimes() override { Theta_.storeOldTime(); }
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "Theta") return &Theta_;
+        return EddyViscosity::findField(name);
+    }
+
+    fv::volScalarField& Theta() { return Theta_; }
+    fv::volScalarField& nutField() { return nut_; }
+    fv::volScalarField& lambda() { return lambda_; }
+    fv::volScalarField& nuFric() { return nuFric_; }
+    const fv::volScalarField& lambda() const { return lambda_; }
+
+    bool equilibrium = false;
+    scalar e = 0, alphaMax = 0, alphaMinFriction = 0, residualAlpha = 0, maxNut = 1000;
+    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin.
+    scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
+
+private:
+    io::FieldData thetaData_, nuFricData_;
+    fv::volScalarField Theta_, lambda_, nuFric_;
+};
+
+// OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
+// phase's k, epsilon and nut with their wall functions; the coupled
+// mixture equations need both phases and the interfacial models, so the
+// two-phase solver solves them (correct() does nothing here).
 class MixtureKEpsilon : public KEpsilon {
 public:
     MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);

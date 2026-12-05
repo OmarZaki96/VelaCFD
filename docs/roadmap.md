@@ -150,17 +150,17 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   Ranz-Marshall heat transfer, linear blending, MRF, semi-implicit
   fvOptions sources, RAS `kEpsilon` and `mixtureKEpsilon` and LES
   `Smagorinsky`, `SmagorinskyZhang`, `continuousGasKEqn` and `NicenoKEqn`
-  phase turbulence, the IATE diameter, the phasePressure particle
-  pressure with Ergun/Wen-Yu drag), validated against OpenFOAM on the
-  laminar, RAS and LES bubbleColumn, bubbleColumnIATE and laminar
-  fluidisedBed tutorials.
+  phase turbulence, the IATE diameter, the phasePressure and
+  kineticTheory particle phases with Ergun/Wen-Yu drag), validated against
+  OpenFOAM on the laminar, RAS and LES bubbleColumn, bubbleColumnIATE and
+  laminar and RAS fluidisedBed tutorials.
 - Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
   incompressible Euler-Euler solver: eight drag models and blending,
   virtual mass, surface tension, interface compression, contact angles,
   MRF), validated against OpenFOAM on the bubbleColumn, damBreak4phase and
   mixerVessel2D tutorials.
-- Next: kinetic theory, lift, wall lubrication and turbulent dispersion
-  for `twoPhaseEulerFoam`.
+- Next: lift, wall lubrication and turbulent dispersion for
+  `twoPhaseEulerFoam`.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's

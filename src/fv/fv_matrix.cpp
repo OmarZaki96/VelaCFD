@@ -399,6 +399,11 @@ void FvMatrix<T>::negate() {
 }
 
 template <class T>
+void FvMatrix<T>::scale(scalar a) {
+    detail::scaleMatrix(arrays(), a, false);
+}
+
+template <class T>
 void FvMatrix<T>::addSource(const Array<T>& su, scalar coeff) {
     addVolSource(context().view(), source_.data(), su.data(), coeff);
 }

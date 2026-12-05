@@ -577,6 +577,55 @@ PhasePressure::PhasePressure(const ModelContext& mc, const io::Dictionary& coeff
 
 std::vector<io::FieldData> PhasePressure::writeData() const { return {solvers::toFieldData(nut_, nutData_)}; }
 
+KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs)
+    : EddyViscosity(mc),
+      Theta_(readModelField(mc, "Theta", thetaData_)),
+      lambda_(mc.U.context(), mc.fieldName("lambda"), scalar(0), "calculated"),
+      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated") {
+    if (!mc.services.volumetricFlux())
+        io::refuse("kineticTheory", "kineticTheory is a two-phase model (twoPhaseEulerFoam phases only)");
+    const auto num = [](const io::Dictionary& d, const char* k) {
+        double x = 0;
+        if (!d.readIfPresent(k, x))
+            throw std::runtime_error(d.sourceName() + ": kineticTheory: " + std::string(k) + " not found");
+        return static_cast<scalar>(x);
+    };
+    const auto model = [&](const char* key, const char* only) {
+        const std::string m = coeffs.get<std::string>(key);
+        if (m != only)
+            io::refuse("kineticTheory " + std::string(key) + " " + m,
+                       std::string("only the ") + only + " " + key + " is implemented");
+    };
+    equilibrium = coeffs.get<bool>("equilibrium");
+    if (equilibrium)
+        io::refuse("kineticTheory equilibrium",
+                   coeffs.sourceName() + ": kineticTheory with equilibrium on is not implemented yet");
+    e = num(coeffs, "e");
+    alphaMax = num(coeffs, "alphaMax");
+    alphaMinFriction = num(coeffs, "alphaMinFriction");
+    residualAlpha = num(coeffs, "residualAlpha");
+    maxNut = coeff(coeffs, "maxNut", 1000);
+    model("viscosityModel", "Gidaspow");
+    model("conductivityModel", "Gidaspow");
+    model("granularPressureModel", "Lun");
+    model("radialModel", "SinclairJackson");
+    model("frictionalStressModel", "JohnsonJackson");
+    const io::Dictionary* jd = coeffs.findDict("JohnsonJacksonCoeffs");
+    const io::Dictionary& j = jd ? *jd : coeffs;
+    Fr = num(j, "Fr");
+    eta = num(j, "eta");
+    pExp = num(j, "p");
+    // OpenFOAM: phi *= degToRad() (pi/180).
+    phiFric = num(j, "phi");
+    phiFric *= static_cast<scalar>(3.14159265358979323846 / 180.0);
+    alphaDeltaMin = num(j, "alphaDeltaMin");
+}
+
+std::vector<io::FieldData> KineticTheory::writeData() const {
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(Theta_, thetaData_),
+            solvers::toFieldData(nuFric_, solvers::dimensions(0, 2, -1), "calculated")};
+}
+
 MixtureKEpsilon::MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     : KEpsilon(mc, FieldsOnly{}, "mixtureKEpsilon") {
     if (!mc.services.volumetricFlux())

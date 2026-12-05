@@ -158,6 +158,12 @@ public:
     // faces (0 there).
     void phasePPrime(int i, fv::volScalarField& out) const;
     bool hasPhasePressure() const;
+    // kineticTheory of phase i: the granular temperature equation, then the
+    // particle, bulk and frictional viscosities (OpenFOAM's correct()).
+    void correctKineticTheory(int i, bool finalIter);
+    // Its share of the momentum equation, OpenFOAM's divDevRhoReff:
+    // -laplacian(rho nut, U) - div(rho nut dev2(T(grad U)) + rho lambda div(phi) I).
+    void kineticTheoryStress(int i, fv::fvVectorMatrix& M);
     void nicenoNutExtra(int i, fv::volScalarField& extra) const;
 
 protected:

@@ -29,15 +29,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   pressure corrector, constant, isothermal or IATE bubble diameters,
   laminar or turbulent phases (RAS `kEpsilon` per phase or
   `mixtureKEpsilon` for the pair; LES `Smagorinsky`, `SmagorinskyZhang`,
-  `continuousGasKEqn` and `NicenoKEqn`), the `phasePressure` particle
-  pressure with `implicitPhasePressure`, the `interstitialInletVelocity`
+  `continuousGasKEqn` and `NicenoKEqn`), the `phasePressure` and
+  `kineticTheory` particle phases with `implicitPhasePressure`, the `interstitialInletVelocity`
   inlet, MRF zones, and semi-implicit
   fvOptions sources of phase mass, momentum and energy. Validated against
   OpenFOAM v1912 on the laminar, RAS and LES bubbleColumn, the
-  bubbleColumnIATE and the laminar fluidisedBed tutorials (twelve
-  variants, ~1e-8, the fluidised bed 1.5e-7 after 10 steps; the injection
+  bubbleColumnIATE and the laminar and RAS fluidisedBed tutorials
+  (thirteen variants, ~1e-8, the laminar fluidised bed 1.5e-7 after 10
+  steps; the injection
   sources and an MRF zone in the L2 norm) in
   `tests/multiphase/two_phase_euler_openfoam_validation.sh`.
+- Field files: `referenceLevel` is now applied (added to the internal and
+  patch values, as OpenFOAM reads it) instead of being kept as an unused
+  entry.
 - fvOptions in an `options` sub-dictionary of `constant/fvOptions` (as the
   twoPhaseEulerFoam injection tutorial writes them) are now read.
 - `prghPressure` boundary condition (`p_rgh` from a given `p` and the
