@@ -8,9 +8,13 @@
 // reaction rates are RR_i = (c_i - c0_i) W_i / deltaT. The heat release is
 // Qdot = -sum_i Hc_i RR_i (Hc: the enthalpy of formation per unit mass).
 //
-// Supported: irreversibleArrheniusReaction, and the EulerImplicit solver
-// (linearised implicit Euler sub-steps with OpenFOAM's time-step estimate).
-// Each cell is one GPU thread.
+// Reactions: (ir)reversible Arrhenius, third-body Arrhenius and
+// Lindemann / Troe fall-off rates; the reverse rate is kf/Kc with Kc from
+// the janaf Gibbs energy of the reaction. Solvers: EulerImplicit
+// (linearised implicit Euler sub-steps with OpenFOAM's time-step estimate)
+// and ode (seulex or Rosenbrock34 on the concentrations, the temperature
+// and the pressure, with OpenFOAM's Jacobian). Each cell is one GPU thread,
+// with its work arrays in a global scratch buffer.
 
 #include <memory>
 #include <string>
@@ -26,8 +30,7 @@ class FvContext;
 
 namespace vela::thermo {
 
-// Limits of the per-thread work arrays.
-constexpr int kMaxChemSpecies = 32;
+// Limit of the species on one side of a reaction.
 constexpr int kMaxReactionTerms = 6;
 
 struct ReactionTerm {
@@ -36,23 +39,53 @@ struct ReactionTerm {
     scalar exponent = 1;
 };
 
-// One reaction: lhs = rhs, forward rate A T^beta exp(-Ta/T).
+struct ArrheniusCoeffs {
+    scalar A = 0, beta = 0, Ta = 0;
+};
+
+// One reaction: lhs = rhs. Forward rate: Arrhenius k (A T^beta
+// exp(-Ta/T)); thirdBody: M k with M = sum_i eff_i c_i; fall-off: kInf
+// Pr/(1 + Pr) F with Pr = k0 M/kInf (k = kInf). Reversible reactions have
+// kr = kf/max(Kc, 1e-6), Kc from the reaction thermo (rhs minus lhs,
+// OpenFOAM's specie/janaf operator==).
 struct ReactionData {
+    enum Rate : int { Arrhenius = 0, ThirdBody = 1, Lindemann = 2, Troe = 3 };
     int nl = 0, nr = 0;
     ReactionTerm lhs[kMaxReactionTerms];
     ReactionTerm rhs[kMaxReactionTerms];
-    scalar A = 0, beta = 0, Ta = 0;
+    int rate = Arrhenius;
+    int reversible = 0;
+    int eff = -1;  // offset of the third-body efficiencies (nSpecie values)
+    ArrheniusCoeffs k, k0;
+    scalar alpha = 0, Tsss = 0, Ts = 0, Tss = 0;  // Troe
+    // Reaction thermo: mass Y, molecular weight W, janaf coefficients.
+    scalar Y = 0, W = 0, Tcommon = 0;
+    scalar lo[7] = {0, 0, 0, 0, 0, 0, 0};
+    scalar hi[7] = {0, 0, 0, 0, 0, 0, 0};
+};
+
+// The parsed mechanism: the reactions and the third-body efficiencies.
+struct Mechanism {
+    std::vector<ReactionData> reactions;
+    std::vector<scalar> efficiencies;
 };
 
 // constant/chemistryProperties.
 struct ChemistrySettings {
     bool on = false;
-    std::string solver;  // EulerImplicit
+    std::string solver;     // EulerImplicit or ode
+    std::string odeSolver;  // ode: seulex or Rosenbrock34
     scalar deltaTChemIni = 0;
     scalar deltaTChemMax = scalar(1e15);  // OpenFOAM GREAT
     scalar Treact = 0;
+    // EulerImplicit
     scalar cTauChem = 1;
     bool eqRateLimiter = false;
+    // ode (odeCoeffs)
+    scalar absTol = scalar(1e-15), relTol = scalar(1e-4);
+    int maxSteps = 10000;
+    scalar safeScale = scalar(0.9), alphaInc = scalar(0.2), alphaDec = scalar(0.25), minScale = scalar(0.2),
+           maxScale = 10;
 };
 
 // Reads constant/chemistryProperties and combustionProperties; refuses
@@ -61,8 +94,9 @@ struct ChemistrySettings {
 ChemistrySettings readChemistrySettings(const io::Case& c);
 
 // Parses the reactions of a foamChemistryFile (its "reactions" dictionary)
-// against the species list; refuses unsupported reaction types.
-std::vector<ReactionData> readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species);
+// against the species and their thermo; refuses unsupported reaction types.
+Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<std::string>& species,
+                        const std::vector<ThermoProperties>& thermo);
 
 class Chemistry {
 public:
@@ -85,7 +119,11 @@ private:
     label nCells_ = 0;
     int nSpecie_ = 0;
     Array<ReactionData> reactions_;
+    Array<scalar> efficiencies_;
     Array<scalar> deltaTChem_;
+    Array<scalar> work_;
+    Array<int> iwork_;
+    Array<int> failed_;
     Array<scalar> RR_;
     Array<scalar> Hc_;
 };
