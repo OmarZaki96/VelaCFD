@@ -15,6 +15,7 @@
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/function1.hpp"
 #include "vela/mesh/geometry.hpp"
+#include "vela/mesh/mesh_to_mesh.hpp"
 #include "vela/parallel/processor_patches.hpp"
 
 namespace vela::functionObjects {
@@ -199,7 +200,14 @@ public:
     void execute() override {}
     void write() override;
 
-private:
+protected:
+    // Rows of `field`: 0 the sampled values, 1 the values in `vals` (set
+    // here, 3 per probe), 2 none (header only).
+    virtual int rowMode(const std::string& field, std::vector<scalar>& vals) const {
+        (void)field;
+        (void)vals;
+        return 0;
+    }
     template <class T>
     std::vector<T> sample(const fv::VolField<T>& f) const;
 
@@ -214,6 +222,38 @@ private:
     std::vector<CellPointInterpolation::Weights> weights_;
     std::map<std::string, bool> headerWritten_;
     std::set<std::string> laterFields_;  // made by other function objects
+};
+
+// thermoCoupleProbes: probes whose T is a thermocouple bead (diameter d,
+// density rho, heat capacity Cp, emissivity epsilon) heated by convection
+// from the fluid (Whitaker sphere correlation) and by the radiation field G,
+// integrated over one time step whenever the object executes or writes (at
+// most once a step), as OpenFOAM v1912. Other fields: header only.
+class ThermoCoupleProbes : public Probes {
+public:
+    ThermoCoupleProbes(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "thermoCoupleProbes"; }
+    void execute() override { advance(); }
+    void write() override {
+        advance();
+        Probes::write();
+    }
+    // At a write time, after this step's heating (OpenFOAM writes the state
+    // after the function objects run).
+    void afterStep() override {
+        if (host_.writeTime()) writeData();
+    }
+    std::vector<io::FieldData> writeData() const override;
+
+protected:
+    int rowMode(const std::string& field, std::vector<scalar>& vals) const override;
+
+private:
+    void advance();
+    double rho_ = 0, Cp_ = 0, d_ = 0, epsilon_ = 0;
+    std::string radiationField_;
+    std::vector<double> Tc_;
+    double lastTime_ = 0;
 };
 
 // surfaceFieldValue on a patch: sum, sumMag, average, areaAverage,
@@ -772,6 +812,73 @@ private:
     std::string field_;
     double tolerance_ = 0.001;
     bool active_ = true;
+};
+
+// systemCall: shell commands run at each execute, each write and at the
+// end, as OpenFOAM v1912 (which refuses to run them for root).
+class SystemCall : public FunctionObject {
+public:
+    SystemCall(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "systemCall"; }
+    void execute() override { run(executeCalls_); }
+    void write() override { run(writeCalls_); }
+    void end() override { run(endCalls_); }
+
+private:
+    void run(const std::vector<std::string>& calls) const;
+    std::vector<std::string> executeCalls_, writeCalls_, endCalls_;
+};
+
+// AMIWeights: per cyclicAMI pair (owner side), the min, max and average of
+// the faces' AMI weight sums and neighbour counts on both sides, at each
+// write (OpenFOAM v1912's table and log).
+class AMIWeights : public FunctionObject {
+public:
+    AMIWeights(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "AMIWeights"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::pair<label, label>> pairs_;
+    DatFile* file_ = nullptr;
+};
+
+// mapFields: fields mapped onto the mesh of another region of the case
+// (constant/<mapRegion>/polyMesh) by cell overlap volumes (optionally with
+// each source value extrapolated by its gradient to the overlap centroid),
+// the patches by face overlap areas (OpenFOAM meshToMesh cellVolumeWeight or
+// correctedCellVolumeWeight with faceAreaWeightAMI; consistent, or with
+// patchMap and cuttingPatches), written to
+// <time>/<mapRegion>/ at write times as calculated fields.
+class MapFields : public FunctionObject {
+public:
+    MapFields(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "mapFields"; }
+    void execute() override { run(false); }
+    void write() override { run(true); }
+
+private:
+    struct PatchMap {
+        std::string name;
+        label size = 0;
+        label start = 0;
+        bool empty = false;
+        bool cutting = false;  // values of the patch cells
+        label sourcePatch = -1;
+        MeshOverlaps overlaps;  // weights: overlap area / face area
+    };
+    void run(bool doWrite);
+    template <class T>
+    io::FieldData map(const fv::VolField<T>& f, int nc) const;
+    std::string region_;
+    std::vector<std::string> fields_;
+    PolyMesh targetMesh_;
+    label tgtCells_ = 0;
+    bool corrected_ = false;
+    MeshOverlaps cells_;
+    std::vector<double> srcCentres_;  // correctedCellVolumeWeight
+    std::vector<PatchMap> patches_;
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two

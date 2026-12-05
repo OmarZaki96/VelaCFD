@@ -386,6 +386,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   v1912's counts and indicator field. Function objects now also see the
   fields loaded by `readFields`, and fields on empty patches written as
   `calculated` with `patchType empty` (checkMesh `-writeFields`) are read.
+- `systemCall` function object (shell commands at execute, write and end,
+  not run for root, as in OpenFOAM v1912).
+- `thermoCoupleProbes` function object (bead temperatures with convection
+  and radiation, restart state in `functionObjectProperties`), identical to
+  OpenFOAM v1912 with tight ODE tolerances. `readFields` registers a field
+  under its file name, as OpenFOAM does.
+- `mapFields` function object (cell-volume and face-area overlap mapping
+  onto another region's mesh), identical to OpenFOAM v1912's
+  `cellVolumeWeight` and `correctedCellVolumeWeight` mappings to round-off,
+  also with `patchMap` and `cuttingPatches`.
+- `AMIWeights` function object (cyclicAMI weight-sum and neighbour-count
+  statistics): counts identical to OpenFOAM v1912, weight sums to 1e-7.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against

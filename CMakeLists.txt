@@ -49,6 +49,7 @@ set(VELA_HOST_SOURCES
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
+  src/mesh/mesh_to_mesh.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -150,6 +151,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_functions.cpp
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
+  src/functionObjects/map_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
