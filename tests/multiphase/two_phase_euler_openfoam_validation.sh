@@ -79,11 +79,11 @@ tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5
 pp() { echo "$1/constant/phaseProperties"; }
 water() { echo "$1/constant/thermophysicalProperties.water"; }
 
-# columnCase dst endTime
+# columnCase dst endTime [tutorial]
 columnCase() {
     local c=$1
     rm -rf "$c"
-    cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/bubbleColumn" "$c"
+    cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/${3:-bubbleColumn}" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.*
     (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
@@ -138,6 +138,53 @@ fd -entry air/isothermalCoeffs -remove "$(pp "$c")"
 emptyTable "$(pp "$c")" virtualMass
 python3 -c 'import re,sys; f=sys.argv[1]; s=open(f).read(); s=re.sub(r"\n    \(air and water\)\n    \{.*?\n    \}", "", s, count=1, flags=re.S); open(f,"w").write(s)' "$(pp "$c")"
 cases+=("bubbleColumnSimple 0.03")
+
+# fvOptions: the injection tutorial's point sources of air mass, momentum
+# and energy, from t = 0.02 on (L2 gate). Once the source is on, round-off
+# grows a few hundred-fold in the step after it starts, in the water above
+# the plume, in both codes (in OpenFOAM alone, one ULP of the water density
+# gives 2e-7 there), so the maximum difference compares round-off.
+c="$WORK/bubbleColumnInjection"
+columnCase "$c" 0.1
+linearEnergy "$c"
+sed 's/timeStart       0.1;/timeStart       0.02;/' "$TUT/multiphase/twoPhaseEulerFoam/laminar/injection/constant/fvOptions" \
+    > "$c/constant/fvOptions"
+grep -q "timeStart       0.02;" "$c/constant/fvOptions" || { echo "$c: fvOptions edit failed"; exit 1; }
+cases+=("bubbleColumnInjection 0.1")
+gate[bubbleColumnInjection]="--l2:2e-5"
+
+# A rotating frame (MRF zone, omega 2 rad/s) on a box in the column, over
+# two time steps (L2 gate): with the zone, round-off differences grow about
+# 50-fold per step in both codes (in OpenFOAM alone, one ULP of the water
+# density gives 4e-10 after one step and 6e-6 after three), so a longer
+# window compares round-off rather than the method.
+c="$WORK/bubbleColumnMRF"
+columnCase "$c" 0.01
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+linearEnergy "$c"
+cat > "$c/system/topoSetDict" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.03 0.3 -1) (0.12 0.6 1); } }
+);
+EOD
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1
+{
+    cellZone rotor;
+    active yes;
+    nonRotatingPatches ();
+    origin (0.075 0.45 0);
+    axis (0 0 1);
+    omega constant 2;
+}
+EOD
+(cd "$c" && of topoSet > log.topoSet 2>&1 && of setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: zone generation failed"; exit 1; }
+cases+=("bubbleColumnMRF 0.01")
+gate[bubbleColumnMRF]="--l2:1e-6"
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"

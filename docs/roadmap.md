@@ -147,7 +147,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   against OpenFOAM on the lockExchange tutorial.
 - Done: laminar `twoPhaseEulerFoam` cases (Euler-Euler, two compressible
   phases: SchillerNaumann and segregated drag, constant virtual mass,
-  Ranz-Marshall heat transfer, linear blending), validated against
+  Ranz-Marshall heat transfer, linear blending, MRF, semi-implicit
+  fvOptions sources), validated against
   OpenFOAM on the bubbleColumn tutorial.
 - Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
   incompressible Euler-Euler solver: eight drag models and blending,

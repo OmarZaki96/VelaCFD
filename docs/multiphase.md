@@ -535,11 +535,25 @@ thermophysical model, one dispersed in the other
     them).
 - **Time step** from `maxCo` with the relative-velocity Courant number
   `0.5 max(sum |phi1 - phi2|/V) deltaT` included, as OpenFOAM's.
+- **MRF** zones (`constant/MRFProperties`), as v1912's solver: each
+  phase's momentum gains `(alpha rho + Vm)(Omega x U)` in the zone, `DDtU`
+  the acceleration `Omega x U` (not at the start), the fixed boundary
+  fluxes are relative to the frames at every pressure corrector, and the
+  pressure equation's predicted flux uses the absolute old-time and
+  other-phase fluxes and is then made relative. The v1912 `tensor &
+  vector` defect that stops OpenFOAM's mixerVessel2D tutorial in its first
+  step is described under multiphaseEulerFoam below.
+- **fvOptions** of type `scalarSemiImplicitSource` and
+  `vectorSemiImplicitSource` (the injection tutorial's), on a phase's
+  `U.<phase>` and `e.<phase>` and, for mass, `thermo:rho.<phase>`: as in
+  v1912, a mass source enters only the continuity error (so the momentum
+  and energy `- Sp(contErr)` terms), not the phase-fraction equation. The
+  options may sit in an `options` sub-dictionary, as OpenFOAM reads them.
 
 Refused: turbulence models of the phases, lift, wall lubrication and
 turbulent dispersion, other drag, virtual mass, heat transfer, blending
 and diameter models, `implicitPhasePressure` (the kinetic-theory particle
-pressure), `faceMomentum`, `transonic`, fvOptions, MRF, `sensibleEnthalpy`,
+pressure), `faceMomentum`, `transonic`, fvOptions other than the semi-implicit sources, `sensibleEnthalpy`,
 ddt schemes other than Euler, coupled patches and decomposed runs.
 
 `tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir>` runs
@@ -552,6 +566,8 @@ bubbleColumn tutorial (1875 cells), with linear solvers at 1e-13:
 | bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~8e-9 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1.4e-9 |
 | bubbleColumnSimple | 1 outer and 2 pressure correctors, no sub-cycles, constant air diameter, no virtual mass, no segregated drag | 0.03 | ~1.3e-9 |
+| bubbleColumnInjection | as bubbleColumnLinear, the injection tutorial's air mass, momentum and energy point sources from t = 0.02 | 0.1 | L2 ~4e-6 |
+| bubbleColumnMRF | as bubbleColumnLinear with an MRF zone (omega 2 rad/s) on a box in the column | 0.01 | L2 ~3e-7 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air`, `phi.water` and `dgdt`
@@ -564,7 +580,14 @@ follows the last bit of each value, so OpenFOAM's own temperature varies by
 1e-4 K from cell to cell there after the second outer corrector. In the
 same way the single-outer-corrector variant amplifies round-off: OpenFOAM's
 own velocities move by 5e-5 at t = 0.1 when the water density changes by
-one unit in the last place, so that case stops at 0.03. Must-fail controls
+one unit in the last place, so that case stops at 0.03. Two cases are held
+in the L2 norm for the same reason. Once the injection starts, round-off
+grows a few hundred-fold in the next step in the water above the plume (one
+ULP of the water density moves OpenFOAM's own velocities by 2e-7 there), so
+bubbleColumnInjection is held to 2e-5. With the rotating zone, round-off
+grows about 50-fold per step in both codes (OpenFOAM's own one-ULP change
+gives 4e-10 after one step and 6e-6 after three), so bubbleColumnMRF
+compares two steps, held to 1e-6. Must-fail controls
 raise the water density by 0.1%, and each must fail. A determinism gate
 runs bubbleColumn twice with binary output and requires identical bytes,
 and a one-ULP change of that density must change them.

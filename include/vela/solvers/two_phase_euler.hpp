@@ -111,7 +111,7 @@ public:
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
     void updateKineticEnergy(int i);
     // DDtU.H.
-    void substantiveDerivative(int i);
+    void substantiveDerivative(int i, bool mrf = true);
     // p_rgh = p - rho gh on cells and the boundary faces that take
     // assignments.
     void pRghFromP();

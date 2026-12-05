@@ -10,12 +10,14 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <deque>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
 #include <type_traits>
 
+#include "euler_kernels.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
 #include "vela/fv/fv_options.hpp"
@@ -27,13 +29,37 @@
 #include "vela/io/values.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
-#include "euler_kernels.hpp"
 
 namespace vela::solvers {
 
 namespace {
 
 using namespace euler;  // NOLINT(google-build-using-namespace)
+
+// fvOptions(alpha, rho, psi) of a phase field (the options name the field
+// with its phase, e.g. U.air, e.air, thermo:rho.air): adds the sources of
+// the active options applied to `field`; true if any.
+template <class T>
+bool addPhaseSources(const fv::FvOptions& opts, fv::FvMatrix<T>& eqn, const std::string& field) {
+    bool any = false;
+    for (const auto& o : opts.options()) {
+        if (!o->isActive()) continue;
+        const label fi = o->applyToField(field);
+        if (fi < 0) continue;
+        o->applied()[static_cast<std::size_t>(fi)] = true;
+        o->addSup(eqn, fi);
+        any = true;
+    }
+    return any;
+}
+
+// Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces the Debian
+// OpenFOAM v1912 build's defective tensor & vector product in the velocity
+// reconstruction (see fvc::reconstruct).
+bool emulateV1912Aliasing() {
+    const char* e = std::getenv("VELA_EMULATE_V1912_ALIASING");
+    return e && *e && std::string(e) != "0";
+}
 
 // Value of a plain or dimensioned scalar entry.
 scalar entryValue(const io::Dictionary& d, const std::string& key) {
@@ -120,10 +146,13 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
                                                    ": twoPhaseEulerFoam cases need the Euler ddt scheme (others "
                                                    "are not implemented yet)");
     }
-    if (!fvOptions_->empty())
-        io::refuse("twoPhaseEulerFoamFvOptions", "fvOptions in twoPhaseEulerFoam cases are not implemented yet");
-    if (!mrf_->empty())
-        io::refuse("twoPhaseEulerFoamMRF", "MRF zones in twoPhaseEulerFoam cases are not implemented yet");
+    // fvOptions: the semi-implicit sources (other option types weight their
+    // sources by the phase fraction and density in ways not implemented).
+    for (const auto& o : fvOptions_->options())
+        if (o->type() != "scalarSemiImplicitSource" && o->type() != "vectorSemiImplicitSource")
+            io::refuse("twoPhaseEulerFoamFvOptions", "fvOptions " + o->name() + ": type " + o->type() +
+                                                         " in twoPhaseEulerFoam cases is not implemented yet "
+                                                         "(scalarSemiImplicitSource, vectorSemiImplicitSource)");
     if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_)) {
         if (d->getOrDefault<bool>("faceMomentum", false))
             io::refuse("twoPhaseEulerFoamFaceMomentum",
@@ -139,6 +168,8 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     log_ << "Creating twoPhaseSystem\n\n";
     readPhaseProperties();
     initFields();
+    // createMRF.H: the rotating walls of the zones move with them.
+    for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
     // The momentum transport placeholder of the solver base (the phases'
     // stresses are formed here).
     createTurbulence();
@@ -432,11 +463,12 @@ void TwoPhaseEulerSolver::initFields() {
     ctx_->registry().add(*rho_);
     mixtureVelocity();
     for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
-    // createDDtU.H (the time derivative is zero at the start).
+    // createDDtU.H (the time derivative is zero at the start; no MRF
+    // acceleration there, unlike DDtU.H).
     for (int i = 0; i < 2; ++i) {
         Phase& ph = phases_[static_cast<std::size_t>(i)];
         ph.U->storeOldTime();
-        substantiveDerivative(i);
+        substantiveDerivative(i, false);
     }
     readAlphaSettings();
 }
@@ -752,7 +784,7 @@ void TwoPhaseEulerSolver::updateKineticEnergy(int i) {
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = scalar(0.5) * dot(U(k, b), U(k, b)); });
 }
 
-void TwoPhaseEulerSolver::substantiveDerivative(int i) {
+void TwoPhaseEulerSolver::substantiveDerivative(int i, bool mrf) {
     // DDtU = (ddt(U) + div(phi, U)) - div(phi) U
     Phase& ph = phases_[static_cast<std::size_t>(i)];
     const label nc = ctx_->nCells();
@@ -768,6 +800,7 @@ void TwoPhaseEulerSolver::substantiveDerivative(int i) {
     const Vec3* dpu = divPhiU.internal().data();
     const scalar* dp = divPhi.internal().data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (rDt * (u[c] - u0[c]) + dpu[c]) - dp[c] * u[c]; });
+    if (mrf) mrf_->addAcceleration(*ph.U, ph.DDtU);
 }
 
 void TwoPhaseEulerSolver::pRghFromP() {
@@ -1019,6 +1052,17 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
     const scalar* r0 = ph.rho0.data();
     const scalar* d = div.internal().data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
+    // - (fvOptions(alpha, rho) & rho): the mass sources of the phase.
+    if (!fvOptions_->empty()) {
+        fv::volScalarField& rho = const_cast<fv::volScalarField&>(*ph.thermo->rhoField());
+        fv::fvScalarMatrix M(rho);
+        if (addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) {
+            const fv::FvView v = ctx_->view();
+            const scalar* D = M.ldu().diag().data();
+            const scalar* S = M.source().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { o[c] -= (S[c] - D[c] * r[c]) / v.m.V[c]; });
+        }
+    }
 }
 
 void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const Array<scalar>& Vm, bool finalIter) {
@@ -1051,6 +1095,20 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
                 S[c] = rDt * a0[c] * r0[c] * u0[c] * V + S[c];
                 D[c] -= V * ce[c];
             });
+    }
+    // + MRF.DDt(alpha rho + Vm, U): the field (alpha rho + Vm)(Omega x U),
+    // zero outside the zones, added to the matrix before the stress term
+    // (OpenFOAM's order of summation).
+    if (!mrf_->empty()) {
+        Array<Vec3> acc(nc);
+        Vec3* ac = acc.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ac[c] = Vec3{}; });
+        mrf_->addAcceleration(U, acc);
+        Vec3* S = M->source().data();
+        const scalar* a = ph.alpha->internal().data();
+        const scalar* r = ph.thermo->rhoField()->internal().data();
+        const scalar* vm = Vm.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * ((a[c] * r[c] + vm[c]) * ac[c]); });
     }
     // + divDevRhoReff: - div((alpha rho nuEff) dev2(T(grad(U)))) -
     // laplacian(alpha rho nuEff, U), nuEff = mu/rho (laminar).
@@ -1142,6 +1200,8 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         }
         *M += B;
     }
+    // == fvOptions(alpha, rho, U)
+    if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, *M, un);
     const double relax = fv::relaxFactor(case_.fvSolution(), "equations", un, finalIter);
     if (relax > 0) M->relax(static_cast<scalar>(relax));
     // += fvm::Sp(Kd, U)
@@ -1249,6 +1309,8 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     S[c] -= sX;
                 });
         }
+        // -= fvOptions(alpha, rho, he)
+        if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, *M, hn);
         Eq[static_cast<std::size_t>(i)] = std::move(M);
     }
     for (int i = 0; i < 2; ++i) {
@@ -1368,11 +1430,28 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
     const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rAUf," + pName + ")");
     const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
 
+    const bool mrf = !mrf_->empty();
     for (label corr = 1; corr <= nCorr; ++corr) {
         const bool finalCorr = corr == nCorr;
         for (int i = 0; i < 2; ++i) continuityErrors(i);
         mixtureDensity();
         pRghFromP();
+        // MRF.correctBoundaryFlux: the fixed boundary fluxes of each phase
+        // from its velocity, relative to the rotating frames.
+        if (mrf && nb > 0)
+            for (Phase& ph : phases_) {
+                Array<scalar> fb(nb);
+                scalar* o = fb.data();
+                const Vec3* ub = ph.U->boundary().data();
+                parallel_for(nb, VELA_LAMBDA(label b) { o[b] = dot(v.m.Sf[ni + b], ub[b]); });
+                mrf_->makeRelativeBoundary(fb);
+                scalar* pf = ph.phi->values().data();
+                const scalar* fx = ph.phiFixed.data();
+                parallel_for(
+                    nb, VELA_LAMBDA(label b) {
+                        if (fx[b] != 0) pf[ni + b] = o[b];
+                    });
+            }
         if (!hasPRghOld_) {
             // OpenFOAM stores p_rgh's old level the first time the pressure
             // equation asks for it.
@@ -1496,7 +1575,13 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             const fv::surfaceScalarField arrf = fv::fvc::interpolate(arr);
             scalar* o = phiHbyAi[static_cast<std::size_t>(i)]->values().data();
             const scalar* w = arrf.values().data();
-            const scalar* phi0 = ph.phi0.data();
+            // MRF.absolute(phi.oldTime())
+            Array<scalar> phi0Abs;
+            if (mrf) {
+                phi0Abs = ph.phi0.clone();
+                mrf_->makeAbsolute(phi0Abs);
+            }
+            const scalar* phi0 = mrf ? phi0Abs.data() : ph.phi0.data();
             const scalar* fu0 = flU0.values().data();
             const scalar* pg = phig[static_cast<std::size_t>(i)]->values().data();
             const scalar* br = bar.data();
@@ -1530,6 +1615,14 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
         // rAUf = mag(alphaf1 alpharAUf1 + alphaf2 alpharAUf2).
         fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
         fv::surfaceScalarField rAUf(ctx, "rAUf", scalar(0));
+        // The drag fluxes use the absolute phase fluxes (MRF.absolute).
+        Array<scalar> phi1Abs, phi2Abs;
+        if (mrf) {
+            phi1Abs = p1.phi->values().clone();
+            phi2Abs = p2.phi->values().clone();
+            mrf_->makeAbsolute(phi1Abs);
+            mrf_->makeAbsolute(phi2Abs);
+        }
         {
             scalar* o = phiHbyA.values().data();
             scalar* orf = rAUf.values().data();
@@ -1539,8 +1632,8 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
             const scalar* h2 = phiHbyAi[1]->values().data();
             const scalar* k1 = rAUKd[0]->values().data();
             const scalar* k2 = rAUKd[1]->values().data();
-            const scalar* f1 = p1.phi->values().data();
-            const scalar* f2 = p2.phi->values().data();
+            const scalar* f1 = mrf ? phi1Abs.data() : p1.phi->values().data();
+            const scalar* f2 = mrf ? phi2Abs.data() : p2.phi->values().data();
             const scalar* r1 = alpharAUf[0]->values().data();
             const scalar* r2 = alpharAUf[1]->values().data();
             parallel_for(
@@ -1554,6 +1647,7 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                     orf[f] = absS(a1[f] * r1[f] + a2[f] * r2[f]);
                 });
         }
+        if (mrf) mrf_->makeRelative(phiHbyA);
         // fixedFluxPressure: snGrad = (phiHbyA - (alphaf1 phi1 + alphaf2 phi2))/(|Sf| rAUf)
         for (label i = 0; i < p.nPatches(); ++i) {
             auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
@@ -1689,7 +1783,7 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
                     parallel_for(
                         nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? r[f] * m[f] - pg[f] : scalar(0); });
                 }
-                const fv::volVectorField rec = fv::fvc::reconstruct(q);
+                const fv::volVectorField rec = fv::fvc::reconstruct(q, emulateV1912Aliasing());
                 Us[static_cast<std::size_t>(i)] = std::make_unique<fv::volVectorField>(calculatedV(ctx, "Us"));
                 const VP h = rd(*HbyA[static_cast<std::size_t>(i)]);
                 const VP rc = rd(rec);
@@ -1807,6 +1901,7 @@ void TwoPhaseEulerSolver::step() {
         solveAlpha();
         for (int i = 0; i < 2; ++i) continuityErrors(i);
         log_ << "Constructing momentum equations\n";
+        for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
         fv::volScalarField Kd = calculated(*ctx_, "Kd");
         dragCoefficient(Kd);
         Array<scalar> Vm;

@@ -26,9 +26,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   heat transfer (RanzMarshall); explicit MULES for the fraction with the
   relative flux and compressibility source, the partial-elimination
   pressure corrector, isothermal or constant bubble diameters, laminar
-  phases. Validated against OpenFOAM v1912 on the bubbleColumn tutorial
-  (four variants, ~1e-9) in
+  phases, MRF zones, and semi-implicit fvOptions sources of phase mass,
+  momentum and energy. Validated against OpenFOAM v1912 on the
+  bubbleColumn tutorial (four variants, ~1e-9; the injection sources and an
+  MRF zone in the L2 norm) in
   `tests/multiphase/two_phase_euler_openfoam_validation.sh`.
+- fvOptions in an `options` sub-dictionary of `constant/fvOptions` (as the
+  twoPhaseEulerFoam injection tutorial writes them) are now read.
 - `prghPressure` boundary condition (`p_rgh` from a given `p` and the
   density at the face).
 - `twoLiquidMixingFoam` cases: two miscible incompressible liquids, the

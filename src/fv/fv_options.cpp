@@ -623,7 +623,15 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         host.region.empty() ? file : file.substr(0, file.find('/')) + "/" + host.region + "/fvOptions";
     io::notices().watch(dict_, where);
     host_.log << "Creating finite volume options from \"" << file << "\"\n\n";
-    for (const io::Entry* e : dict_.entries()) {
+    // As OpenFOAM's optionList::optionsDict: an "options" sub-dictionary,
+    // when present, holds the options (the other entries are only there to
+    // be expanded into them).
+    const io::Dictionary* od = &dict_;
+    if (const io::Entry* oe = dict_.findEntry("options"); oe && oe->isDict()) {
+        oe->markUsed();
+        od = &oe->dict();
+    }
+    for (const io::Entry* e : od->entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();
