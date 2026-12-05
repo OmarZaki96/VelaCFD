@@ -391,6 +391,11 @@ cases+=("capillaryRiseTimeVarying 0.003")
 # changes by (thetaA - thetaR) tanh(u/uTheta) with the sign of that noise.
 # The codes agree to round-off for 160 steps; after one differing bit the
 # runs separate (to ~1e-4), so the gate stops at 0.0009 (~140 steps).
+# The CPU build's parallel sums (the PCG dot products) round differently
+# with each OpenMP thread count, and with 1, 2 or 3 threads one of those
+# noise-decided angles comes out differently between 0.0001 and 0.0002
+# (1e-6 to 1e-3 at 0.0009). With 4 threads the run follows OpenFOAM's to
+# ~1e-12, so this case always runs with 4 threads, whatever the machine.
 c="$WORK/capillaryRiseDynamic"
 tutorialCase capillaryRise "$c" 0.0009 1e-5 yes 0.0009
 fd -entry boundaryField/walls -set \
@@ -402,7 +407,11 @@ cases+=("capillaryRiseDynamic 0.0009")
 fields="alpha.water U p_rgh p phi"
 fail=0
 vela() {  # case-dir log-file
-    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    if [[ $1 == */capillaryRiseDynamic_vela* ]]; then
+        OMP_NUM_THREADS=4 "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    else
+        "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+    fi
 }
 # The Debian v1912 build's reconstruct defect hits every odd or every even
 # cell, depending on the build's memory alignment: an aliased case runs
