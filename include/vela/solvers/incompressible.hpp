@@ -301,6 +301,11 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No pressure field (boundaryFoam): p() is an unwritten zero
+        // placeholder, the rest (transport, turbulence) is read as usual.
+        bool readP = true;
+        // phi is written with U (boundaryFoam's phi is never written).
+        bool writePhi = true;
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
@@ -363,6 +368,7 @@ protected:
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;
+    bool hasPressure() const { return !setup_.passive && setup_.readP; }
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;

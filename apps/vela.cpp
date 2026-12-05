@@ -14,6 +14,7 @@
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/basic.hpp"
+#include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -52,7 +53,8 @@ enum class Kind {
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
-    potential
+    potential,
+    boundary
 };
 
 struct Application {
@@ -77,6 +79,7 @@ const std::vector<Application> applications = {
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
+    {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
@@ -212,6 +215,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::boundary:
+                return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::solidDisplacement:
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:
