@@ -186,8 +186,40 @@ EOD
 cases+=("bubbleColumnMRF 0.01")
 gate[bubbleColumnMRF]="--l2:1e-6"
 
+# Phase turbulence: the RAS tutorial with plain kEpsilon in both phases.
+# OpenFOAM's per-phase kEpsilon divides by zero where a phase is absent
+# (its equation vanishes with alpha), so the column starts with 1% air in
+# the water and 1% water in the air. Three steps: the tutorial's
+# limitedLinearV momentum convection amplifies round-off as in bubbleColumn
+# (one ULP of the water density moves OpenFOAM's own velocities by 5e-6 at
+# t = 0.025).
+c="$WORK/bubbleColumnKEpsilon"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn" "$c"
+chmod -R u+w "$c"
+sed -i 's/volScalarFieldValue alpha.air 1$/volScalarFieldValue alpha.air 0.99/; s/volScalarFieldValue alpha.air 0$/volScalarFieldValue alpha.air 0.01/' \
+    "$c/system/setFieldsDict"
+grep -q "alpha.air 0.01" "$c/system/setFieldsDict" || { echo "$c: setFieldsDict edit failed"; exit 1; }
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.015 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"e.*"' '"(k|epsilon|Theta).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/' "$c/constant/turbulenceProperties.$ph"; done
+grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
+cases+=("bubbleColumnKEpsilon 0.015")
+
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
+# Turbulent cases also compare the phases' model fields.
+declare -A extraFields
+extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 fail=0
 vela() {  # case-dir log-file
@@ -217,9 +249,9 @@ for entry in "${cases[@]}"; do
         # shellcheck disable=SC2086
         if [ "$t" = "$tEnd" ]; then
             echo " t = $t"
-            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $fields || fail=1
+            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $fields ${extraFields[$name]:-} || fail=1
         else
-            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $fields > "$v/compare_$t.txt" ||
+            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $fields ${extraFields[$name]:-} > "$v/compare_$t.txt" ||
                 { echo " t = $t"; cat "$v/compare_$t.txt"; fail=1; }
         fi
     done
@@ -237,7 +269,7 @@ for entry in "${cases[@]}"; do
     fi
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086
-    if python3 "$COMPARE" $opt "${v}_control/$tEnd" "$c/$tEnd" "$g" $fields > "${v}_control/compare.txt"; then
+    if python3 "$COMPARE" $opt "${v}_control/$tEnd" "$c/$tEnd" "$g" $fields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% density change"
         cat "${v}_control/compare.txt"; fail=1
     else

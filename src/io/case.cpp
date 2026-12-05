@@ -270,8 +270,13 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
 }
 
 TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region) {
+    return readTurbulencePropertiesFile(firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region),
+                                        caseDir);
+}
+
+TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const std::string& caseDir) {
     TurbulenceProperties t;
-    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region);
+    t.file = file;
     if (t.file.empty()) return t;  // laminar
     ParseOptions po;
     po.caseDir = caseDir;

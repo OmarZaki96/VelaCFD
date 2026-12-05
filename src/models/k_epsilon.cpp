@@ -136,6 +136,7 @@ void EddyViscosity::rhoScale(Array<scalar>& a) const {
 }
 
 fv::volScalarField EddyViscosity::divU() const {
+    if (const fv::surfaceScalarField* phiv = svc_.volumetricFlux()) return fv::fvc::div(*phiv);
     const fv::volScalarField* rho = svc_.rho();
     if (!rho) return fv::fvc::div(phi_);
     // fvc::div(phi/fvc::interpolate(rho))
@@ -549,6 +550,21 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 }
 
+// ======================================================== mixtureKEpsilon
+
+MixtureKEpsilon::MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KEpsilon(mc, FieldsOnly{}, "mixtureKEpsilon") {
+    if (!mc.services.volumetricFlux())
+        io::refuse("mixtureKEpsilon", "mixtureKEpsilon is a two-phase model (twoPhaseEulerFoam phases only)");
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    C3_ = coeff(coeffs, "C3", C2_);
+    Cp_ = coeff(coeffs, "Cp", Cp_);
+    sigmak_ = coeff(coeffs, "sigmak", sigmak_);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+}
+
 // ============================================================ RNGkEpsilon
 
 RNGkEpsilon::RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
@@ -667,10 +683,11 @@ void KEpsilon::correctNut() {
     const scalar* eb = epsilon_.boundary().data();
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * ki[c] * ki[c] / ei[c]; });
+    // Cmu*sqr(k)/epsilon.
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
     parallel_for(
         v.nActiveBoundaryFaces,
-        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * kb[b] * kb[b] / eb[b] : scalar(0); });
+        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
     nutWallFunctions(k_);
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
@@ -733,19 +750,21 @@ void KEpsilon::correct(bool finalIter) {
 
     const auto divU = this->divU();
     Array<scalar> G(nc);
-    // RNG k-epsilon: GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon
-    // source directly, so the wall-function G does not reach it.
-    Array<scalar> GbyNu(rng_ ? nc : 0);
+    // GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon source
+    // directly (v1912: C1 GbyNu Cmu k, the RNG model's with R), so the
+    // wall-function G does not reach it and nut, which Euler-Euler phases
+    // leave at its read values until the first correct, does not either.
+    Array<scalar> GbyNu(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
         scalar* g = G.data();
-        scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        scalar* gn = GbyNu.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar gbn = devTwoSymmDdot(gu[c]);
-                if (gn) gn[c] = gbn;
+                gn[c] = gbn;
                 g[c] = ni[c] * gbn;
             });
     }
@@ -764,18 +783,18 @@ void KEpsilon::correct(bool finalIter) {
         fv::fvScalarMatrix eqn = transportMatrix(epsilon_, D);
         const scalar C1 = C1_, C2 = C2_, C3 = C3_;
         const scalar* ei = epsilon_.internal().data();
-        const scalar* g = G.data();
-        const scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        const scalar* gn = GbyNu.data();
+        const bool rng = rng_;
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                if (gn) {
+                if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);
                     const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
                     sup[c] = (C1 - R) * gn[c] * Cmu * ki[c];
                 } else {
-                    sup[c] = C1 * g[c] * ei[c] / ki[c];
+                    sup[c] = C1 * gn[c] * Cmu * ki[c];
                 }
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * ei[c] / ki[c];

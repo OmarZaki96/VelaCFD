@@ -249,6 +249,36 @@ public:
     std::string type() const override { return "buoyantKEpsilon"; }
 };
 
+// One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
+// OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
+// phase's k, epsilon and nut with their wall functions; the coupled
+// mixture equations need both phases and the interfacial models, so the
+// two-phase solver solves them (correct() does nothing here).
+class MixtureKEpsilon : public KEpsilon {
+public:
+    MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "mixtureKEpsilon"; }
+    void correct(bool /*finalIter*/) override {}
+
+    fv::volScalarField& kRef() { return k_; }
+    fv::volScalarField& epsilonRef() { return epsilon_; }
+    fv::volScalarField& nutRef() { return nut_; }
+    const io::FieldData& kData() const { return kData_; }
+    const io::FieldData& epsilonData() const { return epsData_; }
+    scalar Cmu() const { return Cmu_; }
+    scalar C1() const { return C1_; }
+    scalar C2() const { return C2_; }
+    scalar C3() const { return C3_; }
+    scalar Cp() const { return Cp_; }
+    scalar sigmak() const { return sigmak_; }
+    scalar sigmaEps() const { return sigmaEps_; }
+    scalar kMin() const { return kMin_; }
+    scalar epsilonMin() const { return epsilonMin_; }
+
+private:
+    scalar Cp_ = 0.25;
+};
+
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
 // omegaWallFunction and kqRWallFunction, and the meshWave wall distance.
 class KOmegaSST : public EddyViscosity {

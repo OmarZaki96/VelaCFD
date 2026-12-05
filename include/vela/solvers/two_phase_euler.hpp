@@ -72,6 +72,14 @@ public:
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
         Array<Vec3> U0B;
         bool hasAlpha0 = false;
+        // Momentum transport (constant/turbulenceProperties.<phase>; null
+        // for laminar Stokes, formed in the momentum equation), with what it
+        // reads from the solver: alpha rho and nu = mu/rho, on cells and
+        // boundary faces. The model is declared last so it goes first.
+        std::unique_ptr<io::TurbulenceProperties> turbProps;
+        std::unique_ptr<models::TransportServices> turbServices;
+        std::unique_ptr<fv::volScalarField> alphaRho, nu;
+        std::unique_ptr<models::IncompressibleMomentumTransport> turbulence;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
 
@@ -115,6 +123,14 @@ public:
     // p_rgh = p - rho gh on cells and the boundary faces that take
     // assignments.
     void pRghFromP();
+    // The fields a phase's turbulence model reads (alpha rho, nu), from the
+    // current fraction and thermo.
+    void updateTurbulenceInputs(int i);
+    // The phase's effective kinematic viscosity nut + nu (or nu, laminar)
+    // into o (cells and boundary faces).
+    void phaseNuEff(int i, fv::volScalarField& o) const;
+    // mut = rho nut of the phase (zero when laminar), cells and faces.
+    void phaseMut(int i, fv::volScalarField& o) const;
 
 protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
@@ -127,6 +143,8 @@ private:
     void readAlphaSettings();
     void initFields();
     void storeStepOldTimes();
+    void createPhaseTurbulence();
+    class PhaseServices;
     void courant(scalar& mean, scalar& max) const;
     void setDeltaT(bool initial, scalar co);
 

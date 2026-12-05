@@ -112,6 +112,9 @@ struct TurbulenceProperties {
 // Returns laminar if neither file exists.
 // constant/<region>/... in a region of a multi-region case.
 TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region = "");
+// The same from a given file (an Euler-Euler phase's
+// constant/turbulenceProperties.<phase>); laminar when file is empty.
+TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const std::string& caseDir);
 
 // ---- whole case -------------------------------------------------------------------
 

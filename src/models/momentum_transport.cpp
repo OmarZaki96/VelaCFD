@@ -138,8 +138,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (mc.services.rho()) {
         static const char* const ok[] = {
-            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",    "RNGkEpsilon", "kOmega",        "realizableKE",
-            "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS", "v2f",         "kEpsilonPhitF", "kOmegaSSTLM"};
+            "kEpsilon",      "buoyantKEpsilon", "kOmegaSST",       "RNGkEpsilon",  "kOmega",
+            "realizableKE",  "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS", "v2f",
+            "kEpsilonPhitF", "kOmegaSSTLM",     "mixtureKEpsilon"};
         bool found = false;
         for (const char* m : ok) found = found || props.model == m;
         static const char* const les[] = {
@@ -162,6 +163,9 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "mixtureKEpsilon") {
+        return std::make_unique<MixtureKEpsilon>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "buoyantKEpsilon") {
         if (!mc.services.rho())

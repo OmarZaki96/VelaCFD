@@ -17,7 +17,7 @@ VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
 // Reads <startTime>/<name> and makes the device field from it.
 inline fv::volScalarField readModelField(const ModelContext& mc, const std::string& name, io::FieldData& data) {
-    data = mc.caseRef.readField(name, mc.startTime);
+    data = mc.caseRef.readField(mc.fieldName(name), mc.startTime);
     return solvers::makeVolField<scalar>(mc.U.context(), data);
 }
 

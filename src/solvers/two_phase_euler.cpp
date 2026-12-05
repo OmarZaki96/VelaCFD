@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
-#include <deque>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
@@ -170,9 +169,10 @@ TwoPhaseEulerSolver::TwoPhaseEulerSolver(const std::string& caseDir, std::ostrea
     initFields();
     // createMRF.H: the rotating walls of the zones move with them.
     for (Phase& ph : phases_) mrf_->correctBoundaryVelocity(*ph.U);
-    // The momentum transport placeholder of the solver base (the phases'
-    // stresses are formed here).
+    // The momentum transport placeholder of the solver base, then the
+    // phases' own models.
     createTurbulence();
+    createPhaseTurbulence();
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -226,22 +226,27 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
                                         " is not implemented (constant, isothermal)");
     }
-    // The phase's momentum transport: laminar (Stokes) only.
-    for (const char* base : {"momentumTransport.", "turbulenceProperties."}) {
-        const std::string f = case_.constantDir() + "/" + base + ph.name;
-        if (!io::fileExists(f)) continue;
-        static std::deque<io::Dictionary> kept;  // for the unread-keyword scan
-        kept.push_back(io::readDictionary(f, case_.parseOptions()));
-        const io::Dictionary& t = kept.back();
-        io::notices().watch(t, f, {});
-        const std::string type = t.getOrDefault<std::string>("simulationType", "laminar");
-        std::string model = "Stokes";
-        if (const io::Dictionary* lam = t.findDict("laminar")) lam->readIfPresent("model", model);
-        if (type != "laminar" || model != "Stokes")
+    // The phase's momentum transport: laminar Stokes, or a RAS model of the
+    // ones implemented for phases (the model is built once the fields are).
+    {
+        std::string f;
+        for (const char* base : {"momentumTransport.", "turbulenceProperties."}) {
+            const std::string c = case_.constantDir() + "/" + base + ph.name;
+            if (io::fileExists(c)) {
+                f = c;
+                break;
+            }
+        }
+        ph.turbProps = std::make_unique<io::TurbulenceProperties>(io::readTurbulencePropertiesFile(f, case_.dir()));
+        const io::TurbulenceProperties& t = *ph.turbProps;
+        const bool laminar = t.simulationType == "laminar" || !t.turbulence;
+        if (laminar && !t.model.empty() && t.model != "Stokes")
             io::refuse("twoPhaseEulerFoamTurbulence",
-                       f + ": " + (type != "laminar" ? "simulationType " + type : "laminar model " + model) +
-                           " in twoPhaseEulerFoam cases is not implemented yet (laminar Stokes is)");
-        break;
+                       f + ": laminar model " + t.model + " in twoPhaseEulerFoam cases is not implemented yet");
+        if (!laminar && !(t.simulationType == "RAS" && t.model == "kEpsilon"))
+            io::refuse("twoPhaseEulerFoamTurbulence", f + ": " + t.simulationType + " model " + t.model +
+                                                          " in twoPhaseEulerFoam cases is not implemented yet "
+                                                          "(laminar Stokes and RAS kEpsilon are)");
     }
 }
 
@@ -317,7 +322,9 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
                 io::refuse("dragModel", src + ": drag model " + type + " for (" + p.first + " and " + p.second +
                                             ") is not implemented (segregated)");
             segregated_ = true;
-            (void)entryValue(p.dict, "residualAlpha");
+            // residualAlpha: the laminar tutorial gives one, the RAS one does
+            // not; OpenFOAM's segregated model uses the phases' instead.
+            if (p.dict.findEntry("residualAlpha")) (void)entryValue(p.dict, "residualAlpha");
             segM_ = entryValue(p.dict, "m");
             segN_ = entryValue(p.dict, "n");
             noSwarm(p.dict);
@@ -527,6 +534,117 @@ void TwoPhaseEulerSolver::phaseKappa(int i, fv::volScalarField& kappa) const {
     const SP al = rd(th.alpha());
     const SW o = wr(kappa);
     cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = o(k, b) * al(k, b); });
+}
+
+// ============================================================== turbulence
+
+// What a phase's momentum transport model uses from the solver (OpenFOAM's
+// PhaseCompressibleTurbulenceModel: alpha rho as its density, alphaRhoPhi
+// as its flux, the phase flux for div(U), the phase's nu).
+class TwoPhaseEulerSolver::PhaseServices final : public models::TransportServices {
+public:
+    PhaseServices(TwoPhaseEulerSolver& s, int i) : s_(s), i_(i) {}
+    linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { s_.logSolve(perf); }
+    std::ostream& log() override { return s_.log_; }
+    std::string num(double x) const override { return s_.num(x); }
+    const io::Dictionary& fvSolution() const override { return s_.case_.fvSolution(); }
+    bool transient() const override { return true; }
+    double deltaT() const override { return s_.time_->deltaT(); }
+    double deltaT0() const override { return s_.time_->deltaT0(); }
+    long long timeIndex() const override { return s_.time_->timeIndex(); }
+    // fvOptions(alpha, rho, k): the semi-implicit sources are plain.
+    void addSources(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->addSup(eqn); }
+    void constrain(fv::fvScalarMatrix& eqn) override { s_.fvOptions_->constrain(eqn); }
+    void correctField(fv::volScalarField& psi) override { s_.fvOptions_->correct(psi); }
+    const fv::volScalarField* rho() const override { return ph().alphaRho.get(); }
+    const fv::volScalarField* mu() const override { return &ph().thermo->mu(); }
+    const fv::volScalarField* laminarNu() const override { return ph().nu.get(); }
+    const fv::surfaceScalarField* volumetricFlux() const override { return ph().phi.get(); }
+    // fvm::ddt(alpha, rho, psi), Euler.
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override {
+        const Phase& p = ph();
+        const fv::FvView v = s_.ctx_->view();
+        const scalar rDt = scalar(1) / static_cast<scalar>(s_.time_->deltaT());
+        scalar* D = eqn.ldu().diag().data();
+        scalar* S = eqn.source().data();
+        const scalar* a = p.alpha->internal().data();
+        const scalar* a0 = p.alpha0.data();
+        const scalar* r = p.thermo->rhoField()->internal().data();
+        const scalar* r0 = p.rho0.data();
+        const scalar* x0 = psi.oldTime().data();
+        parallel_for(
+            s_.ctx_->nCells(), VELA_LAMBDA(label c) {
+                const scalar V = v.m.V[c];
+                D[c] = rDt * a[c] * r[c] * V + D[c];
+                S[c] = rDt * a0[c] * r0[c] * x0[c] * V + S[c];
+            });
+    }
+
+private:
+    const Phase& ph() const { return s_.phases_[static_cast<std::size_t>(i_)]; }
+    TwoPhaseEulerSolver& s_;
+    int i_;
+};
+
+void TwoPhaseEulerSolver::createPhaseTurbulence() {
+    for (int i = 0; i < 2; ++i) {
+        Phase& ph = phases_[static_cast<std::size_t>(i)];
+        const io::TurbulenceProperties& t = *ph.turbProps;
+        if (t.simulationType == "laminar" || !t.turbulence) continue;
+        ph.alphaRho = std::make_unique<fv::volScalarField>(calculated(*ctx_, "(alpha." + ph.name + "*rho)"));
+        ph.nu = std::make_unique<fv::volScalarField>(calculated(*ctx_, "nu." + ph.name));
+        ph.turbServices = std::make_unique<PhaseServices>(*this, i);
+        updateTurbulenceInputs(i);
+        log_ << "Selecting turbulence model type " << t.simulationType << "\n";
+        models::ModelContext mc{*ph.U, *ph.alphaRhoPhi, scalar(0), schemes_, *ph.turbServices,
+                                case_, startTimeName_,  *polyMesh_};
+        mc.group = ph.name;
+        ph.turbulence = models::makeMomentumTransport(t, mc);
+        log_ << "Selecting " << t.simulationType << " model " << ph.turbulence->type() << "\n\n";
+        // No validate(): v1912's phase models never call it, so nut keeps
+        // the values read until the first correct().
+        ph.turbulence->correctViscosity();
+    }
+}
+
+void TwoPhaseEulerSolver::updateTurbulenceInputs(int i) {
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    if (!ph.alphaRho) return;
+    {
+        const SP a = rd(*ph.alpha);
+        const SP r = rd(*ph.thermo->rhoField());
+        const SW o = wr(*ph.alphaRho);
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) * r(k, b); });
+    }
+    phaseNu(i, *ph.nu);
+}
+
+void TwoPhaseEulerSolver::phaseNuEff(int i, fv::volScalarField& o) const {
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const fv::volScalarField* nut = ph.turbulence ? ph.turbulence->findField("nut") : nullptr;
+    const SP mu = rd(ph.thermo->mu());
+    const SP r = rd(*ph.thermo->rhoField());
+    const SW w = wr(o);
+    if (!nut) {
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { w(k, b) = mu(k, b) / r(k, b); });
+        return;
+    }
+    const SP n = rd(*nut);
+    cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { w(k, b) = n(k, b) + mu(k, b) / r(k, b); });
+}
+
+void TwoPhaseEulerSolver::phaseMut(int i, fv::volScalarField& o) const {
+    const Phase& ph = phases_[static_cast<std::size_t>(i)];
+    const fv::volScalarField* nut = ph.turbulence ? ph.turbulence->findField("nut") : nullptr;
+    const SW w = wr(o);
+    if (!nut) {
+        cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { w(k, b) = 0; });
+        return;
+    }
+    const SP n = rd(*nut);
+    const SP r = rd(*ph.thermo->rhoField());
+    cellsAndFaces(*ctx_, VELA_LAMBDA(label k, bool b) { w(k, b) = r(k, b) * n(k, b); });
 }
 
 void TwoPhaseEulerSolver::blending(int model, fv::volScalarField& f1, fv::volScalarField& f2) const {
@@ -1111,17 +1229,19 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         parallel_for(nc, VELA_LAMBDA(label c) { S[c] -= v.m.V[c] * ((a[c] * r[c] + vm[c]) * ac[c]); });
     }
     // + divDevRhoReff: - div((alpha rho nuEff) dev2(T(grad(U)))) -
-    // laplacian(alpha rho nuEff, U), nuEff = mu/rho (laminar).
+    // laplacian(alpha rho nuEff, U), nuEff = nut + mu/rho.
     {
         const std::string gname = "((" + ph.alpha->name() + "*thermo:rho." + ph.name + ")*nuEff." + ph.name + ")";
         (void)schemes_.div("div((" + gname + "*dev2(T(grad(" + un + ")))))");
         fv::volScalarField gamma = calculated(ctx, gname);
         {
+            fv::volScalarField nuEff = calculated(ctx, "nuEff");
+            phaseNuEff(i, nuEff);
             const SP a = rd(*ph.alpha);
             const SP r = rd(*ph.thermo->rhoField());
-            const SP mu = rd(ph.thermo->mu());
+            const SP ne = rd(nuEff);
             const SW o = wr(gamma);
-            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) * r(k, b) * (mu(k, b) / r(k, b)); });
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = a(k, b) * r(k, b) * ne(k, b); });
         }
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
@@ -1269,8 +1389,14 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         }
         {
             // - laplacian(alphaf alphaEff_f, he)
+            // thermo.alphaEff(mut): v1912 passes the phase's mut as alphat.
             const auto af = fv::fvc::interpolate(*ph.alpha);
-            const fv::volScalarField ae = th.alphahe();
+            const fv::volScalarField ae = [&] {
+                if (!ph.turbulence) return th.alphahe();
+                fv::volScalarField mut = calculated(ctx, "mut");
+                phaseMut(i, mut);
+                return th.alphaEff(mut);
+            }();
             const auto aef = fv::fvc::interpolate(ae);
             fv::surfaceScalarField gamma(ctx, "alphaEff_f", scalar(0));
             scalar* o = gamma.values().data();
@@ -1884,6 +2010,7 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.rho0B = ph.thermo->rhoField()->boundary().clone();
         ph.K0 = ph.K->internal().clone();
         ph.phi0 = ph.phi->values().clone();
+        if (ph.turbulence) ph.turbulence->storeOldTimes();
     }
     if (hasPRghOld_) pRghOld_ = p_->internal().clone();
 }
@@ -1912,6 +2039,17 @@ void TwoPhaseEulerSolver::step() {
         correctPressure(Kd, final);
         for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
         for (int i = 0; i < 2; ++i) substantiveDerivative(i);
+        // fluid.correctTurbulence() on the final outer corrector
+        // (turbOnFinalIterOnly).
+        if (final)
+            for (int i = 0; i < 2; ++i) {
+                Phase& ph = phases_[static_cast<std::size_t>(i)];
+                if (!ph.turbulence) continue;
+                updateTurbulenceInputs(i);
+                ph.turbulence->correctViscosity();
+                ph.turbulence->correct(final);
+                profileMark("turbulence");
+            }
     }
 }
 
@@ -1994,6 +2132,12 @@ const fv::volScalarField* TwoPhaseEulerSolver::findExtraScalarField(const std::s
     for (const Phase& ph : phases_) {
         if (name == ph.alpha->name()) return ph.alpha.get();
         if (name == "T." + ph.name) return &ph.thermo->T();
+        if (ph.turbulence) {
+            const std::string suffix = "." + ph.name;
+            if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0)
+                if (const fv::volScalarField* f = ph.turbulence->findField(name.substr(0, name.size() - suffix.size())))
+                    return f;
+        }
     }
     return nullptr;
 }
@@ -2010,6 +2154,8 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         f.name = ph.phi->name();
         data.push_back(std::move(f));
         data.push_back(ph.thermo->TwriteData());
+        if (ph.turbulence)
+            for (io::FieldData& f : ph.turbulence->writeData()) data.push_back(std::move(f));
     }
     data.push_back(toFieldData(*pStatic_, pData_));
     // Ur = U1 - U2 and the compressibility source dgdt.
