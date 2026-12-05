@@ -268,8 +268,16 @@ public:
     // walls, and with correctPhi makes phi the corrected absolute flux of
     // Uf, then relative to the mesh motion.
     void moveMesh(bool correctPhi, bool finalIter);
-    // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian.
-    void correctPhiAfterMotion();
+    // OpenFOAM CorrectPhi: phi made divergence free by a pcorr Laplacian
+    // (the compressible solvers: by a pcorr equation with psi ddt(pcorr)).
+    virtual void correctPhiAfterMotion();
+    // fvc::makeRelative of the solver's flux phi after a move: phi -=
+    // meshPhi, or for a mass flux phi -= interpolate(rho)*meshPhi.
+    virtual void makeFluxRelative(fv::surfaceScalarField& phi, scalar sign = 1) { makeRelative(phi, sign); }
+    // Moving-mesh fields written at write times (meshPhi, Uf or rhoUf, the
+    // motion solver's fields) and the moved points.
+    void appendMeshMotionData(std::vector<io::FieldData>& data) const;
+    void writeMovedPoints() const;
     // fvc::correctUf: Uf = interpolate(U) with its normal part from the
     // (absolute) flux phi.
     void correctUf();
@@ -354,7 +362,10 @@ protected:
     std::vector<Vec3> stepStartPoints_;  // the points at the start of the time step
     long long motionTimeIndex_ = -1;     // time step of the last move
     Array<Vec3> Uf_, UfOld_;             // mesh-face velocity and its old time level
-    Array<scalar> meshPhi_;              // swept volume / deltaT per face
+    // The compressible solvers keep the face momentum rhoUf in Uf_ (created
+    // by the solver once rho exists, written as rhoUf).
+    bool momentumUf_ = false;
+    Array<scalar> meshPhi_;  // swept volume / deltaT per face
     // interFoam with correctPhi: 1/A of the last pressure corrector (1 at
     // the start), whose interpolate is CorrectPhi's rAUf; null: rAUf = 1.
     std::unique_ptr<fv::volScalarField> motionRAU_;

@@ -74,6 +74,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
+- rhoPimpleFoam on moving meshes (`dynamicMotionSolverFvMesh`: solidBody,
+  displacementLaplacian, velocityComponentLaplacian): face momentum
+  `rhoUf`, the compressible `correctPhi` (psi ddt(pcorr) with the
+  divergence of the absolute flux before the move), old cell volumes in
+  every time derivative, absolute fluxes in `div(phiv,p)`, `dpdt` and the
+  turbulence models' `divU`, `moveMeshOuterCorrectors`. Validated against
+  OpenFOAM v1912 on six moving cavities (receding wall with h, e, outer
+  moves, no correctPhi, k-omega SST; solid-body rotation; ~2e-9).
+
 - interFoam on moving meshes (`dynamicMotionSolverFvMesh` with solidBody,
   displacementLaplacian or velocityComponentLaplacian motion, including
   `correctPhi` with the stored rAU, MULES on changing cell volumes, and
