@@ -26,6 +26,9 @@
 #     (coarsened, kEpsilon, closed volume) as the single fluid region of a
 #     chtMultiRegionFoam case; the second with two outer correctors and
 #     relaxation;
+#   - fluidRoomRadiation: fluidRoom with P1 radiation in the air
+#     (MarshakRadiation walls, emission, a fixed-temperature ceiling,
+#     solverFreq 2, two outer correctors); G compared, absorptivity control;
 #   - fluidCavity: the buoyantSimpleFoam buoyantCavity tutorial
 #     (coarsened, kOmegaSST) as the fluid region of a
 #     chtMultiRegionSimpleFoam case, continued for 5 iterations from
@@ -75,7 +78,7 @@ import math, re, sys
 path, entry, how = sys.argv[1:4]
 key = entry.split("/")[-1]
 text = open(path).read()
-m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+)?)([-+0-9.eE]+)(\s*;)", text)
+m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?)([-+0-9.eE]+)(\s*;)", text)
 if not m:
     sys.exit(f"{path}: no {key} entry")
 old = float(m.group(2))
@@ -335,6 +338,25 @@ fd -entry relaxationFactors -set \
     '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|h|k|epsilon)" 0.7; ".*Final" 1; } }' \
     "$c/system/air/fvSolution"
 cases+=("fluidRoomOuter chtMultiRegionFoam 20 $muCtl")
+# P1 radiation in the air (MarshakRadiation walls, emission, a ceiling at a
+# fixed radiation temperature, solverFreq 2, G and GFinal solvers).
+c="$WORK/fluidRoomRadiation"
+newCase "$WORK/fluidRoom" "$c"
+printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
+for k in G GFinal; do
+    fd -entry "solvers/$k" -add "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$c/system/air/fvSolution"
+done
+printf '%s\nradiation on; radiationModel P1; solverFreq 2;\nabsorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs { absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5; E E [1 -1 -3 0 0 0 0] 100; }
+scatterModel none; sootModel none;\n' "$H" > "$c/constant/air/radiationProperties"
+printf '%s\n".*" { type lookup; emissivity 0.6; absorptivity 0.6; }\n' "$H" > "$c/constant/air/boundaryRadiationProperties"
+printf 'FoamFile { version 2.0; format ascii; class volScalarField; object G; }
+dimensions [1 0 -3 0 0 0 0]; internalField uniform 0;
+boundaryField { ".*" { type MarshakRadiation; value uniform 0; }
+    ceiling { type MarshakRadiationFixedTemperature; Trad uniform 350; value uniform 0; } }\n' > "$c/0/air/G"
+cases+=("fluidRoomRadiation chtMultiRegionFoam 20 constant/air/radiationProperties absorptivity 1.001")
 c="$WORK/fluidCavity"
 fluidCase heatTransfer/buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4" chtMultiRegionSimpleFoam
 sed -i 's/nutUWallFunction/nutkWallFunction/' "$c/0/air/nut"
@@ -497,7 +519,7 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
         if [ -f "$2/$r/U" ]; then
             f="T U p_rgh p"
-            for x in alphat nut k epsilon omega; do [ -f "$2/$r/$x" ] && f="$f $x"; done
+            for x in alphat nut k epsilon omega G; do [ -f "$2/$r/$x" ] && f="$f $x"; done
         fi
         echo "  $r:"
         # shellcheck disable=SC2086
@@ -546,6 +568,61 @@ for entry in "${cases[@]}"; do
         echo "  must-fail control: detected (as required)"
     fi
 done
+
+# Decomposed runs (decomposePar -allRegions; OpenFOAM and VelaCFD with
+# mpirun -np N -parallel; reconstructPar -allRegions), compared with
+# OpenFOAM's decomposed run, each with the case's must-fail control.
+# Skipped when mpirun is missing or VelaCFD was built without MPI.
+if [ -z "${MPIRUN:-}" ]; then
+    MPIRUN="mpirun --oversubscribe"
+    [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
+fi
+parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kappaCtl"
+    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
+    "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001")
+if ! command -v mpirun > /dev/null || ! command -v reconstructPar > /dev/null; then
+    echo "== decomposed runs: SKIPPED (mpirun or reconstructPar not found)"
+elif "$BUILD/vela" -parallel -case "$WORK/none" 2>&1 | grep -q "unsupported \[parallel\]"; then
+    echo "== decomposed runs: SKIPPED (VelaCFD built without MPI)"
+else
+    for entry in "${parCases[@]}"; do
+        read -r name t split n ctlFile ctlKey ctlFactor <<<"$entry"
+        if [ -n "${VELA_CASES:-}" ] && ! [[ parallel_$name =~ $VELA_CASES ]]; then continue; fi
+        ofSolver=$(foamDictionary -entry application -value "$WORK/$name/system/controlDict")
+        o="$WORK/${name}_par"
+        newCase "$WORK/$name" "$o"
+        rm -rf "$o"/processor* "$o"/[1-9]* "$o"/0.0[1-9]*
+        cat > "$o/system/decomposeParDict" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $n;
+method simple;
+simpleCoeffs { n (${split//_/ }); delta 0.001; }
+EOF
+        for r in $(cd "$o/constant" && ls -d -- */ | tr -d /); do
+            [ -d "$o/system/$r" ] && rm -f "$o/system/$r/decomposeParDict" && cp "$o/system/decomposeParDict" "$o/system/$r/"
+        done
+        (cd "$o" && decomposePar -allRegions > log.decomposePar 2>&1) || { echo "$name: decomposePar failed"; fail=1; continue; }
+        for k in vela control; do
+            rm -rf "${o}_$k" && cp -r "$o" "${o}_$k"
+        done
+        (cd "$o" && $MPIRUN -np "$n" "$ofSolver" -parallel > "log.$ofSolver" 2>&1 &&
+            reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+            { echo "$name: OpenFOAM decomposed run failed"; tail "$o/log.$ofSolver"; fail=1; continue; }
+        echo "== ${name}_par ($n processors, vela -parallel as $ofSolver, t = $t)"
+        scaleEntry "${o}_control/$ctlFile" "$ctlKey" "$ctlFactor"
+        for k in vela control; do
+            (cd "${o}_$k" && $MPIRUN -np "$n" "$BUILD/vela" -parallel -strict > log.vela 2>&1 &&
+                reconstructPar -allRegions -latestTime > log.reconstructPar 2>&1) ||
+                { echo "$name: vela decomposed run ($k) failed"; tail "${o}_$k/log.vela"; fail=1; continue 2; }
+        done
+        compareRegions "${o}_vela/$t" "$o/$t" || fail=1
+        if compareRegions "${o}_control/$t" "$o/$t" > "${o}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison"; cat "${o}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    done
+fi
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

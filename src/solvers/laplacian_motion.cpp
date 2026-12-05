@@ -282,7 +282,8 @@ private:
     std::vector<T> pointValues_;  // one per point
     std::unique_ptr<fv::VolField<T>> cellMotion_;
     Diffusivity diffusivity_;
-    std::vector<Vec3> points0_;  // displacement: the initial points
+    std::vector<Vec3> points0_;        // displacement: the initial points
+    std::vector<label> frozenPoints_;  // displacement: frozenPointsZone
     TwoDCorrector twoD_;
 };
 
@@ -319,8 +320,23 @@ LaplacianMotionImpl<T>::LaplacianMotionImpl(const fv::FvContext& ctx, const Poly
                                      diffusivity_.description());
         }
     }
-    for (const char* k : {"frozenPointsZone", "fvOptions"}) {
-        if (coeffs.found(k)) io::refuse("dynamicMesh", coeffs.path() + "/" + k + " is not supported yet");
+    if (coeffs.found("fvOptions")) io::refuse("dynamicMesh", coeffs.path() + "/fvOptions is not supported yet");
+    if (const io::Entry* e = coeffs.findEntry("frozenPointsZone")) {
+        if constexpr (kVector) {
+            // Points of the zone keep their initial position; the
+            // displacement equation itself is unchanged.
+            const std::string name = io::toString(e->stream());
+            const std::vector<io::Zone>& zones = c.meshExtras().pointZones;
+            auto it = std::find_if(zones.begin(), zones.end(), [&](const io::Zone& z) { return z.name == name; });
+            if (it == zones.end()) {
+                throw std::runtime_error(coeffs.path() + "/frozenPointsZone: no pointZone '" + name + "'");
+            }
+            frozenPoints_ = it->labels;
+        } else {
+            // OpenFOAM v1912's velocityComponentLaplacian does not read it.
+            io::notices().ignored(coeffs, "frozenPointsZone",
+                                  "velocityComponentLaplacian moves every point, as OpenFOAM v1912 does");
+        }
     }
 
     // The point field: point patch sizes are their point counts.
@@ -539,17 +555,18 @@ template <class T>
 void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeometry& g) {
     if constexpr (kVector) {
         // Constraint patches constrain their points to the patch plane
-        // (wedge, symmetryPlane, empty: the patch's mean normal) and slip
-        // patches to the plane normal to the point normal. Applied after the
-        // fixed values, to every point of the patch.
+        // (wedge, symmetryPlane: the patch's mean normal) and slip and empty
+        // patches to the plane normal to the point normal (an empty patch
+        // usually holds both the front and the back planes). Applied after
+        // the fixed values, to every point of the patch.
         std::vector<PointConstraint> pc(static_cast<std::size_t>(mesh.nPoints()));
         bool any = false;
         for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
             const Patch& p = mesh.patches[i];
             const PointPatch& pp = pointPatches_[i];
             if (p.size == 0) continue;
-            const bool planar = p.type == "wedge" || p.type == "symmetryPlane" || p.type == "empty";
-            const bool slip = pp.type == "slip" || p.type == "symmetry";
+            const bool planar = p.type == "wedge" || p.type == "symmetryPlane";
+            const bool slip = pp.type == "slip" || p.type == "symmetry" || p.type == "empty";
             if (!planar && !slip) continue;
             any = true;
             if (planar) {
@@ -560,11 +577,15 @@ void LaplacianMotionImpl<T>::constrainPoints(const PolyMesh& mesh, const MeshGeo
             } else {
                 std::vector<Vec3> pn(static_cast<std::size_t>(mesh.nPoints()), Vec3{});
                 for (label f = p.start; f < p.start + p.size; ++f) {
-                    const Vec3 n = g.faceAreas[f] / mag(g.faceAreas[f]);
+                    const scalar a = mag(g.faceAreas[f]);
+                    if (a <= 0) continue;  // degenerate (wedge axis) faces
+                    const Vec3 n = g.faceAreas[f] / a;
                     const label* v = mesh.face(f);
                     for (label k = 0; k < mesh.faceSize(f); ++k) pn[v[k]] = pn[v[k]] + n;
                 }
-                for (label q : pp.points) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
+                for (label q : pp.points) {
+                    if (mag(pn[q]) > 0) pc[static_cast<std::size_t>(q)].apply(unit(pn[q]));
+                }
             }
         }
         if (!any) return;
@@ -615,6 +636,7 @@ std::vector<Vec3> LaplacianMotionImpl<T>::newPoints(const PolyMesh& mesh, double
         (void)deltaT;
         p = points0_;
         for (std::size_t i = 0; i < p.size(); ++i) p[i] = p[i] + pointValues_[i];
+        for (const label i : frozenPoints_) p[static_cast<std::size_t>(i)] = points0_[static_cast<std::size_t>(i)];
     } else {
         p = mesh.points;
         const scalar dt = static_cast<scalar>(deltaT);

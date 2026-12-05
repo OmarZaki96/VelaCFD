@@ -67,9 +67,6 @@ void PimpleSolver::step() {
     // readDyMControls.H: correctPhi defaults to on for a moving mesh.
     const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshMoving());
     const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
-    if (moveMeshOuter && meshMoving() && !motion_->solidBody()) {
-        io::refuse("dynamicMesh", "moveMeshOuterCorrectors with a Laplacian mesh-motion solver is not supported yet");
-    }
     d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
         if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration " << outer << "\n";
