@@ -4,9 +4,11 @@
 // Notices: read tracking in dictionaries, unread/defaulted reports,
 // suggestions for misspelt keywords, and the case-level refusals.
 
+#include <cstdlib>
 #include <sstream>
 
 #include "io_test_util.hpp"
+#include "vela/fv/fv_dicts.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 
@@ -132,10 +134,44 @@ static void testCaseSupport() {
     notices().clear();
 }
 
+// GAMG settings in an OpenFOAM-style preconditioner sub-dictionary, the
+// nVcycles defaults and the opt-in krylovAcceleration notice.
+static void testSolverControls() {
+    notices().clear();
+    Dictionary d = parseDictionary(
+        "a { solver PCG; preconditioner { preconditioner GAMG; smoother DIC; nCellsInCoarsestLevel 7; "
+        "nPostSweeps 3; } tolerance 1e-8; }\n"
+        "b { solver GAMG; smoother GaussSeidel; krylovAcceleration yes; }\n"
+        "c { solver GAMG; smoother GaussSeidel; krylovAcceleration yes; nVcycles 3; }\n"
+        "d { solver GAMG; smoother GaussSeidel; }\n",
+        "/case/system/fvSolution");
+    const linalg::SolverControls a = fv::solverControls(d.subDict("a"));
+    CHECK(a.solver == "PCG" && a.preconditioner == "GAMG");
+    CHECK(a.smoother == "DIC" && a.nCellsInCoarsestLevel == 7 && a.nPostSweeps == 3);
+    CHECK(a.nVcycles == 2 && !a.krylovAcceleration);
+    const linalg::SolverControls b = fv::solverControls(d.subDict("b"));
+    CHECK(b.krylovAcceleration && b.nVcycles == 1);
+    CHECK(findNotice(NoticeKind::approximated, "b/solver") != nullptr);
+    CHECK(fv::solverControls(d.subDict("c")).nVcycles == 3);
+    const linalg::SolverControls dd = fv::solverControls(d.subDict("d"));
+    CHECK(!dd.krylovAcceleration);
+    // VELA_PCG_GAMG swaps a PCG preconditioner for GAMG (one V-cycle).
+    Dictionary e =
+        parseDictionary("p { solver PCG; preconditioner DIC; tolerance 1e-7; }\n", "/case/system/fvSolution");
+    CHECK(fv::solverControls(e.subDict("p")).preconditioner == "DIC");
+    setenv("VELA_PCG_GAMG", "1", 1);
+    const linalg::SolverControls pe = fv::solverControls(e.subDict("p"));
+    unsetenv("VELA_PCG_GAMG");
+    CHECK(pe.preconditioner == "GAMG" && pe.nVcycles == 1);
+    CHECK(findNotice(NoticeKind::approximated, "p/preconditioner") != nullptr);
+    notices().clear();
+}
+
 static void run() {
     testGlob();
     testReadTracking();
     testCaseSupport();
+    testSolverControls();
 }
 
 VELA_TEST_MAIN(run)

@@ -52,7 +52,43 @@ bool insideCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<l
     return true;
 }
 
+// Squared distance from x to triangle (a, b, c).
+scalar triangleDistanceSqr(const Vec3& x, const Vec3& a, const Vec3& b, const Vec3& c) {
+    // Closest point by region (Ericson, Real-Time Collision Detection 5.1.5).
+    const Vec3 ab = b - a, ac = c - a, ap = x - a;
+    const scalar d1 = dot(ab, ap), d2 = dot(ac, ap);
+    if (d1 <= 0 && d2 <= 0) return magSqr(x - a);
+    const Vec3 bp = x - b;
+    const scalar d3 = dot(ab, bp), d4 = dot(ac, bp);
+    if (d3 >= 0 && d4 <= d3) return magSqr(x - b);
+    const scalar vc = d1 * d4 - d3 * d2;
+    if (vc <= 0 && d1 >= 0 && d3 <= 0) return magSqr(x - (a + ab * (d1 / (d1 - d3))));
+    const Vec3 cp = x - c;
+    const scalar d5 = dot(ab, cp), d6 = dot(ac, cp);
+    if (d6 >= 0 && d5 <= d6) return magSqr(x - c);
+    const scalar vb = d5 * d2 - d1 * d6;
+    if (vb <= 0 && d2 >= 0 && d6 <= 0) return magSqr(x - (a + ac * (d2 / (d2 - d6))));
+    const scalar va = d3 * d6 - d5 * d4;
+    if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0)
+        return magSqr(x - (b + (c - b) * ((d4 - d3) / ((d4 - d3) + (d5 - d6)))));
+    const scalar denom = 1 / (va + vb + vc);
+    return magSqr(x - (a + ab * (vb * denom) + ac * (vc * denom)));
+}
+
 }  // namespace
+
+scalar faceDistanceSqr(const PolyMesh& mesh, const MeshGeometry& g, label f, const Vec3& x) {
+    const label n = mesh.faceSize(f);
+    const auto* pts = mesh.face(f);
+    const Vec3 c = g.faceCentres[f];
+    scalar best = std::numeric_limits<scalar>::max();
+    for (label k = 0; k < n; ++k) {
+        const Vec3& a = mesh.points[pts[k]];
+        const Vec3& b = mesh.points[pts[(k + 1) % n]];
+        best = std::min(best, triangleDistanceSqr(x, c, a, b));
+    }
+    return best;
+}
 
 label findContainingCell(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<std::vector<label>>& cellFaces,
                          const Vec3& x) {
@@ -103,13 +139,39 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             m.sampleCells.clear();
             continue;
         }
-        if (m.sampleMode != "nearestCell") {
-            io::refuse("mappedSampleMode",
-                       "patch " + p.name + ": sampleMode " + m.sampleMode + " is not supported yet (nearestCell is)");
+        if (m.sampleMode != "nearestCell" && m.sampleMode != "nearestPatchFace") {
+            io::refuse("mappedSampleMode", "patch " + p.name + ": sampleMode " + m.sampleMode +
+                                               " is not supported yet (nearestCell and nearestPatchFace are)");
         }
+        m.samplesFaces = m.sampleMode == "nearestPatchFace";
+        const Patch* sp = nullptr;
+        if (m.samplesFaces) {
+            const std::string& name = m.samplePatch.empty() ? p.name : m.samplePatch;
+            for (const Patch& q : mesh.patches)
+                if (q.name == name) sp = &q;
+            if (!sp) throw std::runtime_error("patch " + p.name + ": samplePatch " + name + " not found");
+        }
+        // nearestPatchFace: the nearest face of the sample patch on this
+        // rank (boundary-face index) and its squared distance.
+        auto nearestFace = [&](const Vec3& q, scalar& d2) {
+            label best = -1;
+            d2 = std::numeric_limits<scalar>::max();
+            for (label i = 0; i < sp->size; ++i) {
+                const scalar d = faceDistanceSqr(mesh, g, sp->start + i, q);
+                if (d < d2) {
+                    d2 = d;
+                    best = sp->start + i - mesh.nInternalFaces();
+                }
+            }
+            return best;
+        };
         const std::vector<Vec3> x = mappedSamplePoints(p, g);
+        std::vector<scalar> dist(x.size(), std::numeric_limits<scalar>::max());
         m.sampleCells.assign(x.size(), -1);
-        for (std::size_t i = 0; i < x.size(); ++i) m.sampleCells[i] = findContainingCell(mesh, g, cellFaces, x[i]);
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            m.sampleCells[i] =
+                m.samplesFaces ? nearestFace(x[i], dist[i]) : findContainingCell(mesh, g, cellFaces, x[i]);
+        }
         m.sendProcs.clear();
         m.sendOffsets.clear();
         m.sendCells.clear();
@@ -145,22 +207,42 @@ std::string resolveMappedPatches(PolyMesh& mesh, const std::string& region) {
             }
         }
         // Claims, reduced by max: the sampling rank itself (+1), else the
-        // lowest rank holding the point (-rank), else none.
+        // lowest rank holding the point (-rank), else none. nearestPatchFace:
+        // only the ranks whose nearest face is the nearest of all claim.
         constexpr scalar none = -1e9;
         std::vector<scalar> claim(nAll, none);
         std::vector<label> cellOf(nAll, -1);
+        std::vector<scalar> d2(nAll, std::numeric_limits<scalar>::max());
         for (std::size_t k = 0; k < nAll; ++k) {
             label c = -1;
             if (sampler[k] == me) {
                 c = m.sampleCells[static_cast<std::size_t>(faceOf[k])];
+                d2[k] = dist[static_cast<std::size_t>(faceOf[k])];
             } else {
                 const Vec3 q{all[3 * k], all[3 * k + 1], all[3 * k + 2]};
-                if (inBox(q)) c = findContainingCell(mesh, g, cellFaces, q);
+                if (m.samplesFaces) {
+                    c = nearestFace(q, d2[k]);
+                } else if (inBox(q)) {
+                    c = findContainingCell(mesh, g, cellFaces, q);
+                }
             }
             cellOf[k] = c;
-            if (c >= 0) claim[k] = sampler[k] == me ? scalar(1) : -scalar(me);
         }
+        if (m.samplesFaces) {
+            std::vector<scalar> negD(nAll);
+            for (std::size_t k = 0; k < nAll; ++k) negD[k] = -d2[k];
+            parallel::max(negD.data(), static_cast<int>(nAll));
+            for (std::size_t k = 0; k < nAll; ++k)
+                if (cellOf[k] >= 0 && -d2[k] < negD[k]) cellOf[k] = -1;
+        }
+        for (std::size_t k = 0; k < nAll; ++k)
+            if (cellOf[k] >= 0) claim[k] = sampler[k] == me ? scalar(1) : -scalar(me);
         parallel::max(claim.data(), static_cast<int>(nAll));
+        if (m.samplesFaces) {
+            // The sampling rank keeps its face only if it won.
+            for (std::size_t k = 0; k < nAll; ++k)
+                if (sampler[k] == me && claim[k] != scalar(1)) m.sampleCells[static_cast<std::size_t>(faceOf[k])] = -1;
+        }
         // Send lists (points of other ranks this rank serves) and receive
         // lists (this rank's faces served by others), both in global point
         // order, so each pair of ranks agrees on the order.

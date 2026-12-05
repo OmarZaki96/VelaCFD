@@ -817,6 +817,14 @@ PCG::~PCG() = default;
 
 SolverPerformance PCG::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
     const label n = A.nCells();
+    if (!controls_.smallMeshPreconditioner.empty()) {
+        // Decided once, on the global size so every process agrees.
+        scalar total = static_cast<scalar>(n);
+        globalSumInPlace(&total);
+        if (total < static_cast<scalar>(controls_.gamgMinCells))
+            controls_.preconditioner = controls_.smallMeshPreconditioner;
+        controls_.smallMeshPreconditioner.clear();
+    }
     SolverPerformance perf;
     perf.solverName = controls_.preconditioner + "PCG";  // OpenFOAM prints e.g. DICPCG
     ensureSize(r_, n);
