@@ -266,6 +266,9 @@ extraFields[damBreakRASLTS]="k epsilon nut"
 c="$WORK/capillaryRise"
 tutorialCase capillaryRise "$c" 0.003 1e-5 yes 0.003
 cases+=("capillaryRise 0.003")
+# Exact on a workstation; on the CI runners the contact-angle line differs
+# by 0.7-2.5e-7 of phi (thread reductions), against 1e-2 for the control.
+tolerance[capillaryRise]=1e-6
 # The same with the angle varying in time (45 to 60 degrees over the run)
 # and with the velocity-dependent dynamic angle.
 c="$WORK/capillaryRiseTimeVarying"
