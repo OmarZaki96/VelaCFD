@@ -104,7 +104,7 @@ jobs:
       - name: Build
         run: |
           cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
-          cmake --build build -j
+          cmake --build build -j 4
       - name: Compatibility checks
         run: |
           source /usr/share/openfoam/etc/bashrc || true
