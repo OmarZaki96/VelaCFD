@@ -237,6 +237,13 @@ needs `applyPointLocation false;` (v1912's default, `true`, reads a
 `solidBodyDisplacementLaplacianCoeffs`, as for `solidBody`): the points are
 the initial points moved by the solid body plus the displacement.
 
+`dynamicFvMesh dynamicMultiMotionSolverFvMesh` runs one motion solver per
+cellZone (entries of `dynamicMultiMotionSolverFvMeshCoeffs`, each with
+`solver`, `cellZone` and the solver's coefficients); each moves the points
+of its zone's cells, in order, so a point in two zones takes the later
+solver's position. A `libs ("libfvMotionSolvers.so")` entry in controlDict
+(which v1912 needs to find the Laplacian solvers there) is accepted.
+
 Diffusivities: `uniform`, `directional (dx dy dz)` and
 `inverseDistance (patches)`, one over the meshWave distance to the listed
 patches (exact near the patches, interpolated linearly to the faces; the
@@ -840,6 +847,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | movingChannelSolidBody | the deforming channel turned about its centre at 5 rad/s by `solidBodyDisplacementLaplacian` while its top wall comes down, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
+| movingChannelMulti | the deforming channel as two cellZones under `dynamicMultiMotionSolverFvMesh`: displacementLaplacian on the left, a translating solid body on the right, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |

@@ -341,7 +341,8 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
         d.readIfPresent("dynamicFvMesh", type);
         // OpenFOAM.org 10+: "mover", "topoChanger", "distributor".
         const bool orgMotion = d.found("mover") || d.found("topoChanger") || d.found("distributor");
-        const bool supported = (movingMesh && type == "dynamicMotionSolverFvMesh") ||
+        const bool motionType = type == "dynamicMotionSolverFvMesh" || type == "dynamicMultiMotionSolverFvMesh";
+        const bool supported = (movingMesh && motionType) ||
                                (refiningMesh && type == "dynamicRefineFvMesh");
         if (orgMotion || (type != "staticFvMesh" && !supported))
             refuse("dynamicMesh",
@@ -349,7 +350,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
                        (orgMotion ? std::string("mover/topoChanger") : type) + "); " +
                        (type == "dynamicRefineFvMesh"
                             ? std::string("only pimpleFoam and interFoam refine meshes so far")
-                        : movingMesh || type != "dynamicMotionSolverFvMesh"
+                        : movingMesh || !motionType
                             ? std::string("this kind of dynamic mesh is not supported yet")
                             : std::string("only pimpleFoam, interFoam and rhoPimpleFoam move meshes so far")));
     }
@@ -389,7 +390,7 @@ void checkCaseSupport(const std::string& caseDir, const Dictionary& control, boo
             std::string lib = t.text;
             if (lib.rfind("lib", 0) == 0) lib = lib.substr(3);
             if (lib.size() > 3 && lib.compare(lib.size() - 3, 3, ".so") == 0) lib.resize(lib.size() - 3);
-            if (lib != "thermalBaffleModels") allKnown = false;
+            if (lib != "thermalBaffleModels" && lib != "fvMotionSolvers") allKnown = false;
         }
         if (allKnown)
             e->markUsed();

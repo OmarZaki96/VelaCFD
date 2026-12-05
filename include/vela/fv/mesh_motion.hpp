@@ -70,10 +70,21 @@ public:
     // A one-line description for the log.
     const std::string& description() const { return description_; }
 
+    // dynamicMultiMotionSolverFvMesh: the motions, in order, each applied
+    // to the points of its cellZone (zonePoints()).
+    bool multi() const { return !parts_.empty(); }
+    const std::vector<std::unique_ptr<MeshMotion>>& parts() const { return parts_; }
+    const std::vector<label>& zonePoints() const { return zonePoints_; }
+
     ~MeshMotion();
 
 private:
     MeshMotion();
+    // Reads one motion solver (dynamicMeshDict, or an entry of
+    // dynamicMultiMotionSolverFvMeshCoeffs).
+    void parse(const io::Dictionary& dict, const PolyMesh& mesh, const io::MeshExtras& extras);
+    std::vector<std::unique_ptr<MeshMotion>> parts_;
+    std::vector<label> zonePoints_;
     std::unique_ptr<io::Dictionary> dict_;
     std::vector<Vec3> points0_;
     std::vector<label> moving_;  // the moving points

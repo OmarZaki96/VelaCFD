@@ -417,6 +417,9 @@ protected:
     // ---- moving mesh (see the public methods) ----
     std::unique_ptr<fv::MeshMotion> motion_;
     std::unique_ptr<LaplacianMotion> laplacianMotion_;  // Laplacian motion solvers
+    // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
+    // for a solid body).
+    std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
     std::unique_ptr<PolyMesh> movedMesh_;               // the mesh at the current points
     std::vector<Vec3> meshPoints0_;                     // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split

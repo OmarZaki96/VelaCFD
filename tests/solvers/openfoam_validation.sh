@@ -1210,6 +1210,39 @@ solidBodyDisplacementLaplacianCoeffs
 EOF2
 cases+=("movingChannelSolidBody pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
 tolerance[movingChannelSolidBody]=1e-9
+# movingChannelMulti: dynamicMultiMotionSolverFvMesh with two cellZones,
+# the left half moved by displacementLaplacian (the top wall coming down),
+# the right half translated down as a solid body; the points shared by both
+# zones take the later solver's position. (v1912 loads the Laplacian
+# solvers only through controlDict libs here.)
+c=$WORK/movingChannelMulti
+cp -r "$WORK/movingChannelLaminar" "$c"
+cat > "$c/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name leftC; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.5 1 1); }
+ { name left; type cellZoneSet; action new; source setToCellZone; set leftC; }
+ { name rightC; type cellSet; action new; source boxToCell; box (0.5 -1 -1) (2 1 1); }
+ { name right; type cellZoneSet; action new; source setToCellZone; set rightC; }
+);
+EOF2
+(cd "$c" && topoSet > log.topoSet 2>&1)
+echo 'libs ("libfvMotionSolvers.so");' >> "$c/system/controlDict"
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMultiMotionSolverFvMesh;
+dynamicMultiMotionSolverFvMeshCoeffs
+{
+    a { solver displacementLaplacian; cellZone left; displacementLaplacianCoeffs { diffusivity uniform; } }
+    b
+    {
+        solver solidBody; cellZone right;
+        solidBodyCoeffs { solidBodyMotionFunction linearMotion; linearMotionCoeffs { velocity (0 -0.05 0); } }
+    }
+}
+EOF2
+cases+=("movingChannelMulti pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingChannelMulti]=1e-9
 # Laplacian mesh motion through cyclic patches: the channel made periodic
 # in x, with only a section of the top wall (0.25 < x < 0.5) moving down and
 # an outlet in the bottom wall (0.5 < x < 1). The points on the cyclic
