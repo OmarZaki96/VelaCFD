@@ -616,6 +616,28 @@ std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh) {
     return w;
 }
 
+AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& g, label patchIndex) {
+    const Patch& p = mesh.patches[static_cast<std::size_t>(patchIndex)];
+    const auto it = std::find_if(mesh.patches.begin(), mesh.patches.end(),
+                                 [&](const Patch& q) { return q.name == p.coupling.neighbourPatch; });
+    if (it == mesh.patches.end())
+        throw std::runtime_error("patch " + p.name + ": neighbourPatch '" + p.coupling.neighbourPatch + "' not found");
+    const Patch& nb = *it;
+    bool isIdentity = true;
+    const Tensor R = forwardTransform(mesh, g, p, nb, isIdentity);
+    const AmiWeights w = amiWeights(mesh, g, p, nb, pointMap(g, p, nb, R, isIdentity));
+    AmiFaceStats st;
+    for (label i = 0; i < p.size; ++i) {
+        st.weightSum.push_back(double(w.coverage[i]));
+        st.nNeighbours.push_back(w.offsets[i + 1] - w.offsets[i]);
+    }
+    return st;
+}
+
+double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n) {
+    return overlapArea(a, b, o, n);
+}
+
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {

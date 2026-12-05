@@ -616,6 +616,93 @@ for scheme in Euler backward; do
     fi
 done
 
+# --- cavity systemCall: commands at each execute and write and at the end,
+# in the order of the function objects (v1912 runs none for root: then
+# neither file is written).
+c="$WORK/cavitySystemCall"
+newCase "$WORK/cavity" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+setFunctions "$c" '    sc { type systemCall; libs ("libutilityFunctionObjects.so"); executeCalls ("echo exec >> calls.txt" "exit 3"); writeCalls ("echo write >> calls.txt"); endCalls ("echo end >> calls.txt"); writeControl timeStep; writeInterval 2; }
+    sc2 { type systemCall; libs ("libutilityFunctionObjects.so"); writeCalls ("echo write2 >> calls.txt"); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavitySystemCall: pimpleFoam failed"; exit 1; }
+echo "== cavity systemCall"
+if (cd "${c}_vela" && "$BUILD/vela" -strict -case . > log.vela 2>&1); then
+    if [ -f "$c/calls.txt" ] || [ -f "${c}_vela/calls.txt" ]; then
+        if cmp -s "$c/calls.txt" "${c}_vela/calls.txt"; then echo "  calls.txt: OK"; else
+            echo "  calls.txt differs  FAILED"; fail=1; fi
+    else
+        echo "  no calls (run as root, as v1912): OK"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- cavity mapFields: p and U mapped (faceAreaWeightAMI on the patches)
+# onto two other meshes of the cavity: cellVolumeWeight onto a coarse mesh
+# of four skewed blocks, correctedCellVolumeWeight (gradient extrapolation
+# to the overlap centroids) onto a finer graded mesh with two cells in z,
+# and with consistent no onto the skewed mesh with renamed patches (lid from
+# movingWall by patchMap; walls a cutting patch: the values of its cells). The mapped
+# fields are written at write times to <time>/<region>/ (v1912 needs
+# system/<region>/fvSchemes and fvSolution).
+c="$WORK/cavityMapFields"
+newCase "$WORK/cavity" "$c"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 2 "$c/system/controlDict"
+mkdir -p "$c/system/skewed" "$c/system/graded" "$c/system/renamed"
+cat > "$c/system/skewed/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices
+(
+ (0 0 0) (0.45 0 0) (1 0 0)
+ (0 0.6 0) (0.3 0.7 0) (1 0.4 0)
+ (0 1 0) (0.6 1 0) (1 1 0)
+ (0 0 0.1) (0.45 0 0.1) (1 0 0.1)
+ (0 0.6 0.1) (0.3 0.7 0.1) (1 0.4 0.1)
+ (0 1 0.1) (0.6 1 0.1) (1 1 0.1)
+);
+blocks
+(
+ hex (0 1 4 3 9 10 13 12) (7 9 1) simpleGrading (1 1 1)
+ hex (1 2 5 4 10 11 14 13) (11 9 1) simpleGrading (1 1 1)
+ hex (3 4 7 6 12 13 16 15) (7 6 1) simpleGrading (1 1 1)
+ hex (4 5 8 7 13 14 17 16) (11 6 1) simpleGrading (1 1 1)
+);
+boundary
+(
+ movingWall { type wall; faces ((6 15 16 7) (7 16 17 8)); }
+ fixedWalls { type wall; faces ((0 9 12 3) (3 12 15 6) (2 5 14 11) (5 8 17 14) (0 1 10 9) (1 2 11 10)); }
+ frontAndBack { type empty; faces ((0 3 4 1) (1 4 5 2) (3 6 7 4) (4 7 8 5) (9 10 13 12) (10 11 14 13) (12 13 16 15) (13 14 17 16)); }
+);
+EOF
+sed 's/(20 20 1) simpleGrading (1 1 1)/(31 23 2) simpleGrading (3 0.5 1)/' "$c/system/blockMeshDict" > "$c/system/graded/blockMeshDict"
+sed 's/movingWall {/lid {/; s/fixedWalls {/walls {/' "$c/system/skewed/blockMeshDict" > "$c/system/renamed/blockMeshDict"
+for r in skewed graded renamed; do
+    cp "$c/system/fvSchemes" "$c/system/fvSolution" "$c/system/$r/"
+    (cd "$c" && blockMesh -region $r > log.blockMesh.$r 2>&1) || { echo "cavityMapFields: blockMesh -region $r failed"; exit 1; }
+done
+setFunctions "$c" '    mf1 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion skewed; mapMethod cellVolumeWeight; consistent yes; fields (p U missing); }
+    mf2 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion graded; mapMethod correctedCellVolumeWeight; consistent yes; fields (U p); writeControl writeTime; }
+    mf3 { type mapFields; libs ("libfieldFunctionObjects.so"); mapRegion renamed; mapMethod cellVolumeWeight; consistent no; patchMap (movingWall lid); cuttingPatches (walls); fields (p U); }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityMapFields: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== cavity mapFields"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    for t in 0.01 0.02; do
+        for r in skewed graded; do
+            python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t/$r" "$c/$t/$r" 1e-9 p U || fail=1
+            python3 "$HERE/compare_patch_values.py" "${c}_vela/$t/$r" "$c/$t/$r" 1e-9 p movingWall fixedWalls || fail=1
+        done
+        python3 "$HERE/../solvers/compare_fields.py" "${c}_vela/$t/renamed" "$c/$t/renamed" 1e-9 p U || fail=1
+        python3 "$HERE/compare_patch_values.py" "${c}_vela/$t/renamed" "$c/$t/renamed" 1e-9 p lid walls || fail=1
+    done
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
 # not round).
@@ -1060,8 +1147,88 @@ PY
     else
         echo "  must-fail control: detected (as required)"
     fi
+    # thermoCoupleProbes: bead temperatures heated by convection (Whitaker
+    # sphere correlation) and by a radiation field G read with readFields.
+    # It executes every third step and writes every second, so the bead is
+    # heated over one time step only in steps where it executes or writes.
+    # Tight RKCK45 tolerances (OpenFOAM's error is then below 1e-9), then a
+    # restart from 0.001 that reads the bead temperatures OpenFOAM stored in
+    # uniform/functionObjects/functionObjectProperties.
+    c="$WORK/rhoCavityThermoCouple"
+    newCase "$WORK/rhoCavity_h" "$c"
+    rm -rf "$c"/0.0* "$c/postProcessing"
+    fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+    fd -entry endTime -set 0.002 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.001 "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+    fd -entry startFrom -set latestTime "$c/system/controlDict"
+    printf '%s\n' 'FoamFile { version 2.0; format ascii; class volScalarField; object G; }' \
+        'dimensions [1 0 -3 0 0 0 0];' 'internalField uniform 1000;' \
+        'boundaryField { movingWall { type zeroGradient; } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }' \
+        > "$c/0/G"
+    setFunctions "$c" '
+    rf { type readFields; libs ("libfieldFunctionObjects.so"); fields (G); }
+    tcprobes
+    {
+        type thermoCoupleProbes; libs ("libutilityFunctionObjects.so");
+        probeLocations ((0.05 0.05 0.005) (0.02 0.08 0.005) (0.05 0.095 0.005) (0.003 0.003 0.005));
+        fields (T); radiationField G; rho 1000; Cp 100; d 0.001; epsilon 0.8;
+        solver RKCK45; absTol 1e-12; relTol 1e-12;
+        executeControl timeStep; executeInterval 3; writeControl timeStep; writeInterval 2;
+    }'
+    v="${c}_vela"
+    rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+    sed -i 's/Cp 100;/Cp 100.1;/' "${v}_control/system/controlDict"
+    (cd "$c" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCouple: rhoPimpleFoam failed"; tail "$c/log.rhoPimpleFoam"; exit 1; }
+    # The restart: OpenFOAM's fields and bead state at 0.001.
+    r="$WORK/rhoCavityThermoCoupleRestart"
+    rm -rf "$r" "${r}_vela" && mkdir "$r" && cp -r "$c"/{0,0.001,constant,system} "$r/" && cp "$c/0/G" "$r/0.001/"
+    cp -r "$r" "${r}_vela"
+    (cd "$r" && of rhoPimpleFoam > log.rhoPimpleFoam 2>&1) ||
+        { echo "rhoCavityThermoCoupleRestart: rhoPimpleFoam failed"; tail "$r/log.rhoPimpleFoam"; exit 1; }
+    echo "== rhoCavityThermoCouple (vela -strict as rhoPimpleFoam): thermoCoupleProbes, run and restart"
+    for pair in "$v:$c" "${r}_vela:$r"; do
+        a=${pair%%:*} b=${pair#*:}
+        if "$BUILD/vela" -strict -case "$a" > "$a/log.vela" 2>&1; then
+            python3 "$HERE/compare_postprocessing.py" "$a" "$b" 1e-9 || fail=1
+            cmp "$a/0.002/uniform/functionObjects/functionObjectProperties" \
+                "$b/0.002/uniform/functionObjects/functionObjectProperties" >/dev/null ||
+                [ "$(grep Tc "$a/0.002/uniform/functionObjects/functionObjectProperties")" = \
+                    "$(grep Tc "$b/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+                { echo "  $(basename "$a"): stored bead temperatures differ at 0.002"; fail=1; }
+        else
+            echo "  vela failed"; tail "$a/log.vela"; fail=1
+        fi
+    done
+    # Must-fail control: the bead Cp x 1.001.
+    if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
+        python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-9 > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change in the bead Cp"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
 else
     echo "== compressible cavity skipped (no rhoPimpleFoam)"
+fi
+
+# --- AMIWeights on the pipeCyclic tutorial (cyclicAMI, refined so that the
+# faces overlap up to several neighbours): weight sums and neighbour counts
+# per side. The counts are exact; the weight sums agree to about 1e-7 (v1912's
+# own sums exceed 1 by up to 7e-7 from its face-intersection round-off).
+source "$HERE/../solvers/cyclic_cases.sh"
+c="$WORK/pipeAMIWeights"
+pipeCase "$c" cyclicAMI refine
+fd -entry endTime -set 2 "$c/system/controlDict"
+setFunctions "$c" '    aw { type AMIWeights; libs ("libfieldFunctionObjects.so"); writeFields no; }'
+rm -rf "${c}_vela" && cp -r "$c" "${c}_vela"
+(cd "$c" && of simpleFoam > log.simpleFoam 2>&1) || { echo "pipeAMIWeights: simpleFoam failed"; tail "$c/log.simpleFoam"; exit 1; }
+echo "== pipe AMIWeights"
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
