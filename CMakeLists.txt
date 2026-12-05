@@ -95,6 +95,7 @@ set(VELA_CUDA_SOURCES
   src/linalg/krylov.cpp
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
+  src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp

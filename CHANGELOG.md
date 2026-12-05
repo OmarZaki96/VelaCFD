@@ -571,6 +571,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Decomposed GPU runs gather linear systems of at most 100000 cells over
+  all processes (`VELA_GATHER_SOLVE_CELLS`; CPU runs only when it is set)
+  and solve them on every process as in a serial run, instead of
+  exchanging halos and reducing over the processes at every iteration, so
+  small cases no longer slow down on several GPUs.
 - Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
   that exchange through NCCL; queued launches are flushed before every
   exchange.
@@ -702,7 +707,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
   the front and the back plane: the points are held in the plane of their
   own faces (the patch's mean normal was zero and the points became NaN).
-
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
