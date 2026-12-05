@@ -25,6 +25,7 @@
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/lagrangian.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -84,7 +85,8 @@ enum class Kind {
     potential,
     boundary,
     laplacian,
-    financial
+    financial,
+    icoUncoupledKinematicParcel
 };
 
 struct Application {
@@ -118,6 +120,8 @@ const std::vector<Application> applications = {
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
+    {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
+     "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
@@ -334,6 +338,9 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:
                 return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
+            case Kind::icoUncoupledKinematicParcel:
+                if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

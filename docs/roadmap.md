@@ -141,6 +141,17 @@ case-setup utilities that cases commonly call (`setFields` is done).
 - `sonicLiquidFoam` cases (compressible liquid): done, validated on the
   decompressionTank tutorial.
 
+## Lagrangian particles
+
+- GPU barycentric particle tracking and `icoUncoupledKinematicParcelFoam`
+  cases (kinematic cloud: manual injection, sphere drag, gravity, wall
+  rebound, stick and escape, restarts): done, without collisions;
+  validated parcel by parcel on the hopper tutorial (see
+  [lagrangian.md](lagrangian.md)).
+- Next: the pair collision model (`pairCollision`, the hopper tutorials as
+  they are), then `DPMFoam` and `MPPICFoam` (statistical validation where
+  random numbers differ), then `sprayFoam` after the reacting solvers.
+
 ## Release cadence
 
 A minor release is cut when a meaningful batch of work has landed on

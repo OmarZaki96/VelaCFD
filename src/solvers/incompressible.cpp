@@ -1355,6 +1355,7 @@ void IncompressibleSolver::writeFields() {
     writeMovedPoints();
     writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
+    writeExtraFiles(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();
     writeSeconds_ += std::chrono::duration<double>(t1 - t0).count();

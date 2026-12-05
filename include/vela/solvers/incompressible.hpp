@@ -392,6 +392,9 @@ protected:
     virtual const fv::volScalarField* findExtraScalarField(const std::string& /*name*/) const { return nullptr; }
     // Further fields written at write times.
     virtual void extraWriteData(std::vector<io::FieldData>& /*data*/) const {}
+    // Further files written into the time directory at write times
+    // (lagrangian clouds).
+    virtual void writeExtraFiles(const std::string& /*timeDir*/) const {}
     virtual const thermo::FluidThermo* fluidThermo() const { return nullptr; }
     // -postProcess: reads the solver's other fields of time `t` (after p, U,
     // phi and the turbulence fields).

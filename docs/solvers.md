@@ -31,6 +31,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
+| `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | a kinematic particle cloud carried by a frozen `U`; see [lagrangian.md](lagrangian.md) | none |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
 | `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
@@ -65,7 +66,8 @@ algorithm ([multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases)),
 `multiphaseEulerFoam` with the N-phase Euler-Euler solver
 ([multiphase.md](multiphase.md#multiphaseeulerfoam-cases)), the buoyant
 and Boussinesq applications with the buoyant solvers
-([heat-transfer.md](heat-transfer.md)), and `chtMultiRegionSimpleFoam` and
+([heat-transfer.md](heat-transfer.md)), `icoUncoupledKinematicParcelFoam` with the
+particle tracking ([lagrangian.md](lagrangian.md)), and `chtMultiRegionSimpleFoam` and
 `chtMultiRegionFoam` with the multi-region solvers
 ([multi-region.md](multi-region.md)). Other applications stop with
 `unsupported [application]` and the release they are planned for. `vela

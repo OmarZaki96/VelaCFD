@@ -148,6 +148,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/sonic_liquid_validation.sh build "$RUNNER_TEMP/sonicLiquid"
+      - name: Lagrangian particle tracking validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/kinematic_validation.sh build "$RUNNER_TEMP/lagrangian"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

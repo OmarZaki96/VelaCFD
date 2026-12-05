@@ -166,6 +166,10 @@ set(VELA_CUDA_SOURCES
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
+  src/lagrangian/track_mesh.cpp
+  src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/point_interpolation.cpp
+  src/solvers/lagrangian.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
@@ -271,7 +275,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaInter velaRhoCentral
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)
