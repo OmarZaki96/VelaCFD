@@ -97,8 +97,9 @@ its source.
   capillaryRise on 3 and 4 processes, ~2e-8 from OpenFOAM and ~1e-11 from
   VelaCFD's serial run).
 - **Moving meshes** (`constant/dynamicMeshDict` with
-  `dynamicMotionSolverFvMesh`: `solidBody` and the Laplacian solvers,
-  see solvers.md), as interFoam does it: the mesh moves at the
+  `dynamicMotionSolverFvMesh`: `solidBody`, the Laplacian solvers and
+  `sixDoFRigidBodyMotion` with `rho rho;`, see solvers.md), as interFoam
+  does it: the mesh moves at the
   first outer corrector (every one with `moveMeshOuterCorrectors`), `gh` and
   `ghf` follow the cell and face centres, and with `correctPhi` (on by
   default) the flux is rebuilt from `Uf` and corrected with the stored
@@ -162,6 +163,7 @@ variants of it, and the capillaryRise tutorial:
 | damBreakStretched | displacementLaplacian: open tank without the obstacle, right wall moving out at 0.2 m/s | 0.05 | ~1.4e-8 |
 | damBreakStretchedRAS | the same with the RAS tutorial's kEpsilon | 0.05 | ~1e-8 |
 | sloshingTank2D | tutorial: solidBody SDA, 3 alpha sub-cycles, correctPhi off (with the v1912 reconstruct defect emulated) | 0.5 | ~1e-11 |
+| floatingObject | RAS tutorial (kEpsilon): a box floating under `sixDoFRigidBodyMotion` (Newmark, line and axis constraints, 3 outer correctors with `moveMeshOuterCorrectors`), Euler ddt, closed at the top (with the open atmosphere the moving mesh's round-off flux switches `totalPressure` between inflow and outflow differently in the two codes); v1912 reconstruct defect emulated (`=3d`) | 0.1 | ~5e-9 (body state ~1e-11) |
 | testTubeMixer | tutorial (3-D): multiMotion of rotatingMotion and oscillatingRotatingMotion; the stirred flow amplifies round-off, so 43 steps | 0.02 | ~3e-10 |
 | capillaryRise | contact angle 45 degrees with gradient limit, explicit MULES, 2 sub-cycles, adjustable time step (275 steps) | 0.003 | ~2e-12 |
 | capillaryRiseTimeVarying | timeVaryingAlphaContactAngle, 45 to 60 degrees from t = 0.0005 to 0.0025 | 0.003 | ~2e-12 |
@@ -195,7 +197,11 @@ a 4x4 sheared box matches v1912 to 2e-15 and the sliding-lid damBreak
 diverges the same way. Vela's exact reconstruct stays stable on it.
 Whether the defect hits the odd or the even cells depends on the build's
 memory alignment (`=even` for the sloshingTank2D tutorial), so the tutorial
-gates try both and print the one that matches.
+gates try both and print the one that matches. On the three-dimensional
+floatingObject mesh the build shows a third pattern, `=3d`: y uses the
+updated x in odd cells, z uses the updated x in odd cells and the updated x
+and y in even cells (found by trying each combination; it brings U from
+4e-4 to 1e-8).
 
 ## compressibleInterFoam cases
 

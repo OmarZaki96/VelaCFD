@@ -284,6 +284,53 @@ every copy of a point, on any process and either side of the cyclic, takes
 one value. Rotational cyclics and cyclicAMI are still refused with the
 Laplacian solvers.
 
+### Rigid bodies moved by the flow (sixDoFRigidBodyMotion)
+
+```
+dynamicFvMesh       dynamicMotionSolverFvMesh;
+motionSolverLibs    (sixDoFRigidBodyMotion);
+motionSolver        sixDoFRigidBodyMotion;
+sixDoFRigidBodyMotionCoeffs
+{
+    patches         (floatingObject);   // the body's surface
+    innerDistance   0.05;               // points move with the body within this distance
+    outerDistance   0.35;               // and stay put beyond this one
+    centreOfMass    (0.5 0.45 0.35);
+    mass            15;
+    momentOfInertia (0.3625 0.425 0.1625);  // principal moments about the centre of mass
+    rho             rhoInf;             // incompressible: rhoInf scales p and the viscous stress
+    rhoInf          1000;
+    accelerationRelaxation 0.7;
+    solver          { type Newmark; }   // or symplectic, CrankNicolson
+    constraints     { ... }             // line, axis
+    restraints      { ... }             // linearSpring, linearDamper, linearAxialAngularSpring,
+                                        // sphericalAngularSpring, sphericalAngularDamper
+}
+```
+
+A rigid body bounded by the listed patches moves under the fluid force and
+moment on those patches (pressure and viscous, as the `forces` function
+object integrates them, from the fields at the start of the step, the
+moment about the body's centre of rotation), its weight (`g` in the
+coefficients, else `constant/g` in the p_rgh solvers) and its restraints,
+limited by its constraints, as OpenFOAM v1912's `sixDoFRigidBodyMotion`
+does: the integrators (`Newmark` with `gamma` and `beta`, `symplectic`,
+`CrankNicolson` with `voc` and `aoc`), `accelerationRelaxation` and
+`accelerationDamping`, the body-frame angular momentum and the split
+rotation update, and each restraint were matched to round-off against
+v1912 on probe cases. The mesh points move with the body with a weight
+that is 1 within `innerDistance` of the body's patch points and falls to 0
+at `outerDistance` (a cosine of the distance), the rotation interpolated
+by quaternion slerp; points on `fixedValue` patches of `pointDisplacement`
+keep their values. With `moveMeshOuterCorrectors yes` each outer corrector
+solves the step again from its start, with the forces of the latest
+fields. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
+(and `pointDisplacement` with the fields), and a restart reads it. interFoam
+takes `rho rho;` (the mixture density; p is the static pressure). The
+`point`, `plane` and `orientation` constraints, other restraints, decomposed
+runs and the compressible solvers are refused for now. `rigidBodyMotion`
+(the `rigidBodyMeshMotion` solver) is not supported yet.
+
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for
 the Reynolds-stress wall reflection), the LES filter widths (also the van
@@ -913,6 +960,7 @@ in solver iteration paths do not hide discretisation differences:
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | movingChannelSolidBody | the deforming channel turned about its centre at 5 rad/s by `solidBodyDisplacementLaplacian` while its top wall comes down, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
 | movingChannelMulti | the deforming channel as two cellZones under `dynamicMultiMotionSolverFvMesh`: displacementLaplacian on the left, a translating solid body on the right, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
+| sixDoFNewmark, sixDoFSymplectic, sixDoFCrankNicolson, pimpleFoam (rigid body) | the floatingObject tutorial's box in a closed tank of one fluid (rhoInf 1000), `sixDoFRigidBodyMotion` with each integrator: Newmark with relaxation, damping, line and axis constraints, a spring and `moveMeshOuterCorrectors`; symplectic with all five restraints; Crank-Nicolson with an axial spring and a damper; 10 steps, and a restart from the middle time | U, p, phi, meshPhi, Uf and pointDisplacement agree to about 1e-11, the body state (`uniform/sixDoFRigidBodyMotionState`) to about 1e-12 |
 | movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
