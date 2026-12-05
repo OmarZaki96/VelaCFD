@@ -188,6 +188,13 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
             p.name = pi.name;
             p.dict = *pd;
             p.type = pd->get<std::string>("type");
+            // A generic condition on an empty patch (checkMesh -writeFields:
+            // "calculated" with "patchType empty") acts as empty.
+            if (pi.type == "empty" && pd->getOrDefault<std::string>("patchType", "") == "empty") {
+                p.type = "empty";
+                f.patches.push_back(std::move(p));
+                continue;
+            }
             if (pd->found("value")) {
                 TokenStream ts(pd->lookupStream("value"), ctx + ": boundaryField/" + pi.name + "/value");
                 readFieldValue(ts, f.nComponents, p.valueUniform, p.value);

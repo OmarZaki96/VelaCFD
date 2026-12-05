@@ -347,6 +347,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `proudmanAcousticPower`, `DESModelRegions` and `removeRegisteredObject`
   function objects, validated against OpenFOAM v1912; runTimeControl and
   abort now stop every solver.
+- `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`,
+  `streamFunction` and `vtkWrite` function objects, validated against
+  OpenFOAM v1912 (fluxSummary tables and vtkWrite files identical).
+- `setFlow` (function mode), `valueAverage`, `writeDictionary`, `Curle`,
+  `randomise`, `columnAverage` and `energyTransport` (transient, single
+  phase) function objects, validated against OpenFOAM v1912 (randomise
+  and columnAverage fields identical).
+- `ensightWrite` function object: EnSight Gold output (ascii and C binary)
+  identical to OpenFOAM v1912's on hexahedral, prismatic and polyhedral
+  meshes.
+- `regionSizeDistribution` function object: droplet size distributions
+  and liquid-core/background fields, identical to OpenFOAM v1912's output.
+- `stabilityBlendingFactor` function object (non-orthogonality, skewness,
+  face weight and cell-centre gradient criteria), identical to OpenFOAM
+  v1912's counts and indicator field. Function objects now also see the
+  fields loaded by `readFields`, and fields on empty patches written as
+  `calculated` with `patchType empty` (checkMesh `-writeFields`) are read.
 - `-postProcess -func <call>` / `-funcs <list>`: function objects named on
   the command line (`mag(U)`, `flowRatePatch(name=outlet)`,
   `patchAverage(name=inlet, fields=(p U))`, ...), validated against
@@ -431,6 +448,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
+  that exchange through NCCL; queued launches are flushed before every
+  exchange.
 - `PBiCGStab` runs as a device loop, like `PCG`: every scalar of the
   iteration stays on the device, so a solve no longer waits for the host
   at each of its five reductions per iteration (`VELA_PBICGSTAB_DEVICE=0`
@@ -544,6 +564,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pRefPoint` on a face or corner between cells (lockExchange's) picks
   the lowest-numbered of the nearest cells, as OpenFOAM's search does,
   instead of the one that rounding put nearest.
+- `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
+- `-postProcess` takes each time's index from `<time>/uniform/time` (else its
+  position in the list of times), as OpenFOAM; it counted the processed times.
 - Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
   corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
   values before re-evaluating them, as OpenFOAM does, so a mapped patch
