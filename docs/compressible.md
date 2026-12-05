@@ -50,14 +50,14 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | Entry | Supported |
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
-| `mixture` | `pureMixture` |
+| `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
-| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `highCpCoeffs`, `lowCpCoeffs`) |
 | `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (JANAF, polynomial or tabulated properties, liquidProperties,
+Anything else (polynomial or tabulated properties, liquidProperties,
 other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
@@ -121,7 +121,7 @@ or with coupled patches (`localEulerCoupled`).
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs 38 cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 39 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
 the turbulent cases also compare the model's fields, nut and alphat):

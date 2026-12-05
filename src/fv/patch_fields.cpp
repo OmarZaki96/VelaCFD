@@ -283,6 +283,12 @@ void MixedPatchField<T>::assign(const T* values, T* boundary) const {
         PatchField<T>::assign(values, boundary);
         return;
     }
+    // Never updated with a flux: OpenFOAM's valueFraction is still the
+    // constructor's 0, so the values are taken as they are.
+    if (!fluxSeen_) {
+        PatchField<T>::assign(values, boundary);
+        return;
+    }
     const label b0 = this->bstart_;
     const T* rv = refValue_.data();
     const scalar* vf = valueFraction_.data();
@@ -632,6 +638,8 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "freestreamVelocity",
             "freestreamPressure",
             "compressible::turbulentTemperatureCoupledBaffleMixed (multi-region cases)",
+            "compressible::turbulentTemperatureRadCoupledMixed (multi-region cases)",
+            "greyDiffusiveRadiationViewFactor (viewFactor radiation)",
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",
             "greyDiffusiveRadiation (fvDOM radiation)",
@@ -762,7 +770,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::outletInlet, spec);
     }
     if (t == "mixed") return std::make_unique<M>(ctx, patchi, K::mixed, spec);
-    if (t == coupledTemperatureType()) {
+    if (isCoupledTemperatureType(t)) {
         if (!regionCoupling)
             io::refuse("coupledTemperature", "patch " + p.name + ": " + t +
                                                  " couples the regions of a multi-region case "
@@ -775,6 +783,13 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
             spec.valueFraction = {scalar(1)};
         }
         return std::make_unique<M>(ctx, patchi, K::mixed, spec, t);
+    }
+    if (t == "greyDiffusiveRadiationViewFactor") {
+        // qr of the viewFactor radiation model, which sets the values.
+        if (spec.dict)
+            for (const char* k : {"emissivityMode", "emissivity", "qro"})
+                if (const io::Entry* e = spec.dict->findEntry(k)) e->markUsed();
+        return std::make_unique<M>(ctx, patchi, K::calculated, spec, t);
     }
     if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature" || t == "greyDiffusiveRadiation" ||
         t.rfind("compressible::thermalBaffle1D", 0) == 0) {

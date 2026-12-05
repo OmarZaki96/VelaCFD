@@ -6,8 +6,10 @@
 #include <stdexcept>
 
 #include "detail.hpp"
+#include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/linalg/gamg.hpp"
+#include "vela/linalg/gathered.hpp"
 #include "vela/linalg/krylov.hpp"
 #include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -120,7 +122,8 @@ std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, cons
     throw std::invalid_argument("Unknown preconditioner: " + p);
 }
 
-std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+namespace {
+std::unique_ptr<LinearSolver> makeOneSolver(const SolverControls& c) {
     const std::string& s = c.solver;
     if (s == "PCG" || s == "PPCG" || s == "PPCR") return std::make_unique<PCG>(c);
     if (s == "PBiCGStab" || s == "PBiCG") return std::make_unique<PBiCGStab>(c);
@@ -130,6 +133,15 @@ std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
         return std::make_unique<GAMGSolver>(c);
     }
     throw std::invalid_argument("Unknown linear solver: " + s);
+}
+}  // namespace
+
+std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+    // Decomposed runs: small systems are gathered and solved as in a serial
+    // run on every process (vela/linalg/gathered.hpp).
+    if (dist::active() && dist::gatherHook() && gatherSolveCells() > 0)
+        return std::make_unique<GatheredSolver>(c, makeOneSolver(c), makeOneSolver(c));
+    return makeOneSolver(c);
 }
 
 }  // namespace vela::linalg

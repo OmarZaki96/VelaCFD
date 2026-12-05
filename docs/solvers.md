@@ -10,6 +10,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaSimple` | `simpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`) | `SIMPLE` |
 | `velaPimple` | `pimpleFoam`, `pisoFoam` | transient PIMPLE; PISO with `nOuterCorrectors 1` | `PIMPLE` (or `PISO`) |
 | `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
+| `vela` | `reactingFoam` | multi-species compressible flow (janaf/sutherland mixtures, chemistry off), PIMPLE; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
@@ -37,7 +38,8 @@ solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
 `pisoFoam` with `velaPimple`'s, `icoFoam` and `nonNewtonianIcoFoam` with
 their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPimpleFoam` and
 `rhoCentralFoam` with the compressible solvers
-([compressible.md](compressible.md)), `compressibleInterFoam` with the
+([compressible.md](compressible.md)), `reactingFoam` with the
+multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` with the
 compressible two-phase solver
 ([multiphase.md](multiphase.md#compressibleinterfoam-cases)),
 `interPhaseChangeFoam` with the cavitation solver

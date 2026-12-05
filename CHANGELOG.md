@@ -9,6 +9,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- viewFactor (surface-to-surface) radiation in the buoyant solvers and CHT
+  fluid regions, from the view factors of OpenFOAM's `faceAgglomerate` and
+  `viewFactorsGen` (with v1912's row smoothing), grey walls with
+  `lookup` or `solidAbsorption` emissivities, and
+  `compressible::turbulentTemperatureRadCoupledMixed` coupled walls (`qr`,
+  `qrNbr`); `opaqueSolid` radiation in solid regions is accepted.
+  Validated against OpenFOAM v1912 on the multiRegionHeaterRadiation
+  tutorial (`qr` on the walls included).
+
+- `reactingFoam` cases with the chemistry switched off: multi-species
+  compressible flow (`hePsiThermo` with `multiComponentMixture` or
+  `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
+  equation per specie but the inert one, the multivariate convection scheme
+  `div(phi,Yi_h)` shared by the species and the energy, and reactingFoam's
+  pressure corrector (`fvm::ddt(psi, p)`, `flux(rho*HbyA)`). Laminar, RAS and
+  LES. Validated against OpenFOAM v1912 on counterFlowFlame2D (upwind
+  species to 1e-8 with adjustTimeStep, limitedLinear to 1e-5).
+  Finite-rate chemistry is refused by name until it lands.
+
+- Anisotropic solids in multi-region cases (`heSolidThermo` with transport
+  `constAnIso`, `kappa` along the axes of a cartesian `coordinateSystem`):
+  tensor diffusion in the solid's energy equation, `|kappa|` in the coupled
+  condition and `maxDi`, as v1912. Validated against OpenFOAM v1912 (steady,
+  adaptive transient and decomposed) in `tests/cht/cht_validation.sh`.
 - `compressible::thermalBaffle1D<hConstSolidThermoPhysics>` temperature
   baffles (thin conducting sheets with a heat flux `qs`) in the compressible
   and buoyant solvers and CHT fluid regions; `libs (thermalBaffleModels)` is
@@ -566,6 +590,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Decomposed GPU runs gather linear systems of at most 100000 cells over
+  all processes (`VELA_GATHER_SOLVE_CELLS`; CPU runs only when it is set)
+  and solve them on every process as in a serial run, instead of
+  exchanging halos and reducing over the processes at every iteration, so
+  small cases no longer slow down on several GPUs.
 - Automatic launch graphs (`VELA_AUTO_GRAPH`) also run in decomposed GPU runs
   that exchange through NCCL; queued launches are flushed before every
   exchange.
@@ -676,9 +705,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - GPU reductions combine their per-block partial sums in parallel (one
   thread did it, ~200 us per million-cell sum): 11% faster per iteration
   at 1M cells.
+- Moving meshes: GAMG solvers of the same mesh share one agglomeration (p
+  and pcorr), as OpenFOAM keeps one per mesh, and a mesh move that keeps the
+  coupled faces reuses the face addressing instead of uploading it again.
+  The moved mesh's face geometry and swept volumes are computed on all CPU
+  cores (GPU builds too). mixerVesselAMI2D at 110k cells: 0.48 -> 0.36 s
+  per step on the CPU. Bit-identical.
+- `compressibleInterFoam` builds its pressure face mask once instead of in
+  every corrector. Bit-identical.
 
 ### Fixed
 
+- `pressureInletOutletVelocity` now re-reads the flux sign at every
+  boundary update, as OpenFOAM (whose update evaluates the patch and so
+  clears its updated flag). Before, the inflow mask set when the momentum
+  equation was assembled was kept until the next assembly, so a face whose
+  flux turned to inflow in one pressure corrector kept zero gradient in the
+  next (and `totalPressure` saw that velocity).
 - Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
   `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
   read unset wall values in their first evaluation; they now start from
@@ -697,7 +740,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
   the front and the back plane: the points are held in the plane of their
   own faces (the patch's mean normal was zero and the points became NaN).
-
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its
   position in the list of times), as OpenFOAM; it counted the processed times.
