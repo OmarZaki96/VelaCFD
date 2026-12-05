@@ -199,6 +199,17 @@ sed -i '/^    inlet$/,/^    }$/{s/nearestCell;/nearestPatchFace;/;s/samplePatch 
     "$c5f/constant/polyMesh/boundary"
 grep -q "nearestPatchFace" "$c5f/constant/polyMesh/boundary" || { echo "pitzDailyMappedPatchFace: boundary edit failed"; exit 1; }
 cases+=("pitzDailyMappedPatchFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
+# sampleMode nearestFace (as in tests/solvers): outlet and internal faces of
+# processor9; the other ranks' nearest faces lose on distance.
+c5n="$WORK/pitzDailyMappedFace"
+newCase "$c5" "$c5n"
+offs=$(for i in $(seq 0 29); do
+    if [ $(((i / 3) % 2)) -eq 0 ]; then printf '(0.3599 -0.0043 0) '; else printf '(0.3580 -0.0043 0) '; fi
+done)
+sed -i "/^    inlet\$/,/^    }\$/{s/nearestCell;/nearestFace;/;s/samplePatch .*;/samplePatch     none;/;/offsetMode/d;s/^\( *\)offset \+(.*);/\1offsetMode      nonuniform;\n\1offsets         List<vector> 30($offs);/}" \
+    "$c5n/constant/polyMesh/boundary"
+grep -q "nearestFace;" "$c5n/constant/polyMesh/boundary" || { echo "pitzDailyMappedFace: boundary edit failed"; exit 1; }
+cases+=("pitzDailyMappedFace pisoFoam 0.0002 10_1_1 10 U p phi nut k")
 
 # The pipeCyclic tutorial with its rotational cyclicAMI sides, the cells next
 # to part of side1 refined (non-matching faces), cut so that the two halves of

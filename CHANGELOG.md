@@ -41,6 +41,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   nearest face of `samplePatch`, also across processors. Validated against
   OpenFOAM v1912 on pitzDailyMapped with the inlet sampling the outlet
   (serial and on 10 processors).
+- `sampleMode nearestFace` for mapped patches: the nearest face of the
+  cell with the nearest centre, sampling a patch face's boundary value or
+  zero on an internal face, as OpenFOAM does. Validated against OpenFOAM
+  v1912 on pitzDailyMapped with nonuniform offsets (serial and on 10
+  processors).
 - `cyclicPeriodicAMI` patches: an AMI pair whose neighbour side is repeated
   by the translation of a `periodicPatch` cyclic until every face is
   covered. Validated against OpenFOAM v1912 on oscillatingInletPeriodicAMI2D
@@ -426,6 +431,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `PBiCGStab` runs as a device loop, like `PCG`: every scalar of the
+  iteration stays on the device, so a solve no longer waits for the host
+  at each of its five reductions per iteration (`VELA_PBICGSTAB_DEVICE=0`
+  restores the host loop). Same results. Used by the U, h/e, k and epsilon
+  equations of most compressible and buoyant tutorials.
 - multiphaseInterFoam: the alpha equation no longer waits for the device
   (phase-fraction statistics are reduced on the device and printed once
   per time step, the phic limit stays on the device) and no longer
@@ -534,6 +544,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `pRefPoint` on a face or corner between cells (lockExchange's) picks
   the lowest-numbered of the nearest cells, as OpenFOAM's search does,
   instead of the one that rounding put nearest.
+- Compressible solvers (`rhoSimpleFoam`, `rhoPimpleFoam`): the momentum
+  corrector now assigns `HbyA - rAU grad(p)` to U's assignable boundary
+  values before re-evaluating them, as OpenFOAM does, so a mapped patch
+  sampling a later patch sees the same values (validated on a mapped
+  laminar channel).
+- Mapped patches in decomposed cases: `offsets` written by decomposePar as
+  `nonuniform List<vector>` (or `nonuniform 0()`) are now read.
 - The incompressible momentum corrector now assigns `HbyA - rAU grad(p)` to
   the boundary values of U's assignable patches before re-evaluating them,
   as OpenFOAM's `U = HbyA - rAU*fvc::grad(p)` (with the blending of
