@@ -55,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Mesh-motion diffusivities `inverseVolume`, `quadratic` and `exponential`
   (around any other diffusivity), validated against OpenFOAM v1912 on
   movingCone (to 5e-9).
+- Every turbulence model on moving meshes: the wall distances, the LES
+  filter widths and the simple LES filter follow the mesh, and divU uses
+  the absolute flux (dynamicKEqn too). Validated against OpenFOAM v1912 on
+  a deforming channel with 25 RAS, LES and DES models (to 1e-8).
 - Solid-body moving meshes in decomposed (multi-process, multi-GPU)
   `pimpleFoam` runs: processor patches and split `cyclicAMI` weights are
   rebuilt after each move. Validated against OpenFOAM v1912's decomposed
@@ -614,6 +618,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   at 1M cells.
 
 ### Fixed
+
+- `displacementLaplacian` on planar 2-D meshes whose empty patch holds both
+  the front and the back plane: the points are held in the plane of their
+  own faces (the patch's mean normal was zero and the points became NaN).
 
 - `volFieldValue` without `regionType` now uses all cells, as OpenFOAM.
 - `-postProcess` takes each time's index from `<time>/uniform/time` (else its

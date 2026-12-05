@@ -377,6 +377,7 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
                                    const std::string& model)
     : EddyViscosity(mc), model_(model) {
     const io::Dictionary& les = props.dict.subDict("LES");
+    les_ = les;
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     kMin_ = coeff(les, "kMin", kMin_);
     delta_.assign(lesDelta(mc, les, model));
@@ -387,6 +388,12 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
 }
 
 LESEddyViscosity::~LESEddyViscosity() = default;
+
+void LESEddyViscosity::meshMoved() {
+    EddyViscosity::meshMoved();
+    delta_.assign(lesDelta(mc_, les_, model_));
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, model_);
+}
 
 void LESEddyViscosity::correctDelta() {
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0) {

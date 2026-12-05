@@ -1087,6 +1087,150 @@ fd -entry writeInterval -set 20 "$c/system/controlDict"
 fd -entry writeFormat -set ascii "$c/system/controlDict"
 cases+=("movingCone pimpleFoam velaPimple 0.0001 U p phi meshPhi cellMotionUx pointMotionUx")
 tolerance[movingCone]=1e-8
+# Every turbulence model on a moving (deforming) mesh: a 2-D channel
+# (inlet 1 m/s, nu 1e-4) whose top wall moves down at 0.05 m/s, the points
+# moved by displacementLaplacian, with uniform turbulence start fields
+# (tests/solvers/turbulence_fields.py: wall conditions on both walls),
+# upwind transport, 20 steps. The wall distances, the LES filter widths and
+# the LES filter follow the moved points; divU uses the absolute flux.
+# (The movingCone tutorial is no base for this: the unresolved flow around
+# its tip makes k grow without bound within a few steps, in OpenFOAM too.)
+deformingChannel() {  # dst
+    local c=$1
+    rm -rf "$c" && mkdir -p "$c/system" "$c/constant" "$c/0"
+    cat > "$c/system/blockMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 0.1 0) (0 0.1 0) (0 0 0.01) (1 0 0.01) (1 0.1 0.01) (0 0.1 0.01));
+blocks (hex (0 1 2 3 4 5 6 7) (40 16 1) simpleGrading (1 1 1));
+boundary
+(
+    inlet { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    bottom { type wall; faces ((0 1 5 4)); }
+    top { type wall; faces ((3 7 6 2)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF2
+    cat > "$c/system/controlDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.02; deltaT 0.001;
+writeControl timeStep; writeInterval 20; writeFormat ascii; writePrecision 12; timeFormat general; timePrecision 6;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(p|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U(|Final)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "cellDisplacement(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { correctPhi yes; nOuterCorrectors 2; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF2
+    cat > "$c/constant/transportProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+transportModel Newtonian;
+nu [0 2 -1 0 0 0 0] 1e-4;
+EOF2
+    cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh; motionSolverLibs (fvMotionSolvers);
+motionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }
+EOF2
+    cat > "$c/0/U" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0]; internalField uniform (1 0 0);
+boundaryField { inlet { type fixedValue; value uniform (1 0 0); } outlet { type zeroGradient; }
+ bottom { type noSlip; } top { type movingWallVelocity; value uniform (0 0 0); } frontAndBack { type empty; } }
+EOF2
+    cat > "$c/0/p" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0]; internalField uniform 0;
+boundaryField { inlet { type zeroGradient; } outlet { type fixedValue; value uniform 0; }
+ bottom { type zeroGradient; } top { type zeroGradient; } frontAndBack { type empty; } }
+EOF2
+    cat > "$c/0/pointDisplacement" <<'EOF2'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0);
+boundaryField { inlet { type fixedValue; value uniform (0 0 0); } outlet { type fixedValue; value uniform (0 0 0); }
+ bottom { type fixedValue; value uniform (0 0 0); }
+ top { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0 -0.05 0))); }
+ frontAndBack { type empty; } }
+EOF2
+    (cd "$c" && blockMesh > log.blockMesh 2>&1)
+}
+coneTurb() {  # name simulationType "model dictionary" fields field-specs...
+    local n=$1 sim=$2 dict=$3 fields=$4 c=$WORK/movingChannel$1; shift 4
+    deformingChannel "$c"
+    python3 "$HERE/turbulence_fields.py" "$c" "$@"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType %s;\n%s %s\n' \
+        "$sim" "$sim" "$dict" > "$c/constant/turbulenceProperties"
+    local f
+    for f in $fields; do
+        [ "$f" = nut ] && continue
+        fd -entry "divSchemes/div(phi,$f)" -set "bounded Gauss upwind" "$c/system/fvSchemes"
+    done
+    fd -entry "divSchemes/div(R)" -set "Gauss linear" "$c/system/fvSchemes"
+    fd -entry "divSchemes/div((nu*dev2(T(grad(U)))))" -set "Gauss linear" "$c/system/fvSchemes"
+    fd -entry wallDist -set "{ method meshWave; }" "$c/system/fvSchemes"
+    fd -entry 'solvers/"(k|epsilon|omega|nuTilda|v2|f|phit|ReThetat|gammaInt|R|flm|fmm)(|Final)"' \
+        -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 1000; }" "$c/system/fvSolution"
+    cases+=("movingChannel$n pimpleFoam velaPimple 0.02 U p phi meshPhi $fields")
+    tolerance[movingChannel$n]=1e-8
+}
+# The laminar channel: displacementLaplacian on a planar 2-D mesh whose
+# empty patch holds both the front and the back plane (each point is held
+# in the plane of its own faces).
+deformingChannel "$WORK/movingChannelLaminar"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
+cases+=("movingChannelLaminar pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingChannelLaminar]=1e-9
+kE="k:0.01:kqRWallFunction epsilon:0.1:epsilonWallFunction nut:0:nutkWallFunction"
+kW="k:0.01:kqRWallFunction omega:10:omegaWallFunction nut:0:nutkWallFunction"
+rasDict() { echo "{ RASModel $1; turbulence on; printCoeffs on; $2 }"; }
+cube="delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; }"
+lesDict() { echo "{ LESModel $1; turbulence on; printCoeffs on; $cube $2 }"; }
+for m in kEpsilon RNGkEpsilon realizableKE; do coneTurb "$m" RAS "$(rasDict $m)" "k epsilon nut" $kE; done
+coneTurb LaunderSharmaKE RAS "$(rasDict LaunderSharmaKE)" "k epsilon nut" \
+    k:0.01:fixedValue:1e-10 epsilon:0.1:zeroGradient nut:0:nutLowReWallFunction
+coneTurb v2f RAS "$(rasDict v2f)" "k epsilon v2 f nut" $kE v2:0.006:v2WallFunction f:0:fWallFunction
+coneTurb kEpsilonPhitF RAS "$(rasDict kEpsilonPhitF)" "k epsilon phit f nut" $kE \
+    phit:0.66:fixedValue:1e-10 f:0:fWallFunction
+coneTurb kOmega RAS "$(rasDict kOmega)" "k omega nut" $kW
+coneTurb kOmegaSSTSAS RAS "$(rasDict kOmegaSSTSAS "kOmegaSSTSASCoeffs { $cube }")" "k omega nut" $kW
+coneTurb kOmegaSSTLM RAS "$(rasDict kOmegaSSTLM)" "k omega ReThetat gammaInt nut" $kW \
+    ReThetat:160:zeroGradient gammaInt:1:zeroGradient
+sa="nuTilda:4e-5:fixedValue:0 nut:0:nutUSpaldingWallFunction"
+coneTurb SpalartAllmaras RAS "$(rasDict SpalartAllmaras)" "nuTilda nut" $sa
+for m in LRR SSG; do
+    coneTurb $m RAS "$(rasDict $m)" "R epsilon nut" R:0.0067:kqRWallFunction epsilon:0.1:epsilonWallFunction \
+        nut:0:nutkWallFunction
+done
+for m in Smagorinsky WALE; do coneTurb $m LES "$(lesDict $m)" "nut" nut:0:nutUSpaldingWallFunction; done
+for m in kEqn dynamicKEqn; do
+    coneTurb $m LES "$(lesDict $m "${m}Coeffs { filter simple; }")" "k nut" k:1e-4:fixedValue:0 \
+        nut:0:nutUSpaldingWallFunction
+done
+coneTurb dynamicLagrangian LES "$(lesDict dynamicLagrangian "dynamicLagrangianCoeffs { filter simple; }")" \
+    "flm fmm nut" flm:1e-6:zeroGradient fmm:1e-4:zeroGradient nut:0:nutUSpaldingWallFunction
+coneTurb DeardorffDiffStress LES "$(lesDict DeardorffDiffStress)" "R nut" R:1e-4:fixedValue:0 \
+    nut:0:nutUSpaldingWallFunction
+for m in SpalartAllmarasDES SpalartAllmarasDDES; do coneTurb $m LES "$(lesDict $m)" "nuTilda nut" $sa; done
+iddes="delta IDDESDelta; IDDESDeltaCoeffs { hmax maxDeltaxyz; maxDeltaxyzCoeffs { deltaCoeff 1; } }"
+coneTurb SpalartAllmarasIDDES LES "{ LESModel SpalartAllmarasIDDES; turbulence on; printCoeffs on; $iddes }" \
+    "nuTilda nut" $sa
+for m in kOmegaSSTDES kOmegaSSTDDES; do coneTurb $m LES "$(lesDict $m)" "k omega nut" $kW; done
+coneTurb kOmegaSSTIDDES LES "{ LESModel kOmegaSSTIDDES; turbulence on; printCoeffs on; $iddes }" "k omega nut" $kW
+
 # movingConeDisplacement: the same cone moved by displacementLaplacian with
 # the inverseDistance diffusivity (to the cone), the point displacement
 # constrained on the slip and wedge patches. The diffusivity is 1/SMALL on
