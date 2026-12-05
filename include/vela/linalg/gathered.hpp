@@ -37,6 +37,7 @@ public:
 private:
     const LduAddressing* addrOf_ = nullptr;
     bool asym_ = false;
+    bool lowerToo_ = false;  // the gathered matrix is asymmetric
     label N_ = 0, offset_ = 0, nLocal_ = 0;
     std::vector<int> cellCounts_, entryCounts_;
     // This process's entries: kind (0 diag, 1 upper, 2 lower, 3 interface

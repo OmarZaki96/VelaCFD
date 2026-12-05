@@ -127,6 +127,20 @@ void GatheredSystem::build(const LduMatrix& A) {
             }
         }
     }
+    // Weighted couplings (AMI) are not mirrored: the two sides of a
+    // coupled face interpolate with different weights, so the gathered
+    // matrix keeps both triangles even when this process's is symmetric.
+    {
+        scalar weighted = 0;
+        const auto& rw = ad.hostRowWeights();
+        for (std::size_t i = 0; i < kind.size() && weighted == 0; ++i) {
+            if (kind[i] != 3) continue;
+            const label k = index[i];
+            if (weight[i] != 1 || (!rw.empty() && rw[static_cast<std::size_t>(k)] != 1)) weighted = 1;
+        }
+        dist::sumHook()(&weighted, 1);
+        lowerToo_ = asym_ || weighted > 0;
+    }
     entryCounts_.clear();
     const std::vector<scalar> all = dist::gatherHook()(rc, &entryCounts_);
     for (int& cnt : entryCounts_) cnt /= 4;
@@ -180,7 +194,7 @@ void GatheredSystem::build(const LduMatrix& A) {
     addr_ = std::make_unique<LduAddressing>(N_, lower, upper);
     if (areas) addr_->setFaceAreas(std::move(fArea), magAreas ? std::move(fMag) : std::vector<scalar>{});
     A_ = LduMatrix(*addr_);
-    if (asym_) (void)A_.lower();
+    if (lowerToo_) (void)A_.lower();
 }
 
 void GatheredSystem::assemble(const LduMatrix& A) {
@@ -212,8 +226,8 @@ void GatheredSystem::assemble(const LduMatrix& A) {
     const scalar* av = all_.data();
     scalar* d = A_.diag().data();
     scalar* u = A_.upper().data();
-    scalar* l = asym_ ? A_.lower().data() : nullptr;
-    const label nSlots = asym_ ? nSlots_ : N + nF;
+    scalar* l = lowerToo_ ? A_.lower().data() : nullptr;
+    const label nSlots = lowerToo_ ? nSlots_ : N + nF;
     parallel_for(
         nSlots, VELA_LAMBDA(label s) {
             scalar sum = 0;
