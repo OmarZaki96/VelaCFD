@@ -225,7 +225,7 @@ std::vector<label> FunctionObject::wallPatches() const {
     std::vector<label> out;
     const auto& patches = host_.context().patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
-        if (patches[i].type == "wall") out.push_back(static_cast<label>(i));
+        if (isWallPatchType(patches[i].type)) out.push_back(static_cast<label>(i));
     }
     return out;
 }

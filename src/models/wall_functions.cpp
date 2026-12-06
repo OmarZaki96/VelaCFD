@@ -126,7 +126,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
     for (const Patch& patch : mesh.patches) {
-        if (patch.type != "wall" || patch.size == 0) continue;
+        if (!isWallPatchType(patch.type) || patch.size == 0) continue;
         // Faces of the patch around each point (OpenFOAM
         // cellDistFuncs::getPointNeighbours: the face and every patch face
         // sharing a point with it).
@@ -180,7 +180,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     std::vector<label> wallPatches;
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
             faceInfo[f].origin = Cf[f];

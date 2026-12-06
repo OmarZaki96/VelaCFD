@@ -382,7 +382,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                                      " are not implemented (patch " +
                                      patches[i].name + ")");
         }
-        if (patches[i].type != "wall") {
+        if (!isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -567,7 +567,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
             // epsilonWallFunction takes them from the nut wall function and
             // never reads these entries.
             for (const char* key : {"Cmu", "kappa", "E"}) epsData.patches[i].dict.getOrDefault<double>(key, 0);
-            if (patches[i].type != "wall") {
+            if (!isWallPatchType(patches[i].type)) {
                 throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                          ", which is not of type wall");
             }
