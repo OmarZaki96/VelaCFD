@@ -124,6 +124,14 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/rho_central_validation.sh build "$RUNNER_TEMP/rhoCentral"
+      - name: Trans-sonic solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/sonic_validation.sh build "$RUNNER_TEMP/sonic"
+      - name: Porous-media solver validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/compressible/porous_validation.sh build "$RUNNER_TEMP/porous"
       - name: Multi-species solver (reactingFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
