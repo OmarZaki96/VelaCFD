@@ -60,6 +60,9 @@ private:
     std::vector<std::unique_ptr<Region>> regions_;
     double cpu0_ = 0;
     std::string num(double x) const;
+    void createFunctionObjects();
+    std::unique_ptr<class ExternalCoupled> external_;
+    bool stopAtNextWrite_ = false;
 };
 
 class ChtMultiRegionSimpleSolver : public ChtMultiRegionSolver {

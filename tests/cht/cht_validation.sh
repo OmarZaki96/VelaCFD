@@ -198,12 +198,51 @@ cases=()
 kappaCtl="constant/rightSolid/thermophysicalProperties kappa 1.001"
 voltCtl="0/solid/jouleHeatingSource:V value 1.001"
 TUT=${FOAM_TUTORIALS:-/usr/share/doc/openfoam-examples/examples}
-declare -A warm=()
+declare -A warm=() slave=()
 newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 
 c="$WORK/steadySolids"
 newCase "$base" "$c"
 cases+=("steadySolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+
+# externalCoupled: the heater's hot wall (fixedValue) and rightSolid's
+# maxX (mixed) form the patch group coupleGroup that an external program
+# (tests/cht/external_slave.py) sets every 3 iterations: initial values
+# first (initByExternal), then each patch value + 10 (and refGradient -50,
+# valueFraction 0.5 on the mixed patch). The exchanged <field>.out files
+# are compared too.
+c="$WORK/externalCoupledSolids"
+newCase "$base" "$c"
+fd -entry boundaryField/maxX -set "{ type mixed; refValue uniform 400; refGradient uniform 0;
+    valueFraction uniform 1; value uniform 400; }" "$c/0/rightSolid/T"
+python3 - "$c/constant/heater/polyMesh/boundary" bottom "$c/constant/rightSolid/polyMesh/boundary" maxX <<'PYEOF'
+import re, sys
+for path, patch in zip(sys.argv[1::2], sys.argv[2::2]):
+    t = open(path).read()
+    m = re.search(r"\n\s*" + patch + r"\s*\n\s*\{[^}]*\}", t)
+    if not m:
+        sys.exit(f"{path}: no patch {patch}")
+    block = re.sub(r"inGroups\s+[^;]*;", "inGroups        List<word> 2(wall coupleGroup);", m.group(0))
+    t = t[: m.start()] + block + t[m.end():]
+    open(path, "w").write(t)
+PYEOF
+cat >> "$c/system/controlDict" <<'CDEOF'
+libs (fieldFunctionObjects);
+functions
+{
+    externalCoupled
+    {
+        type            externalCoupled;
+        libs            (fieldFunctionObjects);
+        commsDir        "<case>/comms";
+        initByExternal  true;
+        calcFrequency   3;
+        regions { "(heater|rightSolid)" { coupleGroup { writeFields (T); readFields (T); } } }
+    }
+}
+CDEOF
+slave[externalCoupledSolids]="T heater_rightSolid/coupleGroup 450"
+cases+=("externalCoupledSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
 
 transient() {  # case endTime deltaT writeInterval
     fd -entry application -set chtMultiRegionFoam "$1/system/controlDict"
@@ -221,6 +260,13 @@ c="$WORK/transientSolids"
 newCase "$base" "$c"
 transient "$c" 2000 50 40
 cases+=("transientSolids chtMultiRegionFoam 2000 $kappaCtl")
+
+# The same coupling in time (every 3rd of 20 steps).
+c="$WORK/externalCoupledTransient"
+rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
+transient "$c" 1000 50 20
+slave[externalCoupledTransient]="T heater_rightSolid/coupleGroup 450"
+cases+=("externalCoupledTransient chtMultiRegionFoam 1000 $kappaCtl")
 
 c="$WORK/adaptiveSolids"
 newCase "$base" "$c"
@@ -459,6 +505,29 @@ for r in bottomAir topAir; do
 done
 cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
 
+# The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
+# patch geometry comes from the function object): heater minY and topAir
+# minX exchange T with tests/cht/external_slave.py every 4 iterations. The
+# tutorial's SIMPLE energyCoupling loops are not supported yet and removed.
+c="$WORK/externalCoupledHeater"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+) || { echo "externalCoupledHeater: case setup failed"; exit 1; }
+fd -entry SIMPLE/energyCoupling -remove "$c/system/fvSolution"
+fd -entry endTime -set 9 "$c/system/controlDict"
+fd -entry writeInterval -set 9 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+slave[externalCoupledHeater]="T heater_topAir/coupleGroup 350"
+cases+=("externalCoupledHeater chtMultiRegionSimpleFoam 9 constant/topAir/thermophysicalProperties mu 1.001")
+
 # interRegion heat transfer (constantHeatTransfer) between regions that
 # overlap in space. boxSolid adds a one-block solid region (blockMesh
 # -region) with walls all round; frontAndBack is empty for a 2-D block.
@@ -587,7 +656,56 @@ cases+=("interRegionFluid chtMultiRegionFoam 20 0/block/htcConst internalField 1
 
 # --- run and compare -----------------------------------------------------------
 fail=0
-vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
+# Ubuntu's v1912 package aborts on any `functions` entry
+# (dictionary::digest()); OpenFOAM runs with a small LD_PRELOAD shim, as in
+# tests/functionObjects/openfoam_validation.sh.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+# runCase <case-dir> <log> <command...>: with an external program for the
+# case (slave[name]), the solver runs in the background while it answers.
+runCase() {
+    local d=$1 lg=$2 name n pid sf sdir sinit
+    shift 2
+    name=$(basename "$d")
+    name=${name%_control}
+    name=${name%_vela}
+    if [ -z "${slave[$name]:-}" ]; then
+        (cd "$d" && "$@" > "$lg" 2>&1)
+        return
+    fi
+    read -r sf sdir sinit <<<"${slave[$name]}"
+    # The group's patches in file order: nFaces:type of the field.
+    n=$(python3 - "$d" "$sdir" "$sf" <<'PYEOF'
+import re, sys
+case, sdir, field = sys.argv[1:4]
+regions, group = sdir.split("/")
+out = []
+for r in regions.split("_"):
+    t = open(f"{case}/constant/{r}/polyMesh/boundary").read()
+    fld = open(f"{case}/0/{r}/{field}").read()
+    for m in re.finditer(r"\n\s*(\w+)\s*\n\s*\{([^}]*)\}", t):
+        if m.group(1) == group or re.search(r"inGroups[^;]*\b" + group + r"\b", m.group(2)):
+            n = re.search(r"nFaces\s+(\d+)", m.group(2)).group(1)
+            ty = re.search(r"\n\s*" + m.group(1) + r"\s*\{[^}]*?type\s+(\w+)", fld).group(1)
+            out.append(f"{n}:{ty}")
+print(",".join(out))
+PYEOF
+)
+    rm -rf "$d/comms"
+    (cd "$d" && "$@" > "$lg" 2>&1) &
+    pid=$!
+    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" > "$d/log.slave" 2>&1 ||
+        { kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
+    wait "$pid"
+}
+vela() { runCase "$(dirname "$2")" "$2" "$BUILD/vela" -strict -case "$1"; }
 compareRegions() {  # vela-time-dir openfoam-time-dir
     local ok=0 r f
     for r in $(cd "$2" && ls -d -- */ | tr -d / | grep -v '^uniform$'); do
@@ -604,6 +722,32 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
         if [ -f "$2/../0/$r/qr" ]; then
             python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 qr | sed 's/^/  /' || ok=1
         fi
+    done
+    # externalCoupled: the patch values and gradients sent at each exchange.
+    if [ -d "$2/../comms/archive" ]; then
+        python3 - "$1/../comms/archive" "$2/../comms/archive" <<'PYEOF' || ok=1
+import os, sys
+a, b = sys.argv[1], sys.argv[2]
+fa, fb = sorted(os.listdir(a)), sorted(os.listdir(b))
+if fa != fb:
+    sys.exit(f"  exchanged files differ: {fa} vs {fb}")
+worst = 0.0
+for f in fb:
+    x = [float(v) for l in open(os.path.join(a, f)) for v in l.split()]
+    y = [float(v) for l in open(os.path.join(b, f)) for v in l.split()]
+    if len(x) != len(y):
+        sys.exit(f"  {f}: {len(x)} values vs {len(y)}")
+    scale = max(abs(v) for v in y)
+    worst = max([worst] + [abs(p - q) / scale for p, q in zip(x, y)])
+print(f"  exchanged files ({len(fb)}): max rel diff {worst:.2e}")
+sys.exit(0 if worst < 1e-6 else 1)
+PYEOF
+    fi
+    # ... and the patch geometry written for the external program.
+    for g in "$2"/../comms/*/*/patchPoints "$2"/../comms/*/*/patchFaces; do
+        [ -f "$g" ] || continue
+        f=${g#"$2/../"}
+        if cmp -s "$g" "$1/../$f"; then echo "  $f: identical"; else echo "  $f: differs"; ok=1; fi
     done
     return $ok
 }
@@ -627,7 +771,7 @@ for entry in "${cases[@]}"; do
     fi
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    runCase "$c" "log.$ofSolver" env LD_PRELOAD="$PRELOAD" $ofSolver || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
