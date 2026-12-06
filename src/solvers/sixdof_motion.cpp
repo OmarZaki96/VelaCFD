@@ -23,8 +23,6 @@
 
 #include "vela/solvers/sixdof_motion.hpp"
 
-#include "body_motion_detail.hpp"
-
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -32,6 +30,7 @@
 #include <filesystem>
 #include <stdexcept>
 
+#include "body_motion_detail.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/writer.hpp"
@@ -375,8 +374,7 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
         d.tau = readV(s, "torque", d.tau);
     }
 
-    d.mesh.init(c, d.patches, d.innerDistance, d.outerDistance, mesh, points0, cs, startTime,
-                "sixDoFRigidBodyMotion");
+    d.mesh.init(c, d.patches, d.innerDistance, d.outerDistance, mesh, points0, cs, startTime, "sixDoFRigidBodyMotion");
     // The points of the start time (the current state).
     d.updatePoints();
 }

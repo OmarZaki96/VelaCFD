@@ -430,11 +430,12 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
-        io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
-                                      "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
-                                      "displacementComponentLaplacian, displacementLaplacian, sixDoFRigidBodyMotion and "
-                                      "rigidBodyMotion are)");
+        io::refuse("dynamicMesh",
+                   "constant/dynamicMeshDict: motionSolver " + solver +
+                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
+                       "displacementComponentLaplacian, displacementLaplacian, sixDoFRigidBodyMotion and "
+                       "rigidBodyMotion are)");
     }
     // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
     // solid-body motion (points = moved initial points + displacement).

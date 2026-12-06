@@ -42,8 +42,8 @@ public:
     // the fluid force and moment (global, moment about momentPoint()) and
     // returns the new points. Later calls in the same step (firstIter
     // false, moveMeshOuterCorrectors) solve the step again from its start.
-    virtual std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce,
-                                        const Vec3& fluidMoment, bool firstIter) = 0;
+    virtual std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
+                                        bool firstIter) = 0;
     // pointDisplacement (points - points0) for writing.
     virtual io::FieldData writeData() const = 0;
     // Writes the body state to <timeDir>/uniform.

@@ -26,9 +26,9 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
-#include "vela/solvers/body_motion.hpp"
 
 namespace vela::solvers {
 

@@ -136,7 +136,7 @@ struct BodyPoints {
     std::vector<double> scale;
     std::vector<char> fixedPoint;
     std::vector<Vec3> fixedValue;
-    io::FieldData pointData;  // pointDisplacement as read (patch conditions)
+    io::FieldData pointData;   // pointDisplacement as read (patch conditions)
     std::vector<Vec3> points;  // current
     std::vector<label> patchIds;
 
@@ -151,7 +151,6 @@ struct BodyPoints {
 
 std::unique_ptr<BodyMotion> newRigidBodyMotion(const io::Dictionary& dict, const io::Dictionary& coeffs,
                                                const PolyMesh& mesh, const std::vector<Vec3>& points0,
-                                               const io::Case& c, const std::string& startTime,
-                                               const Vec3* gravity);
+                                               const io::Case& c, const std::string& startTime, const Vec3* gravity);
 
 }  // namespace vela::solvers::bodymotion

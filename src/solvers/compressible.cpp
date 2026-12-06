@@ -194,8 +194,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
     if (thermo_->unburnt() != premixed)
-        io::refuse("thermophysicalProperties", premixed ? "XiFoam needs heheuPsiThermo"
-                                                        : "heheuPsiThermo is the thermo of XiFoam only");
+        io::refuse("thermophysicalProperties",
+                   premixed ? "XiFoam needs heheuPsiThermo" : "heheuPsiThermo is the thermo of XiFoam only");
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");

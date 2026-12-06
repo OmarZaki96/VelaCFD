@@ -99,7 +99,8 @@ void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::strin
             }
         } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient") {
             io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
-                                          " is not supported with " + what + " yet (fixedValue, "
+                                          " is not supported with " + what +
+                                          " yet (fixedValue, "
                                           "calculated and zeroGradient are)");
         }
     }

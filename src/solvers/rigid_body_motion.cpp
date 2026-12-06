@@ -58,7 +58,8 @@ std::vector<double> numbers(const io::Dictionary& d, const std::string& key) {
     if (!e || e->isDict()) throw std::runtime_error(d.path() + "/" + key + ": missing");
     std::vector<double> v;
     for (const io::Token& t : e->stream()) {
-        if (t.isNumber()) v.push_back(t.number());
+        if (t.isNumber())
+            v.push_back(t.number());
         else if (t.isCompound() && !t.compound->isLabel)
             v.insert(v.end(), t.compound->data.begin(), t.compound->data.end());
         else if (!t.isPunct())
@@ -217,8 +218,8 @@ RigidBodyMotion::Kin RigidBodyMotion::kin(const Vn& q, const Vn& qd) const {
         if (joints_[j].prismatic) {
             const V d = vscale(q[j], u);
             const V vo = vadd(vadd(k.vo, vcross(k.w, d)), vscale(qd[j], u));
-            const V ao = vadd(vadd(vadd(k.ao, vcross(k.al, d)), vcross(k.w, vcross(k.w, d))),
-                              vscale(2 * qd[j], vcross(k.w, u)));
+            const V ao =
+                vadd(vadd(vadd(k.ao, vcross(k.al, d)), vcross(k.w, vcross(k.w, d))), vscale(2 * qd[j], vcross(k.w, u)));
             k.o = vadd(k.o, d);
             k.vo = vo;
             k.ao = ao;
@@ -257,8 +258,7 @@ Vn RigidBodyMotion::dynamics(const Vn& q, const Vn& qd, const V& F, const V& Mo)
     const M Ig = mm(mm(k.R, inertia_), mT(k.R));
     Vn H(n * n), Q(n, 0.0);
     for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j < n; ++j)
-            H[i * n + j] = mass_ * vdot(Jv[i], Jv[j]) + vdot(Jw[i], mv(Ig, Jw[j]));
+        for (std::size_t j = 0; j < n; ++j) H[i * n + j] = mass_ * vdot(Jv[i], Jv[j]) + vdot(Jw[i], mv(Ig, Jw[j]));
     const V ac0 = vadd(vadd(k.ao, vcross(k.al, r)), vcross(k.w, vcross(k.w, r)));
     const V bw = vadd(mv(Ig, k.al), vcross(k.w, mv(Ig, k.w)));
     // Generalised force of a force at a point and of a moment.
@@ -277,7 +277,8 @@ Vn RigidBodyMotion::dynamics(const Vn& q, const Vn& qd, const V& F, const V& Mo)
         for (std::size_t i = 0; i < n; ++i) v = vadd(v, vscale(qd[i], jv[i]));
         return v;
     };
-    for (std::size_t i = 0; i < n; ++i) Q[i] += vdot(Jv[i], vscale(mass_, g_)) - mass_ * vdot(Jv[i], ac0) - vdot(Jw[i], bw);
+    for (std::size_t i = 0; i < n; ++i)
+        Q[i] += vdot(Jv[i], vscale(mass_, g_)) - mass_ * vdot(Jv[i], ac0) - vdot(Jw[i], bw);
     addForce(k.o, F);
     addMoment(Mo);
     for (const Restraint& rs : restraints_) {
@@ -518,8 +519,8 @@ void RigidBodyMotion::writeState(const std::string& timeDir, const std::string& 
         return o + ")";
     };
     const std::string tn = location.substr(0, location.find('/'));
-    s += "\nq               " + list(q_) + ";\n\nqDot            " + list(qd_) + ";\n\nqDdot           " +
-         list(qdd_) + ";\n\nt               " + tn + ";\n\n" + io::fileFooter();
+    s += "\nq               " + list(q_) + ";\n\nqDot            " + list(qd_) + ";\n\nqDdot           " + list(qdd_) +
+         ";\n\nt               " + tn + ";\n\n" + io::fileFooter();
     std::filesystem::create_directories(std::filesystem::path(timeDir) / "uniform");
     io::writeFileContents((std::filesystem::path(timeDir) / "uniform" / "rigidBodyMotionState").string(), s, false);
 }
@@ -534,8 +535,7 @@ std::string RigidBodyMotion::description() const {
 
 std::unique_ptr<BodyMotion> newRigidBodyMotion(const io::Dictionary& dict, const io::Dictionary& coeffs,
                                                const PolyMesh& mesh, const std::vector<Vec3>& points0,
-                                               const io::Case& c, const std::string& startTime,
-                                               const Vec3* gravity) {
+                                               const io::Case& c, const std::string& startTime, const Vec3* gravity) {
     return std::make_unique<RigidBodyMotion>(dict, coeffs, mesh, points0, c, startTime, gravity);
 }
 

@@ -27,10 +27,10 @@
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
-#include "vela/solvers/body_motion.hpp"
 
 namespace vela::solvers {
 
@@ -263,8 +263,9 @@ void IncompressibleSolver::moveBodies(bool firstIter) {
             throw std::runtime_error(motion_->coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
                                      ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
         }
-        bodyForces_ = std::make_unique<functionObjects::PatchForces>(
-            functionObjectHost(), ids, bodyMotion_->rhoName(), static_cast<scalar>(bodyMotion_->rhoInf()), forceDensityField());
+        bodyForces_ = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, bodyMotion_->rhoName(),
+                                                                     static_cast<scalar>(bodyMotion_->rhoInf()),
+                                                                     forceDensityField());
     }
     Vec3 F{}, M{};
     bodyForces_->compute(bodyMotion_->momentPoint(), F, M);
