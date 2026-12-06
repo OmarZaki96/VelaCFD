@@ -81,7 +81,6 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     // incompressibleTwoPhaseMixture::correct() nor interface.correct().
     mixtureEnabled_ = false;
     const fv::FvContext& ctx = *ctx_;
-    const label nc = ctx.nCells();
 
     // rho: read if present, else alpha1 rho1 + alpha2 rho2 (initFields).
     if (case_.hasField("rho", startTimeName_)) {
@@ -115,17 +114,7 @@ InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std
     // rho cp, whose old level the first TEqn uses.
     rhoCp_ = std::make_unique<fv::volScalarField>(ctx, "rhoCp", scalar(0), "calculated");
     kappaEff_ = std::make_unique<fv::volScalarField>(ctx, "kappaEff", scalar(0), "calculated");
-    {
-        const scalar Cp1 = Cp1_, Cp2 = Cp2_;
-        const scalar* a = alpha1_->internal().data();
-        const scalar* r = rho_->internal().data();
-        scalar* o = rhoCp_->internal().data();
-        parallel_for(
-            nc, VELA_LAMBDA(label i) {
-                const scalar la = limit01(a[i]);
-                o[i] = r[i] * (la * Cp1 + (scalar(1) - la) * Cp2);
-            });
-    }
+    initRhoCp();
     rhoCp0_ = rhoCp_->internal().clone();
 
     reportNotices(false);
@@ -475,6 +464,20 @@ void InterCondensatingEvaporatingSolver::step() {
     }
     // rho = alpha1 rho1 + alpha2 rho2.
     updateRho();
+}
+
+void InterCondensatingEvaporatingSolver::initRhoCp() {
+    // rhoCp = rho (alpha1 Cp1 + (1 - alpha1) Cp2), alpha1 limited to [0, 1].
+    const label nc = ctx_->nCells();
+    const scalar Cp1 = Cp1_, Cp2 = Cp2_;
+    const scalar* a = alpha1_->internal().data();
+    const scalar* r = rho_->internal().data();
+    scalar* o = rhoCp_->internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            const scalar la = limit01(a[i]);
+            o[i] = r[i] * (la * Cp1 + (scalar(1) - la) * Cp2);
+        });
 }
 
 }  // namespace vela::solvers

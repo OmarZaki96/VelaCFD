@@ -52,6 +52,10 @@ public:
     // TEqn.H.
     void solveT(bool finalIter);
 
+    // rhoCp from rho and the limited fraction (constructor; a member
+    // function because nvcc's device lambdas cannot live in constructors).
+    void initRhoCp();
+
 protected:
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
