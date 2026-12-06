@@ -76,7 +76,10 @@ SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& scheme = {}, c
 // inv(sum_f n_f Sf^T) & sum_f n_f ssf_f over the faces of each cell
 // (OpenFOAM fvc::reconstruct). Directions without faces (the empty
 // direction of 2D cases) get zero. Boundary values: the cell values.
-volVectorField reconstruct(const surfaceScalarField& ssf);
+// v1912Aliasing (validation only) reproduces a defect of the Debian
+// OpenFOAM v1912 build, whose tensor & vector product writes into the
+// vector's storage: in every odd cell y uses the new x, and z the new x, y.
+volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing = false);
 
 volScalarField div(const surfaceScalarField& phi);
 // sum_f(phi_f * vf_f) / V with the given convection scheme.

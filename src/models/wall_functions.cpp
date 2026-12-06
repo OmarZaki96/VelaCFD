@@ -126,7 +126,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
     for (const Patch& patch : mesh.patches) {
-        if (patch.type != "wall" || patch.size == 0) continue;
+        if (!isWallPatchType(patch.type) || patch.size == 0) continue;
         // Faces of the patch around each point (OpenFOAM
         // cellDistFuncs::getPointNeighbours: the face and every patch face
         // sharing a point with it).
@@ -180,7 +180,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     std::vector<label> wallPatches;
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
             faceInfo[f].origin = Cf[f];
@@ -445,6 +445,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     if (withNormals) {
         d.normals.resize(static_cast<std::size_t>(nC));
         for (label c = 0; c < nC; ++c) d.normals[c] = cellInfo[c].normal;
+        // Boundary faces: the wave's face data (OpenFOAM's patch values of
+        // wallDist n; zero where the wave did not reach).
+        d.boundaryNormals.resize(static_cast<std::size_t>(nF - nIn));
+        for (label f = nIn; f < nF; ++f) d.boundaryNormals[f - nIn] = faceInfo[f].valid() ? faceInfo[f].normal : Vec3{};
     }
     if (wallData) {
         d.data.resize(static_cast<std::size_t>(nC));
@@ -567,6 +571,7 @@ void EddyViscosity::validateMapped() {
     mem::copyBackendToBackend(nut_.boundary().data(), faces.data(), sizeof(scalar) * nb);
     fixNutPatchValues();
     updateNuEff();
+    nutMapped_ = true;
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,

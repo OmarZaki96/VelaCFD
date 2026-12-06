@@ -348,7 +348,7 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
     const std::vector<scalar> vb = nuField ? nuField->boundaryToHost() : std::vector<scalar>();
     std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
     for (const Patch& p : polyMesh_.patches) {
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         for (label i = 0; i < p.size; ++i) {
             const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
             const scalar nu = nuField ? vb[b] : nu0;
@@ -401,12 +401,13 @@ void LESEddyViscosity::correctDelta() {
     }
 }
 
-void LESEddyViscosity::finishNut(const fv::volScalarField& k) {
+void LESEddyViscosity::finishNut(const fv::volScalarField& k, const Array<scalar>* boundaryValues) {
     const fv::FvView v = nut_.context().view();
     scalar* nb = nut_.boundary().data();
+    const scalar* bv = boundaryValues ? boundaryValues->data() : nullptr;
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
-            if (v.boundaryActive[b] != 0) nb[b] = 0;
+            if (v.boundaryActive[b] != 0) nb[b] = bv ? bv[b] : scalar(0);
         });
     nutWallFunctions(k);
     fixNutPatchValues();
@@ -438,6 +439,33 @@ void Smagorinsky::correctNut() {
 }
 
 std::vector<io::FieldData> Smagorinsky::writeData() const { return {solvers::toFieldData(nut_, nutData_)}; }
+
+SmagorinskyZhang::SmagorinskyZhang(const ModelContext& mc, const io::TurbulenceProperties& props)
+    : Smagorinsky(mc, props) {
+    if (!mc.services.volumetricFlux())
+        io::refuse("SmagorinskyZhang", "SmagorinskyZhang is a two-phase model (twoPhaseEulerFoam phases only)");
+    Cmub_ = coeff(props.coeffs, "Cmub", Cmub_);
+}
+
+void SmagorinskyZhang::correctNut() {
+    if (!nutExtra) throw std::logic_error("SmagorinskyZhang: the solver did not set the coupling");
+    fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
+    nutExtra(extra);
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const scalar Ce = Ce_, Ck = Ck_;
+    const Tensor* g = gradU.internal().data();
+    const scalar* d = delta_.data();
+    const scalar* ec = extra.internal().data();
+    scalar* ki = k_.internal().data();
+    scalar* ni = nut_.internal().data();
+    parallel_for(
+        k_.internal().size(), VELA_LAMBDA(label c) {
+            const scalar k = smagorinskyK(g[c], d[c], Ce, Ck);
+            ki[c] = k;
+            ni[c] = Ck * std::sqrt(k) * d[c] + ec[c];
+        });
+    finishNut(k_, &extra.boundary());
+}
 
 // ================================================================= WALE
 
@@ -514,6 +542,7 @@ void KEqn::correct(bool finalIter) {
     eqn.addSuSp(susp);
     eqn.addSp(sp);
     eqn.addSource(G, 1);
+    addKSource(eqn);
     relax(eqn, finalIter);
     solve(eqn, finalIter);
     bound(k_, kMin_);
@@ -522,6 +551,48 @@ void KEqn::correct(bool finalIter) {
 
 std::vector<io::FieldData> KEqn::writeData() const {
     return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_)};
+}
+
+// ===================================================== two-phase kEqn
+
+PhaseKEqn::PhaseKEqn(const ModelContext& mc, const io::TurbulenceProperties& props, std::string type)
+    : KEqn(mc, props), type_(std::move(type)) {
+    if (!mc.services.volumetricFlux())
+        io::refuse(type_, type_ + " is a two-phase model (twoPhaseEulerFoam phases only)");
+    alphaInversion_ = coeff(props.coeffs, "alphaInversion", niceno() ? scalar(0.3) : scalar(0.7));
+    if (niceno()) {
+        Cp_ = coeff(props.coeffs, "Cp", Ck_);
+        Cmub_ = coeff(props.coeffs, "Cmub", Cmub_);
+    }
+}
+
+void PhaseKEqn::addKSource(fv::fvScalarMatrix& eqn) {
+    if (!kSource) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    const label nc = k_.context().nCells();
+    Array<scalar> su(nc), sp(nc);
+    kSource(su, sp);
+    eqn.addSource(su, 1);
+    eqn.addSp(sp);
+}
+
+void PhaseKEqn::correctNut() {
+    // nut = Ck sqrt(k) delta (+ Niceno's term); delta is 0 on the boundary
+    // faces, so they take the added term alone.
+    const scalar Ck = Ck_;
+    const scalar* ki = k_.internal().data();
+    const scalar* d = delta_.data();
+    scalar* ni = nut_.internal().data();
+    if (!niceno()) {
+        parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c]; });
+        finishNut(k_);
+        return;
+    }
+    if (!nutExtra) throw std::logic_error(type_ + ": the solver did not set the coupling");
+    fv::volScalarField extra(k_.context(), "nutExtra", scalar(0), "calculated");
+    nutExtra(extra);
+    const scalar* ec = extra.internal().data();
+    parallel_for(k_.internal().size(), VELA_LAMBDA(label c) { ni[c] = Ck * std::sqrt(ki[c]) * d[c] + ec[c]; });
+    finishNut(k_, &extra.boundary());
 }
 
 }  // namespace vela::models

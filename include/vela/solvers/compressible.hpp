@@ -5,6 +5,7 @@
 // Pressure-based compressible solvers reading OpenFOAM cases:
 //   RhoSimpleSolver  steady SIMPLE / SIMPLEC     (rhoSimpleFoam equivalent)
 //   RhoPimpleSolver  transient PISO / PIMPLE     (rhoPimpleFoam equivalent)
+//   SonicSolver      transient PIMPLE, transonic (sonicFoam equivalent)
 // with the energy equation in sensible enthalpy or internal energy, the
 // thermophysical models of vela/thermo/fluid_thermo.hpp, the transonic
 // formulation and OpenFOAM's pressure limits (pressureControl). phi is the
@@ -92,9 +93,10 @@ public:
     // rhoIO false: the density is neither read nor written (reactingFoam).
     // movingMesh: the solver moves the mesh of a dynamicMeshDict
     // (rhoPimpleFoam).
+    // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
                        bool buoyant = false, const std::string& region = "", bool rhoIO = true,
-                       bool movingMesh = false);
+                       bool movingMesh = false, bool premixed = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -123,6 +125,9 @@ public:
     // Energy equation (EEqn.H of rhoSimpleFoam / rhoPimpleFoam), followed
     // by thermo.correct().
     void solveEnergy(bool finalIter);
+    // Momentum resistance added after the momentum equation's relaxation
+    // (rhoPorousSimpleFoam's porosity zones).
+    void addMomentumResistance(fv::fvVectorMatrix& /*UEqn*/) override {}
     // Further explicit sources of the energy equation (right-hand side),
     // added after the diffusion term: the buoyant solvers' rho (U.g).
     virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
@@ -250,12 +255,16 @@ protected:
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi
+    bool writeRho_ = true;  // sonicFoam does not write rho
     std::unique_ptr<fv::volScalarField> rho_, K_, dpdt_;
     // Old-time levels (transient runs).
     TimeLevels<scalar> rho0_, K0_, he0_, p0_, psi0_;
     // reactingFoam's pressure corrector (pEqn.H of v1912 reactingFoam):
     // phiHbyA = flux(rho*HbyA), fvm::ddt(psi, p), rhoEqn after the solve.
     bool legacyPressure_ = false;
+    // XiFoam's variant of it: no p.relax, pressure limits or rho =
+    // thermo.rho() at its end.
+    bool xiPressure_ = false;
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
@@ -280,6 +289,8 @@ protected:
     std::function<void()> beforeEnergy_;
     // thermalBaffle1D patches of T (null when there are none).
     std::unique_ptr<ThermalBaffles1D> baffles_;
+    // The thermalBaffle region model on T (null when there is none).
+    std::unique_ptr<ThermalBaffleRegion> baffleRegion_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
     // compressible::alphatJayatillekeWallFunction patches and their
@@ -292,8 +303,35 @@ class RhoSimpleSolver : public CompressibleSolver {
 public:
     RhoSimpleSolver(const std::string& caseDir, std::ostream& log);
     int run() override;
-    void iterate();
+    virtual void iterate();
     bool converged() const;
+};
+
+// rhoPorousSimpleFoam: rhoSimpleFoam with the porosity zones of
+// constant/porosityProperties added to the relaxed momentum equation
+// (pressure-explicit porosity, nUCorrectors 0) and its own pressure
+// equation: phiHbyA = flux(rho HbyA), laplacian(rho rAU, p) == div(phiHbyA),
+// no flux constraint on fixedFluxPressure, p relaxed before the velocity
+// correction, rho relaxed always.
+class RhoPorousSimpleSolver : public RhoSimpleSolver {
+public:
+    RhoPorousSimpleSolver(const std::string& caseDir, std::ostream& log);
+    ~RhoPorousSimpleSolver() override;
+    void iterate() override;
+    void addMomentumResistance(fv::fvVectorMatrix& UEqn) override;
+    // pEqn.H of rhoPorousSimpleFoam (public for nvcc device lambdas).
+    void correctPressurePorous(fv::fvVectorMatrix& UEqn, label nNonOrthCorr);
+    // Pressure-implicit porosity: U = trTU & (H - grad p), nUCorr times.
+    void correctVelocityImplicit(fv::fvVectorMatrix& UEqn);
+
+private:
+    bool implicit_ = false;  // pressure-implicit porosity (nUCorrectors > 0)
+    label nUCorr_ = 0;
+    Array<Tensor> TU_;                          // I*A + resistance, per cell
+    std::unique_ptr<fv::volTensorField> trTU_;  // inv(TU) (boundary: inv(I*A))
+    std::unique_ptr<fv::OptionsHost> porosityHost_;
+    io::Dictionary porosityDict_;
+    std::vector<std::unique_ptr<fv::FvOption>> zones_;
 };
 
 class RhoPimpleSolver : public CompressibleSolver {
@@ -305,6 +343,28 @@ public:
 private:
     // co: the Courant number just computed for this time step.
     void setDeltaT(bool initial, scalar co);
+};
+
+// sonicFoam: transient PIMPLE for trans-sonic and supersonic gas flow, in
+// internal energy with psiThermo. The continuity equation is solved once at
+// the start of each time step, and the pressure equation is always in the
+// transonic form ddt(psi, p) + div(phid, p) - laplacian(rho rAU, p) with
+// phid = interpolate(psi)*(flux(HbyA) + rhorAUf ddtCorr / interpolate(rho)),
+// without pressure limits, relaxation or flux constraints. The time step
+// is fixed (sonicFoam never adjusts it) and rho is not written.
+class SonicSolver : public CompressibleSolver {
+public:
+    SonicSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void step();
+    // pEqn.H of sonicFoam (public for nvcc device lambdas).
+    void correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+
+private:
+    // Old level of psi, created by its first use in the pressure equation
+    // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
+    // first energy equation).
+    TimeLevels<scalar> psi0_;
 };
 
 }  // namespace vela::solvers

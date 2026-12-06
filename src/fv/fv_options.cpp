@@ -203,6 +203,24 @@ void CellSelection::read(const io::Dictionary& dict, const OptionsHost& host) {
     host.log << "    - selected " << cells.size() << " cell(s) with volume " << fmtNum(host, V) << "\n";
 }
 
+void CellSelection::readZone(const std::string& zone, const std::string& where, const OptionsHost& host) {
+    mode = "cellZone";
+    const io::Zone* z = nullptr;
+    for (const auto& cz : host.extras.cellZones)
+        if (cz.name == zone) z = &cz;
+    if (!z) throw std::runtime_error(where + ": cannot find cellZone " + zone);
+    cells = z->labels;
+    const label nc = host.ctx.nCells();
+    for (label c : cells)
+        if (c < 0 || c >= nc) throw std::runtime_error(where + ": selected cell index out of range");
+    const auto& vol = host.ctx.mesh().hostGeometry().cellVolumes;
+    double sum = 0;
+    for (label c : cells) sum += vol[c];
+    V = static_cast<scalar>(sum);
+    globalSumInPlace(&V);  // over all processes of a decomposed run
+    dev.assign(cells);
+}
+
 // ============================================================== option base
 
 FvOption::FvOption(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
@@ -634,7 +652,15 @@ FvOptions::FvOptions(const OptionsHost& host) : host_(host) {
         host.region.empty() ? file : file.substr(0, file.find('/')) + "/" + host.region + "/fvOptions";
     io::notices().watch(dict_, where);
     host_.log << "Creating finite volume options from \"" << file << "\"\n\n";
-    for (const io::Entry* e : dict_.entries()) {
+    // As OpenFOAM's optionList::optionsDict: an "options" sub-dictionary,
+    // when present, holds the options (the other entries are only there to
+    // be expanded into them).
+    const io::Dictionary* od = &dict_;
+    if (const io::Entry* oe = dict_.findEntry("options"); oe && oe->isDict()) {
+        oe->markUsed();
+        od = &oe->dict();
+    }
+    for (const io::Entry* e : od->entries()) {
         if (!e->isDict()) continue;
         e->markUsed();
         const io::Dictionary& d = e->dict();

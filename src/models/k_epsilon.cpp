@@ -137,6 +137,7 @@ void EddyViscosity::rhoScale(Array<scalar>& a) const {
 }
 
 fv::volScalarField EddyViscosity::divU() const {
+    if (const fv::surfaceScalarField* phiv = svc_.volumetricFlux()) return fv::fvc::div(*phiv);
     const fv::volScalarField* rho = svc_.rho();
     if (!rho) {
         // fvc::div(fvc::absolute(phi, U))
@@ -382,7 +383,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                                      " are not implemented (patch " +
                                      patches[i].name + ")");
         }
-        if (patches[i].type != "wall") {
+        if (!isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -567,7 +568,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
             // epsilonWallFunction takes them from the nut wall function and
             // never reads these entries.
             for (const char* key : {"Cmu", "kappa", "E"}) epsData.patches[i].dict.getOrDefault<double>(key, 0);
-            if (patches[i].type != "wall") {
+            if (!isWallPatchType(patches[i].type)) {
                 throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                          ", which is not of type wall");
             }
@@ -635,6 +636,100 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
     C1_ = coeff(coeffs, "C1", C1_);
     C2_ = coeff(coeffs, "C2", C2_);
     C3_ = coeff(coeffs, "C3", C3_);
+    sigmak_ = coeff(coeffs, "sigmak", sigmak_);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+}
+
+// ======================================================== mixtureKEpsilon
+
+namespace {
+// Device lambdas cannot live in constructors (nvcc needs the enclosing
+// function's address), so the zeroing is a free function.
+void zeroValues(scalar* v, label n) {
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label i) { v[i] = 0; });
+}
+}  // namespace
+
+PhasePressure::PhasePressure(const ModelContext& mc, const io::Dictionary& coeffs) : EddyViscosity(mc) {
+    if (!mc.services.volumetricFlux())
+        io::refuse("phasePressure", "phasePressure is a two-phase model (twoPhaseEulerFoam phases only)");
+    const auto req = [&](const char* k) {
+        double x = 0;
+        if (!coeffs.readIfPresent(k, x))
+            throw std::runtime_error(coeffs.sourceName() + ": phasePressure: " + std::string(k) + " not found");
+        return static_cast<scalar>(x);
+    };
+    alphaMax_ = req("alphaMax");
+    preAlphaExp_ = req("preAlphaExp");
+    expMax_ = req("expMax");
+    g0_ = req("g0");
+    // nut == 0, boundary included.
+    zeroValues(nut_.internal().data(), nut_.internal().size());
+    zeroValues(nut_.boundary().data(), nut_.boundary().size());
+    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    nut_.updateGhosts();
+}
+
+std::vector<io::FieldData> PhasePressure::writeData() const { return {solvers::toFieldData(nut_, nutData_)}; }
+
+KineticTheory::KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs)
+    : EddyViscosity(mc),
+      Theta_(readModelField(mc, "Theta", thetaData_)),
+      lambda_(mc.U.context(), mc.fieldName("lambda"), scalar(0), "calculated"),
+      nuFric_(mc.U.context(), mc.fieldName("nuFric"), scalar(0), "calculated") {
+    if (!mc.services.volumetricFlux())
+        io::refuse("kineticTheory", "kineticTheory is a two-phase model (twoPhaseEulerFoam phases only)");
+    const auto num = [](const io::Dictionary& d, const char* k) {
+        double x = 0;
+        if (!d.readIfPresent(k, x))
+            throw std::runtime_error(d.sourceName() + ": kineticTheory: " + std::string(k) + " not found");
+        return static_cast<scalar>(x);
+    };
+    const auto model = [&](const char* key, const char* only) {
+        const std::string m = coeffs.get<std::string>(key);
+        if (m != only)
+            io::refuse("kineticTheory " + std::string(key) + " " + m,
+                       std::string("only the ") + only + " " + key + " is implemented");
+    };
+    equilibrium = coeffs.get<bool>("equilibrium");
+    if (equilibrium)
+        io::refuse("kineticTheory equilibrium",
+                   coeffs.sourceName() + ": kineticTheory with equilibrium on is not implemented yet");
+    e = num(coeffs, "e");
+    alphaMax = num(coeffs, "alphaMax");
+    alphaMinFriction = num(coeffs, "alphaMinFriction");
+    residualAlpha = num(coeffs, "residualAlpha");
+    maxNut = coeff(coeffs, "maxNut", 1000);
+    model("viscosityModel", "Gidaspow");
+    model("conductivityModel", "Gidaspow");
+    model("granularPressureModel", "Lun");
+    model("radialModel", "SinclairJackson");
+    model("frictionalStressModel", "JohnsonJackson");
+    const io::Dictionary* jd = coeffs.findDict("JohnsonJacksonCoeffs");
+    const io::Dictionary& j = jd ? *jd : coeffs;
+    Fr = num(j, "Fr");
+    eta = num(j, "eta");
+    pExp = num(j, "p");
+    // OpenFOAM: phi *= degToRad() (pi/180).
+    phiFric = num(j, "phi");
+    phiFric *= static_cast<scalar>(3.14159265358979323846 / 180.0);
+    alphaDeltaMin = num(j, "alphaDeltaMin");
+}
+
+std::vector<io::FieldData> KineticTheory::writeData() const {
+    return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(Theta_, thetaData_),
+            solvers::toFieldData(nuFric_, solvers::dimensions(0, 2, -1), "calculated")};
+}
+
+MixtureKEpsilon::MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KEpsilon(mc, FieldsOnly{}, "mixtureKEpsilon") {
+    if (!mc.services.volumetricFlux())
+        io::refuse("mixtureKEpsilon", "mixtureKEpsilon is a two-phase model (twoPhaseEulerFoam phases only)");
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    C3_ = coeff(coeffs, "C3", C2_);
+    Cp_ = coeff(coeffs, "Cp", Cp_);
     sigmak_ = coeff(coeffs, "sigmak", sigmak_);
     sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
 }
@@ -738,10 +833,11 @@ void KEpsilon::correctNut() {
     const scalar* eb = epsilon_.boundary().data();
     scalar* ni = nut_.internal().data();
     scalar* nb = nut_.boundary().data();
-    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * ki[c] * ki[c] / ei[c]; });
+    // Cmu*sqr(k)/epsilon.
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { ni[c] = Cmu * (ki[c] * ki[c]) / ei[c]; });
     parallel_for(
         v.nActiveBoundaryFaces,
-        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * kb[b] * kb[b] / eb[b] : scalar(0); });
+        VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? Cmu * (kb[b] * kb[b]) / eb[b] : scalar(0); });
     nutWallFunctions(k_);
     // Calculated and wall-function patches keep these values; other
     // patch types (zeroGradient, ...) are evaluated, as OpenFOAM's
@@ -761,19 +857,23 @@ void KEpsilon::correct(bool finalIter) {
 
     const auto divU = this->divU();
     Array<scalar> G(nc);
-    // RNG k-epsilon: GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon
-    // source directly, so the wall-function G does not reach it.
-    Array<scalar> GbyNu(rng_ ? nc : 0);
+    // GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon source
+    // directly (v1912: C1 GbyNu Cmu k, the RNG model's with R), so neither
+    // the wall-function G nor nut reaches it: Euler-Euler phases leave nut
+    // at its read values until the first correct, and after a mesh
+    // refinement nut is the mapped field.
+    nutMapped_ = false;
+    Array<scalar> GbyNu(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
         scalar* g = G.data();
-        scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        scalar* gn = GbyNu.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar gbn = devTwoSymmDdot(gu[c]);
-                if (gn) gn[c] = gbn;
+                gn[c] = gbn;
                 g[c] = ni[c] * gbn;
             });
     }
@@ -792,18 +892,18 @@ void KEpsilon::correct(bool finalIter) {
         fv::fvScalarMatrix eqn = transportMatrix(epsilon_, D);
         const scalar C1 = C1_, C2 = C2_, C3 = C3_;
         const scalar* ei = epsilon_.internal().data();
-        const scalar* g = G.data();
-        const scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        const scalar* gn = GbyNu.data();
+        const bool rng = rng_;
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
-                if (gn) {
+                if (rng) {
                     const scalar eta = std::sqrt(std::abs(gn[c])) * ki[c] / ei[c];
                     const scalar eta3 = eta * (eta * eta);
                     const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
                     sup[c] = (C1 - R) * gn[c] * Cmu * ki[c];
                 } else {
-                    sup[c] = C1 * g[c] * ei[c] / ki[c];
+                    sup[c] = C1 * gn[c] * Cmu * ki[c];
                 }
                 susv[c] = (scalar(2) / scalar(3) * C1 - C3) * dU[c];
                 spp[c] = C2 * ei[c] / ki[c];

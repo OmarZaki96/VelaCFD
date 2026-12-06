@@ -39,6 +39,12 @@ on:
       extra_runs:
         description: "Extra VelaCFD runs, ';'-separated 'case variant VAR=value ...'"
         default: ""
+      vela_alt_refs:
+        description: "Extra VelaCFD commits built into the same pod (space-separated); pick one per extra run with BIN=<ref> in extra_runs"
+        default: ""
+      more_cases:
+        description: "Extra cases 'kind:N ...': pimpleCo:N (adjustable-step pimpleFoam, 40 steps), squareBend:N (rhoSimpleFoam), damBreak:N (interFoam, 40 steps)"
+        default: ""
       provider:
         description: "GPU provider: runpod (RunPod Secure Cloud, real NVIDIA driver, needed for brae) or packet (packet.ai)"
         default: "runpod"
@@ -70,6 +76,8 @@ env:
   PROFILE_CASES: ${{ inputs.profile_cases || '' }}
   CASE_VARIANTS: ${{ inputs.case_variants || '' }}
   EXTRA_RUNS: ${{ inputs.extra_runs || '' }}
+  VELA_ALT_REFS: ${{ inputs.vela_alt_refs || '' }}
+  MORE_CASES: ${{ inputs.more_cases || '' }}
 
 jobs:
   build-vela:
@@ -94,21 +102,41 @@ jobs:
           fi
           cmake -S "$src" -B /opt/vela/build -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
             -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
-          cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple
+          cmake --build /opt/vela/build -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
+          cmake --build /opt/vela/build -j"$(nproc)" --target vela_cli || echo "no vela_cli target (older ref)"
+          for ref in $VELA_ALT_REFS; do
+            apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null
+            mkdir -p "/opt/vela/src-$ref" && curl -fsSL "https://codeload.github.com/${{ github.repository }}/tar.gz/$ref" |
+              tar -xz -C "/opt/vela/src-$ref" --strip-components=1
+            echo "Building VelaCFD at $ref (alternative build)"
+            cmake -S "/opt/vela/src-$ref" -B "/opt/vela/build-$ref" -DCMAKE_BUILD_TYPE=Release -DVELA_ENABLE_CUDA=ON \
+              -DVELA_BUILD_TESTS=OFF -DCMAKE_CUDA_ARCHITECTURES=80 -DCMAKE_CUDA_RUNTIME_LIBRARY=Static
+            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target velaSimple velaPimple velaRhoSimple velaInter
+            cmake --build "/opt/vela/build-$ref" -j"$(nproc)" --target vela_cli || echo "no vela_cli target in $ref"
+          done
       - name: Generate cases
         run: |
           apt-get install -y -qq --no-install-recommends \
             -o Dpkg::Options::=--path-include='/usr/share/doc/openfoam-examples/*' \
             openfoam openfoam-examples >/dev/null
+          if [ "$FACTORS" = none ]; then FACTORS=""; fi       # "none": no pitzDaily steady cases
           if [ "$TRANSIENT" = none ]; then TRANSIENT=""; fi   # a blank dispatch input falls back to the default
           args=("$FACTORS"); [ -n "$TRANSIENT" ] && args+=(--transient "$TRANSIENT")
           bash ci/gpu/compare/prepare.sh /opt/vela/cases "${args[@]}"
       - name: Package
         run: |
           mkdir -p /opt/vela/pkg/build
-          cp /opt/vela/build/velaSimple /opt/vela/build/velaPimple /opt/vela/pkg/build/
+          cp /opt/vela/build/{velaSimple,velaPimple,velaRhoSimple,velaInter} /opt/vela/pkg/build/
+          [ ! -x /opt/vela/build/vela ] || cp /opt/vela/build/vela /opt/vela/pkg/build/
+          dirs="build"
+          for ref in $VELA_ALT_REFS; do
+            mkdir -p "/opt/vela/pkg/build-$ref"
+            cp "/opt/vela/build-$ref"/{velaSimple,velaPimple,velaRhoSimple,velaInter} "/opt/vela/pkg/build-$ref/"
+            [ ! -x "/opt/vela/build-$ref/vela" ] || cp "/opt/vela/build-$ref/vela" "/opt/vela/pkg/build-$ref/"
+            dirs="$dirs build-$ref"
+          done
           mv /opt/vela/cases /opt/vela/pkg/cases
-          tar -C /opt/vela/pkg -czf vela-build.tgz build cases && ls -la vela-build.tgz
+          tar -C /opt/vela/pkg -czf vela-build.tgz $dirs cases && ls -la vela-build.tgz
       - uses: actions/upload-artifact@v4
         with: { name: vela-build, path: vela-build.tgz, retention-days: 1, compression-level: 0 }
 
@@ -128,7 +156,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: brae-bundle.tgz
-          key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v1
+          key: brae-${{ env.BRAE_COMMIT }}-cuda13.0.2-sm80-v2
       - name: Build brae (unmodified, pinned commit)
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
@@ -137,12 +165,12 @@ jobs:
           git clone -q "$BRAE_REPO" /opt/brae-src && git -C /opt/brae-src checkout -q "$BRAE_COMMIT"
           cmake -S /opt/brae-src -B /opt/brae-src/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=80
           # About 210 compile jobs at up to 1 GB each: -j4 fits the 16 GB runner.
-          cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam
+          cmake --build /opt/brae-src/build -j4 --target brae brae_pimpleFoam brae_rhoSimpleFoam brae_interFoam
       - name: Bundle binaries and CUDA libraries
         if: steps.cache.outputs.cache-hit != 'true'
         run: |
           b=/opt/brae-src/build; p=/opt/brae-pkg; mkdir -p $p/bin $p/lib
-          cp $b/brae $b/brae_pimpleFoam $p/bin/
+          cp $b/brae $b/brae_pimpleFoam $b/brae_rhoSimpleFoam $b/brae_interFoam $p/bin/
           # The pods run a CUDA 12 image: ship the CUDA 13 libraries brae links (not the
           # driver's libcuda). OpenMPI and SCOTCH are installed on the pod from apt.
           for f in $p/bin/*; do ldd "$f"; done | awk '/=> \//{print $3}' | sort -u |

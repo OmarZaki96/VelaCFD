@@ -5,6 +5,7 @@
 // LES eddy-viscosity models (OpenFOAM incompressible LESModels) and the LES
 // filter width (LESdelta).
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -75,10 +76,11 @@ public:
     virtual void correctNut() = 0;
     const Array<scalar>& delta() const { return delta_; }
 
-    // Public for nvcc. Sets nut = 0 on active boundary faces (OpenFOAM's
-    // delta is 0 there), applies the wall functions with `k` and evaluates
-    // the remaining nut boundary conditions.
-    void finishNut(const fv::volScalarField& k);
+    // Public for nvcc. Sets nut = 0 (or the given values) on active
+    // boundary faces (OpenFOAM's delta is 0 there), applies the wall
+    // functions with `k` and evaluates the remaining nut boundary
+    // conditions.
+    void finishNut(const fv::volScalarField& k, const Array<scalar>* boundaryValues = nullptr);
 
 protected:
     std::string model_;
@@ -105,9 +107,24 @@ public:
     }
     std::vector<io::FieldData> writeData() const override;
 
-private:
+protected:
     scalar Ck_ = 0.094;
     fv::volScalarField k_;  // subgrid k (cells), for wall functions
+};
+
+// SmagorinskyZhang (twoPhaseEulerFoam's liquid, OpenFOAM SmagorinskyZhang):
+// Smagorinsky plus the bubble-induced viscosity Cmub d_gas alpha_gas |Ur|,
+// which the solver supplies.
+class SmagorinskyZhang : public Smagorinsky {
+public:
+    SmagorinskyZhang(const ModelContext& mc, const io::TurbulenceProperties& props);
+    std::string type() const override { return "SmagorinskyZhang"; }
+    scalar Cmub() const { return Cmub_; }
+    void correctNut() override;
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+
+private:
+    scalar Cmub_ = 0.6;
 };
 
 // WALE (Nicoud & Ducros 1999), OpenFOAM WALE.
@@ -142,11 +159,48 @@ public:
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);
     }
     std::vector<io::FieldData> writeData() const override;
+    scalar Ck() const { return Ck_; }
+    scalar Ce() const { return Ce_; }
+    fv::volScalarField& kRef() { return k_; }
 
-private:
+protected:
+    // Model-specific terms of the k equation (OpenFOAM's kSource()).
+    virtual void addKSource(fv::fvScalarMatrix&) {}
+
     scalar Ck_ = 0.094;
     io::FieldData kData_;
     fv::volScalarField k_;
+};
+
+// The kEqn variants of twoPhaseEulerFoam's phases (OpenFOAM
+// continuousGasKEqn and NicenoKEqn): k moves towards the other phase's
+// where this phase's fraction is below alphaInversion, with the rate
+// max(alphaInversion - alpha, 0) rho min(Ce sqrt(k_other)/delta, 1/deltaT); Niceno
+// (the liquid) adds the bubble-induced source alpha rho Cp |Ur|^2 K/rho and
+// the viscosity Cmub d_gas alpha_gas |Ur|. The solver supplies the coupling
+// to the other phase.
+class PhaseKEqn : public KEqn {
+public:
+    PhaseKEqn(const ModelContext& mc, const io::TurbulenceProperties& props, std::string type);
+    std::string type() const override { return type_; }
+    bool niceno() const { return type_ == "NicenoKEqn"; }
+    scalar alphaInversion() const { return alphaInversion_; }
+    scalar Cp() const { return Cp_; }
+    scalar Cmub() const { return Cmub_; }
+    void correctNut() override;
+
+    // The explicit source su and implicit coefficient sp (- Sp(sp) k) of
+    // the k equation, per cell.
+    std::function<void(Array<scalar>& su, Array<scalar>& sp)> kSource;
+    // Niceno's added viscosity on cells and boundary faces.
+    std::function<void(fv::volScalarField& extra)> nutExtra;
+
+protected:
+    void addKSource(fv::fvScalarMatrix& eqn) override;
+
+private:
+    std::string type_;
+    scalar alphaInversion_ = 0, Cp_ = 0, Cmub_ = 0.6;
 };
 
 // Dynamic one-equation subgrid k model (Kim & Menon), OpenFOAM dynamicKEqn:

@@ -27,16 +27,50 @@ const io::Dictionary& coeffs(const io::Dictionary& d, const std::string& type) {
     return c ? *c : d;
 }
 
-// The rotation tensor of the unit quaternion (cos(angle/2), sin(angle/2) a)
-// for a unit axis a, with OpenFOAM's operation order (quaternion::R()), so
-// that the moved points are bit-identical to OpenFOAM's.
-Tensor quaternionRotation(const Vec3& a, scalar angle) {
-    const scalar w = std::cos(scalar(0.5) * angle), s = std::sin(scalar(0.5) * angle);
-    const scalar x = s * a.x, y = s * a.y, z = s * a.z;
+// OpenFOAM's quaternion and septernion arithmetic, operation by operation
+// (quaternionI.H, septernionI.H), so that solid-body points are
+// bit-identical to OpenFOAM's: the overset hole and donor searches flip on
+// last-bit differences.
+struct Quat {
+    scalar w = 1;
+    Vec3 v{};
+};
+
+Quat qmul(const Quat& a, const Quat& b) { return {a.w * b.w - dot(a.v, b.v), a.w * b.v + b.w * a.v + cross(a.v, b.v)}; }
+Quat conj(const Quat& q) { return {q.w, -q.v}; }
+Quat mulq0v(const Quat& q, const Vec3& u) { return {-dot(q.v, u), q.w * u + cross(q.v, u)}; }
+Vec3 invTransform(const Quat& q, const Vec3& u) { return qmul(mulq0v(conj(q), u), q).v; }
+Quat normalised(const Quat& q) {
+    const scalar m = std::sqrt(q.w * q.w + dot(q.v, q.v));
+    return {q.w / m, Vec3{q.v.x / m, q.v.y / m, q.v.z / m}};
+}
+Tensor rotationTensor(const Quat& q) {
+    const scalar w = q.w, x = q.v.x, y = q.v.y, z = q.v.z;
     const scalar w2 = w * w, x2 = x * x, y2 = y * y, z2 = z * z;
     const scalar txy = 2 * x * y, twz = 2 * w * z, txz = 2 * x * z, twy = 2 * w * y, tyz = 2 * y * z, twx = 2 * w * x;
     return Tensor(w2 + x2 - y2 - z2, txy - twz, txz + twy, txy + twz, w2 - x2 + y2 - z2, tyz - twx, txz - twy,
                   tyz + twx, w2 - x2 - y2 + z2);
+}
+
+// septernion(-origin)*quaternion(axis, angle)*septernion(origin).
+RigidTransform rotationAbout(const Vec3& origin, const Vec3& axis, scalar angle) {
+    Quat R;
+    R.w = std::cos(scalar(0.5) * angle);
+    R.v = (std::sin(scalar(0.5) * angle) / mag(axis)) * axis;
+    const Quat I;
+    // septernion(-o)*R = (R.invTransform(-o), I*R); then *septernion(o) =
+    // (I.invTransform(t1) + o, normalise((I*R)*I)).
+    const Vec3 t1 = invTransform(R, -origin);
+    const Quat r1 = qmul(I, R);
+    RigidTransform tr;
+    tr.t = invTransform(I, t1) + origin;
+    const Quat r = normalised(qmul(r1, I));
+    tr.R = rotationTensor(r);
+    const Tensor d = tr.R - Tensor(1, 0, 0, 0, 1, 0, 0, 0, 1);
+    scalar m2 = 0;
+    for (int i = 0; i < 9; ++i) m2 += d[i] * d[i];
+    tr.rotate = std::sqrt(m2) > 1e-15;
+    return tr;
 }
 
 // rotatingMotion: rotation by the integral of omega about the axis
@@ -45,9 +79,8 @@ class RotatingMotion : public SolidBodyMotionFunction {
 public:
     explicit RotatingMotion(const io::Dictionary& d) {
         origin_ = d.get<Vec3>("origin");
-        const Vec3 a = d.get<Vec3>("axis");
-        if (mag(a) < 1e-300) throw std::runtime_error(d.path() + "/axis: zero vector");
-        axis_ = a / mag(a);
+        axis_ = d.get<Vec3>("axis");
+        if (mag(axis_) < 1e-300) throw std::runtime_error(d.path() + "/axis: zero vector");
         omega_ = Function1<scalar>::New("omega", d);
         if (!omega_->isConstant()) {
             io::refuse("dynamicMesh", d.path() + "/omega: rotatingMotion with a time-varying omega (" + omega_->type() +
@@ -55,12 +88,9 @@ public:
         }
     }
     RigidTransform transformation(double t) const override {
-        RigidTransform r;
         // The integral of a constant omega from 0 to t.
-        const scalar angle = omega_->value(0) * static_cast<scalar>(t);
-        r.R = quaternionRotation(axis_, angle);
-        r.origin = origin_;
-        return r;
+        const scalar angle = (static_cast<scalar>(t) - 0) * omega_->value(0);
+        return rotationAbout(origin_, axis_, angle);
     }
 
 private:
@@ -73,8 +103,9 @@ class LinearMotion : public SolidBodyMotionFunction {
 public:
     explicit LinearMotion(const io::Dictionary& d) : velocity_(d.get<Vec3>("velocity")) {}
     RigidTransform transformation(double t) const override {
+        // septernion(-velocity t): x - (-d).
         RigidTransform r;
-        r.translation = static_cast<scalar>(t) * velocity_;
+        r.t = -(velocity_ * static_cast<scalar>(t));
         return r;
     }
 
@@ -89,7 +120,7 @@ public:
         : amplitude_(d.get<Vec3>("amplitude")), omega_(d.get<scalar>("omega")) {}
     RigidTransform transformation(double t) const override {
         RigidTransform r;
-        r.translation = std::sin(omega_ * static_cast<scalar>(t)) * amplitude_;
+        r.t = -(amplitude_ * std::sin(omega_ * static_cast<scalar>(t)));
         return r;
     }
 
@@ -97,6 +128,13 @@ private:
     Vec3 amplitude_{};
     scalar omega_ = 0;
 };
+
+// The rotation tensor of the quaternion (cos(angle/2), sin(angle/2) a) for
+// a unit axis a, with OpenFOAM's operation order (quaternion::R()).
+Tensor quaternionRotation(const Vec3& a, scalar angle) {
+    const scalar w = std::cos(scalar(0.5) * angle), s = std::sin(scalar(0.5) * angle);
+    return rotationTensor(Quat{w, Vec3{s * a.x, s * a.y, s * a.z}});
+}
 
 // The product of rotation tensors a.b.
 Tensor product(const Tensor& a, const Tensor& b) {
@@ -122,6 +160,7 @@ public:
         r.R = product(quaternionRotation(Vec3{1, 0, 0}, k * amplitude_.x),
                       product(quaternionRotation(Vec3{0, 1, 0}, k * amplitude_.y),
                               quaternionRotation(Vec3{0, 0, 1}, k * amplitude_.z)));
+        r.general = true;
         r.origin = origin_;
         return r;
     }
@@ -171,6 +210,7 @@ public:
         const scalar rollA = std::max(rollAmax_ * std::exp(-(tpi - tpn_) * (tpi - tpn_) / (2 * q_)), rollAmin_);
         RigidTransform tr;
         tr.R = quaternionRotation(Vec3{1, 0, 0}, rollA * std::sin(wr * t + phr));
+        tr.general = true;
         tr.origin = cofg_;
         tr.translation = Vec3{0, swayA_ * (std::sin(wr * t + phs) - std::sin(phs)),
                               heaveA_ * (std::sin(wr * t + phh) - std::sin(phh))};
@@ -201,11 +241,12 @@ public:
         Vec3 b{};
         for (auto it = parts_.rbegin(); it != parts_.rend(); ++it) {
             const RigidTransform f = (*it)->transformation(t);
-            // f(R x + b) = Rf R x + Rf (b - of) + of + Tf
+            // f is affine: f(R x + b) = Rf R x + f(b).
             R = product(f.R, R);
-            b = transform(f.R, b - f.origin) + f.origin + f.translation;
+            b = f.apply(b);
         }
         RigidTransform r;
+        r.general = true;
         r.R = R;
         r.translation = b;
         return r;
@@ -250,44 +291,142 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
     io::notices().watch(dict, "constant/dynamicMeshDict");
     const std::string type = dict.getOrDefault<std::string>("dynamicFvMesh", "staticFvMesh");
     if (type == "staticFvMesh") return nullptr;
-    if (type != "dynamicMotionSolverFvMesh") {
-        io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
-                                      " is not supported yet (staticFvMesh and dynamicMotionSolverFvMesh are)");
+    if (type == "dynamicMultiMotionSolverFvMesh") {
+        // One motion solver per cellZone, applied in order to the zone's
+        // points (a point in two zones takes the later solver's position).
+        const io::Dictionary& mc = fv::coeffs(dict, type);
+        for (const io::Entry* e : mc.entries()) {
+            if (!e->isDict()) continue;
+            const io::Dictionary& sub = *mc.findDict(e->keyword());  // (marks it read)
+            auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
+            part->parse(sub, mesh, extras);
+            const std::string zone = sub.get<std::string>("cellZone");
+            const io::Zone* z = nullptr;
+            for (const io::Zone& cz : extras.cellZones) {
+                if (cz.name == zone) z = &cz;
+            }
+            if (!z) throw std::runtime_error(sub.path() + "/cellZone: no cellZone " + zone + " in the mesh");
+            std::vector<char> in(static_cast<std::size_t>(mesh.nPoints()), 0);
+            std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);
+            for (label ci : z->labels) cellIn[static_cast<std::size_t>(ci)] = 1;
+            for (label f = 0; f < mesh.nFaces(); ++f) {
+                if (!cellIn[mesh.owner[f]] && !(f < mesh.nInternalFaces() && cellIn[mesh.neighbour[f]])) continue;
+                const label* v = mesh.face(f);
+                for (label k = 0; k < mesh.faceSize(f); ++k) in[static_cast<std::size_t>(v[k])] = 1;
+            }
+            for (label q = 0; q < mesh.nPoints(); ++q) {
+                if (in[q]) part->zonePoints_.push_back(q);
+            }
+            part->description_ = e->keyword() + ": " + part->solver_ + " on cellZone " + zone + " (" +
+                                 std::to_string(part->zonePoints_.size()) + " points)";
+            m->parts_.push_back(std::move(part));
+        }
+        if (m->parts_.empty()) throw std::runtime_error(mc.path() + ": no motion solvers");
+        m->solver_ = type;
+        m->description_ = type + " (";
+        for (std::size_t k = 0; k < m->parts_.size(); ++k)
+            m->description_ += (k ? "; " : "") + m->parts_[k]->description_;
+        m->description_ += ")";
+        return m;
     }
+    if (type == "dynamicOversetFvMesh") {
+        m->overset_ = true;
+    } else if (type != "dynamicMotionSolverFvMesh") {
+        io::refuse("dynamicMesh", "constant/dynamicMeshDict: dynamicFvMesh " + type +
+                                      " is not supported yet (staticFvMesh, dynamicMotionSolverFvMesh, "
+                                      "dynamicMultiMotionSolverFvMesh and, with the overset solvers, "
+                                      "dynamicOversetFvMesh are)");
+    }
+    m->parse(dict, mesh, extras);
+    return m;
+}
+
+void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const io::MeshExtras& extras) {
     dict.findEntry("motionSolverLibs");  // libraries: nothing to load
     std::string solver;
     if (!dict.readIfPresent("motionSolver", solver)) dict.readIfPresent("solver", solver);
     if (solver.empty()) throw std::runtime_error("constant/dynamicMeshDict: no motionSolver given");
-    if (solver == "velocityComponentLaplacian") {
+    if (solver == "velocityComponentLaplacian" || solver == "displacementComponentLaplacian") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         const std::string cmpt = lc.get<std::string>("component");
         if (cmpt != "x" && cmpt != "y" && cmpt != "z") {
             throw std::runtime_error(lc.path() + "/component: " + cmpt + " (x, y or z)");
         }
-        m->component_ = cmpt == "x" ? 0 : cmpt == "y" ? 1 : 2;
-        m->coeffs_ = &lc;
+        component_ = cmpt == "x" ? 0 : cmpt == "y" ? 1 : 2;
+        coeffs_ = &lc;
         lc.findEntry("diffusivity");
-        m->solver_ = solver;
-        m->description_ = solver;
-        return m;
+        solver_ = solver;
+        description_ = solver;
+        return;
     }
-    if (solver == "displacementLaplacian") {
+    if (solver == "displacementLaplacian" || solver == "velocityLaplacian") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
-        m->coeffs_ = &lc;
-        m->solver_ = solver;
-        m->description_ = solver;
-        return m;
+        coeffs_ = &lc;
+        solver_ = solver;
+        description_ = solver;
+        return;
     }
-    if (solver != "solidBody") {
+    if (solver == "multiSolidBodyMotionSolver") {
+        // One solid-body motion per cellZone: the points of the zone's
+        // cells move with the zone's function.
+        const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
+        if (!sub) throw std::runtime_error("constant/dynamicMeshDict: no " + solver + "Coeffs");
+        points0_ = mesh.points;
+        std::vector<std::vector<label>> cellFaces(static_cast<std::size_t>(mesh.nCells));
+        for (label f = 0; f < mesh.nFaces(); ++f) {
+            cellFaces[mesh.owner[f]].push_back(f);
+            if (f < mesh.nInternalFaces()) cellFaces[mesh.neighbour[f]].push_back(f);
+        }
+        std::string desc;
+        bool first = true;
+        for (const std::string& zone : sub->keys()) {
+            const io::Dictionary* zd = sub->findDict(zone);
+            if (!zd) continue;
+            const io::Zone* z = nullptr;
+            for (const io::Zone& cz : extras.cellZones) {
+                if (cz.name == zone) z = &cz;
+            }
+            if (!z) throw std::runtime_error(sub->path() + ": cannot find cellZone named " + zone);
+            std::vector<char> pointIn(static_cast<std::size_t>(mesh.nPoints()), 0);
+            for (label ci : z->labels) {
+                for (label f : cellFaces[ci]) {
+                    const label* v = mesh.face(f);
+                    for (label k = 0; k < mesh.faceSize(f); ++k) pointIn[static_cast<std::size_t>(v[k])] = 1;
+                }
+            }
+            std::vector<label> pts;
+            for (label p = 0; p < mesh.nPoints(); ++p) {
+                if (pointIn[p]) pts.push_back(p);
+            }
+            const std::string fn = zd->get<std::string>("solidBodyMotionFunction");
+            auto fun = SolidBodyMotionFunction::New(fn, *zd);
+            desc += (first ? "" : ", ") + fn + " of " + std::to_string(pts.size()) + " points (cellZone " + zone + ")";
+            if (first) {
+                moving_ = std::move(pts);
+                function_ = std::move(fun);
+                first = false;
+            } else {
+                extraMoving_.push_back(std::move(pts));
+                extraFunctions_.push_back(std::move(fun));
+            }
+        }
+        if (first) throw std::runtime_error(sub->path() + ": no zone motions");
+        description_ = "multiSolidBody " + desc;
+        return;
+    }
+    if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, velocityComponentLaplacian and "
-                                      "displacementLaplacian are)");
+                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                                      "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
+                                      "displacementComponentLaplacian and displacementLaplacian are)");
     }
-    const io::Dictionary& c = fv::coeffs(dict, kSolidBody);
+    // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
+    // solid-body motion (points = moved initial points + displacement).
+    const io::Dictionary& c = fv::coeffs(dict, solver);
 
-    m->points0_ = mesh.points;
+    points0_ = mesh.points;
     std::vector<char> cellIn(static_cast<std::size_t>(mesh.nCells), 0);
     std::string zone;
     if (c.readIfPresent("cellZone", zone)) {
@@ -315,13 +454,17 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
         for (label k = 0; k < mesh.faceSize(f); ++k) pointIn[static_cast<std::size_t>(v[k])] = 1;
     }
     for (label p = 0; p < mesh.nPoints(); ++p) {
-        if (pointIn[p]) m->moving_.push_back(p);
+        if (pointIn[p]) moving_.push_back(p);
     }
     const std::string fn = c.get<std::string>("solidBodyMotionFunction");
-    m->function_ = SolidBodyMotionFunction::New(fn, c);
-    m->description_ = "solidBody " + fn + " of " + std::to_string(m->moving_.size()) + " points" +
-                      (zone == "none" ? std::string() : " (cellZone " + zone + ")");
-    return m;
+    function_ = SolidBodyMotionFunction::New(fn, c);
+    description_ = "solidBody " + fn + " of " + std::to_string(moving_.size()) + " points" +
+                      (zone.empty() || zone == "none" ? std::string() : " (cellZone " + zone + ")");
+    if (solver != "solidBody") {
+        solver_ = solver;
+        coeffs_ = &c;
+    }
+    return;
 }
 
 MeshMotion::MeshMotion() = default;
@@ -331,6 +474,11 @@ std::vector<Vec3> MeshMotion::points(double t) const {
     std::vector<Vec3> p = points0_;
     const RigidTransform r = function_->transformation(t);
     for (label i : moving_) p[static_cast<std::size_t>(i)] = r.apply(points0_[static_cast<std::size_t>(i)]);
+    for (std::size_t z = 0; z < extraMoving_.size(); ++z) {
+        const RigidTransform rz = extraFunctions_[z]->transformation(t);
+        for (label i : extraMoving_[z])
+            p[static_cast<std::size_t>(i)] = rz.apply(points0_[static_cast<std::size_t>(i)]);
+    }
     return p;
 }
 

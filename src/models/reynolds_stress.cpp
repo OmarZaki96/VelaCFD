@@ -117,7 +117,7 @@ ReynoldsStress::ReynoldsStress(const ModelContext& mc, const io::Dictionary& coe
     }
     const auto& patches = mc.U.context().patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
-        if (patches[i].type == "wall") wallPatches_.push_back(static_cast<label>(i));
+        if (isWallPatchType(patches[i].type)) wallPatches_.push_back(static_cast<label>(i));
         const std::string& rt = RData_.patches[i].type;
         if (rt.find("WallFunction") != std::string::npos && rt != "kqRWallFunction")
             throw std::runtime_error(model + ": R boundary condition " + rt + " is not implemented");

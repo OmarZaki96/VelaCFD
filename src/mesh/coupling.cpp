@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <unordered_map>
@@ -240,41 +241,57 @@ std::vector<Vec3> facePoints(const PolyMesh& m, label f) {
     return p;
 }
 
-// AMI weights of patch p over the faces of its neighbour nb (whose points
-// map to p's side by `toThisSide`): for each face of p, the faces of nb it
-// overlaps and the overlap areas normalised by their sum (OpenFOAM
-// faceAreaWeightAMI, conformal normalisation), plus the covered fraction
-// sum(areas)/|Sf|.
-// With periodic images (cyclicPeriodicAMI), the neighbour faces are also
-// overlapped shifted by each of `images` (one entry, zero, otherwise);
-// `image` gives the image of each overlap.
-struct AmiWeights {
-    std::vector<label> offsets{0}, faces, image;
-    std::vector<scalar> weights, coverage;
+// A periodic image of the neighbour patch (cyclicPeriodicAMI): the
+// transform of the periodic patch (OpenFOAM transformPosition: the rotation
+// about the rotation centre, or minus the separation) applied k times, its
+// inverse for k < 0. k = 0 is the patch itself.
+struct PeriodicImage {
+    int k = 0;
+    bool rotational = false;
+    Tensor R;
+    Vec3 centre{0, 0, 0}, separation{0, 0, 0};
+    Vec3 operator()(Vec3 x) const {
+        for (int i = 0; i < std::abs(k); ++i) {
+            if (rotational) {
+                x = centre + (k > 0 ? dot(R, x - centre) : dot(transpose(R), x - centre));
+            } else {
+                x = k > 0 ? x - separation : x + separation;
+            }
+        }
+        return x;
+    }
+    // The translation of the image (zero for a rotation).
+    Vec3 shift() const { return rotational ? Vec3{0, 0, 0} : scalar(-k) * separation; }
+};
+
+// The overlaps of the faces of patch p with those of its neighbour nb (its
+// points mapped to p's side by `toThisSide`, then by `image`): face i of
+// p, face j of nb, and the area (OpenFOAM's face area intersection, which
+// drops overlaps below 1e-6 of the face).
+struct Overlap {
+    label i, j;
+    double area;
 };
 
 template <class Map>
-AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
-                      const Map& toThisSide, const std::vector<Vec3>& images = {Vec3{0, 0, 0}}) {
-    // Neighbour faces (and their images) on this side, binned on a uniform
-    // grid of about one face per bin. Entry j is face j % nb.size of image
-    // j / nb.size.
-    const label nImages = static_cast<label>(images.size());
-    const label nPoly = nb.size * nImages;
+std::vector<Overlap> amiOverlaps(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
+                                 const Map& toThisSide, const PeriodicImage& image) {
+    // Neighbour faces on this side, binned on a uniform grid of about one
+    // face per bin.
+    const label nPoly = nb.size;
     std::vector<std::vector<Vec3>> nbPoly(nPoly);
     std::vector<Box> nbBox(nPoly);
     const scalar big = std::numeric_limits<scalar>::max();
     Box all{Vec3{big, big, big}, Vec3{-big, -big, -big}};
     double meanSize = 0;
     for (label j = 0; j < nPoly; ++j) {
-        const Vec3 shift = images[static_cast<std::size_t>(j / nb.size)];
-        for (const Vec3& x : facePoints(mesh, nb.start + j % nb.size)) nbPoly[j].push_back(toThisSide(x) + shift);
+        for (const Vec3& x : facePoints(mesh, nb.start + j)) nbPoly[j].push_back(image(toThisSide(x)));
         nbBox[j] = bounds(nbPoly[j]);
         all.lo = Vec3{std::min(all.lo.x, nbBox[j].lo.x), std::min(all.lo.y, nbBox[j].lo.y),
                       std::min(all.lo.z, nbBox[j].lo.z)};
         all.hi = Vec3{std::max(all.hi.x, nbBox[j].hi.x), std::max(all.hi.y, nbBox[j].hi.y),
                       std::max(all.hi.z, nbBox[j].hi.z)};
-        meanSize += std::sqrt(double(mag(g.faceAreas[nb.start + j % nb.size])));
+        meanSize += std::sqrt(double(mag(g.faceAreas[nb.start + j])));
     }
     meanSize = nPoly > 0 ? meanSize / nPoly : 1;
     const double h = std::max(meanSize, 1e-300);
@@ -290,12 +307,19 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
                     grid[key(i0, j0, k0)].push_back(j);
     }
 
-    AmiWeights w;
+    std::vector<Overlap> out;
     std::vector<label> cand;
+    const bool pIsSource = &p < &nb;  // both are entries of mesh.patches
     for (label i = 0; i < p.size; ++i) {
         const label f = p.start + i;
         const std::vector<Vec3> poly = facePoints(mesh, f);
         Box b = bounds(poly);
+        // Outside the bins altogether: no candidates (keeps the bin range
+        // finite for far images).
+        if (b.lo.x > all.hi.x + tol || b.hi.x < all.lo.x - tol || b.lo.y > all.hi.y + tol || b.hi.y < all.lo.y - tol ||
+            b.lo.z > all.hi.z + tol || b.hi.z < all.lo.z - tol) {
+            continue;
+        }
         cand.clear();
         for (long i0 = cellOf(b.lo.x - tol, all.lo.x); i0 <= cellOf(b.hi.x + tol, all.lo.x); ++i0)
             for (long j0 = cellOf(b.lo.y - tol, all.lo.y); j0 <= cellOf(b.hi.y + tol, all.lo.y); ++j0)
@@ -307,8 +331,6 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
         cand.erase(std::unique(cand.begin(), cand.end()), cand.end());
         const scalar magSf = mag(g.faceAreas[f]);
         const Vec3 n = g.faceAreas[f] / magSf;
-        double sum = 0;
-        const std::size_t first = w.faces.size();
         for (label j : cand) {
             const Box& c = nbBox[j];
             if (c.lo.x > b.hi.x + tol || c.hi.x < b.lo.x - tol || c.lo.y > b.hi.y + tol || c.hi.y < b.lo.y - tol ||
@@ -326,13 +348,46 @@ AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& 
             const scalar magD = mag(d);
             d = magD > scalar(1e-150) ? d / magD : n;
             const double a = overlapArea(poly, nbPoly[j], g.faceCentres[f], d) / std::abs(double(dot(d, n)));
-            // OpenFOAM (faceAreaIntersect::tolerance) drops overlaps below 1e-6 of the face.
-            if (a > 1e-6 * double(magSf)) {
-                w.faces.push_back(j % nb.size);
-                w.image.push_back(j / nb.size);
-                w.weights.push_back(scalar(a));
-                sum += a;
-            }
+            // OpenFOAM (faceAreaIntersect::tolerance) drops overlaps below
+            // 1e-6 of the source face: the face of the owner patch (the
+            // lower patch index), on both sides of the pair.
+            const double magSrc = pIsSource ? double(magSf) : double(mag(g.faceAreas[nb.start + j]));
+            if (a > 1e-6 * magSrc) out.push_back({i, j, a});
+        }
+    }
+    return out;
+}
+
+// AMI weights of patch p over the faces of its neighbour nb (whose points
+// map to p's side by `toThisSide`): for each face of p, the faces of nb it
+// overlaps and the overlap areas normalised by their sum (OpenFOAM
+// faceAreaWeightAMI, conformal normalisation), plus the covered fraction
+// sum(areas)/|Sf|.
+// With periodic images (cyclicPeriodicAMI), the overlaps with each image
+// in turn; `image` gives the image of each overlap.
+struct AmiWeights {
+    std::vector<label> offsets{0}, faces, image;
+    std::vector<scalar> weights, coverage;
+};
+
+template <class Map>
+AmiWeights amiWeights(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
+                      const Map& toThisSide, const std::vector<PeriodicImage>& images = {PeriodicImage{}}) {
+    std::vector<std::vector<std::pair<label, Overlap>>> perFace(static_cast<std::size_t>(p.size));
+    for (std::size_t m = 0; m < images.size(); ++m)
+        for (const Overlap& o : amiOverlaps(mesh, g, p, nb, toThisSide, images[m]))
+            perFace[static_cast<std::size_t>(o.i)].push_back({static_cast<label>(m), o});
+    AmiWeights w;
+    for (label i = 0; i < p.size; ++i) {
+        const label f = p.start + i;
+        const scalar magSf = mag(g.faceAreas[f]);
+        double sum = 0;
+        const std::size_t first = w.faces.size();
+        for (const auto& [m, o] : perFace[static_cast<std::size_t>(i)]) {
+            w.faces.push_back(o.j);
+            w.image.push_back(m);
+            w.weights.push_back(scalar(o.area));
+            sum += o.area;
         }
         for (std::size_t k = first; k < w.weights.size(); ++k) w.weights[k] = scalar(w.weights[k] / sum);
         w.coverage.push_back(scalar(sum / double(magSf)));
@@ -404,14 +459,15 @@ MeshGeometry unscaledAcmiFaces(const PolyMesh& mesh, const MeshGeometry& g, cons
 // donor value; weight 1, so the ghost is never used), and the weight is 1
 // where the interpolated neighbour distance is below the tolerance.
 void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb, const Tensor& R,
-                  bool isIdentity, label tIndex, Couplings& cp, const std::vector<Vec3>& images = {Vec3{0, 0, 0}}) {
+                  bool isIdentity, label tIndex, Couplings& cp,
+                  const std::vector<PeriodicImage>& images = {PeriodicImage{}}) {
     const PatchCoupling& c = p.coupling;
     const bool acmi = p.type == "cyclicACMI";
     const PointMap toThisSide = pointMap(g, p, nb, R, isIdentity);
     if (cp.patchPointShift.empty()) cp.patchPointShift.assign(mesh.patches.size(), Vec3{0, 0, 0});
     cp.patchPointShift[static_cast<std::size_t>(&p - mesh.patches.data())] = toThisSide.pointShift();
     const AmiWeights w = amiWeights(mesh, g, p, nb, toThisSide, images);
-    const bool periodic = images.size() > 1;
+    const bool periodic = p.type == "cyclicPeriodicAMI";
     if (periodic) cp.donorPointShift.resize(cp.donorCells.size(), Vec3{0, 0, 0});
     const scalar lwc = acmi ? scalar(-1) : c.lowWeightCorrection;
     for (label i = 0; i < p.size; ++i) {
@@ -461,7 +517,7 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
                 cp.donorCells.push_back(on);
                 cp.donorWeights.push_back(w.weights[k]);
                 cp.donorFaces.push_back(fn);
-                if (periodic) cp.donorPointShift.push_back(images[static_cast<std::size_t>(w.image[k])]);
+                if (periodic) cp.donorPointShift.push_back(images[static_cast<std::size_t>(w.image[k])].shift());
             }
         }
         const scalar di = dot(nf, d);
@@ -474,15 +530,21 @@ void addAmiGhosts(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, c
     }
 }
 
-// cyclicPeriodicAMI: the neighbour patch is repeated by the translation of
-// its periodicPatch (a translational cyclic) until every face is covered,
-// as OpenFOAM's cyclicPeriodicAMIPolyPatch replicates the geometry. The
-// images (multiples of the period, both ways) are those whose bounding box
-// can reach this patch.
-template <class Find>
-std::vector<Vec3> periodicImages(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
-                                 const Find& findPatch) {
-    const std::string& name = p.coupling.periodicPatch;
+// cyclicPeriodicAMI (OpenFOAM cyclicPeriodicAMIPolyPatch::resetAMI): the
+// owner patch starts from the stored number of periodic transforms
+// (nTransforms) and appends the overlaps of further images of one side or
+// the other until the average covered fractions of both patches are within
+// matchTolerance of one. The side alternates when an image adds less than
+// the previous one (or nothing); the stored number becomes the mean of the
+// old one and the final position. Moving this side by the transform is the
+// neighbour's image by its inverse, so both are images of the neighbour
+// here: k = (neighbour moves) - (own moves). The neighbour patch uses the
+// owner's images, inverted.
+template <class Find, class Map>
+std::vector<PeriodicImage> periodicImages(const PolyMesh& mesh, const MeshGeometry& g, const Patch& p, const Patch& nb,
+                                          const Find& findPatch, const Map& toThisSide) {
+    const PatchCoupling& c = p.coupling;
+    const std::string& name = c.periodicPatch;
     const label pi = findPatch(name);
     if (pi < 0)
         throw std::runtime_error("cyclicPeriodicAMI patch " + p.name + ": periodicPatch '" + name + "' not found");
@@ -493,32 +555,91 @@ std::vector<Vec3> periodicImages(const PolyMesh& mesh, const MeshGeometry& g, co
                                             " is not a cyclic patch (only a cyclic periodicPatch is supported)");
     }
     const Patch& perNb = mesh.patches[static_cast<std::size_t>(qi)];
+    PeriodicImage base;
     bool isIdentity = true;
-    forwardTransform(mesh, g, per, perNb, isIdentity);
-    if (!isIdentity) {
-        io::refuse("cyclicPeriodicAMI", "patch " + p.name + ": periodicPatch " + name +
-                                            " is rotational; only a translational periodicPatch is supported yet");
+    base.R = forwardTransform(mesh, g, per, perNb, isIdentity);
+    base.rotational = !isIdentity;
+    base.centre = per.coupling.rotationCentre;
+    if (isIdentity) {
+        base.separation = areaCentroid(g, perNb) - areaCentroid(g, per);
+        if (per.coupling.hasSeparation) base.separation = per.coupling.separation;
+        if (!(mag(base.separation) > 0))
+            throw std::runtime_error("cyclicPeriodicAMI patch " + p.name + ": periodicPatch " + name +
+                                     " has no period");
     }
-    Vec3 period = areaCentroid(g, perNb) - areaCentroid(g, per);
-    if (per.coupling.hasSeparation) period = per.coupling.separation;
-    const scalar L = mag(period);
-    if (!(L > 0))
-        throw std::runtime_error("cyclicPeriodicAMI patch " + p.name + ": periodicPatch " + name + " has no period");
-    // Extent of both patches along the period.
-    const Vec3 e = period / L;
-    scalar lo = std::numeric_limits<scalar>::max(), hi = -lo;
+    auto image = [&](int k) {
+        PeriodicImage im = base;
+        im.k = k;
+        return im;
+    };
+
+    // The stored count as it was before this geometry: building the
+    // couplings again for the same points gives the same images.
+    std::size_t h = 1469598103934665603ull;
     for (const Patch* q : {&p, &nb})
         for (label i = 0; i < q->size; ++i)
-            for (const Vec3& x : facePoints(mesh, q->start + i)) {
-                lo = std::min(lo, dot(x, e));
-                hi = std::max(hi, dot(x, e));
-            }
-    const long n = static_cast<long>(std::ceil(double((hi - lo) / L))) + 1;
-    std::vector<Vec3> images{Vec3{0, 0, 0}};
-    for (long k = 1; k <= n; ++k) {
-        images.push_back(scalar(k) * period);
-        images.push_back(scalar(-k) * period);
+            for (const Vec3& x : facePoints(mesh, q->start + i))
+                for (scalar v : {x.x, x.y, x.z}) h = (h ^ std::hash<scalar>{}(v)) * 1099511628211ull;
+    if (!c.hasGeometryHash || c.geometryHash != h) {
+        c.nTransformsIn = c.nTransforms;
+        c.geometryHash = h;
+        c.hasGeometryHash = true;
     }
+    int nT = c.nTransformsIn;
+    if (c.nSectors > 0) {
+        if (nT > c.nSectors / 2) {
+            nT -= c.nSectors;
+        } else if (nT < -c.nSectors / 2) {
+            nT += c.nSectors;
+        }
+    }
+    const int a0 = nT > 0 ? nT : 0, b0 = nT < 0 ? -nT : 0;
+
+    std::vector<double> srcArea(static_cast<std::size_t>(p.size), 0), tgtArea(static_cast<std::size_t>(nb.size), 0);
+    auto add = [&](int k) {
+        for (const Overlap& o : amiOverlaps(mesh, g, p, nb, toThisSide, image(k))) {
+            srcArea[static_cast<std::size_t>(o.i)] += o.area;
+            tgtArea[static_cast<std::size_t>(o.j)] += o.area;
+        }
+    };
+    auto average = [&](const Patch& q, const std::vector<double>& area) {
+        double s = 0;
+        for (label i = 0; i < q.size; ++i)
+            s += area[static_cast<std::size_t>(i)] / double(mag(g.faceAreas[q.start + i]));
+        return q.size > 0 ? s / q.size : 0.0;
+    };
+    std::vector<PeriodicImage> images{image(b0 - a0)};
+    add(b0 - a0);
+    double srcSum = average(p, srcArea), tgtSum = average(nb, tgtArea);
+    bool direction = nT >= 0;
+    double srcSumDiff = 0;
+    const int nTOld = nT;
+    int ownMoves = a0, nbMoves = b0, iter = 0;
+    const double tol = c.matchTolerance;
+    while (iter < c.maxIter && (1 - srcSum > tol || 1 - tgtSum > tol)) {
+        if (direction) {
+            ++ownMoves;
+            images.push_back(image(b0 - ownMoves));
+        } else {
+            ++nbMoves;
+            images.push_back(image(nbMoves - a0));
+        }
+        add(images.back().k);
+        const double srcSumNew = average(p, srcArea);
+
+        const double srcSumDiffNew = srcSumNew - srcSum;
+        if (srcSumDiffNew < srcSumDiff || srcSumDiffNew < 1e-15) {
+            direction = !direction;
+            srcSumDiff = srcSumDiffNew;
+        }
+        srcSum = srcSumNew;
+        tgtSum = average(nb, tgtArea);
+        nT += direction ? +1 : -1;
+        ++iter;
+    }
+    nT = (nT + nTOld) / 2;
+    // (OpenFOAM reports a serious error when maxIter is reached, and goes on.)
+    c.nTransforms = nT;
     return images;
 }
 
@@ -640,6 +761,12 @@ double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b
 
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g) { return buildCouplings(mesh, g, {}); }
 
+namespace {
+bool oversetPatchesAllowed = false;
+}
+
+void allowOversetPatches(bool allow) { oversetPatchesAllowed = allow; }
+
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std::vector<char>& skip) {
     Couplings cp;
     const label np = static_cast<label>(mesh.patches.size());
@@ -653,8 +780,10 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
     };
 
     for (const Patch& p : mesh.patches) {
-        for (const char* t :
-             {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic", "overset"}) {
+        if (p.type == "overset" && !oversetPatchesAllowed) {
+            io::refuse("overset", "patch " + p.name + " is of type overset: run the case with overPimpleDyMFoam");
+        }
+        for (const char* t : {"cyclicSlip", "cyclicRepeatAMI", "nonuniformTransformCyclic", "nonConformalCyclic"}) {
             if (p.type == t) {
                 io::refuse(
                     p.type,
@@ -664,6 +793,7 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
         }
     }
 
+    std::unordered_map<label, std::vector<PeriodicImage>> periodicOwnerImages;
     for (label pi = 0; pi < np; ++pi) {
         const Patch& p = mesh.patches[pi];
         if (!isCoupledPatchType(p.type)) continue;
@@ -701,8 +831,26 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& g, const std:
 
         cp.patchGhostStart[pi] = cp.nGhosts;
         if (ami) {
-            std::vector<Vec3> images{Vec3{0, 0, 0}};
-            if (p.type == "cyclicPeriodicAMI") images = periodicImages(mesh, g, p, nb, findPatch);
+            std::vector<PeriodicImage> images{PeriodicImage{}};
+            if (p.type == "cyclicPeriodicAMI") {
+                // The owner (the lower index) replicates; the neighbour
+                // uses the same images, inverted.
+                if (pi < ni) {
+                    images = periodicImages(mesh, g, p, nb, findPatch, pointMap(g, p, nb, R, isIdentity));
+                    periodicOwnerImages[pi] = images;
+                } else {
+                    auto it = periodicOwnerImages.find(ni);
+                    if (it != periodicOwnerImages.end()) {
+                        images = it->second;
+                    } else {
+                        // The owner was skipped: its images, as it would make them.
+                        bool idn = true;
+                        const Tensor Rn = forwardTransform(mesh, *ga, nb, p, idn);
+                        images = periodicImages(mesh, g, nb, p, findPatch, pointMap(g, nb, p, Rn, idn));
+                    }
+                    for (PeriodicImage& im : images) im.k = -im.k;
+                }
+            }
             addAmiGhosts(mesh, *ga, p, nb, R, isIdentity, tIndex, cp, images);
             continue;
         }

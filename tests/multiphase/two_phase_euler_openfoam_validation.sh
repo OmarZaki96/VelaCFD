@@ -1,0 +1,523 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates for the Euler-Euler two-phase solver: VelaCFD (`vela`,
+# twoPhaseEulerFoam cases) against a real OpenFOAM twoPhaseEulerFoam on the
+# laminar bubbleColumn tutorial (air injected into a water column; 2D,
+# 1875 cells; isothermal air bubbles and constant-diameter water droplets,
+# SchillerNaumann + segregated drag, virtual mass and Ranz-Marshall heat
+# transfer, all blended linearly), 0.1 s:
+#   bubbleColumn            tutorial settings (3 outer correctors, 2 alpha
+#                           sub-cycles)
+#   bubbleColumnLinear      as bubbleColumn with linear convection of e, K
+#                           and the pressure work
+#   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1 (the
+#                           relative-velocity Courant number included): the
+#                           deltaT sequence must be identical
+#   bubbleColumnSimple      one outer corrector, no alpha sub-cycles, two
+#                           pressure correctors, constant air bubble
+#                           diameter, no virtual mass and no segregated drag,
+#                           to 0.03 s: with a single outer corrector the
+#                           flow amplifies round-off, and OpenFOAM's own
+#                           result moves by 5e-5 at 0.1 s when the water
+#                           density changes by one unit in the last place
+# and further variants for MRF, fvOptions, phase turbulence, IATE, fluidised
+# beds and the lift, wall-lubrication and turbulent-dispersion forces (see
+# each case below).
+# The linear solvers are converged to 1e-13 so that the comparison checks
+# the discretisation and the algorithm rather than solver iteration paths.
+#
+# Gates: every written time of the linear-energy cases must agree within
+# 1e-7 of each field's largest reference value (alpha.air, p_rgh, p, U.air,
+# U.water, T.air, T.water, phi.air, phi.water, dgdt). The air is light and
+# the pressure 1e5 Pa, so the round-off of the pressure solution (1e-14)
+# reaches the air velocity as about 1e-10 per step. In the tutorial case the
+# air's energy starts uniform, and limitedLinear's limiter on a uniform field
+# depends on the last bit of each value: OpenFOAM's own result moves by
+# 1e-4 K from cell to cell there. That case is held to 1e-4 in the L2 norm.
+# VelaCFD runs with -strict (no ignored or unread settings).
+#
+# Must-fail controls: each comparison is repeated with the water density
+# (rho0) raised by 0.1% in the VelaCFD copy, and that comparison must FAIL.
+# A determinism gate runs bubbleColumn twice with binary output and requires
+# identical bytes; its control changes that density by one unit in the last
+# place and requires different bytes.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/multiphase/two_phase_euler_openfoam_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: two_phase_euler_openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v twoPhaseEulerFoam >/dev/null || { echo "OpenFOAM is not sourced (twoPhaseEulerFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/multiphase/twoPhaseEulerFoam/laminar/bubbleColumn" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v twoPhaseEulerFoam), tutorials: $TUT, work dir: $WORK"
+
+# Ubuntu's v1912 package aborts in dictionary::digest() (SHA1 stream); a
+# one-function shim library replaces it.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+of() { LD_PRELOAD="$PRELOAD" "$@"; }
+fd() { foamDictionary "$@" >/dev/null; }
+tight='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; minIter 1; }'
+tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
+pp() { echo "$1/constant/phaseProperties"; }
+water() { echo "$1/constant/thermophysicalProperties.water"; }
+
+# columnCase dst endTime [tutorial]
+columnCase() {
+    local c=$1
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/${3:-bubbleColumn}" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    (cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 &&
+        of setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    fd -entry endTime -set "$2" "$c/system/controlDict"
+    fd -entry writeInterval -set 0.025 "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry timePrecision -set 8 "$c/system/controlDict"
+    fd -entry functions -remove "$c/system/controlDict"
+    fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+    fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+    fd -entry 'solvers/"e.*"' -set "$tight" "$c/system/fvSolution"
+}
+linearEnergy() { sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"; }
+# Empties a phase-pair table of phaseProperties.
+emptyTable() {
+    python3 -c 'import re,sys; f,k=sys.argv[1],sys.argv[2]; s=open(f).read(); s=re.sub(r"\n"+k+r"\n\(.*?\n\);", "\n"+k+"\n(\n);", s, flags=re.S); open(f,"w").write(s)' "$1" "$2"
+}
+
+# Fills a phase-pair table of phaseProperties.
+setTable() {
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
+wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
+
+# --- cases -------------------------------------------------------------------
+cases=()
+declare -A gate
+# Per-case overrides: the fields compared, and the must-fail control's file
+# (relative to the case) and its sed edit.
+declare -A caseFields ctrlFile ctrlSed extraFields
+
+columnCase "$WORK/bubbleColumn" 0.1
+cases+=("bubbleColumn 0.1")
+gate[bubbleColumn]="--l2:1e-4"
+
+c="$WORK/bubbleColumnLinear"
+columnCase "$c" 0.1
+linearEnergy "$c"
+cases+=("bubbleColumnLinear 0.1")
+
+c="$WORK/bubbleColumnAdjustable"
+columnCase "$c" 0.1
+linearEnergy "$c"
+fd -entry adjustTimeStep -set yes "$c/system/controlDict"
+fd -entry maxCo -set 0.1 "$c/system/controlDict"
+fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
+cases+=("bubbleColumnAdjustable 0.1")
+
+c="$WORK/bubbleColumnSimple"
+columnCase "$c" 0.03
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+linearEnergy "$c"
+fd -entry PIMPLE/nOuterCorrectors -set 1 "$c/system/fvSolution"
+fd -entry PIMPLE/nCorrectors -set 2 "$c/system/fvSolution"
+fd -entry 'solvers/alpha.air/nAlphaSubCycles' -set 1 "$c/system/fvSolution"
+fd -entry air/diameterModel -set constant "$(pp "$c")"
+fd -entry air/constantCoeffs -add '{ d 3e-3; }' "$(pp "$c")"
+fd -entry air/isothermalCoeffs -remove "$(pp "$c")"
+emptyTable "$(pp "$c")" virtualMass
+python3 -c 'import re,sys; f=sys.argv[1]; s=open(f).read(); s=re.sub(r"\n    \(air and water\)\n    \{.*?\n    \}", "", s, count=1, flags=re.S); open(f,"w").write(s)' "$(pp "$c")"
+cases+=("bubbleColumnSimple 0.03")
+
+# fvOptions: the injection tutorial's point sources of air mass, momentum
+# and energy, from t = 0.02 on (L2 gate). Once the source is on, round-off
+# grows a few hundred-fold in the step after it starts, in the water above
+# the plume, in both codes (in OpenFOAM alone, one ULP of the water density
+# gives 2e-7 there), so the maximum difference compares round-off.
+c="$WORK/bubbleColumnInjection"
+columnCase "$c" 0.1
+linearEnergy "$c"
+sed 's/timeStart       0.1;/timeStart       0.02;/' "$TUT/multiphase/twoPhaseEulerFoam/laminar/injection/constant/fvOptions" \
+    > "$c/constant/fvOptions"
+grep -q "timeStart       0.02;" "$c/constant/fvOptions" || { echo "$c: fvOptions edit failed"; exit 1; }
+cases+=("bubbleColumnInjection 0.1")
+gate[bubbleColumnInjection]="--l2:2e-5"
+
+# A rotating frame (MRF zone, omega 2 rad/s) on a box in the column, over
+# two time steps (L2 gate): with the zone, round-off differences grow about
+# 50-fold per step in both codes (in OpenFOAM alone, one ULP of the water
+# density gives 4e-10 after one step and 6e-6 after three), so a longer
+# window compares round-off rather than the method.
+c="$WORK/bubbleColumnMRF"
+columnCase "$c" 0.01
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+linearEnergy "$c"
+cat > "$c/system/topoSetDict" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name rotor; type cellSet; action new; source boxToCell; sourceInfo { box (0.03 0.3 -1) (0.12 0.6 1); } }
+);
+EOD
+cat > "$c/constant/MRFProperties" <<'EOD'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1
+{
+    cellZone rotor;
+    active yes;
+    nonRotatingPatches ();
+    origin (0.075 0.45 0);
+    axis (0 0 1);
+    omega constant 2;
+}
+EOD
+(cd "$c" && of topoSet > log.topoSet 2>&1 && of setsToZones -noFlipMap > log.setsToZones 2>&1) ||
+    { echo "$c: zone generation failed"; exit 1; }
+cases+=("bubbleColumnMRF 0.01")
+gate[bubbleColumnMRF]="--l2:1e-6"
+
+# Lift and wall lubrication (no v1912 tutorial uses them): bubbleColumnLinear
+# to 0.02 s with constantCoefficient lift and Antal wall lubrication on the
+# air bubbles; bubbleColumnTomiyama with Tomiyama lift and Frank wall
+# lubrication on the bubbles, and constantCoefficient lift and Tomiyama wall
+# lubrication on the water droplets. Both change the velocities by 2-20%.
+c="$WORK/bubbleColumnLift"
+columnCase "$c" 0.02
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type constantCoefficient; Cl 0.5; }'
+setTable "$(pp "$c")" wallLubrication '    (air in water) { type Antal; Cw1 -0.01; Cw2 0.05; }'
+cases+=("bubbleColumnLift 0.02")
+
+c="$WORK/bubbleColumnTomiyama"
+columnCase "$c" 0.02
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; } (water in air) { type constantCoefficient; Cl 0.25; }'
+setTable "$(pp "$c")" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; } (water in air) { type Tomiyama; Cwd 1; }'
+cases+=("bubbleColumnTomiyama 0.02")
+
+# Phase turbulence: the RAS tutorial with plain kEpsilon in both phases.
+# OpenFOAM's per-phase kEpsilon divides by zero where a phase is absent
+# (its equation vanishes with alpha), so the column starts with 1% air in
+# the water and 1% water in the air. Three steps: the tutorial's
+# limitedLinearV momentum convection amplifies round-off as in bubbleColumn
+# (one ULP of the water density moves OpenFOAM's own velocities by 5e-6 at
+# t = 0.025).
+c="$WORK/bubbleColumnKEpsilon"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn" "$c"
+chmod -R u+w "$c"
+sed -i 's/volScalarFieldValue alpha.air 1$/volScalarFieldValue alpha.air 0.99/; s/volScalarFieldValue alpha.air 0$/volScalarFieldValue alpha.air 0.01/' \
+    "$c/system/setFieldsDict"
+grep -q "alpha.air 0.01" "$c/system/setFieldsDict" || { echo "$c: setFieldsDict edit failed"; exit 1; }
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.015 "$c/system/controlDict"
+fd -entry writeInterval -set 0.005 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"e.*"' '"(k|epsilon|Theta).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+for ph in air water; do sed -i 's/RASModel mixtureKEpsilon;/RASModel kEpsilon;/' "$c/constant/turbulenceProperties.$ph"; done
+grep -q "RASModel kEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: model edit failed"; exit 1; }
+cases+=("bubbleColumnKEpsilon 0.015")
+
+# Turbulent dispersion (no v1912 tutorial uses it): bubbleColumnKEpsilon
+# to 0.01 s with Burns on the air bubbles and LopezDeBertodano on the water
+# droplets (bubbleColumnBurns), and Gosman and constantCoefficient
+# (bubbleColumnGosman). Its diffusion of the phase fraction enters the
+# pressure equation as the particle pressure does.
+for td in Burns Gosman; do
+    c="$WORK/bubbleColumn$td"
+    rm -rf "$c"
+    cp -r "$WORK/bubbleColumnKEpsilon" "$c"
+    fd -entry endTime -set 0.01 "$c/system/controlDict"
+    cases+=("bubbleColumn$td 0.01")
+    extraFields[bubbleColumn$td]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
+done
+setTable "$(pp "$WORK/bubbleColumnBurns")" turbulentDispersion \
+    '    (air in water) { type Burns; sigma 0.7; } (water in air) { type LopezDeBertodano; Ctd 0.5; }'
+setTable "$(pp "$WORK/bubbleColumnGosman")" turbulentDispersion \
+    '    (air in water) { type Gosman; sigma 0.7; } (water in air) { type constantCoefficient; Ctd 1.0; }'
+
+# The RAS tutorial's own model: mixtureKEpsilon (Behzadi et al.), one k and
+# epsilon equation for the mixture, the phases' fields from it. Linear
+# energy and tight solvers as above.
+c="$WORK/bubbleColumnMixtureKEpsilon"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/RAS/bubbleColumn" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"e.*"' '"(k|epsilon|Theta).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+grep -q "RASModel mixtureKEpsilon;" "$c/constant/turbulenceProperties.water" || { echo "$c: not mixtureKEpsilon"; exit 1; }
+cases+=("bubbleColumnMixtureKEpsilon 0.05")
+
+# The LES tutorial: continuousGasKEqn for the air, NicenoKEqn for the water
+# (bubble-induced k source and viscosity), each relaxing towards the other
+# phase's k where its own fraction is low. Linear energy and k convection,
+# tight solvers.
+c="$WORK/bubbleColumnLES"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/LES/bubbleColumn" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.05 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"e.*"' '"(k|epsilon|Theta).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+grep -q "NicenoKEqn;" "$c/constant/turbulenceProperties.water" || { echo "$c: not NicenoKEqn"; exit 1; }
+cases+=("bubbleColumnLES 0.05")
+
+# The LES tutorial's alternative models: Smagorinsky for the air,
+# SmagorinskyZhang (Smagorinsky plus the bubble-induced viscosity) for the
+# water.
+c="$WORK/bubbleColumnSmagorinskyZhang"
+rm -rf "$c"
+cp -r "$WORK/bubbleColumnLES" "$c"
+fd -entry LES/LESModel -set Smagorinsky "$c/constant/turbulenceProperties.air"
+fd -entry LES/LESModel -set SmagorinskyZhang "$c/constant/turbulenceProperties.water"
+cases+=("bubbleColumnSmagorinskyZhang 0.05")
+
+# The bubbleColumnIATE tutorial: the air's diameter from the transported
+# interfacial area concentration kappai (IATE, wake-entrainment
+# coalescence; v1912's randomCoalescence and turbulentBreakUp return zero).
+# kappai is convected linearly: in the pure air at the top kappai is
+# uniform across the column to round-off, and the tutorial's vanLeer
+# limiter follows the last bits there (one ULP of the initial kappai moves
+# OpenFOAM's own kappai by 5e-6 after one step).
+c="$WORK/bubbleColumnIATE"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/bubbleColumnIATE" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.air.orig 0/alpha.air && blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"(U|kappai).*"' '"e.*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+linearEnergy "$c"
+sed -i 's/div(phi.air,kappai.air) *Gauss vanLeer;/div(phi.air,kappai.air) Gauss linear;/' "$c/system/fvSchemes"
+grep -q "kappai.air) Gauss linear;" "$c/system/fvSchemes" || { echo "$c: scheme edit failed"; exit 1; }
+cases+=("bubbleColumnIATE 0.1")
+
+# The fluidisedBed tutorial (laminar): air blown up through a bed of 0.3 mm
+# particles (2D, 6000 cells): the particles' phasePressure model with the
+# implicit particle-pressure diffusion of the phase-fraction equation,
+# GidaspowErgunWenYu drag, "none" blending (air continuous) and the
+# interstitialInletVelocity inlet. To 0.002 s (10 steps): the bed amplifies
+# round-off by about 3x per step, and one ULP of the particle density moves
+# OpenFOAM's own result by 9e-6 at 0.004 s. The gate is 3e-7: dgdt, the
+# pressure's rate of change, follows the round-off of p_rgh most closely
+# (1.5e-7 at 0.002 s, 4e-9 at 0.001 s).
+c="$WORK/fluidisedBed"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/laminar/fluidisedBed" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.particles.orig 0/alpha.particles && blockMesh > log.blockMesh 2>&1 &&
+    of setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.002 "$c/system/controlDict"
+fd -entry writeInterval -set 0.001 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"(h|e).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+fd -entry 'solvers/"alpha.*"/tolerance' -set 1e-13 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/maxIter' -set 5000 "$c/system/fvSolution"
+linearEnergy "$c"
+grep -q "implicitPhasePressure *yes;" "$c/system/fvSolution" || { echo "$c: not implicitPhasePressure"; exit 1; }
+cases+=("fluidisedBed 0.002")
+gate[fluidisedBed]=3e-7
+caseFields[fluidisedBed]="alpha.particles p_rgh p U.particles U.air T.particles T.air phi.particles phi.air dgdt"
+# Must-fail control: the particle density x 1.001.
+ctrlFile[fluidisedBed]="constant/thermophysicalProperties.particles"
+ctrlSed[fluidisedBed]='s/^\( *rho  *\)2500;/\12502.5;/'
+
+# The RAS fluidisedBed tutorial: the particles' kineticTheory model
+# (granular temperature equation, Gidaspow viscosity and conductivity, Lun
+# granular pressure, SinclairJackson radial distribution, JohnsonJackson
+# friction) with implicitPhasePressure, kEpsilon in the air. Theta.particles
+# has a referenceLevel (added to its values, as OpenFOAM reads it). Theta
+# is solved to 1e-18: in the particle-free air its values are 1e-8 and the
+# particles' velocity there follows them closely, so the solver's stopping
+# point would otherwise show. To 0.001 s (5 steps): the frictional viscosity
+# (nut.particles) grows 100x faster than the fraction it follows, and one
+# ULP of the particle density moves OpenFOAM's own nut by 2e-7 at 0.002 s.
+c="$WORK/fluidisedBedKineticTheory"
+rm -rf "$c"
+cp -r "$TUT/multiphase/twoPhaseEulerFoam/RAS/fluidisedBed" "$c"
+chmod -R u+w "$c"
+(cd "$c" && cp 0/alpha.particles.orig 0/alpha.particles && cp 0/alpha.air.orig 0/alpha.air &&
+    blockMesh > log.blockMesh 2>&1 && of setFields > log.setFields 2>&1) ||
+    { echo "$c: case generation failed"; exit 1; }
+fd -entry endTime -set 0.001 "$c/system/controlDict"
+fd -entry writeInterval -set 0.0002 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+for k in '"U.*"' '"(h|e).*"' '"Theta.*"' '"(k|epsilon).*"'; do fd -entry "solvers/$k" -set "$tight" "$c/system/fvSolution"; done
+fd -entry 'solvers/"Theta.*"/tolerance' -set 1e-18 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/tolerance' -set 1e-13 "$c/system/fvSolution"
+fd -entry 'solvers/"alpha.*"/maxIter' -set 5000 "$c/system/fvSolution"
+linearEnergy "$c"
+grep -q "RASModel kineticTheory;" "$c/constant/turbulenceProperties.particles" || { echo "$c: not kineticTheory"; exit 1; }
+cases+=("fluidisedBedKineticTheory 0.001")
+caseFields[fluidisedBedKineticTheory]=${caseFields[fluidisedBed]}
+extraFields[fluidisedBedKineticTheory]="Theta.particles nut.particles k.air epsilon.air nut.air"
+ctrlFile[fluidisedBedKineticTheory]=${ctrlFile[fluidisedBed]}
+ctrlSed[fluidisedBedKineticTheory]=${ctrlSed[fluidisedBed]}
+
+# --- run and compare -----------------------------------------------------------
+fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water dgdt"
+# Turbulent cases also compare the phases' model fields.
+extraFields[bubbleColumnKEpsilon]="k.air epsilon.air nut.air k.water epsilon.water nut.water"
+extraFields[bubbleColumnMixtureKEpsilon]="${extraFields[bubbleColumnKEpsilon]} km epsilonm Ct2 rhom"
+extraFields[bubbleColumnLES]="k.air nut.air k.water nut.water"
+extraFields[bubbleColumnSmagorinskyZhang]="nut.air nut.water"
+extraFields[bubbleColumnIATE]="kappai.air d.air"
+waterUp='s/^\( *rho0  *\)1027;/\11028;/'
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+for entry in "${cases[@]}"; do
+    read -r name tEnd <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    g=${gate[$name]:-1e-7}
+    cfields=${caseFields[$name]:-$fields}
+    opt=""
+    if [[ $g == --l2:* ]]; then opt=--l2; g=${g#--l2:}; fi
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && of twoPhaseEulerFoam > log.twoPhaseEulerFoam 2>&1) ||
+        { echo "$name: twoPhaseEulerFoam failed"; tail "$c/log.twoPhaseEulerFoam"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela (twoPhaseEulerFoam)" "$v/log.vela" ||
+        { echo "$name: vela did not run twoPhaseEulerFoam"; fail=1; }
+    echo "== $name (gate ${opt:+L2 }$g)"
+    for d in "$c"/[0-9]*; do
+        t=$(basename "$d")
+        [[ $t =~ ^[0-9.e+-]+$ ]] || continue
+        [ "$t" = 0 ] && continue
+        # shellcheck disable=SC2086
+        if [ "$t" = "$tEnd" ]; then
+            echo " t = $t"
+            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $cfields ${extraFields[$name]:-} || fail=1
+        else
+            python3 "$COMPARE" $opt "$v/$t" "$c/$t" "$g" $cfields ${extraFields[$name]:-} > "$v/compare_$t.txt" ||
+                { echo " t = $t"; cat "$v/compare_$t.txt"; fail=1; }
+        fi
+    done
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    b=$(grep -E "^deltaT|^Time =" "$c/log.twoPhaseEulerFoam" || true)
+    if [ "$a" = "$b" ]; then
+        echo "  time steps: identical"
+    else
+        echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
+    fi
+    # Must-fail control: water density x 1.001 (or the case's own).
+    cf=${ctrlFile[$name]:-constant/thermophysicalProperties.water}
+    sed -i "${ctrlSed[$name]:-$waterUp}" "${v}_control/$cf"
+    if cmp -s "${v}_control/$cf" "$c/$cf"; then
+        echo "  must-fail control: the perturbation did not apply"; fail=1; continue
+    fi
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    # shellcheck disable=SC2086
+    if python3 "$COMPARE" $opt "${v}_control/$tEnd" "$c/$tEnd" "$g" $cfields ${extraFields[$name]:-} > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% density change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gate: the same run twice gives identical bytes (binary
+# output); one ULP in the water density gives different bytes.
+d="$WORK/bubbleColumn_determinism"
+for k in 1 2 ulp; do
+    rm -rf "$d$k" && cp -r "$WORK/bubbleColumn_vela" "$d$k"
+    find "$d$k" -maxdepth 1 -regex '.*/[0-9.e+-]+' ! -name 0 -exec rm -rf {} +
+    rm -rf "$d$k"/log.* "$d$k"/compare_*
+    fd -entry writeInterval -set 0.1 "$d$k/system/controlDict"
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+sed -i 's/^\( *rho0  *\)1027;/\11027.0000000000002;/' "$(water "${d}ulp")"
+dfail=0
+for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+echo "== determinism (bubbleColumn, 20 steps, binary output)"
+files="alpha.air U.air U.water T.air T.water p_rgh p phi.air phi.water"
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+else
+    if cmp -s <(cd "${d}1/0.1" && cat $files) <(cd "${d}2/0.1" && cat $files); then
+        echo "  repeat run: identical bytes"
+    else
+        echo "  repeat run: DIFFERENT bytes"; fail=1
+    fi
+    if cmp -s <(cd "${d}1/0.1" && cat $files) <(cd "${d}ulp/0.1" && cat $files); then
+        echo "  ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+    else
+        echo "  ULP control: different bytes (as required)"
+    fi
+fi
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all twoPhaseEulerFoam validation gates passed"

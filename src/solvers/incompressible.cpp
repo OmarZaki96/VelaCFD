@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -291,6 +292,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (amiHalo) ctx_->setAmiHalo(amiHalo);
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    ctx_->registry().setSchemes(&schemes_);
 
     if (setup_.passive) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
@@ -394,11 +396,25 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     transportProps_ = std::make_unique<io::TransportProperties>(tp);
     turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(
         setup_.passive ? io::TurbulenceProperties{} : io::readTurbulenceProperties(caseDir, setup.region));
-    // kEpsilon follows OpenFOAM through refinement but drifts by ~1e-6 after
-    // an unrefinement (not yet explained), so turbulence waits.
-    if (refinement_ && turbulenceProps_->simulationType != "laminar")
-        io::refuse("dynamicMesh", "dynamicRefineFvMesh with a " + turbulenceProps_->simulationType +
-                                      " turbulence model is not supported yet");
+    // Models checked against OpenFOAM v1912 through refinement and
+    // unrefinement (pimpleFoam); the others wait.
+    if (refinement_ && turbulenceProps_->simulationType != "laminar") {
+        const io::TurbulenceProperties& tp = *turbulenceProps_;
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "kOmega", "kOmegaSST", "SpalartAllmaras"};
+        static const std::set<std::string> les{"Smagorinsky", "kEqn", "WALE"};
+        std::string why;
+        if (setup_.twoPhase)
+            why = "turbulence models in interFoam";
+        else if (tp.simulationType == "RAS" && !ras.count(tp.model))
+            why = "the " + tp.model + " model";
+        else if (tp.simulationType == "LES" &&
+                 (!les.count(tp.model) || tp.dict.findDict("LES") == nullptr ||
+                  tp.dict.findDict("LES")->getOrDefault<std::string>("delta", "") != "cubeRootVol"))
+            why = "the " + tp.model + " model (LES: Smagorinsky, kEqn and WALE with the cubeRootVol delta so far)";
+        else if (tp.simulationType != "RAS" && tp.simulationType != "LES")
+            why = tp.simulationType + " turbulence";
+        if (!why.empty()) io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + why + " is not supported yet");
+    }
     services_ = std::make_unique<SolverServices>(*this);
     // Compressible solvers create the model once their density exists,
     // two-phase ones once the mixture viscosity exists. Passive solvers get
@@ -604,7 +620,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 using T = std::remove_reference_t<decltype(field.internalToHost()[0])>;
                 (void)sizeof(Field);
                 const auto tmp = makeVolField<std::remove_const_t<T>>(*ctx_, case_.readField(name, t));
-                field.internal().assign(tmp.internalToHost());
+                field.setInternal(tmp.internalToHost());
                 field.boundary().assign(tmp.boundaryToHost());
             };
             if (!setup_.passive) load(*p_, p_->name());

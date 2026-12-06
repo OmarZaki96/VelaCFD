@@ -25,7 +25,9 @@ PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool m
 }
 
 PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
-    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {}
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {
+    setupMeshMotion();
+}
 
 std::string PimpleSolver::case_dict_name(const std::string& caseDir) {
     // pisoFoam-style cases keep their controls in a PISO dictionary.

@@ -94,7 +94,7 @@ BoussinesqSolver::BoussinesqSolver(const std::string& caseDir, std::ostream& log
     for (label i = 0; i < alphat_->nPatches(); ++i) {
         const io::PatchFieldData& pd = alphatData_.patches[static_cast<std::size_t>(i)];
         if (pd.type == "alphatJayatillekeWallFunction") {
-            if (ctx.patches()[i].type != "wall")
+            if (!isWallPatchType(ctx.patches()[i].type))
                 throw std::runtime_error("alphat patch " + ctx.patches()[i].name +
                                          ": alphatJayatillekeWallFunction needs a patch of type wall, not " +
                                          ctx.patches()[i].type);

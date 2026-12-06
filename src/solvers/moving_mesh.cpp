@@ -39,6 +39,12 @@ constexpr scalar kVSmallMotion = scalar(1e-300);
 void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
+    if (motion_->overset() != setup_.overset) {
+        io::refuse("dynamicMesh", motion_->overset()
+                                      ? "constant/dynamicMeshDict: dynamicOversetFvMesh needs an overset solver "
+                                        "(overPimpleDyMFoam)"
+                                      : "overPimpleDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+    }
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
     if (t0 != 0) {
@@ -67,12 +73,27 @@ void IncompressibleSolver::setupMeshMotion() {
         if (turbulence_ && !turbulence_->supportsMeshMotion()) {
             io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
         }
-        if (!motion_->solidBody()) {
-            laplacianMotion_ =
-                LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
+        if (motion_->multi()) {
+            std::string d = motion_->solver() + " (";
+            for (const auto& part : motion_->parts()) {
+                partMotions_.push_back(
+                    part->solidBody()
+                        ? nullptr
+                        : LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *part));
+                if (&part != &motion_->parts().front()) d += "; ";
+                d += partMotions_.back() ? partMotions_.back()->description() + " on " +
+                                               std::to_string(part->zonePoints().size()) + " points"
+                                         : part->description();
+            }
+            log_ << "Mesh motion: " << d << ")\n\n";
+        } else {
+            if (!motion_->solidBody()) {
+                laplacianMotion_ =
+                    LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
+            }
+            log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
+                 << "\n\n";
         }
-        log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
-             << "\n\n";
     }
     meshPhi_ = Array<scalar>(ctx_->nFaces());
     {
@@ -118,14 +139,36 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
     }
-    if (laplacianMotion_) {
-        MotionSolveServices services;
-        services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
-        services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
+    MotionSolveServices services;
+    services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
+    services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    if (motion_->multi()) {
+        // Each part moves its zone's points, in order, all from the mesh at
+        // its current points.
+        std::vector<Vec3> p = movedMesh_->points;
+        for (std::size_t k = 0; k < partMotions_.size(); ++k) {
+            const fv::MeshMotion& part = *motion_->parts()[k];
+            const std::vector<Vec3> q =
+                partMotions_[k]
+                    ? partMotions_[k]->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services)
+                    : part.points(time_->value());
+            for (const label i : part.zonePoints()) p[static_cast<std::size_t>(i)] = q[static_cast<std::size_t>(i)];
+        }
+        movedMesh_->points = std::move(p);
+    } else if (laplacianMotion_) {
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
     } else {
-        movedMesh_->points = motion_->points(time_->value());
+        std::vector<Vec3> p = motion_->points(time_->value());
+        movedMesh_->points.swap(p);
+    }
+    if (ctx_->overset()) {
+        // dynamicOversetFvMesh (a dynamicMotionSolverListFvMesh) moves the
+        // points by the displacement: old + (new - old), which can differ
+        // from new in the last bit.
+        std::vector<Vec3>& p = movedMesh_->points;
+        for (std::size_t i = 0; i < p.size(); ++i) p[i] = oldPoints[i] + (p[i] - oldPoints[i]);
     }
     if (decomposedCouplings_) {
         std::shared_ptr<const parallel::AmiHalo> amiHalo;
@@ -263,6 +306,9 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+    for (const auto& lm : partMotions_)
+        if (lm)
+            for (auto& d : lm->writeData()) data.push_back(std::move(d));
 }
 
 void IncompressibleSolver::writeMovedPoints() const {

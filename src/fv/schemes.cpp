@@ -42,11 +42,9 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     InterpScheme s;
     if (i >= t.size()) bad("interpolation", entry);
     std::string n = t[i];
-    // Bounded variants of limited schemes (limitedLinear01 etc.) are
-    // treated as their unbounded parent.
+    // Bounded variants of limited schemes (limitedLinear01 etc.).
     if (n.size() > 2 && n.compare(n.size() - 2, 2, "01") == 0) {
-        io::notices().approximated("system/fvSchemes", entry,
-                                   n + " is applied as " + n.substr(0, n.size() - 2) + " (no [0,1] bounding)");
+        s.bounded01 = true;
         n.erase(n.size() - 2);
     }
     if (n.size() > 1 && n.back() == 'V' && n != "LUST") {
@@ -74,6 +72,8 @@ InterpScheme parseInterp(const std::vector<std::string>& t, std::size_t i, const
     else
         bad("interpolation", entry);
 
+    if (s.bounded01 && (!s.isTVD() || s.vectorLimiter || s.kind == Interp::vanAlbada))
+        bad("interpolation (01 bounding applies to limitedLinear, vanLeer, MUSCL and Minmod)", entry);
     if (s.kind == Interp::limitedLinear) {
         if (i + 1 >= t.size()) bad("interpolation (limitedLinear needs a coefficient)", entry);
         s.coeff = toScalar(t[i + 1], entry);
@@ -195,8 +195,8 @@ std::vector<std::string> supportedSchemes() {
         "ddtSchemes: steadyState, Euler, backward, CrankNicolson <psi>, localEuler (interFoam, rhoPimpleFoam)",
         "gradSchemes: Gauss linear, Gauss pointLinear (as linear), leastSquares, cellLimited/cellMDLimited <grad> <k>",
         "divSchemes: [bounded] Gauss <interpolation>, interpolation = linear, upwind, linearUpwind <grad>, "
-        "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V and "
-        "01 forms)",
+        "linearUpwindV <grad>, LUST <grad>, limitedLinear <k>, vanLeer, vanAlbada, MUSCL, Minmod (and their V "
+        "forms; the bounded 01 forms of limitedLinear, vanLeer, MUSCL and Minmod)",
         "laplacianSchemes: Gauss linear <snGrad>",
         "snGradSchemes: corrected, uncorrected, orthogonal, limited [corrected] <k>",
         "interpolationSchemes: linear",
