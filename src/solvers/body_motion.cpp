@@ -1,0 +1,139 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// The mesh points that follow a rigid body, and the body-motion factory.
+#include <algorithm>
+#include <stdexcept>
+
+#include "body_motion_detail.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/solvers/sixdof_motion.hpp"
+
+namespace vela::solvers {
+
+namespace bodymotion {
+
+void BodyPoints::init(const io::Dictionary& coeffs, const std::vector<std::string>& patches, double innerDistance,
+                      double outerDistance, const PolyMesh& mesh, const std::vector<Vec3>& points0, const io::Case& c,
+                      const std::string& startTime, const std::string& what) {
+    // Points: the motion scale from the distance to the nearest patch point.
+    this->points0 = points0;
+    for (const std::string& n : patches) {
+        label id = -1;
+        for (std::size_t i = 0; i < mesh.patches.size(); ++i)
+            if (mesh.patches[i].name == n) id = static_cast<label>(i);
+        if (id < 0) throw std::runtime_error(coeffs.path() + "/patches: no patch " + n);
+        patchIds.push_back(id);
+    }
+    std::vector<char> onBody(points0.size(), 0);
+    std::vector<Vec3> bodyPts;
+    for (label id : patchIds) {
+        const Patch& p = mesh.patches[id];
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* fv = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k) {
+                if (!onBody[fv[k]]) {
+                    onBody[fv[k]] = 1;
+                    bodyPts.push_back(points0[fv[k]]);
+                }
+            }
+        }
+    }
+    // Nearest body point: a uniform grid over the body points.
+    Vec3 lo = bodyPts.empty() ? Vec3{} : bodyPts[0], hi = lo;
+    for (const Vec3& p : bodyPts) {
+        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+    }
+    scale.assign(points0.size(), 0.0);
+    const double di = innerDistance, dO = outerDistance;
+    const double pi = 3.14159265358979323846;
+    for (std::size_t i = 0; i < points0.size(); ++i) {
+        const Vec3& p = points0[i];
+        // Lower bound of the distance from the bounding box: skip far points.
+        const double bx = std::max({double(lo.x - p.x), 0.0, double(p.x - hi.x)});
+        const double by = std::max({double(lo.y - p.y), 0.0, double(p.y - hi.y)});
+        const double bz = std::max({double(lo.z - p.z), 0.0, double(p.z - hi.z)});
+        if (bx * bx + by * by + bz * bz >= dO * dO) continue;
+        double best = 1e300;
+        for (const Vec3& b : bodyPts) {
+            const double dx = double(p.x - b.x), dy = double(p.y - b.y), dz = double(p.z - b.z);
+            best = std::min(best, dx * dx + dy * dy + dz * dz);
+        }
+        const double dist = std::sqrt(best);
+        const double lin = std::min(std::max((dO - dist) / (dO - di), 0.0), 1.0);
+        scale[i] = std::min(std::max(0.5 - 0.5 * std::cos(lin * pi), 0.0), 1.0);
+    }
+
+    // pointDisplacement: fixedValue patches keep their values; the body's
+    // patches and constraint patches follow the body.
+    std::vector<label> sizes;
+    std::vector<std::vector<label>> pts;
+    for (const Patch& p : mesh.patches) {
+        std::vector<label> pp;
+        std::vector<char> seen(points0.size(), 0);
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label* fv = mesh.face(f);
+            for (label k = 0; k < mesh.faceSize(f); ++k)
+                if (!seen[fv[k]]) {
+                    seen[fv[k]] = 1;
+                    pp.push_back(fv[k]);
+                }
+        }
+        sizes.push_back(static_cast<label>(pp.size()));
+        pts.push_back(std::move(pp));
+    }
+    const std::string path = c.dataDir() + "/" + startTime + "/pointDisplacement";
+    pointData = io::readField(path, &c.meshExtras().patches, &sizes, mesh.nPoints(), c.parseOptions());
+    fixedPoint.assign(points0.size(), 0);
+    fixedValue.assign(points0.size(), Vec3{});
+    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
+        const io::PatchFieldData& pd = pointData.patches[i];
+        const bool body = std::find(patchIds.begin(), patchIds.end(), static_cast<label>(i)) != patchIds.end();
+        if (pd.type == "fixedValue") {
+            const std::vector<double> v = pointData.patchValues(i, pts[i].size());
+            for (std::size_t k = 0; k < pts[i].size(); ++k) {
+                const auto q = static_cast<std::size_t>(pts[i][k]);
+                fixedPoint[q] = 1;
+                if (!v.empty()) fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
+            }
+        } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient") {
+            io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
+                                          " is not supported with " + what + " yet (fixedValue, "
+                                          "calculated and zeroGradient are)");
+        }
+    }
+    points = points0;
+}
+
+io::FieldData BodyPoints::writeData() const {
+    io::FieldData p = pointData;
+    p.internalUniform = false;
+    p.internal.clear();
+    for (std::size_t i = 0; i < points.size(); ++i) {
+        const Vec3 dp = points[i] - points0[i];
+        p.internal.insert(p.internal.end(), {double(dp.x), double(dp.y), double(dp.z)});
+    }
+    return p;
+}
+
+std::size_t BodyPoints::nMoving() const {
+    std::size_t n = 0;
+    for (double s : scale) n += s > 0;
+    return n;
+}
+
+}  // namespace bodymotion
+
+std::unique_ptr<BodyMotion> BodyMotion::New(const std::string& solver, const io::Dictionary& dict,
+                                            const io::Dictionary& coeffs, const PolyMesh& mesh,
+                                            const std::vector<Vec3>& points0, const io::Case& c,
+                                            const std::string& startTime, const Vec3* gravity) {
+    if (solver == "sixDoFRigidBodyMotion")
+        return std::make_unique<SixDoFMotion>(coeffs, mesh, points0, c, startTime, gravity);
+    if (solver == "rigidBodyMotion")
+        return bodymotion::newRigidBodyMotion(dict, coeffs, mesh, points0, c, startTime, gravity);
+    throw std::runtime_error("BodyMotion: unknown motion solver " + solver);
+}
+
+}  // namespace vela::solvers

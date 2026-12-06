@@ -30,7 +30,7 @@
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
-#include "vela/solvers/sixdof_motion.hpp"
+#include "vela/solvers/body_motion.hpp"
 
 namespace vela::solvers {
 
@@ -88,7 +88,7 @@ void IncompressibleSolver::setupMeshMotion() {
             }
             log_ << "Mesh motion: " << d << ")\n\n";
         } else {
-            if (motion_->solver() == "sixDoFRigidBodyMotion") {
+            if (motion_->bodyMotion()) {
                 // made at the first move (it needs the solver's gravity)
             } else if (!motion_->solidBody()) {
                 laplacianMotion_ =
@@ -158,8 +158,8 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
             for (const label i : part.zonePoints()) p[static_cast<std::size_t>(i)] = q[static_cast<std::size_t>(i)];
         }
         movedMesh_->points = std::move(p);
-    } else if (motion_->solver() == "sixDoFRigidBodyMotion") {
-        moveSixDoF(newStep);
+    } else if (motion_->bodyMotion()) {
+        moveBodies(newStep);
     } else if (laplacianMotion_) {
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
@@ -236,46 +236,45 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     }
 }
 
-// sixDoFRigidBodyMotion: the body moves under the fluid force and moment on
-// its patches (from the fields at the start of the step, the moment about
-// the current centre of rotation), its weight and its restraints; the mesh
-// points follow it.
-void IncompressibleSolver::moveSixDoF(bool firstIter) {
-    if (!sixDoF_) {
+// sixDoFRigidBodyMotion, rigidBodyMotion: the bodies move under the fluid
+// force and moment on their patches (from the fields at the start of the
+// step), their weight and their restraints; the mesh points follow them.
+void IncompressibleSolver::moveBodies(bool firstIter) {
+    if (!bodyMotion_) {
         if (decomposedCouplings_) {
-            io::refuse("dynamicMesh", "sixDoFRigidBodyMotion in a decomposed run is not supported yet");
+            io::refuse("dynamicMesh", motion_->solver() + " in a decomposed run is not supported yet");
         }
         if (compressible_) {
-            io::refuse("dynamicMesh", "sixDoFRigidBodyMotion in the compressible solvers is not supported yet");
+            io::refuse("dynamicMesh", motion_->solver() + " in the compressible solvers is not supported yet");
         }
-        sixDoF_ = std::make_unique<SixDoFMotion>(motion_->coeffs(), *movedMesh_, meshPoints0_, case_, startTimeName_,
-                                                 gravityRead_ ? &g_ : nullptr);
-        log_ << "Mesh motion: " << sixDoF_->description() << "\n\n";
+        bodyMotion_ = BodyMotion::New(motion_->solver(), motion_->topDict(), motion_->coeffs(), *movedMesh_,
+                                      meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
+        log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
         std::vector<label> ids;
         const auto& pl = ctx_->patches();
-        for (const std::string& n : sixDoF_->patches()) {
+        for (const std::string& n : bodyMotion_->patches()) {
             label id = -1;
             for (std::size_t i = 0; i < pl.size(); ++i)
                 if (pl[i].name == n) id = static_cast<label>(i);
             if (id < 0) throw std::runtime_error(motion_->coeffs().path() + "/patches: no patch " + n);
             ids.push_back(id);
         }
-        if (sixDoF_->rhoName() != "rhoInf" && !forceDensityField()) {
-            throw std::runtime_error(motion_->coeffs().path() + "/rho: " + sixDoF_->rhoName() +
+        if (bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
+            throw std::runtime_error(motion_->coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
                                      ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
         }
-        sixDoFForces_ = std::make_unique<functionObjects::PatchForces>(
-            functionObjectHost(), ids, sixDoF_->rhoName(), static_cast<scalar>(sixDoF_->rhoInf()), forceDensityField());
+        bodyForces_ = std::make_unique<functionObjects::PatchForces>(
+            functionObjectHost(), ids, bodyMotion_->rhoName(), static_cast<scalar>(bodyMotion_->rhoInf()), forceDensityField());
     }
     Vec3 F{}, M{};
-    sixDoFForces_->compute(sixDoF_->centreOfRotation(), F, M);
-    movedMesh_->points = sixDoF_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+    bodyForces_->compute(bodyMotion_->momentPoint(), F, M);
+    movedMesh_->points = bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
 }
 
-void IncompressibleSolver::writeSixDoFState() const {
-    if (!sixDoF_) return;
+void IncompressibleSolver::writeBodyState() const {
+    if (!bodyMotion_) return;
     const std::string tn = io::timeName(time_->value(), case_.control());
-    sixDoF_->writeState(case_.dataDir() + "/" + tn, tn + "/uniform");
+    bodyMotion_->writeState(case_.dataDir() + "/" + tn, tn + "/uniform");
 }
 
 void IncompressibleSolver::correctPhiAfterMotion() {
@@ -352,7 +351,7 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
-    if (sixDoF_) data.push_back(sixDoF_->writeData());
+    if (bodyMotion_) data.push_back(bodyMotion_->writeData());
     for (const auto& lm : partMotions_)
         if (lm)
             for (auto& d : lm->writeData()) data.push_back(std::move(d));
@@ -364,7 +363,7 @@ void IncompressibleSolver::writeMovedPoints() const {
     const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
     io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
                     case_.control().writeOptions());
-    writeSixDoFState();
+    writeBodyState();
 }
 
 void IncompressibleSolver::correctUf() {

@@ -40,7 +40,7 @@ class FluidThermo;
 namespace vela::solvers {
 
 class LaplacianMotion;
-class SixDoFMotion;
+class BodyMotion;
 struct MeshRefinement;
 
 // OpenFOAM's Time: current time, step and write control.
@@ -432,11 +432,11 @@ protected:
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
     // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
     // force on its patches.
-    std::unique_ptr<SixDoFMotion> sixDoF_;
-    std::unique_ptr<functionObjects::PatchForces> sixDoFForces_;
-    void moveSixDoF(bool firstIter);
+    std::unique_ptr<BodyMotion> bodyMotion_;
+    std::unique_ptr<functionObjects::PatchForces> bodyForces_;
+    void moveBodies(bool firstIter);
     functionObjects::Host& functionObjectHost();
-    void writeSixDoFState() const;
+    void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
     std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split

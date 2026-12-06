@@ -23,6 +23,8 @@
 
 #include "vela/solvers/sixdof_motion.hpp"
 
+#include "body_motion_detail.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -36,114 +38,9 @@
 
 namespace vela::solvers {
 
+using namespace bodymotion;
+
 namespace {
-
-using V = std::array<double, 3>;
-using M = std::array<double, 9>;  // row-major
-
-V vadd(const V& a, const V& b) { return {a[0] + b[0], a[1] + b[1], a[2] + b[2]}; }
-V vsub(const V& a, const V& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
-V vscale(double s, const V& a) { return {s * a[0], s * a[1], s * a[2]}; }
-double vdot(const V& a, const V& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
-V vcross(const V& a, const V& b) {
-    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
-}
-double vmag(const V& a) { return std::sqrt(vdot(a, a)); }
-V mv(const M& m, const V& v) {
-    return {m[0] * v[0] + m[1] * v[1] + m[2] * v[2], m[3] * v[0] + m[4] * v[1] + m[5] * v[2],
-            m[6] * v[0] + m[7] * v[1] + m[8] * v[2]};
-}
-M mT(const M& m) { return {m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]}; }
-M mm(const M& a, const M& b) {
-    M r{};
-    for (int i = 0; i < 3; ++i)
-        for (int j = 0; j < 3; ++j) r[3 * i + j] = a[3 * i] * b[j] + a[3 * i + 1] * b[3 + j] + a[3 * i + 2] * b[6 + j];
-    return r;
-}
-M eye() { return {1, 0, 0, 0, 1, 0, 0, 0, 1}; }
-M outer(const V& a, const V& b) {
-    return {a[0] * b[0], a[0] * b[1], a[0] * b[2], a[1] * b[0], a[1] * b[1],
-            a[1] * b[2], a[2] * b[0], a[2] * b[1], a[2] * b[2]};
-}
-V toV(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
-Vec3 toVec(const V& v) { return Vec3{scalar(v[0]), scalar(v[1]), scalar(v[2])}; }
-
-// Rotation about coordinate axis `ax` by angle phi.
-M axisRotation(int ax, double phi) {
-    const double c = std::cos(phi), s = std::sin(phi);
-    if (ax == 0) return {1, 0, 0, 0, c, -s, 0, s, c};
-    if (ax == 1) return {c, 0, s, 0, 1, 0, -s, 0, c};
-    return {c, -s, 0, s, c, 0, 0, 0, 1};
-}
-
-// The rotation taking unit vector n1 to unit vector n2 (about n1 x n2).
-M rotationTensor(V n1, V n2) {
-    n1 = vscale(1 / vmag(n1), n1);
-    n2 = vscale(1 / vmag(n2), n2);
-    const double c = vdot(n1, n2);
-    V k = vcross(n1, n2);
-    const double s = vmag(k);
-    if (s < 1e-15) return eye();
-    k = vscale(1 / s, k);
-    const M K = {0, -k[2], k[1], k[2], 0, -k[0], -k[1], k[0], 0};
-    const M K2 = mm(K, K);
-    M r = eye();
-    for (int i = 0; i < 9; ++i) r[i] += s * K[i] + (1 - c) * K2[i];
-    return r;
-}
-
-// Unit quaternion (w, x, y, z) of a rotation matrix, and back.
-std::array<double, 4> quaternionOf(const M& R) {
-    std::array<double, 4> q{};
-    const double tr = R[0] + R[4] + R[8];
-    if (tr > 0) {
-        const double s = 2 * std::sqrt(tr + 1);
-        q = {s / 4, (R[7] - R[5]) / s, (R[2] - R[6]) / s, (R[3] - R[1]) / s};
-    } else if (R[0] > R[4] && R[0] > R[8]) {
-        const double s = 2 * std::sqrt(1 + R[0] - R[4] - R[8]);
-        q = {(R[7] - R[5]) / s, s / 4, (R[1] + R[3]) / s, (R[2] + R[6]) / s};
-    } else if (R[4] > R[8]) {
-        const double s = 2 * std::sqrt(1 + R[4] - R[0] - R[8]);
-        q = {(R[2] - R[6]) / s, (R[1] + R[3]) / s, s / 4, (R[5] + R[7]) / s};
-    } else {
-        const double s = 2 * std::sqrt(1 + R[8] - R[0] - R[4]);
-        q = {(R[3] - R[1]) / s, (R[2] + R[6]) / s, (R[5] + R[7]) / s, s / 4};
-    }
-    if (q[0] < 0)
-        for (double& c : q) c = -c;
-    return q;
-}
-M matrixOf(std::array<double, 4> q) {
-    const double n = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-    for (double& c : q) c /= n;
-    const double w = q[0], x = q[1], y = q[2], z = q[3];
-    return {1 - 2 * (y * y + z * z), 2 * (x * y - z * w),     2 * (x * z + y * w),
-            2 * (x * y + z * w),     1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
-            2 * (x * z - y * w),     2 * (y * z + x * w),     1 - 2 * (x * x + y * y)};
-}
-// Spherical interpolation from the identity to q at fraction t.
-std::array<double, 4> slerpFromIdentity(const std::array<double, 4>& q, double t) {
-    const double c = std::min(1.0, q[0]);
-    const double ang = std::acos(c);
-    if (ang < 1e-300) return {1, 0, 0, 0};
-    const double s = std::sin(ang);
-    const double a = std::sin((1 - t) * ang) / s, b = std::sin(t * ang) / s;
-    return {a + b * q[0], b * q[1], b * q[2], b * q[3]};
-}
-
-V readV(const io::Dictionary& d, const std::string& key, const V& def) {
-    if (!d.found(key)) return def;
-    return toV(d.get<Vec3>(key));
-}
-M readTensor(const io::Dictionary& d, const std::string& key) {
-    if (!d.found(key)) return eye();
-    const std::vector<scalar> v = d.get<std::vector<scalar>>(key);
-    if (v.size() != 9) throw std::runtime_error(d.path() + "/" + key + ": expected a tensor (9 values)");
-    M m{};
-    for (int i = 0; i < 9; ++i) m[i] = double(v[i]);
-    return m;
-}
-
 struct Restraint {
     std::string name, type;
     V anchor{}, refAttachment{};
@@ -178,12 +75,7 @@ struct SixDoFMotion::Impl {
     int nSolves = 0;
 
     // Mesh.
-    std::vector<Vec3> points0;
-    std::vector<double> scale;
-    std::vector<char> fixedPoint;
-    std::vector<Vec3> fixedValue;
-    io::FieldData pointData;
-    std::vector<Vec3> points;  // current
+    BodyPoints mesh;
 
     V inertia() const {
         const V r = vsub(com0, cor0);
@@ -343,13 +235,15 @@ struct SixDoFMotion::Impl {
         const M R = mm(Q, mT(Q0init));
         const auto q = quaternionOf(R);
         const V dx = vsub(x, cor0);
+        std::vector<Vec3>& points = mesh.points;
+        const std::vector<Vec3>& points0 = mesh.points0;
         points.resize(points0.size());
         for (std::size_t i = 0; i < points0.size(); ++i) {
-            if (fixedPoint[i]) {
-                points[i] = points0[i] + fixedValue[i];
+            if (mesh.fixedPoint[i]) {
+                points[i] = points0[i] + mesh.fixedValue[i];
                 continue;
             }
-            const double s = scale[i];
+            const double s = mesh.scale[i];
             const V p0 = toV(points0[i]);
             if (s <= 0) {
                 points[i] = points0[i];
@@ -481,94 +375,8 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
         d.tau = readV(s, "torque", d.tau);
     }
 
-    // Points: the motion scale from the distance to the nearest patch point.
-    d.points0 = points0;
-    std::vector<label> patchIds;
-    for (const std::string& n : d.patches) {
-        label id = -1;
-        for (std::size_t i = 0; i < mesh.patches.size(); ++i)
-            if (mesh.patches[i].name == n) id = static_cast<label>(i);
-        if (id < 0) throw std::runtime_error(c.path() + "/patches: no patch " + n);
-        patchIds.push_back(id);
-    }
-    std::vector<char> onBody(points0.size(), 0);
-    std::vector<Vec3> bodyPts;
-    for (label id : patchIds) {
-        const Patch& p = mesh.patches[id];
-        for (label f = p.start; f < p.start + p.size; ++f) {
-            const label* fv = mesh.face(f);
-            for (label k = 0; k < mesh.faceSize(f); ++k) {
-                if (!onBody[fv[k]]) {
-                    onBody[fv[k]] = 1;
-                    bodyPts.push_back(points0[fv[k]]);
-                }
-            }
-        }
-    }
-    // Nearest body point: a uniform grid over the body points.
-    Vec3 lo = bodyPts.empty() ? Vec3{} : bodyPts[0], hi = lo;
-    for (const Vec3& p : bodyPts) {
-        lo = Vec3{std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
-        hi = Vec3{std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
-    }
-    d.scale.assign(points0.size(), 0.0);
-    const double di = d.innerDistance, dO = d.outerDistance;
-    const double pi = 3.14159265358979323846;
-    for (std::size_t i = 0; i < points0.size(); ++i) {
-        const Vec3& p = points0[i];
-        // Lower bound of the distance from the bounding box: skip far points.
-        const double bx = std::max({double(lo.x - p.x), 0.0, double(p.x - hi.x)});
-        const double by = std::max({double(lo.y - p.y), 0.0, double(p.y - hi.y)});
-        const double bz = std::max({double(lo.z - p.z), 0.0, double(p.z - hi.z)});
-        if (bx * bx + by * by + bz * bz >= dO * dO) continue;
-        double best = 1e300;
-        for (const Vec3& b : bodyPts) {
-            const double dx = double(p.x - b.x), dy = double(p.y - b.y), dz = double(p.z - b.z);
-            best = std::min(best, dx * dx + dy * dy + dz * dz);
-        }
-        const double dist = std::sqrt(best);
-        const double lin = std::min(std::max((dO - dist) / (dO - di), 0.0), 1.0);
-        d.scale[i] = std::min(std::max(0.5 - 0.5 * std::cos(lin * pi), 0.0), 1.0);
-    }
-
-    // pointDisplacement: fixedValue patches keep their values; the body's
-    // patches and constraint patches follow the body.
-    std::vector<label> sizes;
-    std::vector<std::vector<label>> pts;
-    for (const Patch& p : mesh.patches) {
-        std::vector<label> pp;
-        std::vector<char> seen(points0.size(), 0);
-        for (label f = p.start; f < p.start + p.size; ++f) {
-            const label* fv = mesh.face(f);
-            for (label k = 0; k < mesh.faceSize(f); ++k)
-                if (!seen[fv[k]]) {
-                    seen[fv[k]] = 1;
-                    pp.push_back(fv[k]);
-                }
-        }
-        sizes.push_back(static_cast<label>(pp.size()));
-        pts.push_back(std::move(pp));
-    }
-    const std::string path = cs.dataDir() + "/" + startTime + "/pointDisplacement";
-    d.pointData = io::readField(path, &cs.meshExtras().patches, &sizes, mesh.nPoints(), cs.parseOptions());
-    d.fixedPoint.assign(points0.size(), 0);
-    d.fixedValue.assign(points0.size(), Vec3{});
-    for (std::size_t i = 0; i < mesh.patches.size(); ++i) {
-        const io::PatchFieldData& pd = d.pointData.patches[i];
-        const bool body = std::find(patchIds.begin(), patchIds.end(), static_cast<label>(i)) != patchIds.end();
-        if (pd.type == "fixedValue") {
-            const std::vector<double> v = d.pointData.patchValues(i, pts[i].size());
-            for (std::size_t k = 0; k < pts[i].size(); ++k) {
-                const auto q = static_cast<std::size_t>(pts[i][k]);
-                d.fixedPoint[q] = 1;
-                if (!v.empty()) d.fixedValue[q] = Vec3{scalar(v[3 * k]), scalar(v[3 * k + 1]), scalar(v[3 * k + 2])};
-            }
-        } else if (!body && pd.type != "calculated" && pd.type != "zeroGradient") {
-            io::refuse("dynamicMesh", path + ": patch " + mesh.patches[i].name + ": point condition " + pd.type +
-                                          " is not supported with sixDoFRigidBodyMotion yet (fixedValue, "
-                                          "calculated and zeroGradient are)");
-        }
-    }
+    d.mesh.init(c, d.patches, d.innerDistance, d.outerDistance, mesh, points0, cs, startTime,
+                "sixDoFRigidBodyMotion");
     // The points of the start time (the current state).
     d.updatePoints();
 }
@@ -576,25 +384,16 @@ SixDoFMotion::SixDoFMotion(const io::Dictionary& c, const PolyMesh& mesh, const 
 const std::vector<std::string>& SixDoFMotion::patches() const { return d_->patches; }
 const std::string& SixDoFMotion::rhoName() const { return d_->rhoName; }
 double SixDoFMotion::rhoInf() const { return d_->rhoInf; }
-Vec3 SixDoFMotion::centreOfRotation() const { return toVec(d_->x); }
+Vec3 SixDoFMotion::momentPoint() const { return toVec(d_->x); }
 
 std::vector<Vec3> SixDoFMotion::newPoints(double deltaT, double, const Vec3& fluidForce, const Vec3& fluidMoment,
                                           bool firstIter) {
     d_->solve(deltaT, toV(fluidForce), toV(fluidMoment), firstIter);
     d_->updatePoints();
-    return d_->points;
+    return d_->mesh.points;
 }
 
-io::FieldData SixDoFMotion::writeData() const {
-    io::FieldData p = d_->pointData;
-    p.internalUniform = false;
-    p.internal.clear();
-    for (std::size_t i = 0; i < d_->points.size(); ++i) {
-        const Vec3 dp = d_->points[i] - d_->points0[i];
-        p.internal.insert(p.internal.end(), {double(dp.x), double(dp.y), double(dp.z)});
-    }
-    return p;
-}
+io::FieldData SixDoFMotion::writeData() const { return d_->mesh.writeData(); }
 
 void SixDoFMotion::writeState(const std::string& timeDir, const std::string& location) const {
     const Impl& d = *d_;
@@ -624,8 +423,7 @@ void SixDoFMotion::writeState(const std::string& timeDir, const std::string& loc
 
 std::string SixDoFMotion::description() const {
     const Impl& d = *d_;
-    std::size_t n = 0;
-    for (double s : d.scale) n += s > 0;
+    const std::size_t n = d.mesh.nMoving();
     return "sixDoFRigidBodyMotion (" + d.solver + ", mass " + std::to_string(d.mass) + ", " +
            std::to_string(d.restraints.size()) + " restraint(s), " + std::to_string(n) + " points moving)";
 }
