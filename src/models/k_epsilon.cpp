@@ -642,6 +642,14 @@ KEpsilon::KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs) : KEpsi
 
 // ======================================================== mixtureKEpsilon
 
+namespace {
+// Device lambdas cannot live in constructors (nvcc needs the enclosing
+// function's address), so the zeroing is a free function.
+void zeroValues(scalar* v, label n) {
+    if (n > 0) parallel_for(n, VELA_LAMBDA(label i) { v[i] = 0; });
+}
+}  // namespace
+
 PhasePressure::PhasePressure(const ModelContext& mc, const io::Dictionary& coeffs) : EddyViscosity(mc) {
     if (!mc.services.volumetricFlux())
         io::refuse("phasePressure", "phasePressure is a two-phase model (twoPhaseEulerFoam phases only)");
@@ -656,11 +664,8 @@ PhasePressure::PhasePressure(const ModelContext& mc, const io::Dictionary& coeff
     expMax_ = req("expMax");
     g0_ = req("g0");
     // nut == 0, boundary included.
-    const label nc = nut_.internal().size(), nb = nut_.boundary().size();
-    scalar* ni = nut_.internal().data();
-    scalar* nbp = nut_.boundary().data();
-    parallel_for(nc, VELA_LAMBDA(label c) { ni[c] = 0; });
-    if (nb > 0) parallel_for(nb, VELA_LAMBDA(label b) { nbp[b] = 0; });
+    zeroValues(nut_.internal().data(), nut_.internal().size());
+    zeroValues(nut_.boundary().data(), nut_.boundary().size());
     for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
     nut_.updateGhosts();
 }
