@@ -668,7 +668,7 @@ void TurbulenceFields::execute() {
                 std::make_unique<fv::volScalarField>(ctx, "turbulenceProperties:" + it.field, scalar(0), "calculated");
             publish(*it.s, &it.dims);
         }
-        it.s->internal().assign(std::vector<scalar>(out[0].begin(), out[0].end()));
+        it.s->setInternal(std::vector<scalar>(out[0].begin(), out[0].end()));
         it.s->boundary().assign(std::vector<scalar>(out[1].begin(), out[1].end()));
     }
     done_ = true;

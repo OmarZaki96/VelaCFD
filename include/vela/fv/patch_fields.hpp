@@ -43,6 +43,11 @@ struct PatchUpdateArgs {
     // case the condition looks up its flux field (default "phi") in the
     // context's FieldRegistry.
     const scalar* phiBoundary{nullptr};
+    // Name of that flux (the convecting flux of fvm::div). A condition that
+    // names another flux (its `phi` keyword) looks that one up instead, as
+    // OpenFOAM does (sonicFoam's fvm::div(phid, p) with a waveTransmissive p
+    // that reads phi). Null: phiBoundary is taken as the condition's flux.
+    const char* phiName{nullptr};
     // Internal (cell) values of the field the patch belongs to, a T* for a
     // PatchField<T>. Set by VolField; may be null in direct calls.
     const void* internal{nullptr};
@@ -231,6 +236,9 @@ public:
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
+        // overset (zeroGradient): snGrad is zero even while the face value
+        // is stale (interpolated cells updated after the last evaluation).
+        if (kind_ == Kind::zeroGradient && type() == "overset") return false;
         return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
     }
     void snGrad(const T* internal, T* out) const override;

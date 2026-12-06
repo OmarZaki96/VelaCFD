@@ -292,6 +292,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     if (amiHalo) ctx_->setAmiHalo(amiHalo);
     ctx_->registry().setTime(t0.value);
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    ctx_->registry().setSchemes(&schemes_);
 
     if (setup_.passive) {
         p_ = std::make_unique<fv::volScalarField>(*ctx_, "p", scalar(0), "calculated");
@@ -619,7 +620,7 @@ int IncompressibleSolver::postProcess(const std::vector<std::string>& times) {
                 using T = std::remove_reference_t<decltype(field.internalToHost()[0])>;
                 (void)sizeof(Field);
                 const auto tmp = makeVolField<std::remove_const_t<T>>(*ctx_, case_.readField(name, t));
-                field.internal().assign(tmp.internalToHost());
+                field.setInternal(tmp.internalToHost());
                 field.boundary().assign(tmp.boundaryToHost());
             };
             if (!setup_.passive) load(*p_, p_->name());

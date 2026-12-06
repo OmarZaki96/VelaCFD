@@ -14,6 +14,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -544,6 +545,11 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
 
 // --------------------------------------------------- implicit kernels
 template <class T>
+void subtractVolumeScaledKernel(const FvView v, const T* d, T* src) {
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { src[c] -= v.m.V[c] * d[c]; });
+}
+
+template <class T>
 FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const LaplacianScheme& s,
                               const GradScheme& gs, const Array<T>* extraFlux = nullptr) {
     psi.updateGhosts();
@@ -596,6 +602,18 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
                 }
             });
         // source -= V * div(faceFluxCorrection)
+        const Overset* ov = ctx.overset();
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (ov && !ov->solving()) {
+                // Overset: fvc::div's surfaceIntegrate field interpolates its
+                // interpolated cells (correctBoundaryConditions).
+                Array<T> d(ctx.nCells());
+                surfaceSumKernel(v, ffc.data(), 1, true, false, d.data());
+                ov->interpolate(d.data());
+                subtractVolumeScaledKernel(v, d.data(), M.source().data());
+                return M;
+            }
+        }
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
     return M;
@@ -696,7 +714,24 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
     }
-    if (s.cellLimited) cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+    // Overset: the gradient's correctBoundaryConditions interpolates its
+    // interpolated cells (unless the name, e.g. grad(p), is suppressed);
+    // cellLimited does it again after limiting.
+    const Overset* ov = ctx.overset();
+    if (ov && (ov->solving() || ov->suppressed(g.name()))) ov = nullptr;
+    if constexpr (!std::is_same_v<T, scalar> && !std::is_same_v<T, Vec3>) {
+        if (ov) io::refuse("overset", "overset: gradients of " + vf.name() + " are not interpolated yet");
+    }
+    auto interp = [&] {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (ov) ov->interpolate(g.internal().data());
+        }
+    };
+    interp();
+    if (s.cellLimited) {
+        cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        interp();
+    }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates
     // the gradient's coupled patch fields, i.e. the neighbour's gradient).
     ctx.fillGhosts(g.internal().data());
@@ -894,6 +929,71 @@ FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const Lapla
     return laplacianImplicit(gammaMagSfVol(gamma), psi, s, gs);
 }
 
+// Tensor diffusivity, as OpenFOAM's generic gaussLaplacianScheme: with
+// gammaf the linear interpolate of gamma, SfGamma = Sf & gammaf is split
+// into its normal part SfGammaSn = SfGamma & Sn (implicit, like a scalar
+// gamma*magSf) and the rest SfGammaCorr, explicit through the face
+// gradient of psi: faceFluxCorrection = SfGammaCorr & interpolate(grad(psi))
+// + SfGammaSn*(non-orthogonal correction).
+fvScalarMatrix laplacian(const volTensorField& gamma, volScalarField& psi, const LaplacianScheme& s,
+                         const GradScheme& gs, const GradScheme& cmptGs) {
+    gamma.updateGhosts();
+    psi.updateGhosts();
+    const FvContext& ctx = psi.context();
+    const FvView v = ctx.view();
+    const label nf = ctx.nFaces();
+    Array<scalar> gms(nf);
+    Array<Vec3> sfGammaCorr(nf);
+    {
+        const Tensor* gi = gamma.internal().data();
+        const Tensor* gb = gamma.boundary().data();
+        scalar* pg = gms.data();
+        Vec3* pc = sfGammaCorr.data();
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                Tensor g;
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    g = w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]];
+                } else {
+                    g = gb[f - v.m.nInternalFaces];
+                }
+                const Vec3 sn = v.m.Sf[f] / v.m.magSf[f];
+                const Vec3 sfG = dot(v.m.Sf[f], g);
+                const scalar sgs = dot(sfG, sn);
+                pg[f] = sgs;
+                pc[f] = sfG - sgs * sn;
+            });
+    }
+    // gammaSnGradCorr: SfGammaCorr & interpolate(grad(psi.component(0))),
+    // the component field having calculated patches.
+    Array<scalar> extra(nf);
+    {
+        volScalarField cmpt(ctx, psi.name() + ".component(0)", scalar(0), "calculated");
+        const scalar* si = psi.internal().data();
+        const scalar* sb = psi.boundary().data();
+        scalar* ci = cmpt.internal().data();
+        scalar* cb = cmpt.boundary().data();
+        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { ci[c] = si[c]; });
+        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { cb[b] = sb[b]; });
+        const auto g = fvc::grad(cmpt, cmptGs);
+        const Vec3* gi = g.internal().data();
+        const Vec3* gb = g.boundary().data();
+        const Vec3* pc = sfGammaCorr.data();
+        scalar* pe = extra.data();
+        parallel_for(
+            v.nActiveFaces, VELA_LAMBDA(label f) {
+                if (f < v.m.nInternalFaces) {
+                    const scalar w = v.m.weights[f];
+                    pe[f] = dot(pc[f], w * (gi[v.m.owner[f]] - gi[v.m.neighbour[f]]) + gi[v.m.neighbour[f]]);
+                } else {
+                    pe[f] = dot(pc[f], gb[f - v.m.nInternalFaces]);
+                }
+            });
+    }
+    return laplacianImplicit(gms, psi, s, gs, &extra);
+}
+
 template <class T>
 FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& s,
                       const GradScheme& gs) {
@@ -951,8 +1051,11 @@ FvMatrix<T> assembleDiv(const surfaceScalarField& phi, VolField<T>& psi, const A
             });
     }
 
+    // OpenFOAM adds the explicit scheme correction as a source
+    // (fvm += fvc::surfaceIntegrate(phi*correction)), not as the matrix's
+    // faceFluxCorrection, so fvMatrix::flux() leaves it out.
     if (corr) {
-        Array<T>& ffc = M.faceFluxCorrection();
+        Array<T> ffc(ctx.nFaces());
         T* pf = ffc.data();
         const T* pc = corr->data();
         const scalar* pphi = phi.values().data();
@@ -974,6 +1077,7 @@ void prepareDiv(const surfaceScalarField& phi, VolField<T>& psi) {
     psi.updateGhosts();
     PatchUpdateArgs args;
     args.phiBoundary = phi.boundaryData();
+    args.phiName = phi.name().c_str();
     // Coefficients only: the stored boundary values stay as they are until
     // psi is next evaluated, as in OpenFOAM (fvPatchField::updateCoeffs).
     psi.updateCoeffs(args);
