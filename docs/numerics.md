@@ -165,7 +165,9 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 | `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
 | `DIC`, `DILU` | multicolour DIC/DILU |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
-| `GaussSeidel`, `symGaussSeidel`, `DIC`, `DILU` smoothers | multicolour Gauss-Seidel |
+| `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
+| GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
+| smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
 
 ## GPU-motivated differences from OpenFOAM
 
@@ -200,7 +202,25 @@ These change iteration counts slightly but not the converged solution:
    per colour (about 6 on coarse levels). On an A100 this needs 13% fewer
    V-cycles at 1M cells and is 6% faster per SIMPLE iteration;
    `VELA_GAMG_BLOCK_GS=0` restores multicolour sweeps, where the multiplier
-   then only applies on fused levels. The V-cycle
+   then only applies on fused levels. The GAMG smoothers `DICGaussSeidel`
+   and `DIC` run OpenFOAM's DIC sweeps (r = D⁻¹(b - Ax) through the
+   incomplete-Cholesky factor, x += r; for `DICGaussSeidel` followed by the
+   Gauss-Seidel sweeps) in natural cell order within blocks of 1024
+   consecutive cells, leaving out the couplings between blocks as a
+   decomposed OpenFOAM run leaves out those between processors. Each
+   thread block substitutes its cells wavefront by wavefront. A
+   multicolour DIC would lose most of what makes DIC strong: on pitzDaily
+   r3 transient (110k cells) the p solves take 771 V-cycles over 18 time
+   steps with block DIC, 4727 with Gauss-Seidel alone and 629 in
+   OpenFOAM, and the CPU run takes 2.2x less time. Fused levels (at most
+   1024 cells) keep Gauss-Seidel. This is the default on the CPU backend
+   only: the wavefronts are nearly sequential on such meshes (about 460 per
+   1024-cell block), and on an A100 the same case ran 3x slower per time
+   step (6x fewer V-cycles at 18x the cost each; 11x slower at 990k
+   cells), so GPUs run both smoothers as Gauss-Seidel unless
+   `VELA_GAMG_DIC=1`. `VELA_GAMG_DIC=0` turns it off on the CPU too,
+   `VELA_GAMG_DIC_BLOCK` sets the block size and `VELA_GAMG_DIC_LEVELS=n`
+   limits it to the n finest levels. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

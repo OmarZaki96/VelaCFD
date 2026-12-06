@@ -142,6 +142,32 @@ struct Coloring {
     Array<label> ellPosCols;  // [nEll]
 };
 
+// Order for natural-order (OpenFOAM) incomplete-Cholesky sweeps restricted
+// to contiguous blocks of blockSize cells (cells c and d share a block when
+// c / blockSize == d / blockSize). Within a block, the cells are grouped
+// into wavefronts: a cell's in-block lower neighbours (two-sided faces only)
+// all lie in earlier wavefronts, so one thread block can sweep its cells in
+// natural order with a barrier per wavefront, and the reverse wavefront
+// order serves the backward sweep.
+struct BlockSchedule {
+    label blockSize = 0;
+    label nBlocks = 0;
+    Array<label> cells;       // [nCells], block by block, wavefront by wavefront
+    Array<label> waveStart;   // [nWaves+1] positions in cells
+    Array<label> blockWaves;  // [nBlocks+1] wavefronts of each block
+    label maxWaves = 0;       // most wavefronts in one block
+    // In-block neighbours of each position p (two-sided faces only): the
+    // lower ones in [entStart[p], upperStart[p]), the upper ones in
+    // [upperStart[p], entStart[p+1]), each in row order, as positions
+    // relative to the block's first position (entPos) and as row entries
+    // (entRow, index into the row arrays) for gathering coefficients.
+    Array<label> entStart;    // [nCells+1]
+    Array<label> upperStart;  // [nCells]
+    Array<label> entPos;      // [nEntries]
+    Array<label> entRow;      // [nEntries]
+    label maxEntries = 0;     // most entries in one block
+};
+
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise
 // gather structure. Faces need not be in OpenFOAM upper-triangular order;
 // the owner is always the "lower" address. Owns device memory and is
@@ -201,6 +227,9 @@ public:
 
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
+    // Lazily computed block incomplete-Cholesky order (host setup, cached
+    // for the last block size asked for).
+    const BlockSchedule& blockSchedule(label blockSize) const;
 
     // Identity of this structure: different for every constructed
     // addressing, carried along by moves, so that caches keyed by an
@@ -239,6 +268,7 @@ private:
     Array<label> interiorRows_, haloRows_;
     std::shared_ptr<const HaloExchange> haloExchange_;
     mutable std::unique_ptr<Coloring> coloring_;
+    mutable std::unique_ptr<BlockSchedule> blockSchedule_;
     std::uint64_t id_ = nextId();
     static std::uint64_t nextId();
 };

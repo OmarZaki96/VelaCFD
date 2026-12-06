@@ -146,6 +146,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
+  src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
