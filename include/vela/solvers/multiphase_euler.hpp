@@ -120,13 +120,16 @@ protected:
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
 
+public:
+    // Public for nvcc's device lambdas (not in private member functions).
+    void initFields();
+    void correctPhiInitial();
+    void courant(scalar& mean, scalar& max) const;
+
 private:
     void readTransportProperties();
-    void initFields();
     // CorrectPhi(U, phi, p_rgh, rAUf = 1, divU = 0) on the mixture flux.
-    void correctPhiInitial();
     void storeStepOldTimes();
-    void courant(scalar& mean, scalar& max) const;
     void setDeltaT(bool initial, scalar co);
     // The value of a pair table entry under OpenFOAM's lookup rules.
     const scalar* cvmLookup(int i, int j) const;

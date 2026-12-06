@@ -182,20 +182,20 @@ public:
     void kineticTheoryStress(int i, fv::fvVectorMatrix& M);
     void nicenoNutExtra(int i, fv::volScalarField& extra) const;
 
-protected:
+    // Public (not protected/private) for nvcc's device lambdas, as above.
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void initFields();
+    class PhaseServices;
+    void courant(scalar& mean, scalar& max) const;
 
 private:
     void readPhaseProperties();
     void readPhase(Phase& ph, const io::Dictionary& d);
     void readInterfacialModels(const io::Dictionary& d);
     void readAlphaSettings();
-    void initFields();
     void storeStepOldTimes();
     void createPhaseTurbulence();
-    class PhaseServices;
-    void courant(scalar& mean, scalar& max) const;
     void setDeltaT(bool initial, scalar co);
 
     std::array<Phase, 2> phases_;
