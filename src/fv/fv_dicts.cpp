@@ -133,8 +133,9 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         // Not a deviation in the result, only in iteration counts; listed
         // with -notices all.
         io::notices().add({io::NoticeKind::approximated, d.sourceName(), d.path(),
-                           "Gauss-Seidel, DIC and DILU run as multicolour (parallel) versions, so iteration counts "
-                           "may differ slightly from OpenFOAM",
+                           "Gauss-Seidel, DIC and DILU run as parallel versions (multicolour, or for the GAMG "
+                           "smoothers DIC and DICGaussSeidel DIC over blocks of 1024 cells), so iteration counts may "
+                           "differ slightly from OpenFOAM",
                            true});
     }
     return c;

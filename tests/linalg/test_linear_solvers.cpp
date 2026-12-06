@@ -398,7 +398,68 @@ void testKrylovAcceleration() {
     CHECK(perf.converged && perf.solverName == "GAMG");
 }
 
+// GAMG DIC smoothers (block DIC, see dicSweep): the block schedule orders
+// every cell after its in-block lower neighbours; DICGaussSeidel needs
+// fewer V-cycles than GaussSeidel, and DIC alone, the symmetric cycle of a
+// GAMG preconditioner and mixed precision converge.
+void testGamgDic() {
+    std::printf("GAMG DIC smoothers:\n");
+    auto p = makeProblem(20, true, 0, 10);
+    for (label B : {1, 7, 1024, 100000}) {
+        const BlockSchedule& bs = p->addr.blockSchedule(B);
+        const auto cells = bs.cells.toHost();
+        const auto waveStart = bs.waveStart.toHost();
+        const auto blockWaves = bs.blockWaves.toHost();
+        CHECK(static_cast<label>(blockWaves.size()) == bs.nBlocks + 1);
+        std::vector<label> waveOf(p->h.n, -1);
+        for (label j = 0; j < bs.nBlocks; ++j) {
+            for (label w = blockWaves[j]; w < blockWaves[j + 1]; ++w) {
+                for (label q = waveStart[w]; q < waveStart[w + 1]; ++q) {
+                    CHECK(cells[q] / B == j && waveOf[cells[q]] == -1);
+                    waveOf[cells[q]] = w;
+                }
+            }
+        }
+        const auto& ro = p->addr.hostRowOffsets();
+        const auto& rc = p->addr.hostRowCols();
+        bool ordered = true;
+        for (label c = 0; c < p->h.n; ++c) {
+            if (waveOf[c] < 0) ordered = false;
+            for (label k = ro[c]; k < ro[c + 1]; ++k) {
+                if (rc[k] < c && rc[k] / B == c / B && waveOf[rc[k]] >= waveOf[c]) ordered = false;
+            }
+        }
+        CHECK(ordered);
+    }
+    label itGS = 0, itDGS = 0;
+    for (const char* sm : {"GaussSeidel", "DICGaussSeidel", "DIC"}) {
+        for (bool mixed : {false, true}) {
+            SolverControls c;
+            c.solver = "GAMG";
+            c.smoother = sm;
+            c.mixedPrecision = mixed;
+            c.tolerance = test::tol(1e-10, 1e-5);
+            c.maxIter = 200;
+            SolverPerformance perf;
+            CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+            CHECK(perf.converged);
+            if (!mixed && std::string(sm) == "GaussSeidel") itGS = perf.nIterations;
+            if (!mixed && std::string(sm) == "DICGaussSeidel") itDGS = perf.nIterations;
+        }
+        SolverControls c;
+        c.solver = "PCG";
+        c.preconditioner = "GAMG";
+        c.smoother = sm;
+        c.tolerance = test::tol(1e-10, 1e-5);
+        SolverPerformance perf;
+        CHECK(solveAndCheck(*p, c, false, perf) < test::tol(1e-6, 2e-2));
+        CHECK(perf.converged);
+    }
+    CHECK(itDGS < itGS);
+}
+
 void run() {
+    testGamgDic();
     testSymmetric();
     testKrylovAcceleration();
     testRelTolAndMaxIter();

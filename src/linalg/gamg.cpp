@@ -245,6 +245,14 @@ struct CycleLevel {
     const label* ellLen = nullptr;
     const label* ellCols = nullptr;
     bool postForward = true;
+    // Block incomplete-Cholesky sweeps before the Gauss-Seidel sweeps
+    // (DICGaussSeidel) or instead of them (DIC); see dicSweep.
+    bool dic = false, dicOnly = false;
+    const V* rD = nullptr;  // reciprocal factor diagonal
+    const label* dicCells = nullptr;
+    const label* dicWaveStart = nullptr;
+    const label* dicBlockWaves = nullptr;
+    label dicBlocks = 0, dicBlockSize = 0;
     // Restriction from the next finer level into this one (unused on the
     // finest level): coarse cell -> fine cells, fine cell -> coarse cell.
     const label* cellOffsets = nullptr;
@@ -337,14 +345,99 @@ void blockLocalSweep(const CycleLevel<V>& L, bool forward, const V* xIn, V* xOut
     });
 }
 
+// Reciprocal diagonal of the incomplete-Cholesky factor of a symmetric
+// matrix, as OpenFOAM's DIC (rD[c] = 1 / (diag[c] - sum a^2 rD[d]) over
+// the lower neighbours d), with the factorisation restricted to the blocks
+// of the schedule: like OpenFOAM's DIC on a decomposed case, couplings
+// between blocks are left out.
+inline void dicFactor(const LduMatrixView& M, const BlockSchedule& S, scalar* rD) {
+    const label* cells = S.cells.data();
+    const label* waveStart = S.waveStart.data();
+    const label* blockWaves = S.blockWaves.data();
+    const label B = S.blockSize;
+    parallel_blocks(
+        S.nBlocks, VELA_LAMBDA(const BlockContext& ctx, label j) {
+            const label lo = j * B;
+            for (label w = blockWaves[j]; w < blockWaves[j + 1]; ++w) {
+                const label p0 = waveStart[w];
+                ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    scalar d = M.diag[c];
+                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                        const label col = M.addr.rowCols[k];
+                        if (col >= lo && col < c && M.addr.rowEntries[k] < M.addr.nFaces) {
+                            const scalar a = M.rowCoeff(k);
+                            d -= a * a * rD[col];
+                        }
+                    }
+                    rD[c] = 1 / d;
+                });
+            }
+        });
+}
+
+// One DIC smoothing sweep, as OpenFOAM's DICSmoother: r = rD (b - A x),
+// forward and backward substitution with the factor, x += r. The
+// substitutions run in natural cell order within each block of the
+// schedule (wavefront by wavefront, one thread block per block of cells);
+// r is the work vector.
+template <class V>
+void dicSweep(const CycleLevel<V>& L, V* r) {
+    const LduMatrixViewT<V> M = L.M;
+    const V* pb = L.b;
+    const V* rD = L.rD;
+    V* x = L.x;
+    updateLevelHalo(L, static_cast<const V*>(x));
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { r[c] = rD[c] * (pb[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x)); });
+    const label* cells = L.dicCells;
+    const label* waveStart = L.dicWaveStart;
+    const label* blockWaves = L.dicBlockWaves;
+    const label n = M.addr.nCells;
+    const label B = L.dicBlockSize;
+    parallel_blocks(
+        L.dicBlocks, VELA_LAMBDA(const BlockContext& ctx, label j) {
+            const label lo = j * B, hi = lo + B < n ? lo + B : n;
+            const label w0 = blockWaves[j], w1 = blockWaves[j + 1];
+            // Forward substitution (lower neighbours), wavefront by wavefront.
+            for (label w = w0; w < w1; ++w) {
+                const label p0 = waveStart[w];
+                ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    V s = 0;
+                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                        const label col = M.addr.rowCols[k];
+                        if (col >= lo && col < c && M.addr.rowEntries[k] < M.addr.nFaces) s += M.rowCoeff(k) * r[col];
+                    }
+                    r[c] -= rD[c] * s;
+                });
+            }
+            // Backward substitution (upper neighbours), wavefronts in reverse.
+            for (label w = w1 - 1; w >= w0; --w) {
+                const label p0 = waveStart[w];
+                ctx.forEach(waveStart[w + 1] - p0, [&](label i) {
+                    const label c = cells[p0 + i];
+                    V s = 0;
+                    for (label k = M.addr.rowOffsets[c]; k < M.addr.rowOffsets[c + 1]; ++k) {
+                        const label col = M.addr.rowCols[k];
+                        if (col > c && col < hi && M.addr.rowEntries[k] < M.addr.nFaces) s += M.rowCoeff(k) * r[col];
+                    }
+                    r[c] -= rD[c] * s;
+                });
+            }
+            ctx.forEach(hi - lo, [&](label i) { x[lo + i] += r[lo + i]; });
+        });
+}
+
 template <class V>
 void copyV(label n, const V* src, V* dst) {
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
 }
 
-// nSweeps sweeps of x, alternating between x and the work vector t.
+// nSweeps Gauss-Seidel sweeps of x (block-local ones alternate between x
+// and the work vector t).
 template <class V>
-void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
+void gsSmooth(const CycleLevel<V>& L, label nSweeps, bool forward) {
     if (!L.blockLocal) {
         for (label s = 0; s < nSweeps; ++s) gsSweep(L, forward);
         return;
@@ -357,6 +450,20 @@ void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
         }
     }
     if (nSweeps % 2 == 1) copyV(L.M.addr.nCells, static_cast<const V*>(L.t), L.x);
+}
+
+// nSweeps sweeps of the level's smoother. DICGaussSeidel: DIC sweeps, then
+// Gauss-Seidel sweeps (OpenFOAM's order); in reverse for the backward
+// (adjoint) post-smoothing of a symmetric cycle.
+template <class V>
+void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
+    if (!L.dic) {
+        gsSmooth(L, nSweeps, forward);
+        return;
+    }
+    if (!forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
+    for (label s = 0; s < nSweeps; ++s) dicSweep(L, L.r);
+    if (forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
 }
 
 template <class V>
@@ -894,6 +1001,10 @@ struct GAMGHierarchy::Level {
     // row-ordered off-diagonals) and work vectors.
     Array<float> diagF, rowF;
     Array<float> xf, bf, rf, tf, qf;
+
+    // DIC smoothers: reciprocal factor diagonal (and its single-precision copy).
+    Array<scalar> rD;
+    Array<float> rDF;
 };
 
 // The gathered coarse level of a decomposed run and the serial hierarchy
@@ -917,7 +1028,42 @@ struct GAMGHierarchy::Agglomerated {
     std::vector<int> counts;  // cells of each process
 };
 
-GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
+namespace {
+
+// Block size of the DIC smoothers' factorisation (VELA_GAMG_DIC_BLOCK,
+// default 1024 cells); VELA_GAMG_DIC=0 runs DIC and DICGaussSeidel as
+// Gauss-Seidel (VelaCFD's earlier behaviour).
+label dicBlockSize() {
+    static const label b = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC");
+        if (e && *e && std::atoi(e) == 0) return label(0);
+        const char* s = std::getenv("VELA_GAMG_DIC_BLOCK");
+        return s && *s ? std::max<label>(std::atol(s), 1) : label(1024);
+    }();
+    return b;
+}
+
+}  // namespace
+
+GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {
+    if (dicBlockSize() > 0) {
+        if (c.smoother == "DICGaussSeidel") dicMode_ = 1;
+        if (c.smoother == "DIC") dicMode_ = 2;
+    }
+}
+
+void GAMGHierarchy::updateDic() {
+    dicActive_ = dicMode_ > 0 && !fine_->asymmetric();
+    if (!dicActive_) return;
+    const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG DIC factor" : std::string());
+    const label nL = static_cast<label>(levels_.size());
+    for (label l = 0; l < std::min(fuseStart_, nL - 1); ++l) {
+        const LduMatrix& A = matrix(l);
+        Level& lev = *levels_[l];
+        ensureSize(lev.rD, A.nCells());
+        dicFactor(A.view(), A.addressing().blockSchedule(dicBlockSize()), lev.rD.data());
+    }
+}
 GAMGHierarchy::~GAMGHierarchy() = default;
 
 label GAMGHierarchy::nCells(label level) const {
@@ -1289,6 +1435,7 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     // Build the lazily computed colourings now: the V-cycle is recorded as
     // a graph, and nothing may allocate or copy to the device while recording.
     for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
+    updateDic();
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
     if (mixed_) refreshSingle();
@@ -1326,6 +1473,7 @@ void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
     }
     if (fused.n > 0) galerkinDiagonalFused(fused);
     updateCoarsest();
+    updateDic();
     if (mixed_) refreshSingle();
 }
 
@@ -1879,6 +2027,21 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
         d.postForward = !symmetric;
+        if (dicActive_ && l < std::min(fuseStart_, L)) {
+            const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
+            d.dic = true;
+            d.dicOnly = dicMode_ == 2;
+            if constexpr (std::is_same_v<V, scalar>) {
+                d.rD = lev.rD.data();
+            } else {
+                d.rD = lev.rDF.data();
+            }
+            d.dicCells = bs.cells.data();
+            d.dicWaveStart = bs.waveStart.data();
+            d.dicBlockWaves = bs.blockWaves.data();
+            d.dicBlocks = bs.nBlocks;
+            d.dicBlockSize = bs.blockSize;
+        }
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
             d.cellOffsets = lev.m->cellOffsets.data();
@@ -1925,6 +2088,10 @@ void GAMGHierarchy::refreshSingle() {
         ensureSize(lev.tf, n);
         ensureSize(lev.qf, n);
         toSingle(M, matrix(l).addressing().nEntries(), lev.diagF.data(), lev.rowF.data());
+        if (dicActive_ && lev.rD.size() == n) {
+            ensureSize(lev.rDF, n);
+            convertTo(n, lev.rDF.data(), lev.rD.data(), false);
+        }
     }
     const label nn = coarseDenseN_ * coarseDenseN_;
     ensureSize(coarseInvF_, nn);
