@@ -266,6 +266,9 @@ protected:
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
+    // p or U has an advective/waveTransmissive patch, which reads the
+    // field's old-time boundary values: keep the field's own old levels.
+    bool pOldTime_ = false, UOldTime_ = false;
     Array<scalar> divRhoU_;  // moving mesh with correctPhi
     // Previous iterates (field relaxation).
     Array<scalar> rhoPrevC_, rhoPrevB_, pPrevB_;

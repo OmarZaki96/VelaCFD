@@ -520,6 +520,27 @@ void KEqn::correct(bool finalIter) {
     correctNut();
 }
 
+fv::volScalarField KEqn::epsilon() const {
+    const fv::FvContext& ctx = k_.context();
+    const scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);  // OpenFOAM SMALL
+    fv::volScalarField d(ctx, "delta", small, "calculated");
+    mem::copyBackendToBackend(d.internal().data(), delta_.data(), sizeof(scalar) * std::size_t(ctx.nCells()));
+    d.evaluateCoupled();
+    fv::volScalarField eps(ctx, "epsilon", scalar(0), "calculated");
+    const scalar Ce = Ce_;
+    for (int pass = 0; pass < 2; ++pass) {
+        const bool cells = pass == 0;
+        const scalar* k = cells ? k_.internal().data() : k_.boundary().data();
+        const scalar* dl = cells ? d.internal().data() : d.boundary().data();
+        scalar* e = cells ? eps.internal().data() : eps.boundary().data();
+        parallel_for(
+            cells ? ctx.nCells() : ctx.nBoundaryFaces(),
+            VELA_LAMBDA(label i) { e[i] = Ce * k[i] * std::sqrt(k[i]) / dl[i]; });
+    }
+    eps.updateGhosts();
+    return eps;
+}
+
 std::vector<io::FieldData> KEqn::writeData() const {
     return {solvers::toFieldData(nut_, nutData_), solvers::toFieldData(k_, kData_)};
 }

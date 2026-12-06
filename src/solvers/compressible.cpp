@@ -175,7 +175,12 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     transient_ = algorithm_ != "SIMPLE";
     buoyant_ = buoyant;
     rhoIO_ = rhoIO;
+    ctx_->registry().setMassFlux(true);
     const fv::FvContext& ctx = *ctx_;
+    for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
+        pOldTime_ = pOldTime_ || dynamic_cast<const fv::AdvectivePatchField<scalar>*>(&p_->patchField(i));
+        UOldTime_ = UOldTime_ || dynamic_cast<const fv::AdvectivePatchField<Vec3>*>(&U_->patchField(i));
+    }
 
     log_ << "Reading thermophysical properties\n\n";
     if (buoyant_) {
@@ -603,6 +608,8 @@ void CompressibleSolver::storeOldTimesRho() {
     psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
     if (buoyant_) pt0_.advance(pt_->internal(), pt_->boundary());
     U0_.advance(U_->internal(), U_->boundary());
+    if (pOldTime_) p_->storeOldTime();
+    if (UOldTime_) U_->storeOldTime();
     if (meshMoving()) UfOld_ = Uf_.clone();
     if (hasPhi0_) {
         if (hasPhi00_) phi00_ = std::move(phi0_);
@@ -1570,13 +1577,17 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
+    // No correction on cyclicAMI faces either (ddtCouplingCoeff).
+    const scalar* gmask = ddtCorrGhostMask();
+    const label nPolyIn = mesh_->nPolyInternalFaces();
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) return;
             const Vec3 Sf = mv.Sf[f];
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
-            const scalar coeff =
+            scalar coeff =
                 f < nInt ? scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1)) : scalar(0);
+            if (gmask && f < nInt && f >= nPolyIn) coeff *= gmask[f - nPolyIn];
             scalar corr;
             if (cnPhi)
                 corr = coeff * ((a0 * p0[f] + ocf * cnPhi[f]) - dot(Sf, xf[f]));

@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <optional>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -18,6 +19,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/models/les.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
@@ -168,10 +170,11 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log, bool movingMes
         if (ts.species[i] == "b") bIndex_ = static_cast<label>(i);
         if (ts.species[i] == "ft") ftIndex_ = static_cast<label>(i);
     }
-    if (!turbulence_ || !turbulence_->findField("k") || !turbulence_->findField("epsilon"))
+    const bool rasKEpsilon = turbulence_ && turbulence_->findField("k") && turbulence_->findField("epsilon");
+    if (!rasKEpsilon && !dynamic_cast<const models::KEqn*>(turbulence_.get()))
         io::refuse("momentumTransport",
-                   "XiFoam needs a RAS model with k and epsilon fields (kEpsilon family) yet; laminar and others "
-                   "are not supported");
+                   "XiFoam needs a RAS model with k and epsilon fields (kEpsilon family) or the LES kEqn model yet; "
+                   "laminar and others are not supported");
     if (!alphat_) io::refuse("momentumTransport", "XiFoam needs the turbulent thermal diffusivity alphat");
 
     // constant/combustionProperties (readCombustionProperties.H).
@@ -661,7 +664,11 @@ void XiSolver::solveB(bool finalIter) {
 
     // Turbulence quantities of the flame speed correlations.
     const fv::volScalarField& kF = *turbulence_->findField("k");
-    const fv::volScalarField& epsF = *turbulence_->findField("epsilon");
+    // LES kEqn: epsilon from k and the filter width.
+    const auto* kEqn = dynamic_cast<const models::KEqn*>(turbulence_.get());
+    std::optional<fv::volScalarField> epsLes;
+    if (kEqn) epsLes.emplace(kEqn->epsilon());
+    const fv::volScalarField& epsF = kEqn ? *epsLes : *turbulence_->findField("epsilon");
     const fv::volScalarField muu = thermo_->muu();
     fv::volScalarField up = calcField(ctx, "up"), tauEta = calcField(ctx, "tauEta"), Reta = calcField(ctx, "Reta");
     {

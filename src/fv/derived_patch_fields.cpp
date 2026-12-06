@@ -652,6 +652,162 @@ void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
                        omega_->value(ctx_.registry().time()), refValue().data());
 }
 
+// ------------------------------------------------ cylindricalInletVelocity
+namespace {
+void cylindricalInletKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar axial,
+                            scalar radial, scalar omega, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 r = m.Cf[start + i] - origin;
+            const Vec3 d = r - a * dot(a, r);
+            rv[i] = cross(a * omega, d) + a * axial + (d * radial) / mag(d);
+        });
+}
+}  // namespace
+
+CylindricalInletVelocityPatchField::CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                       const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "cylindricalInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "cylindricalInletVelocity");
+    origin_ = d.found("origin") ? d.get<Vec3>("origin") : d.get<Vec3>("centre");
+    axis_ = d.get<Vec3>("axis");
+    if (mag(axis_) == 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": cylindricalInletVelocity axis is zero");
+    axial_ = Function1<scalar>::New("axialVelocity", d);
+    radial_ = Function1<scalar>::New("radialVelocity", d);
+    rpm_ = Function1<scalar>::New("rpm", d);
+}
+
+void CylindricalInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const double t = ctx_.registry().time();
+    const double pi = 3.14159265358979323846;
+    const scalar omega = static_cast<scalar>(rpm_->value(t) * pi / 30);  // rpmToRads
+    cylindricalInletKernel(ctx_.mesh().view(), start_, size_, origin_, axis_ / mag(axis_), axial_->value(t),
+                           radial_->value(t), omega, refValue().data());
+}
+
+// ------------------------------------------------ advective, waveTransmissive
+namespace {
+template <class T>
+PatchFieldSpec<T> advectiveSpec(PatchFieldSpec<T> s) {
+    // The file's value; refValue the same, zero gradient, value fraction 0
+    // until the first update.
+    if (s.value.empty()) throw std::runtime_error(s.type + ": the value entry is needed");
+    s.refValue = s.value;
+    s.refGradient = {FieldTraits<T>::uniform(0)};
+    s.valueFraction = {scalar(0)};
+    return s;
+}
+
+template <class T>
+T readValueOf(const io::Dictionary& d, const std::string& key) {
+    if constexpr (std::is_same_v<T, scalar>)
+        return static_cast<scalar>(d.get<double>(key));
+    else
+        return d.get<T>(key);
+}
+
+// refValue and valueFraction of advective (OpenFOAM advectiveFvPatchField::
+// updateCoeffs), with the advection speed w of advectionSpeed() or, with
+// psi, waveTransmissive's (phi/rho)/|Sf| + sqrt(gamma/psi).
+template <class T>
+void advectiveKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho,
+                     const scalar* psi, scalar gamma, scalar dt, scalar lInf, T fieldInf, const T* old,
+                     const T* oldOld, bool backward, T* rv, scalar* vf) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            scalar w;
+            if (psi) {
+                const scalar ph = rho ? phi[i] / rho[i] : phi[i];
+                w = ph / m.magSf[f] + std::sqrt(gamma / psi[i]);
+            } else {
+                w = rho ? phi[i] / (rho[i] * m.magSf[f]) : phi[i] / m.magSf[f];
+            }
+            w = w > 0 ? w : scalar(0);
+            const scalar alpha = w * dt * m.deltaCoeffs[f];
+            const scalar c = backward ? scalar(1.5) : scalar(1);
+            const T o = backward ? scalar(2) * old[i] - scalar(0.5) * oldOld[i] : old[i];
+            if (lInf > 0) {
+                const scalar k = w * dt / lInf;
+                rv[i] = (o + k * fieldInf) / (c + k);
+                vf[i] = (c + k) / (c + alpha + k);
+            } else {
+                rv[i] = backward ? o / c : o;
+                vf[i] = c / (c + alpha);
+            }
+        });
+}
+}  // namespace
+
+template <class T>
+AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
+                                            bool wave)
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed, advectiveSpec(spec),
+                         wave ? "waveTransmissive" : "advective"),
+      wave_(wave), fieldName_(spec.fieldName) {
+    const std::string type = wave ? "waveTransmissive" : "advective";
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, type);
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+    if (wave_) {
+        psiName_ = word(d, "psi", "thermo:psi");
+        gamma_ = static_cast<scalar>(d.get<double>("gamma"));
+    }
+    if (d.found("lInf")) {
+        lInf_ = static_cast<scalar>(d.get<double>("lInf"));
+        if (lInf_ < 0)
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " lInf must not be negative");
+        fieldInf_ = readValueOf<T>(d, "fieldInf");
+    }
+    // The field's time scheme (fvSchemes ddtSchemes, the field's own entry
+    // or the default).
+    std::string scheme = "Euler";
+    if (const io::Dictionary* fs = ctx.registry().fvSchemes()) {
+        if (const io::Dictionary* dd = fs->findDict("ddtSchemes")) {
+            const io::Entry* e = dd->findEntry(fieldName_);
+            if (!e) e = dd->findEntry("default");
+            if (e && e->isStream() && !e->stream().empty()) scheme = e->stream().front().toString();
+        }
+    }
+    if (scheme == "backward")
+        backward_ = true;
+    else if (scheme != "Euler" && scheme != "CrankNicolson")
+        io::refuse("ddtSchemes", "patch " + patchName(ctx, patchi) + ": " + type + " with the " + scheme +
+                                     " time scheme is not supported (Euler, CrankNicolson, backward)");
+}
+
+template <class T>
+void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs&) {
+    if (this->size_ == 0) return;
+    const FieldRegistry& reg = this->ctx_.registry();
+    const VolField<T>* field = nullptr;
+    if constexpr (std::is_same_v<T, scalar>)
+        field = reg.scalarField(fieldName_);
+    else
+        field = reg.vectorField(fieldName_);
+    const SurfaceField<scalar>* phi = reg.surfaceScalar(phiName_);
+    if (!field || !phi) {
+        throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + " (" + this->type() + "): field '" +
+                                 fieldName_ + "' or flux '" + phiName_ + "' is not available");
+    }
+    const scalar* rho = reg.massFlux() ? this->patchValues(rhoName_) : nullptr;
+    const scalar* psi = wave_ ? this->patchValues(psiName_) : nullptr;
+    const Array<T>& ob = field->oldTimeBoundary();
+    if (ob.size() == 0) {
+        throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + " (" + this->type() +
+                                 "): field '" + fieldName_ + "' has no old-time level");
+    }
+    const T* old = ob.data() + this->bstart_;
+    const Array<T>& oob = field->oldOldTimeBoundary();
+    const T* oldOld = oob.size() ? oob.data() + this->bstart_ : old;
+    advectiveKernel<T>(this->ctx_.mesh().view(), this->start_, this->size_, phi->boundaryData() + this->bstart_, rho,
+                       psi, gamma_, static_cast<scalar>(reg.deltaT()), lInf_, fieldInf_, old, oldOld, backward_,
+                       this->refValue().data(), this->valueFraction().data());
+    this->markCoeffsSet();
+}
+
 // ------------------------------------------------------- uniformFixedValue
 namespace {
 template <class T>
@@ -1304,6 +1460,8 @@ template std::vector<Tensor> readPatchValues<Tensor>(const io::Dictionary&, cons
 template std::vector<SymmTensor> readPatchValues<SymmTensor>(const io::Dictionary&, const std::string&, label);
 template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::Dictionary&, const std::string&,
                                                                      label);
+template class AdvectivePatchField<scalar>;
+template class AdvectivePatchField<Vec3>;
 template class UniformFixedValuePatchField<scalar>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;

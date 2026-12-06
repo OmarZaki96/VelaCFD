@@ -94,7 +94,9 @@ public:
     // As OpenFOAM's directionMixed base: counts as fixing the value (flux
     // correction coupling, pressure reference decisions).
     bool fixesValue() const override { return true; }
-    bool initialValueFromFile() const override { return false; }
+    // OpenFOAM starts from the file's value (the initial flux of the outlet
+    // faces comes from it), not from the cells.
+    bool initialValueFromFile() const override { return true; }
     // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
     // after the update (grad(U) in the stress) see the new value fraction.
     bool valueSetOnUpdate() const override { return true; }
@@ -176,6 +178,41 @@ public:
 private:
     Vec3 origin_{}, axis_{};
     std::unique_ptr<Function1<scalar>> omega_;
+};
+
+// cylindricalInletVelocity: axial, radial and swirl (rpm) velocity about
+// the axis through origin, each a Function1 of time:
+// U = omega a x d + axialVelocity a + radialVelocity d/|d|, with d the face
+// centre's distance vector from the axis.
+class CylindricalInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> axial_, radial_, rpm_;
+};
+
+// advective / waveTransmissive: the field is carried out of the domain at
+// the speed w = phi/|Sf| (divided by rho for a mass flux; waveTransmissive
+// adds the speed of sound sqrt(gamma/psi)), discretised with the field's
+// time scheme (Euler, CrankNicolson as Euler, backward); with lInf it
+// relaxes towards fieldInf over the distance lInf (OpenFOAM's
+// advectiveFvPatchField).
+template <class T>
+class AdvectivePatchField : public MixedPatchField<T> {
+public:
+    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool wave);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool wave_ = false;
+    std::string fieldName_, phiName_ = "phi", rhoName_ = "rho", psiName_ = "thermo:psi";
+    scalar gamma_ = 1, lInf_ = -1;
+    T fieldInf_{};
+    bool backward_ = false;
 };
 
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.

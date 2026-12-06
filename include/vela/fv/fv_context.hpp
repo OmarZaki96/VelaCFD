@@ -17,6 +17,10 @@ class ProcessorHalo;
 class AmiHalo;
 }  // namespace vela::parallel
 
+namespace vela::io {
+class Dictionary;
+}
+
 namespace vela::fv {
 
 // Kernel view of the extra finite-volume data built on top of FvMeshView.
@@ -98,6 +102,16 @@ public:
     void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
     double turbulenceCmu() const { return turbulenceCmu_; }
 
+    // Whether the registered flux "phi" is a mass flux (compressible
+    // solvers) rather than a volumetric one, for conditions that convert it
+    // to a velocity (OpenFOAM checks the flux's dimensions).
+    void setMassFlux(bool m) { massFlux_ = m; }
+    bool massFlux() const { return massFlux_; }
+    // The case's fvSchemes, for conditions that depend on a field's time
+    // scheme (advective). May be null.
+    void setFvSchemes(const io::Dictionary* d) { fvSchemes_ = d; }
+    const io::Dictionary* fvSchemes() const { return fvSchemes_; }
+
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
@@ -111,6 +125,8 @@ public:
 private:
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
+    bool massFlux_ = false;
+    const io::Dictionary* fvSchemes_ = nullptr;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;

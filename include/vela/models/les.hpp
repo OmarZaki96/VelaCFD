@@ -137,6 +137,11 @@ public:
     std::string type() const override { return "kEqn"; }
     void correct(bool finalIter) override;
     void correctNut() override;
+    // OpenFOAM kEqn::epsilon(): Ce k^1.5/delta, cells and boundary faces.
+    // delta keeps OpenFOAM's construction value SMALL on uncoupled patches
+    // (its calculated boundary is never set) and is interpolated on coupled
+    // ones.
+    fv::volScalarField epsilon() const;
     void storeOldTimes() override { k_.storeOldTime(); }
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "k" ? &k_ : LESEddyViscosity::findField(name);

@@ -39,6 +39,8 @@ const std::vector<UnreadRule> fvSolutionRules = {
     {"SIMPLE", L::quiet},
     {"PIMPLE", L::quiet},
     {"PISO", L::quiet},
+    // potentialFoam's settings, kept in cases run by other solvers.
+    {"potentialFlow", L::quiet},
     {"SIMPLE/residualControl/*", L::quiet},
     {"cache", L::silent},
     {"cache/**", L::silent},
