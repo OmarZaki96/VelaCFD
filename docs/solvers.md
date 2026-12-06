@@ -328,8 +328,59 @@ fields. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
 (and `pointDisplacement` with the fields), and a restart reads it. interFoam
 takes `rho rho;` (the mixture density; p is the static pressure). The
 `point`, `plane` and `orientation` constraints, other restraints, decomposed
-runs and the compressible solvers are refused for now. `rigidBodyMotion`
-(the `rigidBodyMeshMotion` solver) is not supported yet.
+runs and the compressible solvers are refused for now.
+
+### Rigid bodies on joints (rigidBodyMotion)
+
+```
+dynamicFvMesh       dynamicMotionSolverFvMesh;
+motionSolverLibs    (rigidBodyMeshMotion);
+motionSolver        rigidBodyMotion;
+rhoInf              1000;               // v1912 reads rhoInf here, at the top level
+rigidBodyMotionCoeffs
+{
+    rho             rhoInf;             // or the density field (interFoam: rho, the default)
+    accelerationRelaxation 0.7;
+    solver          { type Newmark; }   // or symplectic, CrankNicolson
+    restraints      { ... }             // linearSpring, linearDamper, linearAxialAngularSpring,
+                                        // sphericalAngularDamper
+    bodies
+    {
+        floatingObject
+        {
+            type            cuboid;     // or sphere, rigidBody (mass, centreOfMass, inertia)
+            parent          root;
+            mass            15;
+            L               (0.3 0.2 0.5);
+            centreOfMass    (0 0 0.25);
+            transform       (1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1);
+            joint           { type composite; joints ({ type Py; } { type Ry; }); }
+            patches         (floatingObject);
+            innerDistance   0.05;
+            outerDistance   0.35;
+        }
+    }
+}
+```
+
+One body attached to the root by a chain of joints (`Px`, `Py`, `Pz`,
+`Pa`, `Rx`, `Ry`, `Rz`, `Ra`, `Pxyz`, `Rxyz`, `Ryxz`, `Rzyx`, or a
+`composite` of them) moves under the fluid force and moment on its patches,
+its weight and its restraints, as OpenFOAM v1912's `rigidBodyMotion` does:
+the joint-space equations of motion, the Newmark, symplectic and
+Crank-Nicolson integrators with `accelerationRelaxation` (applied at every
+solve, the first included), the `cuboid`, `sphere` and `rigidBody` bodies
+with their initial `transform`, and each restraint (the `linearSpring`
+attachment point in the body frame) were matched to round-off against v1912
+on probe cases. The mesh points follow the body with the same
+inner/outer-distance weight as `sixDoFRigidBodyMotion`, the rotation
+interpolated by quaternion slerp; points on `fixedValue` patches of
+`pointDisplacement` keep their values. The joint state (`q`, `qDot`,
+`qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
+restart. Bodies attached to other bodies, more than one body, the
+quaternion (`Rs`, `floating`) joints, `accelerationDamping`, other
+restraints, decomposed runs and the compressible solvers are refused for
+now.
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for

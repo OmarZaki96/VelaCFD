@@ -20,43 +20,30 @@
 #include <string>
 #include <vector>
 
-#include "vela/core/vector.hpp"
-#include "vela/io/case.hpp"
-#include "vela/io/field_io.hpp"
-#include "vela/mesh/poly_mesh.hpp"
+#include "vela/solvers/body_motion.hpp"
 
 namespace vela::solvers {
 
-class SixDoFMotion {
+class SixDoFMotion final : public BodyMotion {
 public:
     // coeffs: the sixDoFRigidBodyMotion coefficients; mesh: the mesh at the
     // start time; points0: the initial points (constant/polyMesh); gravity:
     // constant/g when the coefficients give none (nullptr: none).
     SixDoFMotion(const io::Dictionary& coeffs, const PolyMesh& mesh, const std::vector<Vec3>& points0,
                  const io::Case& c, const std::string& startTime, const Vec3* gravity);
-    ~SixDoFMotion();
+    ~SixDoFMotion() override;
 
-    // The patches the fluid force acts on.
-    const std::vector<std::string>& patches() const;
-    // "rhoInf" (incompressible: rhoInf scales the kinematic pressure and
-    // viscous stress) or the density field's name.
-    const std::string& rhoName() const;
-    double rhoInf() const;
-    // The current centre of rotation (the fluid moment is taken about it).
-    Vec3 centreOfRotation() const;
-
-    // Advances the body over a step deltaT (the previous step deltaT0)
-    // under the fluid force and moment (global, moment about
-    // centreOfRotation()), and returns the new points. Later calls in the
-    // same step (firstIter false) solve the step again from its start.
+    const std::vector<std::string>& patches() const override;
+    const std::string& rhoName() const override;
+    double rhoInf() const override;
+    // The current centre of rotation.
+    Vec3 momentPoint() const override;
     std::vector<Vec3> newPoints(double deltaT, double deltaT0, const Vec3& fluidForce, const Vec3& fluidMoment,
-                                bool firstIter = true);
-
-    // pointDisplacement (points - points0) for writing.
-    io::FieldData writeData() const;
+                                bool firstIter) override;
+    io::FieldData writeData() const override;
     // Writes <timeDir>/uniform/sixDoFRigidBodyMotionState.
-    void writeState(const std::string& timeDir, const std::string& location) const;
-    std::string description() const;
+    void writeState(const std::string& timeDir, const std::string& location) const override;
+    std::string description() const override;
 
 private:
     struct Impl;

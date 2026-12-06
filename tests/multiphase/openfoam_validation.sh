@@ -34,6 +34,8 @@
 #                        kEpsilon
 #   floatingObject       moving mesh: sixDoFRigidBodyMotion floating box
 #                        (RAS floatingObject tutorial, Euler ddt)
+#   floatingObjectRigidBody  the same with rigidBodyMotion (the tutorial's
+#                        default dynamicMeshDict)
 #   capillaryRise        capillaryRise tutorial: constantAlphaContactAngle
 #                        walls (45 degrees, gradient limit), explicit MULES
 #                        with 2 sub-cycles, maxCo/maxAlphaCo 0.2
@@ -348,57 +350,65 @@ dymTutorial testTubeMixer "$c" 0.02 0.0001
 cases+=("testTubeMixer 0.02")
 aliased[testTubeMixer]=1
 
-# floatingObject (RAS tutorial): sixDoFRigidBodyMotion of a floating box
-# (Newmark, accelerationRelaxation 0.7, line and axis constraints) under
-# the fluid force on its patch, its weight and moveMeshOuterCorrectors
-# (3 outer correctors), with kEpsilon (the tutorial's dynamicMeshDict.sixDoF). The tutorial's #eval and #codeStream
-# mass and inertia are written out as numbers, and ddt is Euler (Vela's
-# moving meshes refuse Crank-Nicolson). The body state file is compared too.
-c="$WORK/floatingObject"
-rm -rf "$c"
-cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
-chmod -R u+w "$c"
-rm -rf "$c"/log.* "$c/0"
-(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
-    subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1 && cp -r 0.orig 0 &&
-    setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
-cp "$c/constant/dynamicMeshDict.sixDoF" "$c/constant/dynamicMeshDict"
-python3 - "$c/constant/dynamicMeshDict" <<'PY'
+# floatingObject (RAS tutorial): a floating box moved by the flow under the
+# fluid force on its patch, its weight and moveMeshOuterCorrectors (3 outer
+# correctors), with kEpsilon. floatingObject: sixDoFRigidBodyMotion (the
+# tutorial's dynamicMeshDict.sixDoF: Newmark, accelerationRelaxation 0.7,
+# line and axis constraints); floatingObjectRigidBody: rigidBodyMotion (the
+# tutorial's default dynamicMeshDict: Newmark, Py and Ry joints). The
+# tutorial's #eval and #codeStream mass and inertia are written out as
+# numbers, and ddt is Euler (Vela's moving meshes refuse Crank-Nicolson).
+# The body state file is compared too.
+floatingObjectCase() {  # name dynamicMeshDict
+    local c="$WORK/$1"
+    rm -rf "$c"
+    cp -r "$TUT/multiphase/interFoam/RAS/floatingObject" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.* "$c/0"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1 && cp -r 0.orig 0 &&
+        setFields > log.setFields 2>&1) || { echo "$c: case generation failed"; exit 1; }
+    [ "$2" = dynamicMeshDict ] || cp "$c/constant/$2" "$c/constant/dynamicMeshDict"
+    python3 - "$c/constant/dynamicMeshDict" <<'PY'
 import re, sys
 p = sys.argv[1]
 s = open(p).read()
 s = re.sub(r"mass\s+#eval\{[^}]*\};", "mass 15;", s)  # 500*0.3*0.2*0.5
 s = re.sub(r"momentOfInertia\s+#codeStream.*?#\};\s*\};", "momentOfInertia (0.3625 0.425 0.1625);", s, flags=re.S)
+s = re.sub(r"\(\$Lx \$Ly \$Lz\)", "(0.3 0.2 0.5)", s)
 s = re.sub(r"^\s*(Lx|Ly|Lz|rhoSolid)\s+[^;]*;\s*$", "", s, flags=re.M)
 open(p, "w").write(s)
 PY
-sed -i '/^functions/,$d' "$c/system/controlDict"
-fd -entry endTime -set 0.1 "$c/system/controlDict"
-fd -entry deltaT -set 0.005 "$c/system/controlDict"
-fd -entry adjustTimeStep -set no "$c/system/controlDict"
-fd -entry writeControl -set runTime "$c/system/controlDict"
-fd -entry writeInterval -set 0.05 "$c/system/controlDict"
-fd -entry writePrecision -set 16 "$c/system/controlDict"
-fd -entry writeCompression -set off "$c/system/controlDict"
-fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
-fd -entry solvers -set '{
+    sed -i '/^functions/,$d' "$c/system/controlDict"
+    fd -entry endTime -set 0.1 "$c/system/controlDict"
+    fd -entry deltaT -set 0.005 "$c/system/controlDict"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry writeControl -set runTime "$c/system/controlDict"
+    fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+    fd -entry writePrecision -set 16 "$c/system/controlDict"
+    fd -entry writeCompression -set off "$c/system/controlDict"
+    fd -entry ddtSchemes/default -set Euler "$c/system/fvSchemes"
+    fd -entry solvers -set '{
     "alpha.water.*" { nAlphaCorr 3; nAlphaSubCycles 1; cAlpha 1; MULESCorr yes; nLimiterIter 5;
         alphaApplyPrevCorr yes; solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
     "(pcorr|p_rgh).*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 2000; }
     "(U|k|epsilon).*" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; }
 }' "$c/system/fvSolution"
-# Closed at the top (as damBreakShaken): with the open atmosphere the
-# round-off flux of the moving mesh switches totalPressure and inletOutlet
-# between inflow and outflow differently in the two codes.
-fd -entry boundaryField/atmosphere -set '{ type noSlip; }' "$c/0/U"
-fd -entry boundaryField/atmosphere -set '{ type fixedFluxPressure; value uniform 0; }' "$c/0/p_rgh"
-for f in alpha.water k epsilon; do fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/$f"; done
-fd -entry boundaryField/atmosphere -set '{ type calculated; value uniform 0; }' "$c/0/nut"
-fd -entry PIMPLE/pRefPoint -add '(0.525 0.475 0.95)' "$c/system/fvSolution"
-fd -entry PIMPLE/pRefValue -add 0 "$c/system/fvSolution"
-cases+=("floatingObject 0.1")
-aliased[floatingObject]=1
-extraFields[floatingObject]="k epsilon nut meshPhi Uf pointDisplacement"
+    # Closed at the top (as damBreakShaken): with the open atmosphere the
+    # round-off flux of the moving mesh switches totalPressure and
+    # inletOutlet between inflow and outflow differently in the two codes.
+    fd -entry boundaryField/atmosphere -set '{ type noSlip; }' "$c/0/U"
+    fd -entry boundaryField/atmosphere -set '{ type fixedFluxPressure; value uniform 0; }' "$c/0/p_rgh"
+    for f in alpha.water k epsilon; do fd -entry boundaryField/atmosphere -set '{ type zeroGradient; }' "$c/0/$f"; done
+    fd -entry boundaryField/atmosphere -set '{ type calculated; value uniform 0; }' "$c/0/nut"
+    fd -entry PIMPLE/pRefPoint -add '(0.525 0.475 0.95)' "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -add 0 "$c/system/fvSolution"
+    cases+=("$1 0.1")
+    aliased[$1]=1
+    extraFields[$1]="k epsilon nut meshPhi Uf pointDisplacement"
+}
+floatingObjectCase floatingObject dynamicMeshDict.sixDoF
+floatingObjectCase floatingObjectRigidBody dynamicMeshDict
 
 c="$WORK/damBreakKOmegaSST"
 tutorialCase ../RAS/damBreak/damBreak "$c" 0.1 0.002 no 0.1
@@ -542,8 +552,8 @@ for entry in "${cases[@]}"; do
     grep -q "^VelaCFD .* vela (interFoam)" "$v/log.vela" || { echo "$name: vela did not run interFoam"; fail=1; }
     echo "== $name (t = $t)"
     cmpFields "$v/$t" "$c/$t" "$tol" $fields ${extraFields[$name]:-} || fail=1
-    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ]; then
-        python3 "$HERE/../solvers/compare_sixdof_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
+        python3 "$HERE/../solvers/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.interFoam" || true)

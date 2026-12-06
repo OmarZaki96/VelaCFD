@@ -1802,7 +1802,7 @@ done
 # Newmark (relaxed and damped accelerations, line and axis constraints,
 # moveMeshOuterCorrectors), symplectic and Crank-Nicolson integrators and
 # every restraint; the body state file is compared too.
-sixDoFCase() {  # name "solver and constraints" "restraints"
+bodyCase() {  # name "dynamicMeshDict entries"
     local c=$WORK/$1
     rm -rf "$c" && mkdir -p "$c/constant" "$c/system" "$c/0"
     cp "$TUT/multiphase/interFoam/RAS/floatingObject/system/"{blockMeshDict,topoSetDict} "$c/system/"
@@ -1842,7 +1842,16 @@ EOF2
     cat > "$c/constant/dynamicMeshDict" <<EOF2
 FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
 dynamicFvMesh dynamicMotionSolverFvMesh;
-motionSolverLibs (sixDoFRigidBodyMotion);
+$2
+EOF2
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) ||
+        { echo "$c: mesh generation failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple 0.05 U p phi meshPhi Uf pointDisplacement")
+    tolerance[$1]=1e-9
+}
+sixDoFCase() {  # name "solver and constraints" "restraints"
+    bodyCase "$1" "motionSolverLibs (sixDoFRigidBodyMotion);
 motionSolver sixDoFRigidBodyMotion;
 sixDoFRigidBodyMotionCoeffs
 {
@@ -1852,13 +1861,7 @@ sixDoFRigidBodyMotionCoeffs
     rho rhoInf; rhoInf 1000; report on;
     $2
     restraints { $3 }
-}
-EOF2
-    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
-        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) ||
-        { echo "$c: mesh generation failed"; exit 1; }
-    cases+=("$1 pimpleFoam velaPimple 0.05 U p phi meshPhi Uf pointDisplacement")
-    tolerance[$1]=1e-9
+}"
 }
 spring='spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.45 0.9); refAttachmentPt (0.5 0.45 0.6); stiffness 500; damping 3; restLength 0.2; }'
 axial='axial { sixDoFRigidBodyMotionRestraint linearAxialAngularSpring; axis (0 0 1); stiffness 7; damping 0.5; referenceOrientation (1 0 0 0 1 0 0 0 1); }'
@@ -1875,6 +1878,54 @@ sixDoFCase sixDoFCrankNicolson "solver { type CrankNicolson; }" "$axial $damper"
 # Restart from the state written at the middle time (uniform/sixDoFRigidBodyMotionState).
 restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[sixDoFRestart]=1e-9
+
+# rigidBodyMotion with pimpleFoam: the same box as a rigid body on a chain
+# of joints (rhoInf, which v1912 reads from the top level of
+# dynamicMeshDict). Newmark: a cuboid on Px, Pz and Rzyx joints with relaxed
+# accelerations, a spring, a linear and a spherical angular damper, and
+# moveMeshOuterCorrectors; symplectic: a general rigid body (inertia
+# tensor, offset centre of mass, rotated initial transform) on Pa, Ra and Rz
+# joints with an axial angular spring; Crank-Nicolson: a sphere on Pxyz and
+# Rxyz joints. The rigidBodyMotionState file is compared too.
+rigidBodyCase() {  # name "solver" "body type and inertia" "transform" "joints" "restraints"
+    bodyCase "$1" "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rhoInf 1000;
+rigidBodyMotionCoeffs
+{
+    report on; rho rhoInf; g (1 -3 -9.81);
+    $2
+    restraints { $6 }
+    bodies
+    {
+        floatingObject
+        {
+            $3 parent root;
+            transform $4;
+            joint { type composite; joints ( $5 ); }
+            patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+        }
+    }
+}"
+}
+rbSpring='spring { type linearSpring; body floatingObject; anchor (0.6 0.45 0.9); refAttachmentPt (0.05 0 0.5); stiffness 500; damping 3; restLength 0.2; }'
+rigidBodyCase rigidBodyNewmark "solver { type Newmark; } accelerationRelaxation 0.8;" \
+    "type cuboid; mass 15; L (0.3 0.2 0.5); centreOfMass (0 0 0.25);" "(1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Px; } { type Pz; } { type Rzyx; }" \
+    "$rbSpring ld { type linearDamper; body floatingObject; coeff 20; } sd { type sphericalAngularDamper; body floatingObject; coeff 2; }"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/rigidBodyNewmark/system/fvSolution"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/rigidBodyNewmark/system/fvSolution"
+rigidBodyCase rigidBodySymplectic "solver { type symplectic; } accelerationRelaxation 0.8;" \
+    "type rigidBody; mass 15; centreOfMass (0.02 -0.01 0.25); inertia (0.36 0.01 -0.02 0.425 0.015 0.1625);" \
+    "(0.936 0.352 0 -0.352 0.936 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Pa; axis (0.6 0 0.8); } { type Ra; axis (0 0.8 0.6); } { type Rz; }" \
+    "$rbSpring ax { type linearAxialAngularSpring; body floatingObject; referenceOrientation (0.936 0.352 0 -0.352 0.936 0 0 0 1); axis (0 0 1); stiffness 7; damping 0.5; }"
+rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
+    "type sphere; mass 15; radius 0.2; centreOfMass (0.03 0.02 0.25);" "(1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Pxyz; } { type Rxyz; }" "$rbSpring"
+# Restart from the state written at the middle time (uniform/rigidBodyMotionState).
+restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
+tolerance[rigidBodyRestart]=1e-9
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -1911,8 +1962,8 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
-    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ]; then
-        python3 "$HERE/compare_sixdof_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
+        python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)

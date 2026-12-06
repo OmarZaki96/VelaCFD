@@ -98,7 +98,7 @@ its source.
   VelaCFD's serial run).
 - **Moving meshes** (`constant/dynamicMeshDict` with
   `dynamicMotionSolverFvMesh`: `solidBody`, the Laplacian solvers and
-  `sixDoFRigidBodyMotion` with `rho rho;`, see solvers.md), as interFoam
+  `sixDoFRigidBodyMotion` and `rigidBodyMotion` with `rho rho;`, see solvers.md), as interFoam
   does it: the mesh moves at the
   first outer corrector (every one with `moveMeshOuterCorrectors`), `gh` and
   `ghf` follow the cell and face centres, and with `correctPhi` (on by

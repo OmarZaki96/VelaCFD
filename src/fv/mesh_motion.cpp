@@ -300,10 +300,9 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
             const io::Dictionary& sub = *mc.findDict(e->keyword());  // (marks it read)
             auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
             part->parse(sub, mesh, extras);
-            if (part->solver_ == "sixDoFRigidBodyMotion") {
-                io::refuse("dynamicMesh", sub.path() +
-                                              ": sixDoFRigidBodyMotion in dynamicMultiMotionSolverFvMesh "
-                                              "is not supported yet");
+            if (part->bodyMotion()) {
+                io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ +
+                                              " in dynamicMultiMotionSolverFvMesh is not supported yet");
             }
             const std::string zone = sub.get<std::string>("cellZone");
             const io::Zone* z = nullptr;
@@ -421,10 +420,11 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         description_ = "multiSolidBody " + desc;
         return;
     }
-    if (solver == "sixDoFRigidBodyMotion") {
-        // The body and its mesh motion live in the solver (they need the fluid forces).
+    if (solver == "sixDoFRigidBodyMotion" || solver == "rigidBodyMotion") {
+        // The bodies and their mesh motion live in the solver (they need the fluid forces).
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         coeffs_ = sub ? sub : &dict;
+        top_ = &dict;
         solver_ = solver;
         description_ = solver;
         return;
@@ -433,7 +433,8 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
                                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
                                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
-                                      "displacementComponentLaplacian, displacementLaplacian and sixDoFRigidBodyMotion are)");
+                                      "displacementComponentLaplacian, displacementLaplacian, sixDoFRigidBodyMotion and "
+                                      "rigidBodyMotion are)");
     }
     // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
     // solid-body motion (points = moved initial points + displacement).
