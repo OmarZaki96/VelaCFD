@@ -128,8 +128,10 @@ for spec in ${MORE_CASES:-}; do
           # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times
           # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log).
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
-      setdt=""; ofapp=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
-      for o in "${topts[@]:1}"; do case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; esac; done
+          # keepdt keeps the tutorial's adjustTimeStep (endTime = start + steps x deltaT, no step cap);
+          # ref=N refines every hex block N x N in-plane and divides deltaT by N.
+      setdt=""; ofapp=""; keepdt=""; tref=1; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      for o in "${topts[@]:1}"; do case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; keepdt) keepdt=1 ;; ref=*) tref=${o#ref=} ;; esac; done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
       cp -r "$TUT/$rel" "$c"; chmod -R u+w "$c"
@@ -138,8 +140,12 @@ for spec in ${MORE_CASES:-}; do
       for o in "$c"/0/*.orig; do [ -e "$o" ] && [ ! -e "${o%.orig}" ] && cp "$o" "${o%.orig}"; done
       st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
       [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
+      if [ "$tref" != 1 ]; then
+        fd -entry deltaT -set "$(awk -v d="$(foamDictionary -entry deltaT -value "$c/system/controlDict")" -v r="$tref" 'BEGIN{printf "%.6g", d/r}')" "$c/system/controlDict"
+        hexRefine "$c" "$tref" 2
+      fi
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
-      fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
+      [ -n "$keepdt" ] || fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
       common "$c" "$(awk -v s="$st" -v d="$dt" -v n="$n" 'BEGIN{printf "%.10g", s+n*d}')"
       if [ -z "$SHIM" ]; then  # Ubuntu's v1912 aborts in dictionary::digest(); stub it out.
         printf '%s\n' '#include <string.h>' \
@@ -162,7 +168,7 @@ for spec in ${MORE_CASES:-}; do
         grep -E '^ExecutionTime' "/tmp/of-$name/log.$ofapp" | awk '{print NR, $3}' | tr '\n' ' '; echo
         tail -15 "/tmp/of-$name/log.$ofapp"
       fi
-      echo "$name cli $((n + 2))" >> "$OUT/cases.txt.tmp" ;;
+      if [ -n "$keepdt" ]; then echo "$name cli" >> "$OUT/cases.txt.tmp"; else echo "$name cli $((n + 2))" >> "$OUT/cases.txt.tmp"; fi ;;
     mixerAMI)  # mixerAMI:N  pimpleFoam laminar mixerVesselAMI2D, m4 counts x N (N=6: 110,592 cells),
                # deltaT 1e-4, 20 steps, run by the vela CLI; OpenFOAM pimpleFoam (CPU) timed here too.
       name=mixerVesselAMI2D_r$f; c="$OUT/$name"
