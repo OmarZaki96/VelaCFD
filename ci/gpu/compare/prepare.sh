@@ -143,6 +143,8 @@ for spec in ${MORE_CASES:-}; do
       if [ "$tref" != 1 ]; then
         fd -entry deltaT -set "$(awk -v d="$(foamDictionary -entry deltaT -value "$c/system/controlDict")" -v r="$tref" 'BEGIN{printf "%.6g", d/r}')" "$c/system/controlDict"
         hexRefine "$c" "$tref" 2
+        # Nonuniform initial fields no longer fit the refined mesh: start them uniform (setFields refills them).
+        perl -0pi -e 's/internalField\s+nonuniform\s+List<scalar>\s*\d+\s*\(.*?\)\s*;/internalField   uniform 0;/s' "$c"/0/* 2>/dev/null || true
       fi
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
       [ -n "$keepdt" ] || fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
@@ -165,7 +167,7 @@ for spec in ${MORE_CASES:-}; do
         echo "== OpenFOAM v1912 $ofapp (CPU, 1 core of the build runner) on $name"
         rm -rf "/tmp/of-$name"; cp -r "$c" "/tmp/of-$name"
         (cd "/tmp/of-$name" && LD_PRELOAD="$SHIM" timeout 1500 "$ofapp" > "log.$ofapp" 2>&1) || echo "$ofapp exit $?"
-        grep -E '^ExecutionTime' "/tmp/of-$name/log.$ofapp" | awk '{print NR, $3}' | tr '\n' ' '; echo
+        { grep -E '^ExecutionTime' "/tmp/of-$name/log.$ofapp" || true; } | awk '{print NR, $3}' | tr '\n' ' '; echo
         tail -15 "/tmp/of-$name/log.$ofapp"
       fi
       if [ -n "$keepdt" ]; then echo "$name cli" >> "$OUT/cases.txt.tmp"; else echo "$name cli $((n + 2))" >> "$OUT/cases.txt.tmp"; fi ;;
