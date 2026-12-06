@@ -30,6 +30,7 @@
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
+#include "vela/solvers/xi.hpp"
 
 namespace {
 
@@ -55,6 +56,7 @@ enum class Kind {
     rhoPimple,
     reacting,
     rhoReacting,
+    xi,
     inter,
     rhoCentral,
     boussinesqSimple,
@@ -100,6 +102,7 @@ const std::vector<Application> applications = {
     {"reactingFoam", Kind::reacting,
      "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry)"},
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
+    {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
@@ -227,6 +230,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ReactingSolver>(o, label.c_str());
             case Kind::rhoReacting:
                 return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
+            case Kind::xi:
+                return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::interPhaseChange:

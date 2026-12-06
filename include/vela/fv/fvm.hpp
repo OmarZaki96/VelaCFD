@@ -47,8 +47,11 @@ FvMatrix<scalar> div(const surfaceScalarField& phi, volScalarField& psi, const A
 // Face weights of a multivariate scheme (OpenFOAM multivariateScheme):
 // linear and upwind as usual; a TVD-limited scheme takes, per face, the
 // smallest limiter over all the fields (each with its gradient scheme).
+// perField (OpenFOAM multivariateSelection): one limited scheme per field
+// instead of `scheme`, the limiter again the smallest over the fields.
 Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vector<const volScalarField*>& fields,
-                                  const InterpScheme& scheme, const std::vector<GradScheme>& gradSchemes);
+                                  const InterpScheme& scheme, const std::vector<GradScheme>& gradSchemes,
+                                  const std::vector<InterpScheme>& perField = {});
 
 // Sources: Sp adds V*sp to the diagonal; Su subtracts V*su from the
 // source (i.e. the term +su on the left-hand side); SuSp is implicit

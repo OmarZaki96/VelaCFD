@@ -485,6 +485,19 @@ void SymmetryPatchField<T>::evaluate(const T* internal, T* boundary) const {
 }
 
 template <class T>
+void SymmetryPatchField<T>::snGrad(const T* internal, T* out) const {
+    const FvMeshView m = this->ctx_.mesh().view();
+    const label start = this->start_;
+    T* o = out + this->bstart_;
+    parallel_for(
+        this->size_, VELA_LAMBDA(label i) {
+            const label f = start + i;
+            const T iF = internal[m.owner[f]];
+            o[i] = (mirrorHalf(m.Sf[f] / m.magSf[f], iF) - iF) * m.deltaCoeffs[f];
+        });
+}
+
+template <class T>
 void SymmetryPatchField<T>::valueInternalCoeffs(T* out) const {
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;

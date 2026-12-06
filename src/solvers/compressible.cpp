@@ -58,6 +58,20 @@ std::string fmt(const char* f, double a) {
     return buf;
 }
 
+// Re-evaluates the constraint patches (coupled, symmetry, wedge) of a
+// field whose cells changed, as OpenFOAM does when the field is solved for
+// or assigned from an expression; other patches keep their values.
+void evaluateConstraintPatches(fv::volScalarField& f) {
+    f.evaluateCoupled();
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const fv::PatchField<scalar>& pf = f.patchField(i);
+        const std::string t = pf.type();
+        if (pf.size() > 0 && (t == "symmetryPlane" || t == "symmetry" || t == "wedge"))
+            pf.evaluate(f.internal().data(), f.boundary().data());
+    }
+    f.updateGhosts();
+}
+
 // A field written by the caller on every cell and boundary face.
 fv::volScalarField scalarTemp(const fv::FvContext& ctx, const std::string& name) {
     return fv::volScalarField(ctx, name, scalar(0), "calculated");
@@ -151,7 +165,8 @@ void cnAdvance(Array<T>& d, label n, scalar a, scalar oc, const scalar* r0, cons
 // ============================================================== set-up
 
 CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                                       bool buoyant, const std::string& region, bool rhoIO, bool movingMesh)
+                                       bool buoyant, const std::string& region, bool rhoIO, bool movingMesh,
+                                       bool premixed)
     : IncompressibleSolver(caseDir, log, algorithm, [&] {
           Setup s{buoyant ? "p_rgh" : "p", false, true, region};
           s.movingMesh = movingMesh;
@@ -174,6 +189,9 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         pt_ = p_.get();
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
+    if (thermo_->unburnt() != premixed)
+        io::refuse("thermophysicalProperties", premixed ? "XiFoam needs heheuPsiThermo"
+                                                        : "heheuPsiThermo is the thermo of XiFoam only");
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");
@@ -553,6 +571,9 @@ void CompressibleSolver::updateK() {
     scalar* kb = K_->boundary().data();
     parallel_for(nc, VELA_LAMBDA(label c) { kc[c] = scalar(0.5) * dot(uc[c], uc[c]); });
     parallel_for(nb, VELA_LAMBDA(label b) { kb[b] = scalar(0.5) * dot(ub[b], ub[b]); });
+    // OpenFOAM's K = 0.5*magSqr(U) gives constraint patches (symmetry,
+    // wedge, ...) their own values: for a scalar, the cell value.
+    evaluateConstraintPatches(*K_);
 }
 
 void CompressibleSolver::relaxField(fv::volScalarField& f, const Array<scalar>& prevC, const Array<scalar>& prevB,
@@ -931,7 +952,10 @@ void CompressibleSolver::solveContinuity() {
             S -= V * dp[c];
             r[c] = S / D;
         });
-    rho_->updateGhosts();
+    // fvMatrix::solve evaluates the boundary conditions: constraint
+    // patches (symmetry, wedge, ...) take the new cell values, calculated
+    // patches keep theirs.
+    evaluateConstraintPatches(*rho_);
     linalg::SolverPerformance perf;
     perf.solverName = "diagonal";
     perf.fieldName = rho_->name();
@@ -1374,11 +1398,13 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
         // pressure limits, rho = thermo.rho(), dpdt.
         solveContinuity();
         continuityErrors(true);
-        relaxP();
+        if (!xiPressure_) relaxP();
         correctVelocity();
         updateK();
-        if (limitPressure()) p.correctBoundaryConditions();
-        rhoFromThermo();
+        if (!xiPressure_) {
+            if (limitPressure()) p.correctBoundaryConditions();
+            rhoFromThermo();
+        }
         updateDpdt();
     } else if (o.consistent) {
         solveContinuity();
