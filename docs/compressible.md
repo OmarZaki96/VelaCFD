@@ -116,8 +116,8 @@ patches.
 
 ### Moving meshes
 
-rhoPimpleFoam cases with a `dynamicMotionSolverFvMesh` (solidBody,
-displacementLaplacian or velocityComponentLaplacian motion, as pimpleFoam;
+rhoPimpleFoam cases with a `dynamicMotionSolverFvMesh` (solidBody or
+the Laplacian motion solvers, as pimpleFoam;
 see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 
 - the face momentum `rhoUf` (read from the start time if present, else

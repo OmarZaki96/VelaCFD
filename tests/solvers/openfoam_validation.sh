@@ -1310,6 +1310,7 @@ tolerance[movingCone]=1e-8
 # (The movingCone tutorial is no base for this: the unresolved flow around
 # its tip makes k grow without bound within a few steps, in OpenFOAM too.)
 source "$HERE/deforming_channel.sh"  # deformingChannel <dst>
+source "$HERE/cyclic_channel.sh"     # cyclicChannelCase <dst> <motion> <point-field>
 coneTurb() {  # name simulationType "model dictionary" fields field-specs...
     local n=$1 sim=$2 dict=$3 fields=$4 c=$WORK/movingChannel$1; shift 4
     deformingChannel "$c"
@@ -1337,65 +1338,66 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenc
     > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
 cases+=("movingChannelLaminar pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
 tolerance[movingChannelLaminar]=1e-9
+# movingChannelSolidBody: the same channel turned about its centre
+# (solidBodyDisplacementLaplacian: rotatingMotion at 5 rad/s) while the top
+# wall comes down; the points are the turned initial points plus the
+# displacement.
+cp -r "$WORK/movingChannelLaminar" "$WORK/movingChannelSolidBody"
+cat > "$WORK/movingChannelSolidBody/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh; motionSolverLibs (fvMotionSolvers);
+motionSolver solidBodyDisplacementLaplacian;
+solidBodyDisplacementLaplacianCoeffs
+{
+    solidBodyMotionFunction rotatingMotion;
+    rotatingMotionCoeffs { origin (0.5 0.05 0); axis (0 0 1); omega 5; }
+    diffusivity uniform;
+}
+EOF2
+cases+=("movingChannelSolidBody pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingChannelSolidBody]=1e-9
+# movingChannelMulti: dynamicMultiMotionSolverFvMesh with two cellZones,
+# the left half moved by displacementLaplacian (the top wall coming down),
+# the right half translated down as a solid body; the points shared by both
+# zones take the later solver's position. (v1912 loads the Laplacian
+# solvers only through controlDict libs here.)
+c=$WORK/movingChannelMulti
+cp -r "$WORK/movingChannelLaminar" "$c"
+cat > "$c/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name leftC; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.5 1 1); }
+ { name left; type cellZoneSet; action new; source setToCellZone; set leftC; }
+ { name rightC; type cellSet; action new; source boxToCell; box (0.5 -1 -1) (2 1 1); }
+ { name right; type cellZoneSet; action new; source setToCellZone; set rightC; }
+);
+EOF2
+(cd "$c" && topoSet > log.topoSet 2>&1)
+echo 'libs ("libfvMotionSolvers.so");' >> "$c/system/controlDict"
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMultiMotionSolverFvMesh;
+dynamicMultiMotionSolverFvMeshCoeffs
+{
+    a { solver displacementLaplacian; cellZone left; displacementLaplacianCoeffs { diffusivity uniform; } }
+    b
+    {
+        solver solidBody; cellZone right;
+        solidBodyCoeffs { solidBodyMotionFunction linearMotion; linearMotionCoeffs { velocity (0 -0.05 0); } }
+    }
+}
+EOF2
+cases+=("movingChannelMulti pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+tolerance[movingChannelMulti]=1e-9
 # Laplacian mesh motion through cyclic patches: the channel made periodic
 # in x, with only a section of the top wall (0.25 < x < 0.5) moving down and
 # an outlet in the bottom wall (0.5 < x < 1). The points on the cyclic
 # patches take their cells from both sides (without that, U differs by
 # 3e-7 and the point displacement by 4e-5).
 cyclicChannel() {  # name motion-solver-dictionary point-field
-    local c=$WORK/$1
-    deformingChannel "$c"
-    rm -rf "$c/constant/polyMesh" "$c/0/pointDisplacement"
-    cat > "$c/system/blockMeshDict" <<'EOF2'
-FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
-vertices ((0 0 0) (0.25 0 0) (0.5 0 0) (1 0 0) (0 0.1 0) (0.25 0.1 0) (0.5 0.1 0) (1 0.1 0)
-          (0 0 0.01) (0.25 0 0.01) (0.5 0 0.01) (1 0 0.01) (0 0.1 0.01) (0.25 0.1 0.01) (0.5 0.1 0.01) (1 0.1 0.01));
-blocks (hex (0 1 5 4 8 9 13 12) (10 16 1) simpleGrading (1 1 1)
-        hex (1 2 6 5 9 10 14 13) (10 16 1) simpleGrading (1 1 1)
-        hex (2 3 7 6 10 11 15 14) (20 16 1) simpleGrading (1 1 1));
-boundary
-(
-    left { type cyclic; neighbourPatch right; faces ((0 8 12 4)); }
-    right { type cyclic; neighbourPatch left; faces ((3 7 15 11)); }
-    bottom { type wall; faces ((0 1 9 8) (1 2 10 9)); }
-    outlet { type patch; faces ((2 3 11 10)); }
-    topLeft { type wall; faces ((5 13 14 6)); }
-    topRight { type wall; faces ((4 12 13 5) (6 14 15 7)); }
-    frontAndBack { type empty; faces ((0 4 5 1) (1 5 6 2) (2 6 7 3) (8 9 13 12) (9 10 14 13) (10 11 15 14)); }
-);
-EOF2
-    cat > "$c/0/U" <<'EOF2'
-FoamFile { version 2.0; format ascii; class volVectorField; object U; }
-dimensions [0 1 -1 0 0 0 0]; internalField uniform (1 0 0);
-boundaryField { left { type cyclic; } right { type cyclic; } bottom { type noSlip; } outlet { type zeroGradient; }
- topLeft { type movingWallVelocity; value uniform (0 0 0); } topRight { type noSlip; } frontAndBack { type empty; } }
-EOF2
-    cat > "$c/0/p" <<'EOF2'
-FoamFile { version 2.0; format ascii; class volScalarField; object p; }
-dimensions [0 2 -2 0 0 0 0]; internalField uniform 0;
-boundaryField { left { type cyclic; } right { type cyclic; } bottom { type zeroGradient; }
- outlet { type fixedValue; value uniform 0; } topLeft { type zeroGradient; } topRight { type zeroGradient; }
- frontAndBack { type empty; } }
-EOF2
-    printf 'FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }\ndynamicFvMesh dynamicMotionSolverFvMesh; motionSolverLibs (fvMotionSolvers);\n%s\n' \
-        "$2" > "$c/constant/dynamicMeshDict"
-    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
-        > "$c/constant/turbulenceProperties"
-    (cd "$c" && blockMesh > log.blockMesh 2>&1)
-    local cell=cellDisplacement point=pointDisplacement zero="(0 0 0)" down="table ((0 (0 0 0)) (1 (0 -0.05 0)))"
-    if [ "$3" = pointMotionUy ]; then cell=cellMotionUy point=pointMotionUy zero=0 down="constant -0.05"; fi
-    fd -entry "solvers/\"cellDisplacement(|Final)\"" -remove "$c/system/fvSolution"
-    fd -entry "solvers/\"$cell(|Final)\"" -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
-    local cls=pointVectorField dims="[0 1 0 0 0 0 0]"
-    [ "$3" = pointMotionUy ] && cls=pointScalarField dims="[0 1 -1 0 0 0 0]"
-    cat > "$c/0/$point" <<EOF2
-FoamFile { version 2.0; format ascii; class $cls; object $point; }
-dimensions $dims; internalField uniform $zero;
-boundaryField { left { type cyclic; } right { type cyclic; }
- bottom { type fixedValue; value uniform $zero; } outlet { type fixedValue; value uniform $zero; }
- topLeft { type uniformFixedValue; uniformValue $down; } topRight { type fixedValue; value uniform $zero; }
- frontAndBack { type empty; } }
-EOF2
+    cyclicChannelCase "$WORK/$1" "$2" "$3"
+    local cell=cellDisplacement point=pointDisplacement
+    if [ "$3" = pointMotionUy ]; then cell=cellMotionUy point=pointMotionUy; fi
     cases+=("$1 pimpleFoam velaPimple 0.02 U p phi meshPhi $cell $point")
     tolerance[$1]=1e-9
 }
@@ -1489,6 +1491,55 @@ movingConeDisplacement movingConeDisplacement "inverseDistance (movingWall)"
 movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWall)"
 movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
 movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
+
+# movingConeComponent / movingConeVelocity: the cone moved by
+# displacementComponentLaplacian (x displacement, from the initial points)
+# and by velocityLaplacian (the point velocity vector, moving the current
+# points), both with the uniform diffusivity.
+movingConeOther() {  # name solver point-field class moving-wall-value zero dims-time
+    local c=$WORK/$1
+    newCase "$TUT/incompressible/pimpleFoam/laminar/movingCone" "$c"
+    tight "$c" p pFinal U UFinal '"pcorr.*"'
+    fd -entry functions -remove "$c/system/controlDict" || true
+    fd -entry endTime -set 1e-4 "$c/system/controlDict"
+    fd -entry writeInterval -set 20 "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry solvers/cellMotionUx -remove "$c/system/fvSolution"
+    fd -entry 'solvers/"(cellDisplacement|cellMotionU).*"' -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; }" "$c/system/fvSolution"
+    fd -entry 'laplacianSchemes/laplacian(diffusivity,cellDisplacement)' -add "Gauss linear uncorrected" "$c/system/fvSchemes"
+    local extra=""
+    [ "$2" = displacementComponentLaplacian ] && extra="component x; applyPointLocation false;"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh   dynamicMotionSolverFvMesh;
+motionSolverLibs (fvMotionSolvers);
+motionSolver    $2;
+${2}Coeffs { diffusivity uniform; $extra }
+EOF2
+    rm "$c/0/pointMotionUx"
+    cat > "$c/0/$3" <<EOF2
+FoamFile { version 2.0; format ascii; class $4; object $3; }
+dimensions [0 1 $7 0 0 0 0];
+internalField uniform $6;
+boundaryField
+{
+    movingWall { type uniformFixedValue; uniformValue $5; }
+    farFieldMoving { type slip; }
+    fixedWall { type fixedValue; value uniform $6; }
+    left { type fixedValue; value uniform $6; }
+    farField { type slip; }
+    back { type wedge; }
+    front { type wedge; }
+}
+EOF2
+    local cell=${3/point/cell}
+    cases+=("$1 pimpleFoam velaPimple 0.0001 U p phi meshPhi $cell $3")
+    tolerance[$1]=1e-8
+}
+movingConeOther movingConeComponent displacementComponentLaplacian pointDisplacementx pointScalarField \
+    "table ((0 0) (1 1))" 0 0
+movingConeOther movingConeVelocity velocityLaplacian pointMotionU pointVectorField \
+    "table ((0 (1 0 0)) (1 (2 0 0)))" "(0 0 0)" -1
 
 # Restarts of moving-mesh runs: OpenFOAM runs the base case to the middle
 # time here, then both codes continue from what it wrote there (points,
@@ -1609,6 +1660,31 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
+# The same with turbulence: kEpsilon and kOmegaSST with the RAS cavity's
+# wall functions on every wall. After an unrefinement nut is the mapped one
+# (not the model's function of k and epsilon) until the model corrects it.
+for m in kEpsilon kOmegaSST; do
+    cs="$WORK/cavityRefine_$m"
+    newCase "$c" "$cs"
+    ras="$TUT/incompressible/pisoFoam/RAS/cavity/0"
+    if [ $m = kEpsilon ]; then turb="k epsilon nut"; else turb="k omega nut"; fi
+    for f in $turb; do
+        cp "$ras/$f" "$cs/0/$f"
+        wf=$(sed -n '/fixedWalls/,/}/p' "$ras/$f" | grep -E 'type|value' | tr -s ' ' | tr '\n' ' ')
+        bc "$cs" "$f" frontAndBack "$wf"
+    done
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType RAS;\nRAS { RASModel %s; turbulence on; printCoeffs on; }\n' \
+        $m > "$cs/constant/turbulenceProperties"
+    for f in k epsilon omega; do fd -entry "divSchemes/div(phi,$f)" -add "Gauss upwind" "$cs/system/fvSchemes"; done
+    fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
+    fd -entry 'solvers/"(k|epsilon|omega).*"' -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' \
+        "$cs/system/fvSolution"
+    cases+=("cavityRefine_$m pimpleFoam velaPimple 0.1 U p phi Uf $turb cellLevel")
+    tolerance[cavityRefine_$m]=1e-10
+    # omega reaches 3e5 at the walls: its round-off is ~5e-10 relative
+    [ "$m" = kOmegaSST ] && tolerance[cavityRefine_$m]=1e-9
+    refined[cavityRefine_$m]=1
+done
 
 # --- run and compare -----------------------------------------------------------
 fail=0

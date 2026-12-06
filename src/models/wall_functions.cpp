@@ -567,6 +567,7 @@ void EddyViscosity::validateMapped() {
     mem::copyBackendToBackend(nut_.boundary().data(), faces.data(), sizeof(scalar) * nb);
     fixNutPatchValues();
     updateNuEff();
+    nutMapped_ = true;
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,

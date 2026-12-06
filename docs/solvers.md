@@ -221,6 +221,28 @@ motionSolver    displacementLaplacian;
 displacementLaplacianCoeffs { diffusivity inverseDistance (movingWall); }
 ```
 
+`velocityLaplacian` solves the same equation for the point velocity vector
+(`cellMotionU`, `0/pointMotionU`, scheme `laplacian(diffusivity,cellMotionU)`)
+and moves the current points by `deltaT` times it, with the point
+constraints above. `displacementComponentLaplacian` (`component x|y|z`)
+solves for one displacement component (`cellDisplacementx`,
+`0/pointDisplacementx`, scheme `laplacian(diffusivity,cellDisplacement)`)
+and sets that coordinate to its initial value plus the displacement. It
+needs `applyPointLocation false;` (v1912's default, `true`, reads a
+`pointLocation` field, which VelaCFD refuses for now).
+
+`solidBodyDisplacementLaplacian` adds a solid-body motion
+(`solidBodyMotionFunction` and its coefficients, optionally `cellZone`, in
+`solidBodyDisplacementLaplacianCoeffs`, as for `solidBody`): the points are
+the initial points moved by the solid body plus the displacement.
+
+`dynamicFvMesh dynamicMultiMotionSolverFvMesh` runs one motion solver per
+cellZone (entries of `dynamicMultiMotionSolverFvMeshCoeffs`, each with
+`solver`, `cellZone` and the solver's coefficients); each moves the points
+of its zone's cells, in order, so a point in two zones takes the later
+solver's position. A `libs ("libfvMotionSolvers.so")` entry in controlDict
+(which v1912 needs to find the Laplacian solvers there) is accepted.
+
 Diffusivities: `uniform`, `directional (dx dy dz)` and
 `inverseDistance (patches)`, one over the meshWave distance to the listed
 patches (exact near the patches, interpolated linearly to the faces; the
@@ -244,10 +266,13 @@ The Laplacian solvers work through translational cyclic patches and in
 decomposed runs: the cell motion equation couples across them, and a point
 on a cyclic or processor patch is interpolated from the cells of every side
 that holds it, so that all copies move alike (OpenFOAM stops if the two
-sides of a cyclic stop matching). The `inverseDistance` diffusivity (and
-`inverseVolume` in decomposed runs), rotational cyclics, cyclicAMI and a
-cyclic split between processors are still refused with the Laplacian
-solvers.
+sides of a cyclic stop matching). The `inverseDistance` and
+`inverseVolume` diffusivities are interpolated linearly across cyclic and
+processor faces (the wall distance wave crosses them too). A cyclic may
+meet processor faces or be split between processors (processorCyclic):
+every copy of a point, on any process and either side of the cyclic, takes
+one value. Rotational cyclics and cyclicAMI are still refused with the
+Laplacian solvers.
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for
@@ -312,10 +337,19 @@ field. VelaCFD numbers new cells, faces and points differently from
 OpenFOAM; the geometry is the same. `tests/solvers/compare_refined.py`
 compares two such runs by cell and face position.
 
+`pimpleFoam` runs refinement with the RAS models `kEpsilon`, `RNGkEpsilon`,
+`kOmega`, `kOmegaSST` and `SpalartAllmaras`, and the LES models
+`Smagorinsky`, `kEqn` and `WALE` with the `cubeRootVol` delta. Turbulence
+fields are mapped like the flow fields, and the mapped `nut` is kept until
+the model's next correction. In the step after a change v1912 takes the
+`kEpsilon` epsilon production as `C1 Cmu k G/nut` rather than
+`C1 G epsilon/k`, and VelaCFD does the same.
+
 Not yet (refused with `[dynamicMesh]`): 2-D meshes (v1912 refines `empty`
 and `wedge` meshes in 3-D), coupled patches, mesh zones, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
-`correctPhi no`, turbulence models (laminar only so far), restarts from a
+`correctPhi no`, other turbulence models (`realizableKE` and the rest) and
+turbulence in `interFoam`, restarts from a
 refined mesh, function objects, and refinement in solvers other than
 `pimpleFoam` and `interFoam`.
 
@@ -806,10 +840,14 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 | cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
+| cavityRefine_kEpsilon, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
+| movingChannelSolidBody | the deforming channel turned about its centre at 5 rad/s by `solidBodyDisplacementLaplacian` while its top wall comes down, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
+| movingChannelMulti | the deforming channel as two cellZones under `dynamicMultiMotionSolverFvMesh`: displacementLaplacian on the left, a translating solid body on the right, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
+| movingConeComponent, movingConeVelocity | the cone moved by `displacementComponentLaplacian` (x) and by `velocityLaplacian`, uniform diffusivity, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 5e-9 |
 | movingCone with `moveMeshOuterCorrectors` | both cones with two outer correctors and the mesh moved in each | U, p, phi, meshPhi and the motion fields agree to about 7e-9 (velocityComponentLaplacian) and 5e-9 (displacementLaplacian) |
 | movingCone with `frozenPointsZone` | the displacementLaplacian cone with a 410-point zone at the tip held fixed (the zone changes the fields by 2.5e-2) | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
 | periodic deforming channel, pimpleFoam (moving mesh) | the channel made cyclic in x, a section of the top wall moving down and an outlet in the bottom; displacementLaplacian (uniform and inverseVolume) and velocityComponentLaplacian, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
