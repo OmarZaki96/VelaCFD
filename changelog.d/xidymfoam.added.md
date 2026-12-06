@@ -1,0 +1,1 @@
+- `XiDyMFoam`: premixed b-Xi combustion on moving meshes (motion solvers and solid-body motion), matching OpenFOAM v1912's mesh update, `correctPhi`, `rhoUf` and `dpdt` handling; ignition cells follow the moving mesh.

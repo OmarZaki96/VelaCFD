@@ -14,7 +14,11 @@
 #   - moriyoshiHomogeneousModels: that case with SuModel transport and
 #     XiModel algebraic, to 0.5 ms;
 #   - moriyoshiHomogeneousEquilibrium: SuModel equilibrium with a constant
-#     laminar flame speed, to 0.5 ms.
+#     laminar flame speed, to 0.5 ms;
+#   - moriyoshiHomogeneousStretched (XiDyMFoam): the upwind case with its
+#     right plane moved 10 mm in 1 ms (displacementLaplacian), to 0.5 ms;
+#   - moriyoshiHomogeneousTranslating (XiDyMFoam): the upwind case moving as
+#     a solid body (linearMotion), to 0.5 ms.
 # With the tutorial's limitedLinear ha and hau, the multivariate limiter is
 # set where the enthalpy is uniform by differences of one unit in the last
 # place between neighbouring cells, and it switches between 0 and 1 on
@@ -137,6 +141,69 @@ fd -entry laminarFlameSpeedCorrelation -set constant "$c/constant/combustionProp
 cases+=("moriyoshiHomogeneousEquilibrium 0.0005 $FIELDS")
 tolerance[moriyoshiHomogeneousEquilibrium]=1e-9
 
+xidym() {  # case
+    fd -entry application -set XiDyMFoam "$1/system/controlDict"
+    fd -entry "divSchemes/div(meshPhi,p)" -add "Gauss linear" "$1/system/fvSchemes"
+    # XiDyMFoam reads g (readGravitationalAcceleration.H) but does not use it.
+    cat > "$1/constant/g" <<'B'
+FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }
+dimensions [0 1 -2 0 0 0 0];
+value (0 0 0);
+B
+    fd -entry 'solvers/"(cellDisplacement|pcorr).*"' \
+        -add '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }' "$1/system/fvSolution"
+}
+c="$WORK/moriyoshiHomogeneousStretched"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+xidym "$c"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+motionSolver displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity uniform; }
+B
+# The moving right plane is a slip wall (a point displacement on a symmetry
+# plane is not allowed); its fields are zero-gradient.
+sed -i "/^ *right$/,/}/s/symmetryPlane/wall/" "$c/system/blockMeshDict"
+for f in "$c"/0/*; do
+    case $(basename "$f") in
+        U) fd -entry boundaryField/right -set '{ type slip; }' "$f" ;;
+        *) fd -entry boundaryField/right -set '{ type zeroGradient; }' "$f" ;;
+    esac
+done
+cat > "$c/0/pointDisplacement" <<'B'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    "(left|top|bottom)" { type symmetryPlane; }
+    right { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (0.001 (0.001 0 0))); value uniform (0 0 0); }
+    frontAndBack { type empty; }
+}
+B
+cases+=("moriyoshiHomogeneousStretched 0.0005 $FIELDS meshPhi rhoUf cellDisplacement")
+# On a moving mesh the two codes part at about 1e-10 from the second step on
+# (the same for a translation at 1 and at 10 m/s; it does not grow with
+# the motion), so these cases are compared at 1e-8.
+tolerance[moriyoshiHomogeneousStretched]=1e-8
+
+c="$WORK/moriyoshiHomogeneousTranslating"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+xidym "$c"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction linearMotion;
+velocity (10 5 0);
+B
+cases+=("moriyoshiHomogeneousTranslating 0.0005 $FIELDS meshPhi rhoUf")
+tolerance[moriyoshiHomogeneousTranslating]=1e-8
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -151,9 +218,10 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && XiFoam > log.XiFoam 2>&1) || { echo "$name: XiFoam failed"; tail "$c/log.XiFoam"; exit 1; }
+    app=$(foamDictionary -entry application -value "$c/system/controlDict")
+    (cd "$c" && $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (XiFoam)" "$v/log.vela" || { echo "$name: vela did not run XiFoam"; fail=1; }
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name (t = $t)"
     tol=${tolerance[$name]:-1e-6}
     # shellcheck disable=SC2086

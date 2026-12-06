@@ -13,6 +13,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `reactingFoam` | multi-species compressible flow with finite-rate chemistry (janaf/sutherland mixtures, Arrhenius / third-body / fall-off reactions, EulerImplicit and ODE solvers), PIMPLE; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `rhoReactingFoam` | reactingFoam with `heRhoThermo` and rhoPimpleFoam's pressure corrector; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (`heheuPsiThermo`); see [premixed.md](premixed.md) | `PIMPLE` |
+| `vela` | `XiDyMFoam` | XiFoam on a moving mesh (`dynamicMeshDict`); see [premixed.md](premixed.md#xidymfoam-moving-meshes) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |

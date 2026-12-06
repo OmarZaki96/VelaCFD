@@ -1,4 +1,4 @@
-# Premixed combustion: XiFoam
+# Premixed combustion: XiFoam, XiDyMFoam
 
 `vela` runs cases whose `application` is `XiFoam`: premixed and
 partially-premixed turbulent combustion with the Weller b-Xi flame
@@ -55,11 +55,38 @@ the tutorials' LaunderSharmaKE) and `alphat` must be present.
 
 Refused: laminar flow and turbulence models without `k`/`epsilon`,
 `transonic`, local time stepping, Crank-Nicolson time schemes and other
-mixtures (`egrMixture`, `veryInhomogeneousMixture`). XiDyMFoam (moving
-meshes) and XiEngineFoam are separate applications.
+mixtures (`egrMixture`, `veryInhomogeneousMixture`). XiEngineFoam is a
+separate application and is not supported yet.
+
+## XiDyMFoam (moving meshes)
+
+`application XiDyMFoam` runs XiFoam on a mesh moved by
+`constant/dynamicMeshDict` (`dynamicMotionSolverFvMesh` or
+`dynamicMultiMotionSolverFvMesh`, with the same motion solvers as
+pimpleFoam; see [moving-mesh.md](moving-mesh.md)). As in v1912:
+
+- the mesh moves once per time step, before the continuity equation and
+  outside the PIMPLE loop; `div(rho*U)` for `correctPhi` is taken on the
+  old mesh;
+- `PIMPLE` reads `correctPhi` (default `yes`: the flux from `rhoUf` is
+  corrected with the compressibility `psi`) and `checkMeshCourantNo`;
+- the pressure corrector uses `ddtCorr(rho, U, rhoUf)` and makes
+  `phiHbyA` relative; after the momentum and kinetic energy updates `rhoUf`
+  takes the face interpolate of `rho U` and the normal part of the
+  absolute flux;
+- `dpdt` loses `div(meshPhi, p)` (`divSchemes` needs `div(meshPhi,p)`);
+- the ignition cells and volumes are found again each time step on the
+  moved mesh (a site whose location has left the mesh keeps its cells);
+- `constant/g` must exist (it is read and unused).
+
+`meshPhi` and `rhoUf` are written as in v1912.
 
 ## Validation
 
 `tests/combustion/xi_validation.sh` runs the tutorial
 `XiFoam/RAS/moriyoshiHomogeneous` with OpenFOAM v1912 and with
 `vela -strict` and compares U, p, T, Tu, b, Xi, Su and k, epsilon.
+Two XiDyMFoam cases derived from it move the mesh: a stretched box (one
+wall moves out at 1 m/s, `displacementLaplacian`) and a translating box
+(`solidBody` `linearMotion`); they match v1912 to about 1e-12 and 1e-9
+(tolerance 1e-8).

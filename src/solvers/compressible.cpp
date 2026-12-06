@@ -1405,6 +1405,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             if (limitPressure()) p.correctBoundaryConditions();
             rhoFromThermo();
         }
+        // XiDyMFoam: rhoUf from the rho of the continuity equation.
+        if (meshMoving()) correctRhoUf();
         updateDpdt();
     } else if (o.consistent) {
         solveContinuity();
@@ -1457,7 +1459,7 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
         nc, VELA_LAMBDA(label c) {
             dr[c] = 0;
             D[c] = rDt * ps[c] * m.V[c];
-            S[c] = rDt * ps0[c] * p0[c] * m.V[c];
+            S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
         });
 }
 
