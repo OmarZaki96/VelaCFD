@@ -7,11 +7,14 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <ctime>
+#include <fstream>
 #include <limits>
 #include <map>
 #include <ostream>
+#include <sstream>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -166,40 +169,62 @@ private:
 
 using RegionList = std::vector<std::unique_ptr<ChtMultiRegionSolver::Region>>;
 
-// interRegionHeatTransferModel constantHeatTransfer: heat exchanged between
-// the cells of two regions that overlap in space (a porous heat exchanger
-// and the air through it). Each cell takes the neighbour temperature mapped
-// with cell-volume weights (Tmapped, its own T where it overlaps nothing)
-// and the energy equation gets htc*(Tmapped - T) per unit volume. The
-// master's htc is htcConst*AoV, read from its start time; the slave (master
-// false) takes the master's htc, mapped the same way. semiImplicit splits
-// the source as htc*(Tmapped - T) + htc/Cp*h - fvm::Sp(htc/Cp, h).
-class ConstantHeatTransfer : public fv::FvOption {
+// interRegionHeatTransferModel (constantHeatTransfer, variableHeatTransfer,
+// tabulatedHeatTransfer): heat exchanged between the cells of two regions
+// that overlap in space (a porous heat exchanger and the air through it).
+// Each cell takes the neighbour temperature mapped with cell-volume weights
+// (Tmapped, its own T where it overlaps nothing) and the energy equation
+// gets htc*(Tmapped - T) per unit volume. semiImplicit splits the source as
+// htc*(Tmapped - T) + htc/Cp*h - fvm::Sp(htc/Cp, h).
+//
+// The master computes htc (W/m^3/K) once per time step, when either model
+// of the pair first assembles its energy equation:
+//   constant   htcConst*AoV (fields of the start time)
+//   variable   AoV * mapped(Nu kappaEff/ds) of the neighbour fluid, with
+//              Nu = a Re^b Pr^c, Re = |U| ds rho/mut, kappaEff = Cp (alpha
+//              + alphat)
+//   tabulated  AoV * table(|U|, mapped |U_nbr|), an interpolation2DTable
+// The slave (master false) takes the master's htc, mapped the same way.
+class InterRegionHeatTransfer : public fv::FvOption {
 public:
-    ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, const RegionList& regions, const std::string& name,
-                         const std::string& type, const io::Dictionary& dict, const fv::OptionsHost& host);
+    enum Kind { constant, variable, tabulated };
+    InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r, const RegionList& regions, const std::string& name,
+                            const std::string& type, const io::Dictionary& dict, const fv::OptionsHost& host);
     void addSup(fv::fvScalarMatrix& eqn, label fieldi) override;
 
-    // Heat transfer coefficient per cell (W/m^3/K): the master's own, or the
-    // mapped master's for a slave.
-    const Array<scalar>& htc() const { return htc_; }
     const fv::OptionsHost& host() const { return host_; }
     bool master() const { return master_; }
+    Kind kind() const { return kind_; }
 
 private:
     void initialise();
+    // Master: htc of the current time step (computed once per step).
+    void correctHtc();
+    // Neighbour cell values mapped to this region's cells (0 where nothing
+    // overlaps).
+    std::vector<double> mapped(const std::vector<double>& nbrValues) const;
+    double tableValue(double x, double y) const;
 
     ChtMultiRegionSolver::Region& r_;
     const RegionList& regions_;
+    Kind kind_ = constant;
     std::string nbrRegionName_, nbrModelName_;
     bool master_ = true, semiImplicit_ = false;
     bool ready_ = false;
     ChtMultiRegionSolver::Region* nbr_ = nullptr;
+    InterRegionHeatTransfer* nbrModel_ = nullptr;
     // Cell-volume weights of the neighbour cells overlapping each cell.
+    std::vector<label> offH_, cellsH_;
+    std::vector<double> wH_;
     Array<label> offsets_, cells_;
     Array<scalar> weights_;
-    std::vector<double> htcHost_;
+    std::vector<double> AoV_, htcHost_;
     Array<scalar> htc_;
+    double htcTime_ = std::numeric_limits<double>::quiet_NaN();
+    // variableHeatTransfer coefficients.
+    double a_ = 0, b_ = 0, c_ = 0, ds_ = 0, Pr_ = 0;
+    // tabulatedHeatTransfer: rows (x, [(y, value)]), clamped out of bounds.
+    std::vector<std::pair<double, std::vector<std::pair<double, double>>>> table_;
 };
 
 }  // namespace
@@ -442,12 +467,90 @@ void interRegionHeatKernel(fv::fvScalarMatrix& eqn, const label* off, const labe
         });
 }
 
-ConstantHeatTransfer::ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, const RegionList& regions,
-                                           const std::string& name, const std::string& type, const io::Dictionary& dict,
-                                           const fv::OptionsHost& host)
+namespace {
+
+// interpolation2DTable rows read with the openFoam table reader: a list of
+// (x ((y value) ...)) entries.
+std::vector<std::pair<double, std::vector<std::pair<double, double>>>> readTable2D(const std::string& file) {
+    std::ifstream in(file);
+    if (!in) throw std::runtime_error("tabulatedHeatTransfer: cannot read the table file " + file);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const io::TokenList ts = io::tokenize(ss.str(), file);
+    using T = io::Token::Type;
+    std::size_t i = 0;
+    const auto bad = [&](const std::string& what) {
+        return std::runtime_error(file + ": " + what + " (expected ( (x ( (y value) ... )) ... ))");
+    };
+    const auto open = [&]() {
+        if (i < ts.size() && ts[i].type == T::Label) ++i;  // optional list size
+        if (!(i < ts.size() && ts[i].type == T::Punctuation && ts[i].punct == '(')) throw bad("missing (");
+        ++i;
+    };
+    const auto close = [&]() { return i < ts.size() && ts[i].type == T::Punctuation && ts[i].punct == ')'; };
+    const auto number = [&]() {
+        if (i >= ts.size() || (ts[i].type != T::Scalar && ts[i].type != T::Label)) throw bad("expected a number");
+        const double v = ts[i].type == T::Scalar ? ts[i].scalarValue : static_cast<double>(ts[i].labelValue);
+        ++i;
+        return v;
+    };
+    std::vector<std::pair<double, std::vector<std::pair<double, double>>>> rows;
+    open();
+    while (!close()) {
+        open();
+        std::pair<double, std::vector<std::pair<double, double>>> row;
+        row.first = number();
+        open();
+        while (!close()) {
+            open();
+            const double y = number();
+            const double v = number();
+            if (!close()) throw bad("expected ) after (y value)");
+            ++i;
+            row.second.emplace_back(y, v);
+        }
+        ++i;
+        if (!close()) throw bad("expected ) after a row");
+        ++i;
+        if (row.second.empty()) throw bad("empty row");
+        rows.push_back(std::move(row));
+    }
+    if (rows.empty()) throw bad("empty table");
+    for (std::size_t k = 1; k < rows.size(); ++k)
+        if (rows[k].first <= rows[k - 1].first) throw bad("x values must increase");
+    return rows;
+}
+
+// One row of the table at y, clamped to the end values (OpenFOAM's
+// interpolationTable::interpolateValue with CLAMP).
+double interpolateRow(const std::vector<std::pair<double, double>>& list, double y) {
+    const std::size_t n = list.size();
+    if (n <= 1) return list.front().second;
+    if (y < list.front().first) return list.front().second;
+    if (y >= list.back().first) return list.back().second;
+    std::size_t lo = 0, hi = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        if (y >= list[i].first) {
+            lo = hi = i;
+        } else {
+            hi = i;
+            break;
+        }
+    }
+    if (lo == hi) return list[hi].second;
+    return list[lo].second +
+           (list[hi].second - list[lo].second) * (y - list[lo].first) / (list[hi].first - list[lo].first);
+}
+
+}  // namespace
+
+InterRegionHeatTransfer::InterRegionHeatTransfer(ChtMultiRegionSolver::Region& r, const RegionList& regions,
+                                                 const std::string& name, const std::string& type,
+                                                 const io::Dictionary& dict, const fv::OptionsHost& host)
     : FvOption(name, type, dict, host), r_(r), regions_(regions) {
     const io::Dictionary& c = coeffs();
     const std::string where = "fvOptions " + name + ": ";
+    kind_ = type == "variableHeatTransfer" ? variable : type == "tabulatedHeatTransfer" ? tabulated : constant;
     if (parallel::active())
         io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
     nbrRegionName_ = c.get<std::string>("nbrRegion");
@@ -460,6 +563,12 @@ ConstantHeatTransfer::ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, cons
                    where + "interpolationMethod " + method + " (cellVolumeWeight is supported)");
     const std::string Tnbr = c.getOrDefault<std::string>("Tnbr", "T");
     if (Tnbr != "T") io::refuse("fvOptions", where + "Tnbr " + Tnbr + " (T is supported)");
+    if (kind_ != constant) {
+        for (const char* k : {"U", "UNbr"}) {
+            const std::string u = c.getOrDefault<std::string>(k, "U");
+            if (u != "U") io::refuse("fvOptions", where + k + " " + u + " (U is supported)");
+        }
+    }
     if (c.found("fields")) {
         std::vector<std::string> f;
         for (const io::Token& t : c.lookupStream("fields"))
@@ -468,37 +577,71 @@ ConstantHeatTransfer::ConstantHeatTransfer(ChtMultiRegionSolver::Region& r, cons
     }
     const label n = static_cast<label>(host.polyMesh.nCells);
     if (master_) {
-        // htc = htcConst*AoV, both fields of the region's start time.
         const auto readCells = [&](const std::string& field) {
             const io::FieldData d = io::readField(host.dir(host.startTime) + "/" + field, nullptr, nullptr, n);
             return d.internalValues(static_cast<std::size_t>(n));
         };
-        const std::vector<double> h = readCells("htcConst"), a = readCells("AoV");
-        htcHost_.resize(static_cast<std::size_t>(n));
-        for (std::size_t i = 0; i < htcHost_.size(); ++i) htcHost_[i] = h[i] * a[i];
+        AoV_ = readCells("AoV");
+        if (kind_ == constant) {
+            // htc = htcConst*AoV, both fields of the region's start time.
+            const std::vector<double> h = readCells("htcConst");
+            htcHost_.resize(static_cast<std::size_t>(n));
+            for (std::size_t i = 0; i < htcHost_.size(); ++i) htcHost_[i] = h[i] * AoV_[i];
+        } else if (kind_ == variable) {
+            a_ = c.get<double>("a");
+            b_ = c.get<double>("b");
+            c_ = c.get<double>("c");
+            ds_ = c.get<double>("ds");
+            Pr_ = c.get<double>("Pr");
+        } else {
+            const std::string reader = c.getOrDefault<std::string>("readerType", "openFoam");
+            if (reader != "openFoam")
+                io::refuse("fvOptions", where + "readerType " + reader + " (openFoam is supported)");
+            const std::string bounds = c.getOrDefault<std::string>("outOfBounds", "warn");
+            if (bounds != "warn" && bounds != "clamp")
+                io::refuse("fvOptions", where + "outOfBounds " + bounds + " (warn and clamp are supported)");
+            std::string file = c.get<std::string>("file");
+            for (const std::string v : {"${FOAM_CASE}", "$FOAM_CASE", "<case>"}) {
+                const auto at = file.find(v);
+                if (at != std::string::npos) file.replace(at, v.size(), host.caseDir);
+            }
+            if (!file.empty() && file[0] != '/') file = host.caseDir + "/" + file;
+            table_ = readTable2D(file);
+        }
         host.log << "- selecting inter region mapping\n";
+    } else if (kind_ == variable) {
+        // The slave reads none of the correlation coefficients.
+        for (const char* k : {"a", "b", "c", "ds", "Pr"})
+            if (c.found(k)) c.lookupStream(k);
     }
 }
 
-void ConstantHeatTransfer::initialise() {
+void InterRegionHeatTransfer::initialise() {
     const std::string where = "fvOptions " + name() + ": ";
     for (const auto& rp : regions_)
         if (rp->name == nbrRegionName_) nbr_ = rp.get();
     if (!nbr_) throw std::runtime_error(where + "nbrRegion " + nbrRegionName_ + " is not a region of the case");
     const fv::FvOptions* nbrOptions = nbr_->fvOptions();
-    const ConstantHeatTransfer* nbrModel = nullptr;
     if (nbrOptions) {
         for (const auto& o : nbrOptions->options())
-            if (o->name() == nbrModelName_) nbrModel = dynamic_cast<const ConstantHeatTransfer*>(o.get());
+            if (o->name() == nbrModelName_)
+                nbrModel_ = const_cast<InterRegionHeatTransfer*>(dynamic_cast<const InterRegionHeatTransfer*>(o.get()));
     }
-    if (!nbrModel)
+    if (!nbrModel_)
         throw std::runtime_error(where + "nbrModel " + nbrModelName_ +
-                                 " is not a constantHeatTransfer option of region " + nbrRegionName_);
-    if (nbrModel->master() == master_)
+                                 " is not an interRegion heat transfer option of region " + nbrRegionName_);
+    if (nbrModel_->master() == master_)
         throw std::runtime_error(where + "exactly one of " + name() + " and " + nbrModelName_ + " must be the master");
+    if (master_) {
+        if (kind_ == variable && (!nbr_->fluid || !nbr_->fluid->alphat()))
+            io::refuse("fvOptions", where + "variableHeatTransfer needs a turbulent fluid region as nbrRegion (" +
+                                        nbrRegionName_ + " is not)");
+        if (kind_ == tabulated && (!nbr_->fluid || !r_.fluid))
+            io::refuse("fvOptions", where + "tabulatedHeatTransfer needs fluid regions on both sides");
+    }
     // Weights of the neighbour cells for each of this region's cells.
     const PolyMesh& me = host_.polyMesh;
-    const PolyMesh& other = nbrModel->host().polyMesh;
+    const PolyMesh& other = nbrModel_->host().polyMesh;
     const CellVolumeWeights w = cellVolumeWeights(me, other);
     if (master_) {
         double V = 0;
@@ -508,26 +651,113 @@ void ConstantHeatTransfer::initialise() {
         host_.log << "Creating mesh-to-mesh addressing for " << r_.name << " and " << nbr_->name
                   << " regions using cellVolumeWeight\n    Overlap volume: " << buf << "\n";
     }
+    offH_.assign(w.offsets.begin(), w.offsets.end());
+    cellsH_.assign(w.cells.begin(), w.cells.end());
+    wH_.assign(w.weights.begin(), w.weights.end());
     offsets_.assign(w.offsets);
     cells_.assign(w.cells);
     weights_.assign(std::vector<scalar>(w.weights.begin(), w.weights.end()));
-    std::vector<double> htc(static_cast<std::size_t>(me.nCells), 0.0);
-    if (master_) {
-        htc = htcHost_;
-    } else {
-        // The master's htc mapped to this region (0 where nothing overlaps).
-        const std::vector<double>& hm = nbrModel->htcHost_;
-        for (label c = 0; c < me.nCells; ++c)
-            for (label k = w.offsets[static_cast<std::size_t>(c)]; k < w.offsets[static_cast<std::size_t>(c) + 1]; ++k)
-                htc[static_cast<std::size_t>(c)] += w.weights[static_cast<std::size_t>(k)] *
-                                                    hm[static_cast<std::size_t>(w.cells[static_cast<std::size_t>(k)])];
-    }
-    htc_.assign(std::vector<scalar>(htc.begin(), htc.end()));
     ready_ = true;
 }
 
-void ConstantHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
+std::vector<double> InterRegionHeatTransfer::mapped(const std::vector<double>& nbrValues) const {
+    std::vector<double> out(offH_.size() - 1, 0.0);
+    for (std::size_t c = 0; c + 1 < offH_.size(); ++c)
+        for (label k = offH_[c]; k < offH_[c + 1]; ++k)
+            out[c] += wH_[static_cast<std::size_t>(k)] *
+                      nbrValues[static_cast<std::size_t>(cellsH_[static_cast<std::size_t>(k)])];
+    return out;
+}
+
+double InterRegionHeatTransfer::tableValue(double x, double y) const {
+    const auto& t = table_;
+    const std::size_t nX = t.size();
+    if (nX == 1) return interpolateRow(t.front().second, y);
+    // Rows bounding x (the end rows outside the range).
+    std::size_t lo = 0, hi = nX - 1;
+    if (!(x < t.front().first)) {
+        lo = nX - 1;
+        while (lo > 0 && x < t[lo].first) --lo;
+    }
+    if (!(x > t.back().first)) {
+        hi = 0;
+        while (hi < nX && x > t[hi].first) ++hi;
+    }
+    if (lo == hi) return interpolateRow(t[lo].second, y);
+    const double y0 = interpolateRow(t[lo].second, y), y1 = interpolateRow(t[hi].second, y);
+    return y0 + (y1 - y0) * (x - t[lo].first) / (t[hi].first - t[lo].first);
+}
+
+void InterRegionHeatTransfer::correctHtc() {
     if (!ready_) initialise();
+    if (!master_) return;
+    const double now = host_.time();
+    if (htcTime_ == now) return;
+    htcTime_ = now;
+    const std::size_t n = AoV_.size();
+    if (kind_ == variable) {
+        // In the neighbour fluid: Re = |U| ds rho/mut, Nu = a Re^b Pr^c,
+        // htc = Nu kappaEff/ds with kappaEff = Cp (alpha + alphat).
+        BuoyantSolver& f = *nbr_->fluid;
+        const thermo::FluidThermo& th = f.thermo();
+        const std::vector<Vec3> U = f.U().internalToHost();
+        const std::vector<scalar> rhoS = f.rho().internalToHost();
+        const fv::volScalarField* nutF = nbrModel_->host().nut ? nbrModel_->host().nut() : nullptr;
+        if (!nutF)
+            io::refuse("fvOptions",
+                       "fvOptions " + name() + ": variableHeatTransfer needs a turbulent " + nbrRegionName_);
+        const std::vector<scalar> nut = nutF->internalToHost();
+        const std::vector<scalar> p = th.p().internalToHost(), T = th.T().internalToHost();
+        const std::vector<scalar> alpha = th.alpha().internalToHost(), alphat = f.alphat()->internalToHost();
+        std::vector<scalar> rhoT;
+        if (th.rhoField()) {
+            rhoT = th.rhoField()->internalToHost();
+        } else {
+            const std::vector<scalar> psi = th.psi().internalToHost();
+            rhoT.resize(psi.size());
+            for (std::size_t i = 0; i < psi.size(); ++i) rhoT[i] = psi[i] * p[i];
+        }
+        const thermo::ThermoProperties tp = th.properties();
+        std::vector<double> htcNbr(U.size());
+        for (std::size_t i = 0; i < U.size(); ++i) {
+            const double magU = std::sqrt(double(U[i].x) * U[i].x + double(U[i].y) * U[i].y + double(U[i].z) * U[i].z);
+            const double mut = double(rhoS[i]) * nut[i];
+            const double Re = magU * ds_ * rhoT[i] / mut;
+            const double Nu = a_ * std::pow(Re, b_) * std::pow(Pr_, c_);
+            const double kappaEff = double(tp.Cp(p[i], T[i])) * (double(alpha[i]) + alphat[i]);
+            htcNbr[i] = Nu * kappaEff / ds_;
+        }
+        const std::vector<double> m = mapped(htcNbr);
+        htcHost_.resize(n);
+        for (std::size_t i = 0; i < n; ++i) htcHost_[i] = m[i] * AoV_[i];
+    } else if (kind_ == tabulated) {
+        const auto magU = [](const std::vector<Vec3>& v) {
+            std::vector<double> o(v.size());
+            for (std::size_t i = 0; i < v.size(); ++i)
+                o[i] = std::sqrt(double(v[i].x) * v[i].x + double(v[i].y) * v[i].y + double(v[i].z) * v[i].z);
+            return o;
+        };
+        const std::vector<double> Um = magU(r_.fluid->U().internalToHost());
+        const std::vector<double> Un = mapped(magU(nbr_->fluid->U().internalToHost()));
+        htcHost_.resize(n);
+        for (std::size_t i = 0; i < n; ++i) htcHost_[i] = tableValue(Um[i], Un[i]) * AoV_[i];
+    } else if (static_cast<std::size_t>(htc_.size()) == n) {
+        return;  // constant: set once
+    }
+    htc_.assign(std::vector<scalar>(htcHost_.begin(), htcHost_.end()));
+}
+
+void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
+    if (!ready_) initialise();
+    if (master_) {
+        correctHtc();
+    } else {
+        // The master's htc of this step, mapped to this region (0 where
+        // nothing overlaps).
+        nbrModel_->correctHtc();
+        const std::vector<double> h = mapped(nbrModel_->htcHost_);
+        htc_.assign(std::vector<scalar>(h.begin(), h.end()));
+    }
     const fv::volScalarField& T = r_.thermo->T();
     interRegionHeatKernel(eqn, offsets_.data(), cells_.data(), weights_.data(), htc_.data(), T.internal().data(),
                           nbr_->thermo->T().internal().data(), semiImplicit_, r_.thermo->properties(),
@@ -544,13 +774,13 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
                                         "cases");
         return std::make_unique<JouleHeatingSource>(r, name, type, dict, host);
     }
-    if (type == "constantHeatTransfer")
-        return std::make_unique<ConstantHeatTransfer>(r, regions, name, type, dict, host);
-    for (const char* t : {"tabulatedHeatTransfer", "variableHeatTransfer", "tabulatedNTUHeatTransfer",
-                          "interRegionExplicitPorositySource"})
+    if (type == "constantHeatTransfer" || type == "variableHeatTransfer" || type == "tabulatedHeatTransfer")
+        return std::make_unique<InterRegionHeatTransfer>(r, regions, name, type, dict, host);
+    for (const char* t : {"tabulatedNTUHeatTransfer", "interRegionExplicitPorositySource"})
         if (type == t)
             io::refuse("fvOptions", "region " + r.name + ": " + name + ": " + type +
-                                        " is not supported yet (constantHeatTransfer is)");
+                                        " is not supported yet (constantHeatTransfer, variableHeatTransfer and "
+                                        "tabulatedHeatTransfer are)");
     return nullptr;
 }
 

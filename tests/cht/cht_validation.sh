@@ -702,6 +702,55 @@ fd -entry ddtSchemes/default -set Euler "$c/system/block/fvSchemes"
 fd -entry relaxationFactors -remove "$c/system/block/fvSolution"
 heatTransferPair "$c" block air 5 2 no
 cases+=("interRegionFluid chtMultiRegionFoam 20 0/block/htcConst internalField 1.001")
+# variableHeatTransfer: the same block (master) with htc = AoV times the
+# air's Nu kappaEff/ds, Nu = a Re^b Pr^c (Re from |U|, rho and mut of the
+# turbulent air, recomputed every step).
+c="$WORK/interRegionVariable"
+newCase "$WORK/interRegionFluid" "$c"
+rm -f "$c/0/block/htcConst"
+cat > "$c/constant/block/fvOptions" <<EOF
+$H
+blockToair { type variableHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion air; master true;
+  nbrModel airToblock; fields (h); semiImplicit no; a 0.5; b 0.6; c 0.33; ds 0.05; Pr 0.7; }
+EOF
+cat > "$c/constant/air/fvOptions" <<EOF
+$H
+airToblock { type variableHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion block; master false;
+  nbrModel blockToair; fields (h); semiImplicit yes; }
+EOF
+cases+=("interRegionVariable chtMultiRegionFoam 20 0/block/AoV internalField 1.001")
+# tabulatedHeatTransfer between two fluid regions: the hotRoom air and a
+# shifted copy of it (air2) that overlaps part of it. htc = AoV times a 2-D
+# table of the air's |U| and the mapped |U| of air2 (clamped outside it).
+c="$WORK/interRegionTabulated"
+newCase "$WORK/fluidRoom" "$c"
+for d in constant system 0; do cp -r "$c/$d/air" "$c/$d/air2"; done
+(cd "$c" && transformPoints -region air2 -translate '(3.3 0 1.1)' > log.transformPoints 2>&1) ||
+    { echo "$c: transformPoints failed"; exit 1; }
+printf '%s\nregions ( fluid (air air2) solid () );\n' "$H" > "$c/constant/regionProperties"
+cat > "$c/constant/htcTable" <<EOF
+(
+    (0    ((0 5) (0.1 9) (0.3 20)))
+    (0.05 ((0 8) (0.05 12) (0.2 30)))
+    (0.2  ((0.02 15) (0.3 45)))
+)
+EOF
+cat > "$c/0/air/AoV" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object AoV; }
+dimensions [0 -1 0 0 0 0 0]; internalField uniform 2;
+boundaryField { ".*" { type zeroGradient; } }
+EOF
+cat > "$c/constant/air/fvOptions" <<EOF
+$H
+airToair2 { type tabulatedHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion air2; master true;
+  nbrModel air2Toair; fields (h); semiImplicit no; file "\$FOAM_CASE/constant/htcTable"; outOfBounds clamp; }
+EOF
+cat > "$c/constant/air2/fvOptions" <<EOF
+$H
+air2Toair { type tabulatedHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion air; master false;
+  nbrModel airToair2; fields (h); semiImplicit no; }
+EOF
+cases+=("interRegionTabulated chtMultiRegionFoam 20 0/air/AoV internalField 1.001")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
