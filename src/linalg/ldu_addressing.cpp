@@ -318,6 +318,33 @@ const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {
         bs->maxWaves = std::max(bs->maxWaves, nW);
     }
     waveStart.push_back(pos);
+    std::vector<label> posOf(nCells_);
+    for (label p = 0; p < nCells_; ++p) posOf[cells[p]] = p;
+    std::vector<label> entStart(nCells_ + 1, 0), upperStart(nCells_), entPos, entRow;
+    for (label p = 0; p < nCells_; ++p) {
+        const label c = cells[p];
+        const label lo = (c / B) * B, hi = std::min(lo + B, nCells_);
+        entStart[p] = static_cast<label>(entPos.size());
+        for (int upper = 0; upper < 2; ++upper) {
+            if (upper) upperStart[p] = static_cast<label>(entPos.size());
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                const label col = hRowCols_[k];
+                if (col < lo || col >= hi || col == c || hRowEntries_[k] >= nFaces_) continue;
+                if ((col > c) != (upper == 1)) continue;
+                entPos.push_back(posOf[col] - lo);
+                entRow.push_back(k);
+            }
+        }
+        if (p + 1 == hi || p + 1 == nCells_) {
+            const label first = entStart[lo];
+            bs->maxEntries = std::max(bs->maxEntries, static_cast<label>(entPos.size()) - first);
+        }
+    }
+    entStart[nCells_] = static_cast<label>(entPos.size());
+    bs->entStart.assign(entStart);
+    bs->upperStart.assign(upperStart);
+    bs->entPos.assign(entPos);
+    bs->entRow.assign(entRow);
     bs->cells.assign(cells);
     bs->waveStart.assign(waveStart);
     bs->blockWaves.assign(blockWaves);

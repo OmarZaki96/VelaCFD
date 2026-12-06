@@ -156,6 +156,16 @@ struct BlockSchedule {
     Array<label> waveStart;   // [nWaves+1] positions in cells
     Array<label> blockWaves;  // [nBlocks+1] wavefronts of each block
     label maxWaves = 0;       // most wavefronts in one block
+    // In-block neighbours of each position p (two-sided faces only): the
+    // lower ones in [entStart[p], upperStart[p]), the upper ones in
+    // [upperStart[p], entStart[p+1]), each in row order, as positions
+    // relative to the block's first position (entPos) and as row entries
+    // (entRow, index into the row arrays) for gathering coefficients.
+    Array<label> entStart;    // [nCells+1]
+    Array<label> upperStart;  // [nCells]
+    Array<label> entPos;      // [nEntries]
+    Array<label> entRow;      // [nEntries]
+    label maxEntries = 0;     // most entries in one block
 };
 
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise

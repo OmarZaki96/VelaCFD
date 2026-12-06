@@ -253,6 +253,14 @@ struct CycleLevel {
     const label* dicWaveStart = nullptr;
     const label* dicBlockWaves = nullptr;
     label dicBlocks = 0, dicBlockSize = 0;
+    // Neighbour entries in schedule order (BlockSchedule::ent*) and their
+    // coefficients; dicShared > 0: the bytes of shared memory a block of
+    // dicSweepShared needs (0: dicSweep, from global memory).
+    const V* dicCoef = nullptr;
+    const label* dicEntStart = nullptr;
+    const label* dicUpperStart = nullptr;
+    const label* dicEntPos = nullptr;
+    std::size_t dicShared = 0;
     // Restriction from the next finer level into this one (unused on the
     // finest level): coarse cell -> fine cells, fine cell -> coarse cell.
     const label* cellOffsets = nullptr;
@@ -434,6 +442,93 @@ void copyV(label n, const V* src, V* dst) {
     parallel_for(n, VELA_LAMBDA(label i) { dst[i] = src[i]; });
 }
 
+// coef[k] = the coefficient of row entry entRow[k].
+inline void gatherRowCoeffs(const LduMatrixView& M, label n, const label* entRow, scalar* coef) {
+    parallel_for(n, VELA_LAMBDA(label k) { coef[k] = M.rowCoeff(entRow[k]); });
+}
+
+// Shared memory dicSweepShared needs per block (16-byte aligned parts).
+template <class V>
+std::size_t dicSharedBytes(label B, label maxEntries, label maxWaves) {
+    auto al = [](std::size_t b) { return (b + 15) / 16 * 16; };
+    return al(sizeof(V) * B) * 2 + al(sizeof(V) * maxEntries) + al(sizeof(label) * maxEntries) +
+           al(sizeof(label) * (2 * B + 1)) + al(sizeof(label) * (maxWaves + 1));
+}
+
+// dicSweep with each block's part of r, rD, the neighbour entries and their
+// coefficients in shared memory: a wavefront then waits for shared-memory
+// loads only. Same operations in the same order as dicSweep.
+template <class V>
+void dicSweepShared(const CycleLevel<V>& L, V* r) {
+    const LduMatrixViewT<V> M = L.M;
+    const V* pb = L.b;
+    const V* rD = L.rD;
+    V* x = L.x;
+    updateLevelHalo(L, static_cast<const V*>(x));
+    parallel_for(
+        M.addr.nCells, VELA_LAMBDA(label c) { r[c] = rD[c] * (pb[c] - M.diag[c] * x[c] - M.rowOffDiagProduct(c, x)); });
+    const label* cells = L.dicCells;
+    const label* waveStart = L.dicWaveStart;
+    const label* blockWaves = L.dicBlockWaves;
+    const label* entStart = L.dicEntStart;
+    const label* upperStart = L.dicUpperStart;
+    const label* entPos = L.dicEntPos;
+    const V* coef = L.dicCoef;
+    const label n = M.addr.nCells;
+    const label B = L.dicBlockSize;
+    parallel_blocks_shared(
+        L.dicBlocks, L.dicShared, VELA_LAMBDA(const BlockContext& ctx, label j, unsigned char* sm) {
+            const label lo = j * B, nb = (lo + B < n ? lo + B : n) - lo;
+            const label w0 = blockWaves[j], w1 = blockWaves[j + 1];
+            const label e0 = entStart[lo], ne = entStart[lo + nb] - e0;
+            auto al = [](std::size_t b) { return (b + 15) / 16 * 16; };
+            V* rs = reinterpret_cast<V*>(sm);
+            V* ds = reinterpret_cast<V*>(sm + al(sizeof(V) * B));
+            V* cs = reinterpret_cast<V*>(sm + 2 * al(sizeof(V) * B));
+            unsigned char* q = sm + 2 * al(sizeof(V) * B) + al(sizeof(V) * ne);
+            label* ps = reinterpret_cast<label*>(q);
+            q += al(sizeof(label) * ne);
+            label* es = reinterpret_cast<label*>(q);  // [nb+1] entry starts, then [nb] upper starts
+            label* us = es + nb + 1;
+            q += al(sizeof(label) * (2 * nb + 1));
+            label* ws = reinterpret_cast<label*>(q);  // wave starts relative to lo
+            ctx.forEach(nb, [&](label i) {
+                const label c = cells[lo + i];
+                rs[i] = r[c];
+                ds[i] = rD[c];
+                es[i] = entStart[lo + i] - e0;
+                us[i] = upperStart[lo + i] - e0;
+            });
+            if (ctx.thread() == 0) es[nb] = ne;
+            ctx.forEach(ne, [&](label k) {
+                cs[k] = coef[e0 + k];
+                ps[k] = entPos[e0 + k];
+            });
+            ctx.forEach(w1 - w0 + 1, [&](label w) { ws[w] = waveStart[w0 + w] - lo; });
+            // Forward substitution (lower neighbours), wavefront by wavefront.
+            for (label w = 0; w < w1 - w0; ++w) {
+                const label p0 = ws[w];
+                ctx.forEach(ws[w + 1] - p0, [&](label i) {
+                    const label p = p0 + i;
+                    V s = 0;
+                    for (label k = es[p]; k < us[p]; ++k) s += cs[k] * rs[ps[k]];
+                    rs[p] -= ds[p] * s;
+                });
+            }
+            // Backward substitution (upper neighbours), wavefronts in reverse.
+            for (label w = w1 - w0 - 1; w >= 0; --w) {
+                const label p0 = ws[w];
+                ctx.forEach(ws[w + 1] - p0, [&](label i) {
+                    const label p = p0 + i;
+                    V s = 0;
+                    for (label k = us[p]; k < es[p + 1]; ++k) s += cs[k] * rs[ps[k]];
+                    rs[p] -= ds[p] * s;
+                });
+            }
+            ctx.forEach(nb, [&](label i) { x[cells[lo + i]] += rs[i]; });
+        });
+}
+
 // nSweeps Gauss-Seidel sweeps of x (block-local ones alternate between x
 // and the work vector t).
 template <class V>
@@ -462,7 +557,13 @@ void smoothLevel(const CycleLevel<V>& L, label nSweeps, bool forward) {
         return;
     }
     if (!forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
-    for (label s = 0; s < nSweeps; ++s) dicSweep(L, L.r);
+    for (label s = 0; s < nSweeps; ++s) {
+        if (L.dicShared > 0) {
+            dicSweepShared(L, L.r);
+        } else {
+            dicSweep(L, L.r);
+        }
+    }
     if (forward && !L.dicOnly) gsSmooth(L, nSweeps, forward);
 }
 
@@ -1002,9 +1103,11 @@ struct GAMGHierarchy::Level {
     Array<float> diagF, rowF;
     Array<float> xf, bf, rf, tf, qf;
 
-    // DIC smoothers: reciprocal factor diagonal (and its single-precision copy).
-    Array<scalar> rD;
-    Array<float> rDF;
+    // DIC smoothers: reciprocal factor diagonal and the in-block neighbour
+    // coefficients in schedule order (BlockSchedule::entRow), and their
+    // single-precision copies.
+    Array<scalar> rD, dicCoef;
+    Array<float> rDF, dicCoefF;
 };
 
 // The gathered coarse level of a decomposed run and the serial hierarchy
@@ -1053,6 +1156,16 @@ label dicBlockSize() {
     return b;
 }
 
+// DIC sweeps from shared memory (dicSweepShared) where a block's data fits
+// (VELA_GAMG_DIC_SHARED=0: always from global memory).
+bool dicSharedKernel() {
+    static const bool on = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_SHARED");
+        return !(e && *e && std::atoi(e) == 0);
+    }();
+    return on;
+}
+
 // Levels that get DIC sweeps (VELA_GAMG_DIC_LEVELS; default all levels
 // swept with separate kernels).
 label dicLevels() {
@@ -1081,7 +1194,11 @@ void GAMGHierarchy::updateDic() {
         const LduMatrix& A = matrix(l);
         Level& lev = *levels_[l];
         ensureSize(lev.rD, A.nCells());
-        dicFactor(A.view(), A.addressing().blockSchedule(dicBlockSize()), lev.rD.data());
+        const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
+        dicFactor(A.view(), bs, lev.rD.data());
+        const label nE = bs.entStart.size() > 0 ? static_cast<label>(bs.entPos.size()) : 0;
+        ensureSize(lev.dicCoef, nE);
+        gatherRowCoeffs(A.view(), nE, bs.entRow.data(), lev.dicCoef.data());
     }
 }
 GAMGHierarchy::~GAMGHierarchy() = default;
@@ -2053,9 +2170,16 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
             d.dicOnly = dicMode_ == 2;
             if constexpr (std::is_same_v<V, scalar>) {
                 d.rD = lev.rD.data();
+                d.dicCoef = lev.dicCoef.data();
             } else {
                 d.rD = lev.rDF.data();
+                d.dicCoef = lev.dicCoefF.data();
             }
+            d.dicEntStart = bs.entStart.data();
+            d.dicUpperStart = bs.upperStart.data();
+            d.dicEntPos = bs.entPos.data();
+            const std::size_t bytes = dicSharedBytes<V>(bs.blockSize, bs.maxEntries, bs.maxWaves);
+            d.dicShared = dicSharedKernel() && bytes <= maxSingleBlockSharedBytes() ? bytes : 0;
             d.dicCells = bs.cells.data();
             d.dicWaveStart = bs.waveStart.data();
             d.dicBlockWaves = bs.blockWaves.data();
@@ -2111,6 +2235,8 @@ void GAMGHierarchy::refreshSingle() {
         if (dicActive_ && lev.rD.size() == n) {
             ensureSize(lev.rDF, n);
             convertTo(n, lev.rDF.data(), lev.rD.data(), false);
+            ensureSize(lev.dicCoefF, lev.dicCoef.size());
+            convertTo(lev.dicCoef.size(), lev.dicCoefF.data(), lev.dicCoef.data(), false);
         }
     }
     const label nn = coarseDenseN_ * coarseDenseN_;

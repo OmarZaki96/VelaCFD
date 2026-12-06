@@ -13,9 +13,9 @@
 // testing on machines without a GPU.
 
 #include <chrono>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <type_traits>
@@ -771,6 +771,52 @@ VELA_LAUNCH_INLINE void parallel_blocks(label nBlocks, F f) {
     detail::profiled<F>([&] { detail::launchBlocks(nBlocks, f); });
 }
 
+// Like parallel_blocks, with `bytes` of dynamic shared memory per block:
+// f(const BlockContext&, label block, unsigned char* buffer). On the CPU
+// backend each OpenMP thread has its own buffer. Never deferred (launched
+// at once, or recorded when a graph is being captured). bytes must not
+// exceed maxSingleBlockSharedBytes().
+#if defined(VELA_ENABLE_CUDA)
+namespace detail {
+template <class F>
+__global__ void __launch_bounds__(BlockContext::maxThreads) blocksDynKernel(F f) {
+    extern __shared__ __align__(16) unsigned char dynSmem[];
+    f(BlockContext{}, static_cast<label>(blockIdx.x), dynSmem);
+}
+}  // namespace detail
+#endif
+
+template <class F>
+void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f) {
+    if (nBlocks <= 0) return;
+    if (!detail::capturing()) detail::flushDeferredLaunches();
+    detail::countKernel();
+    detail::profiled<F>([&] {
+#if defined(VELA_ENABLE_CUDA)
+        static std::size_t attr = 0;  // largest size the kernel was enabled for
+        if (bytes > attr) {
+            cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
+            cudaThreadExchangeStreamCaptureMode(&mode);
+            const cudaError_t e = cudaFuncSetAttribute(
+                detail::blocksDynKernel<F>, cudaFuncAttributeMaxDynamicSharedMemorySize, static_cast<int>(bytes));
+            cudaThreadExchangeStreamCaptureMode(&mode);
+            VELA_CUDA_CHECK(e);
+            attr = bytes;
+        }
+        detail::blocksDynKernel<<<static_cast<unsigned>(nBlocks), BlockContext::maxThreads, bytes,
+                                  detail::currentStream()>>>(f);
+        VELA_CUDA_CHECK(cudaGetLastError());
+#else
+#pragma omp parallel
+        {
+            std::vector<std::uint64_t> buffer((bytes + 7) / 8);
+#pragma omp for schedule(static)
+            for (label j = 0; j < nBlocks; ++j) f(BlockContext{}, j, reinterpret_cast<unsigned char*>(buffer.data()));
+        }
+#endif
+    });
+}
+
 // Records a fixed sequence of parallel_for / parallel_sum_to launches once
 // as a CUDA graph and replays it, which removes the per-launch CPU cost
 // (several microseconds per kernel, dominant for small kernels). The
@@ -956,7 +1002,7 @@ private:
     Array<int> flag_;
     std::vector<const void*> key_;
     [[maybe_unused]] std::uint64_t epoch_ = 0;  // graphEpoch() at the last recording (device builds)
-    CapturedGraph bodyGraph_;  // body of the host-driven loop
+    CapturedGraph bodyGraph_;                   // body of the host-driven loop
 #if defined(VELA_CONDITIONAL_GRAPHS)
     cudaGraphExec_t exec_ = nullptr;
 
