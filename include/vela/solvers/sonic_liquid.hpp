@@ -36,6 +36,8 @@ public:
     void continuityErrorsLiquid();
     // rho = rhoO + psi p (cells and boundary faces).
     void rhoFromPressure();
+    // Start-up phi = interpolate(rho*U) & Sf (the constructor's, unless read).
+    void initLiquidFlux();
     void courantNumberLiquid(scalar& mean, scalar& max) const;
     void writeFieldsLiquid();
 

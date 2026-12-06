@@ -104,24 +104,7 @@ SonicLiquidSolver::SonicLiquidSolver(const std::string& caseDir, std::ostream& l
     rhoFromPressure();
     ctx_->registry().add(*rho_);
     // phi = interpolate(rho*U) & Sf unless read.
-    if (!case_.hasField("phi", startTimeName_)) {
-        fv::volVectorField rhoU(ctx, "rhoU", Vec3{}, "calculated");
-        const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
-        const scalar* rc = rho_->internal().data();
-        const scalar* rb = rho_->boundary().data();
-        const Vec3* uc = U_->internal().data();
-        const Vec3* ub = U_->boundary().data();
-        Vec3* oc = rhoU.internal().data();
-        Vec3* ob = rhoU.boundary().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
-        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
-        const fv::surfaceVectorField rUf = fv::fvc::interpolate(rhoU);
-        const fv::FvView v = ctx.view();
-        const Vec3* uf = rUf.values().data();
-        scalar* ph = phi_->values().data();
-        parallel_for(
-            ctx.nFaces(), VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
-    }
+    if (!case_.hasField("phi", startTimeName_)) initLiquidFlux();
     // Function objects see a laminar momentum transport model.
     muField_ = std::make_unique<fv::volScalarField>(ctx, "mu", mu_, "calculated");
     *turbulenceProps_ = io::TurbulenceProperties{};
@@ -130,6 +113,25 @@ SonicLiquidSolver::SonicLiquidSolver(const std::string& caseDir, std::ostream& l
 }
 
 SonicLiquidSolver::~SonicLiquidSolver() = default;
+
+void SonicLiquidSolver::initLiquidFlux() {
+    const fv::FvContext& ctx = *ctx_;
+    fv::volVectorField rhoU(ctx, "rhoU", Vec3{}, "calculated");
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
+    const scalar* rc = rho_->internal().data();
+    const scalar* rb = rho_->boundary().data();
+    const Vec3* uc = U_->internal().data();
+    const Vec3* ub = U_->boundary().data();
+    Vec3* oc = rhoU.internal().data();
+    Vec3* ob = rhoU.boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * uc[c]; });
+    parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * ub[b]; });
+    const fv::surfaceVectorField rUf = fv::fvc::interpolate(rhoU);
+    const fv::FvView v = ctx.view();
+    const Vec3* uf = rUf.values().data();
+    scalar* ph = phi_->values().data();
+    parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { ph[f] = v.active(f) > 0 ? dot(uf[f], v.m.Sf[f]) : scalar(0); });
+}
 
 const fv::volScalarField* SonicLiquidSolver::findExtraScalarField(const std::string& name) const {
     return name == "rho" ? rho_.get() : nullptr;
