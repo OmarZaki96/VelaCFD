@@ -168,6 +168,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/phase_change_openfoam_validation.sh build "$RUNNER_TEMP/phaseChange"
+      - name: Condensation/evaporation (interCondensatingEvaporatingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/condensating_evaporating_openfoam_validation.sh build "$RUNNER_TEMP/condensatingEvaporating"
       - name: N-phase (multiphaseInterFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

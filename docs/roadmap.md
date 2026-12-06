@@ -137,6 +137,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
   cavitation), validated against OpenFOAM on a boiling-tank case (the
   cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
+- Done: `interCondensatingEvaporatingFoam` cases (temperature-driven
+  condensation and evaporation, constant model), validated against OpenFOAM
+  on the condensatingVessel tutorial.
 - Done: laminar `multiphaseInterFoam` cases (any number of phases,
   pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
 - Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
