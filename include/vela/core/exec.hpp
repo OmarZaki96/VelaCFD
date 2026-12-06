@@ -775,7 +775,9 @@ VELA_LAUNCH_INLINE void parallel_blocks(label nBlocks, F f) {
 // f(const BlockContext&, label block, unsigned char* buffer). On the CPU
 // backend each OpenMP thread has its own buffer. Never deferred (launched
 // at once, or recorded when a graph is being captured). bytes must not
-// exceed maxSingleBlockSharedBytes().
+// exceed maxSingleBlockSharedBytes(). threads: threads per block (a
+// multiple of 32, at most BlockContext::maxThreads; BlockContext::reduce
+// needs a power of two).
 #if defined(VELA_ENABLE_CUDA)
 namespace detail {
 template <class F>
@@ -787,7 +789,7 @@ __global__ void __launch_bounds__(BlockContext::maxThreads) blocksDynKernel(F f)
 #endif
 
 template <class F>
-void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f) {
+void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f, int threads = BlockContext::maxThreads) {
     if (nBlocks <= 0) return;
     if (!detail::capturing()) detail::flushDeferredLaunches();
     detail::countKernel();
@@ -803,7 +805,7 @@ void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f) {
             VELA_CUDA_CHECK(e);
             attr = bytes;
         }
-        detail::blocksDynKernel<<<static_cast<unsigned>(nBlocks), BlockContext::maxThreads, bytes,
+        detail::blocksDynKernel<<<static_cast<unsigned>(nBlocks), static_cast<unsigned>(threads), bytes,
                                   detail::currentStream()>>>(f);
         VELA_CUDA_CHECK(cudaGetLastError());
 #else
@@ -813,6 +815,7 @@ void parallel_blocks_shared(label nBlocks, std::size_t bytes, F f) {
 #pragma omp for schedule(static)
             for (label j = 0; j < nBlocks; ++j) f(BlockContext{}, j, reinterpret_cast<unsigned char*>(buffer.data()));
         }
+        (void)threads;
 #endif
     });
 }

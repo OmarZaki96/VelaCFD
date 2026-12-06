@@ -447,6 +447,17 @@ inline void gatherRowCoeffs(const LduMatrixView& M, label n, const label* entRow
     parallel_for(n, VELA_LAMBDA(label k) { coef[k] = M.rowCoeff(entRow[k]); });
 }
 
+// Threads per block of dicSweepShared (VELA_GAMG_DIC_THREADS, default 32):
+// a wavefront holds a few cells, and a one-warp block's barriers are cheap.
+inline int dicThreads() {
+    static const int t = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_THREADS");
+        const int v = e && *e ? std::atoi(e) : 32;
+        return std::min(std::max(v / 32 * 32, 32), static_cast<int>(BlockContext::maxThreads));
+    }();
+    return t;
+}
+
 // Shared memory dicSweepShared needs per block (16-byte aligned parts).
 template <class V>
 std::size_t dicSharedBytes(label B, label maxEntries, label maxWaves) {
@@ -477,7 +488,8 @@ void dicSweepShared(const CycleLevel<V>& L, V* r) {
     const label n = M.addr.nCells;
     const label B = L.dicBlockSize;
     parallel_blocks_shared(
-        L.dicBlocks, L.dicShared, VELA_LAMBDA(const BlockContext& ctx, label j, unsigned char* sm) {
+        L.dicBlocks, L.dicShared,
+        VELA_LAMBDA(const BlockContext& ctx, label j, unsigned char* sm) {
             const label lo = j * B, nb = (lo + B < n ? lo + B : n) - lo;
             const label w0 = blockWaves[j], w1 = blockWaves[j + 1];
             const label e0 = entStart[lo], ne = entStart[lo + nb] - e0;
@@ -526,7 +538,8 @@ void dicSweepShared(const CycleLevel<V>& L, V* r) {
                 });
             }
             ctx.forEach(nb, [&](label i) { x[cells[lo + i]] += rs[i]; });
-        });
+        },
+        dicThreads());
 }
 
 // nSweeps Gauss-Seidel sweeps of x (block-local ones alternate between x
