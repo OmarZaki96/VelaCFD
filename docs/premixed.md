@@ -49,11 +49,15 @@ own schemes. The `01` forms of the limited schemes (`limitedLinear01`,
 ...) use upwind where a value is outside [0, 1].
 
 The turbulence model must have `k` and `epsilon` (kEpsilon family, e.g.
-the tutorials' LaunderSharmaKE) and `alphat` must be present.
+the tutorials' LaunderSharmaKE) or be the LES model `kEqn`, whose
+`epsilon = Ce k^1.5/delta` is taken as in v1912 (`delta` is 1e-15 on
+uncoupled boundary faces, so the boundary epsilon there is huge and only
+the cell values matter). `alphat` must be present.
 
 ## Not yet supported
 
-Refused: laminar flow and turbulence models without `k`/`epsilon`,
+Refused: laminar flow, RAS models without `epsilon` and LES models other
+than `kEqn`,
 `transonic`, local time stepping, Crank-Nicolson time schemes and other
 mixtures (`egrMixture`, `veryInhomogeneousMixture`). XiEngineFoam is a
 separate application and is not supported yet.
@@ -90,3 +94,12 @@ Two XiDyMFoam cases derived from it move the mesh: a stretched box (one
 wall moves out at 1 m/s, `displacementLaplacian`) and a translating box
 (`solidBody` `linearMotion`); they match v1912 to about 1e-12 and 1e-9
 (tolerance 1e-8).
+
+The XiDyMFoam tutorial `annularCombustorTurbine` (inhomogeneous mixture,
+LES `kEqn`, a rotor behind `cyclicAMI`, `cylindricalInletVelocity` inlet,
+`waveTransmissive` outlet, Xi transport) runs as given apart from the
+validation settings: an unrefined mesh, omega 200 rad/s (v1912 itself
+fails at the tutorial's 2000 on that mesh), a smooth non-uniform initial U
+and upwind scalars (the TVD limiters switch on round-off in uniform
+fields), 20 steps of 2 us. It matches v1912 to about 1e-11, Xi to about
+5e-9 (tolerance 1e-8).

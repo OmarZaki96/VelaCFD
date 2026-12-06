@@ -1,0 +1,3 @@
+- `pressureInletOutletVelocity` starts from the file's `value`, as v1912, instead of evaluating the condition at start-up; this changed the first steps of compressible runs whose outlet flux is read by another condition (e.g. `waveTransmissive`).
+- Compressible solvers: no `ddtCorr` flux correction on `cyclicAMI` faces, as v1912.
+- A `$dict` expansion inside a dictionary that is itself inside a list (e.g. `ignitionSites ({ location (...); $noIgnitionProperties; });`) is read.
