@@ -377,6 +377,7 @@ s = re.sub(r"mass\s+#eval\{[^}]*\};", "mass 15;", s)  # 500*0.3*0.2*0.5
 s = re.sub(r"momentOfInertia\s+#codeStream.*?#\};\s*\};", "momentOfInertia (0.3625 0.425 0.1625);", s, flags=re.S)
 s = re.sub(r"\(\$Lx \$Ly \$Lz\)", "(0.3 0.2 0.5)", s)
 s = re.sub(r"^\s*(Lx|Ly|Lz|rhoSolid)\s+[^;]*;\s*$", "", s, flags=re.M)
+s = re.sub(r"^\s*rho\s+500;\s*$", "", s, flags=re.M)  # the body density (only in mass's #eval)
 open(p, "w").write(s)
 PY
     sed -i '/^functions/,$d' "$c/system/controlDict"
