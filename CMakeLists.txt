@@ -156,6 +156,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
   src/solvers/thermal_baffle.cpp
+  src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
