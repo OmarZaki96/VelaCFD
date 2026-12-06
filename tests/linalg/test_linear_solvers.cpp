@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <random>
 
 #include "linalg/linalg_test_util.hpp"
@@ -459,6 +460,8 @@ void testGamgDic() {
 }
 
 void run() {
+    // DIC smoothers are off by default on GPUs; test them on every backend.
+    setenv("VELA_GAMG_DIC", "1", 0);
     testGamgDic();
     testSymmetric();
     testKrylovAcceleration();

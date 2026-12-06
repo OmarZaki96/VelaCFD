@@ -1031,16 +1031,36 @@ struct GAMGHierarchy::Agglomerated {
 namespace {
 
 // Block size of the DIC smoothers' factorisation (VELA_GAMG_DIC_BLOCK,
-// default 1024 cells); VELA_GAMG_DIC=0 runs DIC and DICGaussSeidel as
-// Gauss-Seidel (VelaCFD's earlier behaviour).
+// default 1024 cells), or 0 when DIC and DICGaussSeidel run as Gauss-Seidel.
+// On by default on the CPU backend only: on an A100 the wavefront sweeps
+// cost far more than the V-cycles they save (pimpleFoam pitzDaily 110k
+// cells: 6x fewer V-cycles, 3x the time per step). VELA_GAMG_DIC=1 turns
+// them on for GPUs, 0 off everywhere.
+#if defined(VELA_ENABLE_CUDA)
+constexpr bool gpuBackend = true;
+#else
+constexpr bool gpuBackend = false;
+#endif
+
 label dicBlockSize() {
     static const label b = [] {
-        const char* e = std::getenv("VELA_GAMG_DIC");
-        if (e && *e && std::atoi(e) == 0) return label(0);
+        bool on = !gpuBackend;
+        if (const char* e = std::getenv("VELA_GAMG_DIC"); e && *e) on = std::atoi(e) != 0;
+        if (!on) return label(0);
         const char* s = std::getenv("VELA_GAMG_DIC_BLOCK");
         return s && *s ? std::max<label>(std::atol(s), 1) : label(1024);
     }();
     return b;
+}
+
+// Levels that get DIC sweeps (VELA_GAMG_DIC_LEVELS; default all levels
+// swept with separate kernels).
+label dicLevels() {
+    static const label n = [] {
+        const char* e = std::getenv("VELA_GAMG_DIC_LEVELS");
+        return e && *e ? static_cast<label>(std::atol(e)) : label(1 << 30);
+    }();
+    return n;
 }
 
 }  // namespace
@@ -1057,7 +1077,7 @@ void GAMGHierarchy::updateDic() {
     if (!dicActive_) return;
     const prof::ScopedTag tag(prof::kernelTiming() ? "GAMG DIC factor" : std::string());
     const label nL = static_cast<label>(levels_.size());
-    for (label l = 0; l < std::min(fuseStart_, nL - 1); ++l) {
+    for (label l = 0; l < std::min({fuseStart_, nL - 1, dicLevels()}); ++l) {
         const LduMatrix& A = matrix(l);
         Level& lev = *levels_[l];
         ensureSize(lev.rD, A.nCells());
@@ -2027,7 +2047,7 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         // ping-pong vector has no halo slots.
         d.blockLocal = l > 0 && l < fuseStart_ && d.nColors > 2 && blockLocalSmoothing() && A.addressing().nHalo() == 0;
         d.postForward = !symmetric;
-        if (dicActive_ && l < std::min(fuseStart_, L)) {
+        if (dicActive_ && l < std::min({fuseStart_, L, dicLevels()})) {
             const BlockSchedule& bs = A.addressing().blockSchedule(dicBlockSize());
             d.dic = true;
             d.dicOnly = dicMode_ == 2;
