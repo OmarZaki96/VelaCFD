@@ -6,7 +6,7 @@
 # compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
-# vtk), streamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
+# vtk), streamLine, wallBoundedStreamLine, energySpectrum, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
 # also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
@@ -639,6 +639,94 @@ else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
+# Decomposed (2 processors): every processor runs every call (as v1912;
+# the order between processors varies, so the lines are compared sorted).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    c="$WORK/cavitySystemCall"
+    p="${c}Parallel"
+    rm -rf "$p" && mkdir "$p" && cp -r "$c"/{0,constant,system} "$p/"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+        > "$p/system/decomposeParDict"
+    (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "cavitySystemCallParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "cavitySystemCallParallel: pimpleFoam -parallel failed"; exit 1; }
+    echo "== cavity systemCall (2 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        if [ -f "$p/calls.txt" ] || [ -f "${p}_vela/calls.txt" ]; then
+            if cmp -s <(sort "$p/calls.txt") <(sort "${p}_vela/calls.txt"); then echo "  calls.txt: OK"; else
+                echo "  calls.txt differs  FAILED"; fail=1; fi
+        else
+            echo "  no calls (run as root, as v1912): OK"
+        fi
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
+fi
+
+# --- decomposed cavity (2 processors): vtkWrite and ensightWrite. v1912
+# writes the same files as a serial run: vtkWrite concatenates the
+# processors' pieces (points not merged; cellID global, procID added with
+# writeIds; patch point values from each processor's own faces);
+# ensightWrite merges the points (processor 0's, then each next
+# processor's new ones) and writes each element type in rank order. The
+# ensightWrite case is repeated on the polyDualMesh of the cavity (hexahedra
+# and polyhedra).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    for variant in vtk dual; do
+        p="$WORK/cavityWriteParallel_$variant"
+        newCase "$WORK/cavity" "$p"
+        rm -f "$p/0/s"
+        fd -entry endTime -set 0.01 "$p/system/controlDict"
+        fd -entry deltaT -set 0.005 "$p/system/controlDict"
+        fd -entry writeControl -set timeStep "$p/system/controlDict"
+        fd -entry writeInterval -set 2 "$p/system/controlDict"
+        if [ $variant = vtk ]; then
+            setFunctions "$p" '    vtk1 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; interpolate yes; writeIds yes; }
+    vtk2 { type vtkWrite; libs ("libutilityFunctionObjects.so"); fields (p); internal false; patches (movingWall); }
+    ens { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; }'
+        else
+            (cd "$p" && polyDualMesh -overwrite 60 > log.polyDualMesh 2>&1) ||
+                { echo "cavityWriteParallel: polyDualMesh failed"; exit 1; }
+            setFunctions "$p" '    ens { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format ascii; }
+    ens2 { type ensightWrite; libs ("libutilityFunctionObjects.so"); fields (U p); format binary; patches (movingWall); }'
+        fi
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+            > "$p/system/decomposeParDict"
+        (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "cavityWriteParallel: decomposePar failed"; exit 1; }
+        rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+        (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+            { echo "cavityWriteParallel: pimpleFoam -parallel failed"; exit 1; }
+        echo "== cavity vtkWrite/ensightWrite ($variant, 2 processors)"
+        if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+            for d in "$p"/postProcessing/*; do
+                d=$(basename "$d")
+                echo "  $d:"
+                if [[ $d == vtk* ]]; then
+                    python3 "$HERE/compare_vtk.py" "${p}_vela/postProcessing/$d" "$p/postProcessing/$d" 1e-6 \
+                        "$(basename "$p")_vela" "$(basename "$p")" || fail=1
+                else
+                    python3 "$HERE/compare_ensight.py" "${p}_vela/postProcessing/$d" "$p/postProcessing/$d" 1e-6 || fail=1
+                fi
+            done
+            # The solver's fields: processor patches hold the values of the
+            # cells across (as v1912 writes them).
+            if [ $variant = vtk ]; then
+                for i in 0 1; do
+                    python3 "$HERE/compare_postprocessing.py" "${p}_vela/processor$i" "$p/processor$i" 1e-6 --time 0.01 \
+                        --patch-fields p U phi || fail=1
+                done
+            fi
+        else
+            echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+        fi
+    done
+fi
+
 # --- cavity mapFields: p and U mapped (faceAreaWeightAMI on the patches)
 # onto two other meshes of the cavity: cellVolumeWeight onto a coarse mesh
 # of four skewed blocks, correctedCellVolumeWeight (gradient extrapolation
@@ -702,7 +790,44 @@ if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
 else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
-
+# Decomposed (2 processors; the skewed region decomposed across the other
+# direction): every processor maps its part of each region from the whole
+# mesh, and the region's processor patches take the mapped values of the
+# cells across them, as v1912.
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    p="${c}Parallel"
+    newCase "$c" "$p"
+    rm -rf "$p"/0/{skewed,graded,renamed}
+    dec() { printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (%s); delta 0.001; }\n' "$1"; }
+    dec "2 1 1" > "$p/system/decomposeParDict"
+    dec "1 2 1" > "$p/system/skewed/decomposeParDict"
+    dec "2 1 1" > "$p/system/graded/decomposeParDict"
+    dec "2 1 1" > "$p/system/renamed/decomposeParDict"
+    (cd "$p" && decomposePar > log.decomposePar 2>&1 && for r in skewed graded renamed; do
+        decomposePar -region $r > log.decomposePar.$r 2>&1 || exit 1; done) ||
+        { echo "cavityMapFieldsParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" pimpleFoam -parallel > log.pimpleFoam 2>&1) ||
+        { echo "cavityMapFieldsParallel: pimpleFoam -parallel failed"; exit 1; }
+    echo "== cavity mapFields (2 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+        for t in 0.01 0.02; do
+            for i in 0 1; do
+                proc="procBoundary${i}to$((1 - i))"
+                for r in skewed graded renamed; do
+                    a="${p}_vela/processor$i/$t/$r" b="$p/processor$i/$t/$r"
+                    python3 "$HERE/../solvers/compare_fields.py" "$a" "$b" 1e-9 p U || fail=1
+                    if [ $r = renamed ]; then patches="lid walls"; else patches="movingWall fixedWalls"; fi
+                    python3 "$HERE/compare_patch_values.py" "$a" "$b" 1e-9 p $patches $proc || fail=1
+                done
+            done
+        done
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
+fi
 # --- cavity setTimeStep: deltaT from a table of time replaces the solver's
 # Courant-number step and the adjustment to write times (written times are
 # not round).
@@ -834,6 +959,38 @@ else
     echo "  vela -postProcess failed"; tail "${pm}_vela/log.vela"; fail=1
 fi
 
+# Decomposed (4 processors, 2 x 2): nearWallFields tracks and columnAverage
+# columns that cross processor patches, and the processor-patch values of
+# the results (the cells across, as v1912 writes every field there).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    p="$WORK/pitzDailyColumnsParallel"
+    newCase "$WORK/pitzDaily" "$p"
+    mkdir -p "$p/10" && for f in p U k epsilon nut phi; do cp "$WORK/pitzDaily/10/$f" "$p/10/"; done
+    setFunctions "$p" '    nw { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((U UNear) (p pNear)); patches (lowerWall); distance 0.002; }
+    nw2 { type nearWallFields; libs ("libfieldFunctionObjects.so"); fields ((k kN) (U UN2)); patches ("(upper|lower)Wall" outlet); distance 0.02; }
+    ca1 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (inlet); fields (p U); }
+    ca2 { type columnAverage; libs ("libfieldFunctionObjects.so"); patches (upperWall); fields (k); }'
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\nsimpleCoeffs { n (2 2 1); delta 0.001; }\n' \
+        > "$p/system/decomposeParDict"
+    (cd "$p" && decomposePar -time '0:' > log.decomposePar 2>&1) || { echo "pitzDailyColumnsParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 4 -x LD_PRELOAD="$PRELOAD" simpleFoam -postProcess -time 10 -parallel > log.postProcess 2>&1) ||
+        { echo "pitzDailyColumnsParallel: simpleFoam -postProcess -parallel failed"; exit 1; }
+    echo "== pitzDaily nearWallFields, columnAverage (-postProcess, 4 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -strict -postProcess -time 10 -parallel > log.vela 2>&1); then
+        for i in 0 1 2 3; do
+            fs=(UNear pNear kN UN2 'ca1:columnAverage(p)' 'ca1:columnAverage(U)' 'ca2:columnAverage(k)')
+            python3 "$HERE/../solvers/compare_fields.py" "${p}_vela/processor$i/10" "$p/processor$i/10" 1e-9 "${fs[@]}" || fail=1
+            python3 "$HERE/compare_postprocessing.py" "${p}_vela/processor$i" "$p/processor$i" 1e-9 --time 10 \
+                --patch-fields "${fs[@]}" || fail=1
+        done
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
+fi
+
 # --- pitzDaily -postProcess: setFlow (mode function; v1912 scales the cells
 # and the flux but not the fixedValue patches, and reverses after
 # reverseTime).
@@ -882,6 +1039,37 @@ if "$BUILD/vela" -strict -postProcess -time '1:' -case "${c}_vela" > "${c}_vela/
     done
 else
     echo "  vela -postProcess failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# Decomposed (4 processors, 2 x 2): regions joined across processor patches
+# (the distributions are identical to the serial ones, as v1912's).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    p="${c}Parallel"
+    newCase "$c" "$p"
+    for t in 5 10; do
+        mkdir -p "$p/$t" && for f in p U k epsilon nut phi alpha nonOrthoAngle skewness faceWeight; do
+            [ -f "$c/$t/$f" ] && cp "$c/$t/$f" "$p/$t/"; done
+    done
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 4;\nmethod simple;\nsimpleCoeffs { n (2 2 1); delta 0.001; }\n' \
+        > "$p/system/decomposeParDict"
+    (cd "$p" && decomposePar -time '0:' > log.decomposePar 2>&1) || { echo "pitzDailyRegionsParallel: decomposePar failed"; exit 1; }
+    rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+    (cd "$p" && $MPIRUN -np 4 -x LD_PRELOAD="$PRELOAD" simpleFoam -postProcess -time '1:' -parallel > log.postProcess 2>&1) ||
+        { echo "pitzDailyRegionsParallel: simpleFoam -postProcess -parallel failed"; exit 1; }
+    echo "== pitzDaily regionSizeDistribution, stabilityBlendingFactor (-postProcess, 4 processors)"
+    if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 4 "$BUILD/vela" -strict -postProcess -time '1:' -parallel > log.vela 2>&1); then
+        python3 "$HERE/compare_postprocessing.py" "${p}_vela" "$p" 1e-9 || fail=1
+        for t in 5 10; do
+            for i in 0 1 2 3; do
+                python3 "$HERE/../solvers/compare_fields.py" "${p}_vela/processor$i/$t" "$p/processor$i/$t" 1e-12 \
+                    k_liquidCore k_background alpha_liquidCore alpha_background || fail=1
+            done
+        done
+    else
+        echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+    fi
 fi
 
 # --- pitzDaily SpalartAllmarasDDES (pisoFoam LES tutorial, fixed inlet):
@@ -1201,6 +1389,31 @@ PY
             echo "  vela failed"; tail "$a/log.vela"; fail=1
         fi
     done
+    # Decomposed (2 processors): each processor integrates its own beads and
+    # stores all of them in its functionObjectProperties.
+    if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+        MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+        [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+        p="$WORK/rhoCavityThermoCoupleParallel"
+        rm -rf "$p" "${p}_vela" && mkdir "$p" && cp -r "$c"/{0,constant,system} "$p/" && rm -rf "$p/postProcessing"
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod simple;\nsimpleCoeffs { n (2 1 1); delta 0.001; }\n' \
+            > "$p/system/decomposeParDict"
+        (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "rhoCavityThermoCoupleParallel: decomposePar failed"; exit 1; }
+        cp -r "$p" "${p}_vela"
+        (cd "$p" && $MPIRUN -np 2 -x LD_PRELOAD="$PRELOAD" rhoPimpleFoam -parallel > log.rhoPimpleFoam 2>&1) ||
+            { echo "rhoCavityThermoCoupleParallel: rhoPimpleFoam -parallel failed"; tail "$p/log.rhoPimpleFoam"; exit 1; }
+        echo "== rhoCavityThermoCouple (2 processors)"
+        if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np 2 "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+            python3 "$HERE/compare_postprocessing.py" "${p}_vela" "$p" 1e-9 || fail=1
+            for q in 0 1; do
+                [ "$(grep Tc "${p}_vela/processor$q/0.002/uniform/functionObjects/functionObjectProperties")" = \
+                    "$(grep Tc "$p/processor$q/0.002/uniform/functionObjects/functionObjectProperties")" ] ||
+                    { echo "  processor$q: stored bead temperatures differ at 0.002"; fail=1; }
+            done
+        else
+            echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+        fi
+    fi
     # Must-fail control: the bead Cp x 1.001.
     if "$BUILD/vela" -strict -case "${v}_control" > "${v}_control/log.vela" 2>&1 &&
         python3 "$HERE/compare_postprocessing.py" "${v}_control" "$c" 1e-9 > "${v}_control/compare.txt"; then
@@ -1230,6 +1443,184 @@ if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
 else
     echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
+
+# Decomposed: the statistics of the whole pair, and a "distributed" column
+# (true when the pair is split between processors: 3 processors along the
+# pipe; false with every face of the pair on processor 0, by a manual
+# decomposition).
+if [ "${VELA_SKIP_PARALLEL:-0}" != 1 ] && command -v mpirun >/dev/null && command -v decomposePar >/dev/null; then
+    MPIRUN=${MPIRUN:-mpirun --oversubscribe}
+    [ "$(id -u)" = 0 ] && [[ $MPIRUN != *allow-run-as-root* ]] && MPIRUN="$MPIRUN --allow-run-as-root"
+    for v in split whole; do
+        p="$WORK/pipeAMIWeightsParallel_$v"
+        newCase "$c" "$p"
+        if [ $v = split ]; then
+            n=3
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 3;\nmethod simple;\nsimpleCoeffs { n (1 1 3); delta 0.001; }\n' \
+                > "$p/system/decomposeParDict"
+        else
+            n=2
+            python3 - "$p" <<'PYEOF'
+import re, sys
+c = sys.argv[1]
+s = open(c + "/constant/polyMesh/owner").read()
+own = list(map(int, re.search(r"\n(\d+)\n\(\n(.*?)\n\)", s, re.S).group(2).split()))
+nCells = int(re.search(r"nCells:\s*(\d+)", s).group(1))
+b = open(c + "/constant/polyMesh/boundary").read()
+side = set()
+for name in ("side1", "side2"):
+    e = re.search(name + r"\s*\{[^}]*?nFaces\s+(\d+);\s*startFace\s+(\d+);", b, re.S)
+    n, start = int(e.group(1)), int(e.group(2))
+    side.update(own[start:start + n])
+lab = [0 if i in side else i % 2 for i in range(nCells)]
+open(c + "/constant/cellDecomposition", "w").write(
+    "FoamFile { version 2.0; format ascii; class labelList; object cellDecomposition; }\n%d\n(\n%s\n)\n"
+    % (nCells, "\n".join(map(str, lab))))
+PYEOF
+            printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 2;\nmethod manual;\nmanualCoeffs { dataFile "cellDecomposition"; }\n' \
+                > "$p/system/decomposeParDict"
+        fi
+        (cd "$p" && decomposePar > log.decomposePar 2>&1) || { echo "pipeAMIWeightsParallel: decomposePar failed"; exit 1; }
+        rm -rf "${p}_vela" && cp -r "$p" "${p}_vela"
+        (cd "$p" && $MPIRUN -np $n -x LD_PRELOAD="$PRELOAD" simpleFoam -parallel > log.simpleFoam 2>&1) ||
+            { echo "pipeAMIWeightsParallel: simpleFoam -parallel failed"; exit 1; }
+        echo "== pipe AMIWeights ($v, $n processors)"
+        if (cd "${p}_vela" && OMP_NUM_THREADS=1 $MPIRUN -np $n "$BUILD/vela" -parallel -strict > log.vela 2>&1); then
+            python3 "$HERE/compare_postprocessing.py" "${p}_vela" "$p" 1e-6 || fail=1
+        else
+            echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
+        fi
+    done
+fi
+
+# --- energySpectrum on a 16^3 box of cubic cells (lid-driven, from a
+# smooth three-dimensional velocity field): the binned spectrum at each
+# write time. The box size is a power of two: with other sizes v1912's
+# binning depends on round-off (reported as approximated).
+c="$WORK/boxEnergySpectrum"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.125;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (16 16 16) simpleGrading (1 1 1) );
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (0 3 2 1) (4 5 6 7)); }
+);
+EOF
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "boxEnergySpectrum: blockMesh failed"; exit 1; }
+python3 - "$c" <<'PY2'
+import math, sys
+c = sys.argv[1]; N = 16; v = []
+for k in range(N):
+    for j in range(N):
+        for i in range(N):
+            x, y, z = (i + .5) / N, (j + .5) / N, (k + .5) / N
+            v.append((math.sin(math.pi * x) ** 2 * math.sin(2 * math.pi * y) * math.sin(math.pi * z),
+                      -math.sin(2 * math.pi * x) * math.sin(math.pi * y) ** 2 * math.sin(math.pi * z) + 0.1 * math.cos(6 * math.pi * z),
+                      0.2 * math.sin(4 * math.pi * x + 2 * math.pi * y)))
+open(c + "/0/U", "w").write("FoamFile { version 2.0; format ascii; class volVectorField; object U; }\n"
+    "dimensions [0 1 -1 0 0 0 0];\ninternalField nonuniform List<vector> %d\n(\n%s\n);\n"
+    "boundaryField { movingWall { type fixedValue; value uniform (1 0 0); } fixedWalls { type noSlip; } }\n"
+    % (len(v), "\n".join("(%.17g %.17g %.17g)" % t for t in v)))
+open(c + "/0/p", "w").write("FoamFile { version 2.0; format ascii; class volScalarField; object p; }\n"
+    "dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\n"
+    "boundaryField { movingWall { type zeroGradient; } fixedWalls { type zeroGradient; } }\n")
+PY2
+rm -f "$c/0/s"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+setFunctions "$c" '    es { type energySpectrum; libs ("librandomProcessesFunctionObjects.so"); }'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "boxEnergySpectrum: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== box energySpectrum"
+cat > "$c/compare_es.py" <<'PY2'
+import os, sys
+a, b = sys.argv[1], sys.argv[2]
+times = sorted(os.listdir(b + "/postProcessing/es"), key=float)
+ok = times == sorted(os.listdir(a + "/postProcessing/es"), key=float) and len(times) == 2
+for t in times:
+    la = open(f"{a}/postProcessing/es/{t}/es.dat").read().splitlines()
+    lb = open(f"{b}/postProcessing/es/{t}/es.dat").read().splitlines()
+    ok = ok and la[:2] == lb[:2] and len(la) == len(lb) == 18
+    ra = [[float(x) for x in l.split()] for l in la[2:]]
+    rb = [[float(x) for x in l.split()] for l in lb[2:]]
+    scale = max(r[1] for r in rb)
+    d = max(abs(p[1] - q[1]) / scale for p, q in zip(ra, rb))
+    same_k = all(abs(p[0] - q[0]) <= 1e-12 * q[0] for p, q in zip(ra, rb))
+    print(f"  es {t}: kappa {'OK' if same_k else 'FAILED'}, E max difference {d:.1e} of max E")
+    ok = ok and same_k and d < 1e-8
+print("  energySpectrum:", "OK" if ok else "FAILED")
+sys.exit(0 if ok else 1)
+PY2
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_es.py" "${c}_vela" "$c" || fail=1
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_es.py" "${c}_control" "$c" > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
+fi
+
+# --- wallBoundedStreamLine on a 3D lid-driven cavity (all six sides walls,
+# graded, lid moving diagonally): tracks of nearWallFields' UNear seeded on
+# every face of frontAndBack (patchSeed). Forward raw tracks with the lid a
+# wall, backward vtk tracks with the lid a plain patch (tracks stop there).
+# The tracks run edge to edge over the wall triangles, so a wrong lifeTime
+# cost or stopping rule changes the number of samples. Must-fail control:
+# lifeTime 99 instead of 100.
+for variant in wall patch; do
+    c="$WORK/cavityWallTracks_$variant"
+    newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+    sed -i 's/(\([01]\) \([01]\) 0.1)/(\1 \2 0.4)/; s/(20 20 1) simpleGrading (1 1 1)/(12 10 6) simpleGrading (2 1 0.5)/' \
+        "$c/system/blockMeshDict"
+    sed -i '/frontAndBack/,/}/s/type empty/type wall/' "$c/system/blockMeshDict"
+    sed -i '/frontAndBack/,/}/s/type *empty;/type noSlip;/; s/uniform (1 0 0)/uniform (1 0 0.5)/' "$c/0/U"
+    sed -i '/frontAndBack/,/}/s/type *empty;/type zeroGradient;/' "$c/0/p"
+    fd -entry endTime -set 0.3 "$c/system/controlDict"
+    fd -entry deltaT -set 0.005 "$c/system/controlDict"
+    fd -entry writeInterval -set 60 "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && of icoFoam > log.icoFoam 2>&1) ||
+        { echo "cavityWallTracks: icoFoam failed"; tail "$c/log.icoFoam"; exit 1; }
+    if [ "$variant" = patch ]; then
+        sed -i '/movingWall/,/}/s/type *wall;/type patch;/' "$c/constant/polyMesh/boundary"
+        track='setFormat vtk; trackForward false; fields (p UNear);'  # U is round-off on walls
+    else
+        track='setFormat raw; trackForward true; fields (p U UNear);'
+    fi
+    funcs="
+    near { type nearWallFields; libs (fieldFunctionObjects); fields ((U UNear)); patches (frontAndBack); distance 0.02; }
+    wbs
+    {
+        type wallBoundedStreamLine; libs (fieldFunctionObjects); U UNear; $track lifeTime 100;
+        cloud wallTracks; interpolationScheme cellPoint;
+        seedSampleSet { type patchSeed; patches (frontAndBack); axis xyz; maxPoints 1000; }
+    }"
+    sed -i '/^functions/,$d' "$c/system/controlDict"
+    printf 'functions\n{%s\n}\n' "$funcs" >> "$c/system/controlDict"
+    rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+    sed -i 's/lifeTime 100;/lifeTime 99;/' "${c}_control/system/controlDict"
+    (cd "$c" && of icoFoam -postProcess -time 0.3 > log.postProcess 2>&1) ||
+        { echo "cavityWallTracks: icoFoam -postProcess failed"; tail "$c/log.postProcess"; exit 1; }
+    echo "== cavity wallBoundedStreamLine (lid $variant)"
+    for x in "${c}_vela" "${c}_control"; do
+        (cd "$x" && "$BUILD/vela" -strict -postProcess -time 0.3 > log.vela 2>&1) ||
+            { echo "  vela -postProcess failed in $x"; tail "$x/log.vela"; fail=1; continue 2; }
+    done
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+    if python3 "$HERE/compare_postprocessing.py" "${c}_control" "$c" 1e-6 > "${c}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

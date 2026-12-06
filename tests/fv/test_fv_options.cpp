@@ -92,6 +92,26 @@ void testSemiImplicitAndConstraint() {
     CHECK_NEAR(src2[0].y, V[0] / vol, kTol);
 }
 
+// An "options" sub-dictionary holds the options; the top-level entries are
+// only macros expanded into them (the injection tutorial's layout).
+void testOptionsSubDict() {
+    Setup s;
+    writeText(s.dir / "constant/fvOptions",
+              hdr +
+                  "injector { timeStart 0; duration 10; selectionMode cellZone; cellZone zone; }\n"
+                  "options\n{\n    src { type vectorSemiImplicitSource; $injector; volumeMode specific;\n"
+                  "        injectionRateSuSp { U ((2 0 0) 0); } }\n}\n");
+    fv::FvOptions opts(s.host);
+    CHECK(opts.options().size() == 1);
+    fv::volVectorField U(s.ctx, "U", Vec3{1, 0, 0}, "zeroGradient");
+    fv::fvVectorMatrix M(U);
+    opts.addSup(M);
+    const auto src = M.source().toHost();
+    const auto& V = s.mesh.hostGeometry().cellVolumes;
+    CHECK_NEAR(src[5].x, V[5] * 2, kTol);
+    CHECK_NEAR(src[0].x, 0, 0);
+}
+
 void testLimitAndPoints() {
     Setup s;
     writeText(s.dir / "system/fvOptions",
@@ -200,6 +220,7 @@ void testCodedSource() {
 static void run() {
     testCodedSource();
     testSemiImplicitAndConstraint();
+    testOptionsSubDict();
     testLimitAndPoints();
     testCoordinateSystem();
     testMRF();

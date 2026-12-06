@@ -158,6 +158,7 @@ void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
     lsInvDd_ = Array<scalar>();
     detail::invalidateGraphs();
     ++meshMoves_;
+    wedgeCache_.clear();
 }
 
 label FvContext::patchIndex(const std::string& name) const {
@@ -291,10 +292,12 @@ template void FvContext::fillGhosts<SymmTensorGrad>(SymmTensorGrad*) const;
 void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }
 void FieldRegistry::add(const VolField<Vec3>& f) { vectors_[f.name()] = &f; }
 void FieldRegistry::add(const SurfaceField<scalar>& f) { surfaces_[f.name()] = &f; }
+void FieldRegistry::add(const VolField<Tensor>& f) { tensors_[f.name()] = &f; }
 void FieldRegistry::remove(const std::string& name) {
     scalars_.erase(name);
     vectors_.erase(name);
     surfaces_.erase(name);
+    tensors_.erase(name);
 }
 const VolField<scalar>* FieldRegistry::scalarField(const std::string& name) const {
     const auto it = scalars_.find(name);
@@ -307,6 +310,10 @@ const VolField<Vec3>* FieldRegistry::vectorField(const std::string& name) const 
 const SurfaceField<scalar>* FieldRegistry::surfaceScalar(const std::string& name) const {
     const auto it = surfaces_.find(name);
     return it == surfaces_.end() ? nullptr : it->second;
+}
+const VolField<Tensor>* FieldRegistry::tensorField(const std::string& name) const {
+    const auto it = tensors_.find(name);
+    return it == tensors_.end() ? nullptr : it->second;
 }
 
 }  // namespace vela::fv

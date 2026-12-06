@@ -283,4 +283,73 @@ const Coloring& LduAddressing::coloring() const {
     return *coloring_;
 }
 
+const BlockSchedule& LduAddressing::blockSchedule(label blockSize) const {
+    if (blockSchedule_ && blockSchedule_->blockSize == blockSize) return *blockSchedule_;
+    auto bs = std::make_unique<BlockSchedule>();
+    const label B = std::max<label>(blockSize, 1);
+    bs->blockSize = B;
+    bs->nBlocks = (nCells_ + B - 1) / B;
+    // Wavefront of each cell: one past the latest of its in-block lower
+    // neighbours over two-sided faces (interface entries are not part of
+    // the factorisation, as in OpenFOAM).
+    std::vector<label> wave(nCells_, 0);
+    std::vector<label> cells(nCells_), waveStart, blockWaves(bs->nBlocks + 1, 0);
+    std::vector<label> count;
+    label pos = 0;
+    for (label j = 0; j < bs->nBlocks; ++j) {
+        const label lo = j * B, hi = std::min(lo + B, nCells_);
+        label nW = 0;
+        for (label c = lo; c < hi; ++c) {
+            label w = 0;
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                const label col = hRowCols_[k];
+                if (col >= lo && col < c && hRowEntries_[k] < nFaces_) w = std::max(w, wave[col] + 1);
+            }
+            wave[c] = w;
+            nW = std::max(nW, w + 1);
+        }
+        count.assign(nW + 1, 0);
+        for (label c = lo; c < hi; ++c) ++count[wave[c] + 1];
+        for (label w = 0; w < nW; ++w) count[w + 1] += count[w];
+        for (label w = 0; w < nW; ++w) waveStart.push_back(pos + count[w]);
+        for (label c = lo; c < hi; ++c) cells[pos + count[wave[c]]++] = c;
+        pos += hi - lo;
+        blockWaves[j + 1] = blockWaves[j] + nW;
+        bs->maxWaves = std::max(bs->maxWaves, nW);
+    }
+    waveStart.push_back(pos);
+    std::vector<label> posOf(nCells_);
+    for (label p = 0; p < nCells_; ++p) posOf[cells[p]] = p;
+    std::vector<label> entStart(nCells_ + 1, 0), upperStart(nCells_), entPos, entRow;
+    for (label p = 0; p < nCells_; ++p) {
+        const label c = cells[p];
+        const label lo = (c / B) * B, hi = std::min(lo + B, nCells_);
+        entStart[p] = static_cast<label>(entPos.size());
+        for (int upper = 0; upper < 2; ++upper) {
+            if (upper) upperStart[p] = static_cast<label>(entPos.size());
+            for (label k = hRowOffsets_[c]; k < hRowOffsets_[c + 1]; ++k) {
+                const label col = hRowCols_[k];
+                if (col < lo || col >= hi || col == c || hRowEntries_[k] >= nFaces_) continue;
+                if ((col > c) != (upper == 1)) continue;
+                entPos.push_back(posOf[col] - lo);
+                entRow.push_back(k);
+            }
+        }
+        if (p + 1 == hi || p + 1 == nCells_) {
+            const label first = entStart[lo];
+            bs->maxEntries = std::max(bs->maxEntries, static_cast<label>(entPos.size()) - first);
+        }
+    }
+    entStart[nCells_] = static_cast<label>(entPos.size());
+    bs->entStart.assign(entStart);
+    bs->upperStart.assign(upperStart);
+    bs->entPos.assign(entPos);
+    bs->entRow.assign(entRow);
+    bs->cells.assign(cells);
+    bs->waveStart.assign(waveStart);
+    bs->blockWaves.assign(blockWaves);
+    blockSchedule_ = std::move(bs);
+    return *blockSchedule_;
+}
+
 }  // namespace vela::linalg

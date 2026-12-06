@@ -39,7 +39,8 @@ struct FieldData {
     Dictionary boundaryField;
     // One entry per mesh patch (filled when the mesh patches are known).
     std::vector<PatchFieldData> patches;
-    // Other top-level entries (e.g. "referenceLevel"), preserved on write.
+    // Other top-level entries, preserved on write ("referenceLevel" is
+    // applied to the values when read, as OpenFOAM does, and dropped).
     Dictionary extra;
 
     // Internal values expanded to n tuples (uniform values replicated).

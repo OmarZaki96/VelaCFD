@@ -315,7 +315,7 @@ SolidDisplacementSolver::SolidDisplacementSolver(const std::string& caseDir, std
             b = fv::fvc::div(kG).internalToHost();
         }
         for (std::size_t c = 0; c < a.size(); ++c) a[c] -= b[c];
-        divSigmaExp_->internal().assign(a);
+        divSigmaExp_->setInternal(a);
     }
     reportNotices(false);
 }
@@ -359,7 +359,7 @@ void SolidDisplacementSolver::extraWriteData(std::vector<io::FieldData>& data) c
 
 void SolidDisplacementSolver::reloadExtraFields(const std::string& t) {
     const auto f = makeVolField<Vec3>(*ctx_, case_.readField(D_->name(), t));
-    D_->internal().assign(f.internalToHost());
+    D_->setInternal(f.internalToHost());
     D_->boundary().assign(f.boundaryToHost());
 }
 
@@ -502,7 +502,7 @@ void SolidDisplacementSolver::iterate() {
             std::vector<scalar> a(ti.size()), b(tb.size());
             for (std::size_t i = 0; i < ti.size(); ++i) a[i] = threeKalpha_ * ti[i];
             for (std::size_t i = 0; i < tb.size(); ++i) b[i] = threeKalpha_ * tb[i];
-            tkT.internal().assign(a);
+            tkT.setInternal(a);
             tkT.boundary().assign(b);
             const auto g = fv::fvc::grad(tkT, schemes_.grad("grad((threeKalpha*T))"));
             DEqn.addSource(g.internal(), -1);

@@ -12,19 +12,20 @@
 // energy and reactingFoam's pressure corrector (fvm::ddt(psi, p),
 // phiHbyA = flux(rho*HbyA)).
 //
-// Chemistry is not solved yet: the case must switch it off (chemistry off
-// in chemistryProperties, or combustionModel none / active false); the
-// reaction rates and the heat release Qdot are then zero.
+// Chemistry: the laminar combustion model (vela/thermo/chemistry.hpp) gives
+// the reaction rates R(Yi) and the heat release Qdot; with the chemistry
+// off (or combustionModel none / active false) both are zero.
 
 #include <string>
 
 #include "vela/solvers/compressible.hpp"
+#include "vela/thermo/chemistry.hpp"
 
 namespace vela::solvers {
 
 class ReactingSolver : public CompressibleSolver {
 public:
-    ReactingSolver(const std::string& caseDir, std::ostream& log);
+    ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false);
     int run() override;
     void step();
 
@@ -38,13 +39,31 @@ public:
     fv::volScalarField muEff() const;
     void addEnergySource(fv::fvScalarMatrix& E) override;
     void addWriteData(std::vector<io::FieldData>& data) const override;
+    // Public because they hold device lambdas (nvcc rejects extended
+    // lambdas in private member functions).
+    // eqn == rate (per cell): source += V*rate (times kappa when given).
+    void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
+    // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
+    void correctReaction();
 
 private:
     label inert_ = -1;
+    std::unique_ptr<thermo::Chemistry> chemistry_;
+    thermo::ChemistrySettings chem_;
+    // PaSR / EDC: the reacting fraction kappa ("<model>:kappa", written).
+    std::unique_ptr<fv::volScalarField> kappa_;
     Array<scalar> mvWeights_;
     std::unique_ptr<fv::volScalarField> Qdot_;
     io::FieldData QdotData_;
     bool QdotFromFile_ = false;
+};
+
+// rhoReactingFoam: heRhoThermo, and rhoPimpleFoam's pressure corrector
+// (psi*correction(fvm::ddt(p)), interpolate(rho)*flux(HbyA), correctRho
+// with rhoMin / rhoMax).
+class RhoReactingSolver : public ReactingSolver {
+public:
+    RhoReactingSolver(const std::string& caseDir, std::ostream& log) : ReactingSolver(caseDir, log, true) {}
 };
 
 }  // namespace vela::solvers

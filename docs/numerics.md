@@ -69,8 +69,9 @@ the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
 `symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
 wall functions of the turbulence models, and `processor` in decomposed runs
-([parallel.md](parallel.md)). Other coupled types
-(`cyclicSlip`, ...) are refused by name.
+([parallel.md](parallel.md)). `cyclicSlip` is read as `cyclic` (it differs
+only for point motion, which Vela's motion solvers do not use on it). Other
+coupled types (`cyclicRepeatAMI`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:
@@ -81,10 +82,17 @@ OpenFOAM v1912 unless noted:
   Function1 of time, optional `extrapolateProfile`. A mass flow rate uses
   the density field named by `rho` (default rho) in the compressible
   solvers, else the constant `rhoInlet`.
+- Field files: `referenceLevel` is added to the internal values and to
+  every patch value, as OpenFOAM does when reading (the RAS fluidisedBed's
+  `Theta.particles`).
+- `interstitialInletVelocity`: `inletVelocity/alpha`, the face value of
+  the phase fraction named by `alpha` (Euler-Euler fluidised beds).
 - `surfaceNormalFixedValue`: `refValue` along the face normal, optional
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
   value from the flux for inflow (directionMixed).
+- `fluxCorrectedVelocity`: the zero-gradient value with its normal
+  component replaced by `phi / |Sf|` (flux named by `phi`).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; compressible forms in docs/compressible.md).
   `uniformTotalPressure` is the same with `p0` a Function1 of time.
@@ -157,7 +165,9 @@ keys `nCellsInCoarsestLevel`, `nPreSweeps`, `nPostSweeps`, `nFinestSweeps`,
 | `PCG`, `PBiCGStab` (`PBiCG` maps here), `smoothSolver`, `GAMG` | same names |
 | `DIC`, `DILU` | multicolour DIC/DILU |
 | `diagonal`, `none`, `GAMG` preconditioners | same names |
-| `GaussSeidel`, `symGaussSeidel`, `DIC`, `DILU` smoothers | multicolour Gauss-Seidel |
+| `GaussSeidel`, `symGaussSeidel`, `DILU` smoothers | multicolour Gauss-Seidel |
+| GAMG `DIC`, `DICGaussSeidel` smoothers | CPU: block DIC (then multicolour Gauss-Seidel); GPU: multicolour Gauss-Seidel |
+| smoothSolver `DIC` smoother | multicolour Gauss-Seidel |
 
 ## GPU-motivated differences from OpenFOAM
 
@@ -192,7 +202,25 @@ These change iteration counts slightly but not the converged solution:
    per colour (about 6 on coarse levels). On an A100 this needs 13% fewer
    V-cycles at 1M cells and is 6% faster per SIMPLE iteration;
    `VELA_GAMG_BLOCK_GS=0` restores multicolour sweeps, where the multiplier
-   then only applies on fused levels. The V-cycle
+   then only applies on fused levels. The GAMG smoothers `DICGaussSeidel`
+   and `DIC` run OpenFOAM's DIC sweeps (r = D⁻¹(b - Ax) through the
+   incomplete-Cholesky factor, x += r; for `DICGaussSeidel` followed by the
+   Gauss-Seidel sweeps) in natural cell order within blocks of 1024
+   consecutive cells, leaving out the couplings between blocks as a
+   decomposed OpenFOAM run leaves out those between processors. Each
+   thread block substitutes its cells wavefront by wavefront. A
+   multicolour DIC would lose most of what makes DIC strong: on pitzDaily
+   r3 transient (110k cells) the p solves take 771 V-cycles over 18 time
+   steps with block DIC, 4727 with Gauss-Seidel alone and 629 in
+   OpenFOAM, and the CPU run takes 2.2x less time. Fused levels (at most
+   1024 cells) keep Gauss-Seidel. This is the default on the CPU backend
+   only: the wavefronts are nearly sequential on such meshes (about 460 per
+   1024-cell block), and on an A100 the same case ran 3x slower per time
+   step (6x fewer V-cycles at 18x the cost each; 11x slower at 990k
+   cells), so GPUs run both smoothers as Gauss-Seidel unless
+   `VELA_GAMG_DIC=1`. `VELA_GAMG_DIC=0` turns it off on the CPU too,
+   `VELA_GAMG_DIC_BLOCK` sets the block size and `VELA_GAMG_DIC_LEVELS=n`
+   limits it to the n finest levels. The V-cycle
    is OpenFOAM's (post-smoothing only by default, correction scaling with
    its Jacobi step, no scaling of the coarsest correction). The coarsest
    level is solved with a dense inverse instead of PCG: Gauss-Jordan with

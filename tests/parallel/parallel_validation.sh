@@ -337,6 +337,35 @@ printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenc
     > "$WORK/movingChannelLaminar/constant/turbulenceProperties"
 cases+=("movingChannelLaminar pimpleFoam 0.02 2_1_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
 cases+=("movingChannelLaminar pimpleFoam 0.02 2_2_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
+# The same channel with the inverseDistance (to the moving wall) and
+# inverseVolume diffusivities, interpolated linearly across the processor
+# faces. inverseDistance puts 1/SMALL on the wall faces, which makes the
+# normalised residual meaningless, so the displacement solver runs a fixed
+# 400 iterations there.
+for d in inverseDistance inverseVolume; do
+    cd_="$WORK/movingChannel_$d"
+    rm -rf "$cd_" && cp -r "$WORK/movingChannelLaminar" "$cd_"
+    sed -i "s/diffusivity uniform;/diffusivity $d (top);/" "$cd_/constant/dynamicMeshDict"
+    [ $d = inverseDistance ] && sed -i 's/"cellDisplacement(|Final)" {.*}/"cellDisplacement(|Final)" { solver PCG; preconditioner DIC; tolerance 0; relTol 0; minIter 400; maxIter 400; }/' \
+        "$cd_/system/fvSolution"
+    cases+=("movingChannel_$d pimpleFoam 0.02 2_2_1 4 U p phi meshPhi cellDisplacement pointDisplacement")
+done
+# The periodic channel (tests/solvers/cyclic_channel.sh): the cyclic split
+# between processors (processorCyclic, cut in x), local cyclics meeting the
+# processor faces (cut in y), and both (velocityComponentLaplacian on 6).
+# The cuts in x avoid x = 0.25 and 0.5, where the moving top wall meets the
+# fixed one: a point there belongs to both patches only in the serial mesh.
+# The points of a cyclic and of the processor faces take one value however
+# many copies they have.
+source "$SOLVERS/cyclic_channel.sh"
+cyclicChannelCase "$WORK/movingChannelCyclicP" \
+    "motionSolver displacementLaplacian; displacementLaplacianCoeffs { diffusivity uniform; }" pointDisplacement
+cyclicChannelCase "$WORK/movingChannelCyclicVelocityP" \
+    "motionSolver velocityComponentLaplacian; velocityComponentLaplacianCoeffs { component y; diffusivity uniform; }" \
+    pointMotionUy
+cases+=("movingChannelCyclicP pimpleFoam 0.02 3_1_1 3 U p phi meshPhi cellDisplacement pointDisplacement")
+cases+=("movingChannelCyclicP pimpleFoam 0.02 1_2_1 2 U p phi meshPhi cellDisplacement pointDisplacement")
+cases+=("movingChannelCyclicVelocityP pimpleFoam 0.02 3_2_1 6 U p phi meshPhi cellMotionUy pointMotionUy")
 
 # OpenFOAM v1912's own decomposed k-epsilon (and SST) runs are not decomposition
 # invariant: it differs from its serial run by up to 1e-3 (k, nut), starting
@@ -356,7 +385,13 @@ cases+=("movingChannelLaminar pimpleFoam 0.02 2_2_1 4 U p phi meshPhi cellDispla
 # (epsilon); VelaCFD's decomposed runs match the serial ones to 1e-11. With
 # the rotational cyclic pipe split between processors its k-omega SST run
 # differs by 1e-4 (k) and its k-epsilon run on 4 processors by 2e-9.
-serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational "
+#
+# The deforming channel with the inverseDistance diffusivity: OpenFOAM v1912's
+# decomposed run differs from its serial run by 1e-2 in cellDisplacement in
+# the cells next to the processor faces (its displacement solve reports a
+# "solution singularity" there, from the 1/SMALL wall diffusivity), while
+# VelaCFD's serial run matches OpenFOAM's serial run exactly.
+serialRef=" pitzDailyKEpsilon pitzDailyKOmegaSST channelCyclic ductCyclicKOmegaSST pipeCyclicAMIRefined pipeCyclicRotational movingChannel_inverseDistance "
 # Next to a cyclicAMI, OpenFOAM v1912's wall distance moves wall points by
 # the face centres, which is wrong unless faces match one to one (see
 # docs/solvers.md); VelaCFD's differs on purpose, so the k-omega SST AMI pipe

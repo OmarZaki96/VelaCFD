@@ -90,7 +90,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
   oscillatingInletACMI2D tutorial with a static mesh, laminar and
   k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
-  oscillatingInletPeriodicAMI2D with the inlet block offset).
+  oscillatingInletPeriodicAMI2D with the inlet block offset; rotational
+  period, validated on a sliding rotor/stator sector and on
+  annularCombustorTurbine's mesh).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
@@ -135,10 +137,35 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
   cavitation), validated against OpenFOAM on a boiling-tank case (the
   cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
+- Done: `interCondensatingEvaporatingFoam` cases (temperature-driven
+  condensation and evaporation, constant model), validated against OpenFOAM
+  on the condensatingVessel tutorial.
 - Done: laminar `multiphaseInterFoam` cases (any number of phases,
   pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
 - Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
   `interPhaseChangeFoam` and `multiphaseInterFoam`.
+- Done: `driftFluxFoam` cases (settling of a dispersed phase: simple and
+  general relative velocity, plastic, BinghamPlastic and slurry mixture
+  viscosity, kEpsilon and buoyantKEpsilon), validated against OpenFOAM on
+  the dahl tutorial.
+- Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
+  against OpenFOAM on the lockExchange tutorial.
+- Done: `twoPhaseEulerFoam` cases (Euler-Euler, two compressible
+  phases: SchillerNaumann and segregated drag, constant virtual mass,
+  Ranz-Marshall heat transfer, linear blending, MRF, semi-implicit
+  fvOptions sources, RAS `kEpsilon` and `mixtureKEpsilon` and LES
+  `Smagorinsky`, `SmagorinskyZhang`, `continuousGasKEqn` and `NicenoKEqn`
+  phase turbulence, the IATE diameter, the phasePressure and
+  kineticTheory particle phases with Ergun/Wen-Yu drag, lift, wall
+  lubrication and turbulent dispersion), validated against
+  OpenFOAM on the laminar, RAS and LES bubbleColumn, bubbleColumnIATE and
+  laminar and RAS fluidisedBed tutorials and on bubble columns with each
+  interfacial force switched on.
+- Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
+  incompressible Euler-Euler solver: eight drag models and blending,
+  virtual mass, surface tension, interface compression, contact angles,
+  MRF), validated against OpenFOAM on the bubbleColumn, damBreak4phase and
+  mixerVessel2D tutorials.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's
@@ -154,15 +181,22 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 ## 0.6: high-speed compressible flow
 
 - `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
-  laminar and turbulent (RAS, LES) done; next wedge and `waveTransmissive`
-  patches, JANAF thermodynamics, local time stepping.
+  laminar and turbulent (RAS, LES), wedge meshes, the `waveTransmissive`,
+  `advective` and `totalTemperature` patches, JANAF thermodynamics, local
+  time stepping and the rarefied-gas walls (`maxwellSlipU`,
+  `smoluchowskiJumpT`) done; the biconic25-55Run35 tutorial runs but still
+  differs by about 6e-8 per step next to the axis of its warped wedge.
+- `sonicFoam` cases with the `supersonicFreestream` condition: done,
+  validated on the shockTube, forwardStep and prism tutorials.
+- `rhoPorousSimpleFoam` cases, pressure-explicit and pressure-implicit
+  porosity: done, validated on the angledDuct tutorials.
 
 ## Later
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM and viewFactor
-  radiation; next solarLoad radiation,
+  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM, viewFactor and
+  solarLoad radiation; next solarLoad's reflected rays,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid

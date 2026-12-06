@@ -3,8 +3,10 @@
 #include "vela/fv/vol_field.hpp"
 
 #include <stdexcept>
+#include <type_traits>
 
 #include "vela/core/fill.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/parallel/comm.hpp"
 
 namespace vela::fv {
@@ -69,7 +71,9 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const T& uniformVa
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
         const std::string& pt = ctx.patches()[i].type;
-        spec.type = isConstraintPatchType(pt) ? pt : defaultPatchType;
+        // OpenFOAM: a patch type with its own patch field (overset) wins over
+        // the requested default type.
+        spec.type = (isConstraintPatchType(pt) || pt == "overset") ? pt : defaultPatchType;
         spec.value = {uniformValue};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
@@ -82,7 +86,9 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, Unset, const std::
     for (label i = 0; i < static_cast<label>(ctx.patches().size()); ++i) {
         PatchFieldSpec<T> spec;
         const std::string& pt = ctx.patches()[i].type;
-        spec.type = isConstraintPatchType(pt) ? pt : defaultPatchType;
+        // OpenFOAM: a patch type with its own patch field (overset) wins over
+        // the requested default type.
+        spec.type = (isConstraintPatchType(pt) || pt == "overset") ? pt : defaultPatchType;
         spec.value = {FieldTraits<T>::uniform(0)};
         patches_.push_back(makePatchField<T>(ctx, i, spec));
     }
@@ -110,6 +116,19 @@ void VolField<T>::evaluateBoundaries() {
 
 template <class T>
 void VolField<T>::correctBoundaryConditions() {
+    // Overset: the interpolated cells first (oversetFvPatchField's
+    // initEvaluate, before any patch is evaluated).
+    if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3> || std::is_same_v<T, Tensor>) {
+        const Overset* ov = ctx_->overset();
+        if (ov && !ov->solving() && !ov->suppressed(name_)) {
+            for (const auto& p : patches_) {
+                if (p->type() == "overset") {
+                    ov->interpolate(internal_.data());
+                    break;
+                }
+            }
+        }
+    }
     ctx_->fillGhosts(internal_.data());
     PatchUpdateArgs args;
     args.internal = internal_.data();
@@ -235,6 +254,20 @@ std::vector<T> VolField<T>::internalToHost() const {
     std::vector<T> v = internal_.toHost();
     v.resize(static_cast<std::size_t>(ctx_->nCells()));
     return v;
+}
+
+template <class T>
+void VolField<T>::setInternal(const std::vector<T>& owned) {
+    const std::size_t n = static_cast<std::size_t>(ctx_->nCellsWithGhosts());
+    if (owned.size() == n || ctx_->nGhosts() == 0) {
+        internal_.assign(owned);
+        return;
+    }
+    if (owned.size() != static_cast<std::size_t>(ctx_->nCells()))
+        throw std::runtime_error("VolField " + name_ + ": internal field size mismatch");
+    std::vector<T> withGhosts(owned);
+    withGhosts.resize(n, FieldTraits<T>::uniform(0));
+    internal_.assign(withGhosts);
 }
 
 template <class T>

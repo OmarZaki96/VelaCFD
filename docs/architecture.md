@@ -178,12 +178,20 @@ correction (OpenFOAM's `cyclicACMIFvPatch` is not a `cyclicAMIFvPatch`).
 An ACMI pair split between processors is refused (`preservePatches`).
 
 `cyclicPeriodicAMI` is a `cyclicAMI` whose neighbour patch is repeated by
-the translation of its `periodicPatch` (a translational `cyclic`): each
-face overlaps the neighbour faces and their images shifted by whole periods,
-both ways, so that sides offset along the period still cover each other
-(OpenFOAM's replicated AMI). A donor's image shift is kept in
-`Couplings::donorPointShift` for the wall distance. A rotational
-`periodicPatch` is refused.
+the transform of its `periodicPatch` (a translational or rotational
+`cyclic`, including a `cyclicSlip`), so that sides offset along the period
+still cover each other. The images follow OpenFOAM v1912's search
+(`cyclicPeriodicAMIPolyPatch::resetAMI`): the owner patch starts from the
+stored `nTransforms` (reduced by `nSectors` when given), adds images of one
+side or the other until the average covered fractions of both patches are
+within `matchTolerance` of one (at most `maxIter` images), turns to the
+other side whenever an image adds less than the previous one, and stores
+the mean of the old and final positions for the next mesh motion. The
+neighbour patch uses the owner's images inverted. Field values are not
+transformed across images (v1912 does not either). A donor's image shift
+(translational periods) is kept in `Couplings::donorPointShift` for the wall
+distance. Overlaps below 1e-6 of the owner-side face are dropped on both
+sides, as v1912 drops them once for the pair.
 
 Rotational couplings rotate vectors: a vector equation is solved one
 component at a time like OpenFOAM's segregated solve, with the implicit
