@@ -68,6 +68,7 @@ set(VELA_HOST_SOURCES
   src/functionObjects/solver_info.cpp
   src/functionObjects/point_interpolation.cpp
   src/functionObjects/stream_line.cpp
+  src/functionObjects/wall_bounded_stream_line.cpp
   src/parallel/comm.cpp
   src/parallel/split_ami.cpp
 )
@@ -173,6 +174,7 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
+  src/functionObjects/energy_spectrum.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
