@@ -29,6 +29,16 @@ struct PatchCoupling {
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
     bool AMIRequireMatch{true};
+    scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
+    // cyclicPeriodicAMI: the stored number of periodic transforms (updated
+    // each time the AMI is rebuilt, as OpenFOAM's nTransforms_), the
+    // number of sectors and the iteration limit of the replication.
+    mutable int nTransforms{0};
+    mutable int nTransformsIn{0};
+    mutable std::size_t geometryHash{0};
+    mutable bool hasGeometryHash{false};
+    int nSectors{0};
+    int maxIter{36};
 };
 
 // Sampling settings of a mappedPatch / mappedWall patch (boundary-file

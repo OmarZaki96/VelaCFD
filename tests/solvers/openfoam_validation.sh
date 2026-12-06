@@ -1141,6 +1141,152 @@ fd -entry adjustTimeStep -set no "$c/system/controlDict"
 fd -entry deltaT -set 2e-4 "$c/system/controlDict"
 cases+=("mixerVesselAMI2DRotatingWall pimpleFoam velaPimple 0.1 U p phi k epsilon nut")
 tolerance[mixerVesselAMI2DRotatingWall]=1e-9
+# Rotor/stator annular sector (periodic_sector.py): a rotational
+# cyclicPeriodicAMI between a 20-degree stator block and a rotor block
+# turned by 7 degrees, so the rotor face covers the stator face only with
+# its periodic images (OpenFOAM's image search: the side that moves, the
+# turn-back on no gain, the stored nTransforms). Laminar, swirl from the
+# rotor walls; the static case uses rotatingWallVelocity, the moving one
+# turns the rotor (solidBody) by 52 degrees over 20 steps, so that the
+# images and nTransforms change while it turns.
+sectorCase() {  # dst moving(0|1)
+    local c=$1 moving=$2 H='FoamFile { version 2.0; format ascii; class'
+    rm -rf "${c:?}"
+    python3 "$HERE/periodic_sector.py" "$c" 7 "$([ "$moving" = 1 ] && echo rotor || echo rotorBlock)"
+    mkdir -p "$c/0" "$c/constant"
+    cat > "$c/system/controlDict" <<EOF
+$H dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.2; deltaT 0.01;
+writeControl timeStep; writeInterval 10; writeFormat ascii; writePrecision 17; writeCompression off;
+timeFormat general; timePrecision 6; runTimeModifiable false;
+EOF
+    cat > "$c/system/fvSchemes" <<EOF
+$H dictionary; object fvSchemes; }
+ddtSchemes { default Euler; } gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; } interpolationSchemes { default linear; } snGradSchemes { default corrected; }
+EOF
+    cat > "$c/system/fvSolution" <<EOF
+$H dictionary; object fvSolution; }
+solvers
+{
+    "(p|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U(|Final)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 1000; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 1; }
+EOF
+    printf "%s\n" "$H dictionary; object transportProperties; }" "transportModel Newtonian;" "nu 0.01;" > "$c/constant/transportProperties"
+    echo "$H dictionary; object turbulenceProperties; } simulationType laminar;" > "$c/constant/turbulenceProperties"
+    local rw
+    if [ "$moving" = 1 ]; then
+        echo "$H dictionary; object dynamicMeshDict; } dynamicFvMesh dynamicMotionSolverFvMesh; motionSolverLibs (fvMotionSolvers); solver solidBody; solidBodyCoeffs { cellZone rotor; solidBodyMotionFunction rotatingMotion; rotatingMotionCoeffs { origin (0 0 0); axis (1 0 0); omega 4.5; } }" > "$c/constant/dynamicMeshDict"
+        rw="type movingWallVelocity; value uniform (0 0 0);"
+    else
+        echo "$H dictionary; object dynamicMeshDict; } dynamicFvMesh staticFvMesh;" > "$c/constant/dynamicMeshDict"
+        rw="type rotatingWallVelocity; origin (0 0 0); axis (1 0 0); omega 2; value uniform (0 0 0);"
+    fi
+    cat > "$c/0/U" <<EOF
+$H volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);
+boundaryField
+{
+    inlet { type fixedValue; value uniform (1 0 0); }
+    outlet { type zeroGradient; }
+    statorWalls { type noSlip; }
+    rotorWalls { $rw }
+    "cyc.*" { type cyclic; }
+    "ami.*" { type cyclicAMI; }
+}
+EOF
+    cat > "$c/0/p" <<EOF
+$H volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0]; internalField uniform 0;
+boundaryField
+{
+    inlet { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    ".*Walls" { type zeroGradient; }
+    "cyc.*" { type cyclic; }
+    "ami.*" { type cyclicAMI; }
+}
+EOF
+}
+sectorCase "$WORK/sectorPeriodicAMI" 0
+cases+=("sectorPeriodicAMI pimpleFoam velaPimple 0.2 U p phi")
+tolerance[sectorPeriodicAMI]=1e-9
+sectorCase "$WORK/sectorPeriodicAMIRotating" 1
+cases+=("sectorPeriodicAMIRotating pimpleFoam velaPimple 0.2 U p phi meshPhi")
+tolerance[sectorPeriodicAMIRotating]=1e-9
+# annularCombustorTurbine's mesh (rotational cyclicSlip sides, a
+# cyclicPeriodicAMI baffle pair), built without the snappyHexMesh surface
+# refinement and scaled to millimetres, as a laminar pimpleFoam case with
+# the turbine zone turning (solidBody). The split baffle shares its rim
+# points, so the stator cells on the rim shear as the zone turns, and one
+# face pyramid turns inside out after 34 steps (v1912 then counts it
+# negatively in the cell centre).
+c=$WORK/annularCombustorTurbine
+newCase "$TUT/combustion/XiDyMFoam/annularCombustorTurbine" "$c"
+sed -i 's/level (1 1);/level (0 0);/' "$c/system/snappyHexMeshDict"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 &&
+    createPatch -dict system/createPatchDict.cyclic -overwrite > log.createPatch.cyclic 2>&1 &&
+    snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && rm -rf 0 &&
+    createPatch -dict system/createPatchDict.ami -overwrite > log.createPatch.ami 2>&1 &&
+    transformPoints -scale '(0.0001 0.0001 0.0001)' > log.transformPoints 2>&1 &&
+    mergeOrSplitBaffles -split -overwrite > log.mergeOrSplitBaffles 2>&1) ||
+    { echo "annularCombustorTurbine: mesh generation failed"; exit 1; }
+rm -rf "$c"/0.orig "$c"/log.* "$c"/constant/{thermophysicalProperties*,combustionProperties,g,turbulenceProperties,dynamicMeshDict}
+mkdir -p "$c/0"
+H='FoamFile { version 2.0; format ascii; class'
+cat > "$c/system/controlDict" <<EOF
+$H dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 8e-05; deltaT 2e-06;
+writeControl timeStep; writeInterval 20; writeFormat ascii; writePrecision 17; writeCompression off;
+timeFormat general; timePrecision 6; runTimeModifiable false;
+EOF
+cat > "$c/system/fvSchemes" <<EOF
+$H dictionary; object fvSchemes; }
+ddtSchemes { default Euler; } gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss limitedLinearV 1; div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear limited corrected 0.33; } interpolationSchemes { default linear; }
+snGradSchemes { default limited corrected 0.33; }
+EOF
+cat > "$c/system/fvSolution" <<EOF
+$H dictionary; object fvSolution; }
+solvers
+{
+    "(p|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 2000; }
+    "U(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 1; momentumPredictor yes; }
+EOF
+printf "%s\n" "$H dictionary; object transportProperties; }" "transportModel Newtonian;" "nu 1e-5;" > "$c/constant/transportProperties"
+echo "$H dictionary; object turbulenceProperties; } simulationType laminar;" > "$c/constant/turbulenceProperties"
+echo "$H dictionary; object dynamicMeshDict; } dynamicFvMesh dynamicMotionSolverFvMesh; motionSolverLibs (fvMotionSolvers); solver solidBody; solidBodyCoeffs { cellZone rotating; solidBodyMotionFunction rotatingMotion; rotatingMotionCoeffs { origin (0 0 0); axis (1 0 0); omega 2500; } }" > "$c/constant/dynamicMeshDict"
+cat > "$c/0/U" <<EOF
+$H volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type fixedValue; value uniform (40 0 5); }
+    outlet { type zeroGradient; }
+    walls { type noSlip; }
+    "blade.*" { type movingWallVelocity; value uniform (0 0 0); }
+}
+EOF
+cat > "$c/0/p" <<EOF
+$H volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0]; internalField uniform 0;
+boundaryField
+{
+    #includeEtc "caseDicts/setConstraintTypes"
+    inlet { type zeroGradient; }
+    outlet { type fixedValue; value uniform 0; }
+    "(walls|blade.*)" { type zeroGradient; }
+}
+EOF
+cases+=("annularCombustorTurbine pimpleFoam velaPimple 8e-05 U p phi meshPhi")
+tolerance[annularCombustorTurbine]=1e-9
 # movingCone: a cone pushed through a wedge (axisymmetric) mesh, with the
 # points moved by velocityComponentLaplacian (directional diffusivity, the
 # cellMotionUx solve, inverse-distance point interpolation, the wedge point
