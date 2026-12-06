@@ -125,7 +125,11 @@ for spec in ${MORE_CASES:-}; do
       echo "damBreak_r$f inter" >> "$OUT/cases.txt.tmp" ;;
     tut)  # tut:<name>=<tutorial path>@<steps>: any v1912 tutorial run by the `vela` CLI (VelaCFD only),
           # fixed deltaT (the tutorial's initial one), <steps> steps from the start time, clean exit.
+          # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times
+          # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log).
       name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
+      setdt=""; ofapp=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      for o in "${topts[@]:1}"; do case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; esac; done
       c="$OUT/$name"
       [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
       cp -r "$TUT/$rel" "$c"; chmod -R u+w "$c"
@@ -133,6 +137,7 @@ for spec in ${MORE_CASES:-}; do
       [ -d "$c/0" ] || { [ -d "$c/0.orig" ] && cp -r "$c/0.orig" "$c/0"; }
       for o in "$c"/0/*.orig; do [ -e "$o" ] && [ ! -e "${o%.orig}" ] && cp "$o" "${o%.orig}"; done
       st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
+      [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
       dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
       fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
       common "$c" "$(awk -v s="$st" -v d="$dt" -v n="$n" 'BEGIN{printf "%.10g", s+n*d}')"
@@ -150,6 +155,13 @@ for spec in ${MORE_CASES:-}; do
         [ -f "$c/system/${u}Dict" ] || continue
         (cd "$c" && LD_PRELOAD="$SHIM" $u > log.$u 2>&1) || { echo "WARNING: $u failed for $name"; tail -5 "$c/log.$u"; }
       done
+      if [ -n "$ofapp" ]; then
+        echo "== OpenFOAM v1912 $ofapp (CPU, 1 core of the build runner) on $name"
+        rm -rf "/tmp/of-$name"; cp -r "$c" "/tmp/of-$name"
+        (cd "/tmp/of-$name" && LD_PRELOAD="$SHIM" timeout 1500 "$ofapp" > "log.$ofapp" 2>&1) || echo "$ofapp exit $?"
+        grep -E '^ExecutionTime' "/tmp/of-$name/log.$ofapp" | awk '{print NR, $3}' | tr '\n' ' '; echo
+        tail -15 "/tmp/of-$name/log.$ofapp"
+      fi
       echo "$name cli $((n + 2))" >> "$OUT/cases.txt.tmp" ;;
     mixerAMI)  # mixerAMI:N  pimpleFoam laminar mixerVesselAMI2D, m4 counts x N (N=6: 110,592 cells),
                # deltaT 1e-4, 20 steps, run by the vela CLI; OpenFOAM pimpleFoam (CPU) timed here too.
