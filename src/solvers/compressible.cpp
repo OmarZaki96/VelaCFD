@@ -1582,10 +1582,9 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
-    // fvcDdtPhiCoeff: computed on every face except those of patches where
-    // U fixes its value and cyclicAMI faces.
-    const Array<scalar> fixMask = ddtCorrBoundaryMask();
-    const scalar* fm = fixMask.data();
+    // fvcDdtPhiCoeff(rhoU0, ...): rhoU0 = rho0*U0 has calculated patches,
+    // which fix the value, so boundary faces get no correction; coupled
+    // faces do, except cyclicAMI ones.
     ensureDdtCorrGhostMask();
     const scalar* gmask = ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
     const label nPolyIn = mesh_->nPolyInternalFaces();
@@ -1596,7 +1595,7 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
             scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
             if (f >= nInt)
-                coeff *= fm[f - nInt];
+                coeff = 0;
             else if (gmask && f >= nPolyIn)
                 coeff *= gmask[f - nPolyIn];
             scalar corr;
