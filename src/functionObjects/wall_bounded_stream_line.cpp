@@ -164,8 +164,8 @@ void WallBoundedStreamLine::write() {
         w.p[1] = point(s.face, s.tri);
         w.p[2] = point(s.face, s.tri + 1);
         const Vec3 c = geo.cellCentres[sz(w.cell)];
-        const Vec3 a = mesh.points[sz(w.p[0])] - c, b = mesh.points[sz(w.p[1])] - c,
-                   d = mesh.points[sz(w.p[2])] - c, r = x - c;
+        const Vec3 a = mesh.points[sz(w.p[0])] - c, b = mesh.points[sz(w.p[1])] - c, d = mesh.points[sz(w.p[2])] - c,
+                   r = x - c;
         const double det = static_cast<double>(dot(a, cross(b, d)));
         const double l1 = static_cast<double>(dot(r, cross(b, d))) / det;
         const double l2 = static_cast<double>(dot(a, cross(r, d))) / det;
@@ -244,11 +244,11 @@ void WallBoundedStreamLine::write() {
     auto inward = [&](const Seat& s, label a, label b, const Vec3& d) {
         const Vec3 P = mesh.points[sz(a)], Q = mesh.points[sz(b)];
         Vec3 in = cross(triNormal(s), Q - P);
-        const Vec3 R = mesh.points[sz(point(s.face, 0) == a || point(s.face, 0) == b
-                                          ? (point(s.face, s.tri) == a || point(s.face, s.tri) == b
-                                                 ? point(s.face, s.tri + 1)
-                                                 : point(s.face, s.tri))
-                                          : point(s.face, 0))];
+        const Vec3 R =
+            mesh.points[sz(point(s.face, 0) == a || point(s.face, 0) == b
+                               ? (point(s.face, s.tri) == a || point(s.face, s.tri) == b ? point(s.face, s.tri + 1)
+                                                                                         : point(s.face, s.tri))
+                               : point(s.face, 0))];
         if (dot(in, R - P) < 0) in = -in;
         return static_cast<double>(dot(d, in / mag(in)));
     };
@@ -288,9 +288,9 @@ void WallBoundedStreamLine::write() {
             x = x + scalar(1e-8) * (mesh.points[sz(nudge)] - fc);
         }
         label life = lifeTime_;
-        label pending = 0;   // lifeTime units still to spend going round an edge
-        label hopsIn = 0;    // internal faces gone round at the last face edge
-        bool moved = true;   // moved since the last sample
+        label pending = 0;         // lifeTime units still to spend going round an edge
+        label hopsIn = 0;          // internal faces gone round at the last face edge
+        bool moved = true;         // moved since the last sample
         label inA = -1, inB = -1;  // the face edge the particle just came over
         Seat from;                 // and the face it came from
         while (life > 0) {

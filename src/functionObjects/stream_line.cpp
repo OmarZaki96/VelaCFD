@@ -410,8 +410,8 @@ void StreamLine::write() {
     }
     if (!parallel::master()) return;
     const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / "sets" / name_ / host_.timeName();
-    for (const std::string& f : writeTracks(dir, format_, axis_, host_.caseRef().control().writePrecision, sampled,
-                                            width, column, tracks)) {
+    for (const std::string& f :
+         writeTracks(dir, format_, axis_, host_.caseRef().control().writePrecision, sampled, width, column, tracks)) {
         if (log_) host_.log() << "    Writing data to \"" << f << "\"\n";
     }
     if (log_) host_.log() << "\n";

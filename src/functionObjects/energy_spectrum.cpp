@@ -89,7 +89,8 @@ EnergySpectrum::EnergySpectrum(Host& host, std::string name, const io::Dictionar
     bool ok = label(N_) * N_ * N_ == nC && N_ > 0;
     if (ok && (N_ & (N_ - 1)) != 0) {
         // v1912's FFT gives wrong spectra for other sizes.
-        io::refuse("functionObjects", dict.path() + ": energySpectrum on a " + std::to_string(N_) + "^3 mesh (only "
+        io::refuse("functionObjects", dict.path() + ": energySpectrum on a " + std::to_string(N_) +
+                                          "^3 mesh (only "
                                           "powers of two: OpenFOAM v1912's spectrum is wrong for other sizes)");
     }
     for (int d = 0; d < 3 && ok; ++d) ok = std::abs((hi[d] - lo[d]) - L_) <= 1e-9 * L_;
