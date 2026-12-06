@@ -38,8 +38,8 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 `vela` reads `application` from `system/controlDict` and runs the matching
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
 `pisoFoam` with `velaPimple`'s, `icoFoam` and `nonNewtonianIcoFoam` with
-their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPimpleFoam` and
-`rhoCentralFoam` with the compressible solvers
+their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPorousSimpleFoam`, `rhoPimpleFoam`,
+`sonicFoam` and `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `reactingFoam` and `rhoReactingFoam` with the
 multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` with the
 compressible two-phase solver

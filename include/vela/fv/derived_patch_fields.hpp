@@ -44,6 +44,108 @@ private:
     bool density_ = false;
 };
 
+// totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):
+//   T = T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2) where the flux enters
+//   (phi < 0), T = T0 elsewhere. Keywords: T0, gamma, U, phi, psi
+//   (defaults U, phi, thermo:psi).
+class TotalTemperaturePatchField : public MixedPatchField<scalar> {
+public:
+    TotalTemperaturePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<scalar> T0_;
+    std::string UName_, phiName_, psiName_;
+    scalar gamma_ = 1;
+};
+
+// partialSlip (vectors): value = valueFraction*refValue + (1 -
+// valueFraction)*(I - nn).U_P, a blend of a fixed value and slip; the
+// coefficients are those of OpenFOAM's transformFvPatchField with
+// snGradTransformDiag = valueFraction + (1 - valueFraction)*|n|.
+// Keywords: valueFraction (required), refValue (default 0).
+class PartialSlipPatchField : public PatchField<Vec3> {
+public:
+    PartialSlipPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec,
+                          std::string typeName = "partialSlip");
+    std::string type() const override { return typeName_; }
+    bool assignable() const override { return false; }
+    void evaluate(const Vec3* internal, Vec3* boundary) const override;
+    void valueInternalCoeffs(Vec3* out) const override;
+    void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    void gradientInternalCoeffs(Vec3* out) const override;
+    void gradientBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
+    Array<Vec3>& refValue() { return refValue_; }
+    Array<scalar>& valueFraction() { return valueFraction_; }
+
+protected:
+    std::string typeName_;
+    Array<Vec3> refValue_;
+    Array<scalar> valueFraction_;
+};
+
+// maxwellSlipU (rarefied gas walls, rhoCentralFoam): partialSlip with
+//   C1 = sqrt(psi pi/2) (2 - sigma)/sigma, nu = mu/rho,
+//   valueFraction = 1/(1 + deltaCoeffs C1 nu),
+//   refValue = Uwall - thermal creep 3 nu/(4 T) (I - nn).grad(T)
+//              - curvature C1/rho (I - nn).(n.tauMC).
+// Keywords: accommodationCoeff (sigma), Uwall, thermalCreep, curvature
+// (default on), T, rho, psi, mu, tauMC (defaults T, rho, thermo:psi,
+// thermo:mu, tauMC). Starts from the file's value, refValue and
+// valueFraction.
+class MaxwellSlipUPatchField : public PartialSlipPatchField {
+public:
+    MaxwellSlipUPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    std::string TName_, rhoName_, psiName_, muName_, tauMCName_;
+    scalar accommodationCoeff_ = 1;
+    Array<Vec3> Uwall_;
+    bool thermalCreep_ = true, curvature_ = true;
+    long long startIndex_ = 0;
+};
+
+// supersonicFreestream (velocity, sonicFoam/rhoCentralFoam far fields): a
+// mixed condition that turns the velocity by the Prandtl-Meyer angle for
+// the local pressure: outflow faces (p >= pInf) expand, inflow faces
+// compress, from the freestream state UInf, pInf, TInf and gamma (keywords
+// T, p, psi name the fields). Subsonic outflow faces become zero-gradient.
+class SupersonicFreestreamPatchField : public MixedPatchField<Vec3> {
+public:
+    SupersonicFreestreamPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    std::string TName_, pName_, psiName_;
+    Vec3 UInf_{};
+    scalar pInf_ = 0, TInf_ = 0, gamma_ = 0;
+};
+
+// smoluchowskiJumpT (rarefied gas walls, rhoCentralFoam): mixed with
+//   C2 = mu/rho sqrt(psi pi/2) 2 gamma/(Pr (gamma + 1)) (2 - sigma)/sigma,
+//   valueFraction = 1/(1 + deltaCoeffs C2), refValue = Twall, refGrad 0.
+// Pr is read from thermophysicalProperties mixture/transport. Keywords:
+// accommodationCoeff (sigma), Twall, gamma (default 1.4), U, rho, psi, mu.
+class SmoluchowskiJumpTPatchField : public MixedPatchField<scalar> {
+public:
+    SmoluchowskiJumpTPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool valueGiven_ = false;
+    std::string rhoName_, psiName_, muName_;
+    scalar accommodationCoeff_ = 1, gamma_ = 1.4, Pr_ = -1;
+    Array<scalar> Twall_;
+    long long startIndex_ = 0;
+};
+
 // constantAlphaContactAngle (two-phase VOF walls): a fixed-gradient
 // condition on the phase fraction whose gradient is set by the interface
 // calculation so that the interface meets the wall at theta0 (degrees). The
@@ -309,6 +411,35 @@ public:
 private:
     std::string UName_;
     bool supersonic_ = false;
+};
+
+// advective / waveTransmissive (OpenFOAM advectiveFvPatchField and
+// waveTransmissiveFvPatchField): non-reflecting outflow. The field is
+// advected out of the domain with the wave speed w = max(phi/|Sf|, 0)
+// (phi/(rho |Sf|) for a mass flux), plus the speed of sound sqrt(gamma/psi)
+// for waveTransmissive; the ddt scheme of the field sets the mixed
+// coefficients from the boundary values of the previous time steps, with an
+// optional relaxation towards fieldInf over the length lInf.
+template <class T>
+class AdvectivePatchField : public MixedPatchField<T> {
+public:
+    AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec, bool waveTransmissive);
+    bool initialValueFromFile() const override { return valueGiven_; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool wave_;
+    bool valueGiven_;
+    std::string fieldName_, phiName_ = "phi", rhoName_ = "rho", psiName_ = "thermo:psi";
+    scalar gamma_ = 0;
+    scalar lInf_ = -1;
+    T fieldInf_{};
+    // Boundary values of the field at the end of the last two time steps
+    // (OpenFOAM's field.oldTime() and oldTime().oldTime() on this patch),
+    // taken at the first update of each time step.
+    Array<T> old_, oldOld_;
+    long long snapshotIndex_ = -1;
+    long long startIndex_ = 0;  // time index when the field was read
 };
 
 // Turbulence inlet conditions (inletOutlet: the computed value where the

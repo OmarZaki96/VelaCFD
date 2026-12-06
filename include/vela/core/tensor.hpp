@@ -84,6 +84,19 @@ VELA_HD inline Tensor transform(const Tensor& R, const Tensor& T) {
     return out;
 }
 VELA_HD inline scalar tr(const Tensor& t) { return t.xx + t.yy + t.zz; }
+VELA_HD inline scalar det(const Tensor& t) {
+    return t.xx * t.yy * t.zz + t.xy * t.yz * t.zx + t.xz * t.yx * t.zy - t.xx * t.yz * t.zy - t.xy * t.yx * t.zz -
+           t.xz * t.yy * t.zx;
+}
+// Inverse by the adjugate over the determinant (the operation order of
+// OpenFOAM's inv, so that results agree to the last bit).
+VELA_HD inline Tensor inv(const Tensor& t) {
+    const scalar d = det(t);
+    return Tensor{t.yy * t.zz - t.zy * t.yz, t.xz * t.zy - t.xy * t.zz, t.xy * t.yz - t.xz * t.yy,
+                  t.zx * t.yz - t.yx * t.zz, t.xx * t.zz - t.xz * t.zx, t.yx * t.xz - t.xx * t.yz,
+                  t.yx * t.zy - t.yy * t.zx, t.xy * t.zx - t.xx * t.zy, t.xx * t.yy - t.yx * t.xy} /
+           d;
+}
 VELA_HD inline scalar magSqr(const Tensor& t) {
     scalar s = 0;
     for (int k = 0; k < 9; ++k) s += t[k] * t[k];

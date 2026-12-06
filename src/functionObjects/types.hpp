@@ -301,6 +301,7 @@ private:
 class FieldAverage : public FunctionObject {
 public:
     FieldAverage(Host& host, std::string name, const io::Dictionary& dict);
+    ~FieldAverage() override;
     std::string type() const override { return "fieldAverage"; }
     void execute() override;
     void write() override;
