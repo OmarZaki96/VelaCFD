@@ -162,10 +162,25 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
         }
     }
 
+    // referenceLevel: OpenFOAM adds it to the internal values and forces
+    // it onto every patch value (fixed values included) after reading, and
+    // does not write it back.
+    std::vector<double> refLevel;
+    if (d.found("referenceLevel")) {
+        TokenStream ts(d.lookupStream("referenceLevel"), ctx + ": referenceLevel");
+        bool uniform = true;
+        readFieldValue(ts, f.nComponents, uniform, refLevel);
+        ts.expectEnd();
+        if (refLevel.size() != static_cast<std::size_t>(f.nComponents))
+            throw ParseError(ctx + ": referenceLevel must be a single value");
+        for (std::size_t j = 0; j < f.internal.size(); ++j)
+            f.internal[j] += refLevel[j % static_cast<std::size_t>(f.nComponents)];
+    }
+
     f.boundaryField = d.subDict("boundaryField");
     for (const Entry* e : d.entries()) {
         const std::string& k = e->keyword();
-        if (k == "dimensions" || k == "internalField" || k == "boundaryField") continue;
+        if (k == "dimensions" || k == "internalField" || k == "boundaryField" || k == "referenceLevel") continue;
         if (e->isDict())
             f.extra.set(k, e->dict());
         else
@@ -203,6 +218,9 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
                 readFieldValue(ts, f.nComponents, p.valueUniform, p.value);
                 ts.expectEnd();
                 p.hasValue = true;
+                if (!refLevel.empty())
+                    for (std::size_t j = 0; j < p.value.size(); ++j)
+                        p.value[j] += refLevel[j % static_cast<std::size_t>(f.nComponents)];
                 // Fields on empty patches have no values ("nonuniform 0()").
                 if (patchSizes && i < patchSizes->size() && !p.valueUniform && p.type != "empty" &&
                     p.value.size() !=

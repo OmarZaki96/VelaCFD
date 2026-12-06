@@ -20,15 +20,17 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/drift_flux.hpp"
-#include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/solid_displacement.hpp"
+#include "vela/solvers/two_liquid_mixing.hpp"
+#include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 
 namespace {
@@ -42,6 +44,8 @@ enum class Kind {
     multiphaseInter,
     driftFlux,
     twoLiquidMixing,
+    twoPhaseEuler,
+    multiphaseEuler,
     simple,
     porousSimple,
     srfSimple,
@@ -114,6 +118,10 @@ const std::vector<Application> applications = {
      "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
     {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
+    {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
+    {"multiphaseEulerFoam", Kind::multiphaseEuler,
+     "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
@@ -245,6 +253,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str());
             case Kind::twoLiquidMixing:
                 return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
+            case Kind::twoPhaseEuler:
+                return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str());
+            case Kind::multiphaseEuler:
+                return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:

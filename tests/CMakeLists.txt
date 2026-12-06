@@ -28,6 +28,8 @@ vela_add_test(test_inter_condensating_evaporating solvers/test_inter_condensatin
 vela_add_test(test_multiphase_inter solvers/test_multiphase_inter.cpp)
 vela_add_test(test_drift_flux solvers/test_drift_flux.cpp)
 vela_add_test(test_two_liquid_mixing solvers/test_two_liquid_mixing.cpp)
+vela_add_test(test_two_phase_euler solvers/test_two_phase_euler.cpp)
+vela_add_test(test_multiphase_euler solvers/test_multiphase_euler.cpp)
 vela_add_test(test_buoyant solvers/test_buoyant.cpp)
 vela_add_test(test_rho_central solvers/test_rho_central.cpp)
 vela_add_test(test_moving_mesh solvers/test_moving_mesh.cpp)

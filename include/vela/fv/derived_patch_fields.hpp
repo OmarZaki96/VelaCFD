@@ -44,6 +44,21 @@ private:
     bool density_ = false;
 };
 
+// prghPressure (p_rgh solvers): the fixed value p_rgh = p - rho (g.Cf -
+// ghRef) for a given static pressure p (keyword p, uniform or per face),
+// with rho the patch values of the field named by `rho` (default rho) and
+// g, ghRef the solver's gravity.
+class PrghPressurePatchField : public MixedPatchField<scalar> {
+public:
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<scalar> p_;
+    std::string rhoName_;
+};
+
 // totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):
 //   T = T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2) where the flux enters
 //   (phi < 0), T = T0 elsewhere. Keywords: T0, gamma, U, phi, psi
@@ -256,6 +271,18 @@ private:
     scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
+// interstitialInletVelocity: the velocity of a phase entering through a
+// bed, U = inletVelocity / alpha, alpha the face value of the phase fraction
+// named by `alpha` (default alpha).
+class InterstitialInletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    InterstitialInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+    Array<Vec3> inletVelocity_;
+    std::string alphaName_ = "alpha";
+};
+
 // surfaceNormalFixedValue: U = refValue * n (outward normal, so negative
 // refValue is inflow), optionally times a ramp Function1 of time.
 class SurfaceNormalFixedValuePatchField : public MixedPatchField<Vec3> {
@@ -330,6 +357,19 @@ private:
     bool setAverage_ = false;
     T average_{};
     scalar area_ = 0;
+};
+
+// fluxCorrectedVelocity: zero gradient, with the normal component of the
+// face value replaced by the face flux (phi, a volumetric flux) over |Sf|:
+// U_b = U_P - n (n . U_P) + n phi_b/|Sf|. The matrix coefficients are those
+// of zero gradient.
+class FluxCorrectedVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    FluxCorrectedVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void evaluate(const Vec3* internal, Vec3* boundary) const override;
+
+private:
+    std::string phiName_;
 };
 
 // freestreamVelocity: mixed condition blending continuously from fixed value

@@ -46,6 +46,14 @@ public:
     void makeRelativeBoundary(Array<scalar>& phiB) const;
     // Zeroes the flux on every face of the zones (MRF.zeroFilter).
     void zeroFilter(surfaceScalarField& phi) const;
+    // Face flux of every face (internal, then boundary), relative to the
+    // rotating frames, and back (MRF.makeAbsolute: the rotating-wall faces
+    // get the frame flux added rather than their value restored).
+    void makeRelative(Array<scalar>& phi) const;
+    void makeAbsolute(surfaceScalarField& phi) const;
+    void makeAbsolute(Array<scalar>& phi) const;
+    // ddtU += Omega x U in the zone cells (MRF.addAcceleration(U, ddtU)).
+    void addAcceleration(const volVectorField& U, Array<Vec3>& ddtU) const;
 
     struct Zone;
 

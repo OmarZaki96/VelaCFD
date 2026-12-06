@@ -17,6 +17,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
+| `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
+| `vela` | `multiphaseEulerFoam` | any number of incompressible phases with their own velocities (Euler-Euler: drag, virtual mass, surface tension), PIMPLE; see [multiphase.md](multiphase.md#multiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
@@ -48,7 +50,11 @@ compressible two-phase solver
 `interPhaseChangeFoam` with the cavitation solver
 ([multiphase.md](multiphase.md#interphasechangefoam-cases)),
 `multiphaseInterFoam` with the N-phase solver
-([multiphase.md](multiphase.md#multiphaseinterfoam-cases)), the buoyant
+([multiphase.md](multiphase.md#multiphaseinterfoam-cases)),
+`twoPhaseEulerFoam` with the Euler-Euler two-phase solver
+([multiphase.md](multiphase.md#twophaseeulerfoam-cases)),
+`multiphaseEulerFoam` with the N-phase Euler-Euler solver
+([multiphase.md](multiphase.md#multiphaseeulerfoam-cases)), the buoyant
 and Boussinesq applications with the buoyant solvers
 ([heat-transfer.md](heat-transfer.md)), and `chtMultiRegionSimpleFoam` and
 `chtMultiRegionFoam` with the multi-region solvers

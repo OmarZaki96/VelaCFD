@@ -106,6 +106,16 @@ public:
     void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
     double turbulenceCmu() const { return turbulenceCmu_; }
 
+    // Gravity of the p_rgh solvers (constant/g and the reference level
+    // ghRef = g & (|g_i|/|g|) hRef), which prghPressure looks up.
+    void setGravity(const Vec3& g, double ghRef) {
+        g_ = g;
+        ghRef_ = ghRef;
+        hasGravity_ = true;
+    }
+    bool hasGravity() const { return hasGravity_; }
+    const Vec3& gravity() const { return g_; }
+    double ghRef() const { return ghRef_; }
     // The case's fvSchemes, for conditions that depend on a field's ddt
     // scheme (advective, waveTransmissive). Null until a solver sets it.
     void setSchemes(const FvSchemes* s) { schemes_ = s; }
@@ -136,6 +146,9 @@ private:
     const io::Dictionary* thermoDict_ = nullptr;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
+    Vec3 g_{};
+    double ghRef_ = 0;
+    bool hasGravity_ = false;
     const FvSchemes* schemes_ = nullptr;
     std::set<std::string> massFluxes_;
     long long timeIndex_ = 0;
