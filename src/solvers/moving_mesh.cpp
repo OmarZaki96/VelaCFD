@@ -61,15 +61,34 @@ void IncompressibleSolver::createMeshMotion(double t0) {
 }
 
 void IncompressibleSolver::setupMeshMotion() {
-    if (!motion_) return;
+    if (!meshDynamic()) return;
     if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
-    if (turbulence_ && !turbulence_->supportsMeshMotion()) {
-        io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+    if (motion_) {
+        if (turbulence_ && !turbulence_->supportsMeshMotion()) {
+            io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+        }
+        if (motion_->multi()) {
+            std::string d = motion_->solver() + " (";
+            for (const auto& part : motion_->parts()) {
+                partMotions_.push_back(
+                    part->solidBody()
+                        ? nullptr
+                        : LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *part));
+                if (&part != &motion_->parts().front()) d += "; ";
+                d += partMotions_.back() ? partMotions_.back()->description() + " on " +
+                                               std::to_string(part->zonePoints().size()) + " points"
+                                         : part->description();
+            }
+            log_ << "Mesh motion: " << d << ")\n\n";
+        } else {
+            if (!motion_->solidBody()) {
+                laplacianMotion_ =
+                    LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
+            }
+            log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
+                 << "\n\n";
+        }
     }
-    if (!motion_->solidBody()) {
-        laplacianMotion_ = LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
-    }
-    log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description()) << "\n\n";
     meshPhi_ = Array<scalar>(ctx_->nFaces());
     {
         scalar* m = meshPhi_.data();
@@ -114,10 +133,23 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
     }
-    if (laplacianMotion_) {
-        MotionSolveServices services;
-        services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
-        services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    MotionSolveServices services;
+    services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
+    services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    if (motion_->multi()) {
+        // Each part moves its zone's points, in order, all from the mesh at
+        // its current points.
+        std::vector<Vec3> p = movedMesh_->points;
+        for (std::size_t k = 0; k < partMotions_.size(); ++k) {
+            const fv::MeshMotion& part = *motion_->parts()[k];
+            const std::vector<Vec3> q =
+                partMotions_[k]
+                    ? partMotions_[k]->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services)
+                    : part.points(time_->value());
+            for (const label i : part.zonePoints()) p[static_cast<std::size_t>(i)] = q[static_cast<std::size_t>(i)];
+        }
+        movedMesh_->points = std::move(p);
+    } else if (laplacianMotion_) {
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
     } else {
@@ -247,16 +279,21 @@ void IncompressibleSolver::correctPhiAfterMotion() {
 }
 
 void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
-    if (!meshMoving()) return;
-    fv::surfaceScalarField mp(*ctx_, "meshPhi");
-    mp.values() = meshPhi_.clone();
-    data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    if (!meshDynamic()) return;
+    if (meshMoving()) {
+        fv::surfaceScalarField mp(*ctx_, "meshPhi");
+        mp.values() = meshPhi_.clone();
+        data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    }
     if (momentumUf_)
         data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
     else
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+    for (const auto& lm : partMotions_)
+        if (lm)
+            for (auto& d : lm->writeData()) data.push_back(std::move(d));
 }
 
 void IncompressibleSolver::writeMovedPoints() const {

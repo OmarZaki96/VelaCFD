@@ -384,7 +384,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
                 const fv::PatchField<scalar>& pf = alphat_->patchField(i);
                 for (label j = 0; j < pf.size(); ++j) wallPrt[static_cast<std::size_t>(pf.boundaryStart() + j)] = prtw;
             } else if (pd.type == "compressible::alphatJayatillekeWallFunction") {
-                if (ctx.patches()[i].type != "wall")
+                if (!isWallPatchType(ctx.patches()[i].type))
                     throw std::runtime_error("alphat patch " + ctx.patches()[i].name +
                                              ": compressible::alphatJayatillekeWallFunction needs a patch of type "
                                              "wall, not " +
@@ -408,8 +408,10 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
         updateAlphat();
     }
     baffles_ = ThermalBaffles1D::New(ctx, case_, *thermo_, log_);
+    baffleRegion_ = ThermalBaffleRegion::New(ctx, case_, *polyMesh_, *thermo_, transient_, startTimeName_, log_);
     if (meshMoving()) {
-        if (baffles_) io::refuse("dynamicMesh", "thermal baffles on a moving mesh are not supported yet");
+        if (baffles_ || baffleRegion_)
+            io::refuse("dynamicMesh", "thermal baffles on a moving mesh are not supported yet");
         setupMeshMotionRho();
     }
     // Read now so that the unread-keyword scan sees them.
@@ -703,6 +705,9 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces();
     const FvMeshView m = ctx.mesh().view();
     if (baffles_) baffles_->update(alphat_.get());
+    if (baffleRegion_)
+        baffleRegion_->evolve(alphat_.get(), time_->deltaT(), time_->timeIndex(),
+                              std::max(1, case_.control().writePrecision));
     if (beforeEnergy_) beforeEnergy_();
     thermo_->updateEnergyBoundaries();
     fv::volScalarField& he = thermo_->he();
@@ -2056,6 +2061,7 @@ void CompressibleSolver::writeFieldsRho() {
     for (const auto& f : data) ptrs.push_back(&f);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     writeMovedPoints();
+    if (baffleRegion_) baffleRegion_->write(time_->value(), time_->timeIndex(), time_->deltaT());
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();

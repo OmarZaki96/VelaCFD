@@ -280,6 +280,8 @@ protected:
     std::function<void()> beforeEnergy_;
     // thermalBaffle1D patches of T (null when there are none).
     std::unique_ptr<ThermalBaffles1D> baffles_;
+    // The thermalBaffle region model on T (null when there is none).
+    std::unique_ptr<ThermalBaffleRegion> baffleRegion_;
     scalar Prt_ = 1;
     Array<scalar> alphatWallPrt_;
     // compressible::alphatJayatillekeWallFunction patches and their

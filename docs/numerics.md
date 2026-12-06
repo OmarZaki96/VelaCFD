@@ -69,8 +69,9 @@ the solver through `MixedPatchField::refGrad()`), `empty`, `symmetryPlane`,
 `symmetry`, `slip`, `wedge`, `cyclic`, `cyclicAMI`, `cyclicACMI` and `cyclicPeriodicAMI` (translational or rotational, see
 [architecture.md](architecture.md#coupled-patches-velameshcouplinghpp)), and the
 wall functions of the turbulence models, and `processor` in decomposed runs
-([parallel.md](parallel.md)). Other coupled types
-(`cyclicSlip`, ...) are refused by name.
+([parallel.md](parallel.md)). `cyclicSlip` is read as `cyclic` (it differs
+only for point motion, which Vela's motion solvers do not use on it). Other
+coupled types (`cyclicRepeatAMI`, ...) are refused by name.
 
 Derived conditions (`derived_patch_fields.cpp`), each checked against
 OpenFOAM v1912 unless noted:

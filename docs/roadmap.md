@@ -90,7 +90,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
   oscillatingInletACMI2D tutorial with a static mesh, laminar and
   k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
-  oscillatingInletPeriodicAMI2D with the inlet block offset).
+  oscillatingInletPeriodicAMI2D with the inlet block offset; rotational
+  period, validated on a sliding rotor/stator sector and on
+  annularCombustorTurbine's mesh).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras

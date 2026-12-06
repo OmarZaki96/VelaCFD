@@ -51,6 +51,8 @@ set(VELA_HOST_SOURCES
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
+  src/mesh/hex_refinement.cpp
+  src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
   src/io/lexer.cpp
   src/io/values.cpp
@@ -100,6 +102,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
@@ -133,10 +136,13 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/srf.cpp
+  src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp
+  src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
@@ -155,6 +161,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/thermo/chemistry.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp

@@ -262,6 +262,9 @@ struct ThermoSettings {
 // name, constant/thermophysicalProperties.<phase>); refuses (named refusal)
 // model combinations that are not implemented.
 ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase = "");
+// The same from a dictionary holding thermoType and mixture (and the
+// optional dpdt/updateT); `source` names it in messages.
+ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& source, const io::Case* c = nullptr);
 
 // Name of the energy variable: "h" or "e".
 inline std::string energyName(const ThermoProperties& p) {

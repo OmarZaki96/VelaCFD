@@ -2,14 +2,23 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/solvers/thermal_baffle.hpp"
 
+#include <cmath>
+#include <cstdio>
 #include <limits>
+#include <map>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
+#include "vela/fv/fv_dicts.hpp"
+#include "vela/fv/fv_matrix.hpp"
+#include "vela/fv/fvm.hpp"
 #include "vela/fv/patch_fields.hpp"
+#include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/linalg/solver.hpp"
 #include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
 
 namespace vela::solvers {
 
@@ -198,6 +207,465 @@ void ThermalBaffles1D::update(const fv::volScalarField* alphat) {
                          s.nbrFace.data(), s.KDs.data(), s.halfQs.data(), mp.refValue().data(), mp.refGrad().data(),
                          mp.valueFraction().data());
     }
+}
+
+// ===================================================== thermalBaffle region
+
+namespace {
+
+// The coupled condition on one side of the region/fluid interface:
+// refValue = the other side's face-cell temperature, refGradient = 0,
+// valueFraction = KDnbr/(KDnbr + KDown), KD = kappa*deltaCoeffs with the
+// fluid's kappa + Cp alphat. `own` is the side being set.
+void baffleRegionCouplingKernel(label n, label start, const FvMeshView own, const FvMeshView nbr,
+                                thermo::ThermoProperties tpOwn, thermo::ThermoProperties tpNbr, const scalar* pOwnB,
+                                const scalar* TOwnB, const scalar* alphatOwnB, const scalar* pNbrB, const scalar* TNbrB,
+                                const scalar* alphatNbrB, const scalar* TNbrC, const label* nbrFace, scalar* refValue,
+                                scalar* refGrad, scalar* valueFraction) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            const label b = f - own.nInternalFaces;
+            const label g = nbrFace[k];
+            const label gb = g - nbr.nInternalFaces;
+            scalar kOwn = tpOwn.kappa(pOwnB[b], TOwnB[b]);
+            if (alphatOwnB) kOwn += tpOwn.Cp(pOwnB[b], TOwnB[b]) * alphatOwnB[b];
+            scalar kNbr = tpNbr.kappa(pNbrB[gb], TNbrB[gb]);
+            if (alphatNbrB) kNbr += tpNbr.Cp(pNbrB[gb], TNbrB[gb]) * alphatNbrB[gb];
+            const scalar KD = kOwn * own.deltaCoeffs[f];
+            const scalar KDn = kNbr * nbr.deltaCoeffs[g];
+            refValue[k] = TNbrC[nbr.owner[g]];
+            refGrad[k] = scalar(0);
+            valueFraction[k] = KDn / (KDn + KD);
+        });
+}
+
+// ddt(rho, h), Euler: rho V/dt on the diagonal, rho V h0/dt in the source.
+void baffleDdtKernel(const FvMeshView m, scalar rDt, const scalar* rho, const scalar* h0, scalar* diag, scalar* src) {
+    parallel_for(
+        m.nCells, VELA_LAMBDA(label c) {
+            const scalar a = rDt * rho[c] * m.V[c];
+            diag[c] += a;
+            src[c] += a * h0[c];
+        });
+}
+
+// The heat source Q [W/m^3] on the right-hand side.
+void baffleSourceKernel(const FvMeshView m, const scalar* Q, scalar* src) {
+    parallel_for(m.nCells, VELA_LAMBDA(label c) { src[c] += Q[c] * m.V[c]; });
+}
+
+// The region mesh made by OpenFOAM's linearNormal extrusion of the master
+// patch (as v1912's extrudePatchMesh, cell for cell and face for face):
+// the patch's points (in order of first use by its faces), then each
+// point's layers; cells column by column (face i, layer l: i*nLayers + l);
+// internal faces in upper-triangular order; patches bottom (the patch
+// faces reversed), top (the last layer) and side (the patch's boundary
+// edges, each through all layers).
+PolyMesh extrudeBaffleMesh(const PolyMesh& fm, const Patch& master, label nLayers, scalar thickness) {
+    std::map<label, label> local;
+    std::vector<label> meshPoint;
+    std::vector<std::vector<label>> base(static_cast<std::size_t>(master.size));
+    for (label i = 0; i < master.size; ++i) {
+        const label f = master.start + i;
+        const label* v = fm.face(f);
+        for (label j = 0; j < fm.faceSize(f); ++j) {
+            auto it = local.find(v[j]);
+            if (it == local.end()) {
+                it = local.emplace(v[j], static_cast<label>(meshPoint.size())).first;
+                meshPoint.push_back(v[j]);
+            }
+            base[static_cast<std::size_t>(i)].push_back(it->second);
+        }
+    }
+    const label nb = static_cast<label>(meshPoint.size());
+    // Point normals: the normalised sum of the unit normals of the faces
+    // using the point (outward of the fluid at the master patch).
+    std::vector<Vec3> pn(static_cast<std::size_t>(nb), Vec3{});
+    for (label i = 0; i < master.size; ++i) {
+        const auto& f = base[static_cast<std::size_t>(i)];
+        Vec3 c{}, a{};
+        for (label v : f) c = c + fm.points[static_cast<std::size_t>(meshPoint[static_cast<std::size_t>(v)])];
+        c = c / static_cast<scalar>(f.size());
+        for (std::size_t j = 0; j < f.size(); ++j) {
+            const Vec3& p0 = fm.points[static_cast<std::size_t>(meshPoint[static_cast<std::size_t>(f[j])])];
+            const Vec3& p1 =
+                fm.points[static_cast<std::size_t>(meshPoint[static_cast<std::size_t>(f[(j + 1) % f.size()])])];
+            a = a + cross(p0 - c, p1 - c);
+        }
+        const Vec3 nf = a / mag(a);
+        for (label v : f) pn[static_cast<std::size_t>(v)] = pn[static_cast<std::size_t>(v)] + nf;
+    }
+    PolyMesh m;
+    m.points.resize(static_cast<std::size_t>(nb * (nLayers + 1)));
+    const auto P = [&](label p, label l) { return l == 0 ? p : nb + p * nLayers + (l - 1); };
+    for (label p = 0; p < nb; ++p) {
+        const Vec3 x0 = fm.points[static_cast<std::size_t>(meshPoint[static_cast<std::size_t>(p)])];
+        const Vec3 n = pn[static_cast<std::size_t>(p)] / mag(pn[static_cast<std::size_t>(p)]);
+        m.points[static_cast<std::size_t>(p)] = x0;
+        for (label l = 1; l <= nLayers; ++l)
+            m.points[static_cast<std::size_t>(P(p, l))] =
+                x0 + (thickness * static_cast<scalar>(l) / static_cast<scalar>(nLayers)) * n;
+    }
+    // Edges of the patch and the faces using them.
+    std::map<std::pair<label, label>, std::vector<label>> edgeFaces;
+    for (label i = 0; i < master.size; ++i) {
+        const auto& f = base[static_cast<std::size_t>(i)];
+        for (std::size_t j = 0; j < f.size(); ++j) {
+            const label a = f[j], b = f[(j + 1) % f.size()];
+            edgeFaces[{std::min(a, b), std::max(a, b)}].push_back(i);
+        }
+    }
+    m.faceOffsets.push_back(0);
+    const auto addFace = [&](const std::vector<label>& v, label own, label nei) {
+        m.faceVertices.insert(m.faceVertices.end(), v.begin(), v.end());
+        m.faceOffsets.push_back(static_cast<label>(m.faceVertices.size()));
+        m.owner.push_back(own);
+        if (nei >= 0) m.neighbour.push_back(nei);
+    };
+    for (label i = 0; i < master.size; ++i) {
+        const auto& f = base[static_cast<std::size_t>(i)];
+        for (label l = 0; l < nLayers; ++l) {
+            const label c = i * nLayers + l;
+            std::vector<std::pair<label, std::vector<label>>> faces;
+            if (l + 1 < nLayers) {
+                std::vector<label> v;
+                for (label p : f) v.push_back(P(p, l + 1));
+                faces.emplace_back(c + 1, v);
+            }
+            for (std::size_t j = 0; j < f.size(); ++j) {
+                const label a = f[j], b = f[(j + 1) % f.size()];
+                const auto& ef = edgeFaces[{std::min(a, b), std::max(a, b)}];
+                if (ef.size() != 2) continue;
+                const label other = ef[0] == i ? ef[1] : ef[0];
+                if (other <= i) continue;
+                faces.emplace_back(other * nLayers + l, std::vector<label>{P(a, l), P(b, l), P(b, l + 1), P(a, l + 1)});
+            }
+            std::stable_sort(faces.begin(), faces.end(),
+                             [](const auto& x, const auto& y) { return x.first < y.first; });
+            for (const auto& [nei, v] : faces) addFace(v, c, nei);
+        }
+    }
+    const auto addPatch = [&](const std::string& name, const std::string& type, label start) {
+        Patch p;
+        p.name = name;
+        p.type = type;
+        p.start = start;
+        p.size = m.nFaces() - start;
+        m.patches.push_back(p);
+    };
+    label start = m.nFaces();
+    for (label i = 0; i < master.size; ++i) {
+        const auto& f = base[static_cast<std::size_t>(i)];
+        std::vector<label> v{f[0]};
+        for (std::size_t j = f.size() - 1; j >= 1; --j) v.push_back(f[j]);
+        addFace(v, i * nLayers, -1);
+    }
+    addPatch("bottom", "mappedWall", start);
+    start = m.nFaces();
+    for (label i = 0; i < master.size; ++i) {
+        std::vector<label> v;
+        for (label p : base[static_cast<std::size_t>(i)]) v.push_back(P(p, nLayers));
+        addFace(v, i * nLayers + nLayers - 1, -1);
+    }
+    addPatch("top", "mappedWall", start);
+    start = m.nFaces();
+    for (label i = 0; i < master.size; ++i) {
+        const auto& f = base[static_cast<std::size_t>(i)];
+        for (std::size_t j = 0; j < f.size(); ++j) {
+            const label a = f[j], b = f[(j + 1) % f.size()];
+            if (edgeFaces[{std::min(a, b), std::max(a, b)}].size() != 1) continue;
+            for (label l = 0; l < nLayers; ++l)
+                addFace({P(a, l), P(b, l), P(b, l + 1), P(a, l + 1)}, i * nLayers + l, -1);
+        }
+    }
+    addPatch("side", "patch", start);
+    m.nCells = master.size * nLayers;
+    return m;
+}
+
+// Face k of patch `a` (of mesh ma) -> global index of the face of patch b
+// (of mesh mb) with the nearest centre.
+std::vector<label> nearestFaces(const std::vector<Vec3>& Ca, const Patch& a, const std::vector<Vec3>& Cb,
+                                const Patch& b) {
+    std::vector<label> out(static_cast<std::size_t>(a.size), -1);
+    for (label k = 0; k < a.size; ++k) {
+        const Vec3 x = Ca[static_cast<std::size_t>(a.start + k)];
+        scalar best = std::numeric_limits<scalar>::max();
+        for (label j = 0; j < b.size; ++j) {
+            const scalar d = magSqr(Cb[static_cast<std::size_t>(b.start + j)] - x);
+            if (d < best) {
+                best = d;
+                out[static_cast<std::size_t>(k)] = b.start + j;
+            }
+        }
+    }
+    return out;
+}
+
+}  // namespace
+
+struct ThermalBaffleRegion::Impl {
+    const fv::FvContext& ctx;
+    thermo::FluidThermo& thermo;
+    std::ostream& log;
+    bool transient = false;
+    std::string region;
+    std::unique_ptr<io::Case> rc;
+    std::unique_ptr<FvMesh> rmesh;
+    std::unique_ptr<fv::FvContext> rctx;
+    io::FieldData pdata;
+    std::unique_ptr<fv::volScalarField> rp;
+    std::unique_ptr<thermo::FluidThermo> rth;
+    std::unique_ptr<fv::volScalarField> Q, rho;
+    std::unique_ptr<fv::FvSchemes> schemes;
+    std::unique_ptr<linalg::LinearSolver> solver;
+    label nNonOrthCorr = 0;
+    label master = -1, slave = -1, bottom = -1, top = -1;
+    Array<label> bottomNbr, topNbr, masterNbr, slaveNbr;  // global faces of the other mesh
+    Array<scalar> h0;
+    long long lastIndex = std::numeric_limits<long long>::min();
+
+    Impl(const fv::FvContext& c, thermo::FluidThermo& t, std::ostream& l) : ctx(c), thermo(t), log(l) {}
+};
+
+std::unique_ptr<ThermalBaffleRegion> ThermalBaffleRegion::New(const fv::FvContext& ctx, const io::Case& c,
+                                                              const PolyMesh& mesh, thermo::FluidThermo& thermo,
+                                                              bool transient, const std::string& startTime,
+                                                              std::ostream& log) {
+    const fv::volScalarField& T = thermo.T();
+    for (label i = 0; i < T.nPatches(); ++i)
+        if (isBaffleType(T.patchField(i).type()))
+            return std::make_unique<ThermalBaffleRegion>(ctx, c, mesh, thermo, transient, startTime, log);
+    return nullptr;
+}
+
+ThermalBaffleRegion::~ThermalBaffleRegion() = default;
+
+ThermalBaffleRegion::ThermalBaffleRegion(const fv::FvContext& ctx, const io::Case& c, const PolyMesh& fm,
+                                         thermo::FluidThermo& thermo, bool transient, const std::string& startTime,
+                                         std::ostream& log)
+    : impl_(std::make_unique<Impl>(ctx, thermo, log)) {
+    Impl& im = *impl_;
+    im.transient = transient;
+    if (parallel::active())
+        io::refuse("parallel", "T: the thermalBaffle region model is not supported in decomposed runs yet");
+    const fv::volScalarField& T = thermo.T();
+    const io::FieldData& Td = thermo.Tdata();
+    const auto& patches = ctx.patches();
+    const auto& extras = c.meshExtras().patches;
+    std::vector<label> baffles;
+    for (label i = 0; i < T.nPatches(); ++i) {
+        if (!isBaffleType(T.patchField(i).type())) continue;
+        baffles.push_back(i);
+        const io::Dictionary& d = Td.patches[static_cast<std::size_t>(i)].dict;
+        markAllUsed(d);
+        if (d.found("region")) {
+            if (im.master >= 0)
+                io::refuse("thermalBaffle", "T: more than one thermalBaffle region (patches " +
+                                                patches[static_cast<std::size_t>(im.master)].name + " and " +
+                                                patches[static_cast<std::size_t>(i)].name + ")");
+            im.master = i;
+        }
+    }
+    if (im.master < 0)
+        throw std::runtime_error(
+            "T: compressible::thermalBaffle patches but none gives the region (region, "
+            "extrudeModel and the solid on the master side)");
+    if (baffles.size() != 2)
+        io::refuse("thermalBaffle", "T: " + std::to_string(baffles.size()) +
+                                        " compressible::thermalBaffle patches (one master/slave pair is supported)");
+    im.slave = baffles[0] == im.master ? baffles[1] : baffles[0];
+    const Patch& mp = patches[static_cast<std::size_t>(im.master)];
+    const Patch& sp = patches[static_cast<std::size_t>(im.slave)];
+    const io::Dictionary& md = Td.patches[static_cast<std::size_t>(im.master)].dict;
+    const std::string where = "T, patch " + mp.name + ": ";
+    im.region = md.get<std::string>("region");
+    if (!md.getOrDefault<bool>("active", true))
+        io::refuse("thermalBaffle", where + "active false (an inactive thermalBaffle) is not supported");
+    for (const auto& [k, v] : std::vector<std::pair<const char*, const char*>>{{"qr", "none"}, {"qrNbr", "none"}}) {
+        const std::string q = md.getOrDefault<std::string>(k, v);
+        if (q != "none")
+            io::refuse("thermalBaffle", where + k + " " + q + " (radiation on the baffle) is not supported");
+    }
+    if (md.getOrDefault<bool>("thermalInertia", false))
+        io::refuse("thermalBaffle", where + "thermalInertia true is not supported");
+    if (md.found("thicknessLayers")) {
+        std::vector<double> layers;
+        try {
+            layers = md.get<std::vector<double>>("thicknessLayers");
+        } catch (const std::exception&) {
+            layers.assign(1, 0.0);
+        }
+        if (!layers.empty())
+            io::refuse("thermalBaffle", where + "thicknessLayers (contact resistance) is not supported");
+    }
+    if (md.getOrDefault<bool>("oneD", false))
+        io::refuse("thermalBaffle", where + "oneD true (use thermalBaffle1D) is not supported");
+    const std::string kMethod = md.getOrDefault<std::string>("kappaMethod", "fluidThermo");
+    if (kMethod != "fluidThermo")
+        io::refuse("thermalBaffle", where + "kappaMethod " + kMethod + " on the fluid side (fluidThermo is supported)");
+
+    // The region mesh: read, or extruded from the master patch and written
+    // (as OpenFOAM does on the first run).
+    const std::string rdir = io::polyMeshDir(c.dir(), im.region);
+    if (!io::fileExists(rdir + "/faces")) {
+        const std::string em = md.get<std::string>("extrudeModel");
+        if (em != "linearNormal")
+            io::refuse("thermalBaffle", where + "extrudeModel " + em + " (linearNormal is supported)");
+        const label nLayers = md.get<label>("nLayers");
+        if (md.getOrDefault<double>("expansionRatio", 1.0) != 1.0)
+            io::refuse("thermalBaffle", where + "expansionRatio other than 1 is not supported");
+        if (md.getOrDefault<bool>("columnCells", false))
+            io::refuse("thermalBaffle", where + "columnCells true is not supported");
+        const scalar thickness = static_cast<scalar>(md.subDict("linearNormalCoeffs").get<double>("thickness"));
+        if (nLayers < 1 || !(thickness > 0)) throw std::runtime_error(where + "nLayers and thickness must be positive");
+        log << "Creating the mesh of region " << im.region << " (" << nLayers << " layers, thickness " << thickness
+            << ")\n";
+        PolyMesh rm = extrudeBaffleMesh(fm, mp, nLayers, thickness);
+        io::MeshExtras ex;
+        const auto group = [&](label patch) {
+            const io::Dictionary& d = extras[static_cast<std::size_t>(patch)].dict;
+            return d.getOrDefault<std::string>("coupleGroup", "");
+        };
+        for (const Patch& p : rm.patches) {
+            io::PatchInfo info;
+            info.name = p.name;
+            info.type = p.type;
+            if (p.type == "mappedWall") {
+                const std::string g = group(p.name == "bottom" ? im.master : im.slave);
+                info.groups = {g, "wall", "mappedPatch"};
+                info.dict.setText("inGroups", "List<word> 3(" + g + " wall mappedPatch)");
+                info.dict.setText("sampleMode", "nearestPatchFace");
+                info.dict.setText("coupleGroup", g);
+            }
+            ex.patches.push_back(std::move(info));
+        }
+        io::writePolyMesh(rm, rdir, io::WriteOptions{}, &ex);
+    }
+    im.rc = std::make_unique<io::Case>(c.dir(), im.region);
+    const PolyMesh& rpm = im.rc->readMesh();
+    for (std::size_t i = 0; i < rpm.patches.size(); ++i) {
+        if (rpm.patches[i].name == "bottom") im.bottom = static_cast<label>(i);
+        if (rpm.patches[i].name == "top") im.top = static_cast<label>(i);
+    }
+    if (im.bottom < 0 || im.top < 0)
+        throw std::runtime_error("region " + im.region + ": the baffle mesh needs patches bottom and top");
+    im.rmesh = std::make_unique<FvMesh>(rpm);
+    im.rctx = std::make_unique<fv::FvContext>(*im.rmesh);
+    im.rctx->registry().setTime(ctx.registry().time());
+    im.schemes = std::make_unique<fv::FvSchemes>(im.rc->fvSchemes());
+    im.pdata = im.rc->readField("p", startTime);
+    im.rp = std::make_unique<fv::volScalarField>(makeVolField<scalar>(*im.rctx, im.pdata));
+    thermo::ThermoSettings ts = thermo::parseThermoSettings(md, where.substr(0, where.size() - 2));
+    if (ts.type != "heSolidThermo")
+        io::refuse("thermalBaffle", where + "thermoType " + ts.type + " (heSolidThermo is supported)");
+    if (ts.anisotropic) io::refuse("thermalBaffle", where + "constAnIso baffles are not supported");
+    if (const io::Dictionary* rd = md.findDict("radiation")) {
+        const std::string rm = rd->getOrDefault<std::string>("radiationModel", "none");
+        if (rm != "none" && rm != "opaqueSolid")
+            io::refuse("thermalBaffle", where + "radiation " + rm + " in the baffle (none or opaqueSolid)");
+    }
+    im.rth = std::make_unique<thermo::FluidThermo>(*im.rctx, std::move(ts), im.rc->readField("T", startTime), *im.rp);
+    fv::volScalarField& rT = im.rth->T();
+    for (label i = 0; i < rT.nPatches(); ++i) {
+        const std::string t = rT.patchField(i).type();
+        if ((i == im.bottom || i == im.top) != isBaffleType(t))
+            throw std::runtime_error("region " + im.region + ", T, patch " +
+                                     rpm.patches[static_cast<std::size_t>(i)].name + ": " + t +
+                                     " (bottom and top must be compressible::thermalBaffle)");
+        if (isBaffleType(t)) {
+            const io::Dictionary& d = im.rth->Tdata().patches[static_cast<std::size_t>(i)].dict;
+            const std::string km = d.getOrDefault<std::string>("kappaMethod", "solidThermo");
+            if (km != "solidThermo")
+                io::refuse("thermalBaffle", "region " + im.region + ", T: kappaMethod " + km +
+                                                " (solidThermo is supported in the baffle)");
+            markAllUsed(d);
+        }
+    }
+    im.Q = std::make_unique<fv::volScalarField>(im.rc->hasField("Q", startTime)
+                                                    ? makeVolField<scalar>(*im.rctx, im.rc->readField("Q", startTime))
+                                                    : fv::volScalarField(*im.rctx, "Q", scalar(0), "calculated"));
+    im.rho = std::make_unique<fv::volScalarField>(*im.rctx, "rho", scalar(0), "calculated");
+    im.solver = linalg::makeSolver(fv::solverControls(io::solverDict(im.rc->fvSolution(), "h")));
+    im.nNonOrthCorr = im.rc->fvSolution().getOrDefault<label>("nNonOrthCorr", 0);
+    if (transient) {
+        if (im.schemes->ddt("ddt(rho,h)").kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes", "region " + im.region + ": only the Euler time scheme is supported");
+    }
+
+    // Face pairs (nearestPatchFace): bottom <-> master side, top <-> slave.
+    const auto& Cf = ctx.mesh().hostGeometry().faceCentres;
+    const auto& Cr = im.rmesh->hostGeometry().faceCentres;
+    const Patch& rb = rpm.patches[static_cast<std::size_t>(im.bottom)];
+    const Patch& rt = rpm.patches[static_cast<std::size_t>(im.top)];
+    im.bottomNbr.assign(nearestFaces(Cr, rb, Cf, mp));
+    im.topNbr.assign(nearestFaces(Cr, rt, Cf, sp));
+    im.masterNbr.assign(nearestFaces(Cf, mp, Cr, rb));
+    im.slaveNbr.assign(nearestFaces(Cf, sp, Cr, rt));
+    im.h0.resize(im.rctx->nCells());
+}
+
+void ThermalBaffleRegion::evolve(const fv::volScalarField* alphat, double deltaT, long long timeIndex, int precision) {
+    Impl& im = *impl_;
+    thermo::FluidThermo& rth = *im.rth;
+    fv::volScalarField& h = rth.he();
+    fv::volScalarField& rT = rth.T();
+    fv::volScalarField& T = im.thermo.T();
+    const FvMeshView fm = im.ctx.mesh().view();
+    const FvMeshView rm = im.rctx->mesh().view();
+    const auto coupleRegion = [&](label patch, const Array<label>& nbr) {
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(rT.patchField(patch));
+        if (mp.size() == 0) return;
+        baffleRegionCouplingKernel(mp.size(), mp.start(), rm, fm, rth.properties(), im.thermo.properties(),
+                                   im.rp->boundary().data(), rT.boundary().data(), nullptr,
+                                   im.thermo.p().boundary().data(), T.boundary().data(),
+                                   alphat ? alphat->boundary().data() : nullptr, T.internal().data(), nbr.data(),
+                                   mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+    };
+    if (timeIndex != im.lastIndex) {
+        im.log << "\nEvolving thermalBaffle for region " << im.region << "\n";
+        if (im.transient) {
+            mem::copyBackendToBackend(im.h0.data(), h.internal().data(), im.h0.size() * sizeof(scalar));
+            rth.rho(*im.rho);
+        }
+        for (label nonOrth = 0; nonOrth <= im.nNonOrthCorr; ++nonOrth) {
+            coupleRegion(im.bottom, im.bottomNbr);
+            coupleRegion(im.top, im.topNbr);
+            rth.updateEnergyBoundaries();
+            fv::fvScalarMatrix E = fv::fvm::laplacian(rth.alpha(), h, im.schemes->laplacian("laplacian(alpha,h)"),
+                                                      im.schemes->grad("grad(h)"));
+            E.negate();
+            if (im.transient)
+                baffleDdtKernel(rm, scalar(1) / static_cast<scalar>(deltaT), im.rho->internal().data(), im.h0.data(),
+                                E.ldu().diag().data(), E.source().data());
+            baffleSourceKernel(rm, im.Q->internal().data(), E.source().data());
+            const double a = fv::relaxFactor(im.rc->fvSolution(), "equations", h.name(), false);
+            if (a > 0) E.relax(static_cast<scalar>(a));
+            for (const auto& perf : E.solve(*im.solver)) im.log << perf.str(std::max(1, precision)) << "\n";
+        }
+        rth.correct();
+        im.lastIndex = timeIndex;
+    }
+    // The fluid's two baffle patches take the region's temperatures.
+    const auto coupleFluid = [&](label patch, const Array<label>& nbr) {
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(patch));
+        if (mp.size() == 0) return;
+        baffleRegionCouplingKernel(mp.size(), mp.start(), fm, rm, im.thermo.properties(), rth.properties(),
+                                   im.thermo.p().boundary().data(), T.boundary().data(),
+                                   alphat ? alphat->boundary().data() : nullptr, im.rp->boundary().data(),
+                                   rT.boundary().data(), nullptr, rT.internal().data(), nbr.data(),
+                                   mp.refValue().data(), mp.refGrad().data(), mp.valueFraction().data());
+    };
+    coupleFluid(im.master, im.masterNbr);
+    coupleFluid(im.slave, im.slaveNbr);
+}
+
+void ThermalBaffleRegion::write(double time, long long timeIndex, double deltaT) {
+    Impl& im = *impl_;
+    const io::FieldData Td = im.rth->TwriteData();
+    const io::FieldData pd = toFieldData(*im.rp, im.pdata);
+    im.rc->writeTime(time, {&Td, &pd}, timeIndex, deltaT);
 }
 
 }  // namespace vela::solvers

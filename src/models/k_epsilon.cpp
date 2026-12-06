@@ -383,7 +383,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                                      " are not implemented (patch " +
                                      patches[i].name + ")");
         }
-        if (patches[i].type != "wall") {
+        if (!isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -568,7 +568,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
             // epsilonWallFunction takes them from the nut wall function and
             // never reads these entries.
             for (const char* key : {"Cmu", "kappa", "E"}) epsData.patches[i].dict.getOrDefault<double>(key, 0);
-            if (patches[i].type != "wall") {
+            if (!isWallPatchType(patches[i].type)) {
                 throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                          ", which is not of type wall");
             }
@@ -853,9 +853,11 @@ void KEpsilon::correct(bool finalIter) {
     const auto divU = this->divU();
     Array<scalar> G(nc);
     // GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon source
-    // directly (v1912: C1 GbyNu Cmu k, the RNG model's with R), so the
-    // wall-function G does not reach it and nut, which Euler-Euler phases
-    // leave at its read values until the first correct, does not either.
+    // directly (v1912: C1 GbyNu Cmu k, the RNG model's with R), so neither
+    // the wall-function G nor nut reaches it: Euler-Euler phases leave nut
+    // at its read values until the first correct, and after a mesh
+    // refinement nut is the mapped field.
+    nutMapped_ = false;
     Array<scalar> GbyNu(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));

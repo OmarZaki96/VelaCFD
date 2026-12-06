@@ -173,7 +173,18 @@ std::string& functionsOverride() {
 
 void setFunctionsOverride(const std::string& entries) { functionsOverride() = entries; }
 
+namespace {
+std::shared_ptr<const CaseOverlay>& overlaySlot() {
+    static std::shared_ptr<const CaseOverlay> o;
+    return o;
+}
+}  // namespace
+
+void setCaseOverlay(std::shared_ptr<const CaseOverlay> overlay) { overlaySlot() = std::move(overlay); }
+const CaseOverlay* caseOverlay() { return overlaySlot().get(); }
+
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& c) {
+    if (caseOverlay()) return caseOverlay()->time;
     const auto times = listTimes(caseDir);
     if (times.empty()) throw ParseError(caseDir + ": no time directories found");
     if (!startTimeOverride().empty()) {
@@ -324,7 +335,12 @@ void Case::reloadSystem() {
 }
 
 const PolyMesh& Case::readMesh(bool validate) {
-    mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
+    if (const CaseOverlay* o = caseOverlay()) {
+        mesh_ = o->mesh;
+        extras_ = o->extras;
+    } else {
+        mesh_ = readPolyMesh(polyMeshDir(dataDir_, region_), &extras_, validate);
+    }
     // Every sample point must lie in this mesh (decomposed cases: in some
     // processor's part of it).
     const std::string missing = resolveMappedPatches(mesh_, region_);
@@ -346,14 +362,18 @@ std::string fieldPath(const std::string& dir, const std::string& region, const s
 }  // namespace
 
 bool Case::hasField(const std::string& name, const std::string& time) const {
+    if (const CaseOverlay* o = caseOverlay(); o && o->time.name == time) return fileExists(o->fieldDir + "/" + name);
     return fileExists(fieldPath(dataDir_, region_, time, name));
 }
 
 FieldData Case::readField(const std::string& name, const std::string& time) const {
     if (!meshRead_) throw ParseError("Case::readField: read the mesh first");
-    const std::string path = fieldPath(dataDir_, region_, time, name);
+    const CaseOverlay* o = caseOverlay();
+    const std::string path =
+        o && o->time.name == time ? o->fieldDir + "/" + name : fieldPath(dataDir_, region_, time, name);
     FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
-    notices().watch(f.boundaryField, path, fieldRules);
+    // (A rebuilt solver's fields were checked when the run started.)
+    if (!o) notices().watch(f.boundaryField, path, fieldRules);
     long long expected = -1;
     if (f.className.rfind("vol", 0) == 0)
         expected = mesh_.nCells;

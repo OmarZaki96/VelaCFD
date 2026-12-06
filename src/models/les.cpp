@@ -348,7 +348,7 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
     const std::vector<scalar> vb = nuField ? nuField->boundaryToHost() : std::vector<scalar>();
     std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
     for (const Patch& p : polyMesh_.patches) {
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         for (label i = 0; i < p.size; ++i) {
             const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
             const scalar nu = nuField ? vb[b] : nu0;
