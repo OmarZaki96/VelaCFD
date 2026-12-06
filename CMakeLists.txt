@@ -68,6 +68,7 @@ set(VELA_HOST_SOURCES
   src/functionObjects/solver_info.cpp
   src/functionObjects/point_interpolation.cpp
   src/functionObjects/stream_line.cpp
+  src/functionObjects/wall_bounded_stream_line.cpp
   src/parallel/comm.cpp
   src/parallel/split_ami.cpp
 )

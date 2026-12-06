@@ -6,7 +6,7 @@
 # compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
-# vtk), streamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
+# vtk), streamLine, wallBoundedStreamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
 # also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
@@ -1492,6 +1492,60 @@ PYEOF
         fi
     done
 fi
+
+# --- wallBoundedStreamLine on a 3D lid-driven cavity (all six sides walls,
+# graded, lid moving diagonally): tracks of nearWallFields' UNear seeded on
+# every face of frontAndBack (patchSeed). Forward raw tracks with the lid a
+# wall, backward vtk tracks with the lid a plain patch (tracks stop there).
+# The tracks run edge to edge over the wall triangles, so a wrong lifeTime
+# cost or stopping rule changes the number of samples. Must-fail control:
+# lifeTime 99 instead of 100.
+for variant in wall patch; do
+    c="$WORK/cavityWallTracks_$variant"
+    newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+    sed -i 's/(\([01]\) \([01]\) 0.1)/(\1 \2 0.4)/; s/(20 20 1) simpleGrading (1 1 1)/(12 10 6) simpleGrading (2 1 0.5)/' \
+        "$c/system/blockMeshDict"
+    sed -i '/frontAndBack/,/}/s/type empty/type wall/' "$c/system/blockMeshDict"
+    sed -i '/frontAndBack/,/}/s/type *empty;/type noSlip;/; s/uniform (1 0 0)/uniform (1 0 0.5)/' "$c/0/U"
+    sed -i '/frontAndBack/,/}/s/type *empty;/type zeroGradient;/' "$c/0/p"
+    fd -entry endTime -set 0.3 "$c/system/controlDict"
+    fd -entry deltaT -set 0.005 "$c/system/controlDict"
+    fd -entry writeInterval -set 60 "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && of icoFoam > log.icoFoam 2>&1) ||
+        { echo "cavityWallTracks: icoFoam failed"; tail "$c/log.icoFoam"; exit 1; }
+    if [ "$variant" = patch ]; then
+        sed -i '/movingWall/,/}/s/type *wall;/type patch;/' "$c/constant/polyMesh/boundary"
+        track='setFormat vtk; trackForward false; fields (p UNear);'  # U is round-off on walls
+    else
+        track='setFormat raw; trackForward true; fields (p U UNear);'
+    fi
+    funcs="
+    near { type nearWallFields; libs (fieldFunctionObjects); fields ((U UNear)); patches (frontAndBack); distance 0.02; }
+    wbs
+    {
+        type wallBoundedStreamLine; libs (fieldFunctionObjects); U UNear; $track lifeTime 100;
+        cloud wallTracks; interpolationScheme cellPoint;
+        seedSampleSet { type patchSeed; patches (frontAndBack); axis xyz; maxPoints 1000; }
+    }"
+    sed -i '/^functions/,$d' "$c/system/controlDict"
+    printf 'functions\n{%s\n}\n' "$funcs" >> "$c/system/controlDict"
+    rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+    sed -i 's/lifeTime 100;/lifeTime 99;/' "${c}_control/system/controlDict"
+    (cd "$c" && of icoFoam -postProcess -time 0.3 > log.postProcess 2>&1) ||
+        { echo "cavityWallTracks: icoFoam -postProcess failed"; tail "$c/log.postProcess"; exit 1; }
+    echo "== cavity wallBoundedStreamLine (lid $variant)"
+    for x in "${c}_vela" "${c}_control"; do
+        (cd "$x" && "$BUILD/vela" -strict -postProcess -time 0.3 > log.vela 2>&1) ||
+            { echo "  vela -postProcess failed in $x"; tail "$x/log.vela"; fail=1; continue 2; }
+    done
+    python3 "$HERE/compare_postprocessing.py" "${c}_vela" "$c" 1e-6 || fail=1
+    if python3 "$HERE/compare_postprocessing.py" "${c}_control" "$c" 1e-6 > "${c}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

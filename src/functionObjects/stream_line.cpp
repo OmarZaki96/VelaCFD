@@ -29,6 +29,7 @@
 #include <limits>
 
 #include "point_interpolation.hpp"
+#include "stream_tracks.hpp"
 #include "types.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
@@ -145,12 +146,6 @@ struct Particle {
     std::vector<double> samples;
 };
 
-// Finished track: seed and samples.
-struct Track {
-    label id = 0;
-    std::vector<double> samples;
-};
-
 // Collective: every processor's doubles, concatenated in rank order, on the
 // master (empty elsewhere).
 std::vector<double> gatherOnMaster(const std::vector<double>& local) {
@@ -195,15 +190,9 @@ void StreamLine::write() {
                               "streamLine: velocity field " + U_ + " not found");
         return;
     }
-    struct Sampled {
-        std::string name;
-        std::vector<scalar> sc, sp;  // scalar: cell and point values
-        std::vector<Vec3> vc, vp;    // vector
-        bool vector = false;
-    };
-    std::vector<Sampled> sampled;
+    std::vector<TrackField> sampled;
     for (const auto& f : fields_) {
-        Sampled s;
+        TrackField s;
         s.name = f;
         if (const fv::volScalarField* sf = scalarField(f)) {
             s.sc = sf->internalToHost();
@@ -225,7 +214,7 @@ void StreamLine::write() {
     // Columns of one sample: x, y, z, then the components of each field.
     std::size_t width = 3;
     std::vector<std::size_t> column;  // first column of each sampled field
-    for (const Sampled& s : sampled) {
+    for (const TrackField& s : sampled) {
         column.push_back(width);
         width += s.vector ? 3 : 1;
     }
@@ -233,7 +222,7 @@ void StreamLine::write() {
         const CellPointInterpolation::Weights w = cellPoint_->weights(p.x, p.cell);
         p.samples.insert(p.samples.end(),
                          {static_cast<double>(p.x.x), static_cast<double>(p.x.y), static_cast<double>(p.x.z)});
-        for (const Sampled& s : sampled) {
+        for (const TrackField& s : sampled) {
             if (s.vector) {
                 const Vec3 v = CellPointInterpolation::interpolate(w, s.vc, s.vp);
                 p.samples.insert(p.samples.end(),
@@ -413,8 +402,6 @@ void StreamLine::write() {
         }
     }
 
-    const int P = host_.caseRef().control().writePrecision;
-    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / "sets" / name_ / host_.timeName();
     std::size_t total = 0;
     for (const Track& t : tracks) total += t.samples.size() / width;
     if (log_) {
@@ -422,6 +409,20 @@ void StreamLine::write() {
                     << " particles\n    Tracks:" << tracks.size() << "\n    Total samples:" << total << "\n";
     }
     if (!parallel::master()) return;
+    const fs::path dir = fs::path(host_.caseRef().dir()) / "postProcessing" / "sets" / name_ / host_.timeName();
+    for (const std::string& f : writeTracks(dir, format_, axis_, host_.caseRef().control().writePrecision, sampled,
+                                            width, column, tracks)) {
+        if (log_) host_.log() << "    Writing data to \"" << f << "\"\n";
+    }
+    if (log_) host_.log() << "\n";
+}
+
+std::vector<std::string> writeTracks(const fs::path& dir, const std::string& format_, const std::string& axis_, int P,
+                                     const std::vector<TrackField>& sampled, std::size_t width,
+                                     const std::vector<std::size_t>& column, const std::vector<Track>& tracks) {
+    std::vector<std::string> written;
+    std::size_t total = 0;
+    for (const Track& t : tracks) total += t.samples.size() / width;
     fs::create_directories(dir);
     std::string sName = "track0", vName = "track0";
     std::vector<std::size_t> sList, vList;  // indices into sampled
@@ -467,7 +468,7 @@ void StreamLine::write() {
                 }
                 os << "\n\n";
             }
-            if (log_) host_.log() << "    Writing data to \"" << (dir / fn).string() << ".xy\"\n";
+            written.push_back((dir / fn).string() + ".xy");
         };
         if (!sList.empty()) writeRaw(sName, sList);
         if (!vList.empty()) writeRaw(vName, vList);
@@ -506,12 +507,12 @@ void StreamLine::write() {
                     os << "\n";
                 }
             }
-            if (log_) host_.log() << "    Writing data to \"" << (dir / fn).string() << ".vtk\"\n";
+            written.push_back((dir / fn).string() + ".vtk");
         };
         if (!sList.empty()) writeVtk(sName, sList);
         if (!vList.empty()) writeVtk(vName, vList);
     }
-    if (log_) host_.log() << "\n";
+    return written;
 }
 
 }  // namespace vela::functionObjects

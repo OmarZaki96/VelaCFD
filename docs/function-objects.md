@@ -52,6 +52,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `sets` | `<set>_<fields>.xy` or `.vtk` per write time | field values along lines and at point clouds (raw or vtk format) |
 | `surfaces` | `<field>_<surface>.raw` or `<surface>.vtp` per write time | values on patches and plane cuts (raw or vtk format) |
 | `streamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | stream lines from seed points, sampled with cellPoint |
+| `wallBoundedStreamLine` | `sets/<name>/<time>/track0_<fields>.xy` or `.vtk` | tracks over wall faces along the near-wall velocity, from patch face seeds |
 | `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
@@ -390,6 +391,45 @@ writes the tracks of processor 0, then processor 1, and so on, each in the
 order its particles stopped. This is the order OpenFOAM v1912 writes them
 in (checked with 3 and 4 processors on pitzDaily); it is not the seed order
 of a serial run.
+
+## wallBoundedStreamLine
+
+`U` (default `U`, usually a near-wall field made by `nearWallFields`),
+`fields`, `trackForward`, `lifeTime`, `setFormat` (`raw` or `vtk`) and
+`seedSampleSet` of type `patchSeed` (`patches`, `maxPoints`, `axis`),
+written like streamLine. Tracking follows OpenFOAM v1912 (matched by
+comparing tracks; identical on a graded 3D cavity, 240 tracks):
+
+- every wall face is split into the triangles of a fan from its first
+  vertex; values are interpolated with cellPoint in the tetrahedron of the
+  cell centre and that triangle;
+- a step goes straight along the velocity, minus its component normal to
+  the triangle, to the first edge of the triangle it meets, and its start is
+  sampled; every step uses one unit of `lifeTime`;
+- at a fan diagonal the particle carries on in the next triangle. At a face
+  edge it moves to the wall face across the edge if the velocity leads into
+  that face; going round the edge through internal faces (to a wall face of
+  another cell) uses two units of `lifeTime` per internal face. If the
+  velocity does not lead into the new face, the particle carries on over
+  the face it came from (one unit of `lifeTime`) if the velocity leads into
+  that one, and stops otherwise;
+- a particle stops when the velocity is zero or the face across an edge is
+  not a wall (patch type `wall`);
+- seeds start a tenth of the way from each patch face centre to its cell
+  centre, are moved back onto the face's plane and placed in the fan
+  triangle holding them (the first one when they lie on a diagonal),
+  nudged 1e-8 of the way towards that triangle's vertex off the diagonal.
+
+Approximated: when the moved-back seed lies on a fan diagonal of a face
+whose cell centre is not straight above the face centre, OpenFOAM picks the
+triangle by round-off; VelaCFD's pick can differ, and that track then starts
+with a tiny step to the diagonal (or without it). On a 3D pitzDaily with
+walls front and back (750 tracks from lowerWall) 741 tracks are identical,
+8 differ this way and one differs after bouncing at the step's lip.
+Refused: patches with more
+faces than `maxPoints` (OpenFOAM seeds a random subset), decomposed runs,
+other seed set types (reported as ignored), `interpolationScheme` other than
+`cellPoint` (approximated).
 
 ## cellPoint interpolation
 
@@ -847,6 +887,7 @@ and compares every output:
 | pitzDaily | surfaces: plane (axis-aligned and slanted, triangulate false) | 7.9e-11 |
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
+| 3D cavity (-postProcess) | wallBoundedStreamLine of nearWallFields' UNear: forward raw with all walls, backward vtk with the lid a plain patch | 2e-13 (tracks identical) |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
 | pitzDaily (-postProcess) | surfaceDistance (box and spheres, two objects), blendingFactor, nearWallFields, streamFunction | 1e-12 |

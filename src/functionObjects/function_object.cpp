@@ -480,6 +480,7 @@ std::vector<std::string> availableTypes() {
                                   "volFieldValue",
                                   "vorticity",
                                   "vtkWrite",
+                                  "wallBoundedStreamLine",
                                   "wallHeatFlux",
                                   "wallShearStress",
                                   "writeCellCentres",
@@ -552,6 +553,7 @@ std::unique_ptr<FunctionObject> create(const std::string& type, Host& host, cons
     }
     if (type == "surfaces") return std::make_unique<Surfaces>(host, name, dict);
     if (type == "streamLine") return std::make_unique<StreamLine>(host, name, dict);
+    if (type == "wallBoundedStreamLine") return std::make_unique<WallBoundedStreamLine>(host, name, dict);
     if (type == "sets") return std::make_unique<Sets>(host, name, dict);
     if (type == "fieldMinMax") return std::make_unique<FieldMinMax>(host, name, dict);
     if (type == "probes") return std::make_unique<Probes>(host, name, dict);

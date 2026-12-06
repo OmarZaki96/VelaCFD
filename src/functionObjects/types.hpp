@@ -603,6 +603,26 @@ private:
     bool disabled_ = false;
 };
 
+// wallBoundedStreamLine: tracks of particles moving over wall faces along
+// the velocity projected onto them, seeded at patch face centres
+// (patchSeed), written like streamLine.
+class WallBoundedStreamLine : public FunctionObject {
+public:
+    WallBoundedStreamLine(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "wallBoundedStreamLine"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string U_, format_, axis_;
+    bool forward_ = true;
+    label lifeTime_ = 0;
+    std::vector<label> seedFaces_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool disabled_ = false;
+};
+
 // ddt (field) and ddt2 (fields; magSqr or mag of the derivative).
 class TimeDerivative : public FunctionObject {
 public:
