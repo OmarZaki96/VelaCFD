@@ -251,6 +251,7 @@ protected:
 
 private:
     void advance();
+    void syncTc();
     double rho_ = 0, Cp_ = 0, d_ = 0, epsilon_ = 0;
     std::string radiationField_;
     std::vector<double> Tc_;
@@ -300,6 +301,7 @@ private:
 class FieldAverage : public FunctionObject {
 public:
     FieldAverage(Host& host, std::string name, const io::Dictionary& dict);
+    ~FieldAverage() override;
     std::string type() const override { return "fieldAverage"; }
     void execute() override;
     void write() override;
@@ -788,6 +790,7 @@ private:
     std::vector<std::string> fields_;
     std::vector<label> patchCells_;  // owner cells of the faces of `patches`
     std::vector<scalar> volumes_;
+    std::vector<parallel::ProcessorPatch> procs_;  // decomposed runs
 };
 
 // stabilityBlendingFactor: a cell indicator (0..1) from mesh quality
@@ -865,7 +868,8 @@ private:
         label size = 0;
         label start = 0;
         bool empty = false;
-        bool cutting = false;  // values of the patch cells
+        bool cutting = false;    // values of the patch cells
+        bool processor = false;  // values of the cells across (decomposed runs)
         label sourcePatch = -1;
         MeshOverlaps overlaps;  // weights: overlap area / face area
     };
@@ -880,6 +884,7 @@ private:
     MeshOverlaps cells_;
     std::vector<double> srcCentres_;  // correctedCellVolumeWeight
     std::vector<PatchMap> patches_;
+    std::vector<parallel::ProcessorPatch> tgtProc_;  // the mapped region's processor patches
 };
 
 // fieldValueDelta: add, subtract, min, max or average of the results of two
@@ -1050,7 +1055,9 @@ private:
     std::vector<Pair> pairs_;
     std::vector<label> patchIds_;
     std::vector<label> bFaces_;  // boundary-array index of each sampled face
-    std::vector<label> cells_;
+    // The tracks ending on this processor: the sampled face's processor and
+    // entry in its bFaces_, and the interpolation weights at the end point.
+    std::vector<long long> endOrigin_, endIndex_;
     std::vector<CellPointInterpolation::Weights> weights_;
     std::unique_ptr<CellPointInterpolation> cellPoint_;
 };
@@ -1214,15 +1221,17 @@ private:
         std::string name;
         label fvStart = 0;
         std::vector<label> points;
+        std::vector<Vec3> coords;                       // written points (merged in decomposed runs)
         std::vector<label> faces[3];                    // tria3, quad4, nsided (patch-local)
-        std::vector<std::vector<label>> facePoints[3];  // local point numbers
+        std::vector<std::vector<label>> facePoints[3];  // written point numbers
     };
     void writeGeometry(const std::filesystem::path& file) const;
     std::vector<std::string> fields_;
     bool binary_ = false;
     int width_ = 8;
-    std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8
-    std::vector<std::vector<label>> cellPoints_[4];  // their points
+    std::vector<Vec3> points_;                       // written points (merged in decomposed runs)
+    std::vector<label> cells_[4];                    // tetra4, pyramid5, penta6, hexa8 (this processor's)
+    std::vector<std::vector<label>> cellPoints_[4];  // the written elements' points (all processors')
     std::vector<label> polyCells_;
     std::vector<std::vector<std::vector<label>>> polyFaces_;
     std::vector<PatchPart> parts_;

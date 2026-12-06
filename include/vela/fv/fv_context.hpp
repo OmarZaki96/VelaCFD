@@ -3,14 +3,21 @@
 #pragma once
 
 #include <map>
+#include <utility>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
 #include "vela/core/memory.hpp"
+#include "vela/core/tensor.hpp"
 #include "vela/core/vector.hpp"
 #include "vela/linalg/ldu_addressing.hpp"
 #include "vela/mesh/fv_mesh.hpp"
+
+namespace vela::io {
+class Dictionary;
+}
 
 namespace vela::parallel {
 class ProcessorHalo;
@@ -70,6 +77,7 @@ template <class T>
 class VolField;
 template <class T>
 class SurfaceField;
+class FvSchemes;
 
 // Fields and time that boundary conditions look up by name (the part of
 // OpenFOAM's objectRegistry that patch fields use: totalPressure reads U and
@@ -108,28 +116,47 @@ public:
     bool hasGravity() const { return hasGravity_; }
     const Vec3& gravity() const { return g_; }
     double ghRef() const { return ghRef_; }
+    // The case's fvSchemes, for conditions that depend on a field's ddt
+    // scheme (advective, waveTransmissive). Null until a solver sets it.
+    void setSchemes(const FvSchemes* s) { schemes_ = s; }
+    const FvSchemes* schemes() const { return schemes_; }
+    // Flux fields that are mass fluxes (kg/s; OpenFOAM tells them by their
+    // dimensions): conditions divide them by the boundary density.
+    void setMassFlux(const std::string& phiName) { massFluxes_.insert(phiName); }
+    bool massFlux(const std::string& phiName) const { return massFluxes_.count(phiName) != 0; }
 
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
+    void add(const VolField<Tensor>& f);
     void remove(const std::string& name);
 
     // Null if no field of that name and type is registered.
     const VolField<scalar>* scalarField(const std::string& name) const;
     const VolField<Vec3>* vectorField(const std::string& name) const;
     const SurfaceField<scalar>* surfaceScalar(const std::string& name) const;
+    const VolField<Tensor>* tensorField(const std::string& name) const;
+
+    // The thermophysicalProperties dictionary of the solver's thermo, for
+    // conditions that read it (smoluchowskiJumpT's Pr). Null without one.
+    void setThermoDict(const io::Dictionary* d) { thermoDict_ = d; }
+    const io::Dictionary* thermoDict() const { return thermoDict_; }
 
 private:
+    const io::Dictionary* thermoDict_ = nullptr;
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
     double turbulenceCmu_ = 0.09;
     Vec3 g_{};
     double ghRef_ = 0;
     bool hasGravity_ = false;
+    const FvSchemes* schemes_ = nullptr;
+    std::set<std::string> massFluxes_;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
     std::map<std::string, const VolField<Vec3>*> vectors_;
     std::map<std::string, const SurfaceField<scalar>*> surfaces_;
+    std::map<std::string, const VolField<Tensor>*> tensors_;
 };
 
 // Everything fv operators need beyond the raw mesh: LDU matrix addressing,
@@ -178,6 +205,10 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // Wedge transforms (faceT, cellT) by patch, computed once per mesh
+    // (they need a global average over the patch faces); cleared when the
+    // mesh moves.
+    std::map<label, std::pair<Tensor, Tensor>>& wedgeTransformCache() const { return wedgeCache_; }
     // After FvMesh::movePoints: rebuilds the matrix addressing (the same
     // LduAddressing object, with the new AMI interface entries), the
     // correction vectors and the least-squares data. Decomposed runs keep
@@ -202,6 +233,7 @@ private:
     mutable Array<scalar> lsInvDd_;
     bool solveDir_[3] = {true, true, true};
     mutable FieldRegistry registry_;
+    mutable std::map<label, std::pair<Tensor, Tensor>> wedgeCache_;
 };
 
 }  // namespace vela::fv

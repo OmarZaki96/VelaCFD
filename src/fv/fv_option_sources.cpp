@@ -89,6 +89,26 @@ void porosityKernel(fvVectorMatrix& eqn, const CellSelection& sel, const Porosit
         });
 }
 
+// AU += resistance tensor (OpenFOAM porosityModel apply(AU, ...)).
+void porosityTensorKernel(Tensor* AU, const Vec3* U, const CellSelection& sel, const PorosityKernelData k,
+                          bool fixedCoeff, scalar rhoRef) {
+    const label* cells = sel.dev.data();
+    parallel_for(
+        sel.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            const Vec3 u = U[c];
+            const scalar r = k.rho ? k.rho[c] : scalar(1);
+            if (k.model == 1) {
+                AU[c] = AU[c] + Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1} * (r * k.C0 * pow(magSqr(u), k.C1m1b2));
+            } else if (fixedCoeff) {
+                AU[c] += rhoRef * (k.D + mag(u) * k.F);
+            } else {
+                const scalar mu = k.muField ? k.muField[c] : k.mu;
+                AU[c] += mu * k.D + (r * mag(u)) * k.F;
+            }
+        });
+}
+
 // AU += the resistance tensor (OpenFOAM porosityModel apply(AU, ...) with
 // a kinematic momentum equation: rho = 1, mu = nu). The tensors are
 // symmetric: D and F are diagonal in the zone's axes.
@@ -109,9 +129,16 @@ void porosityResistanceKernel(SymmTensor* AU, const Vec3* U, const CellSelection
 
 class ExplicitPorositySource final : public FvOption {
 public:
-    ExplicitPorositySource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host)
+    // zone: an entry of constant/porosityProperties (porosity model on the
+    // cell zone `cellZone`, rhoPorousSimpleFoam), not an fvOptions source.
+    ExplicitPorositySource(std::string name, std::string type, const io::Dictionary& dict, const OptionsHost& host,
+                           bool zone = false)
         : FvOption(std::move(name), std::move(type), dict, host) {
-        sel_.read(coeffs(), host_);
+        if (zone) {
+            sel_.readZone(coeffs().get<std::string>("cellZone"), coeffs().path(), host_);
+        } else {
+            sel_.read(coeffs(), host_);
+        }
         if (sel_.mode != "cellZone")
             throw std::runtime_error(dict.path() + ": explicitPorositySource needs selectionMode cellZone");
         std::vector<std::string> names{"U"};
@@ -195,6 +222,15 @@ public:
             k.F = rhoRef_ * k.F;
         }
         porosityKernel(eqn, sel_, k);
+    }
+    void addResistance(const volScalarField& rho, const volVectorField& U, Array<Tensor>& AU) override {
+        PorosityKernelData k = k_;
+        if (k.model == 0 && !fixedCoeff_) {
+            k.muField = host_.mu ? host_.mu->internal().data() : nullptr;
+            if (!k.muField) throw std::runtime_error(name_ + ": no dynamic viscosity for the compressible porosity");
+        }
+        k.rho = rho.internal().data();
+        porosityTensorKernel(AU.data(), U.internal().data(), sel_, k, fixedCoeff_, rhoRef_);
     }
 
 private:
@@ -391,7 +427,7 @@ void dampTowardsKernel(fvVectorMatrix& eqn, const CellSelection& sel, const Arra
 }
 
 // acousticDampingSource: relaxes U towards the field URef (registered by a
-// readFields function object) with the rate w*frequency (w defaults to 20),
+// readFields or fieldAverage function object) with the rate w*frequency (w defaults to 20),
 // blended in the selected cells from 0 within radius1 of origin to 1 beyond
 // radius2 (cosine ramp).
 class AcousticDampingSource final : public FvOption {
@@ -400,7 +436,10 @@ public:
         : FvOption(std::move(name), std::move(type), dict, host) {
         const io::Dictionary& cd = coeffs();
         sel_.read(cd, host_);
-        setFieldNames(cd.get<std::vector<std::string>>("fields"));
+        // As OpenFOAM v1912: UNames, else the single field U (default U).
+        std::vector<std::string> fields;
+        if (!cd.readIfPresent("UNames", fields)) fields = {cd.getOrDefault<std::string>("U", "U")};
+        setFieldNames(fields);
         const scalar frequency = options_detail::readDimensionedScalar(cd, "frequency");
         URefName_ = cd.get<std::string>("URef");
         const Vec3 origin = cd.get<Vec3>("origin");
@@ -1047,6 +1086,11 @@ std::unique_ptr<FvOption> makeSourceOption(const std::string& name, const std::s
         return std::make_unique<TabulatedAccelerationSource>(name, type, dict, host);
     if (type == "buoyancyForce") return std::make_unique<BuoyancyForce>(name, type, dict, host);
     return makeCodedSourceOption(name, type, dict, host);
+}
+
+std::unique_ptr<FvOption> makePorosityZone(const std::string& name, const io::Dictionary& dict,
+                                           const OptionsHost& host) {
+    return std::make_unique<ExplicitPorositySource>(name, "porosityZone", dict, host, true);
 }
 
 }  // namespace vela::fv

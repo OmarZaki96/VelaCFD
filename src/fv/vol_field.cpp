@@ -238,6 +238,20 @@ std::vector<T> VolField<T>::internalToHost() const {
 }
 
 template <class T>
+void VolField<T>::setInternal(const std::vector<T>& owned) {
+    const std::size_t n = static_cast<std::size_t>(ctx_->nCellsWithGhosts());
+    if (owned.size() == n || ctx_->nGhosts() == 0) {
+        internal_.assign(owned);
+        return;
+    }
+    if (owned.size() != static_cast<std::size_t>(ctx_->nCells()))
+        throw std::runtime_error("VolField " + name_ + ": internal field size mismatch");
+    std::vector<T> withGhosts(owned);
+    withGhosts.resize(n, FieldTraits<T>::uniform(0));
+    internal_.assign(withGhosts);
+}
+
+template <class T>
 void VolField<T>::updateGhosts() const {
     ctx_->fillGhosts(const_cast<T*>(internal_.data()));
 }

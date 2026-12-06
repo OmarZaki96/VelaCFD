@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <limits>
 #include <ostream>
 #include <stdexcept>
@@ -21,10 +22,12 @@
 #include "vela/core/fill.hpp"
 #include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/derived_patch_fields.hpp"
+#include "vela/fv/fv_options.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvc_smooth.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
 #include "vela/linalg/vector_ops.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
@@ -176,6 +179,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     buoyant_ = buoyant;
     rhoIO_ = rhoIO;
     const fv::FvContext& ctx = *ctx_;
+    ctx_->registry().setMassFlux("phi");  // kg/s
 
     log_ << "Reading thermophysical properties\n\n";
     if (buoyant_) {
@@ -202,6 +206,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     ctx_->registry().add(thermo_->T());
     ctx_->registry().add(thermo_->psi());  // totalPressure with psi
+    ctx_->registry().add(thermo_->mu());   // maxwellSlipU, smoluchowskiJumpT
+    ctx_->registry().setThermoDict(&thermo_->settings().dict);
 
     // Density: read if present (OpenFOAM READ_IF_PRESENT), else thermo.rho().
     // (the buoyant solvers never read it)
@@ -284,7 +290,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             if (case_.hasField("rDeltaT", startTimeName_)) {
                 const auto r = makeVolField<scalar>(ctx, case_.readField("rDeltaT", startTimeName_));
                 rDeltaT_.assign(r.internalToHost());
-                rDeltaTField_->internal().assign(r.internalToHost());
+                rDeltaTField_->setInternal(r.internalToHost());
                 rDeltaTField_->boundary().assign(r.boundaryToHost());
             }
             ctx_->registry().add(*rDeltaTField_);
@@ -539,13 +545,13 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
     // run); rho read if stored, else from the thermo; K from U.
     fv::volScalarField& T = thermo_->T();
     const auto Tt = makeVolField<scalar>(*ctx_, case_.readField(T.name(), t));
-    T.internal().assign(Tt.internalToHost());
+    T.setInternal(Tt.internalToHost());
     T.boundary().assign(Tt.boundaryToHost());
     thermo_->initEnergy();
     thermo_->calculate(false);
     if (case_.hasField("rho", t)) {
         const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", t));
-        rho_->internal().assign(r.internalToHost());
+        rho_->setInternal(r.internalToHost());
         rho_->boundary().assign(r.boundaryToHost());
     } else {
         rhoFromThermo();
@@ -555,7 +561,7 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
     if (alphat_) {
         if (case_.hasField(alphat_->name(), t)) {
             const auto a = makeVolField<scalar>(*ctx_, case_.readField(alphat_->name(), t));
-            alphat_->internal().assign(a.internalToHost());
+            alphat_->setInternal(a.internalToHost());
             alphat_->boundary().assign(a.boundaryToHost());
         } else {
             updateAlphat();
@@ -715,6 +721,7 @@ std::unique_ptr<fv::fvVectorMatrix> CompressibleSolver::assembleMomentumRho(bool
     fvOptions_->addSup(*M);                            // == fvOptions(rho, U)
     const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", U.name(), transient_ && finalIter);
     if (alpha > 0) M->relax(static_cast<scalar>(alpha));
+    addMomentumResistance(*M);
     fvOptions_->constrain(*M);
     return M;
 }
@@ -2063,7 +2070,7 @@ void CompressibleSolver::writeFieldsRho() {
     // The buoyant solvers write p (not rho).
     if (buoyant_) {
         data.push_back(toFieldData(*pt_, ptData_));
-    } else if (rhoIO_) {
+    } else if (writeRho_ && rhoIO_) {
         data.push_back(rhoFromFile_ ? toFieldData(*rho_, rhoData_) : toFieldData(*rho_, dimensions(1, -3, 0)));
     }
     if (writePhi_) data.push_back(toFieldData(*phi_, dimensions(1, 0, -1)));
@@ -2417,6 +2424,512 @@ int RhoPimpleSolver::run() {
         logExecutionTime();
         executeFunctionObjects();
         if (stopAfterFunctionObjects(false, [this] { writeFieldsRho(); })) break;
+        if (nIterations_ == 1) reportNotices(true);
+    }
+    endFunctionObjects();
+    reportNotices(true);
+    logTimingSummary();
+    io::notices().printSummary(log_);
+    log_ << "End\n\n" << std::flush;
+    return 0;
+}
+
+// ======================================================== rhoPorousSimpleFoam
+
+RhoPorousSimpleSolver::RhoPorousSimpleSolver(const std::string& caseDir, std::ostream& log)
+    : RhoSimpleSolver(caseDir, log) {
+    // IOporosityModelList: constant/porosityProperties (optional).
+    const std::string path = optionsHost_->dir("constant") + "/porosityProperties";
+    porosityHost_ = std::make_unique<fv::OptionsHost>(*optionsHost_);
+    porosityHost_->rho = rho_.get();
+    porosityHost_->mu = &thermo_->mu();
+    porosityHost_->thermo = thermo_.get();
+    if (std::filesystem::exists(path)) {
+        io::ParseOptions po;
+        po.caseDir = caseDir;
+        porosityDict_ = io::readDictionary(path, po);
+        io::notices().watch(porosityDict_, "constant/porosityProperties");
+        log_ << "Creating porosity model list from porosityProperties\n\n";
+        for (const io::Entry* e : porosityDict_.entries()) {
+            if (!e->isDict()) continue;
+            e->markUsed();
+            const io::Dictionary& d = e->dict();
+            bool active = true;
+            d.readIfPresent("active", active);
+            log_ << "Porosity region " << e->keyword() << ":\n    selecting model: " << d.get<std::string>("type")
+                 << "\n";
+            if (!active) {
+                log_ << "    inactive\n";
+                continue;
+            }
+            zones_.push_back(fv::makePorosityZone(e->keyword(), d, *porosityHost_));
+        }
+    }
+    for (const auto& o : fvOptions_->options()) {
+        if (o->applyToField(p_->name()) >= 0)
+            io::refuse("fvOptions",
+                       "fvOptions on the pressure equation of rhoPorousSimpleFoam cases are not supported yet");
+    }
+    if (!zones_.empty()) {
+        algorithmDict().readIfPresent("nUCorrectors", nUCorr_);
+        implicit_ = nUCorr_ > 0;
+        log_ << (implicit_ ? "Using pressure implicit porosity\n" : "Using pressure explicit porosity\n");
+    }
+}
+
+RhoPorousSimpleSolver::~RhoPorousSimpleSolver() = default;
+
+void RhoPorousSimpleSolver::addMomentumResistance(fv::fvVectorMatrix& UEqn) {
+    if (!implicit_) {
+        for (auto& z : zones_) z->addSup(*rho_, UEqn, 0);
+        return;
+    }
+    // TU = tensor(I)*UEqn.A() plus the zones' resistance; the matrix itself
+    // is left as it is (before fvOptions.constrain, as OpenFOAM).
+    const label nc = ctx_->nCells();
+    const Array<scalar> A = UEqn.A();
+    TU_ = Array<Tensor>(nc);
+    {
+        const scalar* pa = A.data();
+        Tensor* t = TU_.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { t[c] = Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1} * pa[c]; });
+    }
+    for (auto& z : zones_) z->addResistance(*rho_, *U_, TU_);
+    // trTU = inv(TU). Its boundary values are inv(I*A) of the face cells:
+    // OpenFOAM's tensor(I)*A has calculated patches holding I*A of the
+    // extrapolated A, to which the resistance is not added. (OpenFOAM's
+    // field inv also handles tensors with an empty direction; the
+    // diagonal here is at least A > 0, so that never applies.)
+    if (!trTU_) trTU_ = std::make_unique<fv::volTensorField>(*ctx_, "rAU", Tensor{}, "calculated");
+    {
+        const FvMeshView mv = ctx_->mesh().view();
+        const label nInt = mv.nInternalFaces;
+        const scalar* pa = A.data();
+        const Tensor* t = TU_.data();
+        Tensor* ri = trTU_->internal().data();
+        Tensor* rb = trTU_->boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { ri[c] = inv(t[c]); });
+        parallel_for(
+            ctx_->nBoundaryFaces(),
+            VELA_LAMBDA(label b) { rb[b] = inv(Tensor{1, 0, 0, 0, 1, 0, 0, 0, 1} * pa[mv.owner[nInt + b]]); });
+    }
+}
+
+void RhoPorousSimpleSolver::correctVelocityImplicit(fv::fvVectorMatrix& UEqn) {
+    fv::volVectorField& U = *U_;
+    const label nc = ctx_->nCells();
+    const auto gradp = fv::fvc::grad(*p_, schemes_.grad("grad(" + p_->name() + ")"));
+    const Vec3* g = gradp.internal().data();
+    const Tensor* r = trTU_->internal().data();
+    for (label k = 0; k < nUCorr_; ++k) {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* h = H.data();
+        Vec3* u = U.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { u[c] = dot(r[c], h[c] - g[c]); });
+    }
+    U.correctBoundaryConditions();
+    fvOptions_->correct(U);
+    profileMark("momentum solve");
+}
+
+void RhoPorousSimpleSolver::iterate() {
+    clearSolverRecords();
+    const io::Dictionary& d = algorithmDict();
+    auto UEqn = assembleMomentumRho(false);
+    if (implicit_) {
+        correctVelocityImplicit(*UEqn);
+    } else {
+        solveMomentum(*UEqn, false);
+    }
+    solveEnergy(false);
+    correctPressurePorous(*UEqn, d.getOrDefault<label>("nNonOrthogonalCorrectors", 0));
+    profileMark("pressure correction");
+    correctTurbulence(false);
+    profileMark("turbulence");
+}
+
+void RhoPorousSimpleSolver::correctPressurePorous(fv::fvVectorMatrix& UEqn, label nNonOrthCorr) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const FvMeshView& mv = v.m;
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const std::string pName = p.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+    const fv::volScalarField& psi = thermo_->psi();
+
+    // rAU = 1/A.
+    fv::volScalarField rAU(ctx, "rAU", scalar(0), "zeroGradient");
+    {
+        const Array<scalar> A = UEqn.A();
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
+        rAU.correctBoundaryConditions();
+    }
+    // HbyA = constrainHbyA(rAU*H, U, p).
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* ph = H.data();
+        const scalar* r = rAU.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        if (implicit_) {
+            // trTU & H; on the boundary trTU's own values with the
+            // extrapolated H.
+            const Tensor* ti = trTU_->internal().data();
+            const Tensor* tb = trTU_->boundary().data();
+            Vec3* hbb = HbyA.boundary().data();
+            const label nInt = mv.nInternalFaces;
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = dot(ti[c], ph[c]); });
+            parallel_for(nb, VELA_LAMBDA(label b) { hbb[b] = dot(tb[b], ph[mv.owner[nInt + b]]); });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
+            HbyA.correctBoundaryConditions();
+        }
+        const Vec3* ub = U.boundary().data();
+        Vec3* hbb = HbyA.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.assignable() || pf.isEmpty()) continue;
+            const label b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
+        }
+    }
+    // phiHbyA = flux(rho*HbyA).
+    fv::surfaceScalarField phiHbyA(ctx, "phiHbyA", scalar(0));
+    {
+        fv::volVectorField rhoHbyA(ctx, "(rho*HbyA)", Vec3{}, "calculated");
+        const scalar* rc = rho_->internal().data();
+        const scalar* rb = rho_->boundary().data();
+        const Vec3* hc = HbyA.internal().data();
+        const Vec3* hb = HbyA.boundary().data();
+        Vec3* oc = rhoHbyA.internal().data();
+        Vec3* ob = rhoHbyA.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * hc[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * hb[b]; });
+        rhoHbyA.updateGhosts();
+        const fv::surfaceScalarField fl = fv::fvc::flux(rhoHbyA);
+        linalg::copy(phiHbyA.values().span(), fl.values().cspan());
+    }
+    if (!mrf_->empty()) mrf_->makeRelative(fv::fvc::interpolate(*rho_), phiHbyA);
+    const bool closedVolume = adjustMassFlux(phiHbyA);
+
+    // rho*rAU
+    fv::volScalarField rhorAU = scalarTemp(ctx, "(rho*rAU)");
+    product(rhorAU, *rho_, rAU);
+    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian((rho*rAU)," + pName + ")");
+    // rho*trTU (pressure-implicit porosity)
+    std::unique_ptr<fv::volTensorField> rhoTrTU;
+    const fv::GradScheme gradPCmpt = schemes_.grad("grad(" + pName + ".component(0))");
+    if (implicit_) {
+        rhoTrTU = std::make_unique<fv::volTensorField>(ctx, "(rho*rAU)", Tensor{}, "calculated");
+        const scalar* rc = rho_->internal().data();
+        const scalar* rb = rho_->boundary().data();
+        const Tensor* ti = trTU_->internal().data();
+        const Tensor* tb = trTU_->boundary().data();
+        Tensor* oc = rhoTrTU->internal().data();
+        Tensor* ob = rhoTrTU->boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { oc[c] = rc[c] * ti[c]; });
+        parallel_for(nb, VELA_LAMBDA(label b) { ob[b] = rb[b] * tb[b]; });
+    }
+    const fv::volScalarField divPhiHbyA = fv::fvc::div(phiHbyA);
+    for (label nonOrth = 0; nonOrth <= nNonOrthCorr; ++nonOrth) {
+        // laplacian(rho*rAU, p) == div(phiHbyA)
+        fv::fvScalarMatrix pEqn = implicit_ ? fv::fvm::laplacian(*rhoTrTU, p, lapS, gradP, gradPCmpt)
+                                            : fv::fvm::laplacian(rhorAU, p, lapS, gradP);
+        pEqn.addSource(divPhiHbyA.internal(), 1);
+        if (p.needReference() && pRefCell_ >= 0) pEqn.setReference(pRefCell_, pRefValue_);
+        profileMark("pressure assembly");
+        logSolve(pEqn.solve(linearSolver(pName)));
+        profileMark("pressure solve");
+        if (nonOrth == nNonOrthCorr) {
+            const auto fl = pEqn.flux();
+            const scalar* a = phiHbyA.values().data();
+            const scalar* b = fl.values().data();
+            scalar* out = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? a[f] - b[f] : scalar(0); });
+        }
+    }
+
+    // incompressible/continuityErrs.H on the mass flux.
+    {
+        const auto contErr = fv::fvc::div(*phi_);
+        const scalar* ce = contErr.internal().data();
+        const SumsMaxes<3> q = parallel_sum<SumsMaxes<3>>(
+            nc, VELA_LAMBDA(label c) {
+                SumsMaxes<3> e;
+                e.v[0] = mv.V[c];
+                e.v[1] = mv.V[c] * absS(ce[c]);
+                e.v[2] = mv.V[c] * ce[c];
+                return e;
+            });
+        scalar sums[3] = {q.v[0], q.v[1], q.v[2]};
+        parallel::sum(sums, 3);
+        const scalar dt = static_cast<scalar>(time_->deltaT());
+        const scalar sl = dt * sums[1] / sums[0], gl = dt * sums[2] / sums[0];
+        cumulativeContErr_ += gl;
+        log_ << "time step continuity errors : sum local = " << num(sl) << ", global = " << num(gl)
+             << ", cumulative = " << num(cumulativeContErr_) << "\n";
+    }
+    // p.relax()
+    {
+        const double a = fv::relaxFactor(case_.fvSolution(), "fields", pName, false);
+        if (a >= 0 && pPrevIter_.size() == p.internal().size() && pPrevB_.size() == p.boundary().size())
+            relaxField(p, pPrevIter_, pPrevB_, static_cast<scalar>(a));
+    }
+    // U = HbyA - rAU*grad(p)
+    {
+        const auto gp = fv::fvc::grad(p, gradP);
+        const Vec3* g = gp.internal().data();
+        const Vec3* hb = HbyA.internal().data();
+        const scalar* r = rAU.internal().data();
+        Vec3* u = U.internal().data();
+        if (implicit_) {
+            const Tensor* ti = trTU_->internal().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - dot(ti[c], g[c]); });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - r[c] * g[c]; });
+        }
+        U.correctBoundaryConditions();
+        fvOptions_->correct(U);
+    }
+    const bool pLimited = limitPressure();
+    if (closedVolume) {
+        // p += (initialMass - domainIntegrate(psi*p))/domainIntegrate(psi)
+        fv::volScalarField psiP = scalarTemp(ctx, "(psi*p)");
+        product(psiP, psi, p);
+        const scalar num1 = domainIntegrate(ctx, psiP.internal().data());
+        const scalar den = domainIntegrate(ctx, psi.internal().data());
+        const scalar shift = (initialMass_ - num1) / den;
+        scalar* pc = p.internal().data();
+        scalar* pb = p.boundary().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { pc[c] += shift; });
+        parallel_for(nb, VELA_LAMBDA(label b) { pb[b] += shift; });
+    }
+    if (pLimited || closedVolume) p.correctBoundaryConditions();
+    rhoFromThermo();
+    const double a = fv::relaxFactor(case_.fvSolution(), "fields", rho_->name(), false);
+    if (a >= 0 && rhoPrevC_.size() == rho_->internal().size())
+        relaxField(*rho_, rhoPrevC_, rhoPrevB_, static_cast<scalar>(a));
+}
+
+// ============================================================== sonicFoam
+
+SonicSolver::SonicSolver(const std::string& caseDir, std::ostream& log) : CompressibleSolver(caseDir, log, "PIMPLE") {
+    const thermo::ThermoProperties& tp = thermo_->properties();
+    if (!thermo_->psiThermo())
+        io::refuse("thermophysicalProperties", "sonicFoam needs type hePsiThermo (the density is psi*p)");
+    if (tp.energy != thermo::ThermoProperties::sensibleInternalEnergy)
+        io::refuse("thermophysicalProperties",
+                   "sonicFoam solves for the internal energy: give energy sensibleInternalEnergy");
+    for (const char* term : {"ddt(rho)", "ddt(rho,U)", "ddt(rho,e)", "ddt(rho,K)", "ddt(psi,p)"}) {
+        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+            io::refuse("ddtSchemes",
+                       std::string("sonicFoam cases support the Euler time derivative only (") + term + ")");
+    }
+    if (!mrf_->empty()) io::refuse("MRF", "MRF zones in sonicFoam cases are not supported yet");
+    for (const auto& o : fvOptions_->options()) {
+        if (o->applyToField(p_->name()) >= 0)
+            io::refuse("fvOptions", "fvOptions on the pressure equation of sonicFoam cases are not supported yet");
+    }
+    // sonicFoam never reads rho (it starts from thermo.rho()) and does not
+    // write it.
+    writeRho_ = false;
+    if (rhoFromFile_) {
+        rhoFromFile_ = false;
+        rhoFromThermo();
+        if (!case_.hasField("phi", startTimeName_)) massFluxFromRhoU(*ctx_, *rho_, *U_, *phi_);
+        log_ << "Note: sonicFoam does not read " << startTimeName_ << "/rho; rho = thermo.rho()\n";
+        io::notices().add(io::Notice{io::NoticeKind::unread, startTimeName_ + "/rho", "",
+                                     "sonicFoam starts from thermo.rho() and never reads rho", true});
+    }
+    const io::ControlDict& c = case_.control();
+    if (c.dict.getOrDefault<bool>("adjustTimeStep", false))
+        io::notices().ignored(case_.control().dict, "adjustTimeStep",
+                              "sonicFoam runs with the fixed deltaT (as OpenFOAM's sonicFoam)");
+}
+
+void SonicSolver::correctPressureSonic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const FvMeshView& mv = v.m;
+    const label nc = ctx.nCells(), nf = ctx.nFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const std::string pName = p.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+
+    // rho = thermo.rho()
+    rhoFromThermo();
+    const fv::volScalarField& psi = thermo_->psi();
+
+    // rAU = 1/A.
+    fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
+    {
+        const Array<scalar> A = UEqn.A();
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
+        rAU.correctBoundaryConditions();
+    }
+    // rhorAUf = interpolate(rho*rAU).
+    fv::volScalarField rhorAU = scalarTemp(ctx, "(rho*(1|A(U)))");
+    product(rhorAU, *rho_, rAU);
+    const fv::surfaceScalarField rhorAUf = fv::fvc::interpolate(rhorAU);
+    // HbyA = constrainHbyA(rAU*H, U, p).
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* ph = H.data();
+        const scalar* r = rAU.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
+        HbyA.correctBoundaryConditions();
+        const Vec3* ub = U.boundary().data();
+        Vec3* hbb = HbyA.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.assignable() || pf.isEmpty()) continue;
+            const label b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
+        }
+    }
+    // phid = interpolate(psi)*(flux(HbyA) + rhorAUf*ddtCorr(rho, U, phi)/interpolate(rho)).
+    fv::surfaceScalarField phid(ctx, "phid", scalar(0));
+    {
+        fv::surfaceScalarField corr(ctx, "ddtCorr", scalar(0));
+        addRhoDdtCorr(rhorAUf, corr);
+        const fv::surfaceScalarField psif = fv::fvc::interpolate(psi);
+        const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho_);
+        const fv::surfaceScalarField fluxH = fv::fvc::flux(HbyA);
+        const scalar* sf = psif.values().data();
+        const scalar* rf = rhof.values().data();
+        const scalar* fh = fluxH.values().data();
+        const scalar* cr = corr.values().data();
+        scalar* pd = phid.values().data();
+        parallel_for(
+            nf, VELA_LAMBDA(label f) { pd[f] = v.active(f) > 0 ? sf[f] * (fh[f] + cr[f] / rf[f]) : scalar(0); });
+    }
+
+    // fvm::ddt(psi, p) (Euler): psi's old level is created by this first use.
+    psi0_.ensure0(psi.internal(), psi.boundary());
+    p0_.ensure0(p.internal(), p.boundary());
+    const DdtCoeffs k = ddtCoeffs("ddt(psi,p)");
+    const fv::DivScheme phidS = schemes_.div("div(phid," + pName + ")");
+    const fv::GradScheme phidG =
+        schemes_.grad(phidS.interp.gradName.empty() ? "grad(" + pName + ")" : phidS.interp.gradName);
+    const fv::LaplacianScheme lapS = schemes_.laplacian("laplacian(rhorAUf," + pName + ")");
+
+    for (label nonOrth = 0; nonOrth <= o.nNonOrthCorr; ++nonOrth) {
+        const bool finalNonOrth = nonOrth == o.nNonOrthCorr;
+        // fvm::ddt(psi, p) + fvm::div(phid, p) - fvm::laplacian(rhorAUf, p)
+        fv::fvScalarMatrix pEqn = fv::fvm::div(phid, p, phidS, phidG);
+        {
+            scalar* D = pEqn.ldu().diag().data();
+            scalar* S = pEqn.source().data();
+            const scalar* ps = psi.internal().data();
+            const scalar* ps0 = psi0_.c0.data();
+            const scalar* pp0 = p0_.c0.data();
+            const scalar rDt = k.rDt;
+            parallel_for(
+                nc, VELA_LAMBDA(label c) {
+                    const scalar V = mv.V[c];
+                    D[c] = rDt * ps[c] * V + D[c];
+                    S[c] = rDt * ps0[c] * pp0[c] * V + S[c];
+                });
+        }
+        pEqn -= fv::fvm::laplacian(rhorAUf, p, lapS, gradP);
+        const bool finalInner = o.finalOuter && o.finalCorrector && finalNonOrth;
+        profileMark("pressure assembly");
+        logSolve(pEqn.solve(linearSolver(finalInner ? pName + "Final" : pName)));
+        profileMark("pressure solve");
+        if (finalNonOrth) {
+            const auto fl = pEqn.flux();
+            const scalar* b = fl.values().data();
+            scalar* out = phi_->values().data();
+            parallel_for(nf, VELA_LAMBDA(label f) { out[f] = v.active(f) > 0 ? b[f] : scalar(0); });
+        }
+    }
+
+    solveContinuity();
+    compressibleContinuityErrors();
+
+    // U = HbyA - rAU*grad(p)
+    {
+        const auto gp = fv::fvc::grad(p, gradP);
+        const Vec3* g = gp.internal().data();
+        const Vec3* hb = HbyA.internal().data();
+        const scalar* r = rAU.internal().data();
+        Vec3* u = U.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { u[c] = hb[c] - r[c] * g[c]; });
+        U.correctBoundaryConditions();
+        fvOptions_->correct(U);
+    }
+    updateK();
+}
+
+void SonicSolver::step() {
+    clearSolverRecords();
+    storeOldTimesRho();
+    psi0_.advance(thermo_->psi().internal(), thermo_->psi().boundary());
+    const io::Dictionary& d = algorithmDict();
+    const label nOuter = std::max<label>(1, d.getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d.getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d.getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d.getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    solveContinuity();
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIterRho();
+        auto UEqn = assembleMomentumRho(final);
+        if (momentumPredictor) {
+            solveMomentum(*UEqn, final);
+            updateK();
+        }
+        solveEnergy(final);
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPressureSonic(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) correctTurbulence(final);
+        profileMark("turbulence");
+    }
+    rhoFromThermo();
+}
+
+int SonicSolver::run() {
+    scalar mean = 0, co = 0;
+    log_ << "\nStarting time loop\n\n" << std::flush;
+    startFunctionObjects();
+    while (time_->running()) {
+        time_->increment();
+        ctx_->registry().setTime(time_->value());
+        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+        log_ << "Time = " << time_->timeName() << "\n\n";
+        courantNumberRho(mean, co);
+        log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+        profileMark("other (logging, time control)");
+        mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
+        step();
+        ++nIterations_;
+        if (time_->writeTime()) writeFieldsRho();
+        logExecutionTime();
+        executeFunctionObjects();
+        if (stopRequested_) {  // runTimeControl: write this time and end
+            if (!time_->writeTime()) {
+                time_->forceWrite();
+                writeFieldsRho();
+            }
+            break;
+        }
         if (nIterations_ == 1) reportNotices(true);
     }
     endFunctionObjects();
