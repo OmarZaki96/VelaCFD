@@ -42,6 +42,12 @@ const std::vector<io::UnreadRule> thermoRules = {
     // pRef of the buoyant tutorials (hotRoom), which OpenFOAM v1912 does
     // not read either.
     {"pRef", L::quiet},
+    // The XiFoam tutorials keep the inhomogeneous mixtures' air-fuel ratio
+    // and Sutherland coefficients next to const transport; v1912 reads
+    // neither for a homogeneousMixture with const transport.
+    {"stoichiometricAirFuelMassRatio", L::quiet},
+    {"*/transport/As", L::quiet},
+    {"*/transport/Ts", L::quiet},
 };
 
 std::string word(const io::Dictionary& d, const char* key) { return d.get<std::string>(key); }
@@ -113,6 +119,18 @@ SymmTensor anisotropicKappa(const io::Dictionary& d, const Vec3& k, const std::s
     return K;
 }
 
+// Value of a plain or dimensioned entry: "x 1;", "x [dims] 1;" or "x x [dims] 1;".
+double dimensionedValue(const io::Dictionary& d, const std::string& key) {
+    const io::Entry* e = d.findEntry(key);
+    if (!e || !e->isStream()) throw std::runtime_error(d.sourceName() + ": " + key + " not found");
+    const io::TokenList& t = e->stream();
+    for (auto it = t.rbegin(); it != t.rend(); ++it) {
+        if (it->isNumber()) return it->number();
+        if (it->isPunct(']')) break;
+    }
+    throw std::runtime_error(d.sourceName() + ": cannot read a value for " + key);
+}
+
 }  // namespace
 
 ThermoSettings readThermophysicalProperties(const io::Case& c, const std::string& phase) {
@@ -139,11 +157,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         io::refuse("thermophysicalProperties",
                    s.file + ": " + what + " " + name + " is not implemented (supported: " + supported + ")");
     };
-    if (s.type != "hePsiThermo" && s.type != "heRhoThermo" && s.type != "heSolidThermo")
-        refuseModel("type", s.type, "hePsiThermo, heRhoThermo, heSolidThermo");
+    if (s.type != "hePsiThermo" && s.type != "heRhoThermo" && s.type != "heSolidThermo" && s.type != "heheuPsiThermo")
+        refuseModel("type", s.type, "hePsiThermo, heRhoThermo, heSolidThermo, heheuPsiThermo");
     s.mixture = mixture;
-    const bool multi = mixture == "multiComponentMixture" || mixture == "reactingMixture";
-    if (mixture != "pureMixture" && !multi)
+    const bool premixed = s.type == "heheuPsiThermo";
+    const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture");
+    if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture")
+        refuseModel("mixture", mixture + " with heheuPsiThermo", "homogeneousMixture, inhomogeneousMixture");
+    if (!premixed && mixture != "pureMixture" && !multi)
         refuseModel("mixture", mixture, "pureMixture, multiComponentMixture, reactingMixture");
     if (multi && s.type == "heSolidThermo") refuseModel("mixture", mixture + " with heSolidThermo", "pureMixture");
     if (tt.found("properties"))
@@ -180,8 +201,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     if (eos != "perfectGas" && s.type == "hePsiThermo")
         refuseModel("equationOfState", eos + " with hePsiThermo", "perfectGas with hePsiThermo; use heRhoThermo");
     if (specie != "specie") refuseModel("specie", specie, "specie");
-    if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy")
+    if (premixed) {
+        // XiFoam's thermo: janaf with absolute enthalpy (absolute internal
+        // energy "ea" not yet).
+        if (thermo != "janaf" || eos != "perfectGas")
+            refuseModel("thermoType", thermo + "/" + eos + " with heheuPsiThermo", "janaf/perfectGas");
+        if (energy != "absoluteEnthalpy")
+            refuseModel("energy", energy + " with heheuPsiThermo", "absoluteEnthalpy");
+    } else if (energy != "sensibleEnthalpy" && energy != "sensibleInternalEnergy") {
         refuseModel("energy", energy, "sensibleEnthalpy, sensibleInternalEnergy");
+    }
 
     const auto readSpecie = [&](const io::Dictionary& mix) {
         ThermoProperties p;
@@ -264,11 +293,24 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             p.As = static_cast<scalar>(tr.get<double>("As"));
             p.Ts = static_cast<scalar>(tr.get<double>("Ts"));
         }
-        p.energy = energy == "sensibleEnthalpy" ? ThermoProperties::sensibleEnthalpy
-                                                : ThermoProperties::sensibleInternalEnergy;
+        p.energy = energy == "sensibleEnthalpy"   ? ThermoProperties::sensibleEnthalpy
+                   : energy == "absoluteEnthalpy" ? ThermoProperties::absoluteEnthalpy
+                                                  : ThermoProperties::sensibleInternalEnergy;
         return p;
     };
-    if (!multi) {
+    if (premixed) {
+        // homogeneousMixture: species {b}, reactants and products;
+        // inhomogeneousMixture: species {ft, b}, fuel, oxidant and
+        // burntProducts, and the stoichiometric air-fuel mass ratio.
+        const bool homo = mixture == "homogeneousMixture";
+        s.premixed = homo ? homogeneousMixture : inhomogeneousMixture;
+        s.species = homo ? std::vector<std::string>{"b"} : std::vector<std::string>{"ft", "b"};
+        const std::vector<std::string> parts = homo ? std::vector<std::string>{"reactants", "products"}
+                                                    : std::vector<std::string>{"fuel", "oxidant", "burntProducts"};
+        for (const std::string& n : parts) s.speciesProps.push_back(readSpecie(s.dict.subDict(n)));
+        s.props = s.speciesProps.front();
+        if (!homo) s.stoicRatio = static_cast<scalar>(dimensionedValue(s.dict, "stoichiometricAirFuelMassRatio"));
+    } else if (!multi) {
         s.props = readSpecie(s.dict.subDict("mixture"));
     } else {
         // Species list and their thermo: multiComponentMixture keeps both in
@@ -342,7 +384,8 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std:
 
 FluidThermo::FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
                          fv::volScalarField& p, const ThermoSettings& s)
-    : FluidThermo(ctx, s, c.readField("T", startTime), p, readMassFractions(c, startTime, s)) {}
+    : FluidThermo(ctx, s, c.readField("T", startTime), p, readMassFractions(c, startTime, s),
+                  s.type == "heheuPsiThermo" ? c.readField("Tu", startTime) : io::FieldData{}) {}
 
 std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, const std::string& startTime,
                                                           const ThermoSettings& s) {
@@ -364,8 +407,10 @@ std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, con
 }
 
 FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::FieldData Tdata, fv::volScalarField& p,
-                         std::vector<io::FieldData> Ydata)
+                         std::vector<io::FieldData> Ydata, io::FieldData TuData)
     : settings_(std::move(settings)), ctx_(ctx), p_(p) {
+    if (unburnt() && TuData.name.empty())
+        io::refuse("thermophysicalProperties", "heheuPsiThermo is the thermo of XiFoam (premixed combustion) only");
     Tdata_ = std::move(Tdata);
     T_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(ctx, Tdata_));
     if (settings_.multiComponent()) {
@@ -421,6 +466,43 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
     he_ = std::make_unique<fv::volScalarField>(ctx, energyName(settings_.props), std::vector<scalar>(nc, scalar(0)),
                                                specs);
     initEnergy();
+    if (unburnt()) {
+        // heheuPsiThermo: Tu, and heu ("hau") with conditions derived from
+        // Tu's as the energy's from T's.
+        TuData_ = std::move(TuData);
+        Tu_ = std::make_unique<fv::volScalarField>(solvers::makeVolField<scalar>(ctx, TuData_));
+        std::vector<fv::PatchFieldSpec<scalar>> uspecs(Tu_->nPatches());
+        heuKind_.assign(Tu_->nPatches(), heOther);
+        for (label i = 0; i < Tu_->nPatches(); ++i) {
+            const fv::PatchField<scalar>& pf = Tu_->patchField(i);
+            const int k = energyKind(pf);
+            heuKind_[i] = k;
+            const std::size_t n = static_cast<std::size_t>(pf.size());
+            auto& us = uspecs[i];
+            switch (k) {
+                case heFixed:
+                    us.type = "fixedValue";
+                    us.value.assign(n, scalar(0));
+                    break;
+                case heGradient:
+                    us.type = "fixedGradient";
+                    us.gradient.assign(n, scalar(0));
+                    break;
+                case heMixed:
+                    us.type = "mixed";
+                    us.refValue.assign(n, scalar(0));
+                    us.refGradient.assign(n, scalar(0));
+                    us.valueFraction.assign(n, scalar(1));
+                    break;
+                default:
+                    us.type = pf.type();
+                    break;
+            }
+        }
+        heu_ = std::make_unique<fv::volScalarField>(ctx, he_->name() + "u", std::vector<scalar>(nc, scalar(0)),
+                                                    uspecs);
+        initUnburnt();
+    }
     calculate(true);
 }
 
@@ -434,6 +516,8 @@ FluidThermo::MixtureView FluidThermo::mixtureView() const {
         v.n = static_cast<int>(Y_.size());
         v.Yc = YcPtr_.data();
         v.Yb = YbPtr_.data();
+        v.premixed = settings_.premixed;
+        v.stoic = settings_.stoicRatio;
     }
     return v;
 }
@@ -503,6 +587,9 @@ void FluidThermo::calculate(bool updateCellT) {
     int* fail = failed.data();
     parallel_for(1, VELA_LAMBDA(label) { fail[0] = 0; });
     const bool cellT = updateCellT;
+    // heheuPsiThermo: Tu from heu with the unburnt gas.
+    const scalar* huc = heu_ ? heu_->internal().data() : nullptr;
+    scalar* Tuc = Tu_ ? Tu_->internal().data() : nullptr;
     parallel_for(
         nc, VELA_LAMBDA(label c) {
             const scalar p = pc[c];
@@ -517,6 +604,11 @@ void FluidThermo::calculate(bool updateCellT) {
             if (rhoc) rhoc[c] = tp.rho(p, T);
             muc[c] = tp.mu(p, T);
             alc[c] = tp.alphah(p, T);
+            if (Tuc) {
+                const scalar Tu = mv.reactantsCell(c).THE(huc[c], p, Tuc[c]);
+                if (Tu < 0) fail[0] = 1;
+                Tuc[c] = Tu;
+            }
         });
     // Boundary faces: patches where T fixes the value give he; the others
     // take T from he.
@@ -527,6 +619,8 @@ void FluidThermo::calculate(bool updateCellT) {
     scalar* mub = mu_->boundary().data();
     scalar* alb = alpha_->boundary().data();
     scalar* rhob = rho_ ? rho_->boundary().data() : nullptr;
+    const scalar* hub = heu_ ? heu_->boundary().data() : nullptr;
+    scalar* Tub = Tu_ ? Tu_->boundary().data() : nullptr;
     for (label i = 0; i < T_->nPatches(); ++i) {
         const fv::PatchField<scalar>& pf = T_->patchField(i);
         // Empty patches hold no physical values (p is 0 there): inverting
@@ -546,6 +640,12 @@ void FluidThermo::calculate(bool updateCellT) {
                     T = tp.THE(hb[b], p, T);
                     if (T < 0) fail[0] = 1;
                     Tb[b] = T;
+                    // heheuPsiThermo updates Tu only where T is not fixed.
+                    if (Tub) {
+                        const scalar Tu = mv.reactantsFace(b).THE(hub[b], p, Tub[b]);
+                        if (Tu < 0) fail[0] = 1;
+                        Tub[b] = Tu;
+                    }
                 }
                 psib[b] = tp.psi(p, T);
                 if (rhob) rhob[b] = tp.rho(p, T);
@@ -559,9 +659,148 @@ void FluidThermo::calculate(bool updateCellT) {
             "thermo: temperature iteration did not converge (negative temperature or more than 100 Newton "
             "iterations); the energy field is unphysical");
     T_->updateGhosts();
+    if (Tu_) Tu_->updateGhosts();
 }
 
 void FluidThermo::correct() { calculate(true); }
+
+void FluidThermo::initUnburnt() {
+    // heu = reactants HE(p, Tu) on cells and boundary faces; gradient and
+    // mixed patches take the snGrad of these values (heuBoundaryCorrection).
+    const MixtureView mv = mixtureView();
+    const label nc = ctx_.nCells(), nb = ctx_.nBoundaryFaces();
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = Tu_->internal().data();
+    const scalar* Tb = Tu_->boundary().data();
+    scalar* hc = heu_->internal().data();
+    scalar* hb = heu_->boundary().data();
+    parallel_for(nc, VELA_LAMBDA(label c) { hc[c] = mv.reactantsCell(c).HE(pc[c], Tc[c]); });
+    parallel_for(nb, VELA_LAMBDA(label b) { hb[b] = mv.reactantsFace(b).HE(pb[b], Tb[b]); });
+    heu_->updateGhosts();
+    const FvMeshView m = ctx_.mesh().view();
+    for (label i = 0; i < heu_->nPatches(); ++i) {
+        if (heuKind_[i] == heOther) continue;
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(heu_->patchField(i));
+        const label s0 = mp.start(), b0 = mp.boundaryStart();
+        if (heuKind_[i] == heFixed) {
+            scalar* rv = mp.refValue().data();
+            parallel_for(mp.size(), VELA_LAMBDA(label k) { rv[k] = hb[b0 + k]; });
+            continue;
+        }
+        scalar* rg = mp.refGrad().data();
+        parallel_for(
+            mp.size(), VELA_LAMBDA(label k) {
+                const label f = s0 + k;
+                rg[k] = (hb[b0 + k] - hc[m.owner[f]]) * m.deltaCoeffs[f];
+            });
+        if (heuKind_[i] == heMixed) {
+            // The value fraction and reference value follow Tu's at the
+            // first update (mixedUnburntEnthalpy::updateCoeffs).
+            const auto& Tm = dynamic_cast<const fv::MixedPatchField<scalar>&>(Tu_->patchField(i));
+            mem::copyBackendToBackend(mp.valueFraction().data(), Tm.valueFraction().data(), mp.size() * sizeof(scalar));
+            scalar* rv = mp.refValue().data();
+            const scalar* Trv = Tm.refValue().data();
+            parallel_for(
+                mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
+        }
+    }
+}
+
+void FluidThermo::updateUnburntBoundaries() {
+    // Tw.evaluate() of Tu, then fixedUnburntEnthalpy (heu(pw, Tw)),
+    // gradientUnburntEnthalpy and mixedUnburntEnthalpy: Cp(pw, Tw) of the
+    // face mixture times Tu's normal gradient, + deltaCoeffs*(heu(pw, Tw) -
+    // heu(pw, Tw, faceCells)) with the face and cell reactants.
+    Tu_->correctBoundaryConditions();
+    const MixtureView mv = mixtureView();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = Tu_->boundary().data();
+    scalar* hb = heu_->boundary().data();
+    const FvMeshView m = ctx_.mesh().view();
+    for (label i = 0; i < heu_->nPatches(); ++i) {
+        const int kind = heuKind_[i];
+        if (kind == heOther) continue;
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(heu_->patchField(i));
+        if (mp.size() == 0) continue;
+        const label b0 = mp.boundaryStart(), s0 = mp.start();
+        if (kind == heFixed) {
+            scalar* rv = mp.refValue().data();
+            parallel_for(
+                mp.size(), VELA_LAMBDA(label k) {
+                    const scalar h = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Tb[b0 + k]);
+                    rv[k] = h;
+                    hb[b0 + k] = h;
+                });
+            continue;
+        }
+        const auto& Tp = dynamic_cast<const fv::MixedPatchField<scalar>&>(Tu_->patchField(i));
+        scalar* rg = mp.refGrad().data();
+        const scalar* Trg = Tp.refGrad().data();
+        parallel_for(
+            mp.size(), VELA_LAMBDA(label k) {
+                const label b = b0 + k, f = s0 + k;
+                rg[k] = mv.face(b).Cp(pb[b], Tb[b]) * Trg[k] +
+                        m.deltaCoeffs[f] * (mv.reactantsFace(b).HE(pb[b], Tb[b]) -
+                                            mv.reactantsCell(m.owner[f]).HE(pb[b], Tb[b]));
+            });
+        if (kind == heMixed) {
+            mem::copyBackendToBackend(mp.valueFraction().data(), Tp.valueFraction().data(), mp.size() * sizeof(scalar));
+            scalar* rv = mp.refValue().data();
+            const scalar* Trv = Tp.refValue().data();
+            parallel_for(
+                mp.size(), VELA_LAMBDA(label k) { rv[k] = mv.reactantsFace(b0 + k).HE(pb[b0 + k], Trv[k]); });
+        }
+    }
+}
+
+fv::volScalarField FluidThermo::rhou() const {
+    fv::volScalarField r(ctx_, "rhou", scalar(0), "calculated");
+    const MixtureView mv = mixtureView();
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = Tu_->internal().data();
+    const scalar* Tb = Tu_->boundary().data();
+    scalar* oc = r.internal().data();
+    scalar* ob = r.boundary().data();
+    parallel_for(ctx_.nCells(), VELA_LAMBDA(label c) { oc[c] = pc[c] * mv.reactantsCell(c).psi(pc[c], Tc[c]); });
+    parallel_for(
+        ctx_.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = pb[b] * mv.reactantsFace(b).psi(pb[b], Tb[b]); });
+    r.updateGhosts();
+    return r;
+}
+
+fv::volScalarField FluidThermo::muu() const {
+    fv::volScalarField r(ctx_, "muu", scalar(0), "calculated");
+    const MixtureView mv = mixtureView();
+    const scalar* pc = p_.internal().data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tc = Tu_->internal().data();
+    const scalar* Tb = Tu_->boundary().data();
+    scalar* oc = r.internal().data();
+    scalar* ob = r.boundary().data();
+    parallel_for(ctx_.nCells(), VELA_LAMBDA(label c) { oc[c] = mv.reactantsCell(c).mu(pc[c], Tc[c]); });
+    parallel_for(ctx_.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = mv.reactantsFace(b).mu(pb[b], Tb[b]); });
+    r.updateGhosts();
+    return r;
+}
+
+void FluidThermo::setUnburntToEnergy() {
+    mem::copyBackendToBackend(heu_->internal().data(), he_->internal().data(), ctx_.nCells() * sizeof(scalar));
+    mem::copyBackendToBackend(heu_->boundary().data(), he_->boundary().data(),
+                              ctx_.nBoundaryFaces() * sizeof(scalar));
+    // == also sets the fixed-value coefficients.
+    for (label i = 0; i < heu_->nPatches(); ++i) {
+        if (heuKind_[i] != heFixed) continue;
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(heu_->patchField(i));
+        if (mp.size() == 0) continue;
+        mem::copyBackendToBackend(mp.refValue().data(), heu_->boundary().data() + mp.boundaryStart(),
+                                  mp.size() * sizeof(scalar));
+    }
+    heu_->updateGhosts();
+}
+
+io::FieldData FluidThermo::TuWriteData() const { return solvers::toFieldData(*Tu_, TuData_); }
 
 void FluidThermo::setEnergyFrom(const fv::volScalarField& T) {
     const MixtureView mv = mixtureView();
@@ -739,6 +978,7 @@ Array<scalar> FluidThermo::CpCells() const {
 void FluidThermo::storeOldTimes() {
     he_->storeOldTime();
     T_->storeOldTime();
+    if (heu_) heu_->storeOldTime();
 }
 
 io::FieldData FluidThermo::TwriteData() const { return solvers::toFieldData(*T_, Tdata_); }

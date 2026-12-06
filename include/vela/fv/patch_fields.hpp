@@ -307,6 +307,11 @@ public:
     std::string type() const override { return typeName_; }
     bool assignable() const override { return typeName_ != "slip"; }
     void evaluate(const T* internal, T* boundary) const override;
+    // OpenFOAM's basicSymmetry snGrad comes from the internal values only
+    // (zero for scalars), so it also holds for fields whose stored
+    // boundary values were not evaluated by this condition (components).
+    bool snGradFromValue() const override { return false; }
+    void snGrad(const T* internal, T* out) const override;
     void valueInternalCoeffs(T* out) const override;
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     void gradientInternalCoeffs(T* out) const override;

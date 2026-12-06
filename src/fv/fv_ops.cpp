@@ -215,8 +215,14 @@ VELA_HD inline scalar tvdRV(scalar flux, const Vec3& pP, const Vec3& pN, const T
     return 2 * (gradcf / gradf) - 1;
 }
 
+// OpenFOAM's Limited01Limiter: upwind (limiter 0) where the upwind or
+// downwind value is outside [0, 1].
+VELA_HD inline bool outside01(scalar flux, scalar pP, scalar pN) {
+    return (flux > 0 && (pP < 0 || pN > 1)) || (flux < 0 && (pN < 0 || pP > 1));
+}
+
 void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const Vec3* g, Interp kind, scalar k,
-                      scalar* w) {
+                      scalar* w, bool b01 = false) {
     parallel_for(
         v.nActiveFaces, VELA_LAMBDA(label f) {
             if (f >= v.m.nInternalFaces) {
@@ -225,7 +231,7 @@ void tvdWeightsScalar(const FvView v, const scalar* phi, const scalar* vi, const
             }
             const label o = v.m.owner[f], n = v.m.neighbour[f];
             const scalar r = tvdR(phi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-            const scalar lim = tvdLimiter(kind, r, k);
+            const scalar lim = b01 && outside01(phi[f], vi[o], vi[n]) ? scalar(0) : tvdLimiter(kind, r, k);
             w[f] = lim * v.m.weights[f] + (1 - lim) * pos0(phi[f]);
         });
 }
@@ -350,7 +356,7 @@ void convectionScheme(const surfaceScalarField& phi, const VolField<T>& vf, cons
     if constexpr (std::is_same_v<T, scalar>) {
         const auto gp = fvc::gradShared(vf, gs);
         const auto& g = *gp;
-        tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data());
+        tvdWeightsScalar(v, pphi, vf.internal().data(), g.internal().data(), s.kind, s.coeff, w.data(), s.bounded01);
     } else if constexpr (std::is_same_v<T, Vec3> || std::is_same_v<T, SymmTensor>) {
         if constexpr (std::is_same_v<T, Vec3>) {
             if (s.vectorLimiter) {
@@ -989,15 +995,18 @@ FvMatrix<scalar> div(const surfaceScalarField& phi, volScalarField& psi, const A
 }
 
 Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vector<const volScalarField*>& fields,
-                                  const InterpScheme& s, const std::vector<GradScheme>& gradSchemes) {
+                                  const InterpScheme& s, const std::vector<GradScheme>& gradSchemes,
+                                  const std::vector<InterpScheme>& perField) {
     if (fields.empty()) throw std::runtime_error("multivariate convection: no fields");
+    if (!perField.empty() && perField.size() != fields.size())
+        throw std::runtime_error("multivariate convection: one scheme per field expected");
     const FvContext& ctx = fields.front()->context();
     const FvView v = ctx.view();
     const label nf = ctx.nFaces();
     Array<scalar> w(nf);
     scalar* pw = w.data();
     const scalar* pphi = phi.values().data();
-    switch (s.kind) {
+    switch (perField.empty() ? s.kind : Interp::limitedLinear) {
         case Interp::linear:
             linalg::copy(w.span(), Span<const scalar>(v.m.weights, nf));
             return w;
@@ -1007,17 +1016,28 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
         default:
             break;
     }
-    if (!s.isTVD())
+    if (perField.empty() && !s.isTVD())
         throw std::runtime_error("multivariate convection: only linear, upwind and TVD-limited schemes are supported");
     // multivariateScheme: the smallest limiter over all fields per face,
     // then limiter*linear + (1 - limiter)*upwind.
     Array<scalar> lim(nf);
     scalar* pl = lim.data();
     parallel_for(nf, VELA_LAMBDA(label f) { pl[f] = std::numeric_limits<scalar>::max(); });
-    const Interp kind = s.kind;
-    const scalar k = s.coeff;
     for (std::size_t i = 0; i < fields.size(); ++i) {
         const volScalarField& vf = *fields[i];
+        const InterpScheme& si = perField.empty() ? s : perField.at(i);
+        if (!si.isTVD() && si.kind != Interp::linear && si.kind != Interp::upwind)
+            throw std::runtime_error("multivariate convection: field " + vf.name() +
+                                     ": only linear, upwind and TVD-limited schemes are supported");
+        const Interp kind = si.kind;
+        const scalar k = si.coeff;
+        const bool b01 = si.bounded01;
+        // linear: limiter 1 (no effect on the minimum); upwind: 0.
+        if (kind == Interp::linear) continue;
+        if (kind == Interp::upwind) {
+            parallel_for(v.m.nInternalFaces, VELA_LAMBDA(label f) { pl[f] = 0; });
+            continue;
+        }
         const auto gp = fvc::gradShared(vf, gradSchemes.at(i));
         const scalar* vi = vf.internal().data();
         const Vec3* g = gp->internal().data();
@@ -1025,7 +1045,7 @@ Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vect
             v.m.nInternalFaces, VELA_LAMBDA(label f) {
                 const label o = v.m.owner[f], n = v.m.neighbour[f];
                 const scalar r = tvdR(pphi[f], vi[o], vi[n], g[o], g[n], v.m.C[n] - v.m.C[o]);
-                const scalar l = tvdLimiter(kind, r, k);
+                const scalar l = b01 && outside01(pphi[f], vi[o], vi[n]) ? scalar(0) : tvdLimiter(kind, r, k);
                 pl[f] = l < pl[f] ? l : pl[f];
             });
     }
