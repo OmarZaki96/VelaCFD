@@ -100,7 +100,7 @@ void clampField(fv::volScalarField& f, scalar lo, scalar hi) {
 // ... }" or one scheme for all fields.
 std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvSchemes, const std::string& term,
                                                   const std::vector<std::string>& names) {
-    const io::TokenList& t = io::schemeFor(fvSchemes, "divSchemes", term);
+    const io::TokenList t = io::schemeFor(fvSchemes, "divSchemes", term);
     std::vector<fv::InterpScheme> out;
     if (t.size() >= 2 && t[0].isWord("Gauss") && t[1].isWord("multivariateSelection")) {
         std::map<std::string, std::string> per;
