@@ -149,7 +149,7 @@ fv::volScalarField EddyViscosity::divU() const {
         parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = ph[f] + m[f]; });
         return fv::fvc::div(phiAbs);
     }
-    // fvc::div(phi/fvc::interpolate(rho))
+    // fvc::div(fvc::absolute(phi/fvc::interpolate(rho), U))
     const fv::FvContext& ctx = nut_.context();
     const fv::surfaceScalarField rhof = fv::fvc::interpolate(*rho);
     fv::surfaceScalarField phiv(ctx, "phiv", scalar(0));
@@ -158,6 +158,7 @@ fv::volScalarField EddyViscosity::divU() const {
     const scalar* rf = rhof.values().data();
     scalar* o = phiv.values().data();
     parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / rf[f] : scalar(0); });
+    if (const scalar* m = svc_.meshPhi()) parallel_for(ctx.nFaces(), VELA_LAMBDA(label f) { o[f] += m[f]; });
     return fv::fvc::div(phiv);
 }
 
@@ -381,7 +382,7 @@ void EddyViscosity::readNutWallFunctions(const std::string& model) {
                                      " are not implemented (patch " +
                                      patches[i].name + ")");
         }
-        if (patches[i].type != "wall") {
+        if (!isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -566,7 +567,7 @@ std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::
             // epsilonWallFunction takes them from the nut wall function and
             // never reads these entries.
             for (const char* key : {"Cmu", "kappa", "E"}) epsData.patches[i].dict.getOrDefault<double>(key, 0);
-            if (patches[i].type != "wall") {
+            if (!isWallPatchType(patches[i].type)) {
                 throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                          ", which is not of type wall");
             }
@@ -653,6 +654,52 @@ RNGkEpsilon::RNGkEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
     beta_ = coeff(coeffs, "beta", 0.012);
 }
 
+// ======================================================== buoyantKEpsilon
+
+BuoyantKEpsilon::BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs)
+    : KEpsilon(mc, FieldsOnly{}, "buoyantKEpsilon") {
+    Cmu_ = coeff(coeffs, "Cmu", Cmu_);
+    C1_ = coeff(coeffs, "C1", C1_);
+    C2_ = coeff(coeffs, "C2", C2_);
+    C3_ = coeff(coeffs, "C3", C3_);
+    sigmak_ = coeff(coeffs, "sigmak", sigmak_);
+    sigmaEps_ = coeff(coeffs, "sigmaEps", sigmaEps_);
+    Cg_ = coeff(coeffs, "Cg", 1.0);
+    buoyant_ = true;
+}
+
+Array<scalar> KEpsilon::buoyancyCoeff(bool epsilonEqn) const {
+    const Vec3 g = svc_.gravity();
+    const fv::volScalarField* rho = svc_.rho();
+    // OpenFOAM SMALL.
+    constexpr scalar small = sizeof(scalar) == 4 ? scalar(1e-6) : scalar(1e-15);
+    if (!buoyant_ || !rho || !(std::sqrt(dot(g, g)) > small)) return Array<scalar>();
+    const label nc = k_.context().nCells();
+    const auto gradRho = fv::fvc::grad(*rho, schemes_.grad("grad(" + rho->name() + ")"));
+    Array<scalar> out(nc);
+    scalar* o = out.data();
+    const Vec3* gr = gradRho.internal().data();
+    const scalar* ki = k_.internal().data();
+    const scalar* ei = epsilon_.internal().data();
+    const Vec3* Ui = U_.internal().data();
+    const scalar cgCmu = Cg_ * Cmu_, epsMin = epsilonMin_, C1 = C1_;
+    const scalar magG = std::sqrt(dot(g, g));
+    const Vec3 gHat = (scalar(1) / magG) * g;
+    parallel_for(
+        nc, VELA_LAMBDA(label c) {
+            const scalar Gcoef = cgCmu * ki[c] * dot(g, gr[c]) / (ei[c] + epsMin);
+            if (epsilonEqn) {
+                const scalar vv = dot(gHat, Ui[c]);
+                const Vec3 perp = Ui[c] - vv * gHat;
+                const scalar u = std::sqrt(dot(perp, perp)) + small;
+                o[c] = C1 * std::tanh(std::abs(vv) / u) * Gcoef;
+            } else {
+                o[c] = Gcoef;
+            }
+        });
+    return out;
+}
+
 KEpsilon::KEpsilon(const ModelContext& mc, FieldsOnly, const std::string& model)
     : EddyViscosity(mc), k_(readModelField(mc, "k", kData_)), epsilon_(readModelField(mc, "epsilon", epsData_)) {
     // Boundary conditions such as turbulentMixingLengthDissipationRateInlet read k.
@@ -716,13 +763,18 @@ void KEpsilon::correct(bool finalIter) {
     Array<scalar> G(nc);
     // RNG k-epsilon: GbyNu = gradU && dev(twoSymm(gradU)) feeds the epsilon
     // source directly, so the wall-function G does not reach it.
-    Array<scalar> GbyNu(rng_ ? nc : 0);
+    // After a refinement nut is the mapped field, not Cmu k^2/epsilon: the
+    // momentum and k equations use it, while OpenFOAM's epsilon production
+    // matches C1 Cmu k GbyNu (verified against v1912 on unrefined cells).
+    const bool mappedNut = nutMapped_;
+    nutMapped_ = false;
+    Array<scalar> GbyNu(rng_ || mappedNut ? nc : 0);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
         const Tensor* gu = gradU.internal().data();
         const scalar* ni = nut_.internal().data();
         scalar* g = G.data();
-        scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        scalar* gn = rng_ || mappedNut ? GbyNu.data() : nullptr;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
                 const scalar gbn = devTwoSymmDdot(gu[c]);
@@ -747,6 +799,7 @@ void KEpsilon::correct(bool finalIter) {
         const scalar* ei = epsilon_.internal().data();
         const scalar* g = G.data();
         const scalar* gn = rng_ ? GbyNu.data() : nullptr;
+        const scalar* gm = !rng_ && mappedNut ? GbyNu.data() : nullptr;
         const scalar Cmu = Cmu_, eta0 = eta0_, beta = beta_;
         parallel_for(
             nc, VELA_LAMBDA(label c) {
@@ -755,6 +808,8 @@ void KEpsilon::correct(bool finalIter) {
                     const scalar eta3 = eta * (eta * eta);
                     const scalar R = (eta * (-eta / eta0 + scalar(1))) / (beta * eta3 + scalar(1));
                     sup[c] = (C1 - R) * gn[c] * Cmu * ki[c];
+                } else if (gm) {
+                    sup[c] = C1 * gm[c] * Cmu * ki[c];
                 } else {
                     sup[c] = C1 * g[c] * ei[c] / ki[c];
                 }
@@ -768,6 +823,10 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
+        if (buoyant_) {
+            const Array<scalar> b = buoyancyCoeff(true);
+            if (b.size() > 0) eqn.addSuSp(b);
+        }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, epsilon_.internal());
         solve(eqn, finalIter);
@@ -790,6 +849,10 @@ void KEpsilon::correct(bool finalIter) {
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);
+        if (buoyant_) {
+            const Array<scalar> b = buoyancyCoeff(false);
+            if (b.size() > 0) eqn.addSuSp(b);
+        }
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(k_, kMin_);

@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/core/memory.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -125,7 +126,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
     for (const Patch& patch : mesh.patches) {
-        if (patch.type != "wall" || patch.size == 0) continue;
+        if (!isWallPatchType(patch.type) || patch.size == 0) continue;
         // Faces of the patch around each point (OpenFOAM
         // cellDistFuncs::getPointNeighbours: the face and every patch face
         // sharing a point with it).
@@ -179,7 +180,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     std::vector<label> wallPatches;
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
             faceInfo[f].origin = Cf[f];
@@ -554,6 +555,19 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
 void EddyViscosity::meshMoved() {
     if (wall_.y.size() == 0) return;
     wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+}
+
+void EddyViscosity::validateMapped() {
+    const std::size_t ni = nut_.internal().size(), nb = nut_.boundary().size();
+    Array<scalar> cells(static_cast<label>(ni)), faces(static_cast<label>(nb));
+    mem::copyBackendToBackend(cells.data(), nut_.internal().data(), sizeof(scalar) * ni);
+    mem::copyBackendToBackend(faces.data(), nut_.boundary().data(), sizeof(scalar) * nb);
+    validate();
+    mem::copyBackendToBackend(nut_.internal().data(), cells.data(), sizeof(scalar) * ni);
+    mem::copyBackendToBackend(nut_.boundary().data(), faces.data(), sizeof(scalar) * nb);
+    fixNutPatchValues();
+    updateNuEff();
+    nutMapped_ = true;
 }
 
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,

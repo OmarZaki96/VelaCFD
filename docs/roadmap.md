@@ -90,7 +90,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   non-matching cyclicAMI sides), and `cyclicACMI` (validated on the
   oscillatingInletACMI2D tutorial with a static mesh, laminar and
   k-epsilon) and `cyclicPeriodicAMI` (translational period, validated on
-  oscillatingInletPeriodicAMI2D with the inlet block offset).
+  oscillatingInletPeriodicAMI2D with the inlet block offset; rotational
+  period, validated on a sliding rotor/stator sector and on
+  annularCombustorTurbine's mesh).
 - RAS: realizable k-epsilon, Spalart-Allmaras, k-omega SST
   Langtry-Menter (transition); Reynolds-stress models LRR and SSG.
 - LES and hybrid: Smagorinsky, WALE, kEqn, dynamicKEqn, dynamicLagrangian, DeardorffDiffStress, DDES and IDDES (Spalart-Allmaras
@@ -139,6 +141,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
 - Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
   `interPhaseChangeFoam` and `multiphaseInterFoam`.
+- Done: `driftFluxFoam` cases (settling of a dispersed phase: simple and
+  general relative velocity, plastic, BinghamPlastic and slurry mixture
+  viscosity, kEpsilon and buoyantKEpsilon), validated against OpenFOAM on
+  the dahl tutorial.
+- Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
+  against OpenFOAM on the lockExchange tutorial.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's
@@ -168,8 +176,8 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 
 - Heat transfer and buoyancy: `buoyantSimpleFoam`, `buoyantPimpleFoam`
   and the Boussinesq variants are done (see
-  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM and viewFactor
-  radiation; next solarLoad radiation,
+  [heat-transfer.md](heat-transfer.md)), with P1, fvDOM, viewFactor and
+  solarLoad radiation; next solarLoad's reflected rays,
   `nutUWallFunction` and `lumpedMassWallTemperature`.
 - Conjugate heat transfer (`chtMultiRegionSimpleFoam`,
   `chtMultiRegionFoam`, see [multi-region.md](multi-region.md)): solid

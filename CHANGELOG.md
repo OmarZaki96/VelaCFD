@@ -18,35 +18,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Validated against OpenFOAM v1912 on the multiRegionHeaterRadiation
   tutorial (`qr` on the walls included).
 
-- sonicFoam cases (`velaSonic`, or `vela` with `application sonicFoam`):
-  transient trans-sonic and supersonic gas flow with the transonic
-  pressure equation, laminar and turbulent. Validated against OpenFOAM
-  v1912 on the shockTube, forwardStep and prism tutorials (new gate
-  `tests/compressible/sonic_validation.sh`).
-- rhoPorousSimpleFoam cases (`velaRhoPorousSimple`, or `vela` with
-  `application rhoPorousSimpleFoam`): porosity zones from
-  `constant/porosityProperties`, pressure-explicit and pressure-implicit
-  (tensorial rAU, tensor-diffusivity pressure Laplacian). Validated against
-  OpenFOAM v1912 on the angledDuct tutorials (new gate
-  `tests/compressible/porous_validation.sh`).
-- `supersonicFreestream` velocity condition (Prandtl-Meyer turning of a
-  supersonic far field).
-- rhoCentralFoam local time stepping (`localEuler`, rDeltaT from the
-  central-scheme wave speeds with `maxCo`, `maxDeltaT` and
-  `rDeltaTSmoothingCoeff`) and JANAF thermodynamics (`thermo janaf`,
-  validated with rhoCentralFoam).
-- `maxwellSlipU`, `smoluchowskiJumpT` (rarefied-gas walls) and
-  `partialSlip` (vectors) boundary conditions.
-- Validated against OpenFOAM v1912 with new rhoCentralFoam gates:
-  LadenburgJetLTS, forwardStepLTS (JANAF) and forwardStepRarefied.
-- `advective` and `waveTransmissive` (non-reflecting outflow, with the
-  field's ddt scheme and optional relaxation towards `fieldInf` over
-  `lInf`) and `totalTemperature` boundary conditions. Validated against
-  OpenFOAM v1912 on the LadenburgJet60psi rhoCentralFoam tutorial (at
-  write precision) and the full sineWaveDamping rhoPimpleFoam tutorial,
-  both new validation gates.
-- fieldAverage means are visible to fvOptions (`URef UMean` of
-  `acousticDampingSource`, as in the sineWaveDamping tutorial).
 - `reactingFoam` cases with the chemistry switched off: multi-species
   compressible flow (`hePsiThermo` with `multiComponentMixture` or
   `reactingMixture`, janaf thermo, Sutherland transport, perfect gas), one
@@ -113,6 +84,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or `semiImplicit`. Validated against OpenFOAM v1912 on overlapping solids
   (steady and transient, ~1e-13) and a solid block inside a fluid region
   (~4e-9) in `tests/cht/cht_validation.sh`.
+- rhoPimpleFoam on moving meshes (`dynamicMotionSolverFvMesh`: solidBody,
+  displacementLaplacian, velocityComponentLaplacian): face momentum
+  `rhoUf`, the compressible `correctPhi` (psi ddt(pcorr) with the
+  divergence of the absolute flux before the move), old cell volumes in
+  every time derivative, absolute fluxes in `div(phiv,p)`, `dpdt` and the
+  turbulence models' `divU`, `moveMeshOuterCorrectors`. Validated against
+  OpenFOAM v1912 on six moving cavities (receding wall with h, e, outer
+  moves, no correctPhi, k-omega SST; solid-body rotation; ~2e-9).
+
 - interFoam on moving meshes (`dynamicMotionSolverFvMesh` with solidBody,
   displacementLaplacian or velocityComponentLaplacian motion, including
   `correctPhi` with the stored rAU, MULES on changing cell volumes, and
@@ -751,20 +731,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   equation was assembled was kept until the next assembly, so a face whose
   flux turned to inflow in one pressure corrector kept zero gradient in the
   next (and `totalPressure` saw that velocity).
-- The pressure flux of the transonic pressure equation (rhoSimpleFoam,
-  rhoPimpleFoam and sonicFoam cases) no longer includes the explicit
-  correction of a corrected convection scheme (`linearUpwind`, `LUST`) on
-  `div(phid,p)`: OpenFOAM adds that correction as a source only.
-- Boundary conditions that name a flux (`phi` keyword: `inletOutlet`,
-  `waveTransmissive`, ...) read that flux inside a convection term that
-  convects with another one (sonicFoam's `div(phid,p)`), as OpenFOAM does.
-- rhoCentralFoam: after the density update the wedge and symmetry patches
-  of rho take the new cell values (OpenFOAM's solve corrects them), so
-  axisymmetric (wedge) cases match; and the energy patches are updated
-  before the viscous energy matrix is assembled, as OpenFOAM, which matters
-  for temperature conditions that depend on psi (`totalTemperature`).
-- `acousticDampingSource` reads its fields as OpenFOAM v1912 (`UNames`, or
-  `U` with default U) instead of `fields`.
 - Contact-angle walls (`alphaContactAngle`, `timeVaryingAlphaContactAngle`,
   `dynamicAlphaContactAngle`) with the `gradient` or `zeroGradient` limit
   read unset wall values in their first evaluation; they now start from
