@@ -128,6 +128,25 @@ std::vector<fv::InterpScheme> multivariateSchemes(const io::Dictionary& fvScheme
     return out;
 }
 
+// Device lambdas cannot live in a constructor (nvcc), hence these helpers.
+scalar cellSum(const fv::FvContext& ctx, const fv::volScalarField& f) {
+    const scalar* s = f.internal().data();
+    return parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; });
+}
+
+// out = a * b on cells and boundary faces.
+void multiplyInto(const fv::FvContext& ctx, const fv::volScalarField& a, const fv::volScalarField& b,
+                  fv::volScalarField& out) {
+    const scalar* ac = a.internal().data();
+    const scalar* ab = a.boundary().data();
+    const scalar* bc = b.internal().data();
+    const scalar* bb = b.boundary().data();
+    scalar* oc = out.internal().data();
+    scalar* ob = out.boundary().data();
+    parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = ac[c] * bc[c]; });
+    parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label f) { ob[f] = ab[f] * bb[f]; });
+}
+
 }  // namespace
 
 XiSolver::XiSolver(const std::string& caseDir, std::ostream& log)
@@ -250,24 +269,14 @@ XiSolver::XiSolver(const std::string& caseDir, std::ostream& log)
     // SuMin = 0.01 Su.average(), SuMax = 4 Su.average() (arithmetic mean of
     // the cell values).
     {
-        const scalar* s = Su_->internal().data();
-        const scalar local = parallel_sum<scalar>(ctx.nCells(), VELA_LAMBDA(label c) { return s[c]; });
+        const scalar local = cellSum(ctx, *Su_);
         const scalar n = static_cast<scalar>(parallel::sum(static_cast<long long>(ctx.nCells())));
         const scalar avg = parallel::sum(local) / n;
         SuMin_ = scalar(0.01) * avg;
         SuMax_ = 4 * avg;
     }
     St_ = std::make_unique<fv::volScalarField>(calcField(ctx, "St"));
-    {
-        const scalar* xc = Xi_->internal().data();
-        const scalar* xb = Xi_->boundary().data();
-        const scalar* sc = Su_->internal().data();
-        const scalar* sb = Su_->boundary().data();
-        scalar* oc = St_->internal().data();
-        scalar* ob = St_->boundary().data();
-        parallel_for(ctx.nCells(), VELA_LAMBDA(label c) { oc[c] = xc[c] * sc[c]; });
-        parallel_for(ctx.nBoundaryFaces(), VELA_LAMBDA(label b) { ob[b] = xb[b] * sb[b]; });
-    }
+    multiplyInto(ctx, *Xi_, *Su_, *St_);
 }
 
 bool XiSolver::igniting() const {
