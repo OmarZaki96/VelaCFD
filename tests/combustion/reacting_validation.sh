@@ -1,0 +1,294 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gates of the multi-species solver: VelaCFD (the `vela` command,
+# as reactingFoam) against a real OpenFOAM installation, on the reactingFoam
+# tutorial counterFlowFlame2D (species transport, janaf/sutherland mixture
+# properties, the multivariate convection scheme, the inert specie), with
+# the chemistry switched off except in counterFlowFlame2DChemistry:
+#   - counterFlowFlame2D: the tutorial's limitedLinear multivariate scheme
+#     div(phi,Yi_h), 50 steps of 1e-6 s;
+#   - counterFlowFlame2DUpwind: div(phi,Yi_h) Gauss upwind with the
+#     tutorial's adjustTimeStep (maxCo 0.4) and DILU solvers, to 2 ms,
+#     compared tightly;
+#   - counterFlowFlame2DChemistry: the same with the tutorial's chemistry
+#     (irreversible Arrhenius, EulerImplicit), to 0.1 s;
+#   - counterFlowFlame2D_GRI_seulex / _Rosenbrock34: the GRI-Mech 3.0
+#     tutorial counterFlowFlame2D_GRI (reversible, third-body and fall-off
+#     reactions) with the ODE chemistry solvers;
+#   - counterFlowFlame2DRhoReacting: the chemistry case as rhoReactingFoam
+#     (heRhoThermo), to 0.1 s;
+#   - counterFlowFlame2DPaSR / EDCv2005 / EDCv2016: the kEpsilon case with
+#     the chemistry and a turbulent combustion model, to 20 ms;
+#   - counterFlowFlame2DKEpsilon: the upwind case with RAS kEpsilon (muEff = mu +
+#     rho*nut in the species, alphat in the energy), to 1 ms.
+# The limitedLinear case solves Yi, U and h without a preconditioner and
+# is compared at 1e-5: OpenFOAM's multivariate limiter takes the smallest
+# limiter over all species and the energy, and a specie that is zero in
+# most of the domain holds values such as 1e-199 there, left by the linear
+# solver. Their ratios set the limiter. With DILU they depend on the cell
+# order of the preconditioner (VelaCFD's DILU is multicoloured); without a
+# preconditioner both codes produce nearly the same values, but the
+# limiter still amplifies round-off to about 1e-6. The upwind cases have
+# no limiter and agree to round-off. All runs solve to 1e-13 or tighter. VelaCFD runs with -strict, so every
+# setting of these cases must be honoured.
+#
+# Must-fail controls: each comparison is repeated with the molecular weight
+# of CH4 changed by 0.1% in the VelaCFD copy, and that comparison must FAIL.
+# A determinism gate runs counterFlowFlame2D twice with binary output and
+# requires identical bytes; its control changes the CH4 molecular weight by
+# one unit in the last place and requires different bytes.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/combustion/reacting_validation.sh <build-dir> [work-dir]
+# VELA_CASES=<regex> runs only the matching cases (and skips the
+# determinism gate).
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: reacting_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v reactingFoam >/dev/null || { echo "OpenFOAM is not sourced (reactingFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/combustion/reactingFoam/laminar/counterFlowFlame2D" ]; then TUT=$d; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+TUT="$TUT/combustion/reactingFoam/laminar/counterFlowFlame2D"
+echo "== OpenFOAM: $(command -v reactingFoam), tutorial: $TUT, work dir: $WORK"
+
+fd() { foamDictionary "$@" >/dev/null; }
+newCase() {  # src dst
+    rm -rf "$2"
+    cp -r "$1" "$2"
+    chmod -R u+w "$2"
+    rm -rf "$2"/[1-9]* "$2"/0.[0-9]* "$2"/log.* "$2"/constant/polyMesh
+    fd -entry writePrecision -set 17 "$2/system/controlDict"
+    fd -entry writeFormat -set ascii "$2/system/controlDict"
+}
+endTime() {  # case time
+    fd -entry endTime -set "$2" "$1/system/controlDict"
+    fd -entry writeInterval -set "$2" "$1/system/controlDict"
+}
+solver() {  # case key preconditioner tolerance
+    fd -entry "solvers/$2" -set "{ solver PBiCGStab; preconditioner $3; tolerance $4; relTol 0; maxIter 1000; }" \
+        "$1/system/fvSolution"
+}
+# CH4 molecular weight *= factor, or the next double above it (ulp).
+perturbW() {  # case factor|ulp
+    local f="$1/constant/thermo.compressibleGas"
+    [ -e "${f}GRI" ] && f="${f}GRI"
+    python3 - "$f" "$2" <<'PY'
+import math, re, sys
+p, how = sys.argv[1], sys.argv[2]
+s = open(p).read()
+i = re.search(r"^CH4\s*\{", s, re.M).end()
+m = re.compile(r"(molWeight\s+)([-+0-9.eE]+)").search(s, i)
+old = float(m.group(2))
+new = math.nextafter(old, math.inf) if how == "ulp" else old * float(how)
+open(p, "w").write(s[: m.start(2)] + repr(new) + s[m.end(2):])
+print(f"  control: CH4 molWeight {old!r} -> {new!r}")
+PY
+}
+
+# --- cases -------------------------------------------------------------------
+cases=()
+declare -A tolerance=()
+FIELDS="U p T phi CH4 O2 N2 H2O CO2 Qdot"
+
+c="$WORK/counterFlowFlame2D"
+newCase "$TUT" "$c"
+fd -entry chemistry -set off "$c/constant/chemistryProperties"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+endTime "$c" 5e-05
+solver "$c" Yi none 1e-13
+solver "$c" '"(U|h|k|epsilon)"' none 1e-13
+solver "$c" '"(U|h|k|epsilon)Final"' none 1e-13
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+cases+=("counterFlowFlame2D 5e-05 $FIELDS")
+tolerance[counterFlowFlame2D]=1e-5
+
+c="$WORK/counterFlowFlame2DUpwind"
+newCase "$TUT" "$c"
+fd -entry chemistry -set off "$c/constant/chemistryProperties"
+endTime "$c" 0.002
+fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
+solver "$c" Yi DILU 1e-14
+solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+for k in p pFinal; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+        "$c/system/fvSolution"
+done
+cases+=("counterFlowFlame2DUpwind 0.002 $FIELDS")
+tolerance[counterFlowFlame2DUpwind]=1e-8
+
+# The tutorial's chemistry (CH4 + 2O2 = CO2 + 2H2O, irreversible Arrhenius,
+# EulerImplicit), to 0.1 s: the reaction starts in the mixing layer and the
+# heat release reaches about 1e8 W/m^3.
+c="$WORK/counterFlowFlame2DChemistry"
+newCase "$WORK/counterFlowFlame2DUpwind" "$c"
+fd -entry chemistry -set on "$c/constant/chemistryProperties"
+endTime "$c" 0.1
+cases+=("counterFlowFlame2DChemistry 0.1 $FIELDS")
+tolerance[counterFlowFlame2DChemistry]=1e-7
+
+# The GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
+# reversible, third-body and Troe / Lindemann fall-off reactions) with its
+# seulex ODE chemistry solver, 20 steps of 1e-6 s, and the same with
+# Rosenbrock34 (relTol 1e-4), 10 steps. Species transport is upwind, as
+# above. Species that stay below about 1e-20 (OH, HO2, ...) are left out:
+# the ODE solvers' absolute tolerance is 1e-12 kmol/m^3.
+GRI_FIELDS="U p T phi CH4 O2 N2 H2O CO2 CO H2 H O Qdot"
+for ode in seulex Rosenbrock34; do
+    c="$WORK/counterFlowFlame2D_GRI_$ode"
+    newCase "$TUT/../counterFlowFlame2D_GRI" "$c"
+    fd -entry adjustTimeStep -set no "$c/system/controlDict"
+    fd -entry 'divSchemes/div(phi,Yi_h)' -set "Gauss upwind" "$c/system/fvSchemes"
+    solver "$c" Yi DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)"' DILU 1e-14
+    solver "$c" '"(U|h|k|epsilon)Final"' DILU 1e-14
+    for k in p pFinal; do
+        fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 1000; }" \
+            "$c/system/fvSolution"
+    done
+    if [ $ode = seulex ]; then
+        t=2e-05
+    else
+        t=1e-05
+        fd -entry odeCoeffs/solver -set Rosenbrock34 "$c/constant/chemistryProperties"
+        fd -entry odeCoeffs/relTol -set 1e-4 "$c/constant/chemistryProperties"
+    fi
+    endTime "$c" $t
+    cases+=("counterFlowFlame2D_GRI_$ode $t $GRI_FIELDS")
+    tolerance[counterFlowFlame2D_GRI_$ode]=1e-9
+done
+
+# rhoReactingFoam: the chemistry case with heRhoThermo, so rhoPimpleFoam's
+# pressure corrector and the density of the thermo (correctRho).
+c="$WORK/counterFlowFlame2DRhoReacting"
+newCase "$WORK/counterFlowFlame2DChemistry" "$c"
+fd -entry thermoType/type -set heRhoThermo "$c/constant/thermophysicalProperties"
+fd -entry application -set rhoReactingFoam "$c/system/controlDict"
+cases+=("counterFlowFlame2DRhoReacting 0.1 $FIELDS")
+tolerance[counterFlowFlame2DRhoReacting]=1e-7
+
+# RAS kEpsilon: k and epsilon fixed at the inlets, inletOutlet at the
+# outlet; nut and alphat calculated.
+c="$WORK/counterFlowFlame2DKEpsilon"
+newCase "$WORK/counterFlowFlame2DUpwind" "$c"
+endTime "$c" 0.001
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType RAS;\nRAS { RASModel kEpsilon; turbulence on; printCoeffs on; }\n' \
+    > "$c/constant/turbulenceProperties"
+turbField() {  # name dimensions value
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object %s; }\ndimensions %s;\ninternalField uniform %s;\nboundaryField { fuel { type fixedValue; value uniform %s; } air { type fixedValue; value uniform %s; } outlet { type inletOutlet; inletValue uniform %s; value uniform %s; } frontAndBack { type empty; } }\n' \
+        "$1" "$2" "$3" "$3" "$3" "$3" "$3" > "$c/0/$1"
+}
+turbField k "[0 2 -2 0 0 0 0]" 1e-4
+turbField epsilon "[0 2 -3 0 0 0 0]" 1e-3
+printf 'FoamFile { version 2.0; format ascii; class volScalarField; object nut; }\ndimensions [0 2 -1 0 0 0 0];\ninternalField uniform 0;\nboundaryField { fuel { type calculated; value uniform 0; } air { type calculated; value uniform 0; } outlet { type calculated; value uniform 0; } frontAndBack { type empty; } }\n' \
+    > "$c/0/nut"
+fd -entry boundaryField/outlet -set "{ type calculated; value uniform 0; }" "$c/0/alphat"
+fd -entry boundaryField/fuel -set "{ type calculated; value uniform 0; }" "$c/0/alphat"
+fd -entry boundaryField/air -set "{ type calculated; value uniform 0; }" "$c/0/alphat"
+cases+=("counterFlowFlame2DKEpsilon 0.001 $FIELDS k epsilon nut alphat")
+tolerance[counterFlowFlame2DKEpsilon]=1e-8
+
+# Turbulent combustion models on the kEpsilon case with the chemistry on,
+# to 20 ms (ignition in the mixing layer): PaSR (Cmix 1), EDC v2005 and
+# EDC v2016 (which also uses the chemical time scale tc). The reacting
+# fraction kappa is compared too.
+for m in PaSR EDCv2005 EDCv2016; do
+    c="$WORK/counterFlowFlame2D$m"
+    newCase "$WORK/counterFlowFlame2DKEpsilon" "$c"
+    fd -entry chemistry -set on "$c/constant/chemistryProperties"
+    endTime "$c" 0.02
+    model=${m%v20*}
+    if [ "$model" = PaSR ]; then coeffs="{ Cmix 1; }"; else coeffs="{ version ${m#EDC}; }"; fi
+    fd -entry combustionModel -set "$model" "$c/constant/combustionProperties"
+    fd -entry "${model}Coeffs" -set "$coeffs" "$c/constant/combustionProperties"
+    cases+=("counterFlowFlame2D$m 0.02 $FIELDS k epsilon $model<psiReactionThermo>:kappa")
+    tolerance[counterFlowFlame2D$m]=1e-7
+done
+
+# --- run and compare -----------------------------------------------------------
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+for entry in "${cases[@]}"; do
+    read -r name t fields <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    c="$WORK/$name"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    v="$WORK/${name}_vela"
+    rm -rf "$v" "${v}_control"
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    app=$(foamDictionary -entry application -value "$c/system/controlDict")
+    (cd "$c" && "$app" > log.reactingFoam 2>&1) || { echo "$name: $app failed"; tail "$c/log.reactingFoam"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
+    echo "== $name (vela as $app, t = $t)"
+    tol=${tolerance[$name]:-1e-6}
+    python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
+    a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
+    b=$(grep -E "^deltaT|^Time =" "$c/log.reactingFoam" || true)
+    if [ "$a" = "$b" ]; then
+        echo "  time steps: identical"
+    else
+        echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
+    fi
+    if [ -e "$v/$t/rho" ]; then echo "  vela wrote rho (reactingFoam does not)"; fail=1; fi
+    perturbW "${v}_control" 1.001
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    # shellcheck disable=SC2086
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see the change"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gate: the same run twice gives identical bytes (binary
+# output); one ULP in the CH4 molecular weight gives different bytes.
+d="$WORK/counterFlowFlame2DUpwind_determinism"
+for k in 1 2 ulp; do
+    rm -rf "$d$k" && cp -r "$WORK/counterFlowFlame2DUpwind_vela" "$d$k"
+    rm -rf "$d$k"/[1-9]* "$d$k"/0.[0-9]* "$d$k"/log.*
+    fd -entry writeFormat -set binary "$d$k/system/controlDict"
+done
+perturbW "${d}ulp" ulp
+dfail=0
+for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+echo "== determinism (counterFlowFlame2DUpwind, binary output)"
+if [ "$dfail" -ne 0 ]; then
+    fail=1
+elif diff -r "${d}1/0.002" "${d}2/0.002" > /dev/null; then
+    echo "  repeated run: identical bytes"
+else
+    echo "  repeated run: DIFFERENT bytes"; fail=1
+fi
+if diff -r -q "${d}1/0.002" "${d}ulp/0.002" > /dev/null; then
+    echo "  1-ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+else
+    echo "  1-ULP control: different bytes (as required)"
+fi
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all reactingFoam validation gates passed"

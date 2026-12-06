@@ -117,7 +117,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
-        if (omegaWall[i] && patches[i].type != "wall") {
+        if (omegaWall[i] && !isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }
@@ -134,6 +134,14 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
 
     bound(k_, kMin_);
     bound(omega_, omegaMin_);
+}
+
+void KOmegaSST::meshMoved() {
+    EddyViscosity::meshMoved();
+    if (yCells_.size() == 0) return;
+    const WallDistance wd = caseWallDistance(mc_, type());
+    yCells_.assign(wd.cells);
+    yBoundary_.assign(wd.boundary);
 }
 
 void KOmegaSST::validate() {
@@ -254,7 +262,7 @@ void KOmegaSST::correctNut(const fv::volScalarField& S2) {
             nb[b] = v.boundaryActive[b] != 0 ? a1 * kb[b] / maxS(a1 * wb[b], b1 * fb[b] * std::sqrt(sb[b])) : scalar(0);
         });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -277,6 +285,7 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
     const label* faces = wall_.wallFaces.data();
     scalar* wi = omega_.internal().data();
     scalar* g = G.data();
+    const scalar* fw = wall_.faceWeight.empty() ? nullptr : wall_.faceWeight.data();
     parallel_for(
         wall_.nWallCells, VELA_LAMBDA(label i) {
             const label c = cells[i];
@@ -304,14 +313,16 @@ void KOmegaSST::omegaWallFunction(Array<scalar>& G) {
                     gc += w * (nutb[b] + nu) * magGradUw * Cmu25 * sk / (kappa * y[b]);
                 }
             }
-            wi[c] = om;
-            g[c] = gc;
+            applyWallFaceWeights(fw, faces, off[i], off[i + 1], om, gc, wi[c], g[c]);
         });
     scalar* wb = omega_.boundary().data();
     for (label pi : omegaWallPatches_) {
         const Patch& p = k_.context().patches()[pi];
         const label start = p.start, bstart = p.start - m.nInternalFaces;
-        parallel_for(p.size, VELA_LAMBDA(label i) { wb[bstart + i] = wi[m.owner[start + i]]; });
+        parallel_for(
+            p.size, VELA_LAMBDA(label i) {
+                if (!fw || wallFunctionWeightTolerance < fw[bstart + i]) wb[bstart + i] = wi[m.owner[start + i]];
+            });
         fixPatchValues(omega_, pi);
     }
 }
@@ -406,7 +417,10 @@ void KOmegaSST::correct(bool finalIter) {
         eqn.addSource(su, 1);
         {
             Array<scalar> q(nc);
-            if (omegaExtraSource(S2, F1f, q)) eqn.addSource(q, 1);
+            if (omegaExtraSource(S2, F1f, q)) {
+                rhoScale(q);
+                eqn.addSource(q, 1);
+            }
         }
         relax(eqn, finalIter);
         if (wall_.nWallCells > 0) eqn.setValues(wall_.wallCellMask, omega_.internal());
@@ -480,7 +494,7 @@ void KOmega::correctNutKOmega() {
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) { nb[b] = v.boundaryActive[b] != 0 ? kb[b] / wb[b] : scalar(0); });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -490,7 +504,7 @@ void KOmega::correct(bool finalIter) {
     const label nc = v.m.nCells;
     const fv::FvContext& ctx = k_.context();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     Array<scalar> GbyNu(nc), G(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
@@ -527,6 +541,9 @@ void KOmega::correct(bool finalIter) {
                 susv[c] = ((scalar(2) / scalar(3)) * gamma) * dU[c];
                 spp[c] = beta * wi[c];
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
@@ -547,6 +564,9 @@ void KOmega::correct(bool finalIter) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = Cmu * wi[c];
             });
+        rhoScale(susp);
+        rhoScale(sp);
+        rhoScale(G);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(G, 1);

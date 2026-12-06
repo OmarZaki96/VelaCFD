@@ -26,13 +26,29 @@ struct PatchCoupling {
     bool hasRotationAngle{false};
     // cyclicAMI options
     scalar lowWeightCorrection{-1};  // < 0: off (OpenFOAM default)
+    std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
+    std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
     bool AMIRequireMatch{true};
+    scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
+    // cyclicPeriodicAMI: the stored number of periodic transforms (updated
+    // each time the AMI is rebuilt, as OpenFOAM's nTransforms_), the
+    // number of sectors and the iteration limit of the replication.
+    mutable int nTransforms{0};
+    mutable int nTransformsIn{0};
+    mutable std::size_t geometryHash{0};
+    mutable bool hasGeometryHash{false};
+    int nSectors{0};
+    int maxIter{36};
 };
 
 // Sampling settings of a mappedPatch / mappedWall patch (boundary-file
 // entries sampleMode, sampleRegion, samplePatch, offsetMode, offset,
 // offsets, distance), and the sampled cell of each face once resolved
 // (resolveMappedPatches, nearestCell mode).
+// sampleCells entry of a nearestFace sample on an internal or empty-patch
+// face: the sampled value is zero (OpenFOAM fills only patch values).
+constexpr label kZeroSample = -2;
+
 struct PatchMapping {
     std::string sampleMode;
     std::string sampleRegion;
@@ -41,7 +57,13 @@ struct PatchMapping {
     Vec3 offset{};
     std::vector<Vec3> offsets;
     scalar distance{0};
-    std::vector<label> sampleCells;  // one per face; -1 if sampled on another rank
+    // One per face; -1 if sampled on another rank. A cell index for
+    // nearestCell; a boundary-face index (polyMesh face - nInternalFaces)
+    // for nearestPatchFace, which samples the boundary value of that face.
+    std::vector<label> sampleCells;
+    // nearestPatchFace/nearestFace: sampleCells/sendCells are boundary
+    // faces; kZeroSample (nearestFace on an internal or empty face) samples zero.
+    bool samplesFaces{false};
     // Decomposed runs: the cells this rank samples for other ranks and the
     // faces whose value comes from another rank, CSR by rank (the send and
     // receive lists of a rank pair are in the same order).
@@ -73,6 +95,10 @@ struct Patch {
 //  - boundary faces follow, grouped by patch, normals pointing outwards.
 // This is the format read from and written to OpenFOAM cases; the GPU solver
 // works on the derived FvMesh.
+// Wall patch types (OpenFOAM's wallPolyPatch and the mapped wall derived
+// from it): wall functions and wall distance apply to both.
+inline bool isWallPatchType(const std::string& type) { return type == "wall" || type == "mappedWall"; }
+
 struct PolyMesh {
     std::vector<Vec3> points;
     std::vector<label> faceOffsets;   // size nFaces()+1

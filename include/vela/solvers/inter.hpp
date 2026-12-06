@@ -39,7 +39,7 @@ public:
     int run() override;
     // One time step (all outer and pressure correctors), after the time
     // increment.
-    void step();
+    virtual void step();
 
     // Access for tests.
     const fv::volScalarField& alpha1() const { return *alpha1_; }
@@ -60,47 +60,107 @@ public:
     // One alphaEqn.H with time step dt; returns the mass flux of the step.
     void alphaEqn(scalar dt, bool finalIter);
     // Viscosity (nu, rho*nu) and interface normal / curvature from alpha1.
-    void correctMixture();
+    virtual void correctMixture();
     void correctInterface();
-    void updateRho();
+    virtual void updateRho();
     // Surface tension minus gravity face force (per unit area):
     // interpolate(sigma K) snGrad(alpha1) - ghf snGrad(rho).
-    fv::surfaceScalarField faceForce() const;
+    fv::surfaceScalarField pRghFaceForce() const override;
     std::unique_ptr<fv::fvVectorMatrix> assembleUEqn(bool finalIter);
-    void solveUEqn(fv::fvVectorMatrix& UEqn, bool finalIter);
-    void correctPRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
-    // p = p_rgh + rho gh (with the reference level), p_rgh from p.
-    void updatePressure(bool setReferenceLevel);
     // CorrectPhi at start-up: makes phi divergence free with pcorr.
     void correctPhiInitial();
-    void alphaCourantNumber(scalar& mean, scalar& max) const;
-    void setDeltaT(bool initial);
+    virtual void alphaCourantNumber(scalar& mean, scalar& max) const;
+    // co, alphaCo: the Courant numbers just computed for this time step
+    // (alphaCo unused when initial).
+    void setDeltaT(bool initial, scalar co, scalar alphaCo);
     // Local time stepping (ddtSchemes default localEuler): the per-cell
     // reciprocal time step from the local flow and interface Courant
     // numbers, smoothed and damped (OpenFOAM VoF setRDeltaT.H).
     void setRDeltaT();
     bool localTimeStepping() const { return lts_; }
     const Array<scalar>& rDeltaT() const { return rDeltaT_; }
-    scalar cellValue(const fv::volScalarField& f, label cell) const;
     void logPhaseFraction();
-    void continuityErrors();
     // Fields of the start-up (createFields.H, createAlphaFluxes.H).
     void initFields();
 
+    // Phase-fraction sources (compressibleInterFoam's alphaSuSp.H): fills
+    // Sp, Su and divU (per cell) for the current alpha1 and the transport
+    // flux phiCN; false (the default) when there are none.
+    virtual bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
+                              Array<scalar>& divU);
+    // rhoPhi from the alpha flux: alphaPhi10 (rho1 - rho2) + phiRho rho2.
+    virtual void rhoPhiFromAlphaFlux(const fv::surfaceScalarField& phiRho);
+    // Called at the start of each alpha equation (each sub-cycle), before
+    // the first alphaSources call.
+    virtual void alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {}
+    // Further explicit momentum terms, before the stress (driftFluxFoam's
+    // fvc::div(tauDm)).
+    virtual void addMomentumTerms(fv::fvVectorMatrix& /*UEqn*/) {}
+
 protected:
+    // For a derived solver that reads its own phase properties and fields:
+    // only the common set-up (support checks) runs here.
+    struct DeferSetup {
+        // The derived solver's momentum transport is in compressible form
+        // (rho-weighted models), as compressibleInterFoam's and
+        // driftFluxFoam's; false for twoLiquidMixingFoam's incompressible
+        // models.
+        bool compressible = true;
+        // An incompressible mixture: the pressure needs a reference level
+        // when no boundary fixes it.
+        bool pressureReference = false;
+    };
+    InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup);
+    // fvSolution alpha controls (alphaControls.H) and interfaceProperties'
+    // sigma (a value or the constant surfaceTensionModel) from `d`.
+    void readAlphaControls();
+    void readSigma(const io::Dictionary& d, const std::string& file);
+
     const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
     void extraWriteData(std::vector<io::FieldData>& data) const override;
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
+    const fv::volScalarField& pRghDensity() const override { return *rho_; }
+    const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
+    const scalar* localRDeltaT() const override { return lts_ ? rDeltaT_.data() : nullptr; }
 
-private:
     void readProperties();
     void checkSupport();
 
+    // -fvm::Sp(momentumSp, U) in the momentum equation (compressible:
+    // the continuity error), or null.
+    const Array<scalar>* momentumSp_ = nullptr;
+    // Over alpha sub-cycles, the time-weighted mean of the alpha flux
+    // (compressibleInterFoam's alphaPhi1), kept when trackAlphaPhiMean_.
+    bool trackAlphaPhiMean_ = false;
+    Array<scalar> alphaPhiMean_;
+    // How the alpha sources enter the MULES limiter and the explicit
+    // update: compressibleInterFoam's (Su = -Sp alpha1 in a correction,
+    // Su + divU min(alpha1, 1) explicitly) or interPhaseChangeFoam's
+    // (divU (alpha10 - alpha100) - Sp alpha10, and divU alpha1 + Su).
+    enum class AlphaSourceForm { compressible, phaseChange };
+    AlphaSourceForm alphaSourceForm_ = AlphaSourceForm::compressible;
+    // interFoam zeroes the compression flux coefficient on boundary faces;
+    // interPhaseChangeFoam keeps it.
+    bool zeroBoundaryPhic_ = true;
+    // driftFluxFoam: the relative flux phir = flux(Udm) replaces the
+    // interface compression (alphaPhiUn = flux(phi, alpha1) + flux(phir,
+    // alpha1)), and MULES bounds alpha1 by [0, alphaMax].
+    const fv::surfaceScalarField* driftPhir_ = nullptr;
+    scalar alphaMax_ = 1;
+    // twoLiquidMixingFoam: no relative flux at all (alphaPhiUn = flux(phi,
+    // alpha1)), so neither the compression nor "div(phirb,alpha)".
+    bool noRelativeFlux_ = false;
+    // interFoam sets the first time step from maxCo (setInitialDeltaT.H).
+    bool initialDeltaT_ = true;
+    // interFoam limits the time step by the interface Courant number too
+    // (maxAlphaCo); interPhaseChangeFoam by maxCo alone.
+    bool alphaCourantControl_ = true;
+
+    // constant/transportProperties as read by readProperties().
+    const io::Dictionary* transportDict_ = nullptr;
     // Phases.
     std::string phase1_, phase2_;
     scalar rho1_ = 0, rho2_ = 0, nu1_ = 0, nu2_ = 0, sigma_ = 0;
-    Vec3 g_{};
-    scalar hRef_ = 0;
 
     // Alpha controls (fvSolution/solvers/alpha.<phase1>).
     label nAlphaCorr_ = 1, nAlphaSubCycles_ = 1;
@@ -110,11 +170,25 @@ private:
     scalar deltaN_ = 0;
 
     io::FieldData alpha1data_;
-    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, pStatic_, nu_, rhoNu_, mu_, gh_, K_, rDeltaTField_;
-    std::unique_ptr<fv::surfaceScalarField> ghf_, rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
+    std::unique_ptr<fv::volScalarField> alpha1_, alpha2_, rho_, nu_, rhoNu_, mu_, K_, rDeltaTField_;
+    std::unique_ptr<fv::surfaceScalarField> rhoPhi_, alphaPhi10_, nHatf_, alphaPhiCorr0_;
     Array<scalar> rho0_;  // rho at the start of the time step
+    // Crank-Nicolson ddt(rho,U): rho at the start of the previous step and
+    // the stored derivative ddt0(rho,U) with this step's coefficients.
+    Array<scalar> rho00_;
+    Array<Vec3> ddt0RhoU_;
+    scalar rhoUCoef_ = 1, rhoUOffCentre_ = 0;
+    long long rhoUCnIndex_ = -1, rhoUCnSteps_ = 0;
+    // Crank-Nicolson momentum with Crank-Nicolson alpha: the end-of-step
+    // alpha flux of the previous step (OpenFOAM's alphaPhi10.oldTime()).
+    Array<scalar> alphaPhi10Old_;
+    bool hasAlphaPhi10Old_ = false;
     // alpha1 at the start of the time step (or sub-cycle) for ddt(alpha).
     Array<scalar> alphaOld_, alphaStepOld_;
+    // Crank-Nicolson ddt(alpha): off-centring coefficient (0 = Euler) and
+    // the old boundary values of alpha1.
+    scalar alphaOcCoeff_ = 0;
+    Array<scalar> alphaOldB_;
     bool hasAlphaPhiCorr0_ = false;
     // Local time stepping: 1/deltaT per cell (and times nAlphaSubCycles for
     // the alpha sub-cycles).

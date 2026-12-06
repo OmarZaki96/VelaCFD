@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "test_util.hpp"
+#include "vela/core/exec.hpp"
 #include "vela/core/memory.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/parser.hpp"
@@ -41,6 +42,31 @@ void testReductions() {
     const auto all = parallel::allGather(static_cast<long long>(10 * r));
     CHECK(static_cast<int>(all.size()) == n);
     for (int k = 0; k < n; ++k) CHECK(all[static_cast<std::size_t>(k)] == 10 * k);
+}
+
+struct Two {
+    scalar a, b;
+    VELA_HD Two operator+(const Two& o) const { return {a + o.a, b + o.b}; }
+};
+
+// The linear solvers' device sums (parallel_sum_to_global): over NCCL they
+// stay on the device; either way they equal the host's rank-ordered sum.
+void testDeviceSums() {
+    const int r = parallel::myRank(), n = parallel::nRanks();
+    std::vector<scalar> h = {r == 0 ? scalar(1e16) : scalar(1.0 + r), scalar(0.1) * r};
+    Array<scalar> d(h);
+    Array<scalar> out(2);
+    const scalar* pd = d.data();
+    parallel_sum_to_global<Two>(
+        1, VELA_LAMBDA(label) { return Two{pd[0], pd[1]}; }, reinterpret_cast<Two*>(out.data()));
+    std::vector<scalar> got(2);
+    mem::copyBackendToHost(got.data(), out.data(), sizeof(scalar) * 2);
+    scalar ea = 0, eb = 0;
+    for (int k = 0; k < n; ++k) {
+        ea += k == 0 ? scalar(1e16) : scalar(1.0 + k);
+        eb += scalar(0.1) * k;
+    }
+    CHECK(got[0] == ea && got[1] == eb);  // rank order, bit for bit
 }
 
 void testHalo() {
@@ -117,7 +143,10 @@ void testHalo() {
 int main(int argc, char** argv) {
     parallel::init(argc, argv, true);
     mem::selectDevice(parallel::localRank());  // one GPU per rank
+    const std::string ex = parallel::initDeviceComm();
+    if (parallel::master() && !ex.empty()) std::printf("%s\n", ex.c_str());
     testReductions();
+    testDeviceSums();
     if (parallel::active() && parallel::nRanks() == 2) testHalo();
     const int fails = static_cast<int>(parallel::sum(static_cast<long long>(vela::test::failures())));
     if (parallel::master()) std::printf("%s\n", fails ? "FAILED" : "passed");

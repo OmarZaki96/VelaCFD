@@ -45,9 +45,23 @@ struct SolverControls {
     // faceAreaPair: pair across the largest faces (mesh face areas);
     // algebraicPair: pair across the largest matrix coefficients.
     std::string agglomerator = "faceAreaPair";
+    // VelaCFD extension: faceAreaPair face weights, "directional"
+    // (OpenFOAM's |Sf/sqrt|Sf| * (1, 1.01, 1.02)|) or "magnitude" (|Sf|).
+    std::string faceAreaWeights = "directional";
     // VelaCFD extension: run GAMG V-cycles in single precision (the outer
     // iteration, residuals and convergence test stay in double).
     bool mixedPrecision = false;
+    // GAMG as a preconditioner: V-cycles per application (OpenFOAM default 2).
+    label nVcycles = 2;
+    // VelaCFD extension (opt-in): run "solver GAMG" on symmetric matrices as
+    // PCG preconditioned by GAMG. Fewer V-cycles per solve; the answer meets
+    // the same tolerances but differs from OpenFOAM's iteration path.
+    // nVcycles defaults to 1 in this mode.
+    bool krylovAcceleration = false;
+    // VELA_PCG_GAMG: PCG systems with fewer than gamgMinCells cells (over all
+    // processes) use smallMeshPreconditioner instead of "preconditioner".
+    std::string smallMeshPreconditioner;
+    label gamgMinCells = 0;
 };
 
 // Same quantities OpenFOAM prints in its solver log line.
@@ -111,6 +125,12 @@ protected:
 // `Ax` must hold A*x on entry; `tmp` is workspace of size nCells.
 scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
                   Span<scalar> tmp);
+
+// normFactor plus the initial residual r and sum |r|, with one host wait
+// less than computing them separately (same values). r = b - Ax, or with
+// rowForm the LduMatrix::residual form b - diag x - offdiag x.
+scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
+                          Span<scalar> tmp, Span<scalar> r, bool rowForm, scalar& sumMagR);
 
 std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, const LduMatrix& A);
 // Factory honouring the solver/preconditioner names of fvSolution.

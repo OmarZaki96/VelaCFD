@@ -67,7 +67,7 @@ V2f::V2f(const ModelContext& mc, const io::Dictionary& coeffs)
         } else if (ft.find("WallFunction") != std::string::npos) {
             throw std::runtime_error("v2f: f boundary condition " + ft + " is not implemented");
         }
-        if ((vt == "v2WallFunction" || ft == "fWallFunction") && patches[i].type != "wall") {
+        if ((vt == "v2WallFunction" || ft == "fWallFunction") && !isWallPatchType(patches[i].type)) {
             throw std::runtime_error("v2f: wall function on patch " + patches[i].name + ", which is not of type wall");
         }
     }
@@ -110,7 +110,7 @@ void V2f::correctNutV2f() {
             nb[b] = minS(CmuKEps * (kb[b] * kb[b]) / eb[b], Cmu * vb[b] * Ts);
         });
     nutWallFunctions(k_);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -181,7 +181,7 @@ void V2f::correct(bool finalIter) {
     const scalar nu0 = nu_;
     const scalar* vc = nuCells();
 
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     // G, Ts, L2, alpha and Ceps1 from the fields before the wall functions.
     Array<scalar> G(nc), Ts(nc), L2(nc), alpha(nc), Ceps1(nc);
     {
@@ -237,6 +237,9 @@ void V2f::correct(bool finalIter) {
                 susv[c] = ((scalar(2) / scalar(3)) * ce[c] + Ceps3) * dU[c];
                 spp[c] = Ceps2 / ts[c];
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
@@ -255,10 +258,14 @@ void V2f::correct(bool finalIter) {
             nc, VELA_LAMBDA(label c) {
                 susv[c] = scalar(2) / scalar(3) * dU[c];
                 spp[c] = ei[c] / ki[c];
+                sup[c] = g[c];  // G stays kinematic for the f and v2 equations
             });
+        rhoScale(su);
+        rhoScale(susp);
+        rhoScale(sp);
         eqn.addSuSp(susp);
         eqn.addSp(sp);
-        eqn.addSource(G, 1);
+        eqn.addSource(su, 1);
         relax(eqn, finalIter);
         solve(eqn, finalIter);
         bound(k_, kMin_);
@@ -296,6 +303,8 @@ void V2f::correct(bool finalIter) {
                 sup[c] = minS(ki[c] * fi[c], C2 * g[c] - al[c]);
                 spp[c] = kN * ei[c] / ki[c];
             });
+        rhoScale(su);
+        rhoScale(sp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);

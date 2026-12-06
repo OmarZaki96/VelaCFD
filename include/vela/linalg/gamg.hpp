@@ -52,6 +52,11 @@ public:
     // Agglomerate (first call, or when the addressing changes) and update
     // all coarse matrices from A.
     void update(const LduMatrix& A);
+    // As update, for an A whose off-diagonal coefficients are unchanged
+    // since the last update (only its diagonal differs, as between the
+    // components of a vector equation): recomputes only the coarse
+    // diagonals and the coarsest level. Falls back to update otherwise.
+    void updateDiagonal(const LduMatrix& A);
 
     // x = approximate solution of A x = b with one V-cycle from x = 0.
     // symmetric: equal pre/post sweeps (forward/backward GS) and no
@@ -63,9 +68,10 @@ public:
     label nCells(label level) const;
     // First level of the fused single-block tail (nLevels() if none).
     label fusedStart() const { return fuseStart_; }
-    // A V-cycle never waits for the host (dense coarsest level), so it can
-    // be part of a DeviceLoop.
-    bool deviceResident() const { return coarseDenseN_ > 0; }
+    // A V-cycle never waits for the host (dense coarsest level, or in a
+    // decomposed run with device-resident exchanges a gathered coarsest
+    // level), so it can be recorded as a graph and be part of a DeviceLoop.
+    bool deviceResident() const;
     // Pointers a recorded V-cycle depends on (besides its x and b).
     std::vector<const void*> cycleKey() const;
     // Runs every level with separate kernels (for tests).
@@ -73,7 +79,14 @@ public:
 
 private:
     struct Level;
+    struct LevelMaps;
+    struct AgglomerationCache;
+    static AgglomerationCache& agglomerationCache();
     void agglomerate(const LduMatrix& A);
+    // Work vectors and fusion of the levels just built or shared.
+    void finishLevels();
+    // The shared coarse levels this hierarchy uses (keeps them alive).
+    std::shared_ptr<const std::vector<std::shared_ptr<const LevelMaps>>> sharedLevels_;
     void updateCoarsest();
     // One V-cycle from levels_[0] b into levels_[0] x (V = float: the
     // single-precision copies, see refreshSingle).
@@ -88,6 +101,7 @@ private:
     SolverControls controls_;
     const LduMatrix* fine_ = nullptr;
     const LduAddressing* fineAddr_ = nullptr;
+    std::uint64_t fineId_ = 0;                    // fineAddr_->id() when agglomerated
     std::vector<std::unique_ptr<Level>> levels_;  // levels_[0] = finest (external matrix)
 
     // Coarsest-level dense inverse (row-major), or a PCG fallback when too large.
@@ -104,6 +118,7 @@ private:
     // gatherN_) and the gathered right-hand side (gatherB_).
     label gatherN_ = 0;
     Array<scalar> gatherInv_, gatherB_;
+    std::vector<int> gatherCounts_;  // coarsest cells of each process
     bool setupGatheredCoarsest();
     void solveGatheredCoarsest();
 
@@ -132,12 +147,25 @@ public:
     explicit GAMGSolver(SolverControls c);
     ~GAMGSolver() override;
     SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+    // The components share A's off-diagonal coefficients, so the coarse
+    // off-diagonals are summed once and later components only update the
+    // coarse diagonals.
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override;
     const GAMGHierarchy& hierarchy() const { return *amg_; }
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
+    // Inside solveComponents: whether the hierarchy holds A's off-diagonals yet.
+    enum class ComponentState { none, first, updated };
+    ComponentState components_ = ComponentState::none;
     Array<scalar> r_, e_;                            // residual, scratch for the norm factor
     std::unique_ptr<detail::DeviceSolveState> dev_;  // device-resident loop
+    // solveComponents: one loop per component; comp_[0] also holds the
+    // status of all of them.
+    static constexpr int maxSharedComponentLoops = 3;
+    std::unique_ptr<detail::DeviceSolveState> comp_[maxSharedComponentLoops];
 };
 
 class GAMGPreconditioner final : public Preconditioner {
@@ -151,6 +179,25 @@ public:
 
 private:
     std::unique_ptr<GAMGHierarchy> amg_;
+    label nVcycles_ = 2;
+    const LduMatrix* A_ = nullptr;
+    mutable Array<scalar> res_;  // finest-level residual between V-cycles
+};
+
+// "solver GAMG" with krylovAcceleration: PCG preconditioned by GAMG for
+// symmetric matrices, plain GAMG otherwise.
+class GAMGKrylovSolver final : public LinearSolver {
+public:
+    explicit GAMGKrylovSolver(const SolverControls& c);
+    ~GAMGKrylovSolver() override;
+    SolverPerformance solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) override;
+    std::vector<SolverPerformance> solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                   const std::vector<Span<scalar>>& xs,
+                                                   const std::vector<Span<const scalar>>& bs) override;
+
+private:
+    LinearSolver& pick(const LduMatrix& A);
+    std::unique_ptr<LinearSolver> pcg_, gamg_;
 };
 
 }  // namespace vela::linalg

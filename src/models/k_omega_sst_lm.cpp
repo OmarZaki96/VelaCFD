@@ -120,7 +120,9 @@ void KOmegaSSTLM::storeOldTimes() {
 void KOmegaSSTLM::F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1) const {
     KOmegaSST::F1(CDkOmega, F1);
     const fv::FvView v = k_.context().view();
-    const scalar nu = nu_;
+    const scalar nu0 = nu_;
+    const scalar* vc = nuCells();
+    const scalar* vf = nuFaces();
     const scalar* ki = k_.internal().data();
     const scalar* kb = k_.boundary().data();
     const scalar* yi = yCells_.data();
@@ -129,13 +131,13 @@ void KOmegaSSTLM::F1(const fv::volScalarField& CDkOmega, fv::volScalarField& F1)
     scalar* fb = F1.boundary().data();
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
-            const scalar Ry = yi[c] * std::sqrt(ki[c]) / nu;
+            const scalar Ry = yi[c] * std::sqrt(ki[c]) / (vc ? vc[c] : nu0);
             fi[c] = maxS(fi[c], std::exp(-std::pow(Ry / scalar(120), scalar(8))));
         });
     parallel_for(
         v.nBoundaryFaces, VELA_LAMBDA(label b) {
             if (v.boundaryActive[b] == 0) return;
-            const scalar Ry = yb[b] * std::sqrt(kb[b]) / nu;
+            const scalar Ry = yb[b] * std::sqrt(kb[b]) / (vf ? vf[b] : nu0);
             fb[b] = maxS(fb[b], std::exp(-std::pow(Ry / scalar(120), scalar(8))));
         });
 }
@@ -161,7 +163,8 @@ void KOmegaSSTLM::correct(bool finalIter) {
 
 void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
     const label nc = k_.context().nCells();
-    const scalar nu = nu_;
+    const scalar nu0 = nu_;
+    const scalar* vc = nuCells();
     const LMCoeffs lm = lm_;
     const scalar small = detail::kSmall;
 
@@ -181,6 +184,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
         scalar* ft = Fthetat.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
+                const scalar nu = vc ? vc[c] : nu0;
                 const Tensor& g = gu[c];
                 const Vec3& U = Ui[c];
                 const scalar o = std::sqrt(2 * magSqr(detail::skew(g)));
@@ -213,6 +217,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
         scalar* sup = su.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
+                const scalar nu = vc ? vc[c] : nu0;
                 const scalar t = 500 * nu / sqr(us[c]);
                 const scalar P = (lm.cThetat / t) * (1 - ft[c]);
                 sup[c] = P * reThetat0(ki[c], us[c], du[c], nu, lm.lambdaErr);
@@ -220,6 +225,8 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
             });
         const auto D = scaledDiffusivity("DReThetatEff", lm.sigmaThetat);
         fv::fvScalarMatrix eqn = transportMatrix(ReThetat_, D);
+        rhoScale(su);
+        rhoScale(sp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
@@ -240,6 +247,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
         scalar* sup = su.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
+                const scalar nu = vc ? vc[c] : nu0;
                 const scalar Rc = reThetac(ri[c]);
                 const scalar Rev = sqr(yi[c]) * sv[c] / nu;
                 const scalar RT = ki[c] / (nu * wi[c]);
@@ -255,6 +263,8 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
             });
         const auto D = scaledDiffusivity("DgammaIntEff", 1);
         fv::fvScalarMatrix eqn = transportMatrix(gammaInt_, D);
+        rhoScale(su);
+        rhoScale(sp);
         eqn.addSp(sp);
         eqn.addSource(su, 1);
         relax(eqn, finalIter);
@@ -272,6 +282,7 @@ void KOmegaSSTLM::correctReThetatGammaInt(bool finalIter) {
         scalar* ge = gammaIntEff_.data();
         parallel_for(
             nc, VELA_LAMBDA(label c) {
+                const scalar nu = vc ? vc[c] : nu0;
                 const scalar Rev = sqr(yi[c]) * sv[c] / nu;
                 const scalar RT = ki[c] / (nu * wi[c]);
                 const scalar Freattach = std::exp(-pow4(RT / scalar(20)));

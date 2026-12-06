@@ -1,0 +1,520 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Buoyant heat-transfer solvers against OpenFOAM v1912: the tutorials of
+# buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam, buoyantSimpleFoam
+# and buoyantPimpleFoam are run by OpenFOAM and by `vela -strict` with tight
+# linear-solver tolerances, and U, p_rgh, p, T, phi (and alphat and the
+# turbulence fields where the case has them) are compared: the largest
+# difference must be below the case's tolerance times the largest reference
+# value. The Boussinesq solvers agree to about 1e-10 (tolerance 1e-7). The
+# compressible ones solve for p_rgh around 1e5 Pa, so a converged pressure
+# solve is only defined to about 1e-9 Pa, which moves U by ~1e-8 per step:
+# their tolerance is 1e-6, over a few steps.
+#
+#   hotRoomSimple        buoyantBoussinesqSimpleFoam hotRoom (kEpsilon,
+#                        alphatJayatillekeWallFunction, p_rgh relaxation)
+#   hotRoomPimple        buoyantBoussinesqPimpleFoam hotRoom (PISO, 2 correctors)
+#   hotRoomPimpleOuter   the same with the momentum predictor and 2 outer
+#                        correctors (relaxed)
+#   BenardCells          buoyantBoussinesqPimpleFoam BenardCells (laminar)
+#   buoyantCavity        buoyantSimpleFoam buoyantCavity (kOmegaSST, closed
+#                        volume, compressible::alphatWallFunction), coarsened,
+#                        continued for 5 iterations from OpenFOAM's
+#                        iteration 20 (from rest, the first fluxes are
+#                        round-off and h ~ 3e5 J/kg amplifies them). The
+#                        frontAndBack nutUWallFunction is nutkWallFunction
+#                        (nutUWallFunction is not implemented).
+#   hotRoomCompressible  buoyantPimpleFoam hotRoom (kEpsilon, p_rgh with
+#                        no fixed level, so p from the initial mass),
+#                        coarsened; the ceiling's lumpedMassWallTemperature
+#                        (not implemented) is a fixed 300 K
+#   hotRoomCompressibleOuter  the same with 2 outer correctors and
+#                        relaxation
+#   hotRadiationRoom     buoyantSimpleFoam hotRadiationRoom (P1 radiation,
+#                        constantAbsorptionEmission, MarshakRadiation walls,
+#                        kEpsilon), 3 iterations; G is compared too
+#   radiationRoom        hotRoomCompressible with P1 radiation: emission
+#                        E = 100, wall emissivity 0.5 from
+#                        boundaryRadiationProperties, a
+#                        MarshakRadiationFixedTemperature ceiling, solverFreq
+#                        2 and 2 outer correctors (G and GFinal solvers)
+#   hotRadiationRoomFvDOM  buoyantSimpleFoam hotRadiationRoomFvDOM (fvDOM, 60
+#                        rays, greyDiffusiveRadiation black walls, ray
+#                        relaxation), coarsened, solverFreq 1; G, four rays
+#                        and qr compared
+#   radiationRoomFvDOM   the same with 32 rays, grey walls (emissivity 0.6,
+#                        box 0.9, so the walls reflect), E = 200, a gas
+#                        emissivity that fvDOM ignores, solverFreq 2 and at
+#                        most 3 sweeps (rays converge and drop out)
+#   thermocoupleFvDOM    buoyantPimpleFoam thermocoupleTestCase (fvDOM,
+#                        laminar), coarsened, solverFreq 2, continued from
+#                        OpenFOAM's t = 0.2 (the rays read their restart
+#                        files)
+#   thermocouple2DFvDOM  the same case on a 2-D mesh (empty front and back:
+#                        12 rays in the x-y plane)
+#   circuitBoardBaffle1D buoyantSimpleFoam circuitBoardCooling with its 1D
+#                        thermal baffle (thermalBaffle1D, a heat flux in the
+#                        sheet), kEpsilon; the 3D baffle region is left out.
+#                        Its control scales the baffle's conductivity
+#   circuitBoardCooling  the whole tutorial: the 1D baffle and the 3D baffle
+#                        region (thermalBaffle region model), region T
+#                        compared too; the control scales its heat source Q
+# The radiation cases also compare the wall heat flux qr on every wall.
+#
+# Must-fail controls: each comparison is repeated with nu (mu for the
+# compressible solvers, the absorption coefficient for the radiation cases)
+# changed by 0.1% in the VelaCFD copy, and that comparison must FAIL. Determinism gates run hotRoomSimple and
+# hotRoomCompressible twice with binary output and require identical bytes;
+# their controls change nu (mu) by one unit in the last place and require
+# different bytes.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/heatTransfer/openfoam_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: openfoam_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v buoyantBoussinesqSimpleFoam >/dev/null || { echo "OpenFOAM is not sourced (buoyantBoussinesqSimpleFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+COMPARE="$HERE/../solvers/compare_fields.py"
+PERTURB="$HERE/../solvers/perturb_nu.py"
+PATCHCMP="$HERE/../functionObjects/compare_patch_values.py"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/heatTransfer/buoyantBoussinesqSimpleFoam/hotRoom" ]; then TUT=$d/heatTransfer; break; fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v buoyantBoussinesqSimpleFoam), tutorials: $TUT, work dir: $WORK"
+
+fd() { foamDictionary "$@" >/dev/null; }
+# tutorial dst endTime writeInterval (time steps) [blockMesh cells]
+tutorialCase() {
+    local c=$2
+    rm -rf "$c"
+    cp -r "$TUT/$1" "$c"
+    chmod -R u+w "$c"
+    rm -rf "$c"/log.*
+    if [ -n "${5:-}" ]; then
+        sed -i -E "s/hex \(([0-9 ]+)\) \([0-9 ]+\)/hex (\1) ($5)/" "$c/system/blockMeshDict"
+    fi
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+    [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+    if [ -f "$c/system/setFieldsDict" ] && { [ -f "$c/0/T.orig" ] || [ -d "$c/0.orig" ]; }; then
+        [ -f "$c/0/T.orig" ] && cp "$c/0/T.orig" "$c/0/T"
+        (cd "$c" && setFields > log.setFields 2>&1) || { echo "$c: setFields failed"; exit 1; }
+    fi
+    # Function objects need the digest shim of Ubuntu's v1912 package and
+    # are validated elsewhere.
+    foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeControl -set timeStep "$c/system/controlDict"
+    fd -entry writeInterval -set "$4" "$c/system/controlDict"
+    fd -entry writeFormat -set ascii "$c/system/controlDict"
+    fd -entry writePrecision -set 17 "$c/system/controlDict"
+    fd -entry purgeWrite -set 0 "$c/system/controlDict"
+    for k in $(foamDictionary -entry solvers -keywords "$c/system/fvSolution"); do
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+        fd -entry "solvers/$k/maxIter" -set 5000 "$c/system/fvSolution"
+    done
+}
+
+# --- cases -------------------------------------------------------------------
+cases=()
+declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=() regionFields=()\
+    sourceControl=()
+turbFields="U p_rgh p T phi alphat nut k epsilon"
+
+c="$WORK/hotRoomSimple"
+tutorialCase buoyantBoussinesqSimpleFoam/hotRoom "$c" 20 20
+cases+=("hotRoomSimple 20")
+app[hotRoomSimple]=buoyantBoussinesqSimpleFoam
+fieldList[hotRoomSimple]=$turbFields
+
+c="$WORK/hotRoomPimple"
+tutorialCase buoyantBoussinesqPimpleFoam/hotRoom "$c" 40 20
+# Every solve of this PISO case is a final one: the non-final relTol
+# (set to 0 above) is never read, by OpenFOAM either.
+fd -entry 'solvers/"(U|T|k|epsilon|R)"/relTol' -remove "$c/system/fvSolution"
+cases+=("hotRoomPimple 40")
+app[hotRoomPimple]=buoyantBoussinesqPimpleFoam
+fieldList[hotRoomPimple]=$turbFields
+
+c="$WORK/hotRoomPimpleOuter"
+tutorialCase buoyantBoussinesqPimpleFoam/hotRoom "$c" 20 10
+fd -entry PIMPLE/momentumPredictor -set yes "$c/system/fvSolution"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+fd -entry relaxationFactors -set '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|T|k|epsilon)" 0.7; ".*Final" 1; } }' \
+    "$c/system/fvSolution"
+cases+=("hotRoomPimpleOuter 20")
+app[hotRoomPimpleOuter]=buoyantBoussinesqPimpleFoam
+fieldList[hotRoomPimpleOuter]=$turbFields
+
+c="$WORK/BenardCells"
+tutorialCase buoyantBoussinesqPimpleFoam/BenardCells "$c" 40 40
+cases+=("BenardCells 40")
+app[BenardCells]=buoyantBoussinesqPimpleFoam
+fieldList[BenardCells]="U p_rgh p T phi"
+
+c="$WORK/buoyantCavity"
+tutorialCase buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4"
+sed -i 's/nutUWallFunction/nutkWallFunction/' "$c/0/nut"
+cases+=("buoyantCavity 25")
+app[buoyantCavity]=buoyantSimpleFoam
+fieldList[buoyantCavity]="U p_rgh p T phi alphat nut k omega"
+warm[buoyantCavity]=20
+
+c="$WORK/hotRoomCompressible"
+tutorialCase buoyantPimpleFoam/hotRoom "$c" 20 5 "10 5 10"
+fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/T"
+cases+=("hotRoomCompressible 20")
+app[hotRoomCompressible]=buoyantPimpleFoam
+fieldList[hotRoomCompressible]="U p_rgh p T phi alphat nut k epsilon"
+
+c="$WORK/hotRoomCompressibleOuter"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+fd -entry relaxationFactors -set \
+    '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|h|k|epsilon)" 0.7; ".*Final" 1; } }' \
+    "$c/system/fvSolution"
+cases+=("hotRoomCompressibleOuter 20")
+app[hotRoomCompressibleOuter]=buoyantPimpleFoam
+fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
+
+c="$WORK/hotRadiationRoom"
+tutorialCase buoyantSimpleFoam/hotRadiationRoom "$c" 3 1
+cases+=("hotRadiationRoom 3")
+app[hotRadiationRoom]=buoyantSimpleFoam
+fieldList[hotRadiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
+qrPatches[hotRadiationRoom]="floor ceiling fixedWalls box"
+
+c="$WORK/radiationRoom"
+cp -r "$WORK/hotRoomCompressible" "$c"
+rm -rf "$c"/[1-9]* "$c"/log.*
+fd -entry endTime -set 6 "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+for k in G GFinal; do
+    fd -entry "solvers/$k" -add "{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+cat > "$c/constant/radiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }
+radiation on;
+radiationModel P1;
+solverFreq 2;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5;
+    E E [1 -1 -3 0 0 0 0] 100;
+}
+scatterModel none;
+sootModel none;
+EOF
+# (written with cat: foamDictionary rewrites ".*" keys badly)
+cat > "$c/constant/boundaryRadiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object boundaryRadiationProperties; }
+".*" { type lookup; emissivity 0.5; absorptivity 0.5; }
+EOF
+cat > "$c/0/G" <<'EOF'
+FoamFile { version 2.0; format ascii; class volScalarField; object G; }
+dimensions [1 0 -3 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    ".*" { type MarshakRadiation; value uniform 0; }
+    ceiling { type MarshakRadiationFixedTemperature; Trad uniform 350; value uniform 0; }
+}
+EOF
+cases+=("radiationRoom 6")
+app[radiationRoom]=buoyantPimpleFoam
+fieldList[radiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
+qrPatches[radiationRoom]="floor ceiling fixedWalls"
+
+# fvDOM radiation (discrete ordinates). The rays' GAMG solver is tightened
+# like the others; a few rays are compared besides G and qr.
+c="$WORK/hotRadiationRoomFvDOM"
+tutorialCase buoyantSimpleFoam/hotRadiationRoomFvDOM "$c" 3 1 "3 3 3"
+fd -entry solverFreq -set 1 "$c/constant/radiationProperties"
+cases+=("hotRadiationRoomFvDOM 3")
+app[hotRadiationRoomFvDOM]=buoyantSimpleFoam
+domFields="G ILambda_0_0 ILambda_17_0 ILambda_42_0 ILambda_59_0"
+fieldList[hotRadiationRoomFvDOM]="U p_rgh p T phi alphat nut k epsilon $domFields"
+qrPatches[hotRadiationRoomFvDOM]="floor ceiling fixedWalls box"
+
+c="$WORK/radiationRoomFvDOM"
+cp -r "$WORK/hotRadiationRoomFvDOM" "$c"
+rm -rf "$c"/[1-9]* "$c"/log.*
+fd -entry endTime -set 4 "$c/system/controlDict"
+cat > "$c/constant/radiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }
+radiation on;
+radiationModel fvDOM;
+fvDOMCoeffs { nPhi 2; nTheta 4; tolerance 1e-3; maxIter 3; }
+solverFreq 2;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.3;
+    E E [1 -1 -3 0 0 0 0] 200;
+}
+scatterModel none;
+sootModel none;
+EOF
+cat > "$c/constant/boundaryRadiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object boundaryRadiationProperties; }
+".*" { type lookup; emissivity 0.6; absorptivity 0.6; transmissivity 0; }
+box { type lookup; emissivity 0.9; absorptivity 0.9; transmissivity 0; }
+EOF
+cases+=("radiationRoomFvDOM 4")
+app[radiationRoomFvDOM]=buoyantSimpleFoam
+fieldList[radiationRoomFvDOM]="U p_rgh p T phi alphat nut k epsilon G ILambda_0_0 ILambda_11_0 ILambda_20_0 ILambda_31_0"
+qrPatches[radiationRoomFvDOM]="floor ceiling fixedWalls box"
+
+c="$WORK/thermocoupleFvDOM"
+tutorialCase buoyantPimpleFoam/thermocoupleTestCase "$c" 0.6 2 "6 6 6"
+fd -entry solverFreq -set 2 "$c/constant/radiationProperties"
+cases+=("thermocoupleFvDOM 0.6")
+app[thermocoupleFvDOM]=buoyantPimpleFoam
+fieldList[thermocoupleFvDOM]="U p_rgh p T phi $domFields"
+qrPatches[thermocoupleFvDOM]="walls"
+warm[thermocoupleFvDOM]=0.2
+
+c="$WORK/thermocouple2DFvDOM"
+tutorialCase buoyantPimpleFoam/thermocoupleTestCase "$c" 0.4 2 "8 8 1"
+python3 - "$c" <<'EOF'
+import glob, sys
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+t = open(p).read()
+faces = "            (0 3 2 1)\n            (4 5 6 7)\n"
+assert faces in t
+t = t.replace(faces, "").replace("    }\n);\n", "    }\n    frontBack { type empty; faces ( (0 3 2 1) (4 5 6 7) ); }\n);\n", 1)
+open(p, "w").write(t)
+for f in glob.glob(c + "/0/*"):
+    t = open(f).read()
+    i = t.index("{", t.index("boundaryField"))
+    open(f, "w").write(t[: i + 1] + "\n    frontBack { type empty; }\n" + t[i + 1 :])
+EOF
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry solverFreq -set 2 "$c/constant/radiationProperties"
+cases+=("thermocouple2DFvDOM 0.4")
+app[thermocouple2DFvDOM]=buoyantPimpleFoam
+fieldList[thermocouple2DFvDOM]="U p_rgh p T phi G ILambda_0_0 ILambda_5_0 ILambda_11_0"
+qrPatches[thermocouple2DFvDOM]="walls"
+
+# 1D thermal baffle: buoyantSimpleFoam circuitBoardCooling with its
+# thermalBaffle1D (thickness 5 mm, kappa 1, qs = 100 W/m2), made by
+# createBaffles; the tutorial's 3D baffle (a thermalBaffle region model) is
+# left out. The control scales the baffle's conductivity.
+c="$WORK/circuitBoardBaffle1D"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 20 10
+python3 - "$c/system/createBafflesDict" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('#include "./0/include/baffle3DSetup"')
+j = t.index("// ****", t.index("baffleFacesThermoBaffle3D"))
+open(p, "w").write(t[:i] + "\n}\n" + t[j:])
+PYEOF
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+rm -rf "$c/0/baffle3DRegion"
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("circuitBoardBaffle1D 20")
+app[circuitBoardBaffle1D]=buoyantSimpleFoam
+fieldList[circuitBoardBaffle1D]="U p_rgh p T phi alphat nut k epsilon"
+baffleControl[circuitBoardBaffle1D]=1
+
+# The whole tutorial: the 1D baffle and the 3D baffle (a thermalBaffle
+# region model, 50 layers of a 20 mm sheet with a heat source Q, solved
+# with the fluid's energy equation). Its outlet sees backflow on one face
+# from the second iteration. The region's T is compared as well; the
+# control scales the region's heat source.
+c="$WORK/circuitBoardCooling"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 10 10
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+fd -entry solvers/h/tolerance -set 1e-14 "$c/system/baffle3DRegion/fvSolution"
+fd -entry solvers/h/relTol -set 0 "$c/system/baffle3DRegion/fvSolution"
+cases+=("circuitBoardCooling 10")
+app[circuitBoardCooling]=buoyantSimpleFoam
+fieldList[circuitBoardCooling]="U p_rgh p T phi alphat nut k epsilon"
+regionFields[circuitBoardCooling]="baffle3DRegion T"
+sourceControl[circuitBoardCooling]=baffle3DRegion/Q
+tol[circuitBoardCooling]=1e-6
+
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom \
+    hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
+    tol[$n]=1e-6
+    perturb[$n]="$HERE/../compressible/perturb_mu.py"
+done
+# The radiation controls scale the absorption coefficient instead.
+perturbAbsorptivity() {  # case-dir factor
+    local f="$1/constant/radiationProperties" a
+    a=$(sed -n -E "s/.*absorptivity +absorptivity +\[[^]]*\] +([0-9.eE+-]+);.*/\1/p" "$f")
+    [ -n "$a" ] || { echo "$1: absorptivity not found"; exit 1; }
+    a=$(python3 -c "print($a * $2)")
+    sed -i -E "s/(absorptivity +absorptivity +\[[^]]*\] +)([0-9.eE+-]+)/\1$a/" "$f"
+    grep -q "absorptivity .* $a;" "$f" || { echo "$1: absorptivity not scaled"; exit 1; }
+}
+
+# --- run and compare -----------------------------------------------------------
+fail=0
+vela() {  # case-dir log-file
+    "$BUILD/vela" -strict -case "$1" > "$2" 2>&1
+}
+for entry in "${cases[@]}"; do
+    read -r name t <<<"$entry"
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    c="$WORK/$name"
+    v="$WORK/${name}_vela"
+    a=${app[$name]}
+    fields=${fieldList[$name]}
+    tl=${tol[$name]:-1e-7}
+    pt=${perturb[$name]:-$PERTURB}
+    rm -rf "$v" "${v}_control"
+    # Warm start: OpenFOAM runs to warm[name], and both codes continue
+    # from there.
+    if [ -n "${warm[$name]:-}" ]; then
+        w=${warm[$name]}
+        rm -rf "$c"/[1-9]*
+        fd -entry endTime -set "$w" "$c/system/controlDict"
+        fd -entry writeControl -set runTime "$c/system/controlDict"
+        fd -entry writeInterval -set "$w" "$c/system/controlDict"
+        (cd "$c" && $a > "log.warm" 2>&1) || { echo "$name: $a (warm start) failed"; tail "$c/log.warm"; exit 1; }
+        fd -entry startFrom -set latestTime "$c/system/controlDict"
+        fd -entry endTime -set "$t" "$c/system/controlDict"
+        fd -entry writeControl -set timeStep "$c/system/controlDict"
+        fd -entry writeInterval -set 1 "$c/system/controlDict"
+    fi
+    cp -r "$c" "$v"
+    cp -r "$c" "${v}_control"
+    (cd "$c" && $a > "log.$a" 2>&1) || { echo "$name: $a failed"; tail "$c/log.$a"; exit 1; }
+    vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
+    grep -q "^VelaCFD .* vela ($a)" "$v/log.vela" || { echo "$name: vela did not run $a"; fail=1; }
+    echo "== $name ($a, t = $t)"
+    python3 "$COMPARE" "$v/$t" "$c/$t" "$tl" $fields || fail=1
+    if [ -n "${qrPatches[$name]:-}" ]; then
+        # The radiative wall heat flux (G's boundary gradient).
+        python3 "$PATCHCMP" "$v/$t" "$c/$t" "$tl" qr ${qrPatches[$name]} || fail=1
+    fi
+    if [ -n "${regionFields[$name]:-}" ]; then
+        read -r rg rfields <<<"${regionFields[$name]}"
+        echo "  region $rg:"
+        python3 "$COMPARE" "$v/$t/$rg" "$c/$t/$rg" "$tl" $rfields || fail=1
+    fi
+    # Must-fail control: nu (mu) x 1.001; absorptivity x 1.001 with radiation.
+    if [ -n "${qrPatches[$name]:-}" ]; then
+        perturbAbsorptivity "${v}_control" 1.001
+    elif [ -n "${sourceControl[$name]:-}" ]; then
+        # A region's volumetric heat source: Q = 17000 W/m3 x 1.001.
+        q="${v}_control/0/${sourceControl[$name]}"
+        sed -i -E 's/^(internalField +uniform +)17000;/\117017;/' "$q"
+        grep -q "^internalField *uniform 17017;" "$q" || { echo "$name: heat source not scaled"; exit 1; }
+    elif [ -n "${baffleControl[$name]:-}" ]; then
+        # The baffle's conductivity (kappa of its transport sub-dictionary).
+        sed -i -E '0,/^( +kappa +)1;/s//\11.001;/' "${v}_control/0/T"
+        grep -q "kappa *1.001;" "${v}_control/0/T" || { echo "$name: baffle kappa not scaled"; exit 1; }
+    else
+        python3 "$pt" "${v}_control" 1.001 > /dev/null
+    fi
+    vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
+    if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tl" $fields > "${v}_control/compare.txt"; then
+        echo "  must-fail control: PASSED the comparison, so the gate cannot see nu x 1.001"
+        cat "${v}_control/compare.txt"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+done
+
+# wallHeatFlux with radiation: the function object subtracts the radiative
+# flux qr. Ubuntu's v1912 package aborts on any `functions` entry
+# (dictionary::digest()), so OpenFOAM runs with a small LD_PRELOAD shim, as
+# in tests/functionObjects/openfoam_validation.sh.
+if [ -z "${VELA_CASES:-}" ] || [[ hotRadiationRoomWallHeatFlux =~ $VELA_CASES ]]; then
+    PRELOAD=""
+    if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+        mkdir -p "$WORK/shim"
+        printf '%s\n' '#include <string.h>' \
+            'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+            > "$WORK/shim/digest.c"
+        cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+        PRELOAD="$WORK/shim/libdigest.so"
+    fi
+    c="$WORK/hotRadiationRoomWallHeatFlux"
+    rm -rf "$c" "${c}_vela" "${c}_control" && cp -r "$WORK/hotRadiationRoom" "$c"
+    rm -rf "$c"/[1-9]* "$c"/log.* "$c/postProcessing"
+    fd -entry endTime -set 2 "$c/system/controlDict"
+    printf 'functions { whf { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }\n' \
+        >> "$c/system/controlDict"
+    cp -r "$c" "${c}_vela"
+    cp -r "$c" "${c}_control"
+    # Control: the flux without the radiative part (qr names no field).
+    sed -i 's/type wallHeatFlux;/type wallHeatFlux; qr none;/' "${c}_control/system/controlDict"
+    (cd "$c" && LD_PRELOAD="$PRELOAD" buoyantSimpleFoam > log.buoyantSimpleFoam 2>&1) ||
+        { echo "hotRadiationRoomWallHeatFlux: buoyantSimpleFoam failed"; tail "$c/log.buoyantSimpleFoam"; exit 1; }
+    echo "== hotRadiationRoomWallHeatFlux (wallHeatFlux with qr, t = 2)"
+    whfPatches="floor ceiling fixedWalls box"
+    if vela "${c}_vela" "${c}_vela/log.vela" && vela "${c}_control" "${c}_control/log.vela"; then
+        python3 "$PATCHCMP" "${c}_vela/2" "$c/2" 1e-6 wallHeatFlux $whfPatches || fail=1
+        if python3 "$PATCHCMP" "${c}_control/2" "$c/2" 1e-6 wallHeatFlux $whfPatches > "${c}_control/compare.txt"; then
+            echo "  must-fail control: PASSED the comparison without qr"; cat "${c}_control/compare.txt"; fail=1
+        else
+            echo "  must-fail control: detected (as required)"
+        fi
+    else
+        echo "hotRadiationRoomWallHeatFlux: vela failed"; tail "${c}_vela/log.vela" "${c}_control/log.vela"; fail=1
+    fi
+fi
+
+if [ -n "${VELA_CASES:-}" ]; then
+    if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+    echo "== selected cases passed"; exit 0
+fi
+
+# Determinism gates: the same run twice gives identical bytes (binary
+# output); one ULP in nu (mu) gives different bytes.
+# determinism <case> <end time> <perturb script> <label>
+determinism() {
+    local src=$1 end=$2 pt=$3 label=$4 d="$WORK/${1}_determinism" k dfail=0
+    for k in 1 2 ulp; do
+        rm -rf "$d$k" && cp -r "$WORK/$src" "$d$k"
+        rm -rf "$d$k"/[1-9]* "$d$k"/log.buoyant*
+        fd -entry startFrom -set startTime "$d$k/system/controlDict"
+        fd -entry endTime -set "$end" "$d$k/system/controlDict"
+        fd -entry writeControl -set runTime "$d$k/system/controlDict"
+        fd -entry writeInterval -set "$end" "$d$k/system/controlDict"
+        fd -entry writeFormat -set binary "$d$k/system/controlDict"
+    done
+    python3 "$pt" "${d}ulp" ulp > /dev/null
+    for k in 1 2 ulp; do vela "$d$k" "$d$k/log.vela" || { echo "determinism: run $k failed"; tail -3 "$d$k/log.vela"; dfail=1; }; done
+    echo "== determinism ($label, binary output)"
+    if [ "$dfail" -ne 0 ]; then fail=1; return; fi
+    local files=${fieldList[$src]}
+    if cmp -s <(cd "${d}1/$end" && cat $files) <(cd "${d}2/$end" && cat $files); then
+        echo "  repeat run: identical bytes"
+    else
+        echo "  repeat run: DIFFERENT bytes"; fail=1
+    fi
+    if cmp -s <(cd "${d}1/$end" && cat $files) <(cd "${d}ulp/$end" && cat $files); then
+        echo "  ULP control: identical bytes, so the gate cannot see a 1-ULP change"; fail=1
+    else
+        echo "  ULP control: different bytes (as required)"
+    fi
+}
+determinism hotRoomSimple 10 "$PERTURB" "hotRoomSimple, 10 iterations"
+determinism hotRoomCompressible 20 "$HERE/../compressible/perturb_mu.py" "hotRoomCompressible, 10 steps"
+
+if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi
+echo "== all buoyant heat-transfer validation gates passed"

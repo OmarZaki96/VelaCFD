@@ -31,6 +31,9 @@ struct FvMeshView {
     const Vec3* Cf{nullptr};       // nFaces, face centres
     const Vec3* C{nullptr};        // nCells, cell centres
     const scalar* V{nullptr};      // nCells, cell volumes
+    // Cell volumes at the old time level: those before the last
+    // FvMesh::movePoints, the same array as V on a static mesh.
+    const scalar* V0{nullptr};  // nCells
 
     // Linear interpolation weight of the owner value: phi_f = w*phi_O + (1-w)*phi_N.
     // Boundary faces: 1.
@@ -110,8 +113,32 @@ public:
     // ghosts), kept for I/O, diagnostics and tests.
     const MeshGeometry& hostGeometry() const { return geometry_; }
 
+    // Moves the mesh to the points of `moved` (the same topology as the
+    // mesh this FvMesh was built from): recomputes the geometry and the
+    // couplings (AMI weights) and updates the device arrays, in place where
+    // their sizes are unchanged. The old cell volumes become V0, and the
+    // volume each face swept (FvMesh numbering) is kept for the mesh
+    // fluxes. oldPoints are the points at the start of the time step: a
+    // second move in the same step (newTimeStep false) keeps V0 and the old
+    // face centres of the first and sweeps from the same old points, as
+    // OpenFOAM's fvMesh::movePoints. A mesh built with explicit couplings
+    // (decomposed runs) must be given the couplings of the moved mesh, built
+    // the same way (they must keep the ghost count and order).
+    void movePoints(const PolyMesh& moved, const std::vector<Vec3>& oldPoints, bool newTimeStep = true,
+                    const Couplings* couplings = nullptr);
+    // True once movePoints has been called.
+    bool moving() const { return moving_; }
+    // Volume swept by each face in the last movePoints (zero before).
+    const Array<scalar>& sweptVolumes() const { return sweptVolumes_; }
+    // Face centres before the last movePoints (host, this face numbering).
+    const std::vector<Vec3>& oldFaceCentres() const { return oldFaceCentres_; }
+    // PolyMesh face of each face of this numbering.
+    const std::vector<label>& polyFaces() const { return polyFace_; }
+
 private:
-    void build(const PolyMesh& mesh);
+    // sameTopology: only the geometry (and coupling donors) changed since
+    // the last build, so the face and cell addressing stays as uploaded.
+    void build(const PolyMesh& mesh, bool sameTopology = false);
 
     label nCells_{0}, nFaces_{0}, nInternalFaces_{0};
     std::vector<Patch> patches_;
@@ -121,6 +148,10 @@ private:
     Array<label> owner_, neighbour_;
     Array<Vec3> Sf_, Cf_, C_;
     Array<scalar> magSf_, V_, weights_, deltaCoeffs_, nonOrthDeltaCoeffs_;
+    Array<scalar> V0_, sweptVolumes_;
+    std::vector<Vec3> oldFaceCentres_;
+    std::vector<label> polyFace_;
+    bool moving_ = false;
     Array<label> cellFaceOffsets_, cellFaces_;
     Array<label> donorOffsets_, donorCells_, ghostTransform_;
     Array<scalar> donorWeights_;

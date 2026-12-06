@@ -12,8 +12,20 @@
 
 namespace vela::solvers {
 
-PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir)) {}
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log) : PimpleSolver(caseDir, log, true) {}
+
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, bool movingMesh)
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), [movingMesh] {
+          Setup s;
+          s.movingMesh = movingMesh;
+          s.refiningMesh = movingMesh;
+          return s;
+      }()) {
+    setupMeshMotion();
+}
+
+PimpleSolver::PimpleSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : IncompressibleSolver(caseDir, log, case_dict_name(caseDir), setup) {}
 
 std::string PimpleSolver::case_dict_name(const std::string& caseDir) {
     // pisoFoam-style cases keep their controls in a PISO dictionary.
@@ -27,14 +39,12 @@ const io::Dictionary& PimpleSolver::dict() const {
     return d ? *d : empty;
 }
 
-void PimpleSolver::setDeltaT(bool initial) {
+void PimpleSolver::setDeltaT(bool initial, scalar co) {
     const io::ControlDict& c = case_.control();
     const bool adjust = c.dict.getOrDefault<bool>("adjustTimeStep", false);
     if (!adjust) return;
     const double maxCo = c.dict.getOrDefault<double>("maxCo", 1.0);
     const double maxDeltaT = c.dict.getOrDefault<double>("maxDeltaT", 1e300);
-    scalar mean = 0, co = 0;
-    courantNumber(mean, co);
     const double dt = time_->deltaT();
     if (initial) {
         if (co > 1e-15) time_->setDeltaT(std::min(maxCo * dt / co, std::min(dt, maxDeltaT)));
@@ -58,43 +68,68 @@ void PimpleSolver::step() {
     o.transient = true;
     o.consistent = d.getOrDefault<bool>("consistent", false);
     o.nNonOrthCorr = d.getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = d.getOrDefault<bool>("correctPhi", meshDynamic());
+    const bool moveMeshOuter = d.getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    d.findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     for (label outer = 1; outer <= nOuter; ++outer) {
-        if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration " << outer << "\n";
+        if (algorithm_ == "PIMPLE" && outer > 1) log_ << "PIMPLE: iteration " << outer << "\n";
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // The motion solver's equations take their Final settings when
+            // the move falls in the final outer corrector.
+            moveMesh(correctPhi, outer == nOuter);
+            profileMark("mesh motion");
+        } else if (outer == 1 && topoChanged_ && correctPhi) {
+            // The mesh was refined: phi from the mapped Uf, CorrectPhi.
+            correctPhiTopoChange();
+            profileMark("mesh motion");
+        }
         const bool final = outer == nOuter;
         // PISO cases (pisoFoam/icoFoam) never select "Final" settings for U.
         const bool finalU = final && algorithm_ == "PIMPLE";
         storePrevIter();
         auto UEqn = assembleMomentum(true, finalU);
-        if (momentumPredictor) solveMomentum(*UEqn, finalU);
+        if (momentumPredictor || alwaysSolveMomentum_) solveMomentum(*UEqn, finalU);
         o.finalOuter = final;
         for (label corr = 1; corr <= nCorr; ++corr) {
             o.finalCorrector = corr == nCorr;
             correctPressure(*UEqn, o);
             profileMark("pressure correction");
         }
+        updateDerivedVelocity();
         if (!turbFinalOnly || final) {
             turbulence_->correctViscosity();
             turbulence_->correct(finalU);
         }
         profileMark("turbulence");
     }
+    topoChanged_ = false;
 }
 
 int PimpleSolver::run() {
     scalar mean = 0, co = 0;
-    courantNumber(mean, co);
-    log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-    setDeltaT(true);
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
+    if (!resuming_) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(false);
-        time_->increment();
-        ctx_->registry().setTime(time_->value());
-        ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
-        log_ << "Time = " << time_->timeName() << "\n\n";
+        setDeltaT(true, co);
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+        } else {
+            courantNumber(mean, co);
+            log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
+            setDeltaT(false, co);
+            time_->increment();
+            ctx_->registry().setTime(time_->value());
+            ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+            log_ << "Time = " << time_->timeName() << "\n\n";
+            if (algorithm_ == "PIMPLE") log_ << "PIMPLE: iteration 1\n";
+            if (refineMesh()) return 0;  // rebuilt on the new mesh
+        }
         profileMark("other (logging, time control)");
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         step();
@@ -102,6 +137,7 @@ int PimpleSolver::run() {
         if (time_->writeTime()) writeFields();
         logExecutionTime();
         executeFunctionObjects();
+        if (stopAfterFunctionObjects(false, [this] { writeFields(); })) break;
         // Every keyword, function objects' included, has been read now.
         if (nIterations_ == 1) reportNotices(true);
     }

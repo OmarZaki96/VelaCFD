@@ -3,6 +3,7 @@
 #include "vela/fv/fv_context.hpp"
 
 #include <cmath>
+#include <stdexcept>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/vol_field.hpp"
@@ -28,8 +29,8 @@ void computeCorrVecs(const FvMeshView m, Vec3* k) {
 }
 }  // namespace
 
-FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
-    autoGraphHint(mesh.view().nCells);
+void FvContext::buildAddressing() {
+    const FvMesh& mesh = mesh_;
     // LDU addressing from the device owner/neighbour lists: the polyMesh
     // internal faces are two-sided faces, the coupled faces one-sided
     // interface entries (coefficient index = face index) from the patch
@@ -46,6 +47,8 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
         linalg::InterfaceAddressing ifc;
         ifc.nCoeffs = cp.nGhosts;
         const bool weighted = cp.weighted();
+        std::vector<char> uncovered(static_cast<std::size_t>(cp.nGhosts), 0);
+        for (label g : cp.uncoveredGhosts) uncovered[static_cast<std::size_t>(g)] = 1;
         for (label g = 0; g < cp.nGhosts; ++g) {
             const label row = o[nPI + g];
             const label d0 = cp.donorOffsets[g], d1 = cp.donorOffsets[g + 1];
@@ -54,28 +57,59 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
                 ifc.row.push_back(row);
                 ifc.col.push_back(mesh.nCells() + g);
                 if (weighted) ifc.weight.push_back(1);
+                if (!cp.uncoveredGhosts.empty()) ifc.diagShare.push_back(1);
             }
             for (label k = d0; k < d1; ++k) {
                 ifc.coeff.push_back(g);
                 ifc.row.push_back(row);
                 ifc.col.push_back(cp.donorCells[k]);
                 if (weighted) ifc.weight.push_back(cp.donorWeights[k]);
+                if (!cp.uncoveredGhosts.empty())
+                    ifc.diagShare.push_back(uncovered[static_cast<std::size_t>(g)] ? scalar(1) : cp.donorWeights[k]);
             }
         }
         o.resize(nPI);
         n.resize(nPI);
         if (ifc.empty()) {
-            ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n);
+            linalg::LduAddressing a(mesh.nCells(), o, n);
+            if (ldu_) {
+                *ldu_ = std::move(a);
+            } else {
+                ldu_ = std::make_unique<linalg::LduAddressing>(std::move(a));
+            }
         } else {
-            ldu_ = std::make_unique<linalg::LduAddressing>(mesh.nCells(), o, n, std::move(ifc));
+            linalg::LduAddressing a(mesh.nCells(), o, n, std::move(ifc));
+            if (ldu_) {
+                *ldu_ = std::move(a);
+            } else {
+                ldu_ = std::make_unique<linalg::LduAddressing>(std::move(a));
+            }
         }
-        // GAMG faceAreaPair weights: the polyMesh internal faces, then the
-        // coupled faces (indexed like the coefficients).
+        // GAMG faceAreaPair weights of the internal faces, as OpenFOAM
+        // defines them: |Sf/sqrt|Sf| * (1, 1.01, 1.02)|, i.e. the square
+        // root of the area with a slight preference by direction (z, then
+        // y, then x) that decides between faces of equal area. Without it
+        // the face order decides, and on uniform block meshes the
+        // aggregates come out shaped differently from OpenFOAM's (worse
+        // coarse corrections; squareBend's epsilon went negative).
         const auto& Sf = mesh.hostGeometry().faceAreas;
-        std::vector<scalar> a(v.nInternalFaces);
-        for (label f = 0; f < v.nInternalFaces; ++f) a[f] = mag(Sf[f]);
-        ldu_->setFaceAreas(std::move(a));
+        // (faceAreaWeights magnitude: the plain areas, as VelaCFD used
+        // before; fewer V-cycles on some meshes, e.g. pitzDaily.)
+        std::vector<scalar> a(v.nInternalFaces), am(v.nInternalFaces);
+        for (label f = 0; f < v.nInternalFaces; ++f) {
+            const Vec3 s = Sf[f];
+            const scalar m = mag(s);
+            const scalar r = m > 0 ? 1 / std::sqrt(m) : scalar(0);
+            a[f] = mag(Vec3{s.x * r, s.y * r * scalar(1.01), s.z * r * scalar(1.02)});
+            am[f] = m;
+        }
+        ldu_->setFaceAreas(std::move(a), std::move(am));
     }
+}
+
+FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
+    autoGraphHint(mesh.view().nCells);
+    buildAddressing();
 
     const label nif = mesh.nInternalFaces();
     std::vector<scalar> act(mesh.nFaces() - nif, scalar(1));
@@ -111,6 +145,21 @@ FvContext::FvContext(const FvMesh& mesh) : mesh_(mesh) {
     computeCorrVecs(mesh.view(), corrVecs_.data());
 }
 
+void FvContext::meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo) {
+    // The addressing object keeps its address (matrices point to it); its
+    // interface entries follow the new AMI donors, and the halo exchanges
+    // (processor patches, split AMI patches with their new weights) are set
+    // on it again.
+    buildAddressing();
+    if (amiHalo) amiHalo_ = std::move(amiHalo);
+    setLduHalo();
+    corrVecs_ = Array<Vec3>(mesh_.nFaces());
+    computeCorrVecs(mesh_.view(), corrVecs_.data());
+    lsInvDd_ = Array<scalar>();
+    detail::invalidateGraphs();
+    ++meshMoves_;
+}
+
 label FvContext::patchIndex(const std::string& name) const {
     const auto& ps = mesh_.patches();
     for (std::size_t i = 0; i < ps.size(); ++i) {
@@ -131,44 +180,57 @@ FvView FvContext::view() const {
     return v;
 }
 
+namespace {
+// OpenFOAM v1912 leastSquaresVectors: sum over the faces of cell c of
+// lambda_f |Sf|/|d|^2 d d, with lambda_f = 1 - w_f for the owner and w_f for
+// the neighbour of an internal (or coupled) face and 1 on a boundary face.
+VELA_HD void lsDd(const FvView& v, label c, scalar dd[6]) {
+    for (int i = 0; i < 6; ++i) dd[i] = 0;
+    for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
+        const label f = v.m.cellFaces[k];
+        if (v.active(f) == 0) continue;
+        const Vec3 d = lsDelta(v, c, f);
+        const scalar w = lsFaceWeight(v, c, f) / magSqr(d);
+        dd[0] += w * d.x * d.x;
+        dd[1] += w * d.x * d.y;
+        dd[2] += w * d.x * d.z;
+        dd[3] += w * d.y * d.y;
+        dd[4] += w * d.y * d.z;
+        dd[5] += w * d.z * d.z;
+    }
+}
+}  // namespace
+
 void FvContext::leastSquares() const {
     if (!lsInvDd_.empty()) return;
     lsInvDd_ = Array<scalar>(6 * nCells());
+    if (nCells() == 0) return;
     const FvView v = view();
     scalar* out = lsInvDd_.data();
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
-            scalar xx = 0, xy = 0, xz = 0, yy = 0, yz = 0, zz = 0;
-            for (label k = v.m.cellFaceOffsets[c]; k < v.m.cellFaceOffsets[c + 1]; ++k) {
-                const label f = v.m.cellFaces[k];
-                const scalar a = v.active(f);
-                if (a == 0) continue;
-                const Vec3 d = v.delta(f);
-                const scalar w = scalar(1) / magSqr(d);
-                xx += w * d.x * d.x;
-                xy += w * d.x * d.y;
-                xz += w * d.x * d.z;
-                yy += w * d.y * d.y;
-                yz += w * d.y * d.z;
-                zz += w * d.z * d.z;
-            }
-            // Directions with no information (2D/1D cases) get a unit entry,
-            // like OpenFOAM's inv(symmTensorField); their gradient is then 0.
-            const scalar trace = xx + yy + zz;
-            const scalar eps = scalar(1e-9) * trace;
-            if (xx < eps) xx += trace;
-            if (yy < eps) yy += trace;
-            if (zz < eps) zz += trace;
+            // OpenFOAM's inv(symmTensorField): diagonal components that are
+            // negligible in the first cell (the empty direction of 2D cases)
+            // get 1 added in every cell before the inversion and subtracted
+            // from the inverse after it.
+            scalar d0[6], dd[6];
+            lsDd(v, 0, d0);
+            lsDd(v, c, dd);
+            const scalar scale =
+                d0[0] * d0[0] + d0[3] * d0[3] + d0[5] * d0[5] + 2 * (d0[1] * d0[1] + d0[2] * d0[2] + d0[4] * d0[4]);
+            const scalar rx = d0[0] * d0[0] / scale < scalar(1e-15) ? 1 : 0;
+            const scalar ry = d0[3] * d0[3] / scale < scalar(1e-15) ? 1 : 0;
+            const scalar rz = d0[5] * d0[5] / scale < scalar(1e-15) ? 1 : 0;
+            const scalar xx = dd[0] + rx, xy = dd[1], xz = dd[2], yy = dd[3] + ry, yz = dd[4], zz = dd[5] + rz;
             const scalar c00 = yy * zz - yz * yz, c01 = xz * yz - xy * zz, c02 = xy * yz - xz * yy;
             const scalar c11 = xx * zz - xz * xz, c12 = xy * xz - xx * yz, c22 = xx * yy - xy * xy;
             const scalar det = xx * c00 + xy * c01 + xz * c02;
-            const scalar id = scalar(1) / det;
-            out[6 * c + 0] = c00 * id;
-            out[6 * c + 1] = c01 * id;
-            out[6 * c + 2] = c02 * id;
-            out[6 * c + 3] = c11 * id;
-            out[6 * c + 4] = c12 * id;
-            out[6 * c + 5] = c22 * id;
+            out[6 * c + 0] = c00 / det - rx;
+            out[6 * c + 1] = c01 / det;
+            out[6 * c + 2] = c02 / det;
+            out[6 * c + 3] = c11 / det - ry;
+            out[6 * c + 4] = c12 / det;
+            out[6 * c + 5] = c22 / det - rz;
         });
 }
 
@@ -222,6 +284,8 @@ void FvContext::setLduHalo() {
 template void FvContext::fillGhosts<scalar>(scalar*) const;
 template void FvContext::fillGhosts<Vec3>(Vec3*) const;
 template void FvContext::fillGhosts<Tensor>(Tensor*) const;
+template void FvContext::fillGhosts<SymmTensor>(SymmTensor*) const;
+template void FvContext::fillGhosts<SymmTensorGrad>(SymmTensorGrad*) const;
 
 // ------------------------------------------------------------ registry
 void FieldRegistry::add(const VolField<scalar>& f) { scalars_[f.name()] = &f; }

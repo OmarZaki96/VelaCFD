@@ -13,15 +13,57 @@
 #include "vela/fv/schemes.hpp"
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
+#include "vela/solvers/basic.hpp"
+#include "vela/solvers/boussinesq.hpp"
+#include "vela/solvers/buoyant.hpp"
+#include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
+#include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
+#include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/multiphase_inter.hpp"
+#include "vela/solvers/reacting.hpp"
+#include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/solid_displacement.hpp"
 
 namespace {
 
 using namespace vela;
 
-enum class Kind { simple, pimple, rhoSimple, rhoPimple, inter };
+enum class Kind {
+    compressibleInter,
+    interPhaseChange,
+    multiphaseInter,
+    driftFlux,
+    twoLiquidMixing,
+    simple,
+    porousSimple,
+    srfSimple,
+    srfPimple,
+    adjointShape,
+    pimple,
+    nonNewtonianIco,
+    ico,
+    rhoSimple,
+    rhoPimple,
+    reacting,
+    rhoReacting,
+    inter,
+    rhoCentral,
+    boussinesqSimple,
+    boussinesqPimple,
+    buoyantSimple,
+    buoyantPimple,
+    chtSimple,
+    cht,
+    scalarTransport,
+    solidDisplacement,
+    solidEquilibriumDisplacement,
+    potential
+};
 
 struct Application {
     const char* name;
@@ -31,20 +73,53 @@ struct Application {
 
 const std::vector<Application> applications = {
     {"simpleFoam", Kind::simple, "steady incompressible, SIMPLE/SIMPLEC"},
+    {"porousSimpleFoam", Kind::porousSimple, "steady incompressible, SIMPLE, porosity zones (pressure-explicit)"},
+    {"SRFSimpleFoam", Kind::srfSimple, "steady incompressible, SIMPLE, single rotating frame (Urel)"},
+    {"SRFPimpleFoam", Kind::srfPimple, "transient incompressible, PIMPLE, single rotating frame (Urel)"},
+    {"adjointShapeOptimizationFoam", Kind::adjointShape,
+     "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
-    {"icoFoam", Kind::pimple, "transient laminar, run as pimpleFoam (PISO dictionary)"},
-    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, kEpsilon, kOmegaSST)"},
-    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, kEpsilon, kOmegaSST)"},
+    {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
+    {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
+     "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
+    {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
+    {"solidDisplacementFoam", Kind::solidDisplacement,
+     "small-strain linear-elastic solid displacement, with optional thermal stress"},
+    {"solidEquilibriumDisplacementFoam", Kind::solidEquilibriumDisplacement,
+     "steady linear-elastic solid displacement by accelerated corrections"},
+    {"potentialFoam", Kind::potential,
+     "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
+     "-pName)"},
+    {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
+    {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
+    {"reactingFoam", Kind::reacting,
+     "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry)"},
+    {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"interPhaseChangeFoam", Kind::interPhaseChange,
+     "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
+    {"multiphaseInterFoam", Kind::multiphaseInter,
+     "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS, LES)"},
+    {"driftFluxFoam", Kind::driftFlux,
+     "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
+    {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
+     "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
+    {"compressibleInterFoam", Kind::compressibleInter,
+     "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
+    {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
+     "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
+    {"buoyantBoussinesqPimpleFoam", Kind::boussinesqPimple,
+     "transient buoyant incompressible (Boussinesq), PIMPLE, with temperature (laminar, RAS, LES)"},
+    {"buoyantSimpleFoam", Kind::buoyantSimple, "steady buoyant compressible, SIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"buoyantPimpleFoam", Kind::buoyantPimple, "transient buoyant compressible, PIMPLE, p_rgh (laminar, RAS, LES)"},
+    {"chtMultiRegionSimpleFoam", Kind::chtSimple, "steady multi-region conjugate heat transfer (solid regions)"},
+    {"chtMultiRegionFoam", Kind::cht, "transient multi-region conjugate heat transfer (solid regions)"},
 };
 
 // Applications on the roadmap, so the refusal can say when.
-const std::vector<std::pair<const char*, const char*>> planned = {
-    {"rhoCentralFoam", "0.6"},
-    {"buoyantSimpleFoam", "a later release"},
-    {"buoyantPimpleFoam", "a later release"},
-};
+const std::vector<std::pair<const char*, const char*>> planned = {};
 
 void printList(const char* title, const std::vector<std::string>& items) {
     std::cout << title << ":\n";
@@ -112,6 +187,11 @@ int main(int argc, char** argv) {
     }
     for (const auto& a : applications) {
         if (app != a.name) continue;
+        if ((!o.appFlags.empty() || !o.pName.empty()) && a.kind != Kind::potential) {
+            std::cerr << "--> VelaCFD FATAL ERROR (vela):\n-" << (o.appFlags.empty() ? "pName" : o.appFlags.front())
+                      << " is a potentialFoam option\n";
+            return 1;
+        }
         const std::string label = "vela (" + app + ")";
         apps::printBanner(std::cout, label.c_str(), o.caseDir);
         switch (a.kind) {
@@ -119,12 +199,70 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
             case Kind::pimple:
                 return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+            case Kind::porousSimple:
+                return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str());
+            case Kind::srfSimple:
+                return apps::runSolver<solvers::SrfSimpleSolver>(o, label.c_str());
+            case Kind::srfPimple:
+                return apps::runSolver<solvers::SrfPimpleSolver>(o, label.c_str());
+            case Kind::adjointShape:
+                return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str());
+            case Kind::ico:
+                return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
+            case Kind::nonNewtonianIco:
+                return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
                 return apps::runSolver<solvers::RhoSimpleSolver>(o, label.c_str());
             case Kind::rhoPimple:
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
+            case Kind::reacting:
+                return apps::runSolver<solvers::ReactingSolver>(o, label.c_str());
+            case Kind::rhoReacting:
+                return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
+            case Kind::interPhaseChange:
+                return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
+            case Kind::multiphaseInter:
+                return apps::runSolver<solvers::MultiphaseInterSolver>(o, label.c_str());
+            case Kind::driftFlux:
+                return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str());
+            case Kind::twoLiquidMixing:
+                return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
+            case Kind::compressibleInter:
+                return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
+            case Kind::boussinesqSimple:
+                return apps::runSolver<solvers::BoussinesqSimpleSolver>(o, label.c_str());
+            case Kind::boussinesqPimple:
+                return apps::runSolver<solvers::BoussinesqPimpleSolver>(o, label.c_str());
+            case Kind::buoyantSimple:
+                return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
+            case Kind::buoyantPimple:
+                return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
+            case Kind::rhoCentral:
+                return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
+            case Kind::chtSimple:
+                return apps::runSolver<solvers::ChtMultiRegionSimpleSolver>(o, label.c_str());
+            case Kind::cht:
+                return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
+            case Kind::scalarTransport:
+                return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::solidDisplacement:
+                return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
+            case Kind::solidEquilibriumDisplacement:
+                return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
+            case Kind::potential: {
+                auto& po = solvers::PotentialSolver::options();
+                for (const auto& f : o.appFlags) {
+                    po.writep = po.writep || f == "writep";
+                    po.writephi = po.writephi || f == "writephi";
+                    po.writePhi = po.writePhi || f == "writePhi";
+                    po.initialiseUBCs = po.initialiseUBCs || f == "initialiseUBCs";
+                    po.withFunctionObjects = po.withFunctionObjects || f == "withFunctionObjects";
+                }
+                if (!o.pName.empty()) po.pName = o.pName;
+                return apps::runSolver<solvers::PotentialSolver>(o, label.c_str());
+            }
         }
     }
     std::string when;

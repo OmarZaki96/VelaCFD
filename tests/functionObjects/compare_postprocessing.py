@@ -306,6 +306,8 @@ def boundary_values(path):
         if v.group(1) == "uniform":
             out[m.group(1)] = None
             continue
+        if re.match(r"\s*0\s*\(\s*\)", rest):  # "nonuniform 0()" (empty patch of a surface field)
+            continue
         rest = rest[rest.index(">") + 1:]
         n = int(re.match(r"\s*(\d+)", rest).group(1))
         inner = rest[rest.index("(") + 1:]
@@ -359,8 +361,16 @@ def main():
             i += 1
     ok = True
     # Tables (*.dat) and probes files (one per field, no extension).
-    files = sorted(f for f in (ref / "postProcessing").rglob("*") if f.is_file() and (f.suffix in (".dat", ".xy", ".raw", ".vtk", ".vtp") or "probes" in f.parts[-3]))
-    if not files:
+    # vtkWrite output (directories with .vtm files) is compared by compare_vtk.py.
+    vtkWrite = {d.parent for d in (ref / "postProcessing").rglob("*.vtm.series")}
+    files = sorted(
+        f
+        for f in (ref / "postProcessing").rglob("*")
+        if f.is_file()
+        and not any(d in f.parents for d in vtkWrite)
+        and (f.suffix in (".dat", ".xy", ".raw", ".vtk", ".vtp") or "probes" in f.parts[-3])
+    )
+    if not files and not fields:
         print("  no reference postProcessing files")
         return 1
     for f in files:

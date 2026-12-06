@@ -8,6 +8,8 @@
 // utilities read.
 #pragma once
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -66,6 +68,20 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
+// An in-memory start time that replaces the case's files for the solvers
+// built while it is set: adaptive mesh refinement rebuilds the solver on
+// the changed mesh from the mapped fields. startTimeDir returns its time,
+// Case::readMesh its mesh and Case::readField / hasField read the fields of
+// that time from `fieldDir`.
+struct CaseOverlay {
+    TimeDir time;
+    PolyMesh mesh;
+    MeshExtras extras;
+    std::string fieldDir;
+};
+void setCaseOverlay(std::shared_ptr<const CaseOverlay> overlay);
+const CaseOverlay* caseOverlay();
+
 // Makes readControlDict replace the controlDict functions with these
 // entries (case-file text, as -postProcess -func builds; empty: none).
 void setFunctionsOverride(const std::string& entries);
@@ -110,7 +126,8 @@ struct TurbulenceProperties {
 
 // constant/momentumTransport (OpenFOAM.org 8+) or constant/turbulenceProperties.
 // Returns laminar if neither file exists.
-TurbulenceProperties readTurbulenceProperties(const std::string& caseDir);
+// constant/<region>/... in a region of a multi-region case.
+TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region = "");
 
 // ---- whole case -------------------------------------------------------------------
 
@@ -123,6 +140,10 @@ public:
     // Where the mesh and time directories live: the case root, or
     // <case>/processor<rank> in a decomposed (-parallel) run.
     const std::string& dataDir() const { return dataDir_; }
+    // Region of a multi-region case ("" for a single-region case) and its
+    // constant/ directory (constant/<region>).
+    const std::string& region() const { return region_; }
+    std::string constantDir() const { return region_.empty() ? dir_ + "/constant" : dir_ + "/constant/" + region_; }
     const ParseOptions& parseOptions() const { return parse_; }
 
     const ControlDict& control() const { return control_; }

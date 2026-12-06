@@ -1,0 +1,251 @@
+# Multi-region heat transfer: chtMultiRegionSimpleFoam and chtMultiRegionFoam
+
+`vela` runs `chtMultiRegionSimpleFoam` (steady) and `chtMultiRegionFoam`
+(transient) cases with `velaChtMultiRegionSimple` and `velaChtMultiRegion`.
+Fluid regions run the compressible buoyant solver of `buoyantSimpleFoam`
+and `buoyantPimpleFoam` ([heat-transfer.md](heat-transfer.md)); solid
+regions solve the solid energy equation; the regions are coupled through
+their shared walls.
+
+```bash
+vela -case path/to/case                     # application chtMultiRegionFoam
+velaChtMultiRegionSimple -case path/to/case # direct entry point, same options
+```
+
+## Case layout
+
+As OpenFOAM's multi-region cases (for example the `multiRegionHeater`
+tutorial after `splitMeshRegions -cellZones`):
+
+| File | Content |
+|---|---|
+| `constant/regionProperties` | `regions ( fluid (bottomWater topAir) solid (heater leftSolid ...) );` |
+| `constant/<region>/polyMesh` | the region's mesh |
+| `constant/<region>/thermophysicalProperties` | `heSolidThermo` (solids), `heRhoThermo` (fluids) |
+| `constant/<region>/turbulenceProperties`, `radiationProperties` | fluids: the turbulence model and radiation (`P1`, `fvDOM` or `viewFactor`, see [heat-transfer.md](heat-transfer.md#radiation)); solids: `none` or `opaqueSolid` (its `constantAbsorptionEmission` emissivity is used by the fluid walls' `solidAbsorption`) |
+| `constant/g`, `constant/hRef` | gravity and the reference height, shared by all fluid regions |
+| `<time>/<region>/T`, `p`; fluids also `U`, `p_rgh` and the turbulence fields | the region's fields (written back the same way, fluids with `phi`) |
+| `system/<region>/fvSchemes`, `fvSolution` | the region's schemes, solvers (`h`, `hFinal`, fluids `rho`, `U`, `p_rgh`, ...), `SIMPLE`/`PIMPLE` and relaxation |
+| `constant/<region>/fvOptions` or `system/<region>/fvOptions` | the region's finite-volume options (optional) |
+| `system/controlDict`, `system/fvSolution` | time control (`maxCo`, `maxDi`); `PIMPLE/nOuterCorrectors` (transient) |
+
+Solid thermophysical model: `heSolidThermo` with `pureMixture`,
+`constIso` (`kappa`) or `constAnIso`, `hConst` (`Cp`, `Hf`), `rhoConst`
+(`rho`) and `sensibleEnthalpy`.
+
+An anisotropic solid (`transport constAnIso`) gives `kappa (k1 k2 k3)`
+along the axes of a `coordinateSystem` in its thermophysicalProperties:
+
+```
+coordinateSystem
+{
+    type        cartesian;
+    origin      (0 0 0);
+    rotation    { type axes; e1 (0.866 0.5 0); e3 (0 0 1); }  // or coordinateRotation { type axesRotation; ... }
+}
+```
+
+Its energy equation diffuses with the tensor `R diag(k) R^T / Cp`
+(`laplacian(alpha,h)`, the tangential part explicit), while, as in v1912,
+the coupled boundary condition and the diffusion number for `maxDi` use
+the scalar `|kappa|`. Two orthogonal axes (any two of `e1`, `e2`, `e3`) or
+`type none` are supported; other coordinate systems and rotation types
+are refused by name.
+
+## Algorithm
+
+Each iteration (steady) or outer corrector (transient) solves the fluid
+regions, in the order of the `fluid` list, then the solid regions, as
+OpenFOAM v1912.
+
+A fluid region takes one step of the buoyant solver on its own mesh:
+
+- steady: one `buoyantSimpleFoam` iteration (momentum, energy, pressure,
+  turbulence), with its relaxation;
+- transient: on the first outer corrector the density equation; then
+  momentum (if `momentumPredictor`), energy and the `nCorrectors` pressure
+  correctors; turbulence on every outer corrector (v1912's
+  `chtMultiRegionFoam` ignores `turbOnFinalIterOnly`); the density from the thermophysical model after
+  the final one. As `chtMultiRegionFoam`, which has no `createDpdt`, the old
+  pressure level for `dpdt` is taken at the first pressure corrector, so
+  `dpdt` is zero in the first energy equation.
+
+A solid region:
+
+- steady: `-laplacian(alpha, h) = fvOptions(rho, h)`;
+- transient: `ddt(rho, h) - laplacian(alpha, h) = fvOptions(rho, h)`
+  (Euler), with the `hFinal` solver on the final outer corrector;
+- the equation is relaxed with `relaxationFactors/equations/h` (`hFinal`
+  on the final outer corrector, unrelaxed when absent), constrained by the
+  options, solved, and the options correct `h`;
+- `nNonOrthogonalCorrectors` from the region's `SIMPLE`/`PIMPLE` dictionary;
+- then `T` from `h` and the `Min/max T` line.
+
+`alpha = kappa/Cp`. With `adjustTimeStep yes`, the time step follows the
+largest fluid Courant number (`maxCo`, default 1) and the largest solid
+diffusion number (`maxDi`, default 10; `maxDeltaT`), the latter being
+`deltaCoeffs^2 kappa/(rho Cp) deltaT` over a region's faces, including its
+boundary faces. The first step is `min(maxCo/Co, maxDi/Di) deltaT`; later
+steps take the smaller of the fluid factor `min(maxCo/Co, 1 + 0.1 maxCo/Co,
+1.2)` and the solid factor `min(maxDi/Di, 1.2)`. Each region's Courant or
+diffusion number is logged.
+
+## Coupling between regions
+
+Regions meet at `mappedWall` patches (`sampleMode nearestPatchFace`,
+`sampleRegion`, `samplePatch`, as `splitMeshRegions` writes them). Each
+face is matched once to the nearest face centre of the sample patch. The
+temperature condition
+`compressible::turbulentTemperatureCoupledBaffleMixed` (`Tnbr T`,
+`kappaMethod solidThermo` in a solid, `fluidThermo` in a fluid) is a mixed
+condition updated whenever the region's energy equation is assembled:
+
+- reference value: the temperature of the neighbour region's cell behind the
+  matched face;
+- reference gradient: 0, or with
+  `compressible::turbulentTemperatureRadCoupledMixed` (`qr`, `qrNbr`: the
+  radiative heat flux field of this side and of the neighbour, `qr` or
+  `none`) `(qr + qrNbr)/kappa`, with the fluid regions' radiation `qr`
+  (viewFactor, P1 or fvDOM);
+- value fraction: `nbrKDelta/(nbrKDelta + KDelta)`, `KDelta = kappa *
+  deltaCoeffs` on each side, with `kappa` the solid's conductivity or, in a
+  fluid, `kappa + Cp alphat` (the turbulent conductivity at the wall);
+- contact resistance: `thicknessLayers` and `kappaLayers` on a patch put
+  layers between its region and the neighbour: the neighbour's `KDelta`
+  becomes `1/(1/nbrKDelta + sum(thickness/kappa))`.
+
+The enthalpy takes the corresponding `mixedEnergy` condition. Regions solved
+later in an iteration see the temperatures the earlier ones just computed.
+
+## Finite-volume options in solid regions
+
+Each region reads its own options, `constant/<region>/fvOptions` or else
+`system/<region>/fvOptions`, and applies those that act on `h`, as described in
+[fv-options.md](fv-options.md): `scalarSemiImplicitSource`,
+`limitTemperature` and `fixedTemperatureConstraint` (validated below), and
+`jouleHeatingSource`. Options that need a flow field (`buoyancyEnergy`,
+`viscousDissipation`, momentum sources) have nothing to act on in a solid.
+
+`jouleHeatingSource` (as the `jouleHeatingSolid` tutorial) heats a solid
+by an electric current. Each time the energy equation is assembled it
+solves `laplacian(sigma, V) = 0` for the electric potential
+`jouleHeatingSource:V` (solver `jouleHeatingSource:V`, `...:VFinal` on the
+final outer corrector; relaxed as an equation if a factor is given) and adds
+`sigma |grad V|^2` to the energy equation. The electrical conductivity
+`jouleHeatingSource:sigma` is read from the start time, or given as a
+Function1 of temperature (`sigma` in the coefficients, for example a
+`table`), which is evaluated in every cell and on every boundary face. Both
+fields are written with the solution. `anisotropicElectricalConductivity
+yes` is refused.
+
+## Heat transfer between overlapping regions (interRegion options)
+
+`constantHeatTransfer` couples two regions that occupy the same space, for
+example a porous heat exchanger and the air flowing through it (the
+`heatExchanger` tutorial). It works in solid and fluid regions alike. The
+two regions each list one option, naming the other with `nbrRegion` and
+`nbrModel`; exactly one has `master true` (the default).
+
+- Mapping (`interpolationMethod cellVolumeWeight`, the only one
+  supported): every cell is split into tetrahedra and the exact
+  intersection volumes with the other region's cells are computed once
+  (`vela/mesh/cell_volume_weights.hpp`). A cell's mapped temperature is the mean
+  of the overlapping cells' temperatures weighted by the intersection
+  volumes, normalised by their sum, so a partly covered cell gets the full
+  mapped value. A cell that overlaps nothing keeps its own temperature, so
+  its source is zero.
+- The master's heat transfer coefficient is `htcConst*AoV` (two cell
+  fields of the master region's start time, W/m^2/K and 1/m). The slave
+  maps the master's coefficient with the same weights.
+- Each region's energy equation gets `htc*(Tmapped - T)` per unit
+  volume, explicit. With `semiImplicit yes` it is
+  `htc*(Tmapped - T) + htc/Cp*h - fvm::Sp(htc/Cp, h)`.
+- Regions are solved in order (fluids, then solids), so a later region
+  sees the temperatures an earlier one just computed, as OpenFOAM does.
+
+`tabulatedHeatTransfer`, `variableHeatTransfer`,
+`tabulatedNTUHeatTransfer` and `interRegionExplicitPorositySource` are
+refused by name, as is `Tnbr` other than `T`. The `heatExchanger` tutorial
+itself also needs the polynomial thermophysical models and MRF in a
+region, which are not supported yet.
+
+## Decomposed runs
+
+Multi-region cases run decomposed as OpenFOAM's do:
+
+```
+decomposePar -allRegions
+mpirun -np <n> vela -parallel
+reconstructPar -allRegions
+```
+
+Every region is split over all processors (each region needs a
+`decomposeParDict`, in `system/` or `system/<region>/`). Solid regions get
+processor patches like the fluid solvers (see [parallel.md](parallel.md)).
+The coupled temperature condition samples the neighbour region's patch over
+all processors: at start-up every processor gathers the face centres of the
+sample patch from all processors (in rank order) and picks the nearest, and
+each time the condition is updated the sample faces' cell temperatures and
+`kappa*deltaCoeffs` are gathered the same way. A coupled patch may therefore
+be split differently from the patch it samples. Diffusion numbers and the
+logged min/max T are reduced over all processors. `constantHeatTransfer`
+is refused in decomposed runs for now.
+
+## Not yet supported
+
+Refused by name until implemented: the other `interRegion` options (see
+above), and `constantHeatTransfer` in decomposed runs; radiation models
+other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
+fluids; `thermalInertia` in `turbulentTemperatureRadCoupledMixed`; `kappaMethod` other than the region's own
+(`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
+anisotropic solids; offsets between mapped
+patches; cyclic patches in regions; time schemes other than Euler. Fluid
+regions support what the buoyant solvers do (see
+[heat-transfer.md](heat-transfer.md); for example not `nutUWallFunction`
+or `lumpedMassWallTemperature`).
+
+## Validation
+
+`tests/cht/cht_validation.sh` builds a multi-region case the way the
+`multiRegionHeater` tutorial is built (blockMesh, topoSet cell zones,
+`splitMeshRegions -cellZones`): three solids of conductivity 80, 8 and 20
+side by side, a 500 K wall under the heater and 300 K / 400 K ends. It runs
+OpenFOAM v1912 and `vela -strict` and compares T in every region:
+
+| Case | Solver | Max relative difference |
+|---|---|---|
+| steadySolids (30 iterations, h relaxed 0.7) | chtMultiRegionSimpleFoam | 2e-12 |
+| transientSolids (40 steps of 50 s) | chtMultiRegionFoam | 2e-12 |
+| adaptiveSolids (`maxDi 2`, 128 steps) | chtMultiRegionFoam | 2e-12, identical time steps |
+| anisotropicSolids (rightSolid `constAnIso` kappa (20 5 1), axes turned 30 degrees) | chtMultiRegionSimpleFoam | 2e-12 |
+| anisotropicTransient (kappa (200 50 10), `maxDi` set by that solid, 330 steps) | chtMultiRegionFoam | 7e-12, identical time steps |
+| heatSourceSolids (heat source, limitTemperature, fixedTemperatureConstraint) | chtMultiRegionSimpleFoam | 3e-12 |
+| heatSourceTransient (same options, two outer correctors) | chtMultiRegionFoam | 3e-12 |
+| jouleHeating (`jouleHeatingSolid` tutorial, 20 iterations) | chtMultiRegionSimpleFoam | T 2e-12, V identical |
+| jouleHeatingSigmaT (sigma a table of T) | chtMultiRegionSimpleFoam | T 2e-12, V 7e-12 |
+| jouleHeatingTransient (20 steps of 20 s) | chtMultiRegionFoam | T 2e-12, V identical |
+| fluidRoom (buoyantPimpleFoam hotRoom as a fluid region, kEpsilon) | chtMultiRegionFoam | 2e-8 |
+| fluidRoomOuter (the same, two relaxed outer correctors) | chtMultiRegionFoam | 3e-7 |
+| fluidCavity (buoyantSimpleFoam buoyantCavity, kOmegaSST, from OpenFOAM's iteration 20) | chtMultiRegionSimpleFoam | 4e-7 |
+| interRegionSolids (two overlapping solids, constantHeatTransfer, 20 iterations) | chtMultiRegionSimpleFoam | 4e-14 |
+| interRegionTransient (the same, semiImplicit, part of one region outside the other, 40 steps) | chtMultiRegionFoam | 4e-13 |
+| interRegionFluid (a hot solid block, the master, inside the hotRoom air) | chtMultiRegionFoam | air U 4e-9, T 3e-11; block 1e-14 |
+| multiRegionHeater (the tutorial to t = 0.02: two fluids, three solids, contact layers, adjustable time step) | chtMultiRegionFoam | 2e-9 (air U), else below 4e-11; identical time steps |
+
+Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
+`reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run
+when MPI is available: transientSolids on 2 processors, steadySolids on 3,
+heatSourceSolids and anisotropicSolids on 2 (2e-12 to 5e-12), fluidRoom on 4 (2x1x2, kEpsilon;
+U 1e-8, T 1e-11) and multiRegionHeater on 2 (topAir U 9e-10, else below
+1e-11), each with its must-fail control.
+
+Fluid regions compare T, U, p_rgh, p and the turbulence fields. Each
+comparison has a must-fail control (one region's conductivity x 1.001, the
+applied voltage x 1.001 in the Joule heating cases, the air's viscosity
+x 1.001 in the fluid cases, or `htcConst` x 1.001 in the interRegion cases,
+must fail), and a determinism gate runs the transient case twice with
+binary output (identical bytes) and once with a conductivity changed by one
+ULP (different bytes). The ctest `test_cht_multi_region` solves a
+two-material bar on any device and checks the exact piecewise-linear
+profile; `test_cell_volume_weights` checks the intersection volumes of
+tetrahedra and of two box meshes against exact values.

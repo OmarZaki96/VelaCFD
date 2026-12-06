@@ -21,6 +21,13 @@ Vec3 fromDoubles<Vec3>(const double* v) {
     return {static_cast<scalar>(v[0]), static_cast<scalar>(v[1]), static_cast<scalar>(v[2])};
 }
 
+template <>
+SymmTensor fromDoubles<SymmTensor>(const double* v) {
+    SymmTensor t;
+    for (int k = 0; k < 6; ++k) t[k] = static_cast<scalar>(v[k]);
+    return t;
+}
+
 template <class T>
 std::vector<T> toValues(const std::vector<double>& v) {
     constexpr int nc = FieldTraits<T>::nComponents;
@@ -148,7 +155,9 @@ template <class T>
 io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& dims, const std::string& patchType) {
     io::FieldData out;
     out.name = field.name();
-    out.className = FieldTraits<T>::nComponents == 1 ? "volScalarField" : "volVectorField";
+    out.className = FieldTraits<T>::nComponents == 1   ? "volScalarField"
+                    : FieldTraits<T>::nComponents == 6 ? "volSymmTensorField"
+                                                       : "volVectorField";
     out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
@@ -193,20 +202,41 @@ fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::Fiel
     return phi;
 }
 
-io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
+std::vector<Vec3> readSurfaceVectorValues(const fv::FvContext& ctx, const io::FieldData& data) {
+    if (data.nComponents != 3) throw std::runtime_error("field " + data.name + ": expected a vector face field");
+    const auto vec = [](const std::vector<double>& d, std::size_t k) {
+        return Vec3{static_cast<scalar>(d[3 * k]), static_cast<scalar>(d[3 * k + 1]),
+                    static_cast<scalar>(d[3 * k + 2])};
+    };
+    const label nInt = ctx.mesh().nPolyInternalFaces();
+    std::vector<Vec3> v(static_cast<std::size_t>(ctx.nFaces()), Vec3{});
+    const auto in = data.internalValues(static_cast<std::size_t>(nInt));
+    for (label f = 0; f < nInt; ++f) v[f] = vec(in, static_cast<std::size_t>(f));
+    const auto& patches = ctx.patches();
+    for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
+        if (patches[i].type == "empty") continue;
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
+        const label pi = static_cast<label>(i);
+        for (std::size_t k = 0; k < pv.size() / 3; ++k) {
+            v[patches[i].start + k] = vec(pv, k);
+            if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = vec(pv, k);
+        }
+    }
+    return v;
+}
+
+template <class T>
+io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name, const std::vector<T>& v,
+                               const io::DimensionSet& dims) {
     io::FieldData out;
-    out.name = phi.name();
-    out.className = "surfaceScalarField";
-    out.nComponents = 1;
+    out.name = name;
+    out.className = FieldTraits<T>::nComponents == 1 ? "surfaceScalarField" : "surfaceVectorField";
+    out.nComponents = FieldTraits<T>::nComponents;
     out.dimensions = dims;
     out.internalUniform = false;
-    const auto v = phi.toHost();
-    const label nInt = phi.context().nInternalFaces();
     // Internal faces of the polyMesh only; coupled faces are written as
     // their patches' values.
-    const fv::FvContext& ctx = phi.context();
-    out.internal.assign(v.begin(), v.begin() + ctx.mesh().nPolyInternalFaces());
-    (void)nInt;
+    for (label f = 0; f < ctx.mesh().nPolyInternalFaces(); ++f) appendDoubles(out.internal, v[f]);
     const auto& patches = ctx.patches();
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
@@ -218,11 +248,20 @@ io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::Dimension
         if (pd.hasValue) {
             const label pi = static_cast<label>(i);
             const label s0 = ctx.coupledPatch(pi) ? ctx.mesh().coupledFace(pi, 0) : p.start;
-            pd.value.assign(v.begin() + s0, v.begin() + s0 + p.size);
+            for (label k = 0; k < p.size; ++k) appendDoubles(pd.value, v[s0 + k]);
         }
         out.patches.push_back(std::move(pd));
     }
     return out;
+}
+
+io::FieldData toFieldData(const fv::surfaceScalarField& phi, const io::DimensionSet& dims) {
+    return surfaceFieldData<scalar>(phi.context(), phi.name(), phi.toHost(), dims);
+}
+
+io::FieldData toFieldData(const fv::FvContext& ctx, const std::string& name, const Array<Vec3>& faceValues,
+                          const io::DimensionSet& dims) {
+    return surfaceFieldData<Vec3>(ctx, name, faceValues.toHost(), dims);
 }
 
 template fv::VolField<scalar> makeVolField<scalar>(const fv::FvContext&, const io::FieldData&);
@@ -231,5 +270,9 @@ template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::FieldData&);
 template io::FieldData toFieldData<scalar>(const fv::VolField<scalar>&, const io::DimensionSet&, const std::string&);
 template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::DimensionSet&, const std::string&);
+template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
+template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
+template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
+                                                const std::string&);
 
 }  // namespace vela::solvers

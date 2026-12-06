@@ -1,0 +1,325 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Moving meshes of the incompressible transient solver (pimpleFoam with a
+// dynamicMotionSolverFvMesh), following OpenFOAM v1912's algorithm:
+//
+//  - each time step, at the first outer corrector, the points move to their
+//    positions at the new time; the geometry, the AMI weights and the
+//    matrix addressing are rebuilt, and each face's swept volume over the
+//    step gives the mesh flux meshPhi = sweptVolume/deltaT;
+//  - with correctPhi (the default), phi becomes the flux of the mesh-face
+//    velocity Uf through the moved faces, made divergence free by a pcorr
+//    Laplacian (CorrectPhi), then relative to the mesh motion;
+//  - fvm::ddt uses the old cell volumes for the old values, the pressure
+//    equation's flux correction uses Uf's old time level, and after each
+//    pressure correction Uf takes its normal part from the new absolute
+//    flux (fvc::correctUf) before phi is made relative again;
+//  - movingWallVelocity walls move with the mesh;
+//  - the turbulence models' near-wall distances follow the mesh.
+#include <cmath>
+#include <ostream>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/parallel/comm.hpp"
+#include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/incompressible.hpp"
+#include "vela/solvers/laplacian_motion.hpp"
+
+namespace vela::solvers {
+
+namespace {
+constexpr scalar kVSmallMotion = scalar(1e-300);
+}
+
+void IncompressibleSolver::createMeshMotion(double t0) {
+    motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
+    if (!motion_) return;
+    movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
+    meshPoints0_ = polyMesh_->points;
+    if (t0 != 0) {
+        // A restart: the points written at the start time (as OpenFOAM
+        // reads them), else, for a solid-body motion, its points at t0.
+        const std::string f = case_.dataDir() + "/" + startTimeName_ + "/polyMesh/points";
+        if (io::fileExists(f)) {
+            movedMesh_->points = io::readPoints(f);
+            if (movedMesh_->points.size() != polyMesh_->points.size()) {
+                throw std::runtime_error(f + ": " + std::to_string(movedMesh_->points.size()) +
+                                         " points, the mesh has " + std::to_string(polyMesh_->points.size()));
+            }
+        } else if (motion_->solidBody()) {
+            movedMesh_->points = motion_->points(t0);
+        } else {
+            io::refuse("dynamicMesh", "restarting a Laplacian mesh-motion run needs " + f);
+        }
+    }
+    polyMesh_ = movedMesh_.get();
+}
+
+void IncompressibleSolver::setupMeshMotion() {
+    if (!meshDynamic()) return;
+    if (!mrf_->empty()) io::refuse("dynamicMesh", "MRF zones on a moving mesh are not supported yet");
+    if (motion_) {
+        if (turbulence_ && !turbulence_->supportsMeshMotion()) {
+            io::refuse("dynamicMesh", "the " + turbulence_->type() + " model on a moving mesh is not supported yet");
+        }
+        if (motion_->multi()) {
+            std::string d = motion_->solver() + " (";
+            for (const auto& part : motion_->parts()) {
+                partMotions_.push_back(
+                    part->solidBody()
+                        ? nullptr
+                        : LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *part));
+                if (&part != &motion_->parts().front()) d += "; ";
+                d += partMotions_.back() ? partMotions_.back()->description() + " on " +
+                                               std::to_string(part->zonePoints().size()) + " points"
+                                         : part->description();
+            }
+            log_ << "Mesh motion: " << d << ")\n\n";
+        } else {
+            if (!motion_->solidBody()) {
+                laplacianMotion_ =
+                    LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
+            }
+            log_ << "Mesh motion: " << (laplacianMotion_ ? laplacianMotion_->description() : motion_->description())
+                 << "\n\n";
+        }
+    }
+    meshPhi_ = Array<scalar>(ctx_->nFaces());
+    {
+        scalar* m = meshPhi_.data();
+        parallel_for(ctx_->nFaces(), VELA_LAMBDA(label f) { m[f] = 0; });
+    }
+    meshPhiHost_.assign(static_cast<std::size_t>(ctx_->nFaces()), scalar(0));
+    // A restart: the mesh flux written at the start time.
+    if (case_.hasField("meshPhi", startTimeName_)) {
+        const fv::surfaceScalarField m = makeSurfaceField(*ctx_, case_.readField("meshPhi", startTimeName_));
+        meshPhiHost_ = m.values().toHost();
+        meshPhi_.assign(meshPhiHost_);
+    }
+    // createUfIfPresent.H: Uf from the file, else interpolate(U). (The
+    // compressible solvers create rhoUf themselves.)
+    Uf_ = Array<Vec3>(ctx_->nFaces());
+    if (momentumUf_) {
+        // filled by the solver
+    } else if (case_.hasField("Uf", startTimeName_)) {
+        Uf_.assign(readSurfaceVectorValues(*ctx_, case_.readField("Uf", startTimeName_)));
+    } else {
+        const fv::FvView v = ctx_->view();
+        const auto Ui = fv::fvc::interpolate(*U_);
+        const Vec3* ui = Ui.values().data();
+        Vec3* uf = Uf_.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { uf[f] = v.active(f) != 0 ? ui[f] : Vec3{}; });
+    }
+    UfOld_ = Uf_.clone();
+}
+
+void IncompressibleSolver::makeRelative(fv::surfaceScalarField& phi, scalar sign) {
+    const scalar* m = meshPhi_.data();
+    scalar* ph = phi.values().data();
+    parallel_for(phi.values().size(), VELA_LAMBDA(label f) { ph[f] -= sign * m[f]; });
+}
+
+void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
+    const double dt = time_->deltaT();
+    // Moves within one time step (moveMeshOuterCorrectors) all sweep from
+    // the points at its start.
+    const bool newStep = motionTimeIndex_ != time_->timeIndex();
+    if (newStep) {
+        stepStartPoints_ = movedMesh_->points;
+        motionTimeIndex_ = time_->timeIndex();
+    }
+    MotionSolveServices services;
+    services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
+    services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
+    if (motion_->multi()) {
+        // Each part moves its zone's points, in order, all from the mesh at
+        // its current points.
+        std::vector<Vec3> p = movedMesh_->points;
+        for (std::size_t k = 0; k < partMotions_.size(); ++k) {
+            const fv::MeshMotion& part = *motion_->parts()[k];
+            const std::vector<Vec3> q =
+                partMotions_[k]
+                    ? partMotions_[k]->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services)
+                    : part.points(time_->value());
+            for (const label i : part.zonePoints()) p[static_cast<std::size_t>(i)] = q[static_cast<std::size_t>(i)];
+        }
+        movedMesh_->points = std::move(p);
+    } else if (laplacianMotion_) {
+        movedMesh_->points =
+            laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
+    } else {
+        movedMesh_->points = motion_->points(time_->value());
+    }
+    if (decomposedCouplings_) {
+        std::shared_ptr<const parallel::AmiHalo> amiHalo;
+        label haloOffset = 0;
+        const Couplings cp = decomposedCouplings_(*movedMesh_, &amiHalo, &haloOffset);
+        mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep, &cp);
+        ctx_->meshMoved(amiHalo);
+    } else {
+        mesh_->movePoints(*movedMesh_, stepStartPoints_, newStep);
+        ctx_->meshMoved();
+    }
+    if (turbulence_) turbulence_->meshMoved();
+
+    // meshPhi = swept volume / deltaT (zero on empty faces).
+    const fv::FvView v = ctx_->view();
+    {
+        const scalar rDt = scalar(1) / static_cast<scalar>(dt);
+        const scalar* sv = mesh_->sweptVolumes().data();
+        scalar* m = meshPhi_.data();
+        parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? sv[f] * rDt : scalar(0); });
+        meshPhiHost_ = meshPhi_.toHost();
+    }
+
+    // movingWallVelocity: Up = (Cf - Cf0)/deltaT with its normal component
+    // replaced by the mesh flux's, Un = meshPhi/|Sf|.
+    const MeshGeometry& g = mesh_->hostGeometry();
+    const std::vector<Vec3>& cf0 = mesh_->oldFaceCentres();
+    fv::volVectorField& U = *U_;
+    bool walls = false;
+    for (label i = 0; i < U.nPatches(); ++i) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<Vec3>*>(&U.patchField(i));
+        if (!mp || mp->type() != "movingWallVelocity" || mp->size() == 0) continue;
+        const label s0 = mp->start();
+        std::vector<Vec3> up(static_cast<std::size_t>(mp->size()));
+        for (label k = 0; k < mp->size(); ++k) {
+            const label f = s0 + k;
+            const Vec3 Uc = (g.faceCentres[f] - cf0[f]) / static_cast<scalar>(dt);
+            const scalar magSf = mag(g.faceAreas[f]);
+            const Vec3 n = g.faceAreas[f] / magSf;
+            const scalar Un = meshPhiHost_[f] / (magSf + kVSmallMotion);
+            up[k] = Uc + n * (Un - dot(n, Uc));
+        }
+        mp->refValue().assign(up);
+        walls = true;
+    }
+    // correctUphiBCs: the patches that fix U are evaluated on the moved mesh
+    // (the others when U is next corrected).
+    if (walls && !correctPhi) U.correctFixedValueBoundaries();
+
+    if (correctPhi) {
+        // phi = Sf & Uf: the absolute flux through the moved faces.
+        const Vec3* uf = Uf_.data();
+        scalar* ph = phi_->values().data();
+        parallel_for(
+            v.m.nFaces, VELA_LAMBDA(label f) { ph[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf[f]) : scalar(0); });
+        // correctUphiBCs (inside CorrectPhi): the patches that fix U are
+        // evaluated with this absolute flux.
+        U.correctFixedValueBoundaries();
+        correctPhiAfterMotion();
+        makeFluxRelative(*phi_);
+    }
+}
+
+void IncompressibleSolver::correctPhiAfterMotion() {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+
+    // correctUphiBCs: on patches where U is fixed, the flux of U's (moved)
+    // boundary values.
+    {
+        const Vec3* ub = U.boundary().data();
+        scalar* ph = phi_->values().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (!pf.fixesValue() || pf.isEmpty() || pf.coupled() || pf.size() == 0) continue;
+            const label s0 = pf.start(), b0 = pf.boundaryStart();
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { ph[s0 + k] = dot(v.m.Sf[s0 + k], ub[b0 + k]); });
+        }
+    }
+
+    // pcorr: zero, fixed where p fixes its value, zero gradient elsewhere.
+    std::vector<fv::PatchFieldSpec<scalar>> specs(static_cast<std::size_t>(p.nPatches()));
+    for (label i = 0; i < p.nPatches(); ++i) {
+        specs[i].fieldName = "pcorr";
+        if (p.patchField(i).fixesValue()) {
+            specs[i].type = "fixedValue";
+            specs[i].value = {scalar(0)};
+        } else {
+            specs[i].type = "zeroGradient";
+        }
+    }
+    fv::volScalarField pcorr(ctx, "pcorr", std::vector<scalar>(static_cast<std::size_t>(ctx.nCells()), scalar(0)),
+                             specs);
+    if (pcorr.needReference()) {
+        makeRelative(*phi_);
+        adjustPhi(*phi_);
+        makeRelative(*phi_, -1);
+    }
+    const fv::surfaceScalarField rAUf =
+        motionRAU_ ? fv::fvc::interpolate(*motionRAU_) : fv::surfaceScalarField(ctx, "rAUf", scalar(1));
+    const std::string lapName = "laplacian(rAUf,pcorr)";
+    const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);
+    const fv::GradScheme gradS = schemes_.grad("grad(pcorr)");
+    const label nNonOrth =
+        case_.fvSolution().findDict(algorithm_)
+            ? case_.fvSolution().subDict(algorithm_).getOrDefault<label>("nNonOrthogonalCorrectors", 0)
+            : 0;
+    for (label nonOrth = 0; nonOrth <= nNonOrth; ++nonOrth) {
+        const fv::volScalarField divPhi = fv::fvc::div(*phi_);
+        fv::fvScalarMatrix pcorrEqn = fv::fvm::laplacian(rAUf, pcorr, lapS, gradS) == divPhi.internal();
+        if (pcorr.needReference()) pcorrEqn.setReference(0, 0);
+        logSolve(pcorrEqn.solve(linearSolver("pcorr")), false);
+        if (nonOrth == nNonOrth) {
+            const auto fl = pcorrEqn.flux();
+            const scalar* b = fl.values().data();
+            scalar* ph = phi_->values().data();
+            parallel_for(v.m.nFaces, VELA_LAMBDA(label f) { ph[f] -= b[f]; });
+        }
+    }
+    continuityErrors();
+}
+
+void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data) const {
+    if (!meshDynamic()) return;
+    if (meshMoving()) {
+        fv::surfaceScalarField mp(*ctx_, "meshPhi");
+        mp.values() = meshPhi_.clone();
+        data.push_back(toFieldData(mp, dimensions(0, 3, -1)));
+    }
+    if (momentumUf_)
+        data.push_back(toFieldData(*ctx_, "rhoUf", Uf_, dimensions(1, -2, -1)));
+    else
+        data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
+    if (laplacianMotion_)
+        for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+    for (const auto& lm : partMotions_)
+        if (lm)
+            for (auto& d : lm->writeData()) data.push_back(std::move(d));
+}
+
+void IncompressibleSolver::writeMovedPoints() const {
+    if (!meshMoving()) return;
+    // The moved points, as OpenFOAM writes them: <time>/polyMesh/points.
+    const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
+    io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
+                    case_.control().writeOptions());
+}
+
+void IncompressibleSolver::correctUf() {
+    const fv::FvView v = ctx_->view();
+    const auto Ui = fv::fvc::interpolate(*U_);
+    const Vec3* ui = Ui.values().data();
+    const scalar* ph = phi_->values().data();
+    Vec3* uf = Uf_.data();
+    parallel_for(
+        v.m.nFaces, VELA_LAMBDA(label f) {
+            if (v.active(f) == 0) {
+                uf[f] = Vec3{};
+                return;
+            }
+            const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
+            const Vec3 u = ui[f];
+            uf[f] = u + n * (ph[f] / v.m.magSf[f] - dot(n, u));
+        });
+}
+
+}  // namespace vela::solvers

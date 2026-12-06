@@ -23,7 +23,9 @@ namespace vela::fv {
 // Keywords: p0 (uniform or per face), U (default U), phi (default phi).
 class TotalPressurePatchField : public MixedPatchField<scalar> {
 public:
-    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    // uniform: uniformTotalPressure, p0 a Function1 of time.
+    TotalPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                            bool uniform = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     const Array<scalar>& p0() const { return p0_; }
@@ -36,7 +38,9 @@ public:
 
 private:
     Array<scalar> p0_;
-    std::string UName_, phiName_, rhoName_ = "rho";
+    std::unique_ptr<Function1<scalar>> p0Fn_;  // uniformTotalPressure
+    std::string UName_, phiName_, rhoName_, psiName_;
+    scalar gamma_ = 1;
     bool density_ = false;
 };
 
@@ -73,6 +77,10 @@ private:
     scalar t0_ = 0, thetaT0_ = 0, te_ = 0, thetaTe_ = 0;
     scalar uTheta_ = 0, thetaA_ = 0, thetaR_ = 0;
     Limit limit_ = Limit::none;
+    // The face values before the first evaluation are those of OpenFOAM's
+    // constructor (the fixed-gradient value of the cells), not the
+    // (unset) boundary storage.
+    mutable bool faceValueSet_ = false;
 };
 
 // pressureInletOutletVelocity: zero gradient where the flux leaves; where it
@@ -87,8 +95,19 @@ public:
     // correction coupling, pressure reference decisions).
     bool fixesValue() const override { return true; }
     bool initialValueFromFile() const override { return false; }
+    // OpenFOAM evaluates the patch inside updateCoeffs(), so terms assembled
+    // after the update (grad(U) in the stress) see the new value fraction.
+    bool valueSetOnUpdate() const override { return true; }
+    bool evaluatesOnUpdate() const override { return true; }
+    // valueFraction.refValue + (I - valueFraction).value (OpenFOAM's
+    // operator=).
+    void assign(const Vec3* values, Vec3* boundary) const override;
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const Vec3* internal, Vec3* boundary) const override;
+    // directionMixed's snGrad, from the condition rather than the stored
+    // value (they differ until the value is first evaluated).
+    bool snGradFromValue() const override { return false; }
+    void snGrad(const Vec3* internal, Vec3* out) const override;
     void valueInternalCoeffs(Vec3* out) const override;
     void valueBoundaryCoeffs(const Vec3* internal, const Vec3* boundary, Vec3* out) const override;
     void gradientInternalCoeffs(Vec3* out) const override;
@@ -106,21 +125,33 @@ private:
 };
 
 // flowRateInletVelocity: velocity normal to the patch giving the flow rate
-// volumetricFlowRate (or massFlowRate / rhoInlet), a Function1 of time.
+// volumetricFlowRate or massFlowRate, a Function1 of time; the density is
+// the registered rho field (compressible solvers) or else rhoInlet.
 // Uniform profile, or with extrapolateProfile the profile of the adjacent
 // cells (tangential part kept, reverse flow removed, normal part scaled or
 // offset to the flow rate).
 class FlowRateInletVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FlowRateInletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
-    bool updateOnConstruction() const override { return extrapolate_; }
+    bool updateOnConstruction() const override { return extrapolate_ && !deferred_; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
+    // A mass flow rate: a solver whose density field is registered after the
+    // velocity updates the condition again once it is.
+    bool massFlow() const { return mass_; }
 
     // Public for nvcc: the state used by the update kernels.
     std::unique_ptr<Function1<scalar>> flowRate_;
-    scalar rho_ = 1;  // 1 for volumetric flow rate, rhoInlet for mass flow rate
+    bool mass_ = false;  // massFlowRate (with a density)
+    std::string rhoName_ = "rho";
+    scalar rhoInlet_ = -1;  // constant density when no rho field is registered
+    bool deferred_ = false;
     bool extrapolate_ = false;
     scalar area_ = 0;
+
+private:
+    bool hasDensityField() const;        // mass flow rate with a registered density
+    const scalar* densityField() const;  // face density, null when none
+    scalar rho0() const;                 // constant density (1 when volumetric)
 };
 
 // surfaceNormalFixedValue: U = refValue * n (outward normal, so negative
@@ -132,6 +163,19 @@ public:
 
     Array<scalar> normalValue_;
     std::unique_ptr<Function1<scalar>> ramp_;
+};
+
+// rotatingWallVelocity: the velocity of a wall turning at omega(t) about
+// the axis through origin, without its normal component:
+// U = -omega (Cf - origin) x a, minus n (n . U).
+class RotatingWallVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    RotatingWallVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Vec3 origin_{}, axis_{};
+    std::unique_ptr<Function1<scalar>> omega_;
 };
 
 // uniformFixedValue: fixed value uniformValue(t), a Function1 of time.
@@ -172,9 +216,10 @@ public:
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
-    void exchangeRemote(const T* internal, T* rv);
+    void exchangeRemote(const T* source, T* rv);
 
-    Array<label> sampleCells_;  // -1 for faces sampled on another rank
+    Array<label> sampleCells_;   // -1 for faces sampled on another rank
+    bool samplesFaces_ = false;  // nearestPatchFace: sampleCells_ are boundary faces
     // Decomposed runs (PatchMapping send/receive lists).
     std::vector<int> sendProcs_, recvProcs_;
     std::vector<label> sendOffsets_, recvOffsets_;
@@ -189,6 +234,59 @@ private:
 // (freestreamValue) where the flow enters to zero gradient where it leaves,
 // by the angle between the current face velocity and the face normal:
 // valueFraction = (1 - cos)/2.
+// SRFVelocity (SRF solvers): fixed value inletValue, minus the frame
+// velocity at the face centres unless `relative`. As OpenFOAM's, the patch
+// holds the file's "value" until its first update (the initial flux and
+// turbulence fields see that value).
+// SRFWallVelocity (wall = true): fixed value minus the frame velocity at the
+// face centres, without its component normal to the face.
+class SrfVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SrfVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec, bool wall = false);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    Array<Vec3> target_;
+};
+
+// adjointOutletPressure (adjointShapeOptimizationFoam): fixed value
+// (phia/|Sf| - 1) phi/|Sf| + U & Ua, from the fields phi, phia, U and Ua.
+class AdjointOutletPressurePatchField : public MixedPatchField<scalar> {
+public:
+    AdjointOutletPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
+// adjointOutletVelocity (adjointShapeOptimizationFoam): fixed value
+// phia Sf/|Sf|^2 + (U - n |n & U|)/(|n & U| + SMALL).
+class AdjointOutletVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    AdjointOutletVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+};
+
+// SRFFreestreamVelocity (SRF solvers): mixed, refValue = UInf (rotated by
+// omega t in transient runs) minus the frame velocity at the face centres
+// (unless `relative`, steady runs only), valueFraction 1 - pos0(refValue.Sf).
+class SrfFreestreamVelocityPatchField : public MixedPatchField<Vec3> {
+public:
+    SrfFreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
+    bool initialValueFromFile() const override { return true; }
+    // An inletOutlet condition in OpenFOAM: assignable.
+    bool assignable() const override { return true; }
+    // OpenFOAM's mixed snGrad always comes from the coefficients, which
+    // change (UInf rotates) between an update and the next evaluation.
+    bool snGradFromValue() const override { return false; }
+    void updateCoeffs(const PatchUpdateArgs& args) override;
+
+private:
+    bool relative_ = false;
+    Vec3 UInf_;
+};
+
 class FreestreamVelocityPatchField : public MixedPatchField<Vec3> {
 public:
     FreestreamVelocityPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec);
@@ -249,11 +347,21 @@ public:
 
     // Rotation from the centre plane to the wedge plane (faceT) and across
     // the cell (cellT = faceT . faceT).
-    const Tensor& faceT() const { return faceT_; }
-    const Tensor& cellT() const { return cellT_; }
+    // Recomputed after the mesh moves (OpenFOAM's wedge patch geometry
+    // follows the points).
+    const Tensor& faceT() const {
+        refresh();
+        return faceT_;
+    }
+    const Tensor& cellT() const {
+        refresh();
+        return cellT_;
+    }
 
 private:
-    Tensor faceT_, cellT_;
+    void refresh() const;
+    mutable Tensor faceT_, cellT_;
+    mutable long moves_ = -1;
 };
 
 // codedFixedValue and codedMixed: a fixed value, or the refValue, refGrad

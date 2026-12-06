@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <vector>
 
+#include "vela/core/memory.hpp"
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
@@ -125,7 +126,7 @@ std::vector<scalar> nearWallDistance(const PolyMesh& mesh, const std::vector<Vec
     const label nIn = mesh.nInternalFaces();
     std::vector<scalar> y(static_cast<std::size_t>(mesh.nBoundaryFaces()), 0);
     for (const Patch& patch : mesh.patches) {
-        if (patch.type != "wall" || patch.size == 0) continue;
+        if (!isWallPatchType(patch.type) || patch.size == 0) continue;
         // Faces of the patch around each point (OpenFOAM
         // cellDistFuncs::getPointNeighbours: the face and every patch face
         // sharing a point with it).
@@ -179,7 +180,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     std::vector<label> wallPatches;
     for (std::size_t pi = 0; pi < mesh.patches.size(); ++pi) {
         const Patch& p = mesh.patches[pi];
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         wallPatches.push_back(static_cast<label>(pi));
         for (label f = p.start; f < p.start + p.size; ++f) {
             faceInfo[f].origin = Cf[f];
@@ -213,7 +214,7 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             if (nbr < 0) continue;
             const label t = p.size > 0 ? couplings->ghostTransform[g0] : -1;
             cyclics.push_back(
-                {static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr, g0, p.type == "cyclicAMI"});
+                {static_cast<label>(pi), nbr, t >= 0 ? &couplings->transforms[t] : nullptr, g0, p.type != "cyclic"});
         }
     }
     // Hands the changed faces of each cyclic's neighbour patch over to the
@@ -259,9 +260,9 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
             const Patch& p = mesh.patches[cy.patch];
             const Vec3 t = couplings->patchPointShift[static_cast<std::size_t>(cy.patch)];
             std::vector<std::pair<label, WallPoint>> received;
-            auto take = [&](label f, WallPoint y, WallPoint& x) {
+            auto take = [&](label f, WallPoint y, WallPoint& x, Vec3 image = Vec3{0, 0, 0}) {
                 if (!y.valid()) return;
-                y.origin = (cy.R ? dot(*cy.R, y.origin) : y.origin) + t;
+                y.origin = (cy.R ? dot(*cy.R, y.origin) : y.origin) + t + image;
                 x.update(Cf[f], y, yPlusCutOff);
             };
             const Couplings::SplitAmi* sp = nullptr;
@@ -297,7 +298,10 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
                 if (k1 - k0 == 1 && couplings->donorFaces[k0] < 0) {
                     x = cellInfo[mesh.owner[f]];
                 } else {
-                    for (label k = k0; k < k1; ++k) take(f, faceInfo[couplings->donorFaces[k]], x);
+                    const auto& ps = couplings->donorPointShift;
+                    for (label k = k0; k < k1; ++k)
+                        take(f, faceInfo[couplings->donorFaces[k]], x,
+                             static_cast<std::size_t>(k) < ps.size() ? ps[static_cast<std::size_t>(k)] : Vec3{0, 0, 0});
                 }
                 if (x.valid()) received.emplace_back(f, x);
             }
@@ -548,6 +552,24 @@ WallDistance meshWaveWallDistance(const PolyMesh& mesh, const MeshGeometry& geom
     return d;
 }
 
+void EddyViscosity::meshMoved() {
+    if (wall_.y.size() == 0) return;
+    wall_.y.assign(nearWallDistance(polyMesh_, U_.context().mesh().hostGeometry().cellCentres));
+}
+
+void EddyViscosity::validateMapped() {
+    const std::size_t ni = nut_.internal().size(), nb = nut_.boundary().size();
+    Array<scalar> cells(static_cast<label>(ni)), faces(static_cast<label>(nb));
+    mem::copyBackendToBackend(cells.data(), nut_.internal().data(), sizeof(scalar) * ni);
+    mem::copyBackendToBackend(faces.data(), nut_.boundary().data(), sizeof(scalar) * nb);
+    validate();
+    mem::copyBackendToBackend(nut_.internal().data(), cells.data(), sizeof(scalar) * ni);
+    mem::copyBackendToBackend(nut_.boundary().data(), faces.data(), sizeof(scalar) * nb);
+    fixNutPatchValues();
+    updateNuEff();
+    nutMapped_ = true;
+}
+
 WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres,
                       const std::vector<bool>& wallFunctionPatch) {
     WallData w;
@@ -563,13 +585,21 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
     }
     std::vector<label> cells, offsets{0}, faces;
     std::vector<scalar> mask(static_cast<std::size_t>(mesh.nCells), 0);
+    const std::vector<scalar> fw = acmiNonOverlapWeights(mesh);
     for (label c = 0; c < mesh.nCells; ++c) {
         if (cellFaces[c].empty()) continue;
         cells.push_back(c);
         faces.insert(faces.end(), cellFaces[c].begin(), cellFaces[c].end());
         offsets.push_back(static_cast<label>(faces.size()));
         mask[c] = 1;
+        if (!fw.empty()) {
+            // Constrained only through a face that acts.
+            mask[c] = 0;
+            for (label b : cellFaces[c])
+                if (wallFunctionWeightTolerance < fw[static_cast<std::size_t>(b)]) mask[c] = 1;
+        }
     }
+    if (!fw.empty()) w.faceWeight.assign(fw);
     w.nWallCells = static_cast<label>(cells.size());
     w.wallCells.assign(cells);
     w.wallOffsets.assign(offsets);

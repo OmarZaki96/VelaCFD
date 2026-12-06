@@ -14,8 +14,11 @@ struct LoopStatus {
     scalar normFactor = 1;
     scalar initialResidual = 0;
     scalar finalResidual = 0;
-    scalar sum = 0;  // sum |r| of the current iteration
+    scalar sum = 0;                          // sum |r| of the current iteration
     scalar wArA = 0, wArAold = 0, wApA = 0;  // PCG
+    // PBiCGStab
+    scalar rA0rA = 0, rA0rAold = 0, rA0AyA = 0, alpha = 0, omega = 0, beta = 0, tAtA = 0, tS = 0;
+    label done = 0;  // the iteration has ended early (singular or converged after s)
     label nIterations = 0;
     label singular = 0;
 };
@@ -63,6 +66,15 @@ inline LoopStatus downloadStatus(const Array<LoopStatus>& st) {
     mem::copyBackendToHost(&s, st.data(), sizeof(LoopStatus));
     return s;
 }
+
+// Normalisation factors and initial residuals of up to
+// maxSharedComponents systems that share A's off-diagonal coefficients
+// (diagonal diags[d]) in two reductions, with the arithmetic of
+// normFactorResidual (krylov.cpp). Not for decomposed runs.
+constexpr int maxSharedComponents = 3;
+void componentInitialResiduals(const LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                               const std::vector<Span<scalar>>& xs, const std::vector<Span<const scalar>>& bs,
+                               std::vector<scalar>& nf, std::vector<SolverPerformance>& perfs);
 
 // Per-solver loop graph and status buffer.
 struct DeviceSolveState {

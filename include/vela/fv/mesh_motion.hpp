@@ -1,0 +1,98 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Mesh motion of constant/dynamicMeshDict (OpenFOAM's
+// dynamicMotionSolverFvMesh): the new point positions at a given time.
+//
+//   dynamicFvMesh   dynamicMotionSolverFvMesh;
+//   motionSolver    solidBody;            // (or "solver")
+//   cellZone        rotor;                // or cellSet, or none: every point
+//   solidBodyMotionFunction  rotatingMotion;
+//   origin (0 0 0); axis (0 0 1); omega 6.2832;
+//
+// The solid-body motion moves the points of the selected cells rigidly
+// from their initial positions (constant/polyMesh/points) by the motion
+// function's transformation at the current time; the other points stay
+// where they started.
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/core/tensor.hpp"
+#include "vela/io/mesh_io.hpp"
+#include "vela/mesh/poly_mesh.hpp"
+
+namespace vela::io {
+class Dictionary;
+}
+
+namespace vela::fv {
+
+// x -> R (x - origin) + origin + translation
+struct RigidTransform {
+    Tensor R{1, 0, 0, 0, 1, 0, 0, 0, 1};
+    Vec3 origin{};
+    Vec3 translation{};
+    Vec3 apply(const Vec3& x) const { return transform(R, x - origin) + origin + translation; }
+};
+
+// OpenFOAM solidBodyMotionFunction: the transformation of the initial
+// points at time t.
+class SolidBodyMotionFunction {
+public:
+    virtual ~SolidBodyMotionFunction() = default;
+    virtual RigidTransform transformation(double t) const = 0;
+    // Reads the function named `type` from `dict` (its <type>Coeffs
+    // sub-dictionary when present).
+    static std::unique_ptr<SolidBodyMotionFunction> New(const std::string& type, const io::Dictionary& dict);
+};
+
+class MeshMotion {
+public:
+    // Null when the case has no dynamicMeshDict or it selects a static mesh.
+    // Refuses (io::refuse) motions VelaCFD cannot do.
+    static std::unique_ptr<MeshMotion> New(const std::string& caseDir, const PolyMesh& mesh,
+                                           const io::MeshExtras& extras);
+
+    // Solid-body motion (also under solidBodyDisplacementLaplacian): the
+    // points at time t.
+    std::vector<Vec3> points(double t) const;
+    // Laplacian motion solvers (velocityComponentLaplacian,
+    // displacementLaplacian): solved by the flow solver on its mesh
+    // (solvers::LaplacianMotion), with these settings.
+    bool solidBody() const { return solver_ == "solidBody"; }
+    const std::string& solver() const { return solver_; }
+    // velocityComponentLaplacian: the component, 0..2.
+    int component() const { return component_; }
+    const io::Dictionary& coeffs() const { return *coeffs_; }
+    // A one-line description for the log.
+    const std::string& description() const { return description_; }
+
+    // dynamicMultiMotionSolverFvMesh: the motions, in order, each applied
+    // to the points of its cellZone (zonePoints()).
+    bool multi() const { return !parts_.empty(); }
+    const std::vector<std::unique_ptr<MeshMotion>>& parts() const { return parts_; }
+    const std::vector<label>& zonePoints() const { return zonePoints_; }
+
+    ~MeshMotion();
+
+private:
+    MeshMotion();
+    // Reads one motion solver (dynamicMeshDict, or an entry of
+    // dynamicMultiMotionSolverFvMeshCoeffs).
+    void parse(const io::Dictionary& dict, const PolyMesh& mesh, const io::MeshExtras& extras);
+    std::vector<std::unique_ptr<MeshMotion>> parts_;
+    std::vector<label> zonePoints_;
+    std::unique_ptr<io::Dictionary> dict_;
+    std::vector<Vec3> points0_;
+    std::vector<label> moving_;  // the moving points
+    std::unique_ptr<SolidBodyMotionFunction> function_;
+    std::string description_;
+    std::string solver_ = "solidBody";
+    int component_ = -1;
+    const io::Dictionary* coeffs_ = nullptr;
+};
+
+}  // namespace vela::fv

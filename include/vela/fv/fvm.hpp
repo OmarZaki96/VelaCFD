@@ -22,6 +22,15 @@ FvMatrix<T> laplacian(const surfaceScalarField& gammaf, VolField<T>& psi, const 
 template <class T>
 FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
                       const GradScheme& gradScheme = {});
+// Anisotropic diffusivity (OpenFOAM gaussLaplacianScheme with a tensor
+// gamma): gamma linearly interpolated; the face normal part Sf & gamma_f & n
+// is implicit as for a scalar gamma, the tangential part
+// (Sf & gamma_f) - (Sf & gamma_f & n) n times the interpolated gradient
+// (component by component) is an explicit flux added to the face flux
+// correction.
+template <class T>
+FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
+                      const GradScheme& gradScheme = {});
 
 // div(phi, psi): Gauss convection. Weights from the interpolation scheme
 // are implicit; explicit parts (linearUpwind/LUST gradient corrections)
@@ -30,6 +39,16 @@ FvMatrix<T> laplacian(const volScalarField& gamma, VolField<T>& psi, const Lapla
 template <class T>
 FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& scheme,
                 const GradScheme& gradScheme = {});
+
+// div(phi, psi) with given face weights (convection of one field of a
+// multivariate scheme, OpenFOAM's multivariateGaussConvectionScheme).
+FvMatrix<scalar> div(const surfaceScalarField& phi, volScalarField& psi, const Array<scalar>& weights,
+                     bool bounded = false);
+// Face weights of a multivariate scheme (OpenFOAM multivariateScheme):
+// linear and upwind as usual; a TVD-limited scheme takes, per face, the
+// smallest limiter over all the fields (each with its gradient scheme).
+Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vector<const volScalarField*>& fields,
+                                  const InterpScheme& scheme, const std::vector<GradScheme>& gradSchemes);
 
 // Sources: Sp adds V*sp to the diagonal; Su subtracts V*su from the
 // source (i.e. the term +su on the left-hand side); SuSp is implicit

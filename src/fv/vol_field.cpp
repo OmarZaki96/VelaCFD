@@ -24,7 +24,10 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
     } else {
         internal_.assign(internal);
     }
-    boundary_ = Array<T>(ctx.nBoundaryFaces());
+    // Zero before the patches are built: empty patches never write their
+    // values, and no condition may see unset memory before its first
+    // evaluation.
+    fillArray(boundary_, ctx.nBoundaryFaces(), FieldTraits<T>::uniform(0));
     const label np = static_cast<label>(ctx.patches().size());
     for (label i = 0; i < np; ++i) {
         const PatchFieldSpec<T> spec = i < static_cast<label>(patches.size()) ? patches[i] : PatchFieldSpec<T>{};
@@ -53,6 +56,7 @@ VolField<T>::VolField(const FvContext& ctx, std::string name, const std::vector<
         else
             tmp.assign(v);
         mem::copyBackendToBackend(boundary_.data() + pf.boundaryStart(), tmp.data(), sizeof(T) * pf.size());
+        pf.valueLoadedFromFile();
     }
 }
 
@@ -122,6 +126,7 @@ void VolField<T>::correctBoundaryConditions() {
     for (auto& p : patches_) {
         if (p->batchableEvaluate()) {
             p->update(args);
+            static_cast<const MixedPatchField<T>&>(*p).markEvaluated();
             run[nRun++] = static_cast<const MixedPatchField<T>&>(*p).evalParams();
             if (nRun == maxMixedBatch) flush();
         } else {
@@ -132,6 +137,19 @@ void VolField<T>::correctBoundaryConditions() {
         p->clearUpdated();
     }
     flush();
+}
+
+template <class T>
+void VolField<T>::correctFixedValueBoundaries() {
+    PatchUpdateArgs args;
+    args.internal = internal_.data();
+    args.boundary = boundary_.data();
+    for (auto& p : patches_) {
+        if (!p->fixesValue()) continue;
+        p->update(args);
+        p->evaluate(internal_.data(), boundary_.data());
+        p->clearUpdated();
+    }
 }
 
 template <class T>
@@ -163,7 +181,10 @@ void VolField<T>::updateCoeffs(const PatchUpdateArgs& argsIn) {
     for (auto& p : patches_) {
         if (p->updated()) continue;
         p->update(args);
-        if (p->updated() && p->valueSetOnUpdate()) p->evaluate(internal_.data(), boundary_.data());
+        if (p->updated() && p->valueSetOnUpdate()) {
+            p->evaluate(internal_.data(), boundary_.data());
+            if (p->evaluatesOnUpdate()) p->clearUpdated();
+        }
     }
 }
 
@@ -245,8 +266,11 @@ SurfaceField<T>::SurfaceField(const FvContext& ctx, std::string name, const T& v
 template class VolField<scalar>;
 template class VolField<Vec3>;
 template class VolField<Tensor>;
+template class VolField<SymmTensor>;
 template class SurfaceField<scalar>;
 template class SurfaceField<Vec3>;
 template class SurfaceField<Tensor>;
+template class SurfaceField<SymmTensor>;
+template class VolField<SymmTensorGrad>;
 
 }  // namespace vela::fv

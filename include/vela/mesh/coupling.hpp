@@ -51,10 +51,18 @@ struct Couplings {
 
     std::vector<Tensor> transforms;  // rotation tensors (neighbour -> this side)
 
+    // cyclicACMI faces without overlap: their ghost is zero (one donor,
+    // weight 0) but the matrix coefficient still goes on the owner's
+    // diagonal (OpenFOAM's coupled internalCoeffs).
+    std::vector<label> uncoveredGhosts;
+
     // Per mesh patch, cyclicAMI only: the translation t of the point map
     // x -> R x + t taking the neighbour side's points onto this side (R the
     // patch's transform, identity if none); empty when there is no AMI.
     std::vector<Vec3> patchPointShift;
+    // Per donor, cyclicPeriodicAMI only: the period multiple added to the
+    // donor's points (its periodic image); empty without such patches.
+    std::vector<Vec3> donorPointShift;
 
     // Per mesh patch: the neighbouring process of a processor patch, -1
     // otherwise (empty when there are no processor patches).
@@ -93,8 +101,26 @@ Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry);
 // -1; split cyclicAMI pairs are added by parallel::addSplitAmiCouplings).
 Couplings buildCouplings(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<char>& skip);
 
+// Per boundary face: 1 - mask on the faces of the nonOverlapPatch of a
+// cyclicACMI (the fraction of the face not overlapped), 1 elsewhere; empty
+// without cyclicACMI patches.
+std::vector<scalar> acmiNonOverlapWeights(const PolyMesh& mesh);
+
 // True for patch types that buildCouplings turns into ghost cells.
 bool isCoupledPatchType(const std::string& patchType);
+
+// Per face of the cyclicAMI patch `patchIndex`: the sum of its AMI weights
+// before normalisation (overlap area over face area) and the number of
+// neighbour faces it overlaps (OpenFOAM's AMIWeights statistics).
+struct AmiFaceStats {
+    std::vector<double> weightSum;
+    std::vector<label> nNeighbours;
+};
+AmiFaceStats amiFaceStats(const PolyMesh& mesh, const MeshGeometry& geometry, label patchIndex);
+
+// Area of the overlap of two planar polygons projected onto the plane with
+// unit normal n through o (the AMI face overlap; non-convex faces allowed).
+double polygonOverlapArea(const std::vector<Vec3>& a, const std::vector<Vec3>& b, const Vec3& o, const Vec3& n);
 
 // Rotation by `angle` radians about the unit axis `axis` (Rodrigues).
 Tensor rotationAbout(const Vec3& axis, scalar angle);

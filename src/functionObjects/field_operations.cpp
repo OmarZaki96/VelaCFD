@@ -109,6 +109,19 @@ void machNo(label n, thermo::ThermoProperties props, const Vec3* U, const scalar
         });
 }
 
+// rho U, rho per element or (null) the constant rr.
+void rhoTimesU(label n, const scalar* rho, scalar rr, const Vec3* U, Vec3* out) {
+    parallel_for(n, VELA_LAMBDA(label i) { out[i] = (rho ? rho[i] : rr) * U[i]; });
+}
+
+// p + 0.5 rho |U|^2 with rho per element; rr (p + 0.5 |U|^2) without.
+void totalPressure(label n, const scalar* rho, scalar rr, const scalar* p, const Vec3* U, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            out[i] = rho ? p[i] + scalar(0.5) * rho[i] * magSqr(U[i]) : rr * (p[i] + scalar(0.5) * magSqr(U[i]));
+        });
+}
+
 void lambda2(label n, const Tensor* G, scalar* out) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
@@ -199,8 +212,8 @@ io::FieldData tensorFieldData(const fv::VolField<Tensor>& f, const io::Dimension
 FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionary& dict, Kind kind)
     : FunctionObject(host, std::move(name), dict), kind_(kind) {
     static const char* names[] = {
-        "mag",     "magSqr",           "components",       "add",      "subtract",   "grad",  "div",
-        "Lambda2", "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo"};
+        "mag",     "magSqr",           "components",       "add",      "subtract",   "grad",   "div",
+        "Lambda2", "writeCellCentres", "writeCellVolumes", "flowType", "lambVector", "MachNo", "derivedFields"};
     type_ = names[static_cast<int>(kind)];
     switch (kind) {
         case Kind::mag:
@@ -240,6 +253,17 @@ FieldOperation::FieldOperation(Host& host, std::string name, const io::Dictionar
             }
             if (fields_[0] != host.U().name()) {
                 throw std::runtime_error(dict.path() + ": MachNo of " + fields_[0] + " (only the velocity here)");
+            }
+            break;
+        case Kind::derivedFields:
+            rhoRef_ = dict.getOrDefault<double>("rhoRef", 1.0);
+            for (const std::string& d : dict.get<std::vector<std::string>>("derived")) {
+                if (d == "rhoU" || d == "pTotal") {
+                    if (std::find(fields_.begin(), fields_.end(), d) == fields_.end()) fields_.push_back(d);
+                } else if (d != "none") {
+                    io::notices().ignored(dict.sourceName(), "functions/" + name_ + "/derived/" + d,
+                                          "derivedFields: unknown derived field " + d + " (rhoU, pTotal)");
+                }
             }
             break;
         case Kind::cellCentres:
@@ -329,6 +353,15 @@ void FieldOperation::execute() {
                 break;
             case Kind::MachNo:
                 scalarResult(resultName_, solvers::dimensions(0, 0, 0), "calculated");
+                break;
+            case Kind::derivedFields:
+                for (const std::string& d : fields_) {
+                    if (d == "rhoU") {
+                        vectorResult(d, solvers::dimensions(1, -2, -1), "calculated");
+                    } else {
+                        scalarResult(d, solvers::dimensions(1, -1, -2), "calculated");
+                    }
+                }
                 break;
             case Kind::cellCentres: {
                 const io::DimensionSet L = solvers::dimensions(0, 1, 0);
@@ -459,6 +492,30 @@ void FieldOperation::execute() {
         case Kind::cellVolumes:
             centres(m, nInt, 0, nullptr, nullptr, results_[0].s->internal().data());
             break;
+        case Kind::derivedFields: {
+            // OpenFOAM v1912 derivedFields: the registered field rho where
+            // there is one (compressible solvers), else rhoRef.
+            const fv::volScalarField* rho = scalarField("rho");
+            const fv::volVectorField& U = host_.U();
+            const scalar rr = static_cast<scalar>(rhoRef_);
+            for (std::size_t i = 0; i < fields_.size(); ++i) {
+                Result& r = results_[i];
+                if (r.v) {
+                    rhoTimesU(U.internal().size(), rho ? rho->internal().data() : nullptr, rr, U.internal().data(),
+                              r.v->internal().data());
+                    rhoTimesU(U.boundary().size(), rho ? rho->boundary().data() : nullptr, rr, U.boundary().data(),
+                              r.v->boundary().data());
+                } else {
+                    const fv::volScalarField* p = scalarField("p");
+                    if (!p) throw std::runtime_error("function object " + name_ + ": no field p");
+                    totalPressure(U.internal().size(), rho ? rho->internal().data() : nullptr, rr, p->internal().data(),
+                                  U.internal().data(), r.s->internal().data());
+                    totalPressure(U.boundary().size(), rho ? rho->boundary().data() : nullptr, rr, p->boundary().data(),
+                                  U.boundary().data(), r.s->boundary().data());
+                }
+            }
+            break;
+        }
     }
 }
 
@@ -707,7 +764,7 @@ void PecletNo::write() {
 
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    const std::string regionType = dict.get<std::string>("regionType");
+    const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
     const label ncAll = host.context().mesh().nCells();
     if (regionType == "all") {
         region_ = "all region0";
@@ -756,7 +813,7 @@ void VolFieldValue::write() {
         for (scalar x : wf->internalToHost()) w.push_back(static_cast<double>(x));
     }
     struct Out {
-        std::string column;
+        std::string column, field;
         int n;
         double v[3];
     };
@@ -775,7 +832,7 @@ void VolFieldValue::write() {
                                   "volFieldValue: field " + f + " not found");
             continue;
         }
-        Out o{operation_ + "(" + f + ")", n, {0, 0, 0}};
+        Out o{operation_ + "(" + f + ")", f, n, {0, 0, 0}};
         for (int c = 0; c < n; ++c) {
             auto at = [&](label i) { return x[static_cast<std::size_t>(i) * static_cast<std::size_t>(n) + c]; };
             if (operation_ == "min" || operation_ == "max") {
@@ -828,6 +885,12 @@ void VolFieldValue::write() {
         }
         outs.push_back(o);
     }
+    results_.clear();
+    for (const auto& o : outs) results_.push_back({o.field, std::vector<double>(o.v, o.v + o.n)});
+    for (const auto& o : outs) namedResults_[o.column] = std::vector<double>(o.v, o.v + o.n);
+    // As the region of a fieldValueDelta, OpenFOAM v1912 writes no header
+    // and right-aligns the time.
+    if (!headerWritten_ && nested_) headerWritten_ = true;
     if (!headerWritten_) {
         file.headerValue("Region", region_);
         file.headerValue("Cells", std::to_string(nCells_));
@@ -839,7 +902,14 @@ void VolFieldValue::write() {
         headerWritten_ = true;
     }
     if (log_) host_.log() << "volFieldValue " << name_ << " write:\n";
-    file.time(host_.timeName());
+    if (nested_) {
+        const std::string& t = host_.timeName();
+        file.os() << std::string(static_cast<std::size_t>(std::max<int>(0, file.width() - static_cast<int>(t.size()))),
+                                 ' ')
+                  << t;
+    } else {
+        file.time(host_.timeName());
+    }
     for (const auto& o : outs) {
         if (o.n == 1) {
             file << o.v[0];

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #pragma once
 
+#include <cstdint>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -41,6 +42,10 @@ struct LduAddressingView {
     // Weight of each row entry, or null when all are 1 (only interface
     // entries can have other weights, e.g. AMI interpolation weights).
     const scalar* rowWeights = nullptr;
+    // Share of each row entry's coefficient that goes to the row's
+    // diagonal in negSumDiag, or null when it is the row weight (it differs
+    // for a cyclicACMI face without overlap: weight 0, share 1).
+    const scalar* rowDiagShares = nullptr;
 
     // Values of the halo columns (>= nCells), halo[j - nCells], filled by
     // LduAddressing::updateHalo before each row product; null when no
@@ -51,6 +56,7 @@ struct LduAddressingView {
 
     VELA_HD bool isInterfaceEntry(label e) const { return e >= nFaces; }
     VELA_HD scalar rowWeight(label k) const { return rowWeights ? rowWeights[k] : scalar(1); }
+    VELA_HD scalar rowDiagShare(label k) const { return rowDiagShares ? rowDiagShares[k] : rowWeight(k); }
 };
 
 // One-sided matrix couplings of coupled patches (cyclic, cyclicAMI,
@@ -66,6 +72,9 @@ struct InterfaceAddressing {
     std::vector<label> row;      // per entry
     std::vector<label> col;      // per entry
     std::vector<scalar> weight;  // per entry; empty means all 1
+    // Per entry: the share of the coefficient on the row's diagonal
+    // (LduMatrix::negSumDiag); empty means the weight.
+    std::vector<scalar> diagShare;
 
     bool empty() const { return nCoeffs == 0; }
 };
@@ -127,6 +136,10 @@ struct Coloring {
     Array<label> ellLen;    // [nCells] by position: entries of the row
     Array<label> ellCols;   // [nEll]
     Array<label> ellSrc;    // [nEll]
+    // Cells renumbered by position (colour-ordered vectors): position of
+    // each cell, and ellCols as positions (halo columns, >= nCells, kept).
+    Array<label> position;    // [nCells]
+    Array<label> ellPosCols;  // [nEll]
 };
 
 // OpenFOAM-style lower/upper (owner/neighbour) addressing plus a row-wise
@@ -189,12 +202,24 @@ public:
     // Lazily computed multicolour ordering (host setup, cached).
     const Coloring& coloring() const;
 
-    // Face area magnitudes of a mesh's internal faces (host), used by GAMG
-    // as agglomeration weights (OpenFOAM's faceAreaPair): nFaces two-sided
-    // faces, then (optionally) one per interface coefficient. Empty for
-    // matrices without a mesh.
-    void setFaceAreas(std::vector<scalar> magSf) { hFaceAreas_ = std::move(magSf); }
-    const std::vector<scalar>& hostFaceAreas() const { return hFaceAreas_; }
+    // Identity of this structure: different for every constructed
+    // addressing, carried along by moves, so that caches keyed by an
+    // LduAddressing's address (GAMG hierarchies) notice when another
+    // structure is moved into the same object (a moving mesh).
+    std::uint64_t id() const { return id_; }
+
+    // Face-area agglomeration weights of a mesh's internal faces (host),
+    // used by GAMG faceAreaPair: OpenFOAM's directional weights and,
+    // optionally, the plain area magnitudes (faceAreaWeights magnitude):
+    // nFaces two-sided faces, then (optionally) one per interface
+    // coefficient. Empty for matrices without a mesh.
+    void setFaceAreas(std::vector<scalar> weights, std::vector<scalar> magSf = {}) {
+        hFaceAreas_ = std::move(weights);
+        hFaceMagSf_ = std::move(magSf);
+    }
+    const std::vector<scalar>& hostFaceAreas(bool magnitude = false) const {
+        return magnitude && !hFaceMagSf_.empty() ? hFaceMagSf_ : hFaceAreas_;
+    }
 
 private:
     void build();
@@ -204,15 +229,18 @@ private:
     label nFaces_ = 0;
     InterfaceAddressing interfaces_;
     std::vector<label> hLower_, hUpper_, hRowOffsets_, hRowCols_, hRowEntries_;
-    std::vector<scalar> hRowWeights_;
+    std::vector<scalar> hRowWeights_, hRowDiagShares_;
     std::vector<scalar> hFaceAreas_;
+    std::vector<scalar> hFaceMagSf_;
     Array<label> lower_, upper_, rowOffsets_, rowCols_, rowEntries_;
-    Array<scalar> rowWeights_;
+    Array<scalar> rowWeights_, rowDiagShares_;
     label nHalo_ = 0;
     mutable Array<scalar> halo_;  // [maxHaloComponents * nHalo]
     Array<label> interiorRows_, haloRows_;
     std::shared_ptr<const HaloExchange> haloExchange_;
     mutable std::unique_ptr<Coloring> coloring_;
+    std::uint64_t id_ = nextId();
+    static std::uint64_t nextId();
 };
 
 }  // namespace vela::linalg

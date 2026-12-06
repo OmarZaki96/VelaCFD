@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
 #include "vela/fv/fv_dicts.hpp"
 
+#include <cstdlib>
+
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/token.hpp"
@@ -35,27 +37,62 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
             c.preconditioner = d.get<std::string>("preconditioner");
         }
     }
-    d.readIfPresent("smoother", c.smoother);
     d.readIfPresent("tolerance", c.tolerance);
     d.readIfPresent("relTol", c.relTol);
     d.readIfPresent("maxIter", c.maxIter);
     d.readIfPresent("minIter", c.minIter);
     d.readIfPresent("nSweeps", c.nSweeps);
-    d.readIfPresent("nCellsInCoarsestLevel", c.nCellsInCoarsestLevel);
-    d.readIfPresent("nPreSweeps", c.nPreSweeps);
-    d.readIfPresent("nPostSweeps", c.nPostSweeps);
-    d.readIfPresent("nFinestSweeps", c.nFinestSweeps);
-    d.readIfPresent("preSweepsLevelMultiplier", c.preSweepsLevelMultiplier);
-    d.readIfPresent("maxPreSweeps", c.maxPreSweeps);
-    d.readIfPresent("postSweepsLevelMultiplier", c.postSweepsLevelMultiplier);
-    d.readIfPresent("maxPostSweeps", c.maxPostSweeps);
-    d.readIfPresent("scaleCorrection", c.scaleCorrection);
-    d.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
-    d.readIfPresent("maxLevels", c.maxLevels);
-    d.readIfPresent("agglomerator", c.agglomerator);
-    d.readIfPresent("mixedPrecision", c.mixedPrecision);
-    if (const io::Entry* e = d.findEntry("preconditioner"); e && e->isDict()) {
-        e->dict().readIfPresent("mixedPrecision", c.mixedPrecision);
+    // GAMG settings sit at the top level for "solver GAMG", and inside the
+    // preconditioner sub-dictionary for "preconditioner { preconditioner GAMG; ... }".
+    auto readGAMG = [&c](const io::Dictionary& g) {
+        g.readIfPresent("smoother", c.smoother);
+        g.readIfPresent("nCellsInCoarsestLevel", c.nCellsInCoarsestLevel);
+        g.readIfPresent("nPreSweeps", c.nPreSweeps);
+        g.readIfPresent("nPostSweeps", c.nPostSweeps);
+        g.readIfPresent("nFinestSweeps", c.nFinestSweeps);
+        g.readIfPresent("preSweepsLevelMultiplier", c.preSweepsLevelMultiplier);
+        g.readIfPresent("maxPreSweeps", c.maxPreSweeps);
+        g.readIfPresent("postSweepsLevelMultiplier", c.postSweepsLevelMultiplier);
+        g.readIfPresent("maxPostSweeps", c.maxPostSweeps);
+        g.readIfPresent("scaleCorrection", c.scaleCorrection);
+        g.readIfPresent("directSolveCoarsest", c.directSolveCoarsest);
+        g.readIfPresent("maxLevels", c.maxLevels);
+        g.readIfPresent("agglomerator", c.agglomerator);
+        g.readIfPresent("faceAreaWeights", c.faceAreaWeights);
+        g.readIfPresent("mixedPrecision", c.mixedPrecision);
+        g.readIfPresent("nVcycles", c.nVcycles);
+    };
+    readGAMG(d);
+    const io::Entry* pe = d.findEntry("preconditioner");
+    const io::Dictionary* pd = pe && pe->isDict() ? &pe->dict() : nullptr;
+    if (pd) readGAMG(*pd);
+    if (c.faceAreaWeights != "directional" && c.faceAreaWeights != "magnitude") {
+        throw std::runtime_error(d.path() + ": faceAreaWeights " + c.faceAreaWeights + " (directional or magnitude)");
+    }
+    if (c.nVcycles < 1) throw std::runtime_error(d.path() + ": nVcycles must be at least 1");
+    d.readIfPresent("krylovAcceleration", c.krylovAcceleration);
+    if (const char* env = std::getenv("VELA_KRYLOV_ACCELERATION"); env && *env) {
+        c.krylovAcceleration = std::string(env) != "0";
+    }
+    // With krylovAcceleration, one V-cycle per PCG iteration unless nVcycles
+    // is given: the extra cycle costs more than the iterations it saves.
+    if (c.krylovAcceleration && c.solver == "GAMG" && !d.found("nVcycles")) c.nVcycles = 1;
+    // VelaCFD extension (opt-in, VELA_PCG_GAMG=1): PCG entries run with a
+    // GAMG preconditioner (one V-cycle unless nVcycles is set) instead of
+    // their own, which converges in far fewer iterations on large pressure
+    // systems. Same tolerances, different iteration path.
+    const bool pcgFamily = c.solver == "PCG" || c.solver == "PPCG" || c.solver == "PPCR";
+    std::string swappedFrom;
+    if (const char* env = std::getenv("VELA_PCG_GAMG");
+        env && *env && std::string(env) != "0" && pcgFamily && c.preconditioner != "GAMG") {
+        swappedFrom = c.preconditioner;
+        c.preconditioner = "GAMG";
+        if (!d.found("nVcycles") && !(pd && pd->found("nVcycles"))) c.nVcycles = 1;
+        // Small systems keep their own preconditioner: there a V-cycle costs
+        // more than the iterations it saves.
+        c.smallMeshPreconditioner = swappedFrom;
+        c.gamgMinCells = 20000;
+        if (const char* m = std::getenv("VELA_PCG_GAMG_MIN_CELLS"); m && *m) c.gamgMinCells = std::atol(m);
     }
 
     // Settings VelaCFD reads but applies differently (vela/io/notices.hpp).
@@ -66,15 +103,30 @@ linalg::SolverControls solverControls(const io::Dictionary& d) {
         n.approximated(d, "solver", "PBiCG runs as PBiCGStab (same answer, different iteration path)");
     if (c.preconditioner == "FDIC")
         n.approximated(d, "preconditioner", "FDIC runs as DIC (same answer, different iteration path)");
-    if (c.solver == "GAMG") {
+    if (!swappedFrom.empty()) {
+        n.approximated(d, "preconditioner",
+                       "preconditioner " + swappedFrom + " runs as GAMG on systems of at least " +
+                           std::to_string(c.gamgMinCells) +
+                           " cells (VELA_PCG_GAMG; same tolerances, different iteration path)");
+    }
+    const bool gamg = c.solver == "GAMG" || c.preconditioner == "GAMG";
+    if (c.solver == "GAMG" && c.krylovAcceleration) {
+        n.approximated(d, "solver",
+                       "GAMG runs as PCG preconditioned by GAMG on symmetric matrices (krylovAcceleration; same "
+                       "tolerances, different iteration path)");
+    }
+    if (gamg) {
         if (c.agglomerator != "faceAreaPair" && c.agglomerator != "algebraicPair") {
             n.approximated(d, "agglomerator",
                            "agglomerator " + c.agglomerator + " runs as faceAreaPair (see docs/numerics.md)");
             c.agglomerator = "faceAreaPair";
         }
-        if (d.found("mergeLevels") && d.get<label>("mergeLevels") != 1)
-            n.ignored(d, "mergeLevels", "only one agglomeration pass per level is used (mergeLevels 1)");
-        d.findEntry("cacheAgglomeration");  // agglomeration is always cached
+        for (const io::Dictionary* g : {&d, pd}) {
+            if (!g) continue;
+            if (g->found("mergeLevels") && g->get<label>("mergeLevels") != 1)
+                n.ignored(*g, "mergeLevels", "only one agglomeration pass per level is used (mergeLevels 1)");
+            g->findEntry("cacheAgglomeration");  // agglomeration is always cached
+        }
     }
     if (c.smoother == "DICGaussSeidel" || c.smoother == "GaussSeidel" || c.smoother == "symGaussSeidel" ||
         c.smoother == "DIC" || c.smoother == "DILU" || c.preconditioner == "DIC" || c.preconditioner == "DILU") {

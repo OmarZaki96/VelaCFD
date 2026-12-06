@@ -348,7 +348,7 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
     const std::vector<scalar> vb = nuField ? nuField->boundaryToHost() : std::vector<scalar>();
     std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
     for (const Patch& p : polyMesh_.patches) {
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         for (label i = 0; i < p.size; ++i) {
             const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
             const scalar nu = nuField ? vb[b] : nu0;
@@ -377,6 +377,7 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
                                    const std::string& model)
     : EddyViscosity(mc), model_(model) {
     const io::Dictionary& les = props.dict.subDict("LES");
+    les_ = les;
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     kMin_ = coeff(les, "kMin", kMin_);
     delta_.assign(lesDelta(mc, les, model));
@@ -387,6 +388,12 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
 }
 
 LESEddyViscosity::~LESEddyViscosity() = default;
+
+void LESEddyViscosity::meshMoved() {
+    EddyViscosity::meshMoved();
+    delta_.assign(lesDelta(mc_, les_, model_));
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, model_);
+}
 
 void LESEddyViscosity::correctDelta() {
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0) {
@@ -402,7 +409,7 @@ void LESEddyViscosity::finishNut(const fv::volScalarField& k) {
             if (v.boundaryActive[b] != 0) nb[b] = 0;
         });
     nutWallFunctions(k);
-    for (label i = 0; i < nut_.nPatches(); ++i) fixPatchValues(nut_, i);
+    fixNutPatchValues();
     nut_.correctBoundaryConditions();
     updateNuEff();
 }
@@ -479,7 +486,7 @@ void KEqn::correctNut() {
 void KEqn::correct(bool finalIter) {
     correctDelta();
     const label nc = k_.context().nCells();
-    const auto divU = fv::fvc::div(phi_);
+    const auto divU = this->divU();
     Array<scalar> G(nc), sp(nc), susp(nc);
     {
         const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
@@ -501,6 +508,9 @@ void KEqn::correct(bool finalIter) {
     }
     const auto D = diffusivity("DkEff", 1);
     fv::fvScalarMatrix eqn = transportMatrix(k_, D);
+    rhoScale(susp);
+    rhoScale(sp);
+    rhoScale(G);
     eqn.addSuSp(susp);
     eqn.addSp(sp);
     eqn.addSource(G, 1);

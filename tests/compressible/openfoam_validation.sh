@@ -19,7 +19,13 @@
 #     hePsiThermo, sensible enthalpy, the non-transonic SIMPLE corrector and
 #     field relaxation of p and rho;
 #   - turbulent flow: squareBend with its k-epsilon model and the compressible
-#     cavity tutorial with k-omega SST (wall functions, alphat).
+#     cavity tutorial with k-omega SST (wall functions, alphat), also with
+#     heated walls and compressible::alphatJayatillekeWallFunction;
+#   - Crank-Nicolson time derivatives on the cavities, and local time
+#     stepping (localEuler) on the angledDuctLTS tutorial.
+#   - moving meshes: the cavity with a receding wall (displacementLaplacian;
+#     enthalpy, internal energy, mesh moved at every outer corrector, no
+#     correctPhi, k-omega SST) and rotating as a solid body.
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -114,6 +120,59 @@ fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 sed -i 's/(U|h|R|k|epsilon|omega)/(U|e|R|k|epsilon|omega)/' "$c/system/fvSolution"
 cases+=("cavityE rhoPimpleFoam 0.05 U p T rho phi")
 
+# Same cavity with janaf thermo (N2) and Sutherland transport in a pure
+# mixture: the janaf enthalpy (minus the enthalpy of formation) and the
+# temperature iteration on janaf Cp.
+c="$WORK/cavityJanaf"
+newCase "$WORK/cavity" "$c"
+thermo "$c" thermoType/transport sutherland
+thermo "$c" thermoType/thermo janaf
+thermo "$c" mixture/specie/molWeight 28.0134
+thermo "$c" mixture/thermodynamics "{ Tlow 200; Thigh 5000; Tcommon 1000;
+    highCpCoeffs ( 2.92664 0.00148798 -5.68476e-07 1.0097e-10 -6.75335e-15 -922.798 5.98053 );
+    lowCpCoeffs ( 3.29868 0.00140824 -3.96322e-06 5.64152e-09 -2.44486e-12 -1020.9 3.95037 ); }"
+thermo "$c" mixture/transport "{ As 1.67212e-06; Ts 170.672; }"
+cases+=("cavityJanaf rhoPimpleFoam 0.1 U p T rho phi")
+
+# A laminar channel whose inlet velocity is mapped (sampleMode
+# nearestPatchFace) from the outlet patch, which comes later in the patch
+# order: the inlet samples the outlet values U = HbyA - rAU*grad(p) assigns
+# before correctBoundaryConditions (inletOutlet keeps its inflow value).
+c="$WORK/channelMappedPatchFace"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'MESH'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.01;
+vertices ( (0 0 0) (20 0 0) (20 2 0) (0 2 0) (0 0 1) (20 0 1) (20 2 1) (0 2 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (40 10 1) simpleGrading (1 ((0.5 0.5 2) (0.5 0.5 0.5)) 1) );
+boundary
+(
+    inlet { type mappedPatch; sampleMode nearestPatchFace; sampleRegion region0; samplePatch outlet;
+            offset (0.2 0.0013 0); faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    walls { type wall; faces ((0 1 5 4) (3 7 6 2)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+MESH
+for f in U p T; do
+    fd -entry boundaryField -set "{ frontAndBack { type empty; } }" "$c/0/$f"
+done
+fd -entry boundaryField/inlet -add "{ type mapped; value uniform (5 0 0); interpolationScheme cell; setAverage true; average (5 0 0); }" "$c/0/U"
+fd -entry boundaryField/outlet -add "{ type inletOutlet; inletValue uniform (0 0 0); value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/walls -add "{ type noSlip; }" "$c/0/U"
+fd -entry boundaryField/inlet -add "{ type zeroGradient; }" "$c/0/p"
+fd -entry boundaryField/outlet -add "{ type fixedValue; value uniform 1e5; }" "$c/0/p"
+fd -entry boundaryField/walls -add "{ type zeroGradient; }" "$c/0/p"
+fd -entry boundaryField/inlet -add "{ type fixedValue; value uniform 300; }" "$c/0/T"
+fd -entry boundaryField/outlet -add "{ type inletOutlet; inletValue uniform 300; value uniform 300; }" "$c/0/T"
+fd -entry boundaryField/walls -add "{ type fixedValue; value uniform 320; }" "$c/0/T"
+fd -entry internalField -set "uniform (5 0 0)" "$c/0/U"
+fd -entry deltaT -set 0.0002 "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+cases+=("channelMappedPatchFace rhoPimpleFoam 0.01 U p T rho phi")
+tolerance[channelMappedPatchFace]=1e-7
+
 # One-dimensional pressure wave (sineWaveDamping without its acoustic
 # damping source): backward, Sutherland, rhoMax, sine inlet pressure.
 c="$WORK/sineWave"
@@ -154,6 +213,53 @@ fd -entry writeInterval -set 10 "$c/system/controlDict"
 tight "$c" p '"(U|e|k|epsilon)"'
 cases+=("squareBend rhoSimpleFoam 20 U p T rho phi")
 
+# Equations of state without compressibility (heRhoThermo): squareBend with
+# water at constant density (rhoConst, const transport) at 1 m/s,
+# and with incompressiblePerfectGas.
+c="$WORK/squareBendRhoConst"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/equationOfState rhoConst
+thermo "$c" thermoType/transport const
+thermo "$c" mixture/specie/molWeight 18
+thermo "$c" mixture/equationOfState "{ rho 1000; }"
+thermo "$c" mixture/thermodynamics "{ Cp 4195; Hf 0; }"
+thermo "$c" mixture/transport "{ mu 1e-3; Pr 7; }"
+fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (1 0 0); }" "$c/0/U"
+cases+=("squareBendRhoConst rhoSimpleFoam 20 U p T rho phi")
+c="$WORK/squareBendIncompressiblePerfectGas"
+newCase "$WORK/squareBend" "$c"
+thermo "$c" thermoType/equationOfState incompressiblePerfectGas
+thermo "$c" mixture/equationOfState "{ pRef 1.1e5; }"
+thermo "$c" mixture/thermodynamics "{ Cp 1005; Hf 0; }"
+cases+=("squareBendIncompressiblePerfectGas rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend driven by a total-pressure inlet: the density form
+# (p0 - 0.5 rho |U|^2) and the compressible psi form with gamma 1.4.
+for v in Rho:"" Psi:"psi thermo:psi; gamma 1.4;"; do
+    c="$WORK/squareBendTotalPressure${v%%:*}"
+    newCase "$WORK/squareBend" "$c"
+    fd -entry boundaryField/inlet -set "{ type pressureInletOutletVelocity; value uniform (0 0 0); }" "$c/0/U"
+    fd -entry boundaryField/inlet -set "{ type totalPressure; p0 uniform 110100; ${v#*:} value uniform 110000; }" "$c/0/p"
+    cases+=("squareBendTotalPressure${v%%:*} rhoSimpleFoam 20 U p T rho phi")
+done
+
+# uniformTotalPressure: p0 a Function1 of time (a ramp from the outlet
+# level), with the psi form.
+c="$WORK/squareBendUniformTotalPressure"
+newCase "$WORK/squareBend" "$c"
+fd -entry boundaryField/inlet -set "{ type pressureInletOutletVelocity; value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/inlet -set "{ type uniformTotalPressure; p0 table ((0 110000) (10 110100)); psi thermo:psi; gamma 1.4; value uniform 110000; }" "$c/0/p"
+cases+=("squareBendUniformTotalPressure rhoSimpleFoam 20 U p T rho phi")
+
+# squareBend with the tutorial's mass flow rate inlet (the density field,
+# not the rhoInlet guess), uniform and with the extrapolated profile.
+for v in "":"" Extrapolated:"extrapolateProfile yes;"; do
+    c="$WORK/squareBendMassFlowRate${v%%:*}"
+    newCase "$WORK/squareBend" "$c"
+    fd -entry boundaryField/inlet -set "{ type flowRateInletVelocity; massFlowRate constant 0.02; rhoInlet 0.5; ${v#*:} }" "$c/0/U"
+    cases+=("squareBendMassFlowRate${v%%:*} rhoSimpleFoam 20 U p T rho phi")
+done
+
 # squareBend with hePsiThermo, const transport, the enthalpy and the
 # non-transonic SIMPLE corrector with p and rho relaxation.
 c="$WORK/squareBendH"
@@ -192,6 +298,280 @@ fd -entry endTime -set 0.1 "$c/system/controlDict"
 fd -entry writeInterval -set 0.05 "$c/system/controlDict"
 tight "$c" p pFinal '"rho.*"' '"(U|h|R|k|epsilon|omega)"' '"(U|h|R|k|epsilon|omega)Final"'
 cases+=("cavityKOmegaSST rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+
+# The other RAS models with compressible flow: the epsilon models on the
+# k-epsilon squareBend, the omega models and Spalart-Allmaras on the
+# k-omega SST cavity.
+for m in RNGkEpsilon realizableKE LaunderSharmaKE; do
+    c="$WORK/squareBend$m"
+    newCase "$WORK/squareBendKEpsilon" "$c"
+    fd -entry RAS/RASModel -set "$m" "$c/constant/turbulenceProperties"
+    cases+=("squareBend$m rhoSimpleFoam 20 U p T rho phi k epsilon nut alphat")
+done
+# v2f and k-epsilon-phit-f start from 20 OpenFOAM k-epsilon iterations on
+# squareBend (a uniform start does not suit their elliptic relaxation).
+st="$WORK/squareBendKEpsilonStart"
+newCase "$WORK/squareBendKEpsilon" "$st"
+(cd "$st" && blockMesh > log.blockMesh 2>&1 && rhoSimpleFoam > log.rhoSimpleFoam 2>&1) ||
+    { echo "squareBendKEpsilonStart: rhoSimpleFoam failed"; tail "$st/log.rhoSimpleFoam"; exit 1; }
+startFrom() {  # new-case: case with the start case's last fields as 0/
+    newCase "$WORK/squareBendKEpsilon" "$1"
+    rm -rf "$1/0" && cp -r "$st/20" "$1/0" && rm -rf "$1/0/uniform" "$1/0/phi"
+}
+wallField() {  # case field object dimensions internal inlet wall
+    cat >"$1/0/$2" <<FIELD
+FoamFile { version 2.0; format ascii; class volScalarField; object $2; }
+dimensions $3;
+internalField uniform $4;
+boundaryField
+{
+    inlet { $5 }
+    outlet { type zeroGradient; }
+    "(?i).*walls" { $6 }
+}
+FIELD
+}
+c="$WORK/squareBendV2f"
+startFrom "$c"
+fd -entry RAS/RASModel -set v2f "$c/constant/turbulenceProperties"
+sed 's/object *k;/object      v2;/; s/kqRWallFunction/v2WallFunction/' "$c/0/k" >"$c/0/v2"
+wallField "$c" f "[0 0 -1 0 0 0 0]" 0 "type zeroGradient;" "type fWallFunction; value uniform 0;"
+fd -entry 'divSchemes/div(phi,v2)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
+sed -i 's/(U|e|k|epsilon)/(U|e|k|epsilon|v2|f)/' "$c/system/fvSolution"
+cases+=("squareBendV2f rhoSimpleFoam 20 U p T rho phi k epsilon v2 f nut alphat")
+c="$WORK/squareBendKEpsilonPhitF"
+startFrom "$c"
+fd -entry RAS/RASModel -set kEpsilonPhitF "$c/constant/turbulenceProperties"
+wallField "$c" phit "[0 0 0 0 0 0 0]" 0.66 "type fixedValue; value uniform 0.66;" "type fixedValue; value uniform 1e-10;"
+wallField "$c" f "[0 0 -1 0 0 0 0]" 1 "type zeroGradient;" "type fWallFunction; value uniform 0;"
+fd -entry 'divSchemes/div(phi,phit)' -add "bounded Gauss upwind" "$c/system/fvSchemes"
+sed -i 's/(U|e|k|epsilon)/(U|e|k|epsilon|phit|f)/' "$c/system/fvSolution"
+cases+=("squareBendKEpsilonPhitF rhoSimpleFoam 20 U p T rho phi k epsilon phit f nut alphat")
+c="$WORK/cavityKOmegaSSTLM"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmegaSSTLM "$c/constant/turbulenceProperties"
+for q in ReThetat:160 gammaInt:1; do
+    sed "s/object *k;/object      ${q%%:*};/" "$c/0/k" >"$c/0/${q%%:*}"
+    fd -entry dimensions -set "[0 0 0 0 0 0 0]" "$c/0/${q%%:*}"
+    fd -entry internalField -set "uniform ${q##*:}" "$c/0/${q%%:*}"
+    for w in movingWall fixedWalls; do fd -entry "boundaryField/$w" -set "{ type zeroGradient; }" "$c/0/${q%%:*}"; done
+    fd -entry "divSchemes/div(phi,${q%%:*})" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+done
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|ReThetat|gammaInt)/g' "$c/system/fvSolution"
+cases+=("cavityKOmegaSSTLM rhoPimpleFoam 0.1 U p T rho phi k omega ReThetat gammaInt nut alphat")
+c="$WORK/cavityKOmega"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmega "$c/constant/turbulenceProperties"
+cases+=("cavityKOmega rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavityKOmegaSSTSAS"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set kOmegaSSTSAS "$c/constant/turbulenceProperties"
+fd -entry RAS/kOmegaSSTSASCoeffs -set "{ delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+    "$c/constant/turbulenceProperties"
+cases+=("cavityKOmegaSSTSAS rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavitySpalartAllmaras"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry RAS/RASModel -set SpalartAllmaras "$c/constant/turbulenceProperties"
+sed 's/object *nut;/object      nuTilda;/' "$c/0/nut" >"$c/0/nuTilda"
+fd -entry internalField -set "uniform 1e-5" "$c/0/nuTilda"
+fd -entry boundaryField/movingWall -set "{ type fixedValue; value uniform 0; }" "$c/0/nuTilda"
+fd -entry boundaryField/fixedWalls -set "{ type fixedValue; value uniform 0; }" "$c/0/nuTilda"
+for w in movingWall fixedWalls; do
+    fd -entry "boundaryField/$w" -set "{ type nutUSpaldingWallFunction; value uniform 0; }" "$c/0/nut"
+done
+fd -entry 'divSchemes/div(phi,nuTilda)' -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+sed -i 's/(U|h|R|k|epsilon|omega)/(U|h|R|k|epsilon|omega|nuTilda)/g' "$c/system/fvSolution"
+cases+=("cavitySpalartAllmaras rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+
+# compressible::alphatJayatillekeWallFunction: the k-omega SST cavity with
+# a 30 m/s lid (wall y+ 4..15), side walls at 350 K and the lid at 250 K,
+# so that heat flows through walls on both sides of the thermal sublayer
+# edge; nutkWallFunction on the side walls, nutUSpaldingWallFunction on
+# the lid (y+ from its iterated u_tau).
+c="$WORK/cavityJayatilleke"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry boundaryField/movingWall/value -set 'uniform (30 0 0)' "$c/0/U"
+fd -entry boundaryField/fixedWalls -set '{ type fixedValue; value uniform 350; }' "$c/0/T"
+fd -entry boundaryField/movingWall -set '{ type fixedValue; value uniform 250; }' "$c/0/T"
+fd -entry boundaryField/movingWall -set '{ type nutUSpaldingWallFunction; value uniform 0; }' "$c/0/nut"
+for w in movingWall fixedWalls; do
+    fd -entry "boundaryField/$w" -set '{ type compressible::alphatJayatillekeWallFunction; Prt 0.85; value uniform 0; }' \
+        "$c/0/alphat"
+done
+fd -entry deltaT -set 0.0001 "$c/system/controlDict"
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+cases+=("cavityJayatilleke rhoPimpleFoam 0.02 U p T rho phi k omega nut alphat")
+
+# Crank-Nicolson time derivatives (CrankNicolson 0.9 for every term) on
+# the k-omega SST cavity, and CrankNicolson 0.7 on the internal-energy
+# cavity with three outer correctors and the consistent corrector.
+c="$WORK/cavityCrankNicolson"
+newCase "$WORK/cavityKOmegaSST" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$c/system/fvSchemes"
+cases+=("cavityCrankNicolson rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+c="$WORK/cavityECrankNicolson"
+newCase "$WORK/cavityE" "$c"
+fd -entry ddtSchemes/default -set "CrankNicolson 0.7" "$c/system/fvSchemes"
+cases+=("cavityECrankNicolson rhoPimpleFoam 0.05 U p T rho phi")
+
+# Local time stepping (ddt localEuler, rDeltaT from maxCo with smoothing and
+# damping): the angledDuctLTS tutorial (k-epsilon, explicit porosity), 20
+# iterations, with its fluxCorrectedVelocity outlet replaced by inletOutlet
+# (its stored value, which OpenFOAM keeps until the first update, set to the
+# value VelaCFD starts from), and a transonic variant with rDeltaT damping
+# and maxDeltaT active.
+c="$WORK/ductLTS"
+newCase "$TUT/compressible/rhoPimpleFoam/RAS/angledDuctLTS" "$c"
+m4 "$c/system/blockMeshDict.m4" > "$c/system/blockMeshDict"
+fd -entry boundaryField/outlet -set '{ type inletOutlet; inletValue uniform (0 0 0); value uniform (47.8 0 0); }' "$c/0/U"
+fd -entry endTime -set 20 "$c/system/controlDict"
+fd -entry writeInterval -set 20 "$c/system/controlDict"
+tight "$c" p pFinal '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'
+for k in '"(rho|U|h|k|epsilon|omega)"' '"(rho|U|h|k|epsilon|omega)Final"'; do
+    fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+    fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+    fd -entry "solvers/$k/smoother" -remove "$c/system/fvSolution" || true
+done
+cases+=("ductLTS rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
+c="$WORK/ductLTSTransonic"
+newCase "$WORK/ductLTS" "$c"
+for k in p pFinal; do
+    fd -entry "solvers/$k/solver" -set PBiCGStab "$c/system/fvSolution"
+    fd -entry "solvers/$k/preconditioner" -set DILU "$c/system/fvSolution"
+done
+fd -entry PIMPLE/rDeltaTDampingCoeff -set 0.5 "$c/system/fvSolution"
+fd -entry PIMPLE/maxDeltaT -set 5e-05 "$c/system/fvSolution"
+fd -entry PIMPLE/transonic -add yes "$c/system/fvSolution"
+cases+=("ductLTSTransonic rhoPimpleFoam 20 U p T rho phi k epsilon nut alphat rDeltaT")
+
+# LES and DES models on the cavity (cube-root-volume delta).
+lesCase() {  # source-case name model
+    c="$WORK/$2"
+    newCase "$WORK/$1" "$c"
+    fd -entry simulationType -set LES "$c/constant/turbulenceProperties"
+    fd -entry RAS -remove "$c/constant/turbulenceProperties"
+    fd -entry LES -set "{ LESModel $3; turbulence on; printCoeffs on; delta cubeRootVol; cubeRootVolCoeffs { deltaCoeff 1; } }" \
+        "$c/constant/turbulenceProperties"
+    if [[ $3 == *IDDES ]]; then  # IDDESDelta needs the wall-normal directions
+        fd -entry LES/delta -set IDDESDelta "$c/constant/turbulenceProperties"
+        fd -entry LES/IDDESDeltaCoeffs -add "{ Cw 0.15; }" "$c/constant/turbulenceProperties"
+        fd -entry wallDist/nRequired -add yes "$c/system/fvSchemes"
+    fi
+}
+for m in Smagorinsky WALE kEqn; do
+    lesCase cavityKOmegaSST "cavity$m" "$m"
+    rm -f "$c/0/omega"
+    [ "$m" = kEqn ] && f="k nut alphat" || f="nut alphat"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi $f")
+done
+for m in kOmegaSSTDES kOmegaSSTDDES kOmegaSSTIDDES; do
+    lesCase cavityKOmegaSST "cavity$m" "$m"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat")
+done
+for m in SpalartAllmarasDES SpalartAllmarasDDES SpalartAllmarasIDDES; do
+    lesCase cavitySpalartAllmaras "cavity$m" "$m"
+    cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
+done
+
+# Moving meshes (rhoPimpleFoam with a dynamicMotionSolverFvMesh). The
+# cavities are re-meshed with one patch per wall; the right wall moves out
+# (displacementLaplacian, 10% of the width in 0.1 s), the lid and bottom
+# slide (slip), so the closed gas expands; the walls take the mesh
+# velocity (movingWallVelocity). Fields also compared: the mesh flux and
+# the face momentum rhoUf.
+stretched() {  # src dst
+    newCase "$1" "$2"
+    cat > "$2/system/blockMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.1;
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1));
+blocks (hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1));
+boundary (
+    movingWall { type wall; faces ((3 7 6 2)); }
+    leftWall { type wall; faces ((0 4 7 3)); }
+    rightWall { type wall; faces ((2 6 5 1)); }
+    bottomWall { type wall; faces ((1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+B
+    sed -i 's/^\(\s*\)fixedWalls/\1"(left|right|bottom)Wall"/' "$2"/0/*
+    fd -entry 'boundaryField/"(left|right|bottom)Wall"' -set '{ type movingWallVelocity; value uniform (0 0 0); }' "$2/0/U"
+    cat > "$2/0/pointDisplacement" <<'B'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0.1 0 0))); value uniform (0 0 0); }
+    movingWall { type slip; }
+    bottomWall { type slip; }
+    frontAndBack { type empty; }
+}
+B
+    cat > "$2/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+motionSolver displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity uniform; }
+B
+    fd -entry 'solvers/"cellDisplacement.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$2/system/fvSolution"
+    fd -entry 'solvers/"pcorr.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$2/system/fvSolution"
+    fd -entry 'divSchemes/div(meshPhi,p)' -add 'Gauss linear' "$2/system/fvSchemes"
+}
+c="$WORK/cavityStretched"
+stretched "$WORK/cavity" "$c"
+cases+=("cavityStretched rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Internal energy (div(phiv,p) of the absolute flux), three outer
+# correctors, SIMPLEC; then the same moving at every outer corrector.
+c="$WORK/cavityEStretched"
+stretched "$WORK/cavityE" "$c"
+cases+=("cavityEStretched rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
+c="$WORK/cavityEStretchedOuter"
+newCase "$WORK/cavityEStretched" "$c"
+fd -entry PIMPLE/moveMeshOuterCorrectors -add yes "$c/system/fvSolution"
+# Moving at every outer corrector amplifies round-off: a 1e-10 relative
+# change of mu alone moves phi by ~1e-6 of its largest value at t = 0.05.
+tolerance[cavityEStretchedOuter]=1e-5
+cases+=("cavityEStretchedOuter rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Without correctPhi (phi is not re-made from rhoUf after the move).
+c="$WORK/cavityStretchedNoCorrectPhi"
+newCase "$WORK/cavityStretched" "$c"
+fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
+cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# k-omega SST (wall distance recomputed after each move).
+# The turbulence fields start uniform: on the deforming cells their
+# gradients are round-off (not zero), whose sign switches a TVD limiter
+# between upwind and linear, differently in each code. Upwind convection.
+c="$WORK/cavityKOmegaSSTStretched"
+stretched "$WORK/cavityKOmegaSST" "$c"
+fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,omega)' -set 'Gauss upwind' "$c/system/fvSchemes"
+cases+=("cavityKOmegaSSTStretched rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
+# Solid-body rotation of the whole cavity about its centre.
+c="$WORK/cavityRotating"
+stretched "$WORK/cavity" "$c"
+rm "$c/0/pointDisplacement"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction rotatingMotion;
+origin (0.05 0.05 0);
+axis (0 0 1);
+omega 2;
+B
+fd -entry 'solvers/"cellDisplacement.*"' -remove "$c/system/fvSolution"
+# The rotating cavity's enthalpy matrix (limitedLinear, little diffusion)
+# is far from diagonally dominant: OpenFOAM's sequential symGaussSeidel
+# still converges, VelaCFD's multicolour one does not. Both use PBiCGStab.
+fd -entry 'solvers/"(U|h|R|k|epsilon|omega)(|Final)"' -add \
+    '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+cases+=("cavityRotating rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf")
 
 # --- run and compare -----------------------------------------------------------
 fail=0

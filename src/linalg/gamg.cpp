@@ -8,8 +8,10 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <type_traits>
 #include <utility>
 
@@ -21,6 +23,11 @@
 #include "vela/linalg/vector_ops.hpp"
 
 namespace vela::linalg {
+
+// A coarsest-level pivot below this fraction of the largest diagonal marks
+// the matrix as singular (pure Neumann pressure). In single precision the
+// coarse matrix of a singular system is only singular to float rounding.
+constexpr double singularPivotRatio = sizeof(scalar) == sizeof(double) ? 1e-10 : 1e-5;
 
 using detail::cspan;
 using detail::ensureSize;
@@ -673,6 +680,20 @@ void galerkinUpdateFused(const GalerkinFused& G) {
     });
 }
 
+// Coarse diagonals only (the off-diagonals are current).
+void galerkinDiagonal(const GalerkinLevel& g) {
+    parallel_for(g.nCells, VELA_LAMBDA(label c) { galerkinDiag(c, g); });
+}
+
+void galerkinDiagonalFused(const GalerkinFused& G) {
+    single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        for (int l = 0; l < G.n; ++l) {
+            const GalerkinLevel& g = G.lv[l];
+            ctx.forEach(g.nCells, [&](label c) { galerkinDiag(c, g); });
+        }
+    });
+}
+
 // Coarsest-level inverse on the device: Gauss-Jordan elimination with
 // partial pivoting of [A | I] in one thread block (no copies to the host;
 // pivots are chosen as in the host LU of invertDense). A singular matrix
@@ -734,6 +755,9 @@ VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& 
             return (a.v > b.v || (a.v == b.v && a.i < b.i)) ? a : b;
         });
         const label p = best.i;
+        // No finite pivot (a NaN column): report a zero pivot instead of
+        // swapping with a row past the end.
+        if (p >= n) return 0;
         if (p != k) {
             ctx.forEach(w - k, [&](label jj) {
                 const label j = k + jj;
@@ -758,8 +782,22 @@ VELA_HD inline scalar gaussJordan(const BlockContext& ctx, const DeviceInverse& 
     return minPivot;
 }
 
-void invertOnDevice(const DeviceInverse& D) {
+// Coarsest levels up to this size are eliminated in shared memory: the
+// elimination is a long chain of dependent steps, each waiting for global
+// memory otherwise. Same operations in the same order either way.
+[[maybe_unused]] constexpr label maxSharedInverse = 40;
+
+void invertOnDevice(const DeviceInverse& Dg) {
     single_block(VELA_LAMBDA(const BlockContext& ctx) {
+        DeviceInverse D = Dg;
+#if defined(__CUDA_ARCH__)
+        __shared__ scalar sAug[2 * maxSharedInverse * maxSharedInverse];
+        __shared__ scalar sFac[maxSharedInverse];
+        if (D.A.addr.nCells <= maxSharedInverse) {
+            D.aug = sAug;
+            D.fac = sFac;
+        }
+#endif
         const label n = D.A.addr.nCells;
         const LduMatrixView& A = D.A;
         scalar part = 0;
@@ -770,7 +808,7 @@ void invertOnDevice(const DeviceInverse& D) {
         const scalar maxDiag = ctx.reduce(part, [](scalar a, scalar b) { return a < b ? b : a; });
         assembleAugmented(ctx, D, 0);
         const scalar minPivot = gaussJordan(ctx, D);
-        if (minPivot < 1e-10 * maxDiag) {
+        if (minPivot < scalar(singularPivotRatio) * maxDiag) {
             assembleAugmented(ctx, D, maxDiag / n);
             gaussJordan(ctx, D);
         }
@@ -788,6 +826,16 @@ bool blockLocalSmoothing() {
         return e ? std::atoi(e) != 0 : true;
     }();
     return on && !dist::active();
+}
+
+// faceAreaPair weights: faceAreaWeights magnitude in fvSolution, or
+// VELA_GAMG_FACE_WEIGHTS=magnitude for every GAMG solve (benchmarks).
+bool magnitudeFaceWeights(const SolverControls& c) {
+    static const bool env = [] {
+        const char* e = std::getenv("VELA_GAMG_FACE_WEIGHTS");
+        return e && std::string(e) == "magnitude";
+    }();
+    return env || c.faceAreaWeights == "magnitude";
 }
 
 // Cells below which levels are fused (VELA_GAMG_FUSE_CELLS, 0 disables).
@@ -817,10 +865,11 @@ void residualSumMagTo(const LduMatrix& A, scalar* r, const scalar* x, const scal
 
 }  // namespace
 
-struct GAMGHierarchy::Level {
-    // Levels >= 1 own their addressing and matrix.
+// The structure of a coarse level: the same for every GAMG solver that
+// agglomerates the same mesh with the same settings, so it is shared
+// between them (see agglomerationCache).
+struct GAMGHierarchy::LevelMaps {
     std::unique_ptr<LduAddressing> addr;
-    LduMatrix A;
 
     // Transfer from the finer level (l-1) to this level (l >= 1).
     Array<label> agg;                       // fine cell -> coarse cell
@@ -831,6 +880,12 @@ struct GAMGHierarchy::Level {
     Array<label> ifaceDiagOffsets, ifaceDiagEntries, ifaceFaceOffsets, ifaceFaceEntries;
     // Processor (halo) entries of the finer level, see GalerkinLevel.
     Array<label> haloEntries;
+};
+
+struct GAMGHierarchy::Level {
+    // Levels >= 1: their structure and own matrix.
+    std::shared_ptr<const LevelMaps> m;
+    LduMatrix A;
 
     // Work vectors for this level.
     Array<scalar> x, b, r, t, q;
@@ -859,27 +914,90 @@ struct GAMGHierarchy::Agglomerated {
     LduMatrix A;
     std::unique_ptr<GAMGHierarchy> inner;
     Array<scalar> x, b;
+    std::vector<int> counts;  // cells of each process
 };
 
 GAMGHierarchy::GAMGHierarchy(const SolverControls& c) : controls_(c) {}
 GAMGHierarchy::~GAMGHierarchy() = default;
 
 label GAMGHierarchy::nCells(label level) const {
-    return level == 0 ? fineAddr_->nCells() : levels_[level]->addr->nCells();
+    return level == 0 ? fineAddr_->nCells() : levels_[level]->m->addr->nCells();
 }
 
 const LduMatrix& GAMGHierarchy::matrix(label l) const { return l == 0 ? *fine_ : levels_[l]->A; }
 
+namespace {
+struct AgglomerationKey {
+    const LduAddressing* addr;
+    std::uint64_t id;
+    label target, maxLevels;
+    bool magnitude;
+    bool operator<(const AgglomerationKey& o) const {
+        return std::tie(addr, id, target, maxLevels, magnitude) <
+               std::tie(o.addr, o.id, o.target, o.maxLevels, o.magnitude);
+    }
+};
+}  // namespace
+
+// Shared coarse levels, held while some solver uses them.
+struct GAMGHierarchy::AgglomerationCache {
+    using Levels = std::vector<std::shared_ptr<const LevelMaps>>;
+    std::map<AgglomerationKey, std::weak_ptr<const Levels>> entries;
+    std::shared_ptr<const Levels> find(const AgglomerationKey& k) {
+        auto it = entries.find(k);
+        return it == entries.end() ? nullptr : it->second.lock();
+    }
+    void insert(const AgglomerationKey& k, std::shared_ptr<const Levels> v) {
+        for (auto it = entries.begin(); it != entries.end();)
+            it = it->second.expired() ? entries.erase(it) : std::next(it);
+        entries[k] = std::move(v);
+    }
+};
+
+GAMGHierarchy::AgglomerationCache& GAMGHierarchy::agglomerationCache() {
+    static AgglomerationCache c;
+    return c;
+}
+
 void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     levels_.clear();
+    sharedLevels_.reset();
     agglomerated_ = false;
     aggFaceAreas_.clear();
     agg_.reset();
     fineAddr_ = &A.addressing();
+    fineId_ = fineAddr_->id();
     levels_.push_back(std::make_unique<Level>());
 
     const label target =
         std::max(controls_.nCellsInCoarsestLevel, fuseThreshold() > 0 ? fusedCoarsestTarget : gpuCoarsestTarget);
+
+    // Levels agglomerated on face areas alone depend only on the mesh and
+    // the settings: solvers of the same mesh share them (OpenFOAM keeps one
+    // agglomeration per mesh too), which matters when the mesh moves and
+    // every solver would agglomerate again each time step.
+    const bool magWeights = magnitudeFaceWeights(controls_);
+    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas(magWeights);
+    const bool areaWeights =
+        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
+    // Interface entries weighted by their face area too when every coupled
+    // face has one.
+    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
+    const bool shareable = !dist::active() && areaWeights && (!fineAddr_->hasInterfaces() || ifcAreaWeights);
+    const AgglomerationKey key{fineAddr_, fineId_, target, controls_.maxLevels, magWeights};
+    if (shareable) {
+        if (auto shared = agglomerationCache().find(key)) {
+            sharedLevels_ = shared;
+            for (const auto& maps : *shared) {
+                auto lev = std::make_unique<Level>();
+                lev->m = maps;
+                lev->A = LduMatrix(*maps->addr);
+                levels_.push_back(std::move(lev));
+            }
+            finishLevels();
+            return;
+        }
+    }
 
     // Host copies of the current level's addressing and face weights.
     std::vector<label> lower = fineAddr_->hostLower(), upper = fineAddr_->hostUpper();
@@ -895,13 +1013,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
     // faceAreaPair: geometric weights where the matrix comes from a mesh.
     // On the pitzDaily cases they need 15-30% fewer V-cycles than the
     // coefficient magnitudes (algebraicPair).
-    const std::vector<scalar>& areas = fineAddr_->hostFaceAreas();
-    const bool areaWeights =
-        controls_.agglomerator != "algebraicPair" && areas.size() >= static_cast<std::size_t>(fineAddr_->nFaces());
     if (areaWeights) weight.assign(areas.begin(), areas.begin() + fineAddr_->nFaces());
-    // Interface entries weighted by their face area too when every coupled
-    // face has one.
-    const bool ifcAreaWeights = areaWeights && areas.size() == static_cast<std::size_t>(fineAddr_->nCoeffs());
     label nFine = fineAddr_->nCells();
 
     // Interface entries of the finest level (coupled patches) between local
@@ -995,11 +1107,12 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         }
 
         auto lev = std::make_unique<Level>();
+        auto maps = std::make_shared<LevelMaps>();
         // Processor (halo) entries of the finer level: each stays one
         // coarse interface entry from the coarse cell of its row to the same
         // halo slot, filled by the coarsened halo exchange (no merging, so
         // both sides keep the processor-face order).
-        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->addr;
+        const LduAddressing& fa = levels_.size() == 1 ? *fineAddr_ : *levels_.back()->m->addr;
         if (fa.nHalo() > 0) {
             InterfaceAddressing hifc;
             std::vector<label> hk;
@@ -1018,21 +1131,22 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             if (!fa.haloExchange()) throw std::logic_error("GAMG: halo columns without a halo exchange");
             auto ex = fa.haloExchange()->coarsened(agg, nCoarse);
             if (!ex) throw std::logic_error("GAMG: this halo exchange cannot be coarsened");
-            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
-            lev->addr->setHaloExchange(std::move(ex));
-            lev->haloEntries.assign(hk);
+            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper, std::move(hifc));
+            maps->addr->setHaloExchange(std::move(ex));
+            maps->haloEntries.assign(hk);
         } else {
-            lev->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
+            maps->addr = std::make_unique<LduAddressing>(nCoarse, cLower, cUpper);
         }
-        lev->A = LduMatrix(*lev->addr);
+        lev->A = LduMatrix(*maps->addr);
+        lev->m = maps;
 
         std::vector<label> cells(nFine);
         for (label c = 0; c < nFine; ++c) cells[c] = c;
         std::vector<label> off, items;
         groupBy(nCoarse, agg, cells, off, items);
-        lev->agg.assign(agg);
-        lev->cellOffsets.assign(off);
-        lev->fineCells.assign(items);
+        maps->agg.assign(agg);
+        maps->cellOffsets.assign(off);
+        maps->fineCells.assign(items);
 
         std::vector<label> innerKey, innerItem, faceKey, faceItem;
         for (label f = 0; f < static_cast<label>(f2c.size()); ++f) {
@@ -1046,11 +1160,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
             }
         }
         groupBy(nCoarse, innerKey, innerItem, off, items);
-        lev->innerOffsets.assign(off);
-        lev->innerFaces.assign(items);
+        maps->innerOffsets.assign(off);
+        maps->innerFaces.assign(items);
         groupBy(static_cast<label>(cLower.size()), faceKey, faceItem, off, items);
-        lev->faceOffsets.assign(off);
-        lev->fineFaces.assign(items);
+        maps->faceOffsets.assign(off);
+        maps->fineFaces.assign(items);
 
         std::vector<scalar> cw(cLower.size(), 0);
         for (std::size_t f = 0; f < f2c.size(); ++f) {
@@ -1071,11 +1185,11 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
                 }
             }
             groupBy(nCoarse, dKey, dItem, off, items);
-            lev->ifaceDiagOffsets.assign(off);
-            lev->ifaceDiagEntries.assign(items);
+            maps->ifaceDiagOffsets.assign(off);
+            maps->ifaceDiagEntries.assign(items);
             groupBy(static_cast<label>(cLower.size()), fKey, fItem, off, items);
-            lev->ifaceFaceOffsets.assign(off);
-            lev->ifaceFaceEntries.assign(items);
+            maps->ifaceFaceOffsets.assign(off);
+            maps->ifaceFaceEntries.assign(items);
         }
         lower = std::move(cLower);
         upper = std::move(cUpper);
@@ -1083,7 +1197,16 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
         nFine = nCoarse;
         levels_.push_back(std::move(lev));
     }
+    if (shareable && !agglomerated_) {
+        auto shared = std::make_shared<std::vector<std::shared_ptr<const LevelMaps>>>();
+        for (std::size_t l = 1; l < levels_.size(); ++l) shared->push_back(levels_[l]->m);
+        sharedLevels_ = shared;
+        agglomerationCache().insert(key, std::move(shared));
+    }
+    finishLevels();
+}
 
+void GAMGHierarchy::finishLevels() {
     for (std::size_t l = 0; l < levels_.size(); ++l) {
         Level& lev = *levels_[l];
         const label n = nCells(static_cast<label>(l));
@@ -1106,7 +1229,7 @@ void GAMGHierarchy::agglomerate(const LduMatrix& A) {
 }
 
 void GAMGHierarchy::update(const LduMatrix& A) {
-    if (!fineAddr_ || &A.addressing() != fineAddr_ || levels_.empty()) {
+    if (!fineAddr_ || &A.addressing() != fineAddr_ || A.addressing().id() != fineId_ || levels_.empty()) {
         agglomerate(A);
     }
     fine_ = &A;
@@ -1129,23 +1252,23 @@ void GAMGHierarchy::update(const LduMatrix& A) {
         g.diag = lev.A.diag().data();
         g.upper = lev.A.upper().data();
         g.lower = lev.A.asymmetric() ? lev.A.lower().data() : nullptr;
-        g.nCells = lev.addr->nCells();
-        g.nFaces = lev.addr->nFaces();
-        g.cellOffsets = lev.cellOffsets.data();
-        g.fineCells = lev.fineCells.data();
-        g.innerOffsets = lev.innerOffsets.data();
-        g.innerFaces = lev.innerFaces.data();
-        g.faceOffsets = lev.faceOffsets.data();
-        g.fineFaces = lev.fineFaces.data();
-        if (!lev.ifaceDiagOffsets.empty()) {
-            g.ifaceDiagOffsets = lev.ifaceDiagOffsets.data();
-            g.ifaceDiagEntries = lev.ifaceDiagEntries.data();
-            g.ifaceFaceOffsets = lev.ifaceFaceOffsets.data();
-            g.ifaceFaceEntries = lev.ifaceFaceEntries.data();
+        g.nCells = lev.m->addr->nCells();
+        g.nFaces = lev.m->addr->nFaces();
+        g.cellOffsets = lev.m->cellOffsets.data();
+        g.fineCells = lev.m->fineCells.data();
+        g.innerOffsets = lev.m->innerOffsets.data();
+        g.innerFaces = lev.m->innerFaces.data();
+        g.faceOffsets = lev.m->faceOffsets.data();
+        g.fineFaces = lev.m->fineFaces.data();
+        if (!lev.m->ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.m->ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.m->ifaceDiagEntries.data();
+            g.ifaceFaceOffsets = lev.m->ifaceFaceOffsets.data();
+            g.ifaceFaceEntries = lev.m->ifaceFaceEntries.data();
         }
-        if (lev.haloEntries.size() > 0) {
-            g.haloEntries = lev.haloEntries.data();
-            g.nHaloEntries = static_cast<label>(lev.haloEntries.size());
+        if (lev.m->haloEntries.size() > 0) {
+            g.haloEntries = lev.m->haloEntries.data();
+            g.nHaloEntries = static_cast<label>(lev.m->haloEntries.size());
         }
         // Coarse diagonal: fine diagonals + both coefficients of faces inside
         // the aggregate. Coarse off-diagonals: sums of fine face coefficients,
@@ -1168,6 +1291,41 @@ void GAMGHierarchy::update(const LduMatrix& A) {
     for (label l = 0; l < nL; ++l) (void)matrix(l).addressing().coloring();
     // (Decomposed runs have an iterative coarsest level, so no mixed precision.)
     mixed_ = mixedAvailable && controls_.mixedPrecision && coarseDenseN_ > 0;
+    if (mixed_) refreshSingle();
+}
+
+void GAMGHierarchy::updateDiagonal(const LduMatrix& A) {
+    const label nL = static_cast<label>(levels_.size());
+    if (!fineAddr_ || &A.addressing() != fineAddr_ || A.addressing().id() != fineId_ || fine_ != &A || nL == 0 ||
+        agglomerated_ || dist::active()) {
+        update(A);
+        return;
+    }
+    // The same sums as update, without touching the coarse off-diagonals
+    // (mutable access to them would drop their cached sweep values).
+    GalerkinFused fused;
+    for (label l = 1; l < nL; ++l) {
+        Level& lev = *levels_[l];
+        GalerkinLevel g;
+        g.fine = matrix(l - 1).view();
+        g.diag = lev.A.diag().data();
+        g.nCells = lev.m->addr->nCells();
+        g.cellOffsets = lev.m->cellOffsets.data();
+        g.fineCells = lev.m->fineCells.data();
+        g.innerOffsets = lev.m->innerOffsets.data();
+        g.innerFaces = lev.m->innerFaces.data();
+        if (!lev.m->ifaceDiagOffsets.empty()) {
+            g.ifaceDiagOffsets = lev.m->ifaceDiagOffsets.data();
+            g.ifaceDiagEntries = lev.m->ifaceDiagEntries.data();
+        }
+        if (l - 1 >= fuseStart_) {
+            fused.lv[fused.n++] = g;
+        } else {
+            galerkinDiagonal(g);
+        }
+    }
+    if (fused.n > 0) galerkinDiagonalFused(fused);
+    updateCoarsest();
     if (mixed_) refreshSingle();
 }
 
@@ -1253,7 +1411,7 @@ void GAMGHierarchy::updateCoarsest() {
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(n, work, inv);
-    if (minPivot < 1e-10 * maxDiag) {
+    if (minPivot < singularPivotRatio * maxDiag) {
         // Singular (e.g. pressure with only Neumann conditions): remove the
         // constant null space with a rank-one shift. For consistent
         // right-hand sides this yields the zero-mean solution.
@@ -1278,7 +1436,7 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     const LduMatrix& A = matrix(L);
     const LduAddressing& ad = A.addressing();
     const label n = A.nCells();
-    std::vector<int> counts;
+    std::vector<int>& counts = gatherCounts_;
     dist::gatherHook()(std::vector<scalar>(static_cast<std::size_t>(n)), &counts);
     label N = 0, offset = 0;
     const int me = dist::rank();
@@ -1347,7 +1505,7 @@ bool GAMGHierarchy::setupGatheredCoarsest() {
     }
     std::vector<double> work = dense;
     const double minPivot = invertDense(N, work, inv);
-    if (minPivot < 1e-10 * maxDiag) {
+    if (minPivot < singularPivotRatio * maxDiag) {
         // Singular (pressure with only Neumann conditions): rank-one shift,
         // as for the single-process dense coarsest level.
         const double shift = maxDiag / N;
@@ -1382,10 +1540,14 @@ void GAMGHierarchy::solveGatheredCoarsest() {
     const label L = static_cast<label>(levels_.size()) - 1;
     Level& lev = *levels_[L];
     const label n = nCells(L);
-    std::vector<scalar> b(static_cast<std::size_t>(n));
-    if (n > 0) mem::copyBackendToHost(b.data(), lev.b.data(), sizeof(scalar) * n);
-    const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
-    mem::copyHostToBackend(gatherB_.data(), all.data(), sizeof(scalar) * all.size());
+    if (dist::deviceResident()) {
+        dist::deviceHooks()->gatherv(lev.b.data(), gatherB_.data(), gatherCounts_.data(), vela::detail::streamHandle());
+    } else {
+        std::vector<scalar> b(static_cast<std::size_t>(n));
+        if (n > 0) mem::copyBackendToHost(b.data(), lev.b.data(), sizeof(scalar) * n);
+        const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
+        mem::copyHostToBackend(gatherB_.data(), all.data(), sizeof(scalar) * all.size());
+    }
     gatheredMatVec(n, gatherN_, gatherInv_.data(), gatherB_.data(), lev.x.data());
 }
 
@@ -1400,7 +1562,7 @@ void GAMGHierarchy::setupAgglomerated() {
         // process's entries, and where each gathered entry goes.
         agg_ = std::make_unique<Agglomerated>();
         Agglomerated& G = *agg_;
-        std::vector<int> counts;
+        std::vector<int>& counts = G.counts;
         dist::gatherHook()(std::vector<scalar>(static_cast<std::size_t>(n)), &counts);
         const int me = dist::rank();
         for (std::size_t r = 0; r < counts.size(); ++r) {
@@ -1569,10 +1731,14 @@ void GAMGHierarchy::solveAgglomerated() {
     Level& lev = *levels_[L];
     Agglomerated& G = *agg_;
     const label n = nCells(L);
-    std::vector<scalar> b(static_cast<std::size_t>(n));
-    if (n > 0) mem::copyBackendToHost(b.data(), lev.b.data(), sizeof(scalar) * n);
-    const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
-    if (!all.empty()) mem::copyHostToBackend(G.b.data(), all.data(), sizeof(scalar) * all.size());
+    if (dist::deviceResident()) {
+        dist::deviceHooks()->gatherv(lev.b.data(), G.b.data(), G.counts.data(), vela::detail::streamHandle());
+    } else {
+        std::vector<scalar> b(static_cast<std::size_t>(n));
+        if (n > 0) mem::copyBackendToHost(b.data(), lev.b.data(), sizeof(scalar) * n);
+        const std::vector<scalar> all = dist::gatherHook()(b, nullptr);
+        if (!all.empty()) mem::copyHostToBackend(G.b.data(), all.data(), sizeof(scalar) * all.size());
+    }
     {
         // Every process runs the same serial V-cycle on the gathered level.
         const dist::LocalScope local;
@@ -1715,9 +1881,9 @@ void GAMGHierarchy::cycleIn(bool symmetric) {
         d.postForward = !symmetric;
         if (A.addressing().nHalo() > 0) d.halo = &A.addressing();
         if (l > 0) {
-            d.cellOffsets = lev.cellOffsets.data();
-            d.fineCells = lev.fineCells.data();
-            d.agg = lev.agg.data();
+            d.cellOffsets = lev.m->cellOffsets.data();
+            d.fineCells = lev.m->fineCells.data();
+            d.agg = lev.m->agg.data();
         }
     }
     S.fuseStart = fuseStart_;
@@ -1785,8 +1951,9 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
         }
     };
     // The iterative coarsest-level solver synchronises with the host, so
-    // only cycles with a dense coarsest level are recorded as a graph.
-    if (coarseDenseN_ == 0) {
+    // only cycles with a dense (or device-gathered) coarsest level are
+    // recorded as a graph.
+    if (!deviceResident()) {
         record();
         return;
     }
@@ -1795,10 +1962,28 @@ void GAMGHierarchy::vcycle(Span<scalar> x, Span<const scalar> b, bool symmetric,
     graphs_[symmetric ? 1 : 0]->run(key, record);
 }
 
+bool GAMGHierarchy::deviceResident() const {
+    if (coarseDenseN_ > 0) return true;
+    if (!dist::deviceResident()) return false;
+    if (agglomerated_) return agg_ && agg_->inner && agg_->inner->deviceResident();
+    return gatherN_ > 0;
+}
+
 std::vector<const void*> GAMGHierarchy::cycleKey() const {
     // Everything the recorded launches depend on, apart from x and b.
-    std::vector<const void*> key{this, coarseInv_.data(), reinterpret_cast<const void*>(std::size_t(fuseStart_)),
-                                 mixed_ ? coarseInvF_.data() : nullptr};
+    std::vector<const void*> key{this,
+                                 coarseInv_.data(),
+                                 reinterpret_cast<const void*>(std::size_t(fuseStart_)),
+                                 mixed_ ? coarseInvF_.data() : nullptr,
+                                 gatherInv_.data(),
+                                 gatherB_.data()};
+    if (agglomerated_ && agg_) {
+        key.insert(key.end(), {agg_->x.data(), agg_->b.data()});
+        if (agg_->inner) {
+            const std::vector<const void*> inner = agg_->inner->cycleKey();
+            key.insert(key.end(), inner.begin(), inner.end());
+        }
+    }
     for (label l = 0; l < static_cast<label>(levels_.size()); ++l) {
         const LduMatrixView v = matrix(l).view();
         key.insert(key.end(),
@@ -1824,15 +2009,18 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     ensureSize(e_, n);
 
     A.Amul(r_.span(), x);
-    const scalar nf = normFactor(A, x, b, r_.cspan(), e_.span());
-    A.residual(r_.span(), x, b);
-    scalar r0 = sumMag(r_.cspan());
-    globalSumInPlace(&r0);
+    scalar r0 = 0;
+    const scalar nf = normFactorResidual(A, x, b, r_.cspan(), e_.span(), r_.span(), true, r0);
     perf.initialResidual = r0 / nf;
     perf.finalResidual = perf.initialResidual;
 
     if (controls_.minIter > 0 || !perf.checkConvergence(controls_.tolerance, controls_.relTol)) {
-        amg_->update(A);
+        if (components_ == ComponentState::updated) {
+            amg_->updateDiagonal(A);
+        } else {
+            amg_->update(A);
+            if (components_ == ComponentState::first) components_ = ComponentState::updated;
+        }
         if (amg_->deviceResident()) {
             // Whole solve on the device: V-cycle, residual and convergence
             // test per iteration, no host round trip until it has converged.
@@ -1868,11 +2056,153 @@ SolverPerformance GAMGSolver::solve(const LduMatrix& A, Span<scalar> x, Span<con
     return perf;
 }
 
-GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c) : amg_(std::make_unique<GAMGHierarchy>(c)) {}
+std::vector<SolverPerformance> GAMGSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
+                                                           const std::vector<Span<scalar>>& xs,
+                                                           const std::vector<Span<const scalar>>& bs) {
+    const int nc = static_cast<int>(xs.size());
+    std::vector<SolverPerformance> perfs;
+    if (nc < 2 || nc > detail::maxSharedComponents || dist::active() || A.addressing().nHalo() > 0) {
+        // One solve after the other; later components still reuse the
+        // coarse off-diagonals.
+        components_ = ComponentState::first;
+        try {
+            for (int d = 0; d < nc; ++d) {
+                copy(A.diag(), diags[d]);
+                perfs.push_back(solve(A, xs[d], bs[d]));
+            }
+        } catch (...) {
+            components_ = ComponentState::none;
+            throw;
+        }
+        components_ = ComponentState::none;
+        return perfs;
+    }
+
+    // All initial residuals in two reductions; then, for each component
+    // that needs it, its residual, the hierarchy update (coarse
+    // off-diagonals once, then only the diagonals) and its device loop are
+    // queued without waiting for the device in between, and one copy
+    // brings back all results. Each component sees the same operations as
+    // in solve(), so the results are the same.
+    const label n = A.nCells();
+    perfs.resize(nc);
+    for (SolverPerformance& p : perfs) p.solverName = "GAMG";
+    std::vector<scalar> nf;
+    detail::componentInitialResiduals(A, diags, xs, bs, nf, perfs);
+    ensureSize(r_, n);
+    for (int d = 0; d < maxSharedComponentLoops; ++d) {
+        if (!comp_[d]) comp_[d] = std::make_unique<detail::DeviceSolveState>();
+    }
+    Array<detail::LoopStatus>& status = comp_[0]->status;
+    if (status.size() != maxSharedComponentLoops) status = Array<detail::LoopStatus>(maxSharedComponentLoops);
+    std::vector<detail::LoopStatus> s0(maxSharedComponentLoops);
+    std::vector<int> run(nc, 0);
+    bool any = false;
+    for (int d = 0; d < nc; ++d) {
+        run[d] = controls_.minIter > 0 || !perfs[d].checkConvergence(controls_.tolerance, controls_.relTol);
+        any = any || run[d];
+        s0[d].normFactor = nf[d];
+        s0[d].initialResidual = s0[d].finalResidual = perfs[d].initialResidual;
+    }
+    bool updated = false, queued = false;
+    if (any) {
+        mem::copyHostToBackend(status.data(), s0.data(), sizeof(detail::LoopStatus) * maxSharedComponentLoops);
+        const detail::Convergence cv(controls_);
+        for (int d = 0; d < nc; ++d) {
+            copy(A.diag(), diags[d]);
+            if (!run[d]) continue;
+            Span<scalar> x = xs[d];
+            Span<const scalar> b = bs[d];
+            A.residual(r_.span(), x, b);
+            if (updated) {
+                amg_->updateDiagonal(A);
+            } else {
+                amg_->update(A);
+                updated = true;
+            }
+            SolverPerformance& perf = perfs[d];
+            if (!amg_->deviceResident()) {
+                do {
+                    amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+                    perf.finalResidual = residualSumMag(A, r_.data(), x.data(), b.data()) / nf[d];
+                } while ((++perf.nIterations < controls_.maxIter &&
+                          !perf.checkConvergence(controls_.tolerance, controls_.relTol)) ||
+                         perf.nIterations < controls_.minIter);
+                run[d] = 0;  // done on the host
+                continue;
+            }
+            detail::LoopStatus* st = status.data() + d;
+            std::vector<const void*> key = amg_->cycleKey();
+            const LduMatrixView M = A.view();
+            key.insert(key.end(), {x.data(), b.data(), r_.data(), st, M.diag, M.upper, M.lower, M.rowValues});
+            comp_[d]->loop.run(key, [&](const LoopControl& ctl) {
+                amg_->vcycle(x, r_.cspan(), false, /*accumulate=*/true);
+                residualSumMagTo(A, r_.data(), x.data(), b.data(), &st->sum);
+                detail::finishIteration(st, cv, ctl);
+            });
+            queued = true;
+        }
+    }
+    if (queued) {
+        std::vector<detail::LoopStatus> s(maxSharedComponentLoops);
+        mem::copyBackendToHost(s.data(), status.data(), sizeof(detail::LoopStatus) * maxSharedComponentLoops);
+        for (int d = 0; d < nc; ++d) {
+            if (!run[d]) continue;
+            perfs[d].finalResidual = s[d].finalResidual;
+            perfs[d].nIterations = s[d].nIterations;
+        }
+    }
+    for (SolverPerformance& p : perfs) p.converged = p.checkConvergence(controls_.tolerance, controls_.relTol);
+    return perfs;
+}
+
+GAMGPreconditioner::GAMGPreconditioner(const SolverControls& c)
+    : amg_(std::make_unique<GAMGHierarchy>(c)), nVcycles_(c.nVcycles) {}
 GAMGPreconditioner::~GAMGPreconditioner() = default;
 
-void GAMGPreconditioner::update(const LduMatrix& A) { amg_->update(A); }
+void GAMGPreconditioner::update(const LduMatrix& A) {
+    amg_->update(A);
+    A_ = &A;
+}
 
-void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const { amg_->vcycle(w, r, true); }
+// nVcycles V-cycles on A w = r from w = 0: after the first, each cycle
+// corrects w with the cycle applied to the residual r - A w.
+void GAMGPreconditioner::precondition(Span<scalar> w, Span<const scalar> r) const {
+    amg_->vcycle(w, r, true);
+    if (nVcycles_ < 2) return;
+    ensureSize(res_, w.size());
+    for (label cycle = 1; cycle < nVcycles_; ++cycle) {
+        A_->residual(res_.span(), cspan(w), r);
+        amg_->vcycle(w, res_.cspan(), true, true);
+    }
+}
+
+GAMGKrylovSolver::GAMGKrylovSolver(const SolverControls& c) : LinearSolver(c) {}
+GAMGKrylovSolver::~GAMGKrylovSolver() = default;
+
+LinearSolver& GAMGKrylovSolver::pick(const LduMatrix& A) {
+    if (A.symmetric()) {
+        if (!pcg_) {
+            SolverControls c = controls_;
+            c.solver = "PCG";
+            c.preconditioner = "GAMG";
+            pcg_ = std::make_unique<PCG>(c);
+        }
+        return *pcg_;
+    }
+    if (!gamg_) gamg_ = std::make_unique<GAMGSolver>(controls_);
+    return *gamg_;
+}
+
+SolverPerformance GAMGKrylovSolver::solve(const LduMatrix& A, Span<scalar> x, Span<const scalar> b) {
+    return pick(A).solve(A, x, b);
+}
+
+std::vector<SolverPerformance> GAMGKrylovSolver::solveComponents(LduMatrix& A,
+                                                                 const std::vector<Span<const scalar>>& diags,
+                                                                 const std::vector<Span<scalar>>& xs,
+                                                                 const std::vector<Span<const scalar>>& bs) {
+    return pick(A).solveComponents(A, diags, xs, bs);
+}
 
 }  // namespace vela::linalg

@@ -57,6 +57,26 @@ VELA_HD inline scalar iddesLength(scalar lRAS, scalar lLES, scalar psi, scalar y
     return maxS(fdTilda * (1 + fe) * lRAS + (1 - fdTilda) * lLES, small);
 }
 
+// SpalartAllmaras DES length scale dTilda (y where RAS) for one cell.
+VELA_HD inline scalar saDTilda(const SpalartAllmaras::Coeffs& c, const SpalartAllmarasDES::DesCoeffs& d, scalar nu,
+                               scalar f1, scalar f2, scalar ft2, scalar y, scalar delta, scalar hmax, scalar nut,
+                               scalar magGradU, scalar nuEff) {
+    const scalar small = detail::kSmall;
+    // Low-Reynolds-number correction of the LES length scale.
+    scalar psi = 1;
+    if (d.lowReCorrection) {
+        psi = std::sqrt(minS(scalar(100), (1 - c.Cb1 / (c.Cw1 * sqr(c.kappa) * d.fwStar) * (ft2 + (1 - ft2) * f2)) /
+                                              maxS(small, f1 * maxS(scalar(1e-10), 1 - ft2))));
+    }
+    const scalar lLES = psi * d.CDES * delta;
+    if (d.mode == DesMode::IDDES) return iddesLength(y, lLES, psi, y, hmax, nut, nu, magGradU, c.kappa, d.iddes);
+    if (d.mode == DesMode::DDES) {
+        const scalar fd = shieldFd(nuEff, magGradU, c.kappa, y, d.Cd1, d.Cd2);
+        return maxS(y - fd * maxS(y - lLES, scalar(0)), small);
+    }
+    return minS(lLES, y);
+}
+
 IddesCoeffs readIddes(const io::Dictionary& c, IddesCoeffs d) {
     return {coeff(c, "Cdt1", d.Cdt1), coeff(c, "Cdt2", d.Cdt2), coeff(c, "Cl", d.Cl), coeff(c, "Ct", d.Ct)};
 }
@@ -105,7 +125,13 @@ SpalartAllmarasDES::SpalartAllmarasDES(const ModelContext& mc, const io::Turbule
         io::refuse("nutkWallFunction", type() +
                                            ": nutkWallFunction (with the DES k) is not implemented; use "
                                            "nutUSpaldingWallFunction or nutLowReWallFunction");
-    desDeltas(mc, props.dict.subDict("LES"), mode, type(), delta_, hmax_);
+    les_ = props.dict.subDict("LES");
+    desDeltas(mc, les_, mode, type(), delta_, hmax_);
+}
+
+void SpalartAllmarasDES::meshMoved() {
+    SpalartAllmaras::meshMoved();
+    desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
 }
 
 void SpalartAllmarasDES::correct(bool finalIter) {
@@ -126,7 +152,7 @@ void SpalartAllmarasDES::correct(bool finalIter) {
         const scalar* ne = nuEff_.internal().data();
         const scalar* y = y_.data();
         const scalar* dl = delta_.data();
-        const scalar* hm = hmax_.data();
+        const scalar* hm = hmax_.size() > 0 ? hmax_.data() : nullptr;
         const scalar* nt0 = nut_.internal().data();
         scalar* spp = sp.data();
         scalar* sup = su.data();
@@ -141,24 +167,8 @@ void SpalartAllmarasDES::correct(bool finalIter) {
                 const scalar f2 = 1 - chi / (1 + chi * f1);
                 const scalar ft2 = d.Ct3 * std::exp(-d.Ct4 * sqr(chi));
                 const scalar Omega = std::sqrt(scalar(2)) * std::sqrt(magSqr(detail::skew(gu[i])));
-                // Low-Reynolds-number correction of the LES length scale.
-                scalar psi = 1;
-                if (d.lowReCorrection) {
-                    psi = std::sqrt(
-                        minS(scalar(100), (1 - c.Cb1 / (c.Cw1 * sqr(c.kappa) * d.fwStar) * (ft2 + (1 - ft2) * f2)) /
-                                              maxS(small, f1 * maxS(scalar(1e-10), 1 - ft2))));
-                }
-                const scalar lLES = psi * d.CDES * dl[i];
-                scalar dTilda;
-                if (d.mode == DesMode::IDDES) {
-                    dTilda = iddesLength(y[i], lLES, psi, y[i], hm[i], nt0[i], nu, std::sqrt(magSqr(gu[i])), c.kappa,
-                                         d.iddes);
-                } else if (d.mode == DesMode::DDES) {
-                    const scalar fd = shieldFd(ne[i], std::sqrt(magSqr(gu[i])), c.kappa, y[i], d.Cd1, d.Cd2);
-                    dTilda = maxS(y[i] - fd * maxS(y[i] - lLES, scalar(0)), small);
-                } else {
-                    dTilda = minS(lLES, y[i]);
-                }
+                const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
+                                               std::sqrt(magSqr(gu[i])), ne[i]);
                 const scalar kd2 = sqr(c.kappa * dTilda);
                 const scalar Stilda = maxS(Omega + f2 * nt / kd2, c.Cs * Omega);
                 const scalar r = minS(nt / (maxS(Stilda, small) * kd2), scalar(10));
@@ -180,6 +190,8 @@ void SpalartAllmarasDES::correct(bool finalIter) {
         parallel_for(D.boundary().size(), VELA_LAMBDA(label b) { db[b] = (tb[b] + (vf ? vf[b] : nu0)) * rs; });
     }
     fv::fvScalarMatrix eqn = transportMatrix(nuTilda_, D);
+    rhoScale(su);
+    rhoScale(sp);
     eqn.addSp(sp);
     eqn.addSource(su, 1);
     relax(eqn, finalIter);
@@ -188,6 +200,38 @@ void SpalartAllmarasDES::correct(bool finalIter) {
     nuTilda_.correctBoundaryConditions();
 
     correctNut();
+}
+
+bool SpalartAllmarasDES::lesRegion(scalar* out) const {
+    // 1 where the DES length scale is below the wall distance (OpenFOAM
+    // LESRegion = neg(dTilda - y)).
+    const label nc = nuTilda_.context().nCells();
+    const Coeffs c = c_;
+    const DesCoeffs d = d_;
+    const scalar nu0 = nu_;
+    const scalar* vc = nuCells();
+    const auto gradU = fv::fvc::grad(U_, schemes_.grad("grad(" + U_.name() + ")"));
+    const Tensor* gu = gradU.internal().data();
+    const scalar* ti = nuTilda_.internal().data();
+    const scalar* ne = nuEff_.internal().data();
+    const scalar* y = y_.data();
+    const scalar* dl = delta_.data();
+    const scalar* hm = hmax_.size() > 0 ? hmax_.data() : nullptr;
+    const scalar* nt0 = nut_.internal().data();
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            const scalar nt = ti[i];
+            const scalar nu = vc ? vc[i] : nu0;
+            const scalar chi = nt / nu;
+            const scalar chi3 = pow3(chi);
+            const scalar f1 = chi3 / (chi3 + pow3(c.Cv1));
+            const scalar f2 = 1 - chi / (1 + chi * f1);
+            const scalar ft2 = d.Ct3 * std::exp(-d.Ct4 * sqr(chi));
+            const scalar dTilda = saDTilda(c, d, nu, f1, f2, ft2, y[i], dl[i], hm ? hm[i] : scalar(0), nt0[i],
+                                           std::sqrt(magSqr(gu[i])), ne[i]);
+            out[i] = dTilda < y[i] ? scalar(1) : scalar(0);
+        });
+    return true;
 }
 
 // ======================================================= kOmegaSSTDES
@@ -210,7 +254,13 @@ KOmegaSSTDES::KOmegaSSTDES(const ModelContext& mc, const io::TurbulencePropertie
     const io::Dictionary& les = props.dict.subDict("LES");
     kMin_ = coeff(les, "kMin", kMin_);
     omegaMin_ = coeff(les, "omegaMin", omegaMin_);
+    les_ = les;
     desDeltas(mc, les, mode, type(), delta_, hmax_);
+}
+
+void KOmegaSSTDES::meshMoved() {
+    KOmegaSST::meshMoved();
+    desDeltas(mc_, les_, mode_, type(), delta_, hmax_);
 }
 
 void KOmegaSSTDES::epsilonByk(const fv::volScalarField& F1, const fv::volTensorField& gradU, Array<scalar>& out) const {

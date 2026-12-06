@@ -6,8 +6,10 @@
 #include <stdexcept>
 
 #include "detail.hpp"
+#include "vela/core/distributed.hpp"
 #include "vela/core/exec.hpp"
 #include "vela/linalg/gamg.hpp"
+#include "vela/linalg/gathered.hpp"
 #include "vela/linalg/krylov.hpp"
 #include "vela/linalg/preconditioners.hpp"
 #include "vela/linalg/vector_ops.hpp"
@@ -46,6 +48,57 @@ scalar normFactor(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b
     return s + detail::normSmall;
 }
 
+scalar normFactorResidual(const LduMatrix& A, Span<const scalar> x, Span<const scalar> b, Span<const scalar> Ax,
+                          Span<scalar> tmp, Span<scalar> r, bool rowForm, scalar& sumMagR) {
+    const label n = A.nCells();
+    if (dist::active() || A.addressing().nHalo() > 0) {
+        // Separate steps (the residual overlaps the halo exchange).
+        const scalar nf = normFactor(A, x, b, Ax, tmp);
+        if (rowForm) {
+            A.residual(r, x, b);
+            sumMagR = sumMag(detail::cspan(r));
+            globalSumInPlace(&sumMagR);
+            return nf;
+        }
+        scalar* pr = r.data();
+        const scalar* pb = b.data();
+        const scalar* pAx = Ax.data();
+        sumMagR = parallel_sum_global<scalar>(
+            n, VELA_LAMBDA(label i) {
+                const scalar ri = pb[i] - pAx[i];
+                pr[i] = ri;
+                return ri < 0 ? -ri : ri;
+            });
+        return nf;
+    }
+    scalar sx[2] = {sum(x), scalar(n)};
+    const scalar xRef = sx[0] / (sx[1] > 0 ? sx[1] : scalar(1));
+    A.sumA(tmp);
+    const LduMatrixView M = A.view();
+    const scalar* px = x.data();
+    const scalar* pAx = Ax.data();
+    const scalar* pb = b.data();
+    const scalar* ps = tmp.data();
+    scalar* pr = r.data();
+    const Word<int> row{rowForm ? 1 : 0};
+    // normFactor's terms and |r| summed together, each in the order of its
+    // own reduction.
+    const SumsMaxes<2> t = parallel_sum<SumsMaxes<2>>(
+        n, VELA_LAMBDA(label i) {
+            const scalar ref = xRef * ps[i];
+            const scalar a = pAx[i] - ref;
+            const scalar c = pb[i] - ref;
+            const scalar ri = row.v ? pb[i] - M.diag[i] * px[i] - M.rowOffDiagProduct(i, px) : pb[i] - pAx[i];
+            pr[i] = ri;
+            SumsMaxes<2> e;
+            e.v[0] = (a < 0 ? -a : a) + (c < 0 ? -c : c);
+            e.v[1] = ri < 0 ? -ri : ri;
+            return e;
+        });
+    sumMagR = t.v[1];
+    return t.v[0] + detail::normSmall;
+}
+
 std::vector<SolverPerformance> LinearSolver::solveComponents(LduMatrix& A, const std::vector<Span<const scalar>>& diags,
                                                              const std::vector<Span<scalar>>& xs,
                                                              const std::vector<Span<const scalar>>& bs) {
@@ -69,13 +122,26 @@ std::unique_ptr<Preconditioner> makePreconditioner(const SolverControls& c, cons
     throw std::invalid_argument("Unknown preconditioner: " + p);
 }
 
-std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+namespace {
+std::unique_ptr<LinearSolver> makeOneSolver(const SolverControls& c) {
     const std::string& s = c.solver;
     if (s == "PCG" || s == "PPCG" || s == "PPCR") return std::make_unique<PCG>(c);
     if (s == "PBiCGStab" || s == "PBiCG") return std::make_unique<PBiCGStab>(c);
     if (s == "smoothSolver") return std::make_unique<SmoothSolver>(c);
-    if (s == "GAMG") return std::make_unique<GAMGSolver>(c);
+    if (s == "GAMG") {
+        if (c.krylovAcceleration) return std::make_unique<GAMGKrylovSolver>(c);
+        return std::make_unique<GAMGSolver>(c);
+    }
     throw std::invalid_argument("Unknown linear solver: " + s);
+}
+}  // namespace
+
+std::unique_ptr<LinearSolver> makeSolver(const SolverControls& c) {
+    // Decomposed runs: small systems are gathered and solved as in a serial
+    // run on every process (vela/linalg/gathered.hpp).
+    if (dist::active() && dist::gatherHook() && gatherSolveCells() > 0)
+        return std::make_unique<GatheredSolver>(c, makeOneSolver(c), makeOneSolver(c));
+    return makeOneSolver(c);
 }
 
 }  // namespace vela::linalg

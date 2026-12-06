@@ -75,6 +75,10 @@ public:
     // (e.g. HbyA in the pressure equation) must take this field's boundary
     // value instead of its own (OpenFOAM's fvPatchField::assignable()).
     virtual bool assignable() const { return true; }
+    // Assigns values (a full boundary-face array) to this patch's faces of
+    // boundary, as OpenFOAM's fvPatchField::operator= (a copy; conditions
+    // that blend override it). Only for assignable conditions.
+    virtual void assign(const T* values, T* boundary) const;
 
     // Recomputes coefficients that depend on the flux, other fields or the
     // time. Called through update(), at most once between evaluations, as
@@ -96,11 +100,18 @@ public:
     // of the field file (as OpenFOAM, which evaluates them only once the
     // coefficients have been updated) rather than computed from defaults.
     virtual bool initialValueFromFile() const { return false; }
+    // Called once the file's "value" has been copied into the boundary.
+    virtual void valueLoadedFromFile() const {}
     // True if updateCoeffs() sets the face values themselves, as
     // OpenFOAM's fixedValue-derived conditions do (operator==): the field
     // then evaluates this patch right after the update, so explicit terms
     // assembled next already see the new values.
     virtual bool valueSetOnUpdate() const { return false; }
+    // True for conditions whose updateCoeffs() ends by evaluating the patch
+    // (OpenFOAM's pressureInletOutletVelocity): the evaluation clears the
+    // updated flag, so the next correctBoundaryConditions() updates again
+    // with the current flux.
+    virtual bool evaluatesOnUpdate() const { return false; }
     // True for conditions whose initial value needs updateCoeffs() with the
     // internal field (OpenFOAM evaluates them in the constructor).
     virtual bool updateOnConstruction() const { return false; }
@@ -193,20 +204,42 @@ public:
     // outletInlet are).
     bool assignable() const override { return kind_ != Kind::fixedValue && kind_ != Kind::mixed; }
     bool valueSetOnUpdate() const override { return kind_ == Kind::fixedValue; }
+    // inletOutlet and outletInlet keep refValue where the value fraction is
+    // 1 (OpenFOAM inletOutletFvPatchField::operator=).
+    void assign(const T* values, T* boundary) const override;
     // inletOutlet and outletInlet (and freestream) start from the file's
     // "value" entry, as OpenFOAM's: the flux that selects the inflow faces
     // is not known until the first update.
     bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
+    void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
     void valueBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
     void gradientInternalCoeffs(T* out) const override;
     void gradientBoundaryCoeffs(const T* internal, const T* boundary, T* out) const override;
+    // A fixed-gradient patch's snGrad is its gradient (OpenFOAM
+    // fixedGradientFvPatchField::snGrad), even when its values were blended
+    // by a field relaxation rather than evaluated. Only the plain class:
+    // derived conditions (the alpha contact angles) set their values in
+    // evaluate without keeping refGrad.
+    // inletOutlet and outletInlet keep the file's value until their first
+    // evaluation; between their first update with a flux and that
+    // evaluation their snGrad comes from the coefficients
+    // (valueFraction*(refValue - cell)*deltaCoeffs + (1 - valueFraction)*
+    // refGradient), as OpenFOAM's mixed snGrad (an outlet's stored value
+    // at the first step is not its gradient).
+    bool snGradFromValue() const override {
+        if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
+        return kind_ != Kind::fixedGradient || typeid(*this) != typeid(MixedPatchField<T>);
+    }
+    void snGrad(const T* internal, T* out) const override;
     // Only the plain class (derived conditions override evaluate or read
     // other data in updateCoeffs).
     bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
     MixedEval<T> evalParams() const;
+    // The batched evaluation (VolField::correctBoundaryConditions) ran.
+    void markEvaluated() const { fromFile_ = coeffsSinceEval_ = false; }
 
     // Device arrays of the patch parameters (size = patch size).
     Array<T>& refValue() { return (materialise(), refValue_); }
@@ -219,8 +252,22 @@ public:
     // Name of the flux field for flux-dependent kinds ("phi" keyword).
     const std::string& phiName() const { return phiName_; }
 
+protected:
+    // For derived conditions that set their coefficients in updateCoeffs
+    // and start from the file's value (initialValueFromFile): from now on,
+    // until the first evaluation, snGrad comes from the coefficients.
+    void markCoeffsSet() { fluxSeen_ = true; }
+
 private:
     Kind kind_;
+    // inletOutlet/outletInlet holding the file's value (not yet evaluated).
+    mutable bool fromFile_ = false;
+    // updateCoeffs changed the valueFraction after the last evaluation: the
+    // stored value is stale, and OpenFOAM's mixed snGrad (always from the
+    // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face
+    // whose flux just turned to backflow (gradient of U in the stress term).
+    mutable bool coeffsSinceEval_ = false;
+    bool fluxSeen_ = false;  // updated with a flux at least once
     std::string typeName_;
     std::string phiName_ = "phi";
     // Uniform parameters (zeroGradient, uniform fixedValue/calculated, ...)
@@ -305,5 +352,17 @@ std::vector<std::string> supportedPatchFieldTypes();
 // Constraint patch types (mesh patch types whose fields always take the
 // constraint condition of the same name).
 bool isConstraintPatchType(const std::string& patchType);
+
+// The coupled-temperature condition between the regions of a multi-region
+// case (compressible::turbulentTemperatureCoupledBaffleMixed) is a mixed
+// condition whose coefficients the multi-region solver sets; other solvers
+// refuse it. The multi-region solver turns this on before reading fields.
+void setRegionCouplingActive(bool active);
+inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
+// The same with radiative fluxes (qr, qrNbr) in the energy balance.
+inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
+inline bool isCoupledTemperatureType(const std::string& t) {
+    return t == coupledTemperatureType() || t == radCoupledTemperatureType();
+}
 
 }  // namespace vela::fv

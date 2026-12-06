@@ -53,6 +53,13 @@ public:
     // Two-phase (interFoam) solvers: the mixture's laminar kinematic
     // viscosity field, which the (incompressible) model uses as its nu.
     virtual const fv::volScalarField* laminarNu() const { return nullptr; }
+    // Gravity (constant/g of the p_rgh solvers; zero when not read), for
+    // buoyantKEpsilon.
+    virtual Vec3 gravity() const { return Vec3{}; }
+    // Moving meshes: the mesh flux (device, one value per face), which makes
+    // the relative flux phi absolute (OpenFOAM fvc::absolute); null for a
+    // static mesh.
+    virtual const scalar* meshPhi() const { return nullptr; }
 };
 
 struct ModelContext {
@@ -80,14 +87,25 @@ public:
     virtual const fv::volScalarField& nuEff() const = 0;
     // Called once after construction (OpenFOAM turbulence->validate()).
     virtual void validate() {}
+    // validate() for a model rebuilt on a refined mesh from mapped fields:
+    // OpenFOAM validates once, on the starting mesh, and maps nut after.
+    virtual void validateMapped() { validate(); }
     // Update the model (solve transport equations) after the pressure
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.
     virtual void correct(bool /*finalIter*/) {}
     // Start of a new time step: store old-time levels.
     virtual void storeOldTimes() {}
+    // Moving meshes: whether the model follows mesh motion, and the update
+    // of its mesh-dependent data (wall distances) after the points moved.
+    virtual bool supportsMeshMotion() const { return false; }
+    virtual void meshMoved() {}
     // Fields written at output times (nut, k, epsilon, ...).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
+    // DES models: writes 1 to out[c] (device, nCells) in the cells of the
+    // LES region and 0 elsewhere, as OpenFOAM's LESRegion(); false for
+    // other models.
+    virtual bool lesRegion(scalar* /*out*/) const { return false; }
     // A model field by name (nut, k, epsilon, omega, nuEff), or null.
     virtual const fv::volScalarField* findField(const std::string& name) const {
         if (name == "nu" && nuField_) return nuField_.get();
@@ -111,7 +129,8 @@ public:
 
     // - div(nuEff*dev2(T(grad(U)))) - laplacian(nuEff, U)
     // (OpenFOAM linearViscousStress::divDevReff / Stokes::divDevReff).
-    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
+    // Reynolds-stress models override it.
+    virtual fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const;
 
     scalar nu() const { return nu_; }
 
@@ -131,6 +150,7 @@ class LaminarStokes : public IncompressibleMomentumTransport {
 public:
     explicit LaminarStokes(const ModelContext& mc);
     std::string type() const override { return "Stokes"; }
+    bool supportsMeshMotion() const override { return true; }
     const fv::volScalarField& nuEff() const override { return nuField_ ? *nuField_ : nuEff_; }
 
 private:

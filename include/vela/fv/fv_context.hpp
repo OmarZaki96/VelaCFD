@@ -49,6 +49,23 @@ struct FvView {
     }
 };
 
+// Least-squares weight of face f for cell c (OpenFOAM v1912
+// leastSquaresVectors, without the 1/|d|^2): |Sf| times 1 - w_f for the
+// owner and w_f for the neighbour of an internal or coupled face, |Sf| on a
+// boundary face.
+// Least-squares delta of face f seen from cell c: C_other - C_c across an
+// internal or coupled face, OpenFOAM's fvPatch::delta() (the patch-normal
+// part of Cf - C) on a boundary face.
+VELA_HD inline Vec3 lsDelta(const FvView& v, label c, label f) {
+    if (f < v.m.nInternalFaces) return v.m.C[v.m.otherCell(c, f)] - v.m.C[c];
+    const Vec3 n = v.m.Sf[f] / v.m.magSf[f];
+    return n * dot(n, v.m.Cf[f] - v.m.C[c]);
+}
+VELA_HD inline scalar lsFaceWeight(const FvView& v, label c, label f) {
+    if (f >= v.m.nInternalFaces) return v.m.magSf[f];
+    return v.m.magSf[f] * (v.m.owner[f] == c ? scalar(1) - v.m.weights[f] : v.m.weights[f]);
+}
+
 template <class T>
 class VolField;
 template <class T>
@@ -75,6 +92,12 @@ public:
     long long timeIndex() const { return timeIndex_; }
     const std::string& timeName() const { return timeName_; }
 
+    // Cmu of the momentum transport model's coefficient dictionary (0.09
+    // when it has none), which OpenFOAM's turbulentMixingLength* inlet
+    // conditions look up from the model.
+    void setTurbulenceCmu(double c) { turbulenceCmu_ = c; }
+    double turbulenceCmu() const { return turbulenceCmu_; }
+
     void add(const VolField<scalar>& f);
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
@@ -87,6 +110,7 @@ public:
 
 private:
     double time_ = 0, deltaT_ = 1, deltaT0_ = 1;
+    double turbulenceCmu_ = 0.09;
     long long timeIndex_ = 0;
     std::string timeName_ = "0";
     std::map<std::string, const VolField<scalar>*> scalars_;
@@ -140,8 +164,18 @@ public:
     void leastSquares() const;
     // Registered fields and the current time, for boundary conditions.
     FieldRegistry& registry() const { return registry_; }
+    // After FvMesh::movePoints: rebuilds the matrix addressing (the same
+    // LduAddressing object, with the new AMI interface entries), the
+    // correction vectors and the least-squares data. Decomposed runs keep
+    // their halos; split AMI patches pass the halo of their new weights.
+    void meshMoved(std::shared_ptr<const parallel::AmiHalo> amiHalo = nullptr);
+    // Counts the mesh moves, for objects that cache geometry (wedge
+    // transforms).
+    long meshMoves() const { return meshMoves_; }
 
 private:
+    long meshMoves_ = 0;
+    void buildAddressing();
     const FvMesh& mesh_;
     std::unique_ptr<linalg::LduAddressing> ldu_;
     std::shared_ptr<const parallel::ProcessorHalo> halo_;

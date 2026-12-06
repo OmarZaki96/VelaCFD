@@ -14,6 +14,7 @@
 #include <limits>
 #include <map>
 #include <ostream>
+#include <set>
 #include <type_traits>
 
 #include "point_interpolation.hpp"
@@ -22,6 +23,7 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vtk_xml.hpp"
 
 namespace vela::functionObjects {
 
@@ -62,50 +64,113 @@ bool intersectFace(const PolyMesh& mesh, const MeshGeometry& geo, label f, const
     return false;
 }
 
-// Cells cut by the plane through p0 with normal n: per cut cell, the
-// centre of the cut polygon (the points where the plane crosses the cell's
-// edges), computed like a face centre (triangles around the average point,
-// area weighted). Cells in ascending order. With pointIds (the cut points
-// numbered by edge, as planeCutPoints), also the polygons, anticlockwise
-// about n (as OpenFOAM v1912; its first vertex differs).
-void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<label>& cells,
-              std::vector<Vec3>& centres, const std::map<std::pair<label, label>, label>* pointIds = nullptr,
-              std::vector<label>* conn = nullptr, std::vector<label>* offsets = nullptr) {
+// The cells a plane cuts, as OpenFOAM v1912's cuttingPlane selects them.
+// Mesh points are behind, on (within 1e-15) or in front of the plane; a
+// face crosses it when its points are on both sides, or on it and on one
+// side; a cell is cut when two or more of its faces cross. Each cut cell
+// lists its cut points in walk order (faces ascending, each face's edges in
+// vertex order, first occurrence): an edge between the two sides (key
+// (min, max) vertex), or a point on the plane at the end of an edge that
+// leaves it (key (v, v)). A cell whose cut points are all points on the
+// plane, every one reached from the same side, is a cut along a cell face:
+// only the first cell (lowest index) with those points keeps it.
+struct PlaneCutCells {
+    std::vector<double> dist;  // signed distance of each mesh point
+    std::vector<label> cells;  // ascending
+    std::vector<std::vector<std::pair<label, label>>> keys;
+};
+
+PlaneCutCells planeCutCells(const PolyMesh& mesh, const Vec3& p0, const Vec3& n) {
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
-    std::vector<double> dist(sz(mesh.nPoints()));
-    for (label p = 0; p < mesh.nPoints(); ++p) dist[sz(p)] = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
-    struct Cut {
-        label cell, a, b;
-    };
-    std::vector<Cut> cuts;
+    constexpr double tol = 1e-15;  // OpenFOAM SMALL
+    PlaneCutCells out;
+    out.dist.resize(sz(mesh.nPoints()));
+    std::vector<int> side(sz(mesh.nPoints()));  // 0 behind, 1 on, 2 in front
+    for (label p = 0; p < mesh.nPoints(); ++p) {
+        const double d = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
+        out.dist[sz(p)] = d;
+        side[sz(p)] = d < -tol ? 0 : d > tol ? 2 : 1;
+    }
+    std::vector<int> nCut(sz(mesh.nCells), 0);
+    std::vector<std::vector<label>> cellFaces(sz(mesh.nCells));
     for (label f = 0; f < mesh.nFaces(); ++f) {
         const label m = mesh.faceSize(f);
         const label* v = mesh.face(f);
-        for (label i = 0; i < m; ++i) {
-            const label a = std::min(v[i], v[(i + 1) % m]), b = std::max(v[i], v[(i + 1) % m]);
-            if ((dist[sz(a)] < 0) == (dist[sz(b)] < 0)) continue;
-            cuts.push_back({mesh.owner[sz(f)], a, b});
-            if (f < mesh.nInternalFaces()) cuts.push_back({mesh.neighbour[sz(f)], a, b});
+        unsigned acc = 0;
+        for (label k = 0; k < m; ++k) acc |= 1u << side[sz(v[k])];
+        const bool crosses = acc == 3 || acc >= 5;
+        cellFaces[sz(mesh.owner[sz(f)])].push_back(f);
+        if (crosses) ++nCut[sz(mesh.owner[sz(f)])];
+        if (f < mesh.nInternalFaces()) {
+            cellFaces[sz(mesh.neighbour[sz(f)])].push_back(f);
+            if (crosses) ++nCut[sz(mesh.neighbour[sz(f)])];
         }
     }
-    std::sort(cuts.begin(), cuts.end(), [](const Cut& x, const Cut& y) {
-        return x.cell != y.cell ? x.cell < y.cell : (x.a != y.a ? x.a < y.a : x.b < y.b);
-    });
-    std::size_t i = 0;
-    while (i < cuts.size()) {
-        std::size_t j = i;
+    std::set<std::vector<label>> onFace;  // point sets of cuts along cell faces
+    for (label c = 0; c < mesh.nCells; ++c) {
+        if (nCut[sz(c)] < 2) continue;
+        std::vector<std::pair<label, label>> keys;
+        unsigned type = 0;
+        for (label f : cellFaces[sz(c)]) {
+            const label m = mesh.faceSize(f);
+            const label* v = mesh.face(f);
+            for (label k = 0; k < m; ++k) {
+                label a = v[k], b = v[(k + 1) % m];
+                if (side[sz(a)] == side[sz(b)]) continue;
+                if (side[sz(b)] < side[sz(a)]) std::swap(a, b);  // a on the lower side
+                std::pair<label, label> key;
+                if (side[sz(a)] == 1) {
+                    key = {a, a};  // leaves the plane forwards
+                    type |= 1u;
+                } else if (side[sz(b)] == 1) {
+                    key = {b, b};  // reaches the plane from behind
+                    type |= 2u;
+                } else {
+                    key = {std::min(a, b), std::max(a, b)};
+                    type |= 4u;
+                }
+                if (std::find(keys.begin(), keys.end(), key) == keys.end()) keys.push_back(key);
+            }
+        }
+        if (keys.size() < 3) continue;
+        if (type == 1 || type == 2) {
+            std::vector<label> pts;
+            for (const auto& kv : keys) pts.push_back(kv.first);
+            std::sort(pts.begin(), pts.end());
+            if (!onFace.insert(pts).second) continue;
+        }
+        out.cells.push_back(c);
+        out.keys.push_back(std::move(keys));
+    }
+    return out;
+}
+
+Vec3 cutPoint(const PolyMesh& mesh, const std::vector<double>& dist, const std::pair<label, label>& key) {
+    const auto sz = [](label i) { return static_cast<std::size_t>(i); };
+    const auto [a, b] = key;
+    if (a == b) return mesh.points[sz(a)];
+    const double t = dist[sz(a)] / (dist[sz(a)] - dist[sz(b)]);
+    return mesh.points[sz(a)] + static_cast<scalar>(t) * (mesh.points[sz(b)] - mesh.points[sz(a)]);
+}
+
+// Cells cut by the plane through p0 with normal n (planeCutCells): per cut
+// cell, the centre of the cut polygon, computed like a face centre
+// (triangles around the average point, area weighted). Cells in ascending
+// order. With pointIds (the cut points numbered by key, as
+// planeCutPoints), also the polygons, anticlockwise about n (as OpenFOAM
+// v1912; its first vertex differs).
+void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<label>& cells,
+              std::vector<Vec3>& centres, const std::map<std::pair<label, label>, label>* pointIds = nullptr,
+              std::vector<label>* conn = nullptr, std::vector<label>* offsets = nullptr) {
+    const PlaneCutCells pc = planeCutCells(mesh, p0, n);
+    for (std::size_t i = 0; i < pc.cells.size(); ++i) {
         std::vector<Vec3> poly;
         std::vector<label> ids;
-        while (j < cuts.size() && cuts[j].cell == cuts[i].cell) {
-            if (j == i || cuts[j].a != cuts[j - 1].a || cuts[j].b != cuts[j - 1].b) {
-                const double da = dist[sz(cuts[j].a)], db = dist[sz(cuts[j].b)];
-                const Vec3 xa = mesh.points[sz(cuts[j].a)], xb = mesh.points[sz(cuts[j].b)];
-                poly.push_back(xa + static_cast<scalar>(da / (da - db)) * (xb - xa));
-                if (pointIds) ids.push_back(pointIds->at({cuts[j].a, cuts[j].b}));
-            }
-            ++j;
+        for (const auto& key : pc.keys[i]) {
+            poly.push_back(cutPoint(mesh, pc.dist, key));
+            if (pointIds) ids.push_back(pointIds->at(key));
         }
-        if (poly.size() >= 3) {
+        {
             Vec3 avg{};
             for (const Vec3& x : poly) avg = avg + x;
             avg = avg / static_cast<scalar>(poly.size());
@@ -136,10 +201,9 @@ void planeCut(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<l
                 area += ar;
                 sum = sum + static_cast<scalar>(ar) * ((a + b + avg) / scalar(3));
             }
-            cells.push_back(cuts[i].cell);
+            cells.push_back(pc.cells[i]);
             centres.push_back(area > 0 ? sum / static_cast<scalar>(area) : avg);
         }
-        i = j;
     }
 }
 
@@ -150,34 +214,22 @@ std::string fmtG(double v, int precision) {
 }
 
 // Points of a plane cut for `plane` surfaces with interpolate true (OpenFOAM
-// v1912 order, matched black-box): cells in ascending order, each cell's
-// faces in ascending order, each face's edges in vertex order; a cut edge
-// adds its point the first time it is met.
+// v1912 order, matched black-box): the cut cells of planeCutCells in
+// ascending order, each cell's cut points in walk order; a point is added
+// the first time it is met.
 void planeCutPoints(const PolyMesh& mesh, const Vec3& p0, const Vec3& n, std::vector<CutEdgePoint>& edges,
                     std::vector<Vec3>& points, std::map<std::pair<label, label>, label>* ids = nullptr) {
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
-    std::vector<double> dist(sz(mesh.nPoints()));
-    for (label p = 0; p < mesh.nPoints(); ++p) dist[sz(p)] = static_cast<double>(dot(mesh.points[sz(p)] - p0, n));
-    std::vector<std::vector<label>> cellFaces(sz(mesh.nCells));
-    for (label f = 0; f < mesh.nFaces(); ++f) {
-        cellFaces[sz(mesh.owner[sz(f)])].push_back(f);
-        if (f < mesh.nInternalFaces()) cellFaces[sz(mesh.neighbour[sz(f)])].push_back(f);
-    }
+    const PlaneCutCells pc = planeCutCells(mesh, p0, n);
     std::map<std::pair<label, label>, label> seen;
-    for (label c = 0; c < mesh.nCells; ++c) {
-        for (label f : cellFaces[sz(c)]) {
-            const label m = mesh.faceSize(f);
-            const label* v = mesh.face(f);
-            for (label k = 0; k < m; ++k) {
-                const label a = v[k], b = v[(k + 1) % m];
-                if ((dist[sz(a)] < 0) == (dist[sz(b)] < 0)) continue;
-                const label id = static_cast<label>(points.size());
-                if (!seen.emplace(std::make_pair(std::min(a, b), std::max(a, b)), id).second) continue;
-                const double t = dist[sz(a)] / (dist[sz(a)] - dist[sz(b)]);
-                edges.push_back({-(a + 1), -(b + 1), t});
-                points.push_back(mesh.points[sz(a)] +
-                                 static_cast<scalar>(t) * (mesh.points[sz(b)] - mesh.points[sz(a)]));
-            }
+    for (const auto& keys : pc.keys) {
+        for (const auto& key : keys) {
+            const label id = static_cast<label>(points.size());
+            if (!seen.emplace(key, id).second) continue;
+            const auto [a, b] = key;
+            const double t = a == b ? 0.0 : pc.dist[sz(a)] / (pc.dist[sz(a)] - pc.dist[sz(b)]);
+            edges.push_back({-(a + 1), -(b + 1), t});
+            points.push_back(cutPoint(mesh, pc.dist, key));
         }
     }
     if (ids) *ids = std::move(seen);
@@ -743,6 +795,11 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                                        "surfaces: vtk files of parallel runs hold each processor's part in turn, "
                                        "with the points on processor boundaries repeated");
         }
+    } else if (format == "none") {
+        // Sampled (and kept for other function objects with store true),
+        // never written.
+        disabled_ = true;
+        noFormat_ = true;
     } else if (format != "raw") {
         io::notices().ignored(file, scope + "/surfaceFormat",
                               "surfaces: surfaceFormat " + format +
@@ -752,18 +809,31 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
     // Face values are the patch values; point values (interpolate true) are
     // cellPoint's.
     const std::string scheme = dict.getOrDefault<std::string>("interpolationScheme", "cell");
+    // Surfaces are cut once (static mesh), so sampling at execute times
+    // changes nothing; fields made by other function objects are never
+    // removed (they are recomputed when those run).
+    dict.findEntry("sampleOnExecute");
+    dict.findEntry("removeFieldsOnExecute");
+    // surfaces is a list ( <name> { ... } ... ) or, as in the v1912
+    // tutorials, a dictionary { <name> { ... } ... }.
     const io::Entry* se = dict.findEntry("surfaces");
-    if (!se || !se->isStream()) throw std::runtime_error(dict.path() + ": surfaces ( <name> { ... } ... ) expected");
-    const std::string text = io::toString(se->stream());
-    const auto a = text.find('('), b = text.rfind(')');
-    if (a == std::string::npos || b == std::string::npos || b < a) {
-        throw std::runtime_error(dict.path() + ": surfaces ( <name> { ... } ... ) expected");
+    const auto expected = [&] {
+        return std::runtime_error(dict.path() + ": surfaces ( <name> { ... } ... ) or { <name> { ... } ... } expected");
+    };
+    if (!se) throw expected();
+    io::Dictionary parsed;
+    if (!se->isDict()) {
+        const std::string text = io::toString(se->stream());
+        const auto a = text.find('('), b = text.rfind(')');
+        if (a == std::string::npos || b == std::string::npos || b < a) throw expected();
+        parsed = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/surfaces");
     }
-    const io::Dictionary surfaces = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/surfaces");
+    const io::Dictionary& surfaces = se->isDict() ? se->dict() : parsed;
     const fv::FvContext& ctx = host.context();
     const MeshGeometry& geo = ctx.mesh().hostGeometry();
     for (const io::Entry* e : surfaces.entries()) {
         if (!e->isDict()) continue;
+        e->markUsed();
         const io::Dictionary& d = e->dict();
         const std::string type = d.get<std::string>("type");
         if (type == "plane" || type == "cuttingPlane") {
@@ -779,6 +849,7 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             const io::Dictionary& pn = d.subDict("pointAndNormalDict");
             Vec3 normal = pn.get<Vec3>("normal");
             normal = normal / mag(normal);
+            d.findEntry("source");  // later OpenFOAM versions' cut source; v1912 does not read it
             Surface s;
             s.name = e->keyword();
             s.onCells = true;
@@ -823,6 +894,20 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
                                                "writes the cut points on processor boundaries once per processor "
                                                "(OpenFOAM merges them)");
                 }
+                if (d.getOrDefault<bool>("store", false)) {
+                    Host::StoredSurface st;
+                    st.cells = cut.cells;
+                    for (const auto& t : cut.triangles) {
+                        const Vec3 a = cut.points[static_cast<std::size_t>(t[0])],
+                                   b = cut.points[static_cast<std::size_t>(t[1])],
+                                   c = cut.points[static_cast<std::size_t>(t[2])];
+                        Vec3 Sf = cross(b - a, c - a) * scalar(0.5);
+                        if (dot(Sf, normal) < 0) Sf = -Sf;
+                        st.Sf.push_back(Sf);
+                    }
+                    st.nFaces = parallel::sum(static_cast<long long>(st.cells.size()));
+                    host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
+                }
                 surfaces_.push_back(std::move(s));
                 continue;
             }
@@ -832,14 +917,96 @@ Surfaces::Surfaces(Host& host, std::string name, const io::Dictionary& dict)
             std::map<std::pair<label, label>, label> ids;
             planeCutPoints(host.polyMesh(), pn.get<Vec3>("point"), normal, edgePoints, cutPoints, &ids);
             planeCut(host.polyMesh(), pn.get<Vec3>("point"), normal, cells, s.centres, &ids, &s.conn, &s.offsets);
+            if (const io::Entry* be = d.findEntry("bounds")) {
+                // Only the cells whose centre is in the box (OpenFOAM v1912
+                // cuttingPlane cell selection).
+                std::vector<double> v;
+                const std::string text = io::toString(be->stream());
+                const char* c = text.c_str();
+                while (*c) {
+                    char* end = nullptr;
+                    const double x = std::strtod(c, &end);
+                    if (end != c) {
+                        v.push_back(x);
+                        c = end;
+                    } else {
+                        ++c;
+                    }
+                }
+                if (v.size() != 6)
+                    throw std::runtime_error(d.path() + ": bounds (xmin ymin zmin) (xmax ymax zmax) expected");
+                const auto sc = [&](std::size_t i) { return static_cast<scalar>(v[i]); };
+                const Vec3 lo{sc(0), sc(1), sc(2)}, hi{sc(3), sc(4), sc(5)};
+                const auto inside = [&](const Vec3& x) {
+                    return x.x >= lo.x && x.x <= hi.x && x.y >= lo.y && x.y <= hi.y && x.z >= lo.z && x.z <= hi.z;
+                };
+                std::vector<label> keepCells, conn, offsets;
+                std::vector<Vec3> centres;
+                std::vector<label> newId(cutPoints.size(), -1);
+                std::vector<Vec3> keptPoints;
+                std::vector<CutEdgePoint> keptEdges;
+                label start = 0;
+                for (std::size_t k = 0; k < cells.size(); ++k) {
+                    const label end = s.offsets[k];
+                    if (inside(geo.cellCentres[static_cast<std::size_t>(cells[k])])) {
+                        keepCells.push_back(cells[k]);
+                        centres.push_back(s.centres[k]);
+                        for (label q = start; q < end; ++q) {
+                            const auto id = static_cast<std::size_t>(s.conn[static_cast<std::size_t>(q)]);
+                            if (newId[id] < 0) {
+                                newId[id] = static_cast<label>(keptPoints.size());
+                                keptPoints.push_back(cutPoints[id]);
+                                if (id < edgePoints.size()) keptEdges.push_back(edgePoints[id]);
+                            }
+                            conn.push_back(newId[id]);
+                        }
+                        offsets.push_back(static_cast<label>(conn.size()));
+                    }
+                    start = end;
+                }
+                cells = std::move(keepCells);
+                s.centres = std::move(centres);
+                s.conn = std::move(conn);
+                s.offsets = std::move(offsets);
+                cutPoints = std::move(keptPoints);
+                edgePoints = std::move(keptEdges);
+            }
+            if (d.getOrDefault<bool>("store", false)) {
+                Host::StoredSurface st;
+                st.cells = cells;
+                long long nTri = 0;
+                const bool tri = d.getOrDefault<bool>("triangulate", true);
+                label start = 0;
+                for (std::size_t k = 0; k < cells.size(); ++k) {
+                    const label end = s.offsets[k];
+                    Vec3 avg{};
+                    for (label q = start; q < end; ++q)
+                        avg = avg + cutPoints[static_cast<std::size_t>(s.conn[static_cast<std::size_t>(q)])];
+                    avg = avg / static_cast<scalar>(end - start);
+                    Vec3 Sf{};
+                    for (label q = start; q < end; ++q) {
+                        const label q1 = q + 1 < end ? q + 1 : start;
+                        Sf = Sf +
+                             cross(cutPoints[static_cast<std::size_t>(s.conn[static_cast<std::size_t>(q)])] - avg,
+                                   cutPoints[static_cast<std::size_t>(s.conn[static_cast<std::size_t>(q1)])] - avg) *
+                                 scalar(0.5);
+                    }
+                    if (dot(Sf, normal) < 0) Sf = -Sf;
+                    st.Sf.push_back(Sf);
+                    nTri += tri ? end - start - 2 : 1;
+                    start = end;
+                }
+                st.nFaces = parallel::sum(nTri);
+                host.functionObjectSurfaces[name_ + "." + s.name] = std::move(st);
+            }
             s.faces.assign(cells);
             s.geomPoints = cutPoints;
-            if (vtp_ && d.getOrDefault<bool>("triangulate", true)) {
+            if (!noFormat_ && vtp_ && d.getOrDefault<bool>("triangulate", true)) {
                 io::notices().approximated(file, key + "/triangulate",
                                            "surfaces: vtk files hold the cut polygons whole (as triangulate false)");
             }
             const bool triangulate = d.getOrDefault<bool>("triangulate", true);
-            if (triangulate && !vtp_ && !d.getOrDefault<bool>("interpolate", false)) {
+            if (!noFormat_ && triangulate && !vtp_ && !d.getOrDefault<bool>("interpolate", false)) {
                 // (Point data is the same either way.)
                 io::notices().approximated(file, key + "/triangulate",
                                            "surfaces: the cut polygons are written whole (as triangulate false)");
@@ -928,39 +1095,9 @@ struct VtpArray {
     std::vector<double> values;
 };
 
-std::string base64(const std::vector<unsigned char>& in) {
-    static const char* abc = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string out;
-    out.reserve((in.size() + 2) / 3 * 4);
-    for (std::size_t i = 0; i < in.size(); i += 3) {
-        const unsigned v = (unsigned(in[i]) << 16) | (i + 1 < in.size() ? unsigned(in[i + 1]) << 8 : 0u) |
-                           (i + 2 < in.size() ? unsigned(in[i + 2]) : 0u);
-        out += abc[(v >> 18) & 63];
-        out += abc[(v >> 12) & 63];
-        out += i + 1 < in.size() ? abc[(v >> 6) & 63] : '=';
-        out += i + 2 < in.size() ? abc[v & 63] : '=';
-    }
-    return out;
-}
-
 template <class T>
 void writeVtpData(std::ostream& os, const std::vector<T>& v, bool ascii, int P) {
-    if (ascii) {
-        for (std::size_t i = 0; i < v.size(); ++i) {
-            if constexpr (std::is_same_v<T, float>) {
-                os << fmtG(static_cast<double>(v[i]), P);
-            } else {
-                os << v[i];
-            }
-            os << ((i + 1) % 6 == 0 || i + 1 == v.size() ? "\n" : " ");
-        }
-        return;
-    }
-    const std::uint64_t n = v.size() * sizeof(T);
-    std::vector<unsigned char> bytes(sizeof(n) + n);
-    std::memcpy(bytes.data(), &n, sizeof(n));  // little-endian hosts
-    if (n > 0) std::memcpy(bytes.data() + sizeof(n), v.data(), n);
-    os << base64(bytes) << "\n";
+    vtkxml::writeData(os, v, ascii, P);
 }
 
 void writeVtp(const fs::path& path, const std::string& timeName, double time, int P, bool ascii,

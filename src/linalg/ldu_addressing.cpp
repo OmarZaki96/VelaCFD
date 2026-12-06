@@ -3,11 +3,17 @@
 #include "vela/linalg/ldu_addressing.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <stdexcept>
 
 #include "vela/mesh/poly_mesh.hpp"
 
 namespace vela::linalg {
+
+std::uint64_t LduAddressing::nextId() {
+    static std::atomic<std::uint64_t> n{0};
+    return ++n;
+}
 
 LduAddressing::LduAddressing(label nCells, const std::vector<label>& lowerAddr, const std::vector<label>& upperAddr)
     : nCells_(nCells), nFaces_(static_cast<label>(lowerAddr.size())), hLower_(lowerAddr), hUpper_(upperAddr) {
@@ -91,6 +97,7 @@ void LduAddressing::build() {
     rowCols_.assign(hRowCols_);
     rowEntries_.assign(hRowEntries_);
     if (!hRowWeights_.empty()) rowWeights_.assign(hRowWeights_);
+    if (!hRowDiagShares_.empty()) rowDiagShares_.assign(hRowDiagShares_);
 }
 
 void LduAddressing::mergeInterfaceEntries() {
@@ -111,7 +118,8 @@ void LduAddressing::mergeInterfaceEntries() {
     for (scalar w : ifc.weight) weighted = weighted || w != scalar(1);
 
     std::vector<label> offs(nCells_ + 1, 0), cols, ents;
-    std::vector<scalar> wts;
+    std::vector<scalar> wts, shares;
+    const bool shared = !ifc.diagShare.empty();
     const label nnz = hRowOffsets_[nCells_] + nIfc;
     cols.reserve(nnz);
     ents.reserve(nnz);
@@ -127,12 +135,14 @@ void LduAddressing::mergeInterfaceEntries() {
                 cols.push_back(hRowCols_[k]);
                 ents.push_back(hRowEntries_[k]);
                 if (weighted) wts.push_back(1);
+                if (shared) shares.push_back(1);
                 ++k;
             } else {
                 const label i = extra[q++];
                 cols.push_back(ifc.col[i]);
                 ents.push_back(nFaces_ + ifc.coeff[i]);
                 if (weighted) wts.push_back(ifc.weight[i]);
+                if (shared) shares.push_back(ifc.diagShare[i]);
             }
         }
         offs[c + 1] = static_cast<label>(cols.size());
@@ -141,6 +151,7 @@ void LduAddressing::mergeInterfaceEntries() {
     hRowCols_ = std::move(cols);
     hRowEntries_ = std::move(ents);
     hRowWeights_ = std::move(wts);
+    hRowDiagShares_ = std::move(shares);
 
     for (label j : ifc.col) nHalo_ = std::max(nHalo_, j - nCells_ + 1);
     if (nHalo_ > 0) {
@@ -190,6 +201,7 @@ LduAddressingView LduAddressing::view() const {
     v.nFaces = nFaces_;
     v.nCoeffs = nCoeffs();
     v.rowWeights = rowWeights_.empty() ? nullptr : rowWeights_.data();
+    v.rowDiagShares = rowDiagShares_.empty() ? nullptr : rowDiagShares_.data();
     v.lowerAddr = lower_.data();
     v.upperAddr = upper_.data();
     v.rowOffsets = rowOffsets_.data();
@@ -259,6 +271,13 @@ const Coloring& LduAddressing::coloring() const {
         col->ellLen.assign(len);
         col->ellCols.assign(ellCols);
         col->ellSrc.assign(ellSrc);
+        std::vector<label> position(nCells_);
+        for (label p = 0; p < nCells_; ++p) position[cells[p]] = p;
+        for (label q = 0; q < nEll; ++q) {
+            if (ellSrc[q] >= 0 && ellCols[q] < nCells_) ellCols[q] = position[ellCols[q]];
+        }
+        col->position.assign(position);
+        col->ellPosCols.assign(ellCols);
         coloring_ = std::move(col);
     }
     return *coloring_;

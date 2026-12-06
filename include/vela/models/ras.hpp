@@ -30,7 +30,40 @@ struct WallData {
     label nWallCells = 0;
     // 1 for cells in wallCells, else 0 (fvMatrix::setValues mask). [nCells]
     Array<scalar> wallCellMask;
+    // Weight of each boundary face's wall function, empty when all are 1:
+    // the nonOverlapPatch of a cyclicACMI only acts where it is not
+    // overlapped (1 - mask; OpenFOAM's updateWeightedCoeffs and weighted
+    // manipulateMatrix). [nBoundaryFaces]
+    Array<scalar> faceWeight;
 };
+
+// OpenFOAM's wall functions (epsilon/omegaWallFunction::tolerance_): a
+// weighted face only acts above this weight.
+constexpr scalar wallFunctionWeightTolerance = 1e-5;
+
+// The wall-function values of a cell from the values v0, g0 accumulated
+// over its wall faces (corner-weighted) and its current values v, g: faces
+// of weight 1 set them, weighted faces (cyclicACMI nonOverlapPatch) blend
+// them in face order, as OpenFOAM's updateCoeffs / updateWeightedCoeffs in
+// patch order.
+VELA_HD inline void applyWallFaceWeights(const scalar* faceWeight, const label* faces, label j0, label j1, scalar v0,
+                                         scalar g0, scalar& v, scalar& g) {
+    if (!faceWeight) {
+        v = v0;
+        g = g0;
+        return;
+    }
+    for (label j = j0; j < j1; ++j) {
+        const scalar w = faceWeight[faces[j]];
+        if (w == scalar(1)) {
+            v = v0;
+            g = g0;
+        } else if (wallFunctionWeightTolerance < w) {
+            g = (scalar(1) - w) * g + w * g0;
+            v = (scalar(1) - w) * v + w * v0;
+        }
+    }
+}
 
 // Near-wall distance of every boundary face (host), as OpenFOAM
 // nearWallDist; 0 on faces of non-wall patches. [nBoundaryFaces]
@@ -79,6 +112,11 @@ public:
     explicit EddyViscosity(const ModelContext& mc);
     const fv::volScalarField& nuEff() const override { return nuEff_; }
     const fv::volScalarField& nut() const { return nut_; }
+    // The near-wall distances of the wall functions follow the mesh
+    // (OpenFOAM nearWallDist::movePoints).
+    void meshMoved() override;
+    // Keeps the mapped nut (cells and patches) over validate().
+    void validateMapped() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "nut" ? &nut_ : IncompressibleMomentumTransport::findField(name);
     }
@@ -109,6 +147,11 @@ public:
     // that correctBoundaryConditions() keeps them (calculated and
     // wall-function patches).
     static void fixPatchValues(fv::volScalarField& f, label patchi);
+    // After nut = f(k, ...) on all faces: wall-function and calculated nut
+    // patches keep the new values (fixPatchValues); fixed-value patches of
+    // the nut file (fixedValue, uniformFixedValue, ...) keep their own value,
+    // since OpenFOAM's fixed-value patch fields ignore the assignment.
+    void fixNutPatchValues();
     // Boundary-face values of nut from nutkWallFunction on the given patches.
     void nutkWallFunction(const fv::volScalarField& k, const std::vector<label>& patches);
     // nutUBlendedWallFunction on one patch: u_tau from the blended
@@ -125,13 +168,22 @@ public:
     // All nut wall functions (OpenFOAM's evaluation in
     // nut.correctBoundaryConditions()). Needs wall_ to be set up.
     void nutWallFunctions(const fv::volScalarField& k);
+    // OpenFOAM nutWallFunction::yPlus() of the nut wall function on patch
+    // patchi, written to out[b] for the patch's boundary faces b (device
+    // pointer, boundary-face numbering). False (nothing written) when the
+    // patch has no nut wall function. Call after the nut update.
+    bool wallFunctionYPlus(label patchi, scalar* out) const;
 
 protected:
     io::FieldData nutData_;
     fv::volScalarField nut_;
+    // nut was mapped onto a refined mesh (validateMapped) and is not yet
+    // the model's own function of k, epsilon, ... (until the next correct).
+    bool nutMapped_ = false;
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model
+    ModelContext mc_;
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face
@@ -142,12 +194,26 @@ protected:
 // settings (meshWave, correctWalls); refuses other methods.
 WallDistance caseWallDistance(const ModelContext& mc, const std::string& model, bool withNormals = false);
 
+// epsilonWallFunction (OpenFOAM calculateTurbulenceFields): epsilon and G
+// in the wall cells from the cell k, the wall nut and the wall velocity
+// gradient, then epsilon on the wall faces (`patches`) from the cell values.
+void epsilonWallFunction(const WallData& wall, const WallFunctionCoeffs& wf, scalar nu, const scalar* nuFaces,
+                         const fv::volScalarField& k, const fv::volScalarField& nut, const fv::volVectorField& U,
+                         fv::volScalarField& epsilon, Array<scalar>& G, const std::vector<label>& patches);
+
+// Checks the epsilon boundary conditions of a model: returns the patches
+// with epsilonWallFunction (flagged per patch in `isWall`); refuses other
+// epsilon wall functions and wall functions on patches that are not walls.
+std::vector<label> epsilonWallFunctionPatches(io::FieldData& epsData, const fv::FvContext& ctx,
+                                              const std::string& model, std::vector<bool>& isWall);
+
 // Standard k-epsilon (Launder & Spalding), OpenFOAM kEpsilon, with
 // nutkWallFunction, epsilonWallFunction and kqRWallFunction.
 class KEpsilon : public EddyViscosity {
 public:
     KEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kEpsilon"; }
+    bool supportsMeshMotion() const override { return true; }
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -167,6 +233,9 @@ public:
     // epsilonWallFunction: epsilon and G in the wall cells, epsilon on the
     // wall faces (OpenFOAM calculateTurbulenceFields).
     void epsilonWallFunction(Array<scalar>& G);
+    // buoyantKEpsilon: per cell, Gcoef (k equation) or
+    // C1 tanh(|v|/u) Gcoef (epsilon equation); empty without gravity.
+    Array<scalar> buoyancyCoeff(bool epsilonEqn) const;
 
 protected:
     // Fields and wall-function setup only (for derived k-epsilon models).
@@ -177,6 +246,11 @@ protected:
     scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
     // RNG k-epsilon (Yakhot et al. 1992) epsilon source.
     bool rng_ = false;
+    // buoyantKEpsilon: the buoyancy sources -SuSp(Gcoef, k) and
+    // -SuSp(C1 tanh(|v|/u) Gcoef, epsilon), Gcoef = Cg Cmu k (g & grad(rho))
+    // /(epsilon + epsilonMin), v the velocity along g and u across it.
+    bool buoyant_ = false;
+    scalar Cg_ = 1;
     scalar eta0_ = 4.38, beta_ = 0.012;
     io::FieldData kData_, epsData_;
     fv::volScalarField k_, epsilon_;
@@ -190,12 +264,23 @@ public:
     std::string type() const override { return "RNGkEpsilon"; }
 };
 
+// k-epsilon with buoyancy production from the density gradient, OpenFOAM
+// buoyantKEpsilon (compressible models only).
+class BuoyantKEpsilon : public KEpsilon {
+public:
+    BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "buoyantKEpsilon"; }
+};
+
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
 // omegaWallFunction and kqRWallFunction, and the meshWave wall distance.
 class KOmegaSST : public EddyViscosity {
 public:
     KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSST"; }
+    bool supportsMeshMotion() const override { return true; }
+    // Also the wall distance (OpenFOAM wallDist follows the mesh).
+    void meshMoved() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -265,11 +350,14 @@ class KOmegaSSTSAS : public KOmegaSST {
 public:
     KOmegaSSTSAS(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "kOmegaSSTSAS"; }
+    // The LES delta follows the mesh (OpenFOAM's LESdelta on a changing mesh).
+    void meshMoved() override;
     bool omegaExtraSource(const fv::volScalarField& S2, const fv::volScalarField& F1,
                           Array<scalar>& out) const override;
 
 private:
     scalar Cs_ = 0.11, kappa_ = 0.41, zeta2_ = 3.51, sigmaPhi_ = scalar(2.0 / 3.0), C_ = 2;
+    io::Dictionary coeffs_;  // the delta entries
     Array<scalar> delta_;
 };
 
@@ -438,6 +526,9 @@ class SpalartAllmaras : public EddyViscosity {
 public:
     SpalartAllmaras(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "SpalartAllmaras"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The wall distance follows the mesh.
+    void meshMoved() override;
     void validate() override;
     void correct(bool finalIter) override;
     void storeOldTimes() override;
@@ -468,6 +559,113 @@ protected:
     fv::volScalarField nuTilda_;
     fv::volScalarField kZero_;  // k for nutkWallFunction patches (SA defines no k)
     Array<scalar> y_;
+};
+
+// Base of the Reynolds-stress RAS models (OpenFOAM ReynoldsStress): the
+// symmetric stress tensor R (read from <time>/R) is solved for, nut (read
+// from <time>/nut) is kept for the wall functions and the implicit part of
+// the momentum diffusion, and the momentum stress term is
+//   laplacian(nut, U) + div(R) - div(nu dev2(T(grad(U)))) - laplacian(nuEff, U)
+// with the first three terms explicit; a couplingFactor cf (0 to 1) moves
+// cf nut grad(U) from the laplacian into the divergence term.
+class ReynoldsStress : public EddyViscosity {
+public:
+    ReynoldsStress(const ModelContext& mc, const io::Dictionary& coeffs, const std::string& model);
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+    const fv::VolField<SymmTensor>& R() const { return R_; }
+    const fv::volScalarField& k() const { return k_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "k") return &k_;
+        return EddyViscosity::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // R = max(R, (kMin, -GREAT, -GREAT, kMin, -GREAT, kMin)) on cells and
+    // boundary faces (OpenFOAM boundNormalStress).
+    void boundNormalStress();
+    // R on the wall faces = -2 nut_w dev(symm(n snGrad(U))) (OpenFOAM
+    // correctWallShearStress); kept until R's next boundary update.
+    void correctWallShearStress();
+    // k = tr(R)/2 on cells and boundary faces.
+    void updateK();
+    // Relaxation and solution of the R equation with the "R[Final]" settings.
+    void relaxR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter) const;
+    void solveR(fv::FvMatrix<SymmTensor>& eqn, bool finalIter);
+    // ddt(R) + div(phi, R) - laplacian(D, R) with the case schemes.
+    fv::FvMatrix<SymmTensor> transportMatrixR(const fv::VolField<SymmTensor>& D);
+    // (C (k/epsilon)) R + nu I on cells and boundary faces (OpenFOAM's DREff,
+    // DepsilonEff and the DeardorffDiffStress diffusivity).
+    fv::VolField<SymmTensor> stressDiffusivity(const std::string& name, scalar C,
+                                               const fv::volScalarField& epsilon) const;
+
+protected:
+    io::FieldData RData_;
+    fv::VolField<SymmTensor> R_;
+    fv::volScalarField k_;
+    scalar kMin_ = 1e-15, epsilonMin_ = 1e-15;
+    scalar couplingFactor_ = 0;
+    std::vector<label> wallPatches_;  // patches of type wall
+};
+
+// Launder-Reece-Rodi (OpenFOAM LRR) and Speziale-Sarkar-Gatski (OpenFOAM
+// SSG) Reynolds-stress models with the epsilon equation, epsilonWallFunction
+// and nutkWallFunction; LRR with the Gibson-Launder wall reflection.
+class LRR : public ReynoldsStress {
+public:
+    LRR(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return ssg_ ? "SSG" : "LRR"; }
+    bool supportsMeshMotion() const override { return true; }
+    // The wall distance and normals of the wall reflection follow the mesh.
+    void meshMoved() override;
+    void validate() override { correctNut(); }
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField& epsilon() const { return epsilon_; }
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "epsilon") return &epsilon_;
+        return ReynoldsStress::findField(name);
+    }
+
+    // Public for nvcc (device lambdas).
+    // nut = Cmu k^2/epsilon, then the nut wall functions; updates nuEff.
+    void correctNut();
+    // The production tensor P = -twoSymm(R & grad(U)) and G = |tr(P)|/2.
+    void production(const Array<Tensor>& gradU, Array<SymmTensor>& P, Array<scalar>& G) const;
+    // ddt(epsilon) + div(phi, epsilon) - laplacian(D, epsilon).
+    fv::fvScalarMatrix epsilonMatrix(const fv::VolField<SymmTensor>& D);
+    // Epsilon sources Ceps1 G eps/k (explicit) and Ceps2 eps/k (implicit).
+    void epsilonSources(const Array<scalar>& G, Array<scalar>& sp, Array<scalar>& su) const;
+    // P *= min(G/(|tr(P)|/2 + SMALL), 1) once per wall face of each cell.
+    void limitWallProduction(Array<SymmTensor>& P, const Array<scalar>& G) const;
+    // Sources of the R equation: implicit coefficient and explicit source.
+    void stressSources(const Array<Tensor>& gradU, const Array<SymmTensor>& P, const Array<scalar>& G,
+                       Array<scalar>& sp, Array<SymmTensor>& su) const;
+
+protected:
+    struct SSGTag {};
+    LRR(const ModelContext& mc, const io::Dictionary& coeffs, SSGTag);
+
+    bool ssg_ = false;
+    scalar Cmu_ = 0.09, C1_ = 1.8, C2_ = 0.6, Ceps1_ = 1.44, Ceps2_ = 1.92, Cs_ = 0.25, Ceps_ = 0.15;
+    bool wallReflection_ = true;
+    scalar kappa_ = 0.41, Cref1_ = 0.5, Cref2_ = 0.3;
+    scalar C1s_ = 1.8, C3_ = 0.8, C3s_ = 1.3, C4_ = 1.25, C5_ = 0.4;  // SSG
+    io::FieldData epsData_;
+    fv::volScalarField epsilon_;
+    std::vector<label> epsWallPatches_;
+    Array<scalar> yWall_;      // wall distance of the cells (wall reflection)
+    Array<Vec3> nWall_;        // nearest-wall normal of the cells (wall reflection)
+    Array<label> nWallFaces_;  // wall faces of each cell
+
+private:
+    void setup(const ModelContext& mc, const io::Dictionary& coeffs);
+};
+
+// Speziale-Sarkar-Gatski, OpenFOAM SSG.
+class SSG : public LRR {
+public:
+    SSG(const ModelContext& mc, const io::Dictionary& coeffs) : LRR(mc, coeffs, SSGTag{}) {}
 };
 
 }  // namespace vela::models

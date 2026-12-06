@@ -18,7 +18,9 @@
 #include <cstring>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -26,6 +28,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/incompressible.hpp"
 
 #ifndef VELA_VERSION_STRING
 #define VELA_VERSION_STRING "unknown"
@@ -45,6 +48,10 @@ struct Options {
     std::string time;  // -time: comma-separated times and ranges (a:b, :b, a:)
     bool latestTime = false, noZero = false;
     std::vector<std::string> funcs;  // -func / -funcs: function objects to run instead of controlDict's
+    // Application-specific switches (potentialFoam's -writep, -writephi,
+    // -writePhi, -initialiseUBCs, -withFunctionObjects; -pName <name>).
+    std::vector<std::string> appFlags;
+    std::string pName;
 };
 
 // Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
@@ -113,6 +120,11 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.funcs.push_back(argv[++i]);
         } else if (isOpt(a, "funcs") && hasValue) {
             for (const auto& f : splitFuncs(argv[++i])) o.funcs.push_back(f);
+        } else if (allowSolver && (isOpt(a, "writep") || isOpt(a, "writephi") || isOpt(a, "writePhi") ||
+                                   isOpt(a, "initialiseUBCs") || isOpt(a, "withFunctionObjects"))) {
+            o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
+        } else if (allowSolver && isOpt(a, "pName") && hasValue) {
+            o.pName = argv[++i];
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
@@ -141,10 +153,17 @@ inline const char* commonUsage() {
            "  -version         print the version\n";
 }
 
+// How the processes of a decomposed run exchange data (set by startParallel).
+inline std::string& exchangeLine() {
+    static std::string s;
+    return s;
+}
+
 inline void printBanner(std::ostream& os, const char* name, const std::string& caseDir) {
     os << "VelaCFD " << VELA_VERSION_STRING << " " << name << " (" << mem::backendName() << " backend)\n"
        << "Case   : " << caseDir << "\n";
     if (parallel::active()) os << "nProcs : " << parallel::nRanks() << "\n";
+    if (!exchangeLine().empty()) os << exchangeLine() << "\n";
     os << "\n";
 }
 
@@ -161,6 +180,7 @@ inline bool startParallel(int& argc, char**& argv, const char* name, const Optio
     if (parallel::active()) {
         mem::selectDevice(parallel::localRank());
         mem::shareHostThreads(parallel::localSize());
+        exchangeLine() = parallel::initDeviceComm();
     }
     if (parallel::active() && !parallel::master()) {
         static std::ostream* null = new std::ostream(nullptr);
@@ -232,8 +252,25 @@ int runSolver(const Options& o, const char* name) {
             std::cout << "End\n\n" << std::flush;
             return 0;
         }
-        Solver solver(o.caseDir, std::cout);
-        return solver.run();
+        if constexpr (std::is_base_of_v<solvers::IncompressibleSolver, Solver>) {
+            // Adaptive refinement rebuilds the solver on each new mesh; the
+            // rebuilt solver continues the time step (its set-up is not logged).
+            std::ostream log(std::cout.rdbuf());
+            auto solver = std::make_unique<Solver>(o.caseDir, log);
+            int rc = solver->run();
+            while (auto state = solver->takeResumeState()) {
+                solver.reset();
+                log.rdbuf(nullptr);
+                solver = std::make_unique<Solver>(o.caseDir, log);
+                log.rdbuf(std::cout.rdbuf());
+                solver->resume(std::move(state));
+                rc = solver->run();
+            }
+            return rc;
+        } else {
+            Solver solver(o.caseDir, std::cout);
+            return solver.run();
+        }
     } catch (const io::UnsupportedError& e) {
         return fatal(name, e, 2, o.noticesAll);
     } catch (const std::exception& e) {

@@ -1,0 +1,305 @@
+# Buoyant flow with heat transfer
+
+`vela` runs a case whose `system/controlDict` names
+`application buoyantBoussinesqSimpleFoam;` (steady, SIMPLE) or
+`application buoyantBoussinesqPimpleFoam;` (transient, PIMPLE) with
+VelaCFD's Boussinesq solvers (`src/solvers/boussinesq.cpp`). They cover
+buoyancy-driven, incompressible flow with heat transfer on a static mesh,
+as OpenFOAM v1912's solvers of the same names do. The algorithm follows
+OpenFOAM's published one; no OpenFOAM code is copied.
+
+`application buoyantSimpleFoam;` and `application buoyantPimpleFoam;` run
+the compressible buoyant solvers (`src/solvers/buoyant.cpp`); see
+[below](#the-compressible-buoyant-solvers).
+
+## What the Boussinesq solvers solve
+
+- **Density**: the kinematic density `rhok = 1 - beta (T - TRef)` drives
+  the buoyancy. `beta`, `TRef`, the laminar Prandtl number `Pr` and the
+  turbulent one `Prt` are read from `constant/transportProperties`,
+  besides `transportModel Newtonian` and `nu`.
+- **Pressure**: the solved pressure is `p_rgh = p - rhok g.h` (kinematic,
+  m^2/s^2). `g` comes from `constant/g`, the optional reference height from
+  `constant/hRef`. `p = p_rgh + rhok g.h` is written; when `p_rgh` has no
+  fixed level, `p` is shifted to `pRefValue` at `pRefCell` and `p_rgh`
+  follows.
+- **Momentum**: as `simpleFoam` / `pimpleFoam`, solved (when
+  `momentumPredictor` is on) against
+  `reconstruct((-ghf snGrad(rhok) - snGrad(p_rgh)) |Sf|)`.
+- **Temperature**: `ddt(T) + div(phi, T) - laplacian(alphaEff, T) ==
+  fvOptions(T)` with `alphaEff = nu/Pr + alphat` and `alphat = nut/Prt`,
+  relaxed with the `T` equation factor, solved after the momentum predictor
+  and before the pressure correction, as OpenFOAM does.
+- **Pressure correction**: the buoyancy flux
+  `phig = -rAUf ghf snGrad(rhok) |Sf|` joins `phiHbyA`; `fixedFluxPressure`
+  walls take the gradient that matches it; after the solve
+  `U = HbyA + rAU reconstruct((phig - flux)/rAUf)` with the flux of the
+  relaxed `p_rgh`. The transient solver adds `rAUf ddtCorr(U, phi)` and,
+  like OpenFOAM, does not call `adjustPhi`.
+- **Turbulence**: every incompressible RAS and LES model VelaCFD has, on the
+  laminar `nu` (no buoyancy production term, as in v1912's standard models).
+- **alphat walls**: `alphatJayatillekeWallFunction` (thermal law of the
+  wall, with the y+ of the `nut` wall function on the patch, or from the
+  wall shear otherwise); `calculated` and fixed-value patches.
+
+The p_rgh building blocks (gravity, `gh`/`ghf`, the momentum solve with the
+face force and the p_rgh corrector) are shared with `interFoam` in
+`src/solvers/p_rgh.cpp`, so the region solvers of multi-region cases can
+reuse them.
+
+## The compressible buoyant solvers
+
+`buoyantSimpleFoam` (steady) and `buoyantPimpleFoam` (transient) are the
+rho solvers of [compressible.md](compressible.md) (thermophysical models,
+energy equation in h or e, continuity, RAS and LES turbulence with
+`alphat` wall functions) solving for `p_rgh = p - rho g.h` (Pa):
+
+- **Fields**: `p` is read as the thermodynamic pressure and written; `rho`
+  always comes from the thermo (not read, not written), as in v1912.
+  At start-up `p_rgh = p - rho gh`; the transient solver shifts `p` to
+  `pRefValue` at `pRefCell` when `p_rgh` has no fixed level.
+- **Momentum**: `ddt(rho, U) + div(phi, U) + divDevRhoReff(U)`, relaxed,
+  solved (with `momentumPredictor`) against
+  `reconstruct((-ghf snGrad(rho) - snGrad(p_rgh)) |Sf|)`.
+- **Energy**: the rho solvers' equation with `rho (U.g)` on the right-hand
+  side (the steady form with `div(phi, K)` or `div(phi, Ekp)`).
+- **Pressure**: `phig = -rhorAUf ghf snGrad(rho) |Sf|`;
+  `phiHbyA = flux(rho HbyA)` (+ `rhorAUf ddtCorr(rho, U, phi)` in the
+  transient solver) + `phig`; `fixedFluxPressure` from the mass flux; then
+  - steady: `laplacian(rhorAUf, p_rgh) == div(phiHbyA)` with `adjustPhi`;
+    in a closed volume `p` takes its level from `pRefValue` (incompressible
+    equation of state) or from the initial mass; `rho = thermo.rho()`
+    relaxed with the `rho` field factor;
+  - transient: `ddt(rho) + psi correction(ddt(p_rgh)) + div(phiHbyA) -
+    laplacian(rhorAUf, p_rgh)`, `pressureControl` limits on `p`, the level
+    from the initial mass when `p_rgh` has no fixed level, `correctRho`,
+    the continuity equation and `dpdt`.
+  - `U = HbyA + rAU reconstruct((phig -+ flux)/rhorAUf)` with the flux of
+    the relaxed `p_rgh`.
+- **Time schemes**: Euler and backward (Crank-Nicolson and local time
+  stepping are refused for these solvers).
+
+The building blocks (`BuoyantSolver::correctPressureBuoyant`,
+`addEnergySource`, `pRghFromP`, and the rho solvers' momentum, energy,
+continuity and turbulence steps) are public, so a fluid region of a
+multi-region solver can drive them in its own order.
+
+## Radiation
+
+`buoyantSimpleFoam`, `buoyantPimpleFoam` (and the fluid regions of
+multi-region cases) read `constant/radiationProperties` as OpenFOAM does:
+
+```
+radiation       on;
+radiationModel  P1;
+solverFreq      1;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity    absorptivity    [0 -1 0 0 0 0 0] 0.5;
+    emissivity      emissivity      [0 -1 0 0 0 0 0] 0.5;
+    E               E               [1 -1 -3 0 0 0 0] 0;
+}
+scatterModel    none;
+sootModel       none;
+```
+
+- **P1**: the incident radiation `G` (field file `0/G`) solves
+  `laplacian(gammaRad, G) - a G = -4 e sigma T^4 - E` with
+  `gammaRad = 1/(3 a)`, after the energy equation and the thermo update,
+  on the first iteration and then every `solverFreq` time steps
+  (iterations); the transient solver uses the `GFinal` solver on the final
+  outer corrector. `G` is not relaxed.
+- **Energy source**: `Sh = a G - E - Sp(4 Rp T^3/Cpv, he) - Rp T^3 (T - 4
+  he/Cpv)`, `Rp = 4 e sigma`, with `sigma` computed from the physical
+  constants of OpenFOAM's `etc/controlDict` (5.670408558e-8).
+- **Walls**: `MarshakRadiation` (wall temperature) and
+  `MarshakRadiationFixedTemperature` (`Trad`), with the emissivity from
+  `constant/boundaryRadiationProperties` (`type lookup; emissivity ...;`).
+- **Written fields**: `G`, `a` and the radiative wall heat flux
+  `qr = -gammaRad snGrad(G)`; the `wallHeatFlux` function object
+  subtracts `qr`.
+- **fvDOM** (finite-volume discrete ordinates, `fvDOMCoeffs { nPhi;
+  nTheta; tolerance; maxIter; }`): `4 nPhi nTheta` rays on 3-D meshes, or
+  `4 nPhi` rays in the x-y plane on 2-D meshes (empty z). Ray `i` with
+  direction `d`, averaged direction `dAve` and solid angle `omega` solves
+  `div(Ji, I) + a omega I = omega/pi (a sigma T^4 + E/4)`, `Ji = dAve.Sf`,
+  with the divergence scheme `div(Ji,Ii_h)`, the solver `Ii` and the
+  equation relaxation of its field `ILambda_<i>_0`. A sweep solves every
+  ray in turn; a ray whose initial residual times `omega/max(omega)` is
+  below `tolerance` is not solved again in that call, and the sweeps stop
+  when all are below it or after `maxIter`. `G` is the sum of `omega I`.
+  The rays start from `ILambda_<i>_0` in the start time, or `IDefault`.
+- **greyDiffusiveRadiation** walls (emissivity from
+  `boundaryRadiationProperties`): rays entering the domain take `((1 - e)
+  Ir + e sigma Tw^4)/pi`, where `Ir` sums `I n.dAve` over the rays leaving
+  through the face with their current values; rays leaving it are
+  zero-gradient. `qr`, `qin` (and `qem`) sum `I n.dAve` over the rays with
+  the wall values from before each ray's solve, as v1912.
+- **fvDOM energy source**: as P1 with `Rp = 4 a sigma`: v1912's fvDOM uses
+  the absorptivity for emission too and ignores `emissivity`. Before the
+  first radiation solve (also after a restart) only `-E` remains.
+- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_0`.
+- **viewFactor** (grey diffuse surface-to-surface exchange,
+  `viewFactorCoeffs { smoothing; constantEmissivity; }`): between the
+  agglomerated wall faces of OpenFOAM's `faceAgglomerate` and
+  `viewFactorsGen`, whose files `constant[/<region>]/finalAgglom`,
+  `globalFaceFaces` and `F` (ascii) VelaCFD reads; run those utilities as
+  in the tutorials first. Every agglomerated patch has a
+  `greyDiffusiveRadiationViewFactor` condition in `0/qr`. A coarse face
+  takes the area-weighted mean of `T^4` of its faces; with `smoothing`
+  each row of the view factors is scaled by `1 - (S - 1)/(S + 0.001)`, `S`
+  its sum (as v1912). The net fluxes solve the grey radiosity system
+  `sum_j (delta_ij - F_ij (1 - e_j))/e_j q_j = sigma (T_i^4 - sum_j F_ij
+  T_j^4)` (dense, factorised once), and `qr = -q` (into the wall) on every
+  face of the coarse face. The gas gets no source. Emissivities come from
+  `boundaryRadiationProperties`: `lookup`, or `opaqueDiffusive` with
+  `wallAbsorptionEmissionModel { type solidAbsorption; }`, which takes the
+  `constantAbsorptionEmission` emissivity of the solid region behind the
+  wall. Solved after the energy equation on the first iteration and then
+  every `solverFreq`, like the other models; `qr` is written with its
+  conditions. Serial runs only for now.
+- **solarLoad** (sunlight on the walls, `solarLoadCoeffs`): the direct
+  beam, sky-diffuse and ground-reflected flux on every wall, split into
+  the bands of `spectralDistribution` (normalised) and absorbed with each
+  patch's `multiBandAbsorption` absorptivities from
+  `boundaryRadiationProperties` (`opaqueDiffusive` and `opaqueReflective`
+  walls absorb, `transparent` patches let the light through). The sun
+  direction is `sunDirection` (`sunDirConstant`) or follows the calendar
+  (`sunDirTracking`, transient runs only, recomputed when
+  `sunTrackingUpdateInterval` seconds have passed since the last update,
+  the clock starting at `startDay`/`startTime`); the altitude for the
+  loads always comes from the calendar (`latitude`, `longitude`,
+  `localStandardMeridian`, Cooper's declination and v1912's equation of
+  time). Loads: `sunLoadConstant` (`directSolarRad`, `diffuseSolarRad`),
+  `sunLoadFairWeatherConditions` (`A`, `B`, `C`, `groundReflectivity`) and
+  `sunLoadTheoreticalMaximum` (`Setrn`, `SunPrime`, `C`,
+  `groundReflectivity`). A face facing the sun is lit unless the ray from
+  its centre towards the sun crosses an opaque face; as in v1912 the ray
+  starts 0.5% of the mesh's bounding-box diagonal away from the face, and
+  quads are split along their shorter diagonal, which decides shadows
+  cast by warped faces. The total is written as `qr` on wall patches when
+  `wallCoupled` is true (zero otherwise) and the direct part of each band
+  as `qprimaryRad_<band>`. As v1912 with a fixed sun direction, the
+  theoretical-maximum load leaves the sun's altitude out of the
+  ground-reflected part. The gas absorbs nothing. Serial runs only.
+
+Reflected rays (`useReflectedRays true`), solarLoad in multi-region
+cases, non-zero `qro`, fvDOM's
+`useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
+direction is not z, absorption/emission models, scatter and soot models
+are refused by name,
+and so is radiation in the Boussinesq solvers (which have none in
+OpenFOAM either).
+
+## Thermal baffles
+
+A one-dimensional thermal baffle (`compressible::thermalBaffle1D<hConstSolidThermoPhysics>`
+on `T`) models a thin solid sheet between the two patches that
+`createBaffles` makes from internal faces, as in the circuitBoardCooling
+tutorial. One side gives the sheet's `thickness`, the heat flux `qs`
+released in it and the solid's properties (only `transport/kappa` matters
+in a steady or transient fluid solve); the other side finds it through
+`coupleGroup` or `samplePatch` (`sampleMode nearestPatchFace`). Each side
+is a mixed condition updated before the energy equation is assembled:
+
+- `refValue = Tw(other side) + qs/(2 KDs)`, `refGradient = 0`,
+- `valueFraction = KDs/(KDs + KDelta)`,
+
+with `KDs = kappa/thickness` and `KDelta = (kappa + Cp alphat) deltaCoeffs`
+of the fluid next to the face. The patches are updated in patch order, so
+the second side sees the first side's new face temperature, as in v1912.
+`libs (thermalBaffleModels)` in controlDict is accepted. Baffles work in
+`buoyantSimpleFoam`, `buoyantPimpleFoam`, `rhoSimpleFoam`, `rhoPimpleFoam`
+and CHT fluid regions. A radiative flux on the baffle (`qr` other than
+`none`), other sample modes, other solid thermo types, baffles in solid
+regions and decomposed runs are refused by name.
+
+The 3D thermal baffle (`compressible::thermalBaffle` on a `mappedWall`
+pair, the circuitBoardCooling tutorial's `baffle3DRegion`) is a solid
+region extruded from the baffle faces. The side that names `region`
+gives `extrudeModel linearNormal` (`nLayers`, `thickness`), the solid's
+`thermoType` and `mixture` (`heSolidThermo`, `constIso`) and
+`radiation` (`none` or `opaqueSolid`, which adds nothing). On the first
+run Vela extrudes the region mesh along the patch's outward normal and
+writes `constant/<region>/polyMesh` as OpenFOAM does (same point, face
+and cell order); an existing region mesh is read as it is. The region
+reads `0/<region>/T`, `p` and an optional heat source `Q` (W/m3),
+solves `-laplacian(alpha, h) = Q` (plus `ddt` in transient runs) with
+`system/<region>/fvSolution` once per iteration just before the fluid's
+energy equation, and writes `T` and `p` to `<time>/<region>`. Both
+sides are coupled by mixed conditions as `turbulentTemperatureCoupledBaffleMixed`
+(`kappaMethod fluidThermo` on the fluid side). `qr`/`qrNbr` other than
+`none`, `thermalInertia`, `thicknessLayers`, one-dimensional or column
+regions, other extrude models, `expansionRatio` other than 1, other
+solid transports and decomposed runs are refused by name.
+
+## Not supported yet
+
+- Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
+  [above](#radiation)), and solarLoad's reflected rays, so the
+  simpleCarSolarPanel tutorial runs only with `useReflectedRays false`
+  (and a supported roof pressure condition instead of
+  `prghTotalPressure`) and solarBeamWithTrees does not run.
+- `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
+- Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
+
+## Validation
+
+`tests/heatTransfer/openfoam_validation.sh <build-dir>` runs OpenFOAM v1912
+and `vela -strict` with tight linear-solver tolerances and compares U,
+p_rgh, p, T, phi, and alphat, nut and k, epsilon or omega where the case has
+them (gate: 1e-7 of the largest value for the Boussinesq solvers, 1e-6 for
+the compressible ones). Each case has a must-fail control with nu (mu)
+changed by 0.1%; determinism gates repeat hotRoomSimple and
+hotRoomCompressible with binary output and check that one ULP of nu (mu)
+changes the bytes. Two radiation cases (the hotRadiationRoom tutorial and
+a hotRoom with P1, emission, a fixed-temperature ceiling, `solverFreq 2`
+and two outer correctors) also compare `G` and `qr` on every wall, with
+the absorption coefficient changed by 0.1% as their control, and a
+`wallHeatFlux` run checks the subtraction of `qr` (control: `qr none`).
+Four fvDOM cases compare `G`, several rays and `qr`: the
+hotRadiationRoomFvDOM tutorial (coarsened), a variant with 32 rays, grey
+walls, emission and at most 3 sweeps, the thermocoupleTestCase tutorial
+(transient, continued from OpenFOAM's t = 0.2 so the rays restart from
+their files) and the same on a 2-D mesh; they agree to about 1e-11 (rays
+1e-15 after one step). circuitBoardBaffle1D runs the circuitBoardCooling
+tutorial with its 1D baffle for 20 iterations (T to ~1e-10, the other
+fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
+circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
+region) for 10 iterations and also compares the region's T (~1e-9); its
+control scales the region's heat source by 0.1%.
+
+`tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
+fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
+to ~1e-14): the simpleCarSolarPanel tutorial without reflected rays, the
+tutorial's block mesh with three corners moved (warped faces) under sun
+tracking over 800 s and under the theoretical-maximum load, a fin whose
+shadow edge sits within the rays' start distance, and a block topped by
+one warped quad. Each control scales every absorptivity by 0.1%, and the
+unmodified tutorial must be refused for its reflected rays.
+
+The compressible solvers solve for p_rgh around 1e5 Pa, so a converged
+pressure solve is only defined to ~1e-9 Pa (VelaCFD's DIC is a multicolour
+variant, so its iterates differ from OpenFOAM's at that level), which moves
+U by ~1e-8 per step; the h equation (h ~ 3e5 J/kg) amplifies flux
+differences of the same size. Their cases therefore run a few steps, and
+buoyantCavity starts from OpenFOAM's iteration 20: from rest, its first
+fluxes are pure round-off.
+
+| case | settings | max rel. difference |
+|---|---|---|
+| hotRoomSimple | buoyantBoussinesqSimpleFoam hotRoom, kEpsilon, Jayatilleke walls, 20 iterations | ~1e-12 |
+| hotRoomPimple | buoyantBoussinesqPimpleFoam hotRoom, PISO with 2 correctors, 20 steps | ~7e-10 |
+| hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
+| BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
+| buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
+| hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
+| hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+
+`test_buoyant` (ctest, also run by the GPU workflow) checks a still fluid at
+the reference temperature (hydrostatic `p`), a heated square cavity (the
+convection cell, bounded T, bit-for-bit repeatability) and the steady
+solver on the same cavity; then the same for air with the compressible
+solvers (hydrostatic settling, the heated cavity with bit-for-bit
+repeatability, the steady solver's mass in the closed cavity).

@@ -124,14 +124,36 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "laminar" && !props.model.empty() && props.model != "Stokes") {
         throw std::runtime_error("momentum transport: laminar model '" + props.model + "' is not implemented");
     }
+    {
+        // Cmu of the model's coefficient dictionary, after OpenFOAM's
+        // lookupOrAddToDict defaults (turbulentMixingLength* inlets).
+        double Cmu = props.model == "RNGkEpsilon"                             ? 0.0845
+                     : props.model == "v2f" || props.model == "kEpsilonPhitF" ? 0.22
+                                                                              : 0.09;
+        Cmu = props.coeffs.getOrDefault<double>("Cmu", Cmu);
+        mc.U.context().registry().setTurbulenceCmu(Cmu);
+    }
     if (props.simulationType == "laminar" || !props.turbulence) {
         return std::make_unique<LaminarStokes>(mc);
     }
-    if (mc.services.rho() &&
-        (props.simulationType != "RAS" || (props.model != "kEpsilon" && props.model != "kOmegaSST"))) {
-        io::refuse("compressibleTurbulence", props.file + ": " + props.simulationType + " model " + props.model +
-                                                 " with compressible flow is not implemented yet (RAS kEpsilon "
-                                                 "and kOmegaSST are)");
+    if (mc.services.rho()) {
+        static const char* const ok[] = {
+            "kEpsilon",        "buoyantKEpsilon", "kOmegaSST",    "RNGkEpsilon", "kOmega",        "realizableKE",
+            "LaunderSharmaKE", "SpalartAllmaras", "kOmegaSSTSAS", "v2f",         "kEpsilonPhitF", "kOmegaSSTLM"};
+        bool found = false;
+        for (const char* m : ok) found = found || props.model == m;
+        static const char* const les[] = {
+            "Smagorinsky",          "WALE",         "kEqn",          "SpalartAllmarasDES", "SpalartAllmarasDDES",
+            "SpalartAllmarasIDDES", "kOmegaSSTDES", "kOmegaSSTDDES", "kOmegaSSTIDDES"};
+        bool foundLes = false;
+        for (const char* m : les) foundLes = foundLes || props.model == m;
+        if (!(props.simulationType == "RAS" && found) && !(props.simulationType == "LES" && foundLes))
+            io::refuse("compressibleTurbulence",
+                       props.file + ": " + props.simulationType + " model " + props.model +
+                           " with compressible flow is not implemented yet (the RAS models kEpsilon, RNGkEpsilon, "
+                           "realizableKE, LaunderSharmaKE, v2f, kEpsilonPhitF, kOmega, kOmegaSST, kOmegaSSTSAS, "
+                           "kOmegaSSTLM and SpalartAllmaras, and the LES models Smagorinsky, WALE, kEqn and the "
+                           "Spalart-Allmaras and k-omega SST DES variants are)");
     }
     if (mc.transport && mc.transport->model != "Newtonian" && props.model == "kOmegaSSTLM") {
         io::refuse("transportModel", "transport model " + mc.transport->model +
@@ -140,6 +162,13 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "RAS" && props.model == "kEpsilon") {
         return std::make_unique<KEpsilon>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "buoyantKEpsilon") {
+        if (!mc.services.rho())
+            io::refuse("buoyantKEpsilon", props.file +
+                                              ": buoyantKEpsilon is a compressible model (OpenFOAM offers it "
+                                              "to the density-based and drift-flux solvers only)");
+        return std::make_unique<BuoyantKEpsilon>(mc, props.coeffs);
     }
     if (props.simulationType == "RAS" && props.model == "RNGkEpsilon") {
         return std::make_unique<RNGkEpsilon>(mc, props.coeffs);
@@ -171,6 +200,12 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     if (props.simulationType == "RAS" && props.model == "SpalartAllmaras") {
         return std::make_unique<SpalartAllmaras>(mc, props.coeffs);
     }
+    if (props.simulationType == "RAS" && props.model == "LRR") {
+        return std::make_unique<LRR>(mc, props.coeffs);
+    }
+    if (props.simulationType == "RAS" && props.model == "SSG") {
+        return std::make_unique<SSG>(mc, props.coeffs);
+    }
     if (props.simulationType == "LES" && props.model == "Smagorinsky") {
         return std::make_unique<Smagorinsky>(mc, props);
     }
@@ -179,6 +214,15 @@ std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io:
     }
     if (props.simulationType == "LES" && props.model == "kEqn") {
         return std::make_unique<KEqn>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "dynamicKEqn") {
+        return std::make_unique<DynamicKEqn>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "DeardorffDiffStress") {
+        return std::make_unique<DeardorffDiffStress>(mc, props);
+    }
+    if (props.simulationType == "LES" && props.model == "dynamicLagrangian") {
+        return std::make_unique<DynamicLagrangian>(mc, props);
     }
     if (props.simulationType == "LES" && (props.model == "SpalartAllmarasDES" || props.model == "SpalartAllmarasDDES" ||
                                           props.model == "SpalartAllmarasIDDES")) {
@@ -207,9 +251,14 @@ std::vector<std::string> availableMomentumTransportModels() {
             "RAS v2f",
             "RAS kEpsilonPhitF",
             "RAS SpalartAllmaras",
+            "RAS LRR",
+            "RAS SSG",
             "LES Smagorinsky",
             "LES WALE",
             "LES kEqn",
+            "LES dynamicKEqn",
+            "LES dynamicLagrangian",
+            "LES DeardorffDiffStress",
             "LES SpalartAllmarasDES",
             "LES SpalartAllmarasDDES",
             "LES SpalartAllmarasIDDES",
