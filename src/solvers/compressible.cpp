@@ -284,7 +284,7 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
             if (case_.hasField("rDeltaT", startTimeName_)) {
                 const auto r = makeVolField<scalar>(ctx, case_.readField("rDeltaT", startTimeName_));
                 rDeltaT_.assign(r.internalToHost());
-                rDeltaTField_->internal().assign(r.internalToHost());
+                rDeltaTField_->setInternal(r.internalToHost());
                 rDeltaTField_->boundary().assign(r.boundaryToHost());
             }
             ctx_->registry().add(*rDeltaTField_);
@@ -539,13 +539,13 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
     // run); rho read if stored, else from the thermo; K from U.
     fv::volScalarField& T = thermo_->T();
     const auto Tt = makeVolField<scalar>(*ctx_, case_.readField(T.name(), t));
-    T.internal().assign(Tt.internalToHost());
+    T.setInternal(Tt.internalToHost());
     T.boundary().assign(Tt.boundaryToHost());
     thermo_->initEnergy();
     thermo_->calculate(false);
     if (case_.hasField("rho", t)) {
         const auto r = makeVolField<scalar>(*ctx_, case_.readField("rho", t));
-        rho_->internal().assign(r.internalToHost());
+        rho_->setInternal(r.internalToHost());
         rho_->boundary().assign(r.boundaryToHost());
     } else {
         rhoFromThermo();
@@ -555,7 +555,7 @@ void CompressibleSolver::reloadExtraFields(const std::string& t) {
     if (alphat_) {
         if (case_.hasField(alphat_->name(), t)) {
             const auto a = makeVolField<scalar>(*ctx_, case_.readField(alphat_->name(), t));
-            alphat_->internal().assign(a.internalToHost());
+            alphat_->setInternal(a.internalToHost());
             alphat_->boundary().assign(a.boundaryToHost());
         } else {
             updateAlphat();

@@ -550,7 +550,7 @@ void IncompressibleSolver::writeRefinedMesh() const {
         // dumpLevel: the refinement level as a cell field.
         fv::volScalarField level(*ctx_, "cellLevel", scalar(0), "calculated");
         std::vector<scalar> lv(hex.cellLevel().begin(), hex.cellLevel().end());
-        level.internal().assign(lv);
+        level.setInternal(lv);
         io::writeField(tdir + "/cellLevel", toFieldData(level, dimensions(0, 0, 0), "calculated"), tname, opts);
     }
 }

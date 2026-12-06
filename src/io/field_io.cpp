@@ -68,6 +68,9 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
         }
         return s;
     }
+    // An empty list (a patch with no faces on this processor), as OpenFOAM
+    // writes it at run time.
+    if (v.empty() && !opts.binary) return "nonuniform 0()";
     s = "nonuniform List<";
     s += elementTypeName(nComp, className);
     s += "> ";

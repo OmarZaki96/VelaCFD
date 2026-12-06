@@ -684,7 +684,6 @@ constexpr double kSigmaV1912 = 5.670408558060824e-08;
 
 ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::Dictionary& dict)
     : Probes(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes in parallel runs");
     if (!host.thermo())
         io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes needs a compressible (thermo) solver");
     if (cellPoint_)
@@ -720,6 +719,23 @@ ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::D
     if (Tc_.empty()) {
         const auto T = sample(host.thermo()->T());
         Tc_.assign(T.begin(), T.end());
+        syncTc();
+    }
+}
+
+// Decomposed runs: each bead is integrated by the processor holding its
+// probe; every processor then keeps all bead temperatures (OpenFOAM v1912
+// stores the whole list in each processor's functionObjectProperties).
+void ThermoCoupleProbes::syncTc() {
+    if (parallel::nRanks() <= 1) return;
+    std::vector<double> mine(Tc_.size(), 0.0);
+    for (std::size_t k = 0; k < Tc_.size(); ++k)
+        if (cells_[k] >= 0) mine[k] = Tc_[k];
+    const std::vector<double> all = parallel::allGathervOf(mine);
+    for (std::size_t k = 0; k < Tc_.size(); ++k) {
+        double v = 0;
+        for (std::size_t r = 0; r * Tc_.size() + k < all.size(); ++r) v += all[r * Tc_.size() + k];
+        Tc_[k] = v;
     }
 }
 
@@ -777,6 +793,7 @@ void ThermoCoupleProbes::advance() {
         }
         Tc_[k] = y;
     }
+    syncTc();
 }
 
 int ThermoCoupleProbes::rowMode(const std::string& field, std::vector<scalar>& vals) const {

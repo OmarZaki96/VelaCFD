@@ -872,7 +872,7 @@ SurfaceDistance::SurfaceDistance(Host& host, std::string name, const io::Diction
 }
 
 void SurfaceDistance::execute() {
-    if (calculateCells_) field_->internal().assign(cells_);
+    if (calculateCells_) field_->setInternal(cells_);
     field_->boundary().assign(faces_);
 }
 
@@ -951,7 +951,6 @@ namespace vela::functionObjects {
 
 NearWallFields::NearWallFields(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": nearWallFields in parallel runs");
     // fields ((U UNear) (p pNear))
     io::TokenStream ts(dict.lookupStream("fields"), dict.path() + "/fields");
     ts.expectPunct('(');
@@ -975,14 +974,31 @@ NearWallFields::NearWallFields(Host& host, std::string name, const io::Dictionar
     const label nInt = mesh.nInternalFaces();
     const auto sz = [](label i) { return static_cast<std::size_t>(i); };
     // Tracks from the face centre along the inward normal for `distance`,
-    // stopping early at a boundary.
-    auto endPoint = [&](label face, Vec3& x, label& c) {
-        x = geo.faceCentres[sz(face)];
-        c = mesh.owner[sz(face)];
-        const Vec3 n = geo.faceAreas[sz(face)];
-        const Vec3 d = -n / mag(n);
-        double left = distance;
-        for (int guard = 0; guard < 100000 && left > 0; ++guard) {
+    // stopping early at a boundary. In decomposed runs a track that leaves
+    // through a processor patch goes on from the same face on the
+    // neighbour processor (the patch pair lists its faces in the same
+    // order), and the processor where it ends samples it for the processor
+    // of the face, as OpenFOAM v1912's decomposed run.
+    struct Track {
+        double x[3], d[3], left;
+        long long origin, index;  // the sampled face's processor and entry
+        long long cell, face;     // current cell, or (sent) the face index in the processor patch
+        long long proc, from;     // destination and sending processors when sent
+    };
+    const std::vector<parallel::ProcessorPatch> procs =
+        parallel::nRanks() > 1 ? parallel::processorPatches(mesh, host.caseRef().meshExtras())
+                               : std::vector<parallel::ProcessorPatch>{};
+    std::vector<label> procOfFace(sz(mesh.nFaces()), -1);  // processor patch entry of each face
+    for (std::size_t q = 0; q < procs.size(); ++q)
+        for (label i = 0; i < procs[q].size; ++i) procOfFace[sz(procs[q].start + i)] = static_cast<label>(q);
+    // Advances t; returns true when it ends here, false when it is to be
+    // sent on (t.proc, t.face set).
+    auto advance = [&](Track& t) {
+        Vec3 x{scalar(t.x[0]), scalar(t.x[1]), scalar(t.x[2])};
+        const Vec3 d{scalar(t.d[0]), scalar(t.d[1]), scalar(t.d[2])};
+        label c = static_cast<label>(t.cell);
+        bool ends = true;
+        for (int guard = 0; guard < 100000 && t.left > 0; ++guard) {
             double best = std::numeric_limits<double>::max();
             label exit = -1;
             for (label i = cfo[sz(c)]; i < cfo[sz(c) + 1]; ++i) {
@@ -992,33 +1008,88 @@ NearWallFields::NearWallFields(Host& host, std::string name, const io::Dictionar
                 const double dn = static_cast<double>(dot(d, fn));
                 if (dn <= 0) continue;
                 const Vec3 p0 = mesh.points[sz(mesh.face(f)[0])];
-                const double t = static_cast<double>(dot(p0 - x, fn)) / dn;
-                if (t < best) {
-                    best = t;
+                const double tt = static_cast<double>(dot(p0 - x, fn)) / dn;
+                if (tt < best) {
+                    best = tt;
                     exit = f;
                 }
             }
-            if (exit < 0 || best >= left) {
-                x = x + static_cast<scalar>(left) * d;
-                return;
+            if (exit < 0 || best >= t.left) {
+                x = x + static_cast<scalar>(t.left) * d;
+                t.left = 0;
+                break;
             }
             x = x + static_cast<scalar>(best) * d;
-            left -= best;
-            if (exit >= nInt) return;  // reached the boundary
+            t.left -= best;
+            if (exit >= nInt) {  // reached the boundary, or a processor patch
+                const label q = procOfFace[sz(exit)];
+                if (q >= 0) {
+                    if (mesh.patches[sz(procs[sz(q)].patchi)].type != "processor") {
+                        throw std::runtime_error(dict.path() +
+                                                 ": nearWallFields track across the processorCyclic patch " +
+                                                 mesh.patches[sz(procs[sz(q)].patchi)].name);
+                    }
+                    t.proc = procs[sz(q)].neighbProcNo;
+                    t.from = parallel::myRank();
+                    t.face = exit - procs[sz(q)].start;
+                    ends = false;
+                }
+                break;
+            }
             c = mesh.owner[sz(exit)] == c ? mesh.neighbour[sz(exit)] : mesh.owner[sz(exit)];
         }
+        t.x[0] = double(x.x), t.x[1] = double(x.y), t.x[2] = double(x.z);
+        t.cell = c;
+        return ends;
     };
     const auto& pl = host.context().patches();
     const label nIntFv = host.context().nInternalFaces();
+    const long long me = parallel::myRank();
+    std::vector<Track> active;
     for (label pi : patchIds_) {
         for (label k = 0; k < pl[sz(pi)].size; ++k) {
             const label face = pl[sz(pi)].start + k;
-            Vec3 x;
-            label c;
-            endPoint(face, x, c);
+            const label pf = mesh.patches[sz(pi)].start + k;  // the face in PolyMesh numbering
+            const Vec3 x = geo.faceCentres[sz(pf)];
+            const Vec3 n = geo.faceAreas[sz(pf)];
+            const Vec3 d = -n / mag(n);
+            Track t{{double(x.x), double(x.y), double(x.z)},
+                    {double(d.x), double(d.y), double(d.z)},
+                    distance,
+                    me,
+                    static_cast<long long>(bFaces_.size()),
+                    mesh.owner[sz(pf)],
+                    -1,
+                    -1,
+                    -1};
             bFaces_.push_back(face - nIntFv);
-            cells_.push_back(c);
-            weights_.push_back(cellPoint_->weights(x, c));
+            active.push_back(t);
+        }
+    }
+    for (;;) {
+        std::vector<Track> sent;
+        for (Track& t : active) {
+            if (advance(t)) {
+                endOrigin_.push_back(t.origin);
+                endIndex_.push_back(t.index);
+                weights_.push_back(
+                    cellPoint_->weights(Vec3{scalar(t.x[0]), scalar(t.x[1]), scalar(t.x[2])}, label(t.cell)));
+            } else {
+                sent.push_back(t);
+            }
+        }
+        if (parallel::nRanks() == 1 || !parallel::any(!sent.empty())) break;
+        const std::vector<Track> all = parallel::allGathervOf(sent);
+        active.clear();
+        for (Track t : all) {
+            if (t.proc != me) continue;
+            // The same face on this side: the processor patch towards the sender.
+            const auto q = std::find_if(procs.begin(), procs.end(), [&](const parallel::ProcessorPatch& pp) {
+                return pp.neighbProcNo == t.from && mesh.patches[sz(pp.patchi)].type == "processor";
+            });
+            if (q == procs.end()) throw std::runtime_error(dict.path() + ": nearWallFields: no processor patch");
+            t.cell = mesh.owner[sz(q->start + static_cast<label>(t.face))];
+            active.push_back(t);
         }
     }
     std::vector<char> selected(pl.size(), 0);
@@ -1042,7 +1113,8 @@ NearWallFields::NearWallFields(Host& host, std::string name, const io::Dictionar
         }
     }
     if (log_) {
-        host.log() << "nearWallFields " << name_ << ":\n    Sampling " << bFaces_.size() << " faces at distance "
+        host.log() << "nearWallFields " << name_ << ":\n    Sampling "
+                   << parallel::sum(static_cast<long long>(bFaces_.size())) << " faces at distance "
                    << host.num(distance) << "\n\n";
     }
 }
@@ -1051,13 +1123,24 @@ namespace {
 
 template <class T>
 void sampleNearWall(const fv::VolField<T>& src, fv::VolField<T>& out, const CellPointInterpolation& cp,
-                    const std::vector<label>& bFaces, const std::vector<CellPointInterpolation::Weights>& w) {
+                    const std::vector<label>& bFaces, const std::vector<long long>& origin,
+                    const std::vector<long long>& index, const std::vector<CellPointInterpolation::Weights>& w) {
     const std::vector<T> c = src.internalToHost();
     std::vector<T> b = src.boundaryToHost();
-    const std::vector<T> pts = cp.pointValues(c, b);
-    for (std::size_t k = 0; k < bFaces.size(); ++k)
-        b[static_cast<std::size_t>(bFaces[k])] = CellPointInterpolation::interpolate(w[k], c, pts);
-    out.internal().assign(c);
+    const std::vector<T> pts = cp.pointValues(c, b);  // collective
+    // The samples of the tracks ending here, back to the faces' processors.
+    struct Sample {
+        long long origin, index;
+        T value;
+    };
+    std::vector<Sample> mine;
+    for (std::size_t k = 0; k < w.size(); ++k)
+        mine.push_back({origin[k], index[k], CellPointInterpolation::interpolate(w[k], c, pts)});
+    const std::vector<Sample> all = parallel::nRanks() > 1 ? parallel::allGathervOf(mine) : mine;
+    const long long me = parallel::myRank();
+    for (const Sample& x : all)
+        if (x.origin == me) b[static_cast<std::size_t>(bFaces[static_cast<std::size_t>(x.index)])] = x.value;
+    out.setInternal(c);
     out.boundary().assign(b);
 }
 
@@ -1065,8 +1148,8 @@ void sampleNearWall(const fv::VolField<T>& src, fv::VolField<T>& out, const Cell
 
 void NearWallFields::execute() {
     for (Pair& p : pairs_) {
-        if (p.s) sampleNearWall(*scalarField(p.source), *p.s, *cellPoint_, bFaces_, weights_);
-        if (p.v) sampleNearWall(*vectorField(p.source), *p.v, *cellPoint_, bFaces_, weights_);
+        if (p.s) sampleNearWall(*scalarField(p.source), *p.s, *cellPoint_, bFaces_, endOrigin_, endIndex_, weights_);
+        if (p.v) sampleNearWall(*vectorField(p.source), *p.v, *cellPoint_, bFaces_, endOrigin_, endIndex_, weights_);
     }
 }
 
@@ -1089,7 +1172,11 @@ StreamFunction::StreamFunction(Host& host, std::string name, const io::Dictionar
     : FunctionObject(host, std::move(name), dict) {
     phi_ = dict.getOrDefault<std::string>("phi", "phi");
     result_ = dict.getOrDefault<std::string>("result", "streamFunction");
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": streamFunction in parallel runs");
+    if (parallel::nRanks() > 1) {
+        io::refuse("functionObjects", dict.path() +
+                                          ": streamFunction in parallel runs (OpenFOAM v1912's decomposed result is "
+                                          "not a stream function: the processors' values are offset from each other)");
+    }
     const PolyMesh& mesh = host.polyMesh();
     bool empty = false;
     for (const Patch& p : mesh.patches) {
@@ -1214,7 +1301,7 @@ void SetFlow::execute() {
     const Vec3 v = velocity_->value(t);
     const Vec3 Uc = (sign * scale_->value(t)) * v;
     auto& U = const_cast<fv::volVectorField&>(host_.U());
-    U.internal().assign(std::vector<Vec3>(static_cast<std::size_t>(U.internal().size()), Uc));
+    U.setInternal(std::vector<Vec3>(static_cast<std::size_t>(U.internal().size()), Uc));
     const auto& pl = host_.context().patches();
     for (std::size_t i = 0; i < pl.size(); ++i) {
         fv::PatchField<Vec3>& pf = U.patchField(static_cast<label>(i));
@@ -1438,7 +1525,7 @@ void Curle::compute() {
     std::vector<scalar> in(field_->internal().size()), bd(field_->boundary().size());
     for (std::size_t c = 0; c < in.size(); ++c) in[c] = value(geo.cellCentres[c]);
     for (std::size_t i = 0; i < bd.size(); ++i) bd[i] = value(geo.faceCentres[static_cast<std::size_t>(nInt) + i]);
-    field_->internal().assign(in);
+    field_->setInternal(in);
     field_->boundary().assign(bd);
 }
 
@@ -1509,7 +1596,7 @@ void Randomise::execute() {
             dims_ = dimensionsOf(field_);
             publish(*s_, &dims_);
         }
-        s_->internal().assign(c);
+        s_->setInternal(c);
         s_->boundary().assign(x->boundaryToHost());
     } else if (const fv::volVectorField* x = vectorField(field_)) {
         std::vector<Vec3> c = x->internalToHost();
@@ -1526,7 +1613,7 @@ void Randomise::execute() {
             dims_ = dimensionsOf(field_);
             publish(*v_, &dims_);
         }
-        v_->internal().assign(c);
+        v_->setInternal(c);
         v_->boundary().assign(x->boundaryToHost());
     } else {
         host_.log() << "--> FOAM Warning :     functionObjects::randomise " << name_ << " failed to execute.\n";
@@ -1548,9 +1635,22 @@ namespace vela::functionObjects {
 
 // ============================================================== columnAverage
 
+namespace {
+
+// Decomposed runs: the element-wise sum over the processors (in double
+// precision, every processor's vector the same length). Collective.
+std::vector<double> sumOverProcessors(const std::vector<double>& v) {
+    if (parallel::nRanks() == 1) return v;
+    const std::vector<double> all = parallel::allGathervOf(v);
+    std::vector<double> out(v.size(), 0.0);
+    for (std::size_t i = 0; i < all.size(); ++i) out[i % v.size()] += all[i];
+    return out;
+}
+
+}  // namespace
+
 ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": columnAverage in parallel runs");
     const std::vector<label> ids = selectPatches(dict.get<std::vector<std::string>>("patches"));
     const PolyMesh& mesh = host.polyMesh();
     const auto& pl = host.context().patches();
@@ -1568,36 +1668,91 @@ ColumnAverage::ColumnAverage(Host& host, std::string name, const io::Dictionary&
     const auto notLayered = [&]() {
         io::refuse("functionObjects", dict.path() + ": columnAverage on a mesh that is not layered from the patches");
     };
-    label k = 0;
+    // Decomposed runs: the columns are numbered over the processors in rank
+    // order, and a column that reaches a processor patch goes on from the
+    // same face on the neighbour processor (the patch pair lists its faces
+    // in the same order), as OpenFOAM v1912's decomposed run.
+    const std::vector<parallel::ProcessorPatch> procs =
+        parallel::nRanks() > 1 ? parallel::processorPatches(mesh, host.caseRef().meshExtras())
+                               : std::vector<parallel::ProcessorPatch>{};
+    std::vector<label> procOfFace(sz(mesh.nFaces()), -1);
+    for (std::size_t q = 0; q < procs.size(); ++q)
+        for (label i = 0; i < procs[q].size; ++i) procOfFace[sz(procs[q].start + i)] = static_cast<label>(q);
+    struct Walk {
+        long long column, face, cell;  // column; entry face and its cell here (or, sent, the patch face index)
+        long long proc, from;          // destination and sending processors when sent
+    };
+    std::vector<Walk> active;
     for (label id : ids) {
         const Patch* pp = nullptr;
         for (const Patch& q : mesh.patches)
             if (q.name == pl[sz(id)].name) pp = &q;
         if (!pp) continue;
-        for (label i = 0; i < pp->size; ++i, ++k) {
-            label f = pp->start + i;
-            label c = mesh.owner[sz(f)];
-            for (;;) {
-                if (column_[sz(c)] >= 0) notLayered();
-                column_[sz(c)] = k;
-                label opp = -1;
-                for (label g : cellFaces[sz(c)]) {
-                    if (g == f || shares(f, g)) continue;
-                    if (opp >= 0) notLayered();
-                    opp = g;
-                }
-                if (opp < 0) notLayered();
-                if (opp >= mesh.nInternalFaces()) break;
-                c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
-                f = opp;
-            }
+        for (label i = 0; i < pp->size; ++i)
+            active.push_back({0, pp->start + i, mesh.owner[sz(pp->start + i)], -1, -1});
+    }
+    label nColumns = static_cast<label>(active.size());
+    label first = 0;
+    if (parallel::nRanks() > 1) {
+        const std::vector<long long> n = parallel::allGather(static_cast<long long>(nColumns));
+        nColumns = 0;
+        for (std::size_t r = 0; r < n.size(); ++r) {
+            if (static_cast<int>(r) < parallel::myRank()) first += static_cast<label>(n[r]);
+            nColumns += static_cast<label>(n[r]);
         }
     }
-    count_.assign(sz(std::max<label>(k, 1)), 0.0);
+    for (std::size_t i = 0; i < active.size(); ++i) active[i].column = first + static_cast<long long>(i);
+    // Walks to the face opposite the one entered by until a boundary;
+    // returns false when the walk is to be sent on.
+    const auto walk = [&](Walk& w) {
+        label f = static_cast<label>(w.face), c = static_cast<label>(w.cell);
+        for (;;) {
+            if (column_[sz(c)] >= 0) notLayered();
+            column_[sz(c)] = static_cast<label>(w.column);
+            label opp = -1;
+            for (label g : cellFaces[sz(c)]) {
+                if (g == f || shares(f, g)) continue;
+                if (opp >= 0) notLayered();
+                opp = g;
+            }
+            if (opp < 0) notLayered();
+            if (opp >= mesh.nInternalFaces()) {
+                const label q = procOfFace[sz(opp)];
+                if (q < 0) return true;
+                if (mesh.patches[sz(procs[sz(q)].patchi)].type != "processor") notLayered();
+                w.proc = procs[sz(q)].neighbProcNo;
+                w.from = parallel::myRank();
+                w.face = opp - procs[sz(q)].start;
+                return false;
+            }
+            c = mesh.owner[sz(opp)] == c ? mesh.neighbour[sz(opp)] : mesh.owner[sz(opp)];
+            f = opp;
+        }
+    };
+    for (;;) {
+        std::vector<Walk> sent;
+        for (Walk& w : active)
+            if (!walk(w)) sent.push_back(w);
+        if (parallel::nRanks() == 1 || !parallel::any(!sent.empty())) break;
+        const std::vector<Walk> all = parallel::allGathervOf(sent);
+        active.clear();
+        for (Walk w : all) {
+            if (w.proc != parallel::myRank()) continue;
+            const auto q = std::find_if(procs.begin(), procs.end(), [&](const parallel::ProcessorPatch& pp) {
+                return pp.neighbProcNo == w.from && mesh.patches[sz(pp.patchi)].type == "processor";
+            });
+            if (q == procs.end()) notLayered();
+            w.face = q->start + static_cast<label>(w.face);
+            w.cell = mesh.owner[sz(static_cast<label>(w.face))];
+            active.push_back(w);
+        }
+    }
+    count_.assign(sz(std::max<label>(nColumns, 1)), 0.0);
     for (label& c : column_) {
         if (c < 0) c = 0;
         count_[sz(c)] += 1;
     }
+    count_ = sumOverProcessors(count_);
     for (const std::string& f : dict.get<std::vector<std::string>>("fields")) {
         Item it;
         it.field = f;
@@ -1621,7 +1776,15 @@ void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, co
     };
     constexpr int nc = std::is_same_v<T, Vec3> ? 3 : 1;
     for (std::size_t c = 0; c < x.size(); ++c)
-        for (int d = 0; d < nc; ++d) sum[static_cast<std::size_t>(column_[c])][static_cast<std::size_t>(d)] += comp(x[c], d);
+        for (int d = 0; d < nc; ++d)
+            sum[static_cast<std::size_t>(column_[c])][static_cast<std::size_t>(d)] += comp(x[c], d);
+    if (parallel::nRanks() > 1) {
+        std::vector<double> flat;
+        for (const auto& v : sum) flat.insert(flat.end(), v.begin(), v.end());
+        flat = sumOverProcessors(flat);
+        for (std::size_t k = 0; k < sum.size(); ++k)
+            for (std::size_t d = 0; d < 3; ++d) sum[k][d] = flat[3 * k + d];
+    }
     std::vector<T> y(x.size());
     for (std::size_t c = 0; c < x.size(); ++c) {
         const std::size_t k = static_cast<std::size_t>(column_[c]);
@@ -1632,12 +1795,13 @@ void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, co
             y[c] = static_cast<scalar>(sum[k][0] / count_[k]);
         }
     }
-    // zeroGradient patches follow the new cell values.
+    // zeroGradient (and kqRWallFunction) patches follow the new cell values.
     const PolyMesh& mesh = host_.polyMesh();
     const auto& pl = host_.context().patches();
     const label nInt = host_.context().nInternalFaces();
     for (std::size_t i = 0; i < pl.size() && i < original.patches.size(); ++i) {
-        if (original.patches[i].type != "zeroGradient") continue;
+        const std::string& type = original.patches[i].type;
+        if (type != "zeroGradient" && type != "kqRWallFunction") continue;
         for (const Patch& q : mesh.patches) {
             if (q.name != pl[i].name) continue;
             for (label j = 0; j < q.size && j < pl[i].size; ++j)
@@ -1645,7 +1809,7 @@ void ColumnAverage::average(const fv::VolField<T>& src, fv::VolField<T>& out, co
                     y[static_cast<std::size_t>(mesh.owner[static_cast<std::size_t>(q.start + j)])];
         }
     }
-    out.internal().assign(y);
+    out.setInternal(y);
     out.boundary().assign(b);
 }
 
@@ -1679,4 +1843,3 @@ void ColumnAverage::write() {
 }
 
 }  // namespace vela::functionObjects
-
