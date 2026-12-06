@@ -512,6 +512,8 @@ protected:
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;
     bool ddtCorrGhostMaskSet_ = false;
+    Array<scalar> ddtCorrBoundaryMask() const;
+    void ensureDdtCorrGhostMask();
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 

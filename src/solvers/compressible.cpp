@@ -247,6 +247,13 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     updateK();
     if (transient_) {
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
+        // createDpdt.H: read when present (written with the fields, so a
+        // restart continues with the previous step's dp/dt).
+        if (thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+            const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
+            dpdt_->internal().assign(r.internalToHost());
+            dpdt_->boundary().assign(r.boundaryToHost());
+        }
         // createDpdt.H takes fvc::ddt(p), which creates p's old level (the
         // buoyant solvers do it once p has its reference level).
         if (!buoyant_) p0_.ensure0(p_->internal(), p_->boundary());
@@ -1575,13 +1582,23 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
+    // fvcDdtPhiCoeff: computed on every face except those of patches where
+    // U fixes its value and cyclicAMI faces.
+    const Array<scalar> fixMask = ddtCorrBoundaryMask();
+    const scalar* fm = fixMask.data();
+    ensureDdtCorrGhostMask();
+    const scalar* gmask = ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
+    const label nPolyIn = mesh_->nPolyInternalFaces();
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) return;
             const Vec3 Sf = mv.Sf[f];
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
-            const scalar coeff =
-                f < nInt ? scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1)) : scalar(0);
+            scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
+            if (f >= nInt)
+                coeff *= fm[f - nInt];
+            else if (gmask && f >= nPolyIn)
+                coeff *= gmask[f - nPolyIn];
             scalar corr;
             if (cnPhi)
                 corr = coeff * ((a0 * p0[f] + ocf * cnPhi[f]) - dot(Sf, xf[f]));
@@ -2077,6 +2094,7 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
+    if (dpdt_ && thermo_->dpdt()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     addWriteData(data);
