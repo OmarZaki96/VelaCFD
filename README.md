@@ -60,6 +60,8 @@ executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
 for supported settings and validation results, and
 [docs/function-objects.md](docs/function-objects.md) for the run-time
 post-processing (forces, force coefficients, y+, wall shear stress, ...).
+`vela setFields` sets initial fields from `system/setFieldsDict` without
+OpenFOAM installed ([docs/utilities.md](docs/utilities.md)).
 
 ## Building
 
