@@ -12,6 +12,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaInter` | `interFoam` | two-phase VOF (MULES) on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md) | `PIMPLE` |
 | `vela` | `reactingFoam` | multi-species compressible flow with finite-rate chemistry (janaf/sutherland mixtures, Arrhenius / third-body / fall-off reactions, EulerImplicit and ODE solvers), PIMPLE; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `rhoReactingFoam` | reactingFoam with `heRhoThermo` and rhoPimpleFoam's pressure corrector; see [combustion.md](combustion.md) | `PIMPLE` |
+| `vela` | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (`heheuPsiThermo`); see [premixed.md](premixed.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
@@ -73,7 +74,7 @@ and after the first iteration:
 | Kind | Meaning |
 |---|---|
 | `ignored` | read, but has no effect in VelaCFD (function object types not implemented yet, `libs`, GAMG `mergeLevels`, ...) |
-| `approximated` | applied with a documented deviation (`pointLinear` gradients as `linear`, `limitedLinear01` without the [0,1] bound, PPCG as PCG, GAMG agglomeration, ...) |
+| `approximated` | applied with a documented deviation (`pointLinear` gradients as `linear`, PPCG as PCG, GAMG agglomeration, ...) |
 | `defaulted` | absent, so the default was used (listed with `-notices all`) |
 | `unread` | present in a case file but never looked at by any code: usually a misspelt keyword or an option VelaCFD does not know. A misspelling of a keyword that was then defaulted gets a "did you mean" hint |
 
