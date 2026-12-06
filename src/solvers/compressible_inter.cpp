@@ -184,7 +184,7 @@ void CompressibleInterSolver::initCompressibleFields() {
     {
         scalar s[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; }), static_cast<scalar>(nc)};
         parallel::sum(s, 2);
-        deltaN_ = scalar(1e-8) / std::cbrt(s[0] / s[1]);
+        deltaN_ = startValue("deltaN", scalar(1e-8) / std::cbrt(s[0] / s[1]));
     }
     K_ = std::make_unique<fv::volScalarField>(calculated(ctx, "interfaceProperties:K"));
     nHatf_ = std::make_unique<fv::surfaceScalarField>(ctx, "nHatf", scalar(0));
@@ -627,8 +627,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
                     si[c] = maxS(pi[c] + r * gi[c], pMin);
                     pi[c] = si[c] - r * gi[c];
                 });
-            const Array<scalar> assign = assignableFaces(p);
-            const scalar* am = assign.data();
+            if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);  // the patch types stay
+            const scalar* am = pAssignable_.data();
             parallel_for(
                 nb, VELA_LAMBDA(label b) {
                     const scalar r = a1b[b] * r1b[b] + a2b[b] * r2b[b];
@@ -709,8 +709,8 @@ void CompressibleInterSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Pr
         const scalar* gi = gh_->internal().data();
         const scalar* gb = gh_->boundary().data();
         parallel_for(nc, VELA_LAMBDA(label c) { pi[c] = si[c] - ri[c] * gi[c]; });
-        const Array<scalar> assign = assignableFaces(p);
-        const scalar* am = assign.data();
+        if (pAssignable_.empty()) pAssignable_ = assignableFaces(p);
+        const scalar* am = pAssignable_.data();
         parallel_for(
             nb, VELA_LAMBDA(label b) {
                 if (am[b] != 0) pb[b] = sb[b] - rb[b] * gb[b];

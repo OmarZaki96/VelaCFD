@@ -99,6 +99,11 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     d.readIfPresent("periodicPatch", c.periodicPatch);
+    d.readIfPresent("matchTolerance", c.matchTolerance);
+    label v = 0;
+    if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
+    if (d.readIfPresent("nSectors", v)) c.nSectors = static_cast<int>(v);
+    if (d.readIfPresent("maxIter", v)) c.maxIter = static_cast<int>(v);
 }
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
@@ -187,10 +192,12 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         if (patches) {
             Patch p;
             p.name = name;
-            p.type = info.type;
+            // cyclicSlip differs from cyclic only for point motion (slip
+            // of the points); its fields are cyclic (cyclicSlipFvPatch).
+            p.type = info.type == "cyclicSlip" ? "cyclic" : info.type;
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
-            if (info.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
+            if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
             if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
@@ -202,21 +209,28 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
     return infos;
 }
 
+std::vector<Vec3> readPoints(const std::string& path, bool* binary) {
+    FileHeader h;
+    Lexer lx = openListFile(path, h);
+    const std::vector<double> xyz = lx.readScalarList(3);
+    const std::size_t n = xyz.size() / 3;
+    std::vector<Vec3> points(n);
+    for (std::size_t i = 0; i < n; ++i)
+        points[i] = Vec3(static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
+                         static_cast<scalar>(xyz[3 * i + 2]));
+    if (binary) *binary = h.stream.binary;
+    return points;
+}
+
 PolyMesh readPolyMesh(const std::string& dir, MeshExtras* extras, bool validate) {
     const fs::path base(dir);
     PolyMesh mesh;
 
     // points
     {
-        FileHeader h;
-        Lexer lx = openListFile((base / "points").string(), h);
-        const std::vector<double> xyz = lx.readScalarList(3);
-        const std::size_t n = xyz.size() / 3;
-        mesh.points.resize(n);
-        for (std::size_t i = 0; i < n; ++i)
-            mesh.points[i] = Vec3(static_cast<scalar>(xyz[3 * i]), static_cast<scalar>(xyz[3 * i + 1]),
-                                  static_cast<scalar>(xyz[3 * i + 2]));
-        if (extras) extras->binary = h.stream.binary;
+        bool binary = false;
+        mesh.points = readPoints((base / "points").string(), &binary);
+        if (extras) extras->binary = binary;
     }
 
     // faces

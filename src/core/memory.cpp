@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "vela/core/exec.hpp"
+#include "vela/core/host_parallel.hpp"
 #if defined(VELA_ENABLE_CUDA)
 #include "vela/core/cuda_check.hpp"
 #endif
@@ -175,20 +176,21 @@ void* allocateImpl(std::size_t bytes) {
     // 256-byte alignment matches cudaMalloc and keeps vector loads aligned.
     const std::size_t rounded = (bytes + 255) / 256 * 256;
     const bool cached = vela::detail::autoGraphEnabled();
+    // Debugging aid: VELA_POISON_ALLOC=1 fills new and reused memory with
+    // all-ones bytes (NaN as floating point), so reads of unset values show up.
+    static const bool poison = std::getenv("VELA_POISON_ALLOC") != nullptr;
     if (cached) {
         auto& list = cpuCache().free[rounded];
         if (!list.empty()) {
             void* p = list.back();
             list.pop_back();
+            if (poison) std::memset(p, 0xff, rounded);
             return p;
         }
     }
     void* p = std::aligned_alloc(256, rounded);
     if (!p) throw std::bad_alloc();
     if (cached) cpuCache().sizeOf[p] = rounded;
-    // Debugging aid: VELA_POISON_ALLOC=1 fills new memory with all-ones
-    // bytes (NaN as floating point), so reads of unset values show up.
-    static const bool poison = std::getenv("VELA_POISON_ALLOC") != nullptr;
     if (poison) std::memset(p, 0xff, rounded);
     return p;
 #endif
@@ -356,6 +358,7 @@ void deallocatePinned(void* ptr) noexcept {
 }
 
 void shareHostThreads(int processesOnNode) {
+    setHostProcessesOnNode(processesOnNode);
 #if defined(_OPENMP)
     if (processesOnNode <= 1 || std::getenv("OMP_NUM_THREADS")) return;
     omp_set_num_threads(std::max(1, omp_get_num_procs() / processesOnNode));

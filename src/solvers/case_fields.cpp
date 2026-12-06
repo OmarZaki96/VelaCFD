@@ -230,6 +230,29 @@ fv::surfaceScalarField makeSurfaceField(const fv::FvContext& ctx, const io::Fiel
     return phi;
 }
 
+std::vector<Vec3> readSurfaceVectorValues(const fv::FvContext& ctx, const io::FieldData& data) {
+    if (data.nComponents != 3) throw std::runtime_error("field " + data.name + ": expected a vector face field");
+    const auto vec = [](const std::vector<double>& d, std::size_t k) {
+        return Vec3{static_cast<scalar>(d[3 * k]), static_cast<scalar>(d[3 * k + 1]),
+                    static_cast<scalar>(d[3 * k + 2])};
+    };
+    const label nInt = ctx.mesh().nPolyInternalFaces();
+    std::vector<Vec3> v(static_cast<std::size_t>(ctx.nFaces()), Vec3{});
+    const auto in = data.internalValues(static_cast<std::size_t>(nInt));
+    for (label f = 0; f < nInt; ++f) v[f] = vec(in, static_cast<std::size_t>(f));
+    const auto& patches = ctx.patches();
+    for (std::size_t i = 0; i < patches.size() && i < data.patches.size(); ++i) {
+        if (patches[i].type == "empty") continue;
+        const auto pv = data.patchValues(i, static_cast<std::size_t>(patches[i].size));
+        const label pi = static_cast<label>(i);
+        for (std::size_t k = 0; k < pv.size() / 3; ++k) {
+            v[patches[i].start + k] = vec(pv, k);
+            if (ctx.coupledPatch(pi)) v[ctx.mesh().coupledFace(pi, static_cast<label>(k))] = vec(pv, k);
+        }
+    }
+    return v;
+}
+
 template <class T>
 io::FieldData surfaceFieldData(const fv::FvContext& ctx, const std::string& name, const std::vector<T>& v,
                                const io::DimensionSet& dims) {

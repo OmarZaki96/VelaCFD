@@ -127,6 +127,17 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   solved over all processes with PCG (PBiCGStab for asymmetric matrices) to
   a relative tolerance of 0.01. The distributed levels are not fused into
   one kernel and are not recorded as CUDA graphs.
+- Small systems are not solved distributed: a linear system of at most
+  100000 cells over all processes (`VELA_GATHER_SOLVE_CELLS`, 0 never
+  gathers; GPU runs only, unless set, since CPU processes share the cores) is gathered onto every process (coefficients and right-hand
+  side, one gather each per solve, on the device with NCCL) and solved
+  there with the serial solver, fused and recorded as CUDA graphs, every
+  process repeating the same work; each process then keeps its own cells
+  of the solution. A distributed solve exchanges halo values and reduces
+  over the processes several times per iteration, which on small systems
+  costs more than the computation it shares out. The gathered matrix
+  numbers the cells process by process, so iteration counts can differ
+  slightly from a serial run's.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
@@ -172,7 +183,16 @@ cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
 three interFoam cases: damBreak cut through the water column and the
 interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
 functions) on 4, and capillaryRise with its contact-angle walls and
-interface split over 4. Results agree
+interface split over 4, and three moving meshes: mixerVesselAMI2D
+(solidBody) with its sliding cyclicAMI on one processor (2) and split
+between processors (4), movingCone translated as a whole (solidBody,
+wedge, 2 and 3), and the deforming channel (displacementLaplacian, 2 and
+4: the points on processor patches are interpolated from the cells of
+every processor that holds them; also with the inverseDistance and
+inverseVolume diffusivities on 4, inverseDistance against OpenFOAM's
+serial run), and the periodic channel with its cyclic split between
+processors (3), meeting the processor faces (2), and both (6).
+Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon
 and SST wall functions, split cyclics, the AMI pipe split along its axis)
@@ -180,7 +200,11 @@ the reference is OpenFOAM's serial run; the SST AMI pipe is compared with
 VelaCFD's serial run, since its wall distance next to an AMI deliberately
 differs from OpenFOAM's (docs/solvers.md), and so is the SST rotational
 pipe, which amplifies round-off so strongly that the two serial runs end
-1e-6 apart after agreeing to round-off in the first iteration.
+1e-6 apart after agreeing to round-off in the first iteration. The mixer
+matches OpenFOAM's decomposed run to 1e-11, but no serial run: its walls
+leave p without a fixed level, pRefCell 0 is a different cell on processor
+0, and on a moving mesh the reference cell is not a mere constant
+(OpenFOAM's decomposed run differs from its serial one by 1e-3 in U).
 Each case has a must-fail control (nu changed by 0.1%), and a determinism
 gate requires identical bytes from two decomposed runs (and different bytes
 after a one-ULP change of nu).

@@ -50,14 +50,14 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | Entry | Supported |
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
-| `mixture` | `pureMixture` |
+| `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
-| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `highCpCoeffs`, `lowCpCoeffs`) |
 | `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (JANAF, polynomial or tabulated properties, liquidProperties,
+Anything else (polynomial or tabulated properties, liquidProperties,
 other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton
@@ -114,14 +114,39 @@ of each cell from `maxCo` (and, transonic, the psi flux), limited by
 read on a restart. Not yet with decomposed runs or coupled (cyclic, AMI)
 patches.
 
+### Moving meshes
+
+rhoPimpleFoam cases with a `dynamicMotionSolverFvMesh` (solidBody or
+the Laplacian motion solvers, as pimpleFoam;
+see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
+
+- the face momentum `rhoUf` (read from the start time if present, else
+  `interpolate(rho*U)`) replaces the old flux in `ddtCorr` (`Sf & rhoUf.oldTime()`
+  with the moved face areas) and is corrected after each pressure
+  corrector (`fvc::correctRhoUf`); it is written with `meshPhi`;
+- with `correctPhi` (the default) the mass flux after the move is
+  `Sf & rhoUf`, corrected by `ddt(psi, pcorr) + div(phi) - laplacian(1, pcorr)
+  = divrhoU`, where `divrhoU` is the divergence of the absolute flux on the
+  mesh before the move, then made relative (`phi -= interpolate(rho)*meshPhi`);
+- the old values of `ddt(rho)`, `ddt(rho,U)`, `ddt(rho,he)`, `ddt(rho,K)` and
+  `ddt(p)` fill the old cell volumes; `div(phiv,p)` (internal energy) uses
+  the absolute volume flux, and `dpdt` (enthalpy) subtracts
+  `div(meshPhi,p)`;
+- the turbulence models' `divU` uses the absolute volume flux, and the
+  wall distances follow the mesh; `moveMeshOuterCorrectors` and
+  `checkMeshCourantNo` are read.
+
 ## Not yet supported
 
 Refused by name until implemented: local time stepping in decomposed runs
-or with coupled patches (`localEulerCoupled`).
+or with coupled patches (`localEulerCoupled`). On moving meshes: other
+than Euler time schemes, local time stepping, the transonic pressure
+equation, MRF zones and `compressible::alphatJayatillekeWallFunction`;
+rhoSimpleFoam and the buoyant solvers refuse moving meshes.
 
 ## Validation
 
-`tests/compressible/openfoam_validation.sh` runs 38 cases with OpenFOAM
+`tests/compressible/openfoam_validation.sh` runs 45 cases with OpenFOAM
 v1912 and with `vela -strict` and compares U, p, T, rho and phi (maximum
 difference at most 1e-6 of the largest value; in practice about 1e-8;
 the turbulent cases also compare the model's fields, nut and alphat):
@@ -150,6 +175,11 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityKOmega, -KOmegaSSTSAS, -KOmegaSSTLM, -SpalartAllmaras | rhoPimpleFoam | the other RAS models |
 | cavitySmagorinsky, -WALE, -kEqn | rhoPimpleFoam | LES, cubeRootVol delta |
 | cavity{SpalartAllmaras,kOmegaSST}{DES,DDES,IDDES} | rhoPimpleFoam | DES variants (IDDESDelta for IDDES) |
+| cavityStretched | rhoPimpleFoam | moving mesh: displacementLaplacian, the right wall recedes (the gas expands), movingWallVelocity, h with dpdt; also meshPhi and rhoUf (~2e-9) |
+| cavityEStretched, -Outer | rhoPimpleFoam | the same with e, 3 outer correctors, SIMPLEC; -Outer moves at every outer corrector (~1e-6: round-off is amplified, a 1e-10 change of mu moves the result as much) |
+| cavityStretchedNoCorrectPhi | rhoPimpleFoam | `correctPhi no` |
+| cavityKOmegaSSTStretched | rhoPimpleFoam | k-omega SST on the deforming mesh (upwind k and omega: their uniform start gives round-off gradients that switch TVD limiters) |
+| cavityRotating | rhoPimpleFoam | solidBody rotatingMotion of the whole cavity (PBiCGStab for U and h) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output

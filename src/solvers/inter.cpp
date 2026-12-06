@@ -8,7 +8,6 @@
 
 #include <cmath>
 #include <optional>
-#include <cstdio>
 #include <ostream>
 #include <stdexcept>
 
@@ -110,7 +109,12 @@ VELA_HD inline Tensor muDev2T(scalar mu, const Tensor& g) {
 // ============================================================== set-up
 
 InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", Setup{"p_rgh", true}) {
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [] {
+          Setup s{"p_rgh", true};
+          s.movingMesh = true;
+          s.refiningMesh = true;
+          return s;
+      }()) {
     checkSupport();
     readProperties();
     initFields();
@@ -123,7 +127,35 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
         log_ << "Using LTS\n";
     }
     createTurbulence();
-    correctPhiInitial();
+    // initCorrectPhi.H, at the start of the run only (not in a solver
+    // rebuilt on a refined mesh).
+    if (!io::caseOverlay()) correctPhiInitial();
+    if (meshDynamic()) {
+        // createUfIfPresent.H after initCorrectPhi.H; with correctPhi the
+        // stored rAU (1 until the first pressure corrector).
+        setupMeshMotion();
+        if (lts_) io::refuse("dynamicMesh", "local time stepping on a moving mesh is not supported yet");
+        for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)"}) {
+            if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler) {
+                io::refuse("dynamicMesh", std::string("ddtSchemes ") + term +
+                                              ": only Euler is supported on a moving mesh so far");
+            }
+        }
+        const io::Dictionary* pd = case_.fvSolution().findDict(algorithm_);
+        if (!pd || pd->getOrDefault<bool>("correctPhi", true)) {
+            if (case_.hasField("rAU", startTimeName_)) {
+                // A restart, or a solver rebuilt on a refined mesh.
+                motionRAU_ = std::make_unique<fv::volScalarField>(
+                    makeVolField<scalar>(*ctx_, case_.readField("rAU", startTimeName_)));
+            } else {
+                motionRAU_ = std::make_unique<fv::volScalarField>(*ctx_, "rAU", scalar(1), "calculated");
+            }
+        } else if (!meshMoving()) {
+            // The interface normals of the refined mesh come from the
+            // mixture update that follows CorrectPhi.
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with correctPhi off is not supported yet");
+        }
+    }
     reportNotices(false);
     mem::synchronize();
     resetProfileMark();
@@ -131,8 +163,12 @@ InterSolver::InterSolver(const std::string& caseDir, std::ostream& log)
     setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
 }
 
-InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup)
-    : IncompressibleSolver(caseDir, log, "PIMPLE", Setup{"p_rgh", true, true}) {
+InterSolver::InterSolver(const std::string& caseDir, std::ostream& log, DeferSetup d)
+    : IncompressibleSolver(caseDir, log, "PIMPLE", [&] {
+          Setup s{"p_rgh", true, d.compressible};
+          s.pressureReference = d.pressureReference;
+          return s;
+      }()) {
     checkSupport();
 }
 
@@ -272,7 +308,7 @@ void InterSolver::initFields() {
     {
         scalar s[2] = {parallel_sum<scalar>(nc, VELA_LAMBDA(label c) { return v.m.V[c]; }), static_cast<scalar>(nc)};
         parallel::sum(s, 2);
-        deltaN_ = scalar(1e-8) / std::cbrt(s[0] / s[1]);
+        deltaN_ = startValue("deltaN", scalar(1e-8) / std::cbrt(s[0] / s[1]));
     }
 
     rho_ = std::make_unique<fv::volScalarField>(calcField(ctx, "rho"));
@@ -349,8 +385,10 @@ void InterSolver::extraWriteData(std::vector<io::FieldData>& data) const {
     io::FieldData ap = toFieldData(*alphaPhi10_, dimensions(0, 3, -1));
     ap.name = "alphaPhi0." + phase1_;
     data.push_back(std::move(ap));
+    // initCorrectPhi.H: rAU is written (and read on a restart, or after a
+    // refinement, mapped).
+    if (motionRAU_) data.push_back(toFieldData(*motionRAU_, dimensions(-1, 3, 1), "calculated"));
 }
-
 
 // ============================================================== mixture
 
@@ -559,7 +597,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     // Interface compression coefficient phic = cAlpha |phi/|Sf|| (+ the
     // optional isotropic and shear parts), zero on boundary faces.
     fv::surfaceScalarField phic(ctx, "phic", scalar(0));
-    {
+    if (!driftPhir_ && !noRelativeFlux_) {
         scalar* pc = phic.values().data();
         const scalar* ph = phi.values().data();
         const scalar cA = cAlpha_;
@@ -650,7 +688,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                     const scalar r = rdc ? rdc[c] : rDt;
                     const scalar V = v.m.V[c];
                     D[c] += r * V;
-                    S[c] += r * a0[c] * V;
+                    S[c] += r * a0[c] * v.m.V0[c];  // V0 is V on a static mesh
                     if (sp) {
                         D[c] -= (sp[c] + du[c]) * V;
                         S[c] += V * su[c];
@@ -665,7 +703,8 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
         if (alphaApplyPrevCorr_ && hasAlphaPhiCorr0_) {
             log_ << "Applying the previous iteration compression flux\n";
             log_ << "MULES: Correcting " << aName << "\n";
-            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, 1, 0, mulesControls_, alphaRDeltaT());
+            fv::mules::correct(alpha1, rDt, *alphaPhi10_, *alphaPhiCorr0_, alphaMax_, 0, mulesControls_,
+                               alphaRDeltaT());
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c0 = alphaPhiCorr0_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { ap[f] += c0[f]; });
@@ -682,7 +721,7 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     }
 
     const fv::DivScheme alphaScheme = schemes_.div("div(phi,alpha)");
-    const fv::DivScheme alpharScheme = schemes_.div("div(phirb,alpha)");
+    const fv::DivScheme alpharScheme = noRelativeFlux_ ? fv::DivScheme{} : schemes_.div("div(phirb,alpha)");
     const fv::GradScheme gradA1 = schemes_.grad("grad(" + aName + ")");
     const fv::GradScheme gradA2 = schemes_.grad("grad(" + alpha2_->name() + ")");
     // interPhaseChangeFoam's alpha10 / alpha100 (alpha1 before this and
@@ -692,23 +731,27 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
     for (label aCorr = 0; aCorr < nAlphaCorr_; ++aCorr) {
         const bool src = alphaSources(phiCN, Sp, Su, divU);
         // phir = phic nHatf; alphaPhiUn = flux(phi, alpha1) +
-        // flux(-flux(-phir, alpha2), alpha1).
+        // flux(-flux(-phir, alpha2), alpha1). driftFluxFoam:
+        // flux(phi, alpha1) + flux(phir, alpha1) with phir = flux(Udm).
         fv::surfaceScalarField mphir(ctx, "-phir");
-        {
+        if (!driftPhir_ && !noRelativeFlux_) {
             scalar* m = mphir.values().data();
             const scalar* pc = phic.values().data();
             const scalar* nh = nHatf_->values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = -(pc[f] * nh[f]); });
         }
-        const auto a2f = fv::fvc::interpolate(mphir, *alpha2_, alpharScheme.interp, gradA2);
-        fv::surfaceScalarField mflux2(ctx, "-flux(-phir,alpha2)");
-        {
+        fv::surfaceScalarField mflux2(ctx, "-flux(-phir,alpha2)", scalar(0));
+        if (driftPhir_) {
+            mflux2.values() = driftPhir_->values().clone();
+        } else if (!noRelativeFlux_) {
+            const auto a2f = fv::fvc::interpolate(mphir, *alpha2_, alpharScheme.interp, gradA2);
             scalar* m = mflux2.values().data();
             const scalar* p = mphir.values().data();
             const scalar* a = a2f.values().data();
             parallel_for(nf, VELA_LAMBDA(label f) { m[f] = v.active(f) != 0 ? -(p[f] * a[f]) : scalar(0); });
         }
-        const auto a1r = fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1);
+        std::optional<fv::surfaceScalarField> a1r;
+        if (!noRelativeFlux_) a1r.emplace(fv::fvc::interpolate(mflux2, alpha1, alpharScheme.interp, gradA1));
         std::unique_ptr<fv::volScalarField> alphaCN;
         if (oc > 0) {
             // cnCoeff alpha1 + (1 - cnCoeff) alpha1.oldTime()
@@ -731,9 +774,11 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
             const scalar* ph = phiCN.values().data();
             const scalar* af = a1f.values().data();
             const scalar* m2 = mflux2.values().data();
-            const scalar* ar = a1r.values().data();
+            const scalar* ar = a1r ? a1r->values().data() : nullptr;
             parallel_for(
-                nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? ph[f] * af[f] + m2[f] * ar[f] : scalar(0); });
+                nf, VELA_LAMBDA(label f) {
+                    o[f] = v.active(f) != 0 ? ph[f] * af[f] + (ar ? m2[f] * ar[f] : scalar(0)) : scalar(0);
+                });
         }
 
         if (MULESCorr_) {
@@ -762,10 +807,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = -sp[c] * ai[c]; });
                 }
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_, alphaRDeltaT(), Sp.data(),
-                                   SuC.data());
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT(),
+                                   Sp.data(), SuC.data());
             } else {
-                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, 1, 0, mulesControls_, alphaRDeltaT());
+                fv::mules::correct(alpha1, rDt, alphaPhiUn, corr, alphaMax_, 0, mulesControls_, alphaRDeltaT());
             }
             scalar* ap = alphaPhi10_->values().data();
             const scalar* c = corr.values().data();
@@ -798,10 +843,10 @@ void InterSolver::alphaEqn(scalar dt, bool finalIter) {
                 } else {
                     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = su[c] + du[c] * minS(ai[c], scalar(1)); });
                 }
-                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, 1, 0, mulesControls_,
+                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, alphaMax_, 0, mulesControls_,
                                          alphaRDeltaT(), Sp.data(), SuE.data());
             } else {
-                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, 1, 0, mulesControls_,
+                fv::mules::explicitSolve(alpha1, alphaOld_, rDt, phiCN, *alphaPhi10_, alphaMax_, 0, mulesControls_,
                                          alphaRDeltaT());
             }
         }
@@ -975,13 +1020,14 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
                     const scalar V = v.m.V[c];
                     const scalar rd = rdc ? rdc[c] : rDt;
                     D[c] += rd * r[c] * V;
-                    S[c] += rd * r0[c] * u0[c] * V;
+                    S[c] += rd * r0[c] * u0[c] * v.m.V0[c];  // V0 is V on a static mesh
                     // - fvm::Sp(contErr, U)
                     if (msp) D[c] -= msp[c] * V;
                 });
         }
         // + MRF.DDt(rho, U)
         if (!mrf_->empty()) mrf_->addCoriolis(*rho_, *M);
+        addMomentumTerms(*M);
         // divDevRhoReff: - div((rho nuEff) dev2(T(grad(U)))) - laplacian(rho nuEff, U).
         const auto gradUp = fv::fvc::gradShared(U, gs);
         const fv::volTensorField& gradU = *gradUp;
@@ -1010,9 +1056,7 @@ std::unique_ptr<fv::fvVectorMatrix> InterSolver::assembleUEqn(bool finalIter) {
     return M;
 }
 
-
 // ============================================================== pressure
-
 
 void InterSolver::correctPhiInitial() {
     // CorrectPhi(U, phi, p_rgh, rAUf = 1, divU = 0): pcorr is fixed (zero)
@@ -1051,8 +1095,6 @@ void InterSolver::correctPhiInitial() {
     }
     continuityErrors();
 }
-
-
 
 // ============================================================== time loop
 
@@ -1238,12 +1280,34 @@ void InterSolver::step() {
     const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
     const bool frozenFlow = d->getOrDefault<bool>("frozenFlow", false);
     const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
+    // readDyMControls.H: correctPhi defaults to on for a moving mesh.
+    const bool correctPhi = meshDynamic() && d->getOrDefault<bool>("correctPhi", true);
+    const bool moveMeshOuter = meshMoving() && d->getOrDefault<bool>("moveMeshOuterCorrectors", false);
+    if (meshDynamic()) d->findEntry("checkMeshCourantNo");  // only prints the mesh Courant number
     PressureCorrectorOptions o;
     o.transient = true;
     o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
     for (label outer = 1; outer <= nOuter; ++outer) {
-        log_ << "PIMPLE: iteration " << outer << "\n";
+        // With refinement the first line comes before the mesh update (run).
+        if (outer > 1 || !refinement_) log_ << "PIMPLE: iteration " << outer << "\n";
         const bool final = outer == nOuter;
+        if (meshMoving() && (outer == 1 || moveMeshOuter)) {
+            // mesh.update(); gh and ghf on the moved mesh; with correctPhi
+            // the corrected flux of Uf made relative, then the mixture.
+            moveMesh(correctPhi, final);
+            makeGh(false);
+            if (correctPhi) correctMixture();
+            profileMark("mesh motion");
+        } else if (outer == 1 && topoChanged_) {
+            // The mesh was refined: gh and ghf of the new mesh; with
+            // correctPhi the flux of the mapped Uf, CorrectPhi, the mixture.
+            makeGh(false);
+            if (correctPhi) {
+                correctPhiTopoChange();
+                correctMixture();
+            }
+            profileMark("mesh motion");
+        }
         storePrevIter();
         solveAlpha(final);
         // interFoam corrects the mixture once more after the alpha
@@ -1265,18 +1329,35 @@ void InterSolver::step() {
             profileMark("turbulence");
         }
     }
+    topoChanged_ = false;
 }
 
 int InterSolver::run() {
     scalar mean = 0, co = 0;
-    if (!lts_) {
+    if (!lts_ && !resuming_) {
         courantNumber(mean, co);
         log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
-        setDeltaT(true, co, 0);
+        if (initialDeltaT_) setDeltaT(true, co, 0);
     }
-    log_ << "\nStarting time loop\n\n" << std::flush;
-    startFunctionObjects();
-    while (time_->running()) {
+    if (!resuming_) {
+        log_ << "\nStarting time loop\n\n" << std::flush;
+        startFunctionObjects();
+    }
+    while (resuming_ || time_->running()) {
+        if (resuming_) {
+            // A solver rebuilt on a refined mesh continues this time step.
+            resuming_ = false;
+            mem::orderFreeBlocks();
+            profileMark("other (logging, time control)");
+            step();
+            ++nIterations_;
+            if (time_->writeTime()) writeFields();
+            logExecutionTime();
+            executeFunctionObjects();
+            if (stopAfterFunctionObjects(false, [this] { writeFields(); })) break;
+            if (nIterations_ == 1) reportNotices(true);
+            continue;
+        }
         if (lts_) {
             setRDeltaT();
             time_->increment();
@@ -1308,6 +1389,10 @@ int InterSolver::run() {
         ctx_->registry().setTime(time_->value());
         ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
         log_ << "Time = " << time_->timeName() << "\n\n";
+        if (refinement_) {
+            log_ << "PIMPLE: iteration 1\n";
+            if (refineMesh()) return 0;  // rebuilt on the new mesh
+        }
         mem::orderFreeBlocks();  // same block addresses every step (automatic graphs)
         profileMark("other (logging, time control)");
         step();

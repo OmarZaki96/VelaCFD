@@ -348,7 +348,7 @@ std::vector<scalar> VanDriestDelta::compute(const fv::volVectorField& U, const f
     const std::vector<scalar> vb = nuField ? nuField->boundaryToHost() : std::vector<scalar>();
     std::vector<scalar> ystar(static_cast<std::size_t>(polyMesh_.nFaces() - nIn), 0);
     for (const Patch& p : polyMesh_.patches) {
-        if (p.type != "wall") continue;
+        if (!isWallPatchType(p.type)) continue;
         for (label i = 0; i < p.size; ++i) {
             const label f = p.start + i, b = f - nIn, c = polyMesh_.owner[f];
             const scalar nu = nuField ? vb[b] : nu0;
@@ -377,6 +377,7 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
                                    const std::string& model)
     : EddyViscosity(mc), model_(model) {
     const io::Dictionary& les = props.dict.subDict("LES");
+    les_ = les;
     Ce_ = coeff(props.coeffs, "Ce", Ce_);
     kMin_ = coeff(les, "kMin", kMin_);
     delta_.assign(lesDelta(mc, les, model));
@@ -387,6 +388,12 @@ LESEddyViscosity::LESEddyViscosity(const ModelContext& mc, const io::TurbulenceP
 }
 
 LESEddyViscosity::~LESEddyViscosity() = default;
+
+void LESEddyViscosity::meshMoved() {
+    EddyViscosity::meshMoved();
+    delta_.assign(lesDelta(mc_, les_, model_));
+    if (vanDriest_) vanDriest_ = std::make_unique<VanDriestDelta>(mc_, les_, model_);
+}
 
 void LESEddyViscosity::correctDelta() {
     if (vanDriest_ && svc_.timeIndex() % vanDriest_->calcInterval() == 0) {

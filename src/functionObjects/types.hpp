@@ -151,6 +151,7 @@ private:
     std::unique_ptr<fv::volScalarField> yPlus_;
     std::unique_ptr<fv::volVectorField> tau_;
     std::unique_ptr<fv::volScalarField> q_;  // wallHeatFlux
+    std::string qrName_ = "qr";
     bool headerWritten_ = false;
 };
 

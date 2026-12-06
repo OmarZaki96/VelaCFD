@@ -34,6 +34,8 @@ struct CellBoundary {
 class SimpleFilter {
 public:
     SimpleFilter(const fv::FvContext& ctx, const std::string& model);
+    // After the mesh moved: the face-area sums.
+    void meshMoved();
 
     template <class T>
     Array<T> operator()(const T* cells, const T* boundary) const;

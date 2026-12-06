@@ -44,12 +44,16 @@ endif()
 # ---------------------------------------------------------------------------
 set(VELA_HOST_SOURCES
   src/core/profile.cpp
+  src/core/host_parallel.cpp
   src/mesh/poly_mesh.cpp
   src/mesh/geometry.cpp
   src/mesh/box_mesh.cpp
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
+  src/mesh/hex_refinement.cpp
+  src/mesh/dynamic_refinement.cpp
+  src/mesh/cell_volume_weights.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -94,9 +98,11 @@ set(VELA_CUDA_SOURCES
   src/linalg/krylov.cpp
   src/linalg/preconditioners.cpp
   src/linalg/gamg.cpp
+  src/linalg/gathered.cpp
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
@@ -130,20 +136,30 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/srf.cpp
+  src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp
+  src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
   src/solvers/multiphase_inter.cpp
+  src/solvers/drift_flux.cpp
+  src/solvers/two_liquid_mixing.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
+  src/solvers/radiation.cpp
+  src/solvers/thermal_baffle.cpp
+  src/solvers/solid_displacement.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
+  src/solvers/reacting.cpp
+  src/thermo/chemistry.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -175,6 +191,9 @@ target_include_directories(vela PUBLIC ${PROJECT_SOURCE_DIR}/include)
 target_include_directories(vela PRIVATE ${PROJECT_SOURCE_DIR}/src/fv ${PROJECT_SOURCE_DIR}/src/fv/coded)
 # codedFixedValue loads the libraries it compiles.
 target_link_libraries(vela PUBLIC ${CMAKE_DL_LIBS})
+# std::thread (host-side mesh geometry on moving meshes).
+find_package(Threads REQUIRED)
+target_link_libraries(vela PUBLIC $<LINK_ONLY:Threads::Threads>)
 target_compile_features(vela PUBLIC cxx_std_17)
 
 set(_vela_warn_cxx -Wall -Wextra -Wpedantic)
