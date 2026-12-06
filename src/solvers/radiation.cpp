@@ -1045,10 +1045,13 @@ private:
         const double inv = 1.0 / det;
         const P tv{o[0] - t.a[0], o[1] - t.a[1], o[2] - t.a[2]};
         const double u = (tv[0] * p[0] + tv[1] * p[1] + tv[2] * p[2]) * inv;
-        if (u < 0 || u > 1) return -1;
+        // A little tolerance so that a ray through an edge shared by two
+        // triangles is not missed by both through round-off.
+        constexpr double eps = 1e-9;
+        if (u < -eps || u > 1 + eps) return -1;
         const P q{tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]};
         const double v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
-        if (v < 0 || u + v > 1) return -1;
+        if (v < -eps || u + v > 1 + eps) return -1;
         const double tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
         return tt >= 0 ? tt : -1;
     }

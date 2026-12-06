@@ -19,6 +19,7 @@
 #                     constant load
 #   saddle            a block whose top is one warped quad (how quads are
 #                     split into triangles decides its shadow)
+#   finSide           the fin lit from the side (rays through shared edges)
 #   finUncoupled      the fin with wallCoupled false: the absorbed light heats
 #                     the wall cells (Ru); 5 tight iterations, T/U/p_rgh too
 #
@@ -151,6 +152,15 @@ for n in fin saddle; do
 done
 blackWalls "$WORK/fin" ZMax
 rad sunDirection "(-1 0 -0.5)" "$WORK/fin"
+# The fin lit from the side: rays from the YMax wall cross the opposite
+# wall through edges shared by its triangles (missed by both without a
+# tolerance).
+c="$WORK/finSide"
+rm -rf "${c:?}" && cp -r "$WORK/fin" "$c"
+rad sunDirection "(-1 0.7 -1.5)" "$c"
+cases+=(finSide)
+app[finSide]=buoyantSimpleFoam
+times[finSide]=1
 # The fin with wallCoupled false: the sunlight absorbed by the walls heats
 # their cells (v1912's Ru), so T changes; tight solvers, 5 iterations,
 # the flow compared too.
