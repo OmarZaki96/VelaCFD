@@ -230,7 +230,7 @@ public:
     // refGradient), as OpenFOAM's mixed snGrad (an outlet's stored value
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
-        if (fromFile_ && fluxSeen_) return false;
+        if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
         // overset (zeroGradient): snGrad is zero even while the face value
         // is stale (interpolated cells updated after the last evaluation).
         if (kind_ == Kind::zeroGradient && type() == "overset") return false;
@@ -242,7 +242,7 @@ public:
     bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
     MixedEval<T> evalParams() const;
     // The batched evaluation (VolField::correctBoundaryConditions) ran.
-    void markEvaluated() const { fromFile_ = false; }
+    void markEvaluated() const { fromFile_ = coeffsSinceEval_ = false; }
 
     // Device arrays of the patch parameters (size = patch size).
     Array<T>& refValue() { return (materialise(), refValue_); }
@@ -265,6 +265,11 @@ private:
     Kind kind_;
     // inletOutlet/outletInlet holding the file's value (not yet evaluated).
     mutable bool fromFile_ = false;
+    // updateCoeffs changed the valueFraction after the last evaluation: the
+    // stored value is stale, and OpenFOAM's mixed snGrad (always from the
+    // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face
+    // whose flux just turned to backflow (gradient of U in the stress term).
+    mutable bool coeffsSinceEval_ = false;
     bool fluxSeen_ = false;  // updated with a flux at least once
     std::string typeName_;
     std::string phiName_ = "phi";

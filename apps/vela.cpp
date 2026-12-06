@@ -52,6 +52,7 @@ enum class Kind {
     rhoSimple,
     rhoPimple,
     reacting,
+    rhoReacting,
     inter,
     rhoCentral,
     boussinesqSimple,
@@ -97,7 +98,8 @@ const std::vector<Application> applications = {
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
-     "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures; chemistry not yet)"},
+     "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry)"},
+    {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
@@ -223,6 +225,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
             case Kind::reacting:
                 return apps::runSolver<solvers::ReactingSolver>(o, label.c_str());
+            case Kind::rhoReacting:
+                return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::interPhaseChange:

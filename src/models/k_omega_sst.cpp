@@ -117,7 +117,7 @@ KOmegaSST::KOmegaSST(const ModelContext& mc, const io::Dictionary& coeffs, const
         if (kt.find("WallFunction") != std::string::npos && kt != "kqRWallFunction") {
             throw std::runtime_error(model + ": k boundary condition " + kt + " is not implemented");
         }
-        if (omegaWall[i] && patches[i].type != "wall") {
+        if (omegaWall[i] && !isWallPatchType(patches[i].type)) {
             throw std::runtime_error(model + ": wall function on patch " + patches[i].name +
                                      ", which is not of type wall");
         }

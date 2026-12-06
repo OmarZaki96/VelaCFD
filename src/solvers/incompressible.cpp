@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <ctime>
 #include <ostream>
+#include <set>
 #include <stdexcept>
 
 #include "vela/core/exec.hpp"
@@ -227,7 +228,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     start_ = std::chrono::steady_clock::now();
     cpu0_ = cpuSeconds();
     const io::ControlDict& control = case_.control();
-    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh);
+    io::checkCaseSupport(caseDir, control.dict, setup.movingMesh, setup.refiningMesh);
     const io::TimeDir t0 = io::startTimeDir(case_.dataDir(), control);
     log_ << "Create time\n\n";
     const long long startIndex = std::max(0LL, uniformTimeIndex(t0.name));
@@ -256,6 +257,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // A moving mesh: the solver and its models see the moved points
     // (movedMesh_), at the start time's positions on a restart.
     if (setup_.movingMesh) createMeshMotion(t0.value);
+    if (setup_.refiningMesh && !motion_) createRefinement();
     const PolyMesh& pm = *polyMesh_;
     // Decomposed runs: processor patches become coupled faces to ghost
     // cells filled from the neighbouring processors.
@@ -363,6 +365,8 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
                 for (long long r : parallel::allGather(mine)) owner = std::min(owner, r);
                 if (owner != parallel::myRank()) pRefCell_ = -1;
             }
+            // OpenFOAM finds the cell once: a refined mesh keeps its label.
+            pRefCell_ = static_cast<label>(startValue("pRefCell", static_cast<scalar>(pRefCell_)));
         } else {
             throw std::runtime_error("fvSolution/" + algorithm_ +
                                      ": p needs a reference level; set pRefCell or pRefPoint, and pRefValue");
@@ -391,6 +395,25 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     transportProps_ = std::make_unique<io::TransportProperties>(tp);
     turbulenceProps_ = std::make_unique<io::TurbulenceProperties>(
         setup_.passive ? io::TurbulenceProperties{} : io::readTurbulenceProperties(caseDir, setup.region));
+    // Models checked against OpenFOAM v1912 through refinement and
+    // unrefinement (pimpleFoam); the others wait.
+    if (refinement_ && turbulenceProps_->simulationType != "laminar") {
+        const io::TurbulenceProperties& tp = *turbulenceProps_;
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "kOmega", "kOmegaSST", "SpalartAllmaras"};
+        static const std::set<std::string> les{"Smagorinsky", "kEqn", "WALE"};
+        std::string why;
+        if (setup_.twoPhase)
+            why = "turbulence models in interFoam";
+        else if (tp.simulationType == "RAS" && !ras.count(tp.model))
+            why = "the " + tp.model + " model";
+        else if (tp.simulationType == "LES" &&
+                 (!les.count(tp.model) || tp.dict.findDict("LES") == nullptr ||
+                  tp.dict.findDict("LES")->getOrDefault<std::string>("delta", "") != "cubeRootVol"))
+            why = "the " + tp.model + " model (LES: Smagorinsky, kEqn and WALE with the cubeRootVol delta so far)";
+        else if (tp.simulationType != "RAS" && tp.simulationType != "LES")
+            why = tp.simulationType + " turbulence";
+        if (!why.empty()) io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + why + " is not supported yet");
+    }
     services_ = std::make_unique<SolverServices>(*this);
     // Compressible solvers create the model once their density exists,
     // two-phase ones once the mixture viscosity exists. Passive solvers get
@@ -471,7 +494,12 @@ void IncompressibleSolver::createTurbulence(fv::volVectorField* Uturb) {
     turbulence_ = models::makeMomentumTransport(turb, mc);
     log_ << "Selecting " << (turb.simulationType == "laminar" ? "laminar" : turb.simulationType) << " model "
          << turbulence_->type() << "\n\n";
-    turbulence_->validate();
+    // A solver rebuilt on a refined mesh keeps the mapped nut, as OpenFOAM
+    // (which validates the model once, on the starting mesh).
+    if (io::caseOverlay())
+        turbulence_->validateMapped();
+    else
+        turbulence_->validate();
 }
 
 void IncompressibleSolver::reportNotices(bool scanUnread) {
@@ -759,7 +787,7 @@ void IncompressibleSolver::solveMomentum(fv::fvVectorMatrix& UEqn, bool finalIte
 
 void IncompressibleSolver::storeOldTimes() {
     U_->storeOldTime();
-    if (meshMoving()) UfOld_ = Uf_.clone();
+    if (meshDynamic()) UfOld_ = Uf_.clone();
     turbulence_->storeOldTimes();
     if (!UoldB_.empty()) UoldOldB_ = std::move(UoldB_);
     UoldB_ = U_->boundary().clone();
@@ -1010,14 +1038,14 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
-        if (meshMoving()) {
+        if (meshDynamic()) {
             if (backward || cn) io::refuse("dynamicMesh", "ddt(U): only Euler is supported on a moving mesh so far");
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
-        const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
+        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
         const scalar* poo = backward ? phiOldOld_.data() : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
@@ -1283,16 +1311,14 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         U.correctBoundaryConditions();
         fvOptions_->correct(U);
     }
-    if (meshMoving()) {
+    if (meshDynamic()) {
         // fvc::correctUf, then the flux relative to the mesh motion.
         correctUf();
         makeRelative(*phi_);
     }
 }
 
-void IncompressibleSolver::writeFields() {
-    mem::synchronize();
-    const auto t0 = std::chrono::steady_clock::now();
+std::vector<io::FieldData> IncompressibleSolver::collectFieldData(bool snapshot) const {
     std::vector<io::FieldData> data;
     if (setup_.readU) data.push_back(toFieldData(*U_, Udata_));
     if (!setup_.passive) data.push_back(toFieldData(*p_, pdata_));
@@ -1303,13 +1329,23 @@ void IncompressibleSolver::writeFields() {
     for (const fv::volVectorField* f : fvOptions_->outputFields())
         data.push_back(toFieldData(*f, dimensions(0, 1, -2)));
     extraWriteData(data);
-    if (functionObjects_) {
+    if (snapshot) {
+        snapshotExtraData(data);
+    } else if (functionObjects_) {
         for (auto& d : functionObjects_->writeData()) data.push_back(std::move(d));
     }
+    return data;
+}
+
+void IncompressibleSolver::writeFields() {
+    mem::synchronize();
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<io::FieldData> data = collectFieldData(false);
     std::vector<const io::FieldData*> ptrs;
     for (const auto& d : data) ptrs.push_back(&d);
     case_.writeTime(time_->value(), ptrs, time_->timeIndex(), time_->deltaT());
     writeMovedPoints();
+    writeRefinedMesh();
     fvOptions_->write(case_.dir() + "/" + io::timeName(time_->value(), case_.control()));
     case_.purgeOldTimes();
     const auto t1 = std::chrono::steady_clock::now();

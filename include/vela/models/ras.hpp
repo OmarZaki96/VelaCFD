@@ -115,6 +115,8 @@ public:
     // The near-wall distances of the wall functions follow the mesh
     // (OpenFOAM nearWallDist::movePoints).
     void meshMoved() override;
+    // Keeps the mapped nut (cells and patches) over validate().
+    void validateMapped() override;
     const fv::volScalarField* findField(const std::string& name) const override {
         return name == "nut" ? &nut_ : IncompressibleMomentumTransport::findField(name);
     }
@@ -175,6 +177,9 @@ public:
 protected:
     io::FieldData nutData_;
     fv::volScalarField nut_;
+    // nut was mapped onto a refined mesh (validateMapped) and is not yet
+    // the model's own function of k, epsilon, ... (until the next correct).
+    bool nutMapped_ = false;
     fv::volScalarField nuEff_;
     WallFunctionCoeffs wf_;
     WallData wall_;  // set up by the derived model

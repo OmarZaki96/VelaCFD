@@ -124,6 +124,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/rho_central_validation.sh build "$RUNNER_TEMP/rhoCentral"
+      - name: Multi-species solver (reactingFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/reacting_validation.sh build "$RUNNER_TEMP/reacting"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
