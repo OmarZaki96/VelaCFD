@@ -27,7 +27,9 @@
 #     stepping (localEuler) on the angledDuctLTS tutorial.
 #   - moving meshes: the cavity with a receding wall (displacementLaplacian;
 #     enthalpy, internal energy, mesh moved at every outer corrector, no
-#     correctPhi, k-omega SST) and rotating as a solid body.
+#     correctPhi, k-omega SST) and rotating as a solid body; fast walls
+#     (10 m/s): the cavity, and a box with symmetry planes on 1 mm cells
+#     (also restarted from a written time, which reads dpdt).
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -106,6 +108,7 @@ thermo() {  # case entry value
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A tolerance=()
+declare -A restartFrom=()
 
 # Laminar compressible cavity (rhoPimpleFoam, PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -605,6 +608,75 @@ fd -entry 'solvers/"(U|h|R|k|epsilon|omega)(|Final)"' -add \
     '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
 cases+=("cavityRotating rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf")
 
+# Fast walls (10 m/s). The cavity's right wall recedes at 10 m/s (dt
+# 2.5e-5, correctPhi). The enthalpy is uniform to round-off after the first
+# step (dpdt starts at zero), so a TVD scheme on h picks its limiter by
+# round-off differently in the two codes: h is convected linearly here.
+c="$WORK/cavityFastWall"
+newCase "$WORK/cavityStretched" "$c"
+fd -entry 'boundaryField/rightWall/uniformValue' -set 'table ((0 (0 0 0)) (0.002 (0.02 0 0)))' "$c/0/pointDisplacement"
+fd -entry deltaT -set 2.5e-5 "$c/system/controlDict"
+fd -entry endTime -set 1e-4 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 4 "$c/system/controlDict"
+fd -entry 'divSchemes/div(phi,h)' -set 'Gauss linear' "$c/system/fvSchemes"
+tolerance[cavityFastWall]=1e-9
+cases+=("cavityFastWall rhoPimpleFoam 0.0001 U p T rho phi meshPhi rhoUf dpdt")
+# A 70 x 35 mm box of 1 mm cells, symmetry planes on three sides, the
+# fourth a wall receding at 10 m/s; two outer correctors with one pressure
+# corrector each, upwind convection (dt 5e-6, 60 steps).
+c="$WORK/boxFastWall"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.001;
+vertices ((0 0 0) (0 35 0) (70 0 0) (70 35 0) (0 0 1) (0 35 1) (70 0 1) (70 35 1));
+blocks (hex (0 2 3 1 4 6 7 5) (70 35 1) simpleGrading (1 1 1));
+boundary (
+    left { type symmetryPlane; faces ((0 4 5 1)); }
+    right { type wall; faces ((2 3 7 6)); }
+    top { type symmetryPlane; faces ((1 5 7 3)); }
+    bottom { type symmetryPlane; faces ((0 2 6 4)); }
+    frontAndBack { type empty; faces ((0 1 3 2) (4 6 7 5)); }
+);
+B
+for f in U p T; do
+    fd -entry boundaryField -set '{ "(left|top|bottom)" { type symmetryPlane; } right { type zeroGradient; } frontAndBack { type empty; } }' "$c/0/$f"
+done
+fd -entry boundaryField/right -set '{ type movingWallVelocity; value uniform (0 0 0); }' "$c/0/U"
+cat > "$c/0/pointDisplacement" <<'B'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    "(left|top|bottom)" { type symmetryPlane; }
+    right { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (0.001 (0.01 0 0))); value uniform (0 0 0); }
+    frontAndBack { type empty; }
+}
+B
+cp "$WORK/cavityStretched/constant/dynamicMeshDict" "$c/constant/"
+fd -entry 'solvers/"cellDisplacement.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+fd -entry 'solvers/"pcorr.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+    "$c/system/fvSolution"
+fd -entry 'divSchemes/div(meshPhi,p)' -add 'Gauss linear' "$c/system/fvSchemes"
+for k in 'div(phi,U)' 'div(phi,K)' 'div(phi,h)'; do fd -entry "divSchemes/$k" -set 'Gauss upwind' "$c/system/fvSchemes"; done
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$c/system/fvSolution"
+fd -entry PIMPLE/nCorrectors -set 1 "$c/system/fvSolution"
+fd -entry deltaT -set 5e-6 "$c/system/controlDict"
+fd -entry endTime -set 3e-4 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 30 "$c/system/controlDict"
+tolerance[boxFastWall]=1e-9
+cases+=("boxFastWall rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
+# The same restarted from 1.5e-4 (the state written there, dpdt included).
+c="$WORK/boxFastWallRestart"
+newCase "$WORK/boxFastWall" "$c"
+restartFrom[boxFastWallRestart]=0.00015
+tolerance[boxFastWallRestart]=1e-9
+cases+=("boxFastWallRestart rhoPimpleFoam 0.0003 U p T rho phi meshPhi rhoUf dpdt")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -615,6 +687,14 @@ for entry in "${cases[@]}"; do
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    if [ -n "${restartFrom[$name]:-}" ]; then
+        # OpenFOAM runs to the restart time; both codes continue from there.
+        fd -entry endTime -set "${restartFrom[$name]}" "$c/system/controlDict"
+        (cd "$c" && $ofSolver > log.start 2>&1) || { echo "$name: start run failed"; tail "$c/log.start"; exit 1; }
+        rm -rf "$c/0"
+        fd -entry endTime -set "$t" "$c/system/controlDict"
+        fd -entry startFrom -set latestTime "$c/system/controlDict"
+    fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"

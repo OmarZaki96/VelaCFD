@@ -26,6 +26,7 @@
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/parallel/split_ami.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
 
@@ -566,8 +567,13 @@ bool IncompressibleSolver::keepsOldTime(const std::string& name) const {
     return name != "nut" && turbulence_ && turbulence_->findField(name) != nullptr;
 }
 
+functionObjects::Host& IncompressibleSolver::functionObjectHost() {
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    return *foHost_;
+}
+
 void IncompressibleSolver::startFunctionObjects() {
-    foHost_ = std::make_unique<FunctionObjectHost>(*this);
+    if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
     resetProfileMark();
 }
@@ -806,6 +812,42 @@ static void zeroedArray(Array<T>& a, label n) {
     parallel_for(n, VELA_LAMBDA(label i) { d[i] = T{}; });
 }
 
+// fvcDdtPhiCoeff: the ddtCorr coupling coefficient is zero on the faces of
+// patches where U fixes its value (1 elsewhere: the coefficient is computed).
+Array<scalar> IncompressibleSolver::ddtCorrBoundaryMask() const {
+    const label nb = ctx_->nBoundaryFaces();
+    Array<scalar> fixMask(nb);
+    scalar* fm = fixMask.data();
+    parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
+    const fv::volVectorField& U = *U_;
+    for (label i = 0; i < U.nPatches(); ++i) {
+        const fv::PatchField<Vec3>& pf = U.patchField(i);
+        if (!pf.fixesValue()) continue;
+        const label b0 = pf.boundaryStart();
+        parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
+    }
+    return fixMask;
+}
+
+// cyclicAMI faces get no correction either (OpenFOAM's ddtCouplingCoeff is
+// 0 on cyclicAMIFvPatch; cyclicACMIFvPatch is not one, so its faces keep
+// it): ddtCorrGhostMask_ over the coupled ghost faces, empty when none.
+void IncompressibleSolver::ensureDdtCorrGhostMask() {
+    if (ddtCorrGhostMaskSet_) return;
+    ddtCorrGhostMaskSet_ = true;
+    const Couplings& cp = mesh_->couplings();
+    std::vector<scalar> gm(static_cast<std::size_t>(cp.nGhosts), scalar(1));
+    bool any = false;
+    for (std::size_t pi = 0; pi < polyMesh_->patches.size(); ++pi) {
+        const Patch& p = polyMesh_->patches[pi];
+        const label g0 = cp.patchGhostStart.empty() ? -1 : cp.patchGhostStart[pi];
+        if (g0 < 0 || (p.type != "cyclicAMI" && p.type != "cyclicPeriodicAMI")) continue;
+        for (label i = 0; i < p.size; ++i) gm[static_cast<std::size_t>(g0 + i)] = 0;
+        any = any || p.size > 0;
+    }
+    if (any) ddtCorrGhostMask_.assign(gm);
+}
+
 void IncompressibleSolver::advanceDdtCorrCrankNicolson(scalar psi, scalar dt0) {
     // The flux correction keeps its own Crank-Nicolson time derivatives of
     // U and phi (OpenFOAM's ddtCorrDdt0(U) and ddtCorrDdt0(phi)). They start
@@ -977,7 +1019,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             Vec3* hbb = HbyA.boundary().data();
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tensorDotV1912(ti[c], ph[c], aliased && c % 2 == 1); });
             parallel_for(
-                nb, VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+                nb,
+                VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
             HbyA.correctBoundaryConditions();
@@ -1050,36 +1093,11 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         const scalar* poo = backward ? phiOldOld_.data() : po;
         const scalar* ri = rAU.internal().data();
         const scalar* rb = rAU.boundary().data();
-        // Faces of patches where U fixes the value get no correction.
-        Array<scalar> fixMask(nb);
-        {
-            scalar* fm = fixMask.data();
-            parallel_for(nb, VELA_LAMBDA(label b) { fm[b] = 1; });
-            for (label i = 0; i < U.nPatches(); ++i) {
-                const fv::PatchField<Vec3>& pf = U.patchField(i);
-                if (!pf.fixesValue()) continue;
-                const label b0 = pf.boundaryStart();
-                parallel_for(pf.size(), VELA_LAMBDA(label k) { fm[b0 + k] = 0; });
-            }
-        }
+        // Faces of patches where U fixes the value, and cyclicAMI faces,
+        // get no correction.
+        const Array<scalar> fixMask = ddtCorrBoundaryMask();
         const scalar* fm = fixMask.data();
-        // cyclicAMI faces get no correction either (OpenFOAM's
-        // ddtCouplingCoeff is 0 on cyclicAMIFvPatch; cyclicACMIFvPatch is
-        // not one, so its faces keep it).
-        if (!ddtCorrGhostMaskSet_) {
-            ddtCorrGhostMaskSet_ = true;
-            const Couplings& cp = mesh_->couplings();
-            std::vector<scalar> gm(static_cast<std::size_t>(cp.nGhosts), scalar(1));
-            bool any = false;
-            for (std::size_t pi = 0; pi < polyMesh_->patches.size(); ++pi) {
-                const Patch& p = polyMesh_->patches[pi];
-                const label g0 = cp.patchGhostStart.empty() ? -1 : cp.patchGhostStart[pi];
-                if (g0 < 0 || (p.type != "cyclicAMI" && p.type != "cyclicPeriodicAMI")) continue;
-                for (label i = 0; i < p.size; ++i) gm[static_cast<std::size_t>(g0 + i)] = 0;
-                any = any || p.size > 0;
-            }
-            if (any) ddtCorrGhostMask_.assign(gm);
-        }
+        ensureDdtCorrGhostMask();
         const scalar* gmask = ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
         const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
@@ -1191,8 +1209,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
         if (!mp || mp->type() != "fixedFluxPressure") continue;
         if (o.trTU)
-            io::refuse("0/" + pName, "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
-                                     "set its gradient (no constrainPressure)");
+            io::refuse("0/" + pName,
+                       "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
+                       "set its gradient (no constrainPressure)");
         anyFixedFlux = true;  // the same on every processor (the patch list is)
         if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();
