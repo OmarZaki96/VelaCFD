@@ -8,8 +8,11 @@
 // volume is kept up to the compressibility of the water, the water spreads
 // to the right and its velocity points down at the column top, and the run
 // is repeatable bit for bit while a one-ULP change of the water density
-// changes the bits (determinism gate). Field accuracy against OpenFOAM is
-// checked by tests/multiphase/two_phase_euler_openfoam_validation.sh.
+// changes the bits (determinism gate). The same box runs as a
+// reactingTwoPhaseEulerFoam case (basicTwoPhaseSystem). Field accuracy
+// against OpenFOAM is checked by
+// tests/multiphase/two_phase_euler_openfoam_validation.sh and
+// tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh.
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -185,10 +188,46 @@ void moments(const std::vector<scalar>& airFraction, double& volume, double& x) 
     x = s / volume;
 }
 
-Result runBox(const std::string& dir, const std::string& waterRho) {
+std::string readText(const std::string& f) {
+    std::ifstream in(f);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void replaceOnce(std::string& s, const std::string& a, const std::string& b) {
+    const std::size_t k = s.find(a);
+    CHECK(k != std::string::npos);
+    if (k != std::string::npos) s.replace(k, a.size(), b);
+}
+
+// The box as a reactingTwoPhaseEulerFoam case: a basicTwoPhaseSystem of
+// pure phases, blending by the continuous fractions, surfaceTension.
+void makeReacting(const std::string& c) {
+    const std::string cd = c + "/system/controlDict";
+    std::string s = readText(cd);
+    replaceOnce(s, "application twoPhaseEulerFoam;", "application reactingTwoPhaseEulerFoam;");
+    writeText(cd, s);
+    const std::string f = c + "/constant/phaseProperties";
+    s = readText(f);
+    replaceOnce(s, "phases (air water);", "type basicTwoPhaseSystem;\nphases (air water);");
+    replaceOnce(s, "air\n{\n", "air\n{\n    type purePhaseModel;\n");
+    replaceOnce(s, "water\n{\n", "water\n{\n    type purePhaseModel;\n");
+    for (const char* ph : {"air", "water"}) {
+        replaceOnce(s, std::string("maxFullyDispersedAlpha.") + ph + " 0.3;",
+                    std::string("minFullyContinuousAlpha.") + ph + " 0.7;");
+        replaceOnce(s, std::string("maxPartlyDispersedAlpha.") + ph + " 0.5;",
+                    std::string("minPartlyContinuousAlpha.") + ph + " 0.5;");
+    }
+    replaceOnce(s, "sigma ( (air and water) 0.07 );",
+                "surfaceTension ( (air and water) { type constant; sigma 0.07; } );\nphaseTransfer ( );");
+    writeText(f, s);
+}
+
+Result runBox(const std::string& dir, const std::string& waterRho, bool reacting = false) {
     writeBox(dir, waterRho, "SchillerNaumann");
+    if (reacting) makeReacting(dir);
     std::ostringstream log;
     solvers::TwoPhaseEulerSolver s(dir, log);
+    CHECK(s.reacting() == reacting);
     Result r;
     moments(s.phase(0).alpha->internalToHost(), r.water0, r.x0);
     CHECK(s.run() == 0);
@@ -209,9 +248,9 @@ bool sameResult(const Result& a, const Result& b) {
     return sameBits(a.alpha, b.alpha) && sameBits(a.T, b.T) && sameBits(a.Uw, b.Uw) && sameBits(a.Ua, b.Ua);
 }
 
-void testDamBreak() {
+void testDamBreak(bool reacting) {
     TempDir d1("euler1"), d2("euler2"), d3("euler3");
-    const Result a = runBox(d1.str(), "1027");
+    const Result a = runBox(d1.str(), "1027", reacting);
     const double tol = vela::test::tol(1e-12, 1e-5);
     const auto [mn, mx] = std::minmax_element(a.alpha.begin(), a.alpha.end());
     CHECK(*mn > -tol);
@@ -225,9 +264,9 @@ void testDamBreak() {
     CHECK(a.Uw[top].y < 0);
     for (scalar t : a.T) CHECK(t > 299 && t < 351);
     if (sizeof(scalar) != sizeof(double)) return;
-    const Result b = runBox(d2.str(), "1027");
+    const Result b = runBox(d2.str(), "1027", reacting);
     CHECK(sameResult(a, b));
-    const Result c = runBox(d3.str(), num(std::nextafter(1027.0, 2000.0)));
+    const Result c = runBox(d3.str(), num(std::nextafter(1027.0, 2000.0)), reacting);
     CHECK(!sameResult(a, c));
 }
 
@@ -265,10 +304,32 @@ void testRefusesUnknownLift() {
     CHECK(refused);
 }
 
+// reactingTwoPhaseEulerFoam: force models are not implemented in this mode
+// yet and are refused.
+void testReactingRefusesLift() {
+    TempDir d("euler6");
+    writeBox(d.str(), "1027", "SchillerNaumann");
+    makeReacting(d.str());
+    const std::string f = d.str() + "/constant/phaseProperties";
+    std::string s = readText(f);
+    replaceOnce(s, "lift ( );", "lift ( (air in water) { type constantCoefficient; Cl 0.5; } );");
+    writeText(f, s);
+    std::ostringstream log;
+    bool refused = false;
+    try {
+        solvers::TwoPhaseEulerSolver s2(d.str(), log);
+    } catch (const io::UnsupportedError& e) {
+        refused = std::string(e.what()).find("reactingTwoPhaseEulerFoam") != std::string::npos;
+    }
+    CHECK(refused);
+}
+
 }  // namespace
 
 static void run() {
-    testDamBreak();
+    testDamBreak(false);
+    testDamBreak(true);
+    testReactingRefusesLift();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

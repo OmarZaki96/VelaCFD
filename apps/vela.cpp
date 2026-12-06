@@ -124,6 +124,9 @@ const std::vector<Application> applications = {
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
     {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
+    {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer "
+     "(basicTwoPhaseSystem, pure phases, laminar)"},
     {"multiphaseEulerFoam", Kind::multiphaseEuler,
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,

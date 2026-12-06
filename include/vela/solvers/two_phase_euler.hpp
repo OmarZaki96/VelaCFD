@@ -89,6 +89,12 @@ public:
         std::unique_ptr<models::IncompressibleMomentumTransport> turbulence;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
+    // reactingTwoPhaseEulerFoam's algorithm (phaseProperties names a phase
+    // system type): the drag and virtual mass enter the momentum matrices
+    // before relaxation, the blending weights the models by the continuous
+    // fractions, the pressure equation recomputes the drag after the energy
+    // equations, and the kinetic energy has no old-time level.
+    bool reacting() const { return reacting_; }
 
     // Building blocks. Public because nvcc does not allow device lambdas in
     // private or protected member functions.
@@ -141,7 +147,7 @@ public:
     void assembleMomentum(int i, const Array<scalar>& Kd, const Array<scalar>& Vm, bool finalIter);
     // EEqns.H (both phases assembled, then solved).
     void solveEnergy(bool finalIter);
-    // pEqn.H.
+    // pEqn.H. Kd: the drag of the momentum equations.
     void correctPressure(const fv::volScalarField& Kd, bool finalIter);
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
     void updateKineticEnergy(int i);
@@ -199,6 +205,7 @@ private:
     void setDeltaT(bool initial, scalar co);
 
     std::array<Phase, 2> phases_;
+    bool reacting_ = false;
     io::FieldData pData_, dgdtData_;
     std::unique_ptr<fv::volScalarField> rho_;
     Array<scalar> dgdt_;
