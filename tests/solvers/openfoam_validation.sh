@@ -1111,6 +1111,114 @@ fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/mixerVesselAMI2DOuter/s
 fd -entry PIMPLE/correctPhi -set no "$WORK/mixerVesselAMI2DOuter/system/fvSolution"
 cases+=("mixerVesselAMI2DOuter pimpleFoam velaPimple 0.1 U p phi meshPhi")
 tolerance[mixerVesselAMI2DOuter]=1e-9
+# simpleRotor (overPimpleDyMFoam): a rotor mesh turning over a background
+# mesh, coupled by overset interpolation (inverseDistance stencil recomputed
+# every step: holes under the rotor blade, interpolated fringes, donors),
+# the overset rows in the pressure matrix, cellMask/faceMask flux masking and
+# OpenFOAM's interpolation of every created field (A, H, rAU, grad(U), the
+# Courant sum). The tutorial's adjustable time step to t = 0.1 (about 200
+# steps, 1.5 turns); cellTypes and the time steps must match exactly.
+c=$WORK/simpleRotor
+newCase "$TUT/incompressible/overPimpleDyMFoam/simpleRotor" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "simpleRotor: mesh preparation failed"; exit 1; }
+tight "$c" p pFinal
+# The overset rows make the pressure matrix asymmetric, and VelaCFD's DILU
+# is multicolour (OpenFOAM's is sequential): solve to 1e-14 so that the
+# iteration paths do not show.
+for k in p pFinal; do fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"; done
+fd -entry libs -remove "$c/system/controlDict"  # OpenFOAM libraries (-strict reports them)
+fd -entry DT -remove "$c/constant/transportProperties"  # unused by the solver
+fd -entry writeInterval -set 0.05 "$c/system/controlDict"
+cases+=("simpleRotor overPimpleDyMFoam vela 0.1 U p phi Uf meshPhi cellTypes")
+tolerance[simpleRotor]=1e-9
+# twoSimpleRotors (overPimpleDyMFoam): two rotors turning in opposite
+# directions over a background mesh and over each other, with the
+# cellVolumeWeight stencil (donors are the overlapping cells of the other
+# zones, weighted by the overlap volume of their tet decompositions; holes
+# where a cell overlaps a wall cell of another zone) recomputed every step.
+c=$WORK/twoSimpleRotors
+newCase "$TUT/incompressible/overPimpleDyMFoam/twoSimpleRotors" "$c"
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+    subsetMesh box -patch hole -overwrite > log.subsetMesh 2>&1 && topoSet > log.topoSet.box 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "twoSimpleRotors: mesh preparation failed"; exit 1; }
+fd -entry solvers -set "{ p { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }
+    pFinal { solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; } }" "$c/system/fvSolution"
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry DebugSwitches -remove "$c/system/controlDict"
+fd -entry DT -remove "$c/constant/transportProperties"
+fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+cases+=("twoSimpleRotors overPimpleDyMFoam vela 0.01 U p phi Uf meshPhi cellTypes")
+tolerance[twoSimpleRotors]=1e-9
+# The overPimpleDyMFoam cylinder tutorial: a static cylinder mesh merged into
+# a background mesh, kEpsilon (k, epsilon and nut interpolated with the other
+# fields at every mesh update, nut also at validate), oversetAdjustPhi on the
+# fringe fluxes and a displacementLaplacian motion solver that leaves the
+# points in place. To t = 1 (200 steps): past it vortex shedding sets in and
+# amplifies round-off (OpenFOAM against itself with the p tolerance at 1e-13
+# instead of 1e-14 differs by 1e-3 at t = 1.5).
+c0=$WORK/overCylinder.mesh
+newCase "$TUT/incompressible/overPimpleDyMFoam/cylinder" "$c0"
+c=$WORK/overCylinder
+newCase "$c0/cylinderAndBackground" "$c"
+(cd "$c0/cylinderMesh" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && mergeMeshes . "$c0/cylinderMesh" -overwrite > log.mergeMeshes 2>&1 &&
+    topoSet > log.topoSet 2>&1 && rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "overCylinder: mesh preparation failed"; exit 1; }
+tight "$c" p pFinal
+for k in p pFinal; do fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"; done
+fd -entry 'solvers/"(U|k|epsilon|omega)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 2000; }" "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|epsilon|omega)Final"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 2000; }" "$c/system/fvSolution"
+fd -entry 'solvers/cellDisplacement/tolerance' -set 1e-14 "$c/system/fvSolution"
+fd -entry solvers/pcorr -remove "$c/system/fvSolution"       # correctPhi is off
+fd -entry solvers/pcorrFinal -remove "$c/system/fvSolution"
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry DT -remove "$c/constant/transportProperties"
+# "uniform 1": OpenFOAM reads "uniform" and ignores the rest (VelaCFD says so,
+# which -strict refuses).
+fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"
+fd -entry endTime -set 1 "$c/system/controlDict"
+fd -entry writeInterval -set 100 "$c/system/controlDict"
+cases+=("overCylinder overPimpleDyMFoam vela 1 U p phi Uf k epsilon nut cellTypes")
+tolerance[overCylinder]=1e-9
+# overSimpleFoam on the aeroFoil tutorial: an aerofoil mesh merged into a
+# background mesh, kEpsilon, a stencil computed once at start-up, hole cells
+# whose pressure rows have a zero diagonal (rAUf is masked), which OpenFOAM's
+# normalisation walks out from their neighbours. Five SIMPLE iterations with
+# the solvers converged to 1e-14: the start-up transient amplifies round-off
+# tenfold per iteration (OpenFOAM against itself with p solved to 1e-13
+# instead of 1e-14 already differs by 1e-10 at iteration 5).
+c0=$WORK/overAeroFoil.mesh
+newCase "$TUT/incompressible/overSimpleFoam/aeroFoil" "$c0"
+c=$WORK/overAeroFoil
+(cd "$c0/aeroFoil_snappyHexMesh" && blockMesh > log.blockMesh 2>&1 && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+    cd "$c0/aeroFoil_overset" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    cd "$c0/background_snappyHexMesh" && blockMesh > log.blockMesh 2>&1 && snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+    cd "$c0/background_overset" && extrudeMesh > log.extrudeMesh 2>&1 && createPatch -overwrite > log.createPatch 2>&1 &&
+    mergeMeshes . ../aeroFoil_overset -overwrite > log.mergeMeshes 2>&1 && topoSet > log.topoSet 2>&1 &&
+    rm -rf 0 && cp -r 0.orig 0 && setFields > log.setFields 2>&1) ||
+    { echo "overAeroFoil: mesh preparation failed"; exit 1; }
+newCase "$c0/background_overset" "$c"
+fd -entry solvers/p -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 3000; }" "$c/system/fvSolution"
+fd -entry 'solvers/"(U|k|omega|epsilon)"' -set "{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 3000; }" "$c/system/fvSolution"
+fd -entry solvers/cellDisplacement/tolerance -set 1e-14 "$c/system/fvSolution"
+for k in pcorr yPsi; do fd -entry "solvers/$k" -remove "$c/system/fvSolution"; done
+for k in nOuterCorrectors nCorrectors; do fd -entry "SIMPLE/$k" -remove "$c/system/fvSolution"; done  # not read by SIMPLE
+fd -entry libs -remove "$c/system/controlDict"
+fd -entry DT -remove "$c/constant/transportProperties"
+fd -entry displacementLaplacianCoeffs/diffusivity -set uniform "$c/constant/dynamicMeshDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+fd -entry writeInterval -set 5 "$c/system/controlDict"
+cases+=("overAeroFoil overSimpleFoam vela 5 U p phi k epsilon nut cellTypes")
+tolerance[overAeroFoil]=1e-8
+
 # kOmegaSST on the rotating mixer: the wall distance and the near-wall
 # distances follow the mesh (500 steps; without the update nut is off by
 # 5e-7). The fixed step keeps the turbulent run away from its stability

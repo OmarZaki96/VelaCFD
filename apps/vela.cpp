@@ -52,6 +52,8 @@ enum class Kind {
     srfPimple,
     adjointShape,
     pimple,
+    overPimple,
+    overSimple,
     nonNewtonianIco,
     ico,
     rhoSimple,
@@ -90,6 +92,8 @@ const std::vector<Application> applications = {
      "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
+    {"overPimpleDyMFoam", Kind::overPimple, "transient incompressible on moving overset meshes (inverseDistance)"},
+    {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -219,6 +223,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
             case Kind::pimple:
                 return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+            case Kind::overPimple:
+                return apps::runSolver<solvers::OversetPimpleSolver>(o, label.c_str());
+            case Kind::overSimple:
+                return apps::runSolver<solvers::OversetSimpleSolver>(o, label.c_str());
             case Kind::porousSimple:
                 return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str());
             case Kind::srfSimple:

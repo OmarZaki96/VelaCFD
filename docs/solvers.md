@@ -30,6 +30,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `solidDisplacementFoam` | linear-elastic solid displacement `D` (plane stress or strain, thermal stress); see [below](#stress-analysis-soliddisplacementfoam) | `stressAnalysis` |
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
+| `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
+| `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
 
 ```bash
 vela -case path/to/pitzDaily        # application simpleFoam -> SIMPLE
@@ -797,6 +799,62 @@ two fields are checked by tests/solvers/potential_check.py: an independent
 rebuild that reproduces OpenFOAM to 1e-14 when it repeats the defect and
 Vela to 4e-10 when it does not. Vela computes the intended values.
 
+## overPimpleDyMFoam (overset meshes)
+
+Cases with `dynamicFvMesh dynamicOversetFvMesh`, `overset` patches, a
+`zoneID` field and `oversetInterpolation { method inverseDistance; }` in
+`system/fvSchemes` run as overPimpleDyMFoam. After each mesh motion
+(`solidBody` with the motion functions of [Moving meshes](#moving-meshes))
+VelaCFD recomputes the cell types (calculated, interpolated, hole) and the
+donor stencils as OpenFOAM's inverseDistance does: holes are cells under a
+wall of another zone, the donor is found with a face-cell wave, the stencil
+is the donor and its face neighbours, weighted by inverse distance from the
+acceptor centre. With `method cellVolumeWeight` the donors are instead all
+the cells of other zones that overlap the cell, weighted by the overlap
+volume (computed as OpenFOAM's meshToMesh does, by clipping the cells' tet
+decompositions against each other), and a cell overlapping a wall cell of
+another zone becomes a hole. As in OpenFOAM's dynamicOversetFvMesh, the
+mesh moves by the displacement (old points plus new minus old), which can
+differ from the motion solver's points in the last bit. Interpolated cells enter the pressure and momentum matrices
+as extra off-diagonal entries, so the linear solvers couple across zones.
+`cellTypes` and `zoneID` are written.
+
+The solver follows overPimpleDyMFoam: `cellMask` and the face mask
+(`localMin`), `Uf` and `phi` masking after each motion, `rAU` and `H`
+interpolated, and the OpenFOAM side effects that change the numbers (every
+field created on an overset patch is interpolated when its boundary is
+updated unless its name is in `oversetInterpolationSuppressed`; the Courant
+number sums are interpolated at acceptors). Not supported yet, and refused
+by name: `trackingInverseDistance`,
+turbulence models other than `kEpsilon`, `correctPhi`, `massFluxInterpolation`,
+`moveMeshOuterCorrectors`, `oversetInterpolationRequired`, and coupled
+patches (cyclic, AMI, processor) on overset meshes.
+
+With `kEpsilon`, k, epsilon and nut (and their old-time values) are
+interpolated with U and p at every mesh update, as OpenFOAM interpolates
+every registered field. `oversetAdjustPhi yes` scales each zone's fluxes on
+the faces between calculated and interpolated cells so that the zone's
+fringe outflow balances its inflow. The overset matrix uses OpenFOAM's
+layout: each acceptor-donor pair becomes an extra face of an extended
+addressing in upper-triangular order, with the coefficient on the
+acceptor's side. Mesh motion can be `solidBody` or the Laplacian motion
+solvers.
+
+## overSimpleFoam (overset meshes)
+
+Steady cases with the same overset setup (`dynamicOversetFvMesh`, `overset`
+patches, `zoneID`, inverseDistance) run as overSimpleFoam. The mesh is
+updated once at start-up (cell types and stencils), then each SIMPLE
+iteration follows OpenFOAM's overSimpleFoam: the momentum equation with the
+masked pressure gradient, `rAU` from the interpolated diagonal, `HbyA` and
+`rAUf` masked by `cellMask` and the face mask, `adjustPhi` and optional
+`oversetAdjustPhi`, the pressure equation, explicit pressure relaxation and
+`U = HbyA - rAU cellMask grad(p)` interpolated at acceptors. Laminar and
+`kEpsilon` cases are supported; `massFluxInterpolation` and `consistent`
+are refused by name. When an interpolated or hole row has no diagonal
+(cells whose stencil is all holes), the normalisation borrows the average
+of its neighbours, as OpenFOAM does.
+
 ## Validation
 
 Compared with OpenFOAM v1912 (Ubuntu 24.04 `openfoam` package) on the same
@@ -861,6 +919,10 @@ in solver iteration paths do not hide discretisation differences:
 | periodic deforming channel, pimpleFoam (moving mesh) | the channel made cyclic in x, a section of the top wall moving down and an outlet in the bottom; displacementLaplacian (uniform and inverseVolume) and velocityComponentLaplacian, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 1e-11 |
 | deforming channel, pimpleFoam (moving mesh) | 2-D channel whose top wall moves down (displacementLaplacian, one empty patch for both planes), laminar and with each of 25 RAS, LES and DES models from uniform start fields, 20 steps | U, p, phi, meshPhi and the model fields agree to 1e-8 |
 | mixerVesselAMI2D with kOmegaSST (moving mesh) | the same rotor with kOmegaSST and wall functions on rotor and stator, upwind k and omega, fixed step 2e-4 to t = 0.1 (500 steps) | U, p, k, omega and nut agree to about 1e-10; without the wall-distance update nut is off by 5e-7 |
+| simpleRotor, overPimpleDyMFoam (overset) | the tutorial (rotor zone turning inside a background zone, inverseDistance, PISO without momentum predictor, adjustable time step) to t = 0.1, p solved to 1e-14 | identical cell types and time steps; U, p, phi, Uf and meshPhi agree to about 1e-11 |
+| twoSimpleRotors, overPimpleDyMFoam (overset) | the tutorial (two counter-rotating rotors over a background and over each other, cellVolumeWeight stencil, adjustable time step) to t = 0.01, p solved to 1e-14 | identical cell types, stencils and time steps; U, p, phi, Uf and meshPhi agree to about 1e-10 |
+| cylinder, overPimpleDyMFoam (overset) | the tutorial (static cylinder mesh merged into a background, kEpsilon, oversetAdjustPhi, displacementLaplacian motion) to t = 1 (200 steps), solvers to 1e-14; later, vortex shedding amplifies round-off (OpenFOAM against itself with p solved to 1e-13 differs by 1e-3 at t = 1.5) | identical cell types; U, p, phi, Uf, k, epsilon and nut agree to about 3e-11 |
+| aeroFoil, overSimpleFoam (overset) | the tutorial (aerofoil mesh merged into a background, kEpsilon), 5 iterations, solvers to 1e-14; the start-up transient grows round-off about tenfold per iteration (OpenFOAM against itself too), so the gate stops early | identical cell types; U, p, phi, k, epsilon and nut agree to about 1e-9 |
 
 Most steady k-epsilon and k-omega SST comparisons start from 3 upwind
 iterations, a developed and non-uniform state. On a uniform field the

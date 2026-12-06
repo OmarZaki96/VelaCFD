@@ -54,6 +54,8 @@ set(VELA_HOST_SOURCES
   src/mesh/hex_refinement.cpp
   src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
+  src/mesh/overset.cpp
+  src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -116,6 +118,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
+  src/fv/overset.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
@@ -143,6 +146,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp
+  src/solvers/overset_pimple.cpp
   src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
