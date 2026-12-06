@@ -80,7 +80,7 @@ struct ModelContext {
     const io::TransportProperties* transport = nullptr;
     // Euler-Euler phases: the phase name, appended to the model's field
     // files (k.air, epsilon.air, nut.air), as OpenFOAM's IOobject::groupName.
-    std::string group;
+    std::string group{};
     std::string fieldName(const std::string& base) const { return group.empty() ? base : base + "." + group; }
 };
 
