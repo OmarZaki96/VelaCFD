@@ -146,7 +146,9 @@ void testRates() {
     s.mDot(c, v);
     s.mDotAlphal(ac, av);
     const auto hc = c.toHost(), hv = v.toHost(), hac = ac.toHost(), hav = av.toHost();
-    const double tol = vela::test::tol(1e-14, 1e-6);
+    // Single precision stores T and alpha as float: build the reference from the
+    // stored (rounded) inputs and allow float-level round-off.
+    const double tol = vela::test::tol(1e-14, 1e-4);
     const auto near = [&](double got, double want) {
         return std::abs(got - want) <= tol * std::max(std::abs(want), 1.0);
     };
@@ -154,7 +156,8 @@ void testRates() {
     for (label j = 0; j < ny; ++j)
         for (label i = 0; i < nx; ++i) {
             const label k = j * nx + i;
-            const double a1 = alphaAt(i, j), T = TAt(i, j), TSat = 366;
+            const double a1 = static_cast<scalar>(alphaAt(i, j)), T = static_cast<scalar>(TAt(i, j)),
+                         TSat = static_cast<scalar>(366);
             const double la1 = std::min(std::max(a1, 0.0), 1.0), la2 = std::min(std::max(1 - a1, 0.0), 1.0);
             below = below || T < TSat;
             above = above || T > TSat;
