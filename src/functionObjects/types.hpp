@@ -852,6 +852,23 @@ private:
     std::vector<std::string> executeCalls_, writeCalls_, endCalls_;
 };
 
+// energySpectrum: the kinetic energy spectrum E(kappa) of U on a uniform
+// N x N x N box mesh (3D FFT), one table per write time (OpenFOAM v1912's
+// binning).
+class EnergySpectrum : public FunctionObject {
+public:
+    EnergySpectrum(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "energySpectrum"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string UName_;
+    label N_ = 0;
+    double L_ = 1;
+    std::vector<label> index_;  // cell at IJK position (i fastest)
+};
+
 // AMIWeights: per cyclicAMI pair (owner side), the min, max and average of
 // the faces' AMI weight sums and neighbour counts on both sides, at each
 // write (OpenFOAM v1912's table and log).

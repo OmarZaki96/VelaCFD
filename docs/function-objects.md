@@ -56,6 +56,7 @@ values, and fields at write times are copied to the host (`fieldMinMax` in
 | `fluxSummary`, `surfaceDistance`, `blendingFactor`, `nearWallFields`, `streamFunction` | tables and fields | [details](#fluxsummary-surfacedistance-blendingfactor-nearwallfields-streamfunction) |
 | `vtkWrite` | `.vtu`/`.vtp`/`.vtm` files | [details](#vtkwrite) |
 | `ensightWrite` | EnSight Gold `.case` and data files | [details](#ensightwrite) |
+| `energySpectrum` | `<name>/<time>/<name>.dat` | [details](#energyspectrum) |
 | `regionSizeDistribution` | `diameter_<quantity>.xy` per write time, `<field>_liquidCore` and `<field>_background` fields | [details](#regionsizedistribution) |
 | `stabilityBlendingFactor` | `stabilityBlendingFactor.dat`, `blendedIndicator<field>` at write times | [details](#stabilityblendingfactor) |
 | `AMIWeights` | `AMIWeights.dat` and a log table at each write | per `cyclicAMI` pair (owner side): min, max and average of the faces' AMI weight sums (overlap area over face area) and of their neighbour counts, on both sides. Counts match OpenFOAM v1912 exactly; the weight sums agree to about 1e-7 (v1912's own sums exceed 1 by up to 7e-7 from its face-intersection round-off). Decomposed runs give the statistics of the whole pair and add a `distributed` column (`true` when the pair is split between processors), as v1912. `writeFields yes`, cyclicACMI and cyclicPeriodicAMI patches are refused |
@@ -745,6 +746,23 @@ values from each processor's own faces.
   steady or relaxed runs are refused (v1912's relaxed solve differs from
   this form in a way not reproduced yet), as are phases and fvOptions.
 
+## energySpectrum
+
+`U` (default the solver's velocity) on a uniform N x N x N box mesh of
+cubic cells with N a power of two (refused otherwise: v1912 drops the
+function object on other meshes and its FFT is wrong for other N), written
+at each write time to `postProcessing/<name>/<time>/<name>.dat` with the
+columns `kappa E(kappa)`, kappa = b 2 pi / L for bins b = 0 .. N-1. The
+3D FFT of each velocity component is normalised by N^3 and a mode adds
+half its energy, divided by 2 pi / L, to its bin. Along each axis FFT index
+m counts as m + 1 below N/2 and N - m from N/2 up; the bin is the length of
+that index vector rounded to the nearest integer (modes beyond the last bin
+are dropped). This is v1912's binning when its arithmetic is exact, which
+it is when the box size L is a power of two (identical then). v1912
+computes the indices from the cell centres in floating point, so for other
+sizes round-off moves some modes one bin up or down; VelaCFD keeps the
+exact binning and reports it as approximated. Refused in decomposed runs.
+
 ## ensightWrite
 
 `ensightWrite` (`fields`, `format` ascii or binary, default the controlDict
@@ -888,6 +906,7 @@ and compares every output:
 | pitzDaily | surfaces and sets in vtk format (binary and ascii; patch, cuttingPlane, plane; cell and point data) | 1.9e-08 (single precision) |
 | pitzDaily | streamLine: the tutorial's streamlines (vtk), backward with lifeTime and a seed outside the mesh, trackLength (raw) | 6.9e-08 |
 | 3D cavity (-postProcess) | wallBoundedStreamLine of nearWallFields' UNear: forward raw with all walls, backward vtk with the lid a plain patch | 2e-13 (tracks identical) |
+| 16^3 box (L = 0.125) | energySpectrum at two write times of a pimpleFoam run | 1.5e-12 |
 | pitzDaily | cellPoint: sets (uniform, face, midPointAndFace, cloud), probes, interpolated patch surfaces | 5.4e-09 |
 | pitzDaily (-postProcess) | fluxSummary (faceZone with flipped faces, directions, tolerance, scaleFactor) | identical |
 | pitzDaily (-postProcess) | surfaceDistance (box and spheres, two objects), blendingFactor, nearWallFields, streamFunction | 1e-12 |

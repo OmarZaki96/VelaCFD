@@ -6,7 +6,7 @@
 # compressible),
 # solverInfo, yPlus, wallShearStress, fieldMinMax, probes,
 # surfaceFieldValue, fieldAverage, vorticity, Q, sets, surfaces (raw and
-# vtk), streamLine, wallBoundedStreamLine, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
+# vtk), streamLine, wallBoundedStreamLine, energySpectrum, CourantNo, enstrophy, pressure, writeObjects, -postProcess,
 # also decomposed) against a real OpenFOAM
 # installation:
 # the same case runs in OpenFOAM and VelaCFD with tight linear-solver
@@ -1491,6 +1491,81 @@ PYEOF
             echo "  vela -parallel failed"; tail "${p}_vela/log.vela"; fail=1
         fi
     done
+fi
+
+# --- energySpectrum on a 16^3 box of cubic cells (lid-driven, from a
+# smooth three-dimensional velocity field): the binned spectrum at each
+# write time. The box size is a power of two: with other sizes v1912's
+# binning depends on round-off (reported as approximated).
+c="$WORK/boxEnergySpectrum"
+newCase "$WORK/cavity" "$c"
+cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.125;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) );
+blocks ( hex (0 1 2 3 4 5 6 7) (16 16 16) simpleGrading (1 1 1) );
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (1 2 6 5) (0 1 5 4) (0 3 2 1) (4 5 6 7)); }
+);
+EOF
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "boxEnergySpectrum: blockMesh failed"; exit 1; }
+python3 - "$c" <<'PY2'
+import math, sys
+c = sys.argv[1]; N = 16; v = []
+for k in range(N):
+    for j in range(N):
+        for i in range(N):
+            x, y, z = (i + .5) / N, (j + .5) / N, (k + .5) / N
+            v.append((math.sin(math.pi * x) ** 2 * math.sin(2 * math.pi * y) * math.sin(math.pi * z),
+                      -math.sin(2 * math.pi * x) * math.sin(math.pi * y) ** 2 * math.sin(math.pi * z) + 0.1 * math.cos(6 * math.pi * z),
+                      0.2 * math.sin(4 * math.pi * x + 2 * math.pi * y)))
+open(c + "/0/U", "w").write("FoamFile { version 2.0; format ascii; class volVectorField; object U; }\n"
+    "dimensions [0 1 -1 0 0 0 0];\ninternalField nonuniform List<vector> %d\n(\n%s\n);\n"
+    "boundaryField { movingWall { type fixedValue; value uniform (1 0 0); } fixedWalls { type noSlip; } }\n"
+    % (len(v), "\n".join("(%.17g %.17g %.17g)" % t for t in v)))
+open(c + "/0/p", "w").write("FoamFile { version 2.0; format ascii; class volScalarField; object p; }\n"
+    "dimensions [0 2 -2 0 0 0 0];\ninternalField uniform 0;\n"
+    "boundaryField { movingWall { type zeroGradient; } fixedWalls { type zeroGradient; } }\n")
+PY2
+rm -f "$c/0/s"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+setFunctions "$c" '    es { type energySpectrum; libs ("librandomProcessesFunctionObjects.so"); }'
+rm -rf "${c}_vela" "${c}_control" && cp -r "$c" "${c}_vela" && cp -r "$c" "${c}_control"
+python3 "$HERE/../solvers/perturb_nu.py" "${c}_control" 1.001
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "boxEnergySpectrum: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== box energySpectrum"
+cat > "$c/compare_es.py" <<'PY2'
+import os, sys
+a, b = sys.argv[1], sys.argv[2]
+times = sorted(os.listdir(b + "/postProcessing/es"), key=float)
+ok = times == sorted(os.listdir(a + "/postProcessing/es"), key=float) and len(times) == 2
+for t in times:
+    la = open(f"{a}/postProcessing/es/{t}/es.dat").read().splitlines()
+    lb = open(f"{b}/postProcessing/es/{t}/es.dat").read().splitlines()
+    ok = ok and la[:2] == lb[:2] and len(la) == len(lb) == 18
+    ra = [[float(x) for x in l.split()] for l in la[2:]]
+    rb = [[float(x) for x in l.split()] for l in lb[2:]]
+    scale = max(r[1] for r in rb)
+    d = max(abs(p[1] - q[1]) / scale for p, q in zip(ra, rb))
+    same_k = all(abs(p[0] - q[0]) <= 1e-12 * q[0] for p, q in zip(ra, rb))
+    print(f"  es {t}: kappa {'OK' if same_k else 'FAILED'}, E max difference {d:.1e} of max E")
+    ok = ok and same_k and d < 1e-8
+print("  energySpectrum:", "OK" if ok else "FAILED")
+sys.exit(0 if ok else 1)
+PY2
+if "$BUILD/vela" -strict -case "${c}_vela" > "${c}_vela/log.vela" 2>&1; then
+    python3 "$c/compare_es.py" "${c}_vela" "$c" || fail=1
+    "$BUILD/vela" -strict -case "${c}_control" > "${c}_control/log.vela" 2>&1 || true
+    if python3 "$c/compare_es.py" "${c}_control" "$c" > "${c}_control/compare.txt" 2>&1; then
+        echo "  must-fail control (nu x 1.001): PASSED the comparison"; fail=1
+    else
+        echo "  must-fail control: detected (as required)"
+    fi
+else
+    echo "  vela failed"; tail "${c}_vela/log.vela"; fail=1
 fi
 
 # --- wallBoundedStreamLine on a 3D lid-driven cavity (all six sides walls,
