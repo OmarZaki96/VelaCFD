@@ -95,8 +95,8 @@ public:
     // (rhoPimpleFoam).
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                       bool buoyant = false, const std::string& region = "", bool rhoIO = true,
-                       bool movingMesh = false, bool premixed = false);
+                       bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
+                       bool premixed = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -385,6 +385,9 @@ public:
     // lambdas).
     void correctPressureAdiabatic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
     void solveAdiabaticEnergy(bool finalIter);
+    // Start-up phi = (interpolate(rho)*interpolate(U)) & Sf and phiByRho =
+    // phi/interpolate(rho), each unless read (the constructor's).
+    void initAdiabaticFluxes();
     // fvc::ddtCorr(U, phiByRho), added to phiHbyA multiplied by rhorAUf*rhof.
     void addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf, const fv::surfaceScalarField& rhof,
                             fv::surfaceScalarField& phiHbyA);

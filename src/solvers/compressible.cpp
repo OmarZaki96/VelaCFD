@@ -194,8 +194,8 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     }
     thermo_ = std::make_unique<thermo::FluidThermo>(ctx, case_, startTimeName_, *pt_);
     if (thermo_->unburnt() != premixed)
-        io::refuse("thermophysicalProperties", premixed ? "XiFoam needs heheuPsiThermo"
-                                                        : "heheuPsiThermo is the thermo of XiFoam only");
+        io::refuse("thermophysicalProperties",
+                   premixed ? "XiFoam needs heheuPsiThermo" : "heheuPsiThermo is the thermo of XiFoam only");
     {
         const thermo::ThermoSettings& s = thermo_->settings();
         const io::Dictionary& tt = s.dict.subDict("thermoType");
@@ -2948,7 +2948,6 @@ int SonicSolver::run() {
 RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, std::ostream& log)
     : CompressibleSolver(caseDir, log, "PIMPLE") {
     const fv::FvContext& ctx = *ctx_;
-    const label nf = ctx.nFaces();
     if (thermo_->solidThermo())
         io::refuse("thermophysicalProperties", "rhoPimpleAdiabaticFoam needs a fluid thermo (h or e)");
     if (algorithmDict().getOrDefault<bool>("transonic", false))
@@ -2986,7 +2985,22 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
         T0_ = static_cast<scalar>(eos.get<double>("T0"));
         p0Eos_ = static_cast<scalar>(eos.get<double>("p0"));
     }
+    initAdiabaticFluxes();
+    // psi = 1/((Cp - Cv) T); its old and old-old levels start equal to it.
+    psiA_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "psi"));
+    {
+        Array<scalar> CpC, CpB, CvC, CvB;
+        heatCapacities(CpC, CpB, CvC, CvB);
+        updatePsi(CpC, CpB, CvC, CvB);
+    }
+    psiA0_ = psiA_->internal().clone();
+    psiA00_ = psiA_->internal().clone();
+}
+
+void RhoPimpleAdiabaticSolver::initAdiabaticFluxes() {
+    const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
+    const label nf = ctx.nFaces();
     // phi = (interpolate(rho)*interpolate(U)) & Sf unless read.
     if (!case_.hasField("phi", startTimeName_)) {
         const fv::surfaceScalarField rf = fv::fvc::interpolate(*rho_);
@@ -3008,15 +3022,6 @@ RhoPimpleAdiabaticSolver::RhoPimpleAdiabaticSolver(const std::string& caseDir, s
         scalar* o = phiByRho_->values().data();
         parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) > 0 ? ph[f] / r[f] : scalar(0); });
     }
-    // psi = 1/((Cp - Cv) T); its old and old-old levels start equal to it.
-    psiA_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "psi"));
-    {
-        Array<scalar> CpC, CpB, CvC, CvB;
-        heatCapacities(CpC, CpB, CvC, CvB);
-        updatePsi(CpC, CpB, CvC, CvB);
-    }
-    psiA0_ = psiA_->internal().clone();
-    psiA00_ = psiA_->internal().clone();
 }
 
 void RhoPimpleAdiabaticSolver::heatCapacities(Array<scalar>& CpC, Array<scalar>& CpB, Array<scalar>& CvC,
