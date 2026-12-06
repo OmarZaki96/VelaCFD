@@ -94,6 +94,11 @@ private:
     void cycleIn(bool symmetric);
     // Single-precision copies of all level matrices and the coarsest inverse.
     void refreshSingle();
+    // DIC smoothers (smoother DIC or DICGaussSeidel; 1 = DICGaussSeidel,
+    // 2 = DIC alone): the factor of every level swept with separate kernels.
+    int dicMode_ = 0;
+    bool dicActive_ = false;
+    void updateDic();
     // Sweeps and scaling of level l, as cycle() applies them.
     void levelSweeps(label l, bool symmetric, label& nPre, label& nPost, bool& scale) const;
     const LduMatrix& matrix(label l) const;
