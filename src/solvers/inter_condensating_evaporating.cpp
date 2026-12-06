@@ -1,0 +1,480 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+//
+// Condensation and evaporation in a VOF two-phase flow
+// (vela/solvers/inter_condensating_evaporating.hpp), OpenFOAM
+// interCondensatingEvaporatingFoam on a static mesh. The term order follows
+// OpenFOAM's expressions so that the round-off of the two codes stays
+// comparable.
+#include "vela/solvers/inter_condensating_evaporating.hpp"
+
+#include <chrono>
+#include <cmath>
+#include <ostream>
+#include <stdexcept>
+
+#include "vela/core/exec.hpp"
+#include "vela/fv/fv_options.hpp"
+#include "vela/fv/fvc.hpp"
+#include "vela/fv/fvm.hpp"
+#include "vela/io/notices.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/solvers/case_fields.hpp"
+
+namespace vela::solvers {
+
+namespace {
+
+VELA_HD inline scalar maxS(scalar a, scalar b) { return a > b ? a : b; }
+VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
+VELA_HD inline scalar limit01(scalar a) { return minS(maxS(a, scalar(0)), scalar(1)); }
+
+// Value of a plain or dimensioned entry: "x 1;", "x [dims] 1;" or
+// "x x [dims] 1;".
+scalar entryValue(const io::Dictionary& d, const std::string& key) {
+    const io::Entry* e = d.findEntry(key);
+    if (!e || !e->isStream()) throw std::runtime_error(d.sourceName() + ": " + key + " not found");
+    const io::TokenList& t = e->stream();
+    for (auto it = t.rbegin(); it != t.rend(); ++it) {
+        if (it->isNumber()) return static_cast<scalar>(it->number());
+        if (it->isPunct(']')) break;
+    }
+    throw std::runtime_error(d.sourceName() + ": cannot read a value for " + key);
+}
+
+void readCaseDict(const std::string& file, const std::string& caseDir, io::Dictionary& d) {
+    if (!io::fileExists(file)) throw std::runtime_error(file + " not found");
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    d = io::readDictionary(file, po);
+    io::notices().watch(d, file, {});
+}
+
+}  // namespace
+
+// ============================================================== set-up
+
+InterCondensatingEvaporatingSolver::InterCondensatingEvaporatingSolver(const std::string& caseDir, std::ostream& log)
+    : InterSolver(caseDir, log, DeferSetup{}) {
+    const std::string app = "interCondensatingEvaporatingFoam";
+    if (lts_) io::refuse(app + "LTS", "local time stepping (localEuler) is not available in " + app + " cases");
+    for (const char* term : {"ddt(alpha)", "ddt(rho,U)", "ddt(U)", "ddt(rho)", "ddt(rhoCp,T)", "ddt(rhoCp)"}) {
+        if (schemes_.ddt(term).kind != fv::DdtScheme::Kind::Euler)
+            io::refuse(app + "Ddt", case_.fvSchemes().sourceName() + ": ddtSchemes " + term + " must be Euler in " +
+                                        app + " cases (the other schemes are not implemented yet)");
+    }
+    if (!fvOptions_->empty())
+        io::refuse(app + "FvOptions", "fvOptions in " + app +
+                                          " cases are not implemented yet (OpenFOAM applies only their velocity "
+                                          "corrections there)");
+    readProperties();
+    readThermo();
+    // interPhaseChangeFoam's alpha equation.
+    alphaApplyPrevCorr_ = false;
+    scAlpha_ = 0;
+    alphaSourceForm_ = AlphaSourceForm::phaseChange;
+    zeroBoundaryPhic_ = false;
+    alphaCourantControl_ = false;
+    initFields();
+    // Neither the mixture viscosity nor the interface (normal, curvature)
+    // is corrected after the start-up: v1912 calls neither
+    // incompressibleTwoPhaseMixture::correct() nor interface.correct().
+    mixtureEnabled_ = false;
+    const fv::FvContext& ctx = *ctx_;
+    const label nc = ctx.nCells();
+
+    // rho: read if present, else alpha1 rho1 + alpha2 rho2 (initFields).
+    if (case_.hasField("rho", startTimeName_)) {
+        rhoData_ = case_.readField("rho", startTimeName_);
+        const auto r = makeVolField<scalar>(ctx, rhoData_);
+        rho_->internal().assign(r.internalToHost());
+        rho_->boundary().assign(r.boundaryToHost());
+        rho0_ = rho_->internal().clone();
+    }
+
+    log_ << "Reading field T\n\n";
+    Tdata_ = case_.readField("T", startTimeName_);
+    T_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, Tdata_));
+    ctx_->registry().add(*T_);
+    T0_ = T_->internal().clone();
+
+    // A p_rgh without a fixed level (a closed vessel): v1912 shifts the p
+    // read from the case to pRefValue, but with phase change the pressure
+    // equation of a closed domain has no solution (the phases are
+    // incompressible), so such cases are refused.
+    if (p_->needReference())
+        io::refuse(app + "Closed", "p_rgh has no fixed value on any patch: " + app +
+                                       " needs an open boundary (incompressible phases cannot change volume in a "
+                                       "closed vessel)");
+
+    momentumSp_ = &contErr_;
+    startTimeIndex_ = time_->timeIndex();
+    createTurbulence();
+
+    // kappaEff = kappa (the start value, replaced in TEqn) and rhoCp =
+    // rho cp, whose old level the first TEqn uses.
+    rhoCp_ = std::make_unique<fv::volScalarField>(ctx, "rhoCp", scalar(0), "calculated");
+    kappaEff_ = std::make_unique<fv::volScalarField>(ctx, "kappaEff", scalar(0), "calculated");
+    {
+        const scalar Cp1 = Cp1_, Cp2 = Cp2_;
+        const scalar* a = alpha1_->internal().data();
+        const scalar* r = rho_->internal().data();
+        scalar* o = rhoCp_->internal().data();
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                const scalar la = limit01(a[i]);
+                o[i] = r[i] * (la * Cp1 + (scalar(1) - la) * Cp2);
+            });
+    }
+    rhoCp0_ = rhoCp_->internal().clone();
+
+    reportNotices(false);
+    mem::synchronize();
+    resetProfileMark();
+    loopStart_ = lastMark_;
+    setupSeconds_ = std::chrono::duration<double>(loopStart_ - start_).count();
+}
+
+InterCondensatingEvaporatingSolver::~InterCondensatingEvaporatingSolver() = default;
+
+void InterCondensatingEvaporatingSolver::readThermo() {
+    const io::Dictionary& tp = *transportDict_;
+    const std::string tpFile = case_.dir() + "/constant/transportProperties";
+    // thermoIncompressibleTwoPhaseMixture: kappa, Cp, Cv and hf per phase.
+    scalar hf1 = 0, hf2 = 0;
+    const auto readPhase = [&](const std::string& name, scalar& kappa, scalar& Cp, scalar& hf) {
+        const io::Dictionary* d = tp.findDict(name);
+        if (!d) throw std::runtime_error(tpFile + ": no dictionary for phase " + name);
+        kappa = entryValue(*d, "kappa");
+        Cp = entryValue(*d, "Cp");
+        (void)entryValue(*d, "Cv");  // read by OpenFOAM, used only by e (never solved)
+        hf = entryValue(*d, "hf");
+    };
+    readPhase(phase1_, kappa1_, Cp1_, hf1);
+    readPhase(phase2_, kappa2_, Cp2_, hf2);
+    hc_ = hf2 - hf1;
+    Prt_ = entryValue(tp, "Prt");
+
+    log_ << "Reading thermophysicalProperties\n\n";
+    static io::Dictionary thermo;  // kept alive for the unread-keyword scan
+    readCaseDict(case_.constantDir() + "/thermophysicalProperties", case_.dir(), thermo);
+    const io::Dictionary& th = thermo;
+    TSat_ = entryValue(th, "TSat");
+    // basicThermo's switches; neither changes this solver.
+    for (const char* k : {"pDivU", "dpdt"})
+        if (const io::Entry* e = th.findEntry(k)) e->markUsed();
+
+    log_ << "Creating temperaturePhaseChangeTwoPhaseMixture\n";
+    static io::Dictionary pc;
+    const std::string pcFile = case_.constantDir() + "/phaseChangeProperties";
+    readCaseDict(pcFile, case_.dir(), pc);
+    const io::Dictionary& pcd = pc;
+    const std::string type = pcd.get<std::string>("phaseChangeTwoPhaseModel");
+    if (type != "constant")
+        io::refuse("phaseChangeTwoPhaseModel",
+                   pcFile + ": phase change model " + type + " is not implemented (constant only, as v1912)");
+    log_ << "Selecting phaseChange model " << type << "\n";
+    const io::Dictionary* cd = pcd.findDict(type + "Coeffs");
+    if (!cd) throw std::runtime_error(pcFile + ": " + type + "Coeffs not found");
+    coeffC_ = entryValue(*cd, "coeffC");
+    coeffE_ = entryValue(*cd, "coeffE");
+}
+
+const fv::volScalarField* InterCondensatingEvaporatingSolver::findExtraScalarField(const std::string& name) const {
+    if (T_ && name == T_->name()) return T_.get();
+    return InterSolver::findExtraScalarField(name);
+}
+
+void InterCondensatingEvaporatingSolver::extraWriteData(std::vector<io::FieldData>& data) const {
+    data.push_back(toFieldData(*alpha1_, alpha1data_));
+    data.push_back(toFieldData(*pStatic_, dimensions(1, -1, -2), "calculated"));
+    data.push_back(toFieldData(*T_, Tdata_));
+    if (!rhoData_.name.empty())
+        data.push_back(toFieldData(*rho_, rhoData_));
+    else
+        data.push_back(toFieldData(*rho_, dimensions(1, -3, 0), "calculated"));
+}
+
+// ============================================================== mixture
+
+void InterCondensatingEvaporatingSolver::correctMixture() {
+    if (mixtureEnabled_) InterSolver::correctMixture();
+}
+
+// ============================================================== phase change
+
+void InterCondensatingEvaporatingSolver::mDotAlphal(Array<scalar>& c, Array<scalar>& v) const {
+    // (coeffC rho2 max(TSat - T.oldTime(), 0), -coeffE rho1 max(T.oldTime()
+    // - TSat, 0))
+    const label nc = ctx_->nCells();
+    c = Array<scalar>(nc);
+    v = Array<scalar>(nc);
+    scalar* co = c.data();
+    scalar* vo = v.data();
+    const scalar* T0 = T0_.data();
+    const scalar kc = coeffC_ * rho2_, kv = (-coeffE_) * rho1_, Ts = TSat_;
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            co[i] = kc * maxS(Ts - T0[i], scalar(0));
+            vo[i] = kv * maxS(T0[i] - Ts, scalar(0));
+        });
+}
+
+void InterCondensatingEvaporatingSolver::mDot(Array<scalar>& c, Array<scalar>& v) const {
+    // (coeffC rho2 limitedAlpha2 max(TSat - T.oldTime(), 0),
+    //  coeffE rho1 limitedAlpha1 max(T.oldTime() - TSat, 0))
+    const label nc = ctx_->nCells();
+    c = Array<scalar>(nc);
+    v = Array<scalar>(nc);
+    scalar* co = c.data();
+    scalar* vo = v.data();
+    const scalar* T0 = T0_.data();
+    const scalar* a1 = alpha1_->internal().data();
+    const scalar* a2 = alpha2_->internal().data();
+    const scalar kc = coeffC_ * rho2_, kv = coeffE_ * rho1_, Ts = TSat_;
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            co[i] = (kc * limit01(a2[i])) * maxS(Ts - T0[i], scalar(0));
+            vo[i] = (kv * limit01(a1[i])) * maxS(T0[i] - Ts, scalar(0));
+        });
+}
+
+void InterCondensatingEvaporatingSolver::alphaEqnStart(const fv::surfaceScalarField& /*phiCN*/) {
+    // alphaEqn.H (interPhaseChangeFoam's): vDotAlphal = alphalCoeff
+    // mDotAlphal with alphalCoeff = 1/rho1 - alpha1 (1/rho1 - 1/rho2).
+    const auto d = fv::fvc::div(*phi_);
+    divU_ = d.internal().clone();
+    Array<scalar> c, v;
+    mDotAlphal(c, v);
+    const label nc = ctx_->nCells();
+    SpAlpha_ = Array<scalar>(nc);
+    scalar* sp = SpAlpha_.data();
+    scalar* cc = c.data();
+    const scalar* vv = v.data();
+    const scalar* a = alpha1_->internal().data();
+    const scalar r1 = scalar(1) / rho1_, d12 = scalar(1) / rho1_ - scalar(1) / rho2_;
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            const scalar k = r1 - a[i] * d12;
+            const scalar vc = k * cc[i];
+            sp[i] = k * vv[i] - vc;
+            cc[i] = vc;
+        });
+    SuAlpha_ = std::move(c);
+}
+
+bool InterCondensatingEvaporatingSolver::alphaSources(const fv::surfaceScalarField& /*phiCN*/, Array<scalar>& Sp,
+                                                      Array<scalar>& Su, Array<scalar>& divU) {
+    Sp = SpAlpha_.clone();
+    Su = SuAlpha_.clone();
+    divU = divU_.clone();
+    return true;
+}
+
+void InterCondensatingEvaporatingSolver::addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) {
+    // - (vDotc - vDotv) on OpenFOAM's div(phiHbyA) - laplacian(rAUf, p_rgh),
+    // vDot = (1/rho1 - 1/rho2) mDot; this matrix is its negative.
+    const label nc = ctx_->nCells();
+    if (firstNonOrth) {
+        Array<scalar> c, v;
+        mDot(c, v);
+        pSrc_ = Array<scalar>(nc);
+        scalar* sr = pSrc_.data();
+        const scalar* cc = c.data();
+        const scalar* vv = v.data();
+        const scalar k = scalar(1) / rho1_ - scalar(1) / rho2_;
+        parallel_for(nc, VELA_LAMBDA(label i) { sr[i] = k * cc[i] - k * vv[i]; });
+    }
+    const fv::FvView v = ctx_->view();
+    scalar* S = pEqn.source().data();
+    const scalar* sr = pSrc_.data();
+    parallel_for(nc, VELA_LAMBDA(label i) { S[i] -= v.m.V[i] * sr[i]; });
+}
+
+// ============================================================== density
+
+void InterCondensatingEvaporatingSolver::solveRho() {
+    // solve(fvm::ddt(rho) + fvc::div(rhoPhi)) with the diagonal solver:
+    // rho = (rDeltaT rho0 V - V div(rhoPhi)) / (rDeltaT V); the boundary
+    // keeps alpha1 rho1 + alpha2 rho2.
+    const label nc = ctx_->nCells();
+    const fv::FvView v = ctx_->view();
+    const auto dv = fv::fvc::div(*rhoPhi_);
+    scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const scalar* d = dv.internal().data();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    parallel_for(
+        nc, VELA_LAMBDA(label i) {
+            const scalar V = v.m.V[i];
+            r[i] = (rDt * r0[i] * V - V * d[i]) / (rDt * V);
+        });
+    if (ctx_->nGhosts() > 0) rho_->updateGhosts();
+}
+
+void InterCondensatingEvaporatingSolver::continuityError() {
+    const label nc = ctx_->nCells();
+    const auto dv = fv::fvc::div(*rhoPhi_);
+    contErr_ = Array<scalar>(nc);
+    scalar* o = contErr_.data();
+    const scalar* r = rho_->internal().data();
+    const scalar* r0 = rho0_.data();
+    const scalar* d = dv.internal().data();
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    parallel_for(nc, VELA_LAMBDA(label i) { o[i] = rDt * (r[i] - r0[i]) + d[i]; });
+}
+
+// ============================================================== temperature
+
+void InterCondensatingEvaporatingSolver::solveT(bool finalIter) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nb = ctx.nBoundaryFaces(), nf = ctx.nFaces();
+    fv::volScalarField& T = *T_;
+
+    // cp = limitedAlpha1 Cp1 + (1 - limitedAlpha1) Cp2; rhoCp = rho cp;
+    // kappaEff = kappa + rho cp nut/Prt (kappa from the limited alpha1).
+    fv::volScalarField cp(ctx, "cp", scalar(0), "calculated");
+    const fv::volScalarField* nut = turbulence_->findField("nut");
+    for (int part = 0; part < 2; ++part) {
+        const bool cells = part == 0;
+        const label n = cells ? nc : nb;
+        const scalar* a = cells ? alpha1_->internal().data() : alpha1_->boundary().data();
+        const scalar* r = cells ? rho_->internal().data() : rho_->boundary().data();
+        const scalar* nt = !nut ? nullptr : cells ? nut->internal().data() : nut->boundary().data();
+        scalar* cpo = cells ? cp.internal().data() : cp.boundary().data();
+        scalar* rc = cells ? rhoCp_->internal().data() : rhoCp_->boundary().data();
+        scalar* ke = cells ? kappaEff_->internal().data() : kappaEff_->boundary().data();
+        const scalar Cp1 = Cp1_, Cp2 = Cp2_, k1 = kappa1_, k2 = kappa2_, Prt = Prt_;
+        parallel_for(
+            n, VELA_LAMBDA(label i) {
+                const scalar la = limit01(a[i]);
+                const scalar c = la * Cp1 + (scalar(1) - la) * Cp2;
+                cpo[i] = c;
+                rc[i] = r[i] * c;
+                const scalar kappa = la * k1 + (scalar(1) - la) * k2;
+                ke[i] = nt ? kappa + r[i] * c * nt[i] / Prt : kappa;
+            });
+    }
+    if (ctx.nGhosts() > 0) {
+        cp.updateGhosts();
+        kappaEff_->updateGhosts();
+    }
+
+    // rhoCpPhi = interpolate(cp) rhoPhi.
+    fv::surfaceScalarField rhoCpPhi(ctx, "(interpolate(cp)*rhoPhi)", scalar(0));
+    {
+        const auto cpf = fv::fvc::interpolate(cp);
+        scalar* o = rhoCpPhi.values().data();
+        const scalar* c = cpf.values().data();
+        const scalar* rp = rhoPhi_->values().data();
+        parallel_for(nf, VELA_LAMBDA(label f) { o[f] = v.active(f) != 0 ? c[f] * rp[f] : scalar(0); });
+    }
+
+    // fvc::ddt(rhoCp) + fvc::div(rhoCpPhi).
+    Array<scalar> negContErr(nc);
+    {
+        const auto dv = fv::fvc::div(rhoCpPhi);
+        scalar* o = negContErr.data();
+        const scalar* rc = rhoCp_->internal().data();
+        const scalar* rc0 = rhoCp0_.data();
+        const scalar* d = dv.internal().data();
+        const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] = -(rDt * (rc[i] - rc0[i]) + d[i]); });
+    }
+
+    // hc (mDotv - mDotc): the latent heat of the phase change.
+    Array<scalar> hcS(nc);
+    {
+        Array<scalar> c, vv;
+        mDot(c, vv);
+        scalar* o = hcS.data();
+        const scalar* cc = c.data();
+        const scalar* ve = vv.data();
+        const scalar hc = hc_;
+        parallel_for(nc, VELA_LAMBDA(label i) { o[i] = hc * (ve[i] - cc[i]); });
+    }
+
+    const std::string n = T.name();
+    // fvm::ddt(rhoCp, T), Euler: diag rDeltaT rhoCp V, source rDeltaT rhoCp0
+    // T0 V.
+    Array<scalar> ddtDiag(nc), ddtSrc(nc);
+    {
+        scalar* D = ddtDiag.data();
+        scalar* S = ddtSrc.data();
+        const scalar* rc = rhoCp_->internal().data();
+        const scalar* rc0 = rhoCp0_.data();
+        const scalar* T0 = T0_.data();
+        const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                D[i] = rDt * rc[i];
+                S[i] = rDt * rc0[i] * T0[i];
+            });
+    }
+    fv::fvScalarMatrix M = fv::fvm::Sp(ddtDiag, T);
+    M.addSource(ddtSrc, scalar(1));
+    const fv::DivScheme ds = schemes_.div("div(" + rhoCpPhi.name() + "," + n + ")");
+    const fv::GradScheme gs = schemes_.grad("grad(" + n + ")");
+    const fv::GradScheme dg = ds.interp.gradName.empty() ? gs : schemes_.grad(ds.interp.gradName);
+    M += fv::fvm::div(rhoCpPhi, T, ds, dg);
+    M.addSp(negContErr);
+    M -= fv::fvm::laplacian(*kappaEff_, T, schemes_.laplacian("laplacian(" + kappaEff_->name() + "," + n + ")"), gs);
+    M.addSource(hcS, scalar(-1));
+    const double alpha = fv::relaxFactor(case_.fvSolution(), "equations", n, finalIter);
+    if (alpha > 0) M.relax(static_cast<scalar>(alpha));
+    logSolve(M.solve(linearSolver(finalIter ? n + "Final" : n)));
+    if (ctx.nGhosts() > 0) T.updateGhosts();
+    profileMark("temperature");
+}
+
+// ============================================================== time step
+
+void InterCondensatingEvaporatingSolver::step() {
+    clearSolverRecords();
+    storeOldTimes();
+    alphaOld_ = alpha1_->internal().clone();
+    if (nAlphaSubCycles_ > 1) alphaStepOld_ = alpha1_->internal().clone();
+    alphaOldB_ = alpha1_->boundary().clone();
+    alphaOcCoeff_ = 0;
+    rho0_ = rho_->internal().clone();
+    T0_ = T_->internal().clone();
+    rhoCp0_ = rhoCp_->internal().clone();
+    const io::Dictionary* d = case_.fvSolution().findDict(algorithm_);
+    static const io::Dictionary empty;
+    if (!d) d = &empty;
+    const label nOuter = std::max<label>(1, d->getOrDefault<label>("nOuterCorrectors", 1));
+    const label nCorr = d->getOrDefault<label>("nCorrectors", 1);
+    const bool momentumPredictor = d->getOrDefault<bool>("momentumPredictor", true);
+    const bool turbFinalOnly = d->getOrDefault<bool>("turbOnFinalIterOnly", true);
+    PressureCorrectorOptions o;
+    o.transient = true;
+    o.nNonOrthCorr = d->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
+    for (label outer = 1; outer <= nOuter; ++outer) {
+        log_ << "PIMPLE: iteration " << outer << "\n";
+        const bool final = outer == nOuter;
+        storePrevIter();
+        // mixture->correct() is empty for the constant model.
+        solveAlpha(final);
+        solveRho();
+        continuityError();
+        auto UEqn = assembleUEqn(final);
+        if (momentumPredictor) solveMomentumPRgh(*UEqn, final);
+        solveT(final);
+        o.finalOuter = final;
+        for (label corr = 1; corr <= nCorr; ++corr) {
+            o.finalCorrector = corr == nCorr;
+            correctPRgh(*UEqn, o);
+            profileMark("pressure correction");
+        }
+        if (!turbFinalOnly || final) {
+            turbulence_->correctViscosity();
+            turbulence_->correct(final);
+            profileMark("turbulence");
+        }
+    }
+    // rho = alpha1 rho1 + alpha2 rho2.
+    updateRho();
+}
+
+}  // namespace vela::solvers

@@ -351,6 +351,80 @@ three models' rates against their formulas and a small boiling tank (vapour
 at the top, liquid at the bottom, bounded alpha, the same determinism
 checks).
 
+## interCondensatingEvaporatingFoam cases
+
+A case whose `system/controlDict` names
+`application interCondensatingEvaporatingFoam;` runs a liquid and its vapour,
+both incompressible, with condensation and evaporation driven by the
+temperature (`src/solvers/inter_condensating_evaporating.cpp`), as OpenFOAM's
+`interCondensatingEvaporatingFoam` (v1912) does on a static mesh. The alpha,
+momentum and time-step handling are those of interPhaseChangeFoam cases
+(above), with these differences:
+
+- **Properties.** Each phase dictionary in `constant/transportProperties`
+  also gives `kappa`, `Cp`, `Cv` and `hf` (formation enthalpy; the latent
+  heat is `hf.vapour - hf.liquid`), and the top level gives the turbulent
+  Prandtl number `Prt`. `constant/thermophysicalProperties` gives `TSat`.
+  `constant/phaseChangeProperties` selects `phaseChangeTwoPhaseModel
+  constant` (the only v1912 model) with `constantCoeffs { coeffC; coeffE; }`:
+  condensation `coeffC rho_v alpha_v max(TSat - T, 0)` and evaporation
+  `coeffE rho_l alpha_l max(T - TSat, 0)`, from the temperature at the start
+  of the time step (the phase fractions limited to [0, 1]).
+- **Temperature** `T` in rho Cp form: `ddt(rhoCp, T) + div(rhoCpPhi, T) -
+  Sp(ddt(rhoCp) + div(rhoCpPhi), T) - laplacian(kappaEff, T)` with the latent
+  heat of the transferred mass as a source, solved once per outer corrector
+  after the momentum equation. `rhoCpPhi = interpolate(cp) rhoPhi`, so its
+  divergence scheme is `div((interpolate(cp)*rhoPhi),T)`; `kappaEff = kappa
+  + rho cp nut/Prt`; cp and kappa are mixed with the limited phase fraction.
+- **Density** solved from `ddt(rho) + div(rhoPhi) = 0` after the alpha
+  equation (so the momentum continuity error is round-off), and reset to
+  `alpha1 rho1 + alpha2 rho2` at the end of the time step. A `rho` file in
+  the start time is read if present.
+- **p_rgh** with the volume source `(1/rho_l - 1/rho_v)(mDot_c - mDot_v)`.
+  A case whose p_rgh has no fixed level anywhere (a closed vessel) is
+  refused: the phases are incompressible, so the pressure equation has no
+  solution once mass changes phase.
+- **Interface normal and curvature frozen at their initial values.** v1912
+  never calls `interface.correct()` in this solver, so the compression flux
+  direction and the surface tension curvature keep their start-up values.
+  The mixture viscosity is frozen as in interPhaseChangeFoam cases. VelaCFD
+  reproduces both.
+- `p` is written as `p_rgh + rho g.h` from the first pressure corrector on;
+  the `p` file of the start time is not used (it would only set a reference
+  level).
+
+Turbulence works as in interFoam cases (the validation runs the tutorial's
+kOmegaSST with wall functions). Refused: fvOptions, local time stepping and
+any ddt scheme other than Euler.
+
+`tests/multiphase/condensating_evaporating_openfoam_validation.sh
+<build-dir>` runs OpenFOAM v1912 `interCondensatingEvaporatingFoam` and
+`vela -strict` on the condensatingVessel tutorial (FC-72 vapour at TSat =
+366 K in a 2 x 10 mm vessel, cold left wall at 360 K, open top, 60 x 50
+cells), with linear solvers at 1e-14. The tutorial starts at TSat, so its
+first step has no phase change and a top-patch flux of ~1e-22 whose sign
+decides the top `inletOutlet` conditions of k and omega (round-off decides
+the result there); the gates therefore start the vapour at 365.5 K, so it
+condenses from the first step. The tutorial's `symGaussSeidel` for T also
+stops at `maxIter` far from convergence once the eddy diffusivity is large,
+so the gates solve T with DILU-PBiCGStab.
+
+| case | settings | steps | largest difference (alpha) |
+|---|---|---|---|
+| vesselRAS | the tutorial (kOmegaSST, 2 alpha sub-cycles), vapour at 365.5 K, deltaT 1e-5 | 20 | ~1e-9 (2e-11) |
+| vesselLaminar | the same, laminar | 20 | ~1e-9 (2e-11) |
+| pool | a liquid pool in the bottom 30% at 366.01 K, left wall at 367 K (evaporation); laminar, `cAlpha 1`, surface tension, momentum predictor, 2 outer correctors | 20 | ~1e-9 (1e-11) |
+| poolAdjustable | the pool with kOmegaSST and `maxCo 0.25`; identical deltaT sequence | 14 | ~4e-8 (9e-11) |
+
+The numbers are the largest difference of alpha.liquid, T, p_rgh, p, rho,
+U, phi (and k, omega, nut) relative to their largest values. The first step
+is held to 1e-7, later steps to 1e-6. Must-fail controls raise `TSat` by
+0.01%, and each must fail. A determinism gate runs vesselRAS twice with
+binary output and requires identical bytes, and a one-ULP change of `TSat`
+must change them. `tests/solvers/test_inter_condensating_evaporating.cpp`
+checks the model's rates against their formulas and a small condensing
+vessel (liquid forms, bounded alpha and T, the same determinism checks).
+
 ## multiphaseInterFoam cases
 
 A case whose `system/controlDict` names `application multiphaseInterFoam;`
