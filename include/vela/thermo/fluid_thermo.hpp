@@ -325,7 +325,9 @@ VELA_HD inline ThermoProperties inhomogeneousMix(const ThermoProperties* sp, sca
 // constant/thermophysicalProperties.
 struct ThermoSettings {
     std::string type;     // hePsiThermo | heRhoThermo
-    std::string mixture;  // pureMixture | multiComponentMixture | reactingMixture
+    // pureMixture | multiComponentMixture | reactingMixture |
+    // singleStepReactingMixture
+    std::string mixture;
     // The pure mixture's properties (multi-component: the first specie's).
     ThermoProperties props;
     // Multi-component mixtures: species names and properties (janaf,
@@ -334,6 +336,9 @@ struct ThermoSettings {
     std::vector<std::string> species;
     std::vector<ThermoProperties> speciesProps;
     std::string inertSpecie;
+    // singleStepReactingMixture: the fuel specie (its one reaction is in
+    // `reactions`).
+    std::string fuel;
     io::Dictionary reactions;
     bool multiComponent() const { return !species.empty(); }
     // heheuPsiThermo: the premixed mixture kind (species {b} or {ft, b},
@@ -507,6 +512,7 @@ public:
     void calculate(bool updateCellT);
     void initEnergy();
     void initUnburnt();
+    void normaliseMassFractions();
 
 private:
     FluidThermo(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, fv::volScalarField& p,

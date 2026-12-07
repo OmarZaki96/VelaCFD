@@ -14,20 +14,36 @@
 
 namespace vela::solvers {
 
-ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo)
-    : CompressibleSolver(caseDir, log, "PIMPLE", false, "", false) {
-    const char* app = rhoThermo ? "rhoReactingFoam" : "reactingFoam";
+ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo, bool fire)
+    : CompressibleSolver(caseDir, log, "PIMPLE", fire, "", fire) {
+    const char* app = fire ? "fireFoam" : rhoThermo ? "rhoReactingFoam" : "reactingFoam";
     if (!thermo_->multiComponent())
         io::refuse("thermophysicalProperties",
                    std::string(app) + " needs a multi-component mixture (multiComponentMixture or reactingMixture)");
     if (!rhoThermo && !thermo_->psiThermo())
-        io::refuse("thermophysicalProperties", "reactingFoam uses hePsiThermo (heRhoThermo: rhoReactingFoam)");
+        io::refuse("thermophysicalProperties", std::string(app) + " uses hePsiThermo" +
+                                                   (fire ? std::string() : " (heRhoThermo: rhoReactingFoam)"));
     if (rhoThermo && thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "rhoReactingFoam uses heRhoThermo (hePsiThermo: reactingFoam)");
     inert_ = thermo_->inertIndex();
     if (inert_ < 0)
-        throw std::runtime_error("reactingFoam: inertSpecie '" + thermo_->settings().inertSpecie +
+        throw std::runtime_error(std::string(app) + ": inertSpecie '" + thermo_->settings().inertSpecie +
                                  "' not found in the species");
+    const fv::FvContext& ctx = *ctx_;
+    const std::string t0 = time_->timeName();
+    QdotFromFile_ = case_.hasField("Qdot", t0);
+    if (QdotFromFile_) {
+        QdotData_ = case_.readField("Qdot", t0);
+        Qdot_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, QdotData_));
+    } else {
+        Qdot_ = std::make_unique<fv::volScalarField>(ctx, "Qdot", scalar(0), "calculated");
+    }
+    if (fire) {
+        // fireFoam: the combustion model, transport and pressure corrector
+        // are FireSolver's.
+        alphaEffDiffusion_ = true;
+        return;
+    }
     chem_ = thermo::readChemistrySettings(case_);
     const thermo::ChemistrySettings& chem = chem_;
     if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
@@ -49,15 +65,6 @@ ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bo
     if (lts_) io::refuse("ddtSchemes", std::string(app) + ": local time stepping (localEuler) is not supported yet");
     // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's.
     legacyPressure_ = !rhoThermo;
-    const fv::FvContext& ctx = *ctx_;
-    const std::string t0 = time_->timeName();
-    QdotFromFile_ = case_.hasField("Qdot", t0);
-    if (QdotFromFile_) {
-        QdotData_ = case_.readField("Qdot", t0);
-        Qdot_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, QdotData_));
-    } else {
-        Qdot_ = std::make_unique<fv::volScalarField>(ctx, "Qdot", scalar(0), "calculated");
-    }
 }
 
 fv::volScalarField ReactingSolver::muEff() const {
@@ -123,8 +130,11 @@ void ReactingSolver::solveSpecies() {
         mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         heConvectionWeights_ = &mvWeights_;
     }
-    if (chemistry_) correctReaction();
-    const fv::volScalarField mu = muEff();
+    correctCombustion();
+    // reactingFoam: muEff; fireFoam: turbulence->alphaEff().
+    const fv::volScalarField mu =
+        alphaEffDiffusion_ ? (alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe()) : muEff();
+    const std::string dn = alphaEffDiffusion_ ? "alphaEff" : "muEff";
     Array<scalar> sumC(nc), sumB(nb);
     {
         scalar* sc = sumC.data();
@@ -140,9 +150,10 @@ void ReactingSolver::solveSpecies() {
         fv::fvScalarMatrix eqn(Yi);
         addRhoDdt(eqn, Yi);
         eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
-        eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(muEff," + yn + ")"),
+        eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(" + dn + "," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
         if (chemistry_) addRate(eqn, chemistry_->RR(i), kappa_ ? kappa_->internal().data() : nullptr);  // == R(Yi)
+        addSpecieReactionRate(eqn, i);
         fvOptions_->addSup(eqn);
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, false);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
