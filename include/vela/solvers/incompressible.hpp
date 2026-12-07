@@ -365,6 +365,11 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No pressure field (boundaryFoam): p() is an unwritten zero
+        // placeholder, the rest (transport, turbulence) is read as usual.
+        bool readP = true;
+        // phi is written with U (boundaryFoam's phi is never written).
+        bool writePhi = true;
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself
@@ -451,6 +456,7 @@ protected:
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;
+    bool hasPressure() const { return !setup_.passive && setup_.readP; }
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;

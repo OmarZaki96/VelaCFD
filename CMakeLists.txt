@@ -143,6 +143,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/srf.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
+  src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
