@@ -102,23 +102,25 @@ public:
             cellFaces_[mesh.owner[f]].push_back(f);
             if (f < mesh.nInternalFaces()) cellFaces_[mesh.neighbour[f]].push_back(f);
         }
-        lo_ = {1e300, 1e300, 1e300};
-        hi_ = {-1e300, -1e300, -1e300};
+        const scalar big = std::numeric_limits<scalar>::max();
+        lo_ = {big, big, big};
+        hi_ = {-big, -big, -big};
         for (const Vec3& p : mesh.points) {
             lo_ = {std::min(lo_.x, p.x), std::min(lo_.y, p.y), std::min(lo_.z, p.z)};
             hi_ = {std::max(hi_.x, p.x), std::max(hi_.y, p.y), std::max(hi_.z, p.z)};
         }
-        const double span = std::max({hi_.x - lo_.x, hi_.y - lo_.y, hi_.z - lo_.z, 1e-300});
+        const double span = std::max({double(hi_.x - lo_.x), double(hi_.y - lo_.y), double(hi_.z - lo_.z), 1e-300});
         const Vec3 ext = hi_ - lo_;
         tol_ = 1e-12 * span;
         const double cellsPerBin = 8.0;
-        const double binSize = std::cbrt(std::max(ext.x, span * 1e-3) * std::max(ext.y, span * 1e-3) *
-                                         std::max(ext.z, span * 1e-3) * cellsPerBin / std::max<label>(nCells, 1));
+        const double binSize =
+            std::cbrt(std::max<double>(ext.x, span * 1e-3) * std::max<double>(ext.y, span * 1e-3) *
+                      std::max<double>(ext.z, span * 1e-3) * cellsPerBin / std::max<label>(nCells, 1));
         auto nb = [&](double e) { return std::max(1, std::min(256, static_cast<int>(std::ceil(e / binSize)))); };
         n_ = {nb(ext.x), nb(ext.y), nb(ext.z)};
         bins_.assign(static_cast<std::size_t>(n_[0]) * n_[1] * n_[2], {});
         for (label c = 0; c < nCells; ++c) {
-            Vec3 clo{1e300, 1e300, 1e300}, chi{-1e300, -1e300, -1e300};
+            Vec3 clo{big, big, big}, chi{-big, -big, -big};
             for (label f : cellFaces_[c]) {
                 const label* v = mesh.face(f);
                 for (label k = 0; k < mesh.faceSize(f); ++k) {
@@ -136,7 +138,7 @@ public:
 
     // Lowest-numbered cell containing x, or -1.
     label find(const Vec3& x) const {
-        const double tol = 1e-10 * std::max({hi_.x - lo_.x, hi_.y - lo_.y, hi_.z - lo_.z});
+        const double tol = 1e-10 * static_cast<double>(std::max({hi_.x - lo_.x, hi_.y - lo_.y, hi_.z - lo_.z}));
         if (x.x < lo_.x - tol || x.y < lo_.y - tol || x.z < lo_.z - tol || x.x > hi_.x + tol || x.y > hi_.y + tol ||
             x.z > hi_.z + tol)
             return -1;
@@ -418,10 +420,10 @@ int runMapFields(const std::vector<std::string>& argv) {
             if (cellPoint) {
                 // Component by component.
                 pointVals.assign(static_cast<std::size_t>(S.mesh.nPoints()) * nc, 0.0);
-                std::vector<double> cv(static_cast<std::size_t>(S.mesh.nCells)), bv(sb.size() / nc);
+                std::vector<scalar> cv(static_cast<std::size_t>(S.mesh.nCells)), bv(sb.size() / nc);
                 for (int k = 0; k < nc; ++k) {
-                    for (std::size_t i = 0; i < cv.size(); ++i) cv[i] = sc[i * nc + k];
-                    for (std::size_t i = 0; i < bv.size(); ++i) bv[i] = sb[i * nc + k];
+                    for (std::size_t i = 0; i < cv.size(); ++i) cv[i] = static_cast<scalar>(sc[i * nc + k]);
+                    for (std::size_t i = 0; i < bv.size(); ++i) bv[i] = static_cast<scalar>(sb[i * nc + k]);
                     const auto pv = cellPoint->pointValues(cv, bv);
                     for (std::size_t i = 0; i < pv.size(); ++i) pointVals[i * nc + k] = pv[i];
                 }
