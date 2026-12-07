@@ -63,6 +63,9 @@
 #                        thermal baffle (thermalBaffle1D, a heat flux in the
 #                        sheet), kEpsilon; the 3D baffle region is left out.
 #                        Its control scales the baffle's conductivity
+#   circuitBoardCooling  the whole tutorial: the 1D baffle and the 3D baffle
+#                        region (thermalBaffle region model), region T
+#                        compared too; the control scales its heat source Q
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -163,7 +166,8 @@ EOF2
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=()
+declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=() regionFields=()\
+    sourceControl=()
 turbFields="U p_rgh p T phi alphat nut k epsilon"
 
 c="$WORK/hotRoomSimple"
@@ -388,6 +392,25 @@ app[circuitBoardBaffle1D]=buoyantSimpleFoam
 fieldList[circuitBoardBaffle1D]="U p_rgh p T phi alphat nut k epsilon"
 baffleControl[circuitBoardBaffle1D]=1
 
+# The whole tutorial: the 1D baffle and the 3D baffle (a thermalBaffle
+# region model, 50 layers of a 20 mm sheet with a heat source Q, solved
+# with the fluid's energy equation). Its outlet sees backflow on one face
+# from the second iteration. The region's T is compared as well; the
+# control scales the region's heat source.
+c="$WORK/circuitBoardCooling"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 10 10
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+fd -entry solvers/h/tolerance -set 1e-14 "$c/system/baffle3DRegion/fvSolution"
+fd -entry solvers/h/relTol -set 0 "$c/system/baffle3DRegion/fvSolution"
+cases+=("circuitBoardCooling 10")
+app[circuitBoardCooling]=buoyantSimpleFoam
+fieldList[circuitBoardCooling]="U p_rgh p T phi alphat nut k epsilon"
+regionFields[circuitBoardCooling]="baffle3DRegion T"
+sourceControl[circuitBoardCooling]=baffle3DRegion/Q
+tol[circuitBoardCooling]=1e-6
+
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
@@ -443,9 +466,19 @@ for entry in "${cases[@]}"; do
         # The radiative wall heat flux (G's boundary gradient).
         python3 "$PATCHCMP" "$v/$t" "$c/$t" "$tl" qr ${qrPatches[$name]} || fail=1
     fi
+    if [ -n "${regionFields[$name]:-}" ]; then
+        read -r rg rfields <<<"${regionFields[$name]}"
+        echo "  region $rg:"
+        python3 "$COMPARE" "$v/$t/$rg" "$c/$t/$rg" "$tl" $rfields || fail=1
+    fi
     # Must-fail control: nu (mu) x 1.001; absorptivity x 1.001 with radiation.
     if [ -n "${qrPatches[$name]:-}" ]; then
         perturbAbsorptivity "${v}_control" 1.001
+    elif [ -n "${sourceControl[$name]:-}" ]; then
+        # A region's volumetric heat source: Q = 17000 W/m3 x 1.001.
+        q="${v}_control/0/${sourceControl[$name]}"
+        sed -i -E 's/^(internalField +uniform +)17000;/\117017;/' "$q"
+        grep -q "^internalField *uniform 17017;" "$q" || { echo "$name: heat source not scaled"; exit 1; }
     elif [ -n "${baffleControl[$name]:-}" ]; then
         # The baffle's conductivity (kappa of its transport sub-dictionary).
         sed -i -E '0,/^( +kappa +)1;/s//\11.001;/' "${v}_control/0/T"

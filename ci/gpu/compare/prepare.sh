@@ -13,7 +13,7 @@
 #   pitzDailyPimple_r<N>           pimpleFoam RAS pitzDaily tutorial, 40 steps
 set -eo pipefail
 OUT=${1:?usage: prepare.sh <out-dir> [factors] [--transient factors]}
-FACTORS=${2:-"1 3 9 20"}
+FACTORS=${2-"1 3 9 20"}   # an empty argument means no pitzDaily steady cases
 TRANSIENT=""; [ "${3:-}" = --transient ] && TRANSIENT=${4:-"3 9"}
 mkdir -p "$OUT"; OUT=$(cd "$OUT" && pwd)
 
@@ -74,6 +74,126 @@ for f in $TRANSIENT; do
   fd -entry adjustTimeStep -set no "$c/system/controlDict" || true
   common "$c" "$(awk -v d="$ndt" 'BEGIN{printf "%.6g", 40*d}')"
   refine "$c" "$f"; mesh "$c"; echo "pitzDailyPimple_r$f transient" >> "$OUT/cases.txt.tmp"
+done
+# MORE_CASES (env): "kind:N ..." extra cases, N = refinement factor.
+#   pimpleCo:N    pimpleFoam RAS pitzDaily with the tutorial's adjustTimeStep (maxCo 5),
+#                 deltaT / N, stopped after 40 steps (cases.txt column 3)
+#   squareBend:N  rhoSimpleFoam squareBend (kEpsilon), every block refined N x N x N, 100 iterations
+#   damBreak:N    interFoam laminar damBreak, refined N x N, fixed deltaT 0.001/N, 40 steps
+hexRefine() {  # case dir, factor, 2 or 3 (refined directions): "hex (...) [zone] (a b c)"
+  [ "$2" = 1 ] || perl -0pi -e "s/(hex\s*\([^)]*\)\s*(?:\w+\s*)?)\(\s*(\d+)\s+(\d+)\s+(\d+)\s*\)/\$1.'('.(\$2*$2).' '.(\$3*$2).' '.(\$4*($3==3?$2:1)).')'/ge" "$1/system/blockMeshDict"
+}
+SHIM=""
+for spec in ${MORE_CASES:-}; do
+  k=${spec%%:*}; f=${spec#*:}
+  case $k in
+    pimpleCo)  # pimpleCo:N@T runs to endTime T instead of stopping after 40 steps (clean exit, e.g. for VELA_PROFILE)
+      et_set=""; case $f in *@*) et_set=${f#*@}; f=${f%@*} ;; esac
+      c="$OUT/pitzDailyPimpleCo_r$f"
+      cp -r "$TUT/incompressible/pimpleFoam/RAS/pitzDaily" "$c"; chmod -R u+w "$c"
+      dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
+      et=$(foamDictionary -entry endTime -value "$c/system/controlDict")
+      fd -entry deltaT -set "$(awk -v d="$dt" -v n="$f" 'BEGIN{printf "%.6g", d/n}')" "$c/system/controlDict"
+      fd -entry adjustTimeStep -set yes "$c/system/controlDict" 2>/dev/null || fd -entry adjustTimeStep -add yes "$c/system/controlDict"
+      fd -entry maxCo -set 5 "$c/system/controlDict" 2>/dev/null || fd -entry maxCo -add 5 "$c/system/controlDict"
+      common "$c" "${et_set:-$et}"
+      refine "$c" "$f"; mesh "$c"
+      if [ -n "$et_set" ]; then echo "pitzDailyPimpleCo_r$f transient" >> "$OUT/cases.txt.tmp"
+      else echo "pitzDailyPimpleCo_r$f transient 40" >> "$OUT/cases.txt.tmp"; fi ;;
+    squareBend|squareBendFV)  # FV: fixed inlet velocity (20 0 0) instead of the tutorial's massFlowRate
+      c="$OUT/${k}_r$f"
+      cp -r "$TUT/compressible/rhoSimpleFoam/squareBend" "$c"; common "$c" 100
+      [ "$k" = squareBend ] || fd -entry boundaryField/inlet -set "{ type fixedValue; value uniform (20 0 0); }" "$c/0/U"
+      hexRefine "$c" "$f" 3; mesh "$c"; echo "${k}_r$f rhosimple" >> "$OUT/cases.txt.tmp" ;;
+    damBreak)
+      c="$OUT/damBreak_r$f"
+      cp -r "$TUT/multiphase/interFoam/laminar/damBreak/damBreak" "$c"; chmod -R u+w "$c"
+      sed -i '/#sinclude/d' "$c/system/controlDict"
+      ndt=$(awk -v n="$f" 'BEGIN{printf "%.6g", 0.001/n}')
+      fd -entry deltaT -set "$ndt" "$c/system/controlDict"
+      fd -entry adjustTimeStep -set no "$c/system/controlDict"
+      common "$c" "$(awk -v d="$ndt" 'BEGIN{printf "%.6g", 40*d}')"
+      fd -entry writeControl -set timeStep "$c/system/controlDict"
+      hexRefine "$c" "$f" 2; mesh "$c"
+      if [ -z "$SHIM" ]; then  # Ubuntu's v1912 aborts in dictionary::digest(); stub it out.
+        printf '%s\n' '#include <string.h>' \
+          'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' > /tmp/digest.c
+        cc -shared -fPIC -O2 -o /tmp/libdigest.so /tmp/digest.c && SHIM=/tmp/libdigest.so
+      fi
+      rm -f "$c/0/alpha.water"; cp "$c/0/alpha.water.orig" "$c/0/alpha.water"
+      (cd "$c" && LD_PRELOAD="$SHIM" setFields > log.setFields 2>&1) || { tail "$c/log.setFields"; exit 1; }
+      echo "damBreak_r$f inter" >> "$OUT/cases.txt.tmp" ;;
+    tut)  # tut:<name>=<tutorial path>@<steps>: any v1912 tutorial run by the `vela` CLI (VelaCFD only),
+          # fixed deltaT (the tutorial's initial one), <steps> steps from the start time, clean exit.
+          # Options after the steps, comma-separated: dt=<deltaT> sets deltaT; of=<app> also times
+          # OpenFOAM v1912 <app> on one core of the build runner (log tail in this job's log).
+      name=${f%%=*}; rest=${f#*=}; rel=${rest%@*}; n=${rest##*@}; [ "$n" != "$rest" ] || n=30
+      setdt=""; ofapp=""; IFS=, read -ra topts <<< "$n"; n=${topts[0]}
+      for o in "${topts[@]:1}"; do case $o in dt=*) setdt=${o#dt=} ;; of=*) ofapp=${o#of=} ;; esac; done
+      c="$OUT/$name"
+      [ -d "$TUT/$rel" ] || { echo "WARNING: no tutorial $rel; $name skipped"; continue; }
+      cp -r "$TUT/$rel" "$c"; chmod -R u+w "$c"
+      sed -i '/#sinclude/d;/#include.*FOAM_CASE/d' "$c/system/controlDict"
+      [ -d "$c/0" ] || { [ -d "$c/0.orig" ] && cp -r "$c/0.orig" "$c/0"; }
+      for o in "$c"/0/*.orig; do [ -e "$o" ] && [ ! -e "${o%.orig}" ] && cp "$o" "${o%.orig}"; done
+      st=$(foamDictionary -entry startTime -value "$c/system/controlDict")
+      [ -z "$setdt" ] || fd -entry deltaT -set "$setdt" "$c/system/controlDict"
+      dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
+      fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
+      common "$c" "$(awk -v s="$st" -v d="$dt" -v n="$n" 'BEGIN{printf "%.10g", s+n*d}')"
+      if [ -z "$SHIM" ]; then  # Ubuntu's v1912 aborts in dictionary::digest(); stub it out.
+        printf '%s\n' '#include <string.h>' \
+          'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' > /tmp/digest.c
+        cc -shared -fPIC -O2 -o /tmp/libdigest.so /tmp/digest.c && SHIM=/tmp/libdigest.so
+      fi
+      if grep -lq 'lumpedMassWallTemperature' "$c"/0/* 2>/dev/null; then  # not in VelaCFD yet
+        echo "NOTE: $name: lumpedMassWallTemperature -> fixedValue"
+        perl -pi -e 's/type\s+lumpedMassWallTemperature;/type fixedValue;/' "$c"/0/*
+      fi
+      mesh "$c"
+      for u in topoSet setFields; do
+        [ -f "$c/system/${u}Dict" ] || continue
+        (cd "$c" && LD_PRELOAD="$SHIM" $u > log.$u 2>&1) || { echo "WARNING: $u failed for $name"; tail -5 "$c/log.$u"; }
+      done
+      if [ -n "$ofapp" ]; then
+        echo "== OpenFOAM v1912 $ofapp (CPU, 1 core of the build runner) on $name"
+        rm -rf "/tmp/of-$name"; cp -r "$c" "/tmp/of-$name"
+        (cd "/tmp/of-$name" && LD_PRELOAD="$SHIM" timeout 1500 "$ofapp" > "log.$ofapp" 2>&1) || echo "$ofapp exit $?"
+        grep -E '^ExecutionTime' "/tmp/of-$name/log.$ofapp" | awk '{print NR, $3}' | tr '\n' ' '; echo
+        tail -15 "/tmp/of-$name/log.$ofapp"
+      fi
+      echo "$name cli $((n + 2))" >> "$OUT/cases.txt.tmp" ;;
+    mixerAMI)  # mixerAMI:N  pimpleFoam laminar mixerVesselAMI2D, m4 counts x N (N=6: 110,592 cells),
+               # deltaT 1e-4, 20 steps, run by the vela CLI; OpenFOAM pimpleFoam (CPU) timed here too.
+      name=mixerVesselAMI2D_r$f; c="$OUT/$name"
+      cp -r "$TUT/incompressible/pimpleFoam/laminar/mixerVesselAMI2D" "$c"; chmod -R u+w "$c"
+      command -v m4 >/dev/null || apt-get install -y -qq --no-install-recommends m4 >/dev/null
+      m=$c/system/blockMeshDict.m4
+      perl -pi -e "s/define\((Nr|Ni|NR|Na),\s*\d+\)/'define('.\$1.', '.({Nr=>12,Ni=>4,NR=>12,Na=>12}->{\$1}*$f).')'/ge" "$m"
+      grep -E 'define\((Nr|Ni|NR|Na),' "$m"
+      [ -d "$c/0" ] || cp -r "$c/0.orig" "$c/0"
+      if [ -z "$SHIM" ]; then
+        printf '%s\n' '#include <string.h>' \
+          'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' > /tmp/digest.c
+        cc -shared -fPIC -O2 -o /tmp/libdigest.so /tmp/digest.c && SHIM=/tmp/libdigest.so
+      fi
+      (cd "$c" && m4 system/blockMeshDict.m4 > system/blockMeshDict && blockMesh > log.blockMesh 2>&1 &&
+        { [ ! -f system/topoSetDict ] || LD_PRELOAD="$SHIM" topoSet > log.topoSet 2>&1; } &&
+        { [ ! -f system/topoSetDict ] || setsToZones -noFlipMap > log.setsToZones 2>&1; }) ||
+        { tail -5 "$c"/log.*; exit 1; }
+      echo "$name: $(grep -m1 -oE 'nCells: [0-9]+' "$c/log.blockMesh")"
+      fd -entry deltaT -set 1e-4 "$c/system/controlDict"
+      fd -entry adjustTimeStep -set no "$c/system/controlDict" 2>/dev/null || true
+      common "$c" 2e-3
+      fd -entry startTime -set 0 "$c/system/controlDict"
+      echo "== OpenFOAM v1912 pimpleFoam (CPU, 1 core of the build runner) on $name"
+      cp -r "$c" /tmp/of-$name
+      (cd /tmp/of-$name && LD_PRELOAD="$SHIM" timeout 1500 pimpleFoam > log.pimpleFoam 2>&1) || echo "pimpleFoam exit $?"
+      grep -E '^ExecutionTime' /tmp/of-$name/log.pimpleFoam | awk '{print NR, $3}' | tr '\n' ' '; echo
+      tail -20 /tmp/of-$name/log.pimpleFoam
+      echo "$name cli 22" >> "$OUT/cases.txt.tmp" ;;
+    *) echo "unknown MORE_CASES entry $spec"; exit 1 ;;
+  esac
 done
 mv "$OUT/cases.txt.tmp" "$OUT/cases.txt"
 echo "Prepared cases:"; cat "$OUT/cases.txt"; du -sh "$OUT"

@@ -10,53 +10,45 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/thermo/chemistry.hpp"
 
 namespace vela::solvers {
 
-namespace {
-
-// combustionProperties / chemistryProperties: true when reactions are
-// solved (reactingFoam's laminar combustion model with chemistry on).
-bool chemistryActive(const io::Case& c) {
-    const std::string cp = c.constantDir() + "/combustionProperties";
-    if (io::fileExists(cp)) {
-        const io::Dictionary d = io::readDictionary(cp, c.parseOptions());
-        const std::string model = d.getOrDefault<std::string>("combustionModel", "none");
-        if (model == "none" || !d.getOrDefault<bool>("active", true)) return false;
-        if (model != "laminar")
-            io::refuse("combustionModel", cp + ": combustionModel " + model + " is not supported yet");
-    } else {
-        return false;
-    }
-    const std::string ch = c.constantDir() + "/chemistryProperties";
-    if (!io::fileExists(ch)) return false;
-    const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
-    return d.getOrDefault<bool>("chemistry", true);
-}
-
-}  // namespace
-
-ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log)
+ReactingSolver::ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo)
     : CompressibleSolver(caseDir, log, "PIMPLE", false, "", false) {
+    const char* app = rhoThermo ? "rhoReactingFoam" : "reactingFoam";
     if (!thermo_->multiComponent())
         io::refuse("thermophysicalProperties",
-                   "reactingFoam needs a multi-component mixture (multiComponentMixture or reactingMixture)");
-    if (!thermo_->psiThermo())
+                   std::string(app) + " needs a multi-component mixture (multiComponentMixture or reactingMixture)");
+    if (!rhoThermo && !thermo_->psiThermo())
         io::refuse("thermophysicalProperties", "reactingFoam uses hePsiThermo (heRhoThermo: rhoReactingFoam)");
+    if (rhoThermo && thermo_->psiThermo())
+        io::refuse("thermophysicalProperties", "rhoReactingFoam uses heRhoThermo (hePsiThermo: reactingFoam)");
     inert_ = thermo_->inertIndex();
     if (inert_ < 0)
         throw std::runtime_error("reactingFoam: inertSpecie '" + thermo_->settings().inertSpecie +
                                  "' not found in the species");
-    if (chemistryActive(case_))
-        io::refuse("chemistry",
-                   "finite-rate chemistry is not supported yet; set chemistry off in "
-                   "constant/chemistryProperties (or combustionModel none)");
+    chem_ = thermo::readChemistrySettings(case_);
+    const thermo::ChemistrySettings& chem = chem_;
+    if (chem.on) chemistry_ = std::make_unique<thermo::Chemistry>(*ctx_, *thermo_, chem);
+    if (chem.combustionModel == "PaSR" || chem.combustionModel == "EDC") {
+        if (!turbulence_ || !turbulence_->findField("k") || !turbulence_->findField("epsilon"))
+            io::refuse("combustionModel",
+                       "combustionModel " + chem.combustionModel +
+                           " needs a turbulence model with k and epsilon fields yet (kEpsilon family)");
+        if (!chemistry_)
+            io::refuse("combustionModel", "combustionModel " + chem.combustionModel + " with the chemistry off");
+        // OpenFOAM names it by the model's template type name.
+        const std::string tn = chem.combustionModel + (rhoThermo ? "<rhoReactionThermo>" : "<psiReactionThermo>");
+        kappa_ = std::make_unique<fv::volScalarField>(*ctx_, tn + ":kappa", scalar(0), "calculated");
+    }
     const io::Dictionary& d = algorithmDict();
-    if (transonic_) io::refuse("PIMPLE", "reactingFoam: transonic is not supported yet");
+    if (transonic_) io::refuse("PIMPLE", std::string(app) + ": transonic is not supported yet");
     if (d.getOrDefault<bool>("consistent", false))
-        io::refuse("PIMPLE", "reactingFoam: consistent is not supported yet");
-    if (lts_) io::refuse("ddtSchemes", "reactingFoam: local time stepping (localEuler) is not supported yet");
-    legacyPressure_ = true;
+        io::refuse("PIMPLE", std::string(app) + ": consistent is not supported yet");
+    if (lts_) io::refuse("ddtSchemes", std::string(app) + ": local time stepping (localEuler) is not supported yet");
+    // reactingFoam's own pEqn.H; rhoReactingFoam uses rhoPimpleFoam's.
+    legacyPressure_ = !rhoThermo;
     const fv::FvContext& ctx = *ctx_;
     const std::string t0 = time_->timeName();
     QdotFromFile_ = case_.hasField("Qdot", t0);
@@ -131,6 +123,7 @@ void ReactingSolver::solveSpecies() {
         mvWeights_ = fv::fvm::multivariateWeights(*phi_, fields, ds.interp, grads);
         heConvectionWeights_ = &mvWeights_;
     }
+    if (chemistry_) correctReaction();
     const fv::volScalarField mu = muEff();
     Array<scalar> sumC(nc), sumB(nb);
     {
@@ -149,6 +142,7 @@ void ReactingSolver::solveSpecies() {
         eqn += fv::fvm::div(*phi_, Yi, mvWeights_);
         eqn -= fv::fvm::laplacian(mu, Yi, schemes_.laplacian("laplacian(muEff," + yn + ")"),
                                   schemes_.grad("grad(" + yn + ")"));
+        if (chemistry_) addRate(eqn, chemistry_->RR(i), kappa_ ? kappa_->internal().data() : nullptr);  // == R(Yi)
         fvOptions_->addSup(eqn);
         const double a = fv::relaxFactor(case_.fvSolution(), "equations", yn, false);
         if (a > 0) eqn.relax(static_cast<scalar>(a));
@@ -176,12 +170,106 @@ void ReactingSolver::solveSpecies() {
     profileMark("species");
 }
 
-void ReactingSolver::addEnergySource(fv::fvScalarMatrix& /*E*/) {
-    // == Qdot: zero while chemistry is off.
+void ReactingSolver::correctReaction() {
+    const label nc = ctx_->nCells();
+    const scalar small = scalar(1e-15);  // OpenFOAM SMALL
+    const std::string& model = chem_.combustionModel;
+    // combustionModel::rho() is the turbulence model's, i.e. the solver's rho.
+    const scalar* rhoS = rho_->internal().data();
+    const scalar* eps = kappa_ ? turbulence_->findField("epsilon")->internal().data() : nullptr;
+    scalar* kap = kappa_ ? kappa_->internal().data() : nullptr;
+    if (model == "EDC") {
+        // EDC::correct: kappa and the fine-structure residence time tauStar,
+        // then the chemistry over tauStar.
+        const scalar* kc = turbulence_->findField("k")->internal().data();
+        const scalar* mu = thermo_->mu().internal().data();
+        Array<scalar> tauStar(nc), tc;
+        const bool v2016 = chem_.edcVersion == 3;
+        if (v2016) {
+            tc = Array<scalar>(nc);
+            chemistry_->tc(tc.data());
+        }
+        const scalar* ptc = tc.data();
+        scalar* ts = tauStar.data();
+        const scalar C1 = chem_.C1, C2 = chem_.C2, Cg = chem_.Cgamma, Ct = chem_.Ctau, e1 = chem_.exp1, e2 = chem_.exp2;
+        parallel_for(
+            nc, VELA_LAMBDA(label i) {
+                const scalar rho = rhoS[i];
+                const scalar nu = mu[i] / (rho + small);
+                const scalar k2 = kc[i] * kc[i];
+                scalar gammaL;
+                if (v2016) {
+                    scalar Da = std::sqrt(nu / (eps[i] + small)) / ptc[i];
+                    Da = Da < 10 ? Da : scalar(10);
+                    Da = Da > scalar(1e-10) ? Da : scalar(1e-10);
+                    const scalar ReT = k2 / (nu * eps[i] + small);
+                    scalar CtauI = C1 / (Da * std::sqrt(ReT + 1));
+                    CtauI = CtauI < scalar(2.1377) ? CtauI : scalar(2.1377);
+                    scalar CgammaI = C2 * std::sqrt(Da * (ReT + 1));
+                    CgammaI = CgammaI < 5 ? CgammaI : scalar(5);
+                    CgammaI = CgammaI > scalar(0.4082) ? CgammaI : scalar(0.4082);
+                    gammaL = CgammaI * std::sqrt(std::sqrt(nu * eps[i] / (k2 + small)));
+                    ts[i] = CtauI * std::sqrt(nu / (eps[i] + small));
+                } else {
+                    gammaL = Cg * std::sqrt(std::sqrt(nu * eps[i] / (k2 + small)));
+                    ts[i] = Ct * std::sqrt(nu / (eps[i] + small));
+                }
+                if (gammaL >= 1) {
+                    kap[i] = 1;
+                } else {
+                    scalar v = std::pow(gammaL, e1) / (1 - std::pow(gammaL, e2));
+                    v = v < 1 ? v : scalar(1);
+                    kap[i] = v > 0 ? v : scalar(0);
+                }
+            });
+        chemistry_->solve(tauStar.data());
+    } else {
+        chemistry_->solve(static_cast<scalar>(time_->deltaT()));
+        if (model == "PaSR") {
+            // PaSR::correct: kappa = tc/(tc + tk), tk = Cmix sqrt(muEff/rho/epsilon).
+            const fv::volScalarField me = muEff();
+            const scalar* pm = me.internal().data();
+            Array<scalar> tc(nc);
+            chemistry_->tc(tc.data());
+            const scalar* ptc = tc.data();
+            const scalar Cmix = chem_.Cmix;
+            parallel_for(
+                nc, VELA_LAMBDA(label i) {
+                    const scalar rho = rhoS[i];
+                    scalar a = pm[i] / rho / (eps[i] + small);
+                    a = a > 0 ? a : scalar(0);
+                    const scalar tk = Cmix * std::sqrt(a);
+                    kap[i] = tk > small ? ptc[i] / (ptc[i] + tk) : scalar(1);
+                });
+        }
+    }
+    // Qdot = reaction->Qdot() (kappa Qdot for PaSR and EDC).
+    scalar* q = Qdot_->internal().data();
+    chemistry_->Qdot(q);
+    if (kap) parallel_for(nc, VELA_LAMBDA(label i) { q[i] = kap[i] * q[i]; });
+    profileMark("chemistry");
+}
+
+void ReactingSolver::addEnergySource(fv::fvScalarMatrix& E) {
+    // == Qdot
+    if (chemistry_) addRate(E, Qdot_->internal().data());
+}
+
+void ReactingSolver::addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa) const {
+    // == rate: source += V*rate (OpenFOAM's fvMatrix == DimensionedField).
+    const FvMeshView m = ctx_->mesh().view();
+    scalar* S = eqn.source().data();
+    if (kappa) {
+        // kappa*R(Y): the source V*RR scaled by kappa (fvMatrix *= field).
+        parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * rate[c] * kappa[c]; });
+    } else {
+        parallel_for(ctx_->nCells(), VELA_LAMBDA(label c) { S[c] += m.V[c] * rate[c]; });
+    }
 }
 
 void ReactingSolver::addWriteData(std::vector<io::FieldData>& data) const {
     data.push_back(QdotFromFile_ ? toFieldData(*Qdot_, QdotData_) : toFieldData(*Qdot_, dimensions(1, -1, -3)));
+    if (kappa_) data.push_back(toFieldData(*kappa_, dimensions(0, 0, 0)));
 }
 
 void ReactingSolver::step() {

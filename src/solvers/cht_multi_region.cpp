@@ -25,12 +25,13 @@
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/linalg/solver.hpp"
-#include "vela/mesh/fv_mesh.hpp"
 #include "vela/mesh/cell_volume_weights.hpp"
+#include "vela/mesh/fv_mesh.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/parallel/processor_patches.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/case_fields.hpp"
+#include "vela/solvers/external_coupled.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -383,7 +384,7 @@ void JouleHeatingSource::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
     if (sigmaVsT_) {
         std::vector<scalar> T = r_.thermo->T().internalToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
-        sigma_->internal().assign(T);
+        sigma_->setInternal(T);
         T = r_.thermo->T().boundaryToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
         sigma_->boundary().assign(T);
@@ -847,7 +848,46 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         updateCoupledTemperature(*rp);
         rp->thermo->T().correctBoundaryConditions();
     }
+    createFunctionObjects();
     log_ << "\nStarting time loop\n\n";
+}
+
+// controlDict functions: externalCoupled runs; other function objects are
+// not run in multi-region cases yet (reported as ignored).
+void ChtMultiRegionSolver::createFunctionObjects() {
+    const io::Dictionary* fos = case_->control().dict.findDict("functions");
+    if (!fos) return;
+    for (const io::Entry* e : fos->entries()) {
+        if (!e->isDict()) continue;
+        const io::Dictionary& d = e->dict();
+        const std::string type = d.getOrDefault<std::string>("type", "");
+        if (d.found("enabled") && !d.get<bool>("enabled")) continue;
+        if (type != "externalCoupled") {
+            io::notices().ignored(*fos, e->keyword(),
+                                  "function object " + e->keyword() + " (" + type +
+                                      "): function objects other than externalCoupled are not run in "
+                                      "multi-region cases yet");
+            continue;
+        }
+        if (external_)
+            io::refuse("externalCoupled", "more than one externalCoupled function object (" + e->keyword() + ")");
+        std::vector<ExternalCoupled::RegionAccess> access;
+        for (auto& rp : regions_) {
+            ExternalCoupled::RegionAccess a;
+            a.name = rp->name;
+            a.ctx = rp->ctx;
+            a.polyMeshDir = caseDir_ + "/constant/" + rp->name + "/polyMesh";
+            a.owner = rp.get();
+            a.field = [](void* owner, const std::string& n) -> fv::volScalarField* {
+                Region& r = *static_cast<Region*>(owner);
+                if (n == r.thermo->T().name()) return &r.thermo->T();
+                return const_cast<fv::volScalarField*>(r.ctx->registry().scalarField(n));
+            };
+            access.push_back(std::move(a));
+        }
+        external_ = std::make_unique<ExternalCoupled>(*case_, e->keyword(), d, access, log_,
+                                                      std::max(1, case_->control().writePrecision));
+    }
 }
 
 ChtMultiRegionSolver::~ChtMultiRegionSolver() { fv::setRegionCouplingActive(false); }
@@ -1030,6 +1070,12 @@ void ChtMultiRegionSolver::write() {
 int ChtMultiRegionSolver::run() {
     const io::Dictionary* pimple = case_->fvSolution().findDict("PIMPLE");
     const label nOuter = transient_ && pimple ? pimple->getOrDefault<label>("nOuterCorrectors", 1) : 1;
+    if (const io::Dictionary* algo = case_->fvSolution().findDict(transient_ ? "PIMPLE" : "SIMPLE")) {
+        if (algo->found("energyCoupling"))
+            io::refuse("energyCoupling", std::string(transient_ ? "PIMPLE" : "SIMPLE") +
+                                             " energyCoupling (the extra energy loops of the multi-region "
+                                             "solvers) is not supported yet");
+    }
     // Adjustable time step on the fluid Courant numbers (maxCo) and the
     // solid diffusion numbers (maxDi): OpenFOAM setInitialMultiRegionDeltaT
     // and setMultiRegionDeltaT.
@@ -1101,11 +1147,28 @@ int ChtMultiRegionSolver::run() {
                 solveSolid(*rp, finalIter);
             }
         }
-        if (time_->writeTime()) write();
+        if (time_->writeTime()) {
+            write();
+            if (stopAtNextWrite_) break;
+        }
         char buf[128];
         std::snprintf(buf, sizeof(buf), "ExecutionTime = %g s  ClockTime = %d s\n\n", cpuSeconds() - cpu0_, 0);
         log_ << buf;
+        // Function objects run after the step (OpenFOAM: at the start of the
+        // next loop, and once more with end() after the last step).
+        if (external_) {
+            external_->execute();
+            using S = ExternalCoupled::Stop;
+            const S stop = external_->stopRequest();
+            if (stop == S::writeNow) {
+                write();
+                break;
+            }
+            if (stop == S::noWriteNow) break;
+            if (stop == S::nextWrite) stopAtNextWrite_ = true;
+        }
     }
+    if (external_) external_->end();
     log_ << "End\n\n";
     io::notices().printSummary(log_);
     return 0;

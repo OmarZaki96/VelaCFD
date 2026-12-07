@@ -21,6 +21,7 @@
 
 #include "vela/fv/vol_field.hpp"
 #include "vela/io/case.hpp"
+#include "vela/mesh/poly_mesh.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -53,6 +54,45 @@ private:
     thermo::FluidThermo& thermo_;
     std::vector<Side> sides_;
     Array<scalar> kappaB_;
+};
+
+// A three-dimensional thermal baffle (the thermalBaffle region model of
+// compressible::thermalBaffle on T): a solid region made by extruding the
+// master side of a mappedWall baffle pair (extrudeModel linearNormal,
+// nLayers, thickness), or read from constant/<region>/polyMesh when that
+// exists, with its own fields (<time>/<region>/T, p and the heat source Q
+// in W/m^3) and solid thermophysical model given on the master patch. When
+// the fluid's energy equation is assembled, the region solves
+//   -laplacian(alpha, h) = Q          (steady)
+//   ddt(rho, h) - laplacian(alpha, h) = Q   (transient)
+// with its bottom (master side) and top (slave side) coupled to the fluid
+// like compressible::turbulentTemperatureCoupledBaffleMixed (refValue: the
+// other side's face-cell temperature, valueFraction from the two sides'
+// kappa*deltaCoeffs); then the two fluid patches take the region's new
+// temperatures the same way. Behaviour derived by experiment against
+// OpenFOAM v1912.
+class ThermalBaffleRegion {
+public:
+    static bool isBaffleType(const std::string& type) { return type == "compressible::thermalBaffle"; }
+    // The region baffle among T's patches, or null when there is none.
+    static std::unique_ptr<ThermalBaffleRegion> New(const fv::FvContext& ctx, const io::Case& c, const PolyMesh& mesh,
+                                                    thermo::FluidThermo& thermo, bool transient,
+                                                    const std::string& startTime, std::ostream& log);
+    ThermalBaffleRegion(const fv::FvContext& ctx, const io::Case& c, const PolyMesh& mesh, thermo::FluidThermo& thermo,
+                        bool transient, const std::string& startTime, std::ostream& log);
+    ~ThermalBaffleRegion();
+
+    // Solves the region (once per time step or iteration) and sets the
+    // coupled coefficients of the fluid's two baffle patches. `alphat`: the
+    // fluid's turbulent thermal diffusivity, null for laminar flow.
+    void evolve(const fv::volScalarField* alphat, double deltaT, long long timeIndex, int precision);
+    // Writes the region's T and p into <time>/<region>/.
+    void write(double time, long long timeIndex, double deltaT);
+
+    struct Impl;
+
+private:
+    std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace vela::solvers

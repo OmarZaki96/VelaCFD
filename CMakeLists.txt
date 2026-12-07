@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.2.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.3.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -51,7 +51,11 @@ set(VELA_HOST_SOURCES
   src/mesh/coupling.cpp
   src/mesh/mapped.cpp
   src/mesh/mesh_to_mesh.cpp
+  src/mesh/hex_refinement.cpp
+  src/mesh/dynamic_refinement.cpp
   src/mesh/cell_volume_weights.cpp
+  src/mesh/overset.cpp
+  src/mesh/overset_cell_volume_weight.cpp
   src/io/lexer.cpp
   src/io/values.cpp
   src/io/dictionary.cpp
@@ -66,6 +70,7 @@ set(VELA_HOST_SOURCES
   src/functionObjects/solver_info.cpp
   src/functionObjects/point_interpolation.cpp
   src/functionObjects/stream_line.cpp
+  src/functionObjects/wall_bounded_stream_line.cpp
   src/parallel/comm.cpp
   src/parallel/split_ami.cpp
 )
@@ -100,6 +105,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_context.cpp
   src/fv/patch_fields.cpp
   src/fv/derived_patch_fields.cpp
+  src/fv/srf.cpp
   src/fv/coded_patch_fields.cpp
   src/fv/coded_source.cpp
   src/fv/function1.cpp
@@ -112,6 +118,7 @@ set(VELA_CUDA_SOURCES
   src/fv/fv_option_sources.cpp
   src/fv/fv_option_energy.cpp
   src/fv/mesh_motion.cpp
+  src/fv/overset.cpp
   src/fv/mrf.cpp
   src/models/momentum_transport.cpp
   src/models/k_epsilon.cpp
@@ -133,24 +140,37 @@ set(VELA_CUDA_SOURCES
   src/solvers/case_fields.cpp
   src/solvers/incompressible.cpp
   src/solvers/simple.cpp
+  src/solvers/srf.cpp
+  src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
+  src/solvers/basic_more.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp
+  src/solvers/overset_pimple.cpp
+  src/solvers/mesh_refinement.cpp
   src/solvers/inter.cpp
   src/solvers/compressible_inter.cpp
   src/solvers/inter_phase_change.cpp
+  src/solvers/inter_condensating_evaporating.cpp
   src/solvers/multiphase_inter.cpp
+  src/solvers/drift_flux.cpp
+  src/solvers/two_liquid_mixing.cpp
+  src/solvers/two_phase_euler.cpp
+  src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
   src/solvers/buoyant.cpp
   src/solvers/radiation.cpp
   src/solvers/thermal_baffle.cpp
+  src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/xi.cpp
+  src/thermo/chemistry.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -159,6 +179,9 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_operations.cpp
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
+  src/functionObjects/energy_spectrum.cpp
+  src/utilities/topo_sources.cpp
+  src/utilities/set_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
@@ -244,7 +267,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPimple velaInter velaRhoCentral
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaSonic velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)

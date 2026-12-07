@@ -15,14 +15,31 @@ data-parallel kernel. Existing OpenFOAM cases (`constant/polyMesh`, `0/`,
 `system/`, `constant/`) are read directly and results are written as
 OpenFOAM time folders, so ParaView and existing post-processing keep working.
 
-> **Status: 0.2, early development.** Incompressible flow works, steady
-> and transient (`vela` runs simpleFoam, pimpleFoam, pisoFoam and icoFoam
-> cases), laminar or with the k-epsilon and k-omega SST models and standard
-> and blended wall functions, matching OpenFOAM's results on its tutorials.
+> **Status: 0.3 released, early development.** `vela` runs about 40 OpenFOAM v1912 applications, each checked
+> against OpenFOAM on its tutorials (see each page's Validation section).
 > Settings VelaCFD does not apply exactly are reported, never skipped
-> silently. On a 1M-cell case an A100 runs about 18x faster
-> than one OpenFOAM core ([details](docs/solvers.md#performance)). See the
+> silently. On a 1M-cell case an A100 runs about 18x faster than one
+> OpenFOAM core ([details](docs/solvers.md#performance)). See the
 > [roadmap](docs/roadmap.md) for what comes next.
+
+## What it runs
+
+| Area | OpenFOAM applications and features | Docs |
+|---|---|---|
+| Incompressible | simpleFoam, pimpleFoam, pisoFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam, SRFPimpleFoam, adjointShapeOptimizationFoam, scalarTransportFoam, potentialFoam | [solvers](docs/solvers.md) |
+| Turbulence | RAS (k-epsilon family, k-omega family incl. SST/SAS/LM, Spalart-Allmaras, v2f, LRR, SSG), LES and DES/DDES/IDDES, wall functions | [solvers](docs/solvers.md#turbulence-models) |
+| Compressible | rhoSimpleFoam, rhoPimpleFoam, rhoCentralFoam | [compressible](docs/compressible.md) |
+| Heat transfer | buoyant Boussinesq and compressible solvers, chtMultiRegionFoam / chtMultiRegionSimpleFoam, P1 / fvDOM / view-factor radiation, thermal baffles | [heat transfer](docs/heat-transfer.md), [multi-region](docs/multi-region.md) |
+| Multiphase | interFoam, compressibleInterFoam, interPhaseChangeFoam, multiphaseInterFoam, driftFluxFoam, twoLiquidMixingFoam | [multiphase](docs/multiphase.md) |
+| Combustion | reactingFoam, rhoReactingFoam (finite-rate chemistry) | [combustion](docs/combustion.md) |
+| Solids | solidDisplacementFoam, solidEquilibriumDisplacementFoam | [solvers](docs/solvers.md) |
+| Meshes | cyclic, cyclicAMI and periodic patches, moving meshes (solid body, mesh motion), adaptive refinement | [solvers](docs/solvers.md#moving-meshes) |
+| Sources | fvOptions, MRF, coded boundary conditions and sources | [fvOptions](docs/fv-options.md), [coded](docs/coded.md) |
+| Post-processing | dozens of function objects (forces, probes, sets, surfaces, fieldAverage, streamLine, vtkWrite, ...) and `-postProcess` | [function objects](docs/function-objects.md) |
+| Scale | decomposed multi-GPU runs with `mpirun -np N vela -parallel` | [parallel](docs/parallel.md) |
+
+`vela -help` lists every supported application, model, boundary condition
+and scheme for the build you have.
 
 ## Running
 
@@ -31,8 +48,9 @@ vela -case path/to/case   # runs the solver named by `application` in controlDic
 vela -help                # supported applications, models, boundary conditions, schemes
 ```
 
-`vela` runs simpleFoam, pimpleFoam, pisoFoam and icoFoam cases (`velaSimple`
-and `velaPimple` remain as direct entry points). Anything in the case that
+`vela` picks the solver from `application` in `system/controlDict`
+(`velaSimple`, `velaPimple` and the other `vela*` executables remain as
+direct entry points). Anything in the case that
 VelaCFD does not apply exactly as OpenFOAM would is reported at start-up as
 *ignored*, *approximated* or *unread* (often a misspelt keyword), and
 anything that would change the answer stops the run with a named
@@ -41,6 +59,8 @@ executables are in the build directory. See [docs/solvers.md](docs/solvers.md)
 for supported settings and validation results, and
 [docs/function-objects.md](docs/function-objects.md) for the run-time
 post-processing (forces, force coefficients, y+, wall shear stress, ...).
+`vela setFields` sets initial fields from `system/setFieldsDict` without
+OpenFOAM installed ([docs/utilities.md](docs/utilities.md)).
 
 ## Building
 

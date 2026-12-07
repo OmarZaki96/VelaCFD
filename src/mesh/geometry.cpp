@@ -120,7 +120,9 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     for (const auto& [f, s] : acmiFaceScales(mesh, g)) g.faceAreas[f] *= s;
 
     // Cells: pyramids from each face to the face-centre average
-    // (OpenFOAM primitiveMeshCellCentresAndVols).
+    // (OpenFOAM primitiveMeshCellCentresAndVols). v1912 keeps the sign of
+    // each pyramid: a pyramid turned inside out (a face that a moving mesh
+    // has sheared past the face-centre average) counts negatively.
     std::vector<Vec3> cEst(nC, Vec3{});
     std::vector<label> nCellFaces(nC, 0);
     for (label f = 0; f < nF; ++f) {
@@ -141,11 +143,11 @@ MeshGeometry computeGeometry(const PolyMesh& mesh) {
     hostParallelFor(nF, [&](label f) {
         const Vec3& Cf = g.faceCentres[f];
         const label o = mesh.owner[f];
-        pyrO[f] = std::max(dot(g.faceAreas[f], Cf - cEst[o]), vSmall);
+        pyrO[f] = dot(g.faceAreas[f], Cf - cEst[o]);
         pcO[f] = scalar(0.75) * Cf + scalar(0.25) * cEst[o];
         if (f < nIF) {
             const label n = mesh.neighbour[f];
-            pyrN[f] = std::max(dot(g.faceAreas[f], cEst[n] - Cf), vSmall);
+            pyrN[f] = dot(g.faceAreas[f], cEst[n] - Cf);
             pcN[f] = scalar(0.75) * Cf + scalar(0.25) * cEst[n];
         }
     });

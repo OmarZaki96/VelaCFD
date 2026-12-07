@@ -10,6 +10,8 @@
 //   diffusivity     directional (1 200 0);        // or uniform
 //
 //   motionSolver    displacementLaplacian;        // the displacement vector
+//   (velocityLaplacian: the velocity vector; displacementComponentLaplacian:
+//   one displacement component)
 //   displacementLaplacianCoeffs { diffusivity uniform; }
 //
 // Each move solves laplacian(diffusivity, cellMotionUx) = 0 for the cell

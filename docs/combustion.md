@@ -1,17 +1,18 @@
-# Multi-species flow: reactingFoam
+# Multi-species flow: reactingFoam, rhoReactingFoam
 
-`vela` runs `reactingFoam` cases: transient compressible flow of a gas
-mixture with one transport equation per specie, following OpenFOAM v1912's
-`reactingFoam` step by step. Finite-rate chemistry is not supported yet:
-the case must switch it off (`chemistry off;` in
-`constant/chemistryProperties`, or `combustionModel none;` /
-`active false;` in `constant/combustionProperties`), and the reaction
-rates and the heat release `Qdot` are then zero. Cases with chemistry on
-are refused by name.
+`vela` runs `reactingFoam` and `rhoReactingFoam` cases: transient
+compressible flow of a gas mixture with one transport equation per specie
+and finite-rate chemistry, following OpenFOAM v1912's solvers step by step.
 
 ```bash
 vela -case path/to/counterFlowFlame2D   # application reactingFoam
 ```
+
+`rhoReactingFoam` is reactingFoam with `heRhoThermo` (the density is
+stored by the thermo and corrected after each pressure solution, within
+`rhoMin` and `rhoMax`) and rhoPimpleFoam's pressure corrector
+(`psi*correction(fvm::ddt(p))`, `interpolate(rho)*flux(HbyA)`); the
+chemistry uses the thermo's density.
 
 ## Thermophysical models
 
@@ -19,7 +20,7 @@ vela -case path/to/counterFlowFlame2D   # application reactingFoam
 
 | Entry | Supported |
 |---|---|
-| `type` | `hePsiThermo` |
+| `type` | `hePsiThermo` (reactingFoam), `heRhoThermo` (rhoReactingFoam) |
 | `mixture` | `multiComponentMixture`, `reactingMixture` |
 | `transport` | `sutherland` (`As`, `Ts`) |
 | `thermo` | `janaf` (`Tlow`, `Thigh`, `Tcommon`, `highCpCoeffs`, `lowCpCoeffs`) |
@@ -43,9 +44,73 @@ OpenFOAM. The energy boundary conditions include OpenFOAM's
 composition correction on gradient and mixed patches (the energy of the
 face mixture minus that of the cell's mixture at the face temperature).
 
+## Chemistry
+
+`constant/combustionProperties`: `combustionModel laminar` (with
+`integrateReactionRate yes`, the default), `PaSR` or `EDC`, or `none` /
+`active false` for no reactions.
+
+- `PaSR` (`PaSRCoeffs`: `Cmix`): the laminar rates times the reacting
+  fraction `kappa = tc/(tc + tk)`, `tk = Cmix sqrt(muEff/(rho epsilon))`,
+  with the chemical time scale `tc` of the chemistry model.
+- `EDC` (`EDCCoeffs`: `version` v1981, v1996, v2005 (default) or v2016,
+  `C1`, `C2`, `Cgamma`, `Ctau`, `exp1`, `exp2`): the chemistry is
+  integrated over the fine-structure residence time `tauStar` of each
+  cell, and the rates are scaled by `kappa` from the fine-structure length
+  fraction `gammaL`; v2016 makes `Ctau` and `Cgamma` depend on the
+  Damköhler and turbulence Reynolds numbers.
+
+Both need a turbulence model with `k` and `epsilon` fields (the kEpsilon
+family) and write `kappa` as `<model><psiReactionThermo>:kappa`
+(`rhoReactionThermo` for rhoReactingFoam), as OpenFOAM does. `rho` in
+their formulas is the solver's density, as OpenFOAM's
+`combustionModel::rho()`. `constant/chemistryProperties`:
+
+| Entry | Supported |
+|---|---|
+| `chemistry` | `on`, `off` |
+| `chemistryType` | `solver EulerImplicit` or `ode` (`method standard`) |
+| `EulerImplicitCoeffs` | `cTauChem`, `equilibriumRateLimiter` |
+| `odeCoeffs` | `solver seulex` or `Rosenbrock34`; `absTol`, `relTol`, `maxSteps`; Rosenbrock34 also `safeScale`, `alphaIncrease`, `alphaDecrease`, `minScale`, `maxScale` |
+| `initialChemicalTimeStep`, `maxChemicalTimeStep`, `Treact` | as OpenFOAM |
+
+Reactions come from the `foamChemistryFile` (`reactingMixture`), with
+stoichiometric coefficients and optional `^exponent`s, irreversible or
+reversible:
+
+| Type | Rate |
+|---|---|
+| `(ir)reversibleArrheniusReaction` | `A T^beta exp(-Ta/T)` |
+| `(ir)reversiblethirdBodyArrheniusReaction` | `M` times Arrhenius, `M = sum eff_i c_i` (`coeffs` or `defaultEfficiency`) |
+| `(ir)reversibleArrheniusLindemannFallOffReaction` | `kInf Pr/(1 + Pr)`, `Pr = k0 M/kInf` |
+| `(ir)reversibleArrheniusTroeFallOffReaction` | the same times Troe's `F` (`alpha`, `Tsss`, `Ts`, `Tss`) |
+
+The reverse rate of a reversible reaction is `kf/max(Kc, 1e-6)`, with the
+equilibrium constant from the Gibbs energy of the reaction's janaf thermo
+(products minus reactants, as OpenFOAM builds it). Other reaction types
+and chemistry solvers are refused by name.
+
+Each outer iteration, before the species equations, every cell with `T >
+Treact` integrates its molar concentrations `c = rho Y/W` over the time step
+with OpenFOAM's EulerImplicit sub-steps: the linearised rates and the
+time-step estimate (`cTauChem` times the shortest depletion time), an
+implicit Euler step solved by LU decomposition with row-scaled pivoting,
+and the temperature of each sub-step from the absolute enthalpy of the
+mixture. The cell's chemical time step carries over to the next step. The
+reaction rates `RR = (c - c0) W / deltaT` are the sources of the species
+equations, and `Qdot = -sum Hc RR` (`Hc` the enthalpy of formation) the
+source of the energy equation. With `solver ode`, the concentrations,
+the temperature and the pressure are integrated with OpenFOAM's seulex
+(linearly implicit Euler extrapolation) or Rosenbrock34 (adaptive
+Rosenbrock), with OpenFOAM's analytic Jacobian (the temperature column by
+central differences) and constant-pressure temperature equation. One GPU
+thread integrates one cell, its work arrays (two Jacobian-sized matrices
+for 53 species, about 50 kB) in a global scratch buffer, interleaved for
+coalesced access.
+
 Mass fractions are read from `0/<specie>`, or from `0/Ydefault` for
-species without a file. They are written at every write time, with `Qdot`
-(zero). The density is neither read nor written, as in OpenFOAM's
+species without a file. They are written at every write time, with
+`Qdot`. The density is neither read nor written, as in OpenFOAM's
 reactingFoam.
 
 ## Algorithm
@@ -53,12 +118,12 @@ reactingFoam.
 Per time step: the continuity equation, then the PIMPLE outer iterations of
 
 1. the momentum equation (solved only with `momentumPredictor yes`);
-2. the species equations `ddt(rho, Yi) + div(phi, Yi) - laplacian(muEff,
-   Yi) == fvOptions`, one per specie but the inert one, solved with the
+2. the chemistry, then the species equations `ddt(rho, Yi) + div(phi, Yi) -
+   laplacian(muEff, Yi) == R(Yi) + fvOptions`, one per specie but the inert one, solved with the
    `Yi` solver entry (no `Final` variant) and clipped at zero; the inert
    specie is `1 - sum` of the others, clipped at zero, on cells and
    assignable boundary faces;
-3. the energy equation;
+3. the energy equation, with `Qdot`;
 4. the pressure correctors in reactingFoam's form: `rho = thermo.rho()`,
    `phiHbyA = flux(rho*HbyA) + rhorAUf*ddtCorr(rho, U, phi)`, `fvm::ddt(psi,
    p) + div(phiHbyA) - laplacian(rhorAUf, p)`, then the continuity
@@ -75,15 +140,18 @@ energy, face by face, and blends linear and upwind weights.
 
 ## Not yet supported
 
-Refused by name until implemented: finite-rate chemistry, `heRhoThermo`
-(rhoReactingFoam), `transonic`, `consistent`, local time stepping, and
+Refused by name until implemented: other reaction rates (SRI fall-off,
+chemically activated, Landau-Teller, Janev, ...), the other ODE solvers
+(rodas23, Rosenbrock23, SIBS, ...), TDAC, the other combustion models
+(infinitelyFastChemistry, diffusion, FSD, ...), `transonic`, `consistent`, local time stepping, and
 `ddt(psi,p)` schemes other than Euler.
 
 ## Validation
 
 `tests/combustion/reacting_validation.sh` runs the reactingFoam tutorial
-counterFlowFlame2D (chemistry off) with OpenFOAM v1912 and with `vela
--strict`, and compares U, p, T, phi, the mass fractions and Qdot:
+counterFlowFlame2D with OpenFOAM v1912 and with `vela -strict`, and
+compares U, p, T, phi, the mass fractions and Qdot (chemistry off unless
+stated):
 
 - with the tutorial's limitedLinear `div(phi,Yi_h)`, 50 steps of 1e-6 s,
   at 1e-5. The multivariate limiter reacts to values such as 1e-199 that
@@ -92,7 +160,19 @@ counterFlowFlame2D (chemistry off) with OpenFOAM v1912 and with `vela
   the fields then agree to about 1e-6;
 - with `div(phi,Yi_h) Gauss upwind` and the tutorial's adjustTimeStep and
   DILU solvers, to 2 ms, at 1e-8 (including the time steps);
-- the same with RAS kEpsilon, to 1 ms, at 1e-8.
+- the same with the tutorial's chemistry on, to 0.1 s, where the flame
+  forms in the mixing layer (Qdot about 1e8 W/m^3), at 1e-7 (in practice
+  about 1e-9);
+- the chemistry case as rhoReactingFoam (`heRhoThermo`), to 0.1 s, at
+  1e-7 (in practice about 5e-9);
+- the GRI-Mech 3.0 tutorial counterFlowFlame2D_GRI (53 species, 325
+  reactions) with upwind species, 20 steps of 1e-6 s with its seulex
+  solver and 10 with Rosenbrock34 (relTol 1e-4), at 1e-9 (in practice
+  about 1e-11). Radicals that stay below about 1e-20 are not compared:
+  the ODE solvers' absolute tolerance is 1e-12 kmol/m^3;
+- the upwind case with RAS kEpsilon, to 1 ms, at 1e-8;
+- that case with the chemistry and PaSR, EDC v2005 or EDC v2016, to
+  20 ms, at 1e-7 (in practice about 1e-9), kappa included.
 
 Each comparison has a must-fail control (the molecular weight of CH4
 changed by 0.1%), and a determinism gate requires identical bytes from

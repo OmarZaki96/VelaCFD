@@ -104,6 +104,34 @@ fv::VolField<T> makeVolField(const fv::FvContext& ctx, const io::FieldData& data
                            specs);
 }
 
+// The boundary values as written: on processor patches the values of the
+// cells across them (OpenFOAM writes patchNeighbourField there), else the
+// face values. Collective in decomposed runs.
+template <class T>
+std::vector<T> writtenBoundary(const fv::VolField<T>& field) {
+    std::vector<T> b = field.boundaryToHost();
+    const fv::FvContext& ctx = field.context();
+    const auto& patches = ctx.patches();
+    bool processor = false;
+    for (const Patch& p : patches) processor = processor || p.type == "processor" || p.type == "processorCyclic";
+    if (!processor) return b;
+    std::vector<T> x = field.internalToHost();
+    x.resize(static_cast<std::size_t>(ctx.nCellsWithGhosts()));
+    Array<T> a;
+    a.assign(x);
+    ctx.fillGhosts(a.data());
+    x = a.toHost();
+    const label nInt = ctx.nInternalFaces();
+    const auto& ghostStart = ctx.mesh().couplings().patchGhostStart;
+    for (std::size_t i = 0; i < patches.size(); ++i) {
+        if (patches[i].type != "processor" && patches[i].type != "processorCyclic") continue;
+        const std::size_t g0 = static_cast<std::size_t>(ctx.nCells() + ghostStart[i]);
+        for (label f = 0; f < patches[i].size; ++f)
+            b[static_cast<std::size_t>(patches[i].start - nInt + f)] = x[g0 + static_cast<std::size_t>(f)];
+    }
+    return b;
+}
+
 template <class T>
 io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& original) {
     io::FieldData out = original;
@@ -111,7 +139,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::FieldData& ori
     out.internalUniform = false;
     out.internal.clear();
     for (const T& v : field.internalToHost()) appendDoubles(out.internal, v);
-    const std::vector<T> b = field.boundaryToHost();
+    const std::vector<T> b = writtenBoundary(field);
     const auto& patches = field.context().patches();
     const label nInt = field.context().nInternalFaces();
     for (std::size_t i = 0; i < patches.size() && i < out.patches.size(); ++i) {
@@ -164,7 +192,7 @@ io::FieldData toFieldData(const fv::VolField<T>& field, const io::DimensionSet& 
     out.dimensions = dims;
     out.internalUniform = false;
     for (const T& v : field.internalToHost()) appendDoubles(out.internal, v);
-    const std::vector<T> b = field.boundaryToHost();
+    const std::vector<T> b = writtenBoundary(field);
     const auto& patches = field.context().patches();
     const label nInt = field.context().nInternalFaces();
     for (std::size_t i = 0; i < patches.size(); ++i) {

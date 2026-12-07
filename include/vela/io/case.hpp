@@ -8,6 +8,8 @@
 // utilities read.
 #pragma once
 
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -66,6 +68,20 @@ std::vector<TimeDir> listTimes(const std::string& caseDir);
 TimeDir startTimeDir(const std::string& caseDir, const ControlDict& control);
 // Makes startTimeDir return the time directory `name` (empty: no override).
 void setStartTimeOverride(const std::string& name);
+// An in-memory start time that replaces the case's files for the solvers
+// built while it is set: adaptive mesh refinement rebuilds the solver on
+// the changed mesh from the mapped fields. startTimeDir returns its time,
+// Case::readMesh its mesh and Case::readField / hasField read the fields of
+// that time from `fieldDir`.
+struct CaseOverlay {
+    TimeDir time;
+    PolyMesh mesh;
+    MeshExtras extras;
+    std::string fieldDir;
+};
+void setCaseOverlay(std::shared_ptr<const CaseOverlay> overlay);
+const CaseOverlay* caseOverlay();
+
 // Makes readControlDict replace the controlDict functions with these
 // entries (case-file text, as -postProcess -func builds; empty: none).
 void setFunctionsOverride(const std::string& entries);
@@ -112,6 +128,9 @@ struct TurbulenceProperties {
 // Returns laminar if neither file exists.
 // constant/<region>/... in a region of a multi-region case.
 TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region = "");
+// The same from a given file (an Euler-Euler phase's
+// constant/turbulenceProperties.<phase>); laminar when file is empty.
+TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const std::string& caseDir);
 
 // ---- whole case -------------------------------------------------------------------
 

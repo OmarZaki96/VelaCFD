@@ -5,6 +5,8 @@
 // Solvers of OpenFOAM's "basic" group, on a given velocity field:
 //   ScalarTransportSolver  scalarTransportFoam (passive scalar T)
 //   PotentialSolver        potentialFoam (velocity potential, U and phi)
+//   LaplacianSolver        laplacianFoam (diffusion of T)
+//   FinancialSolver        financialFoam (Black-Scholes equation for V)
 
 #include <memory>
 #include <string>
@@ -62,6 +64,53 @@ private:
     label refCell(const fv::volScalarField& f, const std::string& prefix, scalar& refValue) const;
     io::FieldData pPotData_, PhiData_;
     std::unique_ptr<fv::volScalarField> pPot_, Phi_;
+};
+
+// laplacianFoam: ddt(T) - laplacian(DT, T) == fvOptions(T), with
+// nNonOrthogonalCorrectors + 1 solves per step. DT is the field <time>/DT
+// if present, else the uniform DT of transportProperties. At write times
+// gradTx, gradTy, gradTz and flux (DT grad(T)) are written as well.
+class LaplacianSolver : public IncompressibleSolver {
+public:
+    LaplacianSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void iterate();
+    bool converged() const;
+    const fv::volScalarField& T() const { return *T_; }
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+    void reloadExtraFields(const std::string& t) override;
+
+private:
+    const io::Dictionary& dict() const;
+    io::FieldData Tdata_, DTdata_;
+    bool DTfromFile_ = false;
+    bool writeDerived_ = false;  // gradT components and flux (write.H)
+    std::unique_ptr<fv::volScalarField> T_, DT_;
+};
+
+// financialFoam: ddt(V) + div(phi, V) - Sp(div(phi), V) - laplacian(DV, V)
+// == -Sp(r, V) with phi = (sigma^2 - r) (Cf & Sf) and DV = sigma^2 x^2 / 2;
+// V starts as max(x - strike, 0) and delta = d(V)/dx (from the previous
+// step's V) is written with it.
+class FinancialSolver : public IncompressibleSolver {
+public:
+    FinancialSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void iterate();
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    void writeGraphs() const;
+    io::FieldData Vdata_;
+    scalar strike_ = 0, r_ = 0, sigma_ = 0;
+    std::unique_ptr<fv::volScalarField> V_, DV_, delta_;
+    std::unique_ptr<fv::surfaceScalarField> phiV_;
 };
 
 }  // namespace vela::solvers

@@ -13,6 +13,8 @@
 #   - rhoPimpleFoam/laminar/sineWaveDamping (backward time scheme, Sutherland
 #     transport, rhoMax, a sine inlet pressure) without its fvOptions source
 #     and with a fixed outlet pressure, and a transonic variant of it;
+#   - the full sineWaveDamping tutorial: waveTransmissive outlet,
+#     acousticDampingSource relaxing U towards the fieldAverage mean UMean;
 #   - rhoSimpleFoam/squareBend coarsened and made laminar (heRhoThermo,
 #     Sutherland, sensible internal energy, transonic, consistent,
 #     pMinFactor/pMaxFactor) with a fixed inlet velocity, and a variant with
@@ -23,6 +25,9 @@
 #     heated walls and compressible::alphatJayatillekeWallFunction;
 #   - Crank-Nicolson time derivatives on the cavities, and local time
 #     stepping (localEuler) on the angledDuctLTS tutorial.
+#   - moving meshes: the cavity with a receding wall (displacementLaplacian;
+#     enthalpy, internal energy, mesh moved at every outer corrector, no
+#     correctPhi, k-omega SST) and rotating as a solid body.
 # Linear-solver tolerances are tightened (1e-12, relTol 0) so that the
 # comparison checks the discretisation and the algorithm. VelaCFD runs with
 # -strict, so every setting of these cases must be honoured.
@@ -55,6 +60,20 @@ for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/sh
 done
 [ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
 echo "== OpenFOAM: $(command -v rhoPimpleFoam), tutorials: $TUT, work dir: $WORK"
+
+# OpenFOAM v1912 as packaged by Ubuntu 24.04 aborts reading function
+# objects (dictionary::digest() fails on its SHA1 stream; see
+# tests/functionObjects/openfoam_validation.sh): a small LD_PRELOAD library
+# returns a fixed digest for the cases with function objects.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
 
 fd() { foamDictionary "$@" >/dev/null; }
 tight() {  # case, solver dictionary keys...
@@ -185,6 +204,22 @@ cases+=("sineWave rhoPimpleFoam 0.0002 U p T rho phi")
 # Viscosity barely changes an acoustic wave over 100 steps (mu x 1.001
 # moves U by 2e-8), so the comparison is tighter than the default.
 tolerance[sineWave]=1e-9
+
+# The full sineWaveDamping tutorial to t = 0.01, after the wave has reached
+# the outlet: waveTransmissive outlet pressure (backward, lInf relaxation
+# towards fieldInf), the acousticDampingSource from t = 0.004 relaxing U
+# towards the fieldAverage mean UMean, which is compared too.
+c="$WORK/sineWaveDamping"
+newCase "$TUT/compressible/rhoPimpleFoam/laminar/sineWaveDamping" "$c"
+rm -f "$c/0/V"
+fd -entry endTime -set 0.01 "$c/system/controlDict"
+fd -entry writeInterval -set 0.01 "$c/system/controlDict"
+fd -entry 'solvers/"(U|h)"' -set "{ solver PBiCGStab; preconditioner DILU; }" "$c/system/fvSolution"
+tight "$c" p pFinal '"rho.*"' '"(U|h)"' '"(U|h)Final"'
+cases+=("sineWaveDamping rhoPimpleFoam 0.01 U p T rho phi UMean pMean")
+# The means are small (UMean ~1e-3): 1e-7 of the largest value passes them
+# (1.7e-8) and still catches the viscosity control (U 1.8e-7, UMean 4.9e-7).
+tolerance[sineWaveDamping]=1e-7
 
 # The same wave with the transonic pressure equation (heRhoThermo, Euler).
 c="$WORK/sineWaveTransonic"
@@ -471,6 +506,105 @@ for m in SpalartAllmarasDES SpalartAllmarasDDES SpalartAllmarasIDDES; do
     cases+=("cavity$m rhoPimpleFoam 0.1 U p T rho phi nuTilda nut alphat")
 done
 
+# Moving meshes (rhoPimpleFoam with a dynamicMotionSolverFvMesh). The
+# cavities are re-meshed with one patch per wall; the right wall moves out
+# (displacementLaplacian, 10% of the width in 0.1 s), the lid and bottom
+# slide (slip), so the closed gas expands; the walls take the mesh
+# velocity (movingWallVelocity). Fields also compared: the mesh flux and
+# the face momentum rhoUf.
+stretched() {  # src dst
+    newCase "$1" "$2"
+    cat > "$2/system/blockMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.1;
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1));
+blocks (hex (0 1 2 3 4 5 6 7) (20 20 1) simpleGrading (1 1 1));
+boundary (
+    movingWall { type wall; faces ((3 7 6 2)); }
+    leftWall { type wall; faces ((0 4 7 3)); }
+    rightWall { type wall; faces ((2 6 5 1)); }
+    bottomWall { type wall; faces ((1 5 4 0)); }
+    frontAndBack { type empty; faces ((0 3 2 1) (4 5 6 7)); }
+);
+B
+    sed -i 's/^\(\s*\)fixedWalls/\1"(left|right|bottom)Wall"/' "$2"/0/*
+    fd -entry 'boundaryField/"(left|right|bottom)Wall"' -set '{ type movingWallVelocity; value uniform (0 0 0); }' "$2/0/U"
+    cat > "$2/0/pointDisplacement" <<'B'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    leftWall { type fixedValue; value uniform (0 0 0); }
+    rightWall { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0.1 0 0))); value uniform (0 0 0); }
+    movingWall { type slip; }
+    bottomWall { type slip; }
+    frontAndBack { type empty; }
+}
+B
+    cat > "$2/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+motionSolver displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity uniform; }
+B
+    fd -entry 'solvers/"cellDisplacement.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$2/system/fvSolution"
+    fd -entry 'solvers/"pcorr.*"' -add '{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }' \
+        "$2/system/fvSolution"
+    fd -entry 'divSchemes/div(meshPhi,p)' -add 'Gauss linear' "$2/system/fvSchemes"
+}
+c="$WORK/cavityStretched"
+stretched "$WORK/cavity" "$c"
+cases+=("cavityStretched rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Internal energy (div(phiv,p) of the absolute flux), three outer
+# correctors, SIMPLEC; then the same moving at every outer corrector.
+c="$WORK/cavityEStretched"
+stretched "$WORK/cavityE" "$c"
+cases+=("cavityEStretched rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
+c="$WORK/cavityEStretchedOuter"
+newCase "$WORK/cavityEStretched" "$c"
+fd -entry PIMPLE/moveMeshOuterCorrectors -add yes "$c/system/fvSolution"
+# Moving at every outer corrector amplifies round-off: a 1e-10 relative
+# change of mu alone moves phi by ~1e-6 of its largest value at t = 0.05.
+tolerance[cavityEStretchedOuter]=1e-5
+cases+=("cavityEStretchedOuter rhoPimpleFoam 0.05 U p T rho phi meshPhi rhoUf cellDisplacement")
+# Without correctPhi (phi is not re-made from rhoUf after the move).
+c="$WORK/cavityStretchedNoCorrectPhi"
+newCase "$WORK/cavityStretched" "$c"
+fd -entry PIMPLE/correctPhi -add no "$c/system/fvSolution"
+cases+=("cavityStretchedNoCorrectPhi rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf cellDisplacement")
+# k-omega SST (wall distance recomputed after each move).
+# The turbulence fields start uniform: on the deforming cells their
+# gradients are round-off (not zero), whose sign switches a TVD limiter
+# between upwind and linear, differently in each code. Upwind convection.
+c="$WORK/cavityKOmegaSSTStretched"
+stretched "$WORK/cavityKOmegaSST" "$c"
+fd -entry 'divSchemes/div(phi,k)' -set 'Gauss upwind' "$c/system/fvSchemes"
+fd -entry 'divSchemes/div(phi,omega)' -set 'Gauss upwind' "$c/system/fvSchemes"
+cases+=("cavityKOmegaSSTStretched rhoPimpleFoam 0.1 U p T rho phi k omega nut alphat meshPhi rhoUf")
+# Solid-body rotation of the whole cavity about its centre.
+c="$WORK/cavityRotating"
+stretched "$WORK/cavity" "$c"
+rm "$c/0/pointDisplacement"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction rotatingMotion;
+origin (0.05 0.05 0);
+axis (0 0 1);
+omega 2;
+B
+fd -entry 'solvers/"cellDisplacement.*"' -remove "$c/system/fvSolution"
+# The rotating cavity's enthalpy matrix (limitedLinear, little diffusion)
+# is far from diagonally dominant: OpenFOAM's sequential symGaussSeidel
+# still converges, VelaCFD's multicolour one does not. Both use PBiCGStab.
+fd -entry 'solvers/"(U|h|R|k|epsilon|omega)(|Final)"' -add \
+    '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-12; relTol 0; maxIter 5000; }' "$c/system/fvSolution"
+cases+=("cavityRotating rhoPimpleFoam 0.1 U p T rho phi meshPhi rhoUf")
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -485,7 +619,7 @@ for entry in "${cases[@]}"; do
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    (cd "$c" && LD_PRELOAD="$PRELOAD" $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"

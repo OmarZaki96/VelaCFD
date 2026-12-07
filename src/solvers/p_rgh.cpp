@@ -7,6 +7,8 @@
 #include <cmath>
 #include <ostream>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
@@ -85,6 +87,7 @@ void IncompressibleSolver::makeGh(bool log) {
             const Vec3 dir{std::abs(g_.x) / magG, std::abs(g_.y) / magG, std::abs(g_.z) / magG};
             ghRef = dot(g_, dir * hRef_);
         }
+        ctx_->registry().setGravity(g_, ghRef);
         // (On a moving mesh the same fields are recomputed.)
         if (!gh_) gh_ = std::make_unique<fv::volScalarField>(calcField(ctx, "gh"));
         if (!ghf_) ghf_ = std::make_unique<fv::surfaceScalarField>(ctx, "ghf", scalar(0));
@@ -300,13 +303,13 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
         // Moving mesh (fvcDdtUfCorr): the old flux is that of the old
         // mesh-face velocity through the current faces.
         Array<scalar> phiUf0;
-        if (meshMoving()) {
+        if (meshDynamic()) {
             phiUf0 = Array<scalar>(nf);
             const Vec3* uf0 = UfOld_.data();
             scalar* p0 = phiUf0.data();
             parallel_for(nf, VELA_LAMBDA(label f) { p0[f] = v.active(f) != 0 ? dot(v.m.Sf[f], uf0[f]) : scalar(0); });
         }
-        const scalar* po = meshMoving() ? phiUf0.data() : phiOld_.data();
+        const scalar* po = meshDynamic() ? phiUf0.data() : phiOld_.data();
         const scalar* rf = rhoRAUf.values().data();
         const scalar* fm = fixMask.data();
         // With MRF zones the correction is zeroed on the zone faces
@@ -409,6 +412,9 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
     }
+    // The other conditions take their values for this step (updateCoeffs);
+    // fixedFluxPressure keeps its previous (or, after a mesh refinement,
+    // mapped) value until the solve.
     correctBoundaryKeepingFixedFluxValues(p);
     return out;
 }
@@ -498,10 +504,10 @@ void IncompressibleSolver::correctPRgh(fv::fvVectorMatrix& UEqn, const PressureC
         motionRAU_->boundary() = rAU.boundary().clone();
         if (ctx.nGhosts() > 0) motionRAU_->updateGhosts();
     }
-    if (meshMoving()) {
+    if (meshDynamic()) {
         // fvc::correctUf, then the flux relative to the mesh motion.
         correctUf();
-        makeRelative(*phi_);
+        if (meshMoving()) makeRelative(*phi_);
     }
     updateStaticPressure(true);
 }
