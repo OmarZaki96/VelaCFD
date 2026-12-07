@@ -1,0 +1,279 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// Two compressible phases, one of them dispersed in the other, each with its
+// own velocity, temperature and thermo (OpenFOAM twoPhaseEulerFoam), on a
+// static mesh:
+//
+//  * the fraction alpha.<phase1> by explicit MULES on the mixture flux and
+//    the relative flux phi1 - phi2, with the compressibility sources of the
+//    last pressure corrector (dgdt);
+//  * one momentum equation per phase with the interphase drag (implicit
+//    part on the diagonal, the rest in the partial-elimination corrector),
+//    virtual mass and the phase stresses; no momentum predictor;
+//  * one internal-energy equation per phase with the interphase heat
+//    transfer;
+//  * a p_rgh equation on the phase-fraction-weighted fluxes with each
+//    phase's compressibility, then the partial-elimination flux and
+//    velocity correctors.
+//
+// Interfacial models are blended between the "1 in 2", "2 in 1" and
+// segregated regimes by the phase fractions. See docs/multiphase.md for the
+// models implemented.
+
+#include <array>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/fv/mules.hpp"
+#include "vela/solvers/incompressible.hpp"
+#include "vela/thermo/fluid_thermo.hpp"
+
+namespace vela::solvers {
+
+class TwoPhaseEulerSolver : public IncompressibleSolver {
+public:
+    TwoPhaseEulerSolver(const std::string& caseDir, std::ostream& log);
+    ~TwoPhaseEulerSolver() override;
+
+    int run() override;
+    // One time step (all outer and pressure correctors), after the time
+    // increment.
+    void step();
+
+    // One phase: fraction, velocity, fluxes and thermo, with the old-time
+    // levels the equations use.
+    struct Phase {
+        std::string name;
+        scalar residualAlpha = 0, alphaMax = 1;
+        // Diameter: constant d, isothermal d0 (p0/p)^(1/3), or IATE (the
+        // interfacial area concentration kappai transported, d = 6/kappai
+        // limited to [dMin, dMax]).
+        bool isothermal = false, iate = false;
+        scalar d = 0, d0 = 0, p0 = 0;
+        scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
+        bool iateWake = false;
+        scalar Cwe = 0;
+        std::unique_ptr<fv::volScalarField> kappai, dIate;
+        io::FieldData kappaiData;
+        std::unique_ptr<fv::volScalarField> alpha;
+        std::unique_ptr<fv::volVectorField> U;
+        // The files' data (patch types for writing); alpha.<phase> may have
+        // none (alpha2 = 1 - alpha1).
+        io::FieldData alphaData, UData;
+        bool alphaFromFile = false;
+        std::unique_ptr<fv::surfaceScalarField> phi, alphaPhi, alphaRhoPhi;
+        // 1 on the boundary faces where phi is a fixed value (U fixed,
+        // slip or partialSlip), whose values assignments leave unchanged.
+        Array<scalar> phiFixed;
+        std::unique_ptr<thermo::FluidThermo> thermo;
+        // Kinetic energy |U|^2/2.
+        std::unique_ptr<fv::volScalarField> K;
+        // Continuity error ddt(alpha, rho) + div(alphaRhoPhi) per cell, and
+        // the substantive derivative of U (virtual mass).
+        Array<scalar> contErr;
+        Array<Vec3> DDtU;
+        // Old-time levels (cells, and boundary faces where needed).
+        Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
+        Array<Vec3> U0B;
+        bool hasAlpha0 = false;
+        // Momentum transport (constant/turbulenceProperties.<phase>; null
+        // for laminar Stokes, formed in the momentum equation), with what it
+        // reads from the solver: alpha rho and nu = mu/rho, on cells and
+        // boundary faces. The model is declared last so it goes first.
+        std::unique_ptr<io::TurbulenceProperties> turbProps;
+        std::unique_ptr<models::TransportServices> turbServices;
+        std::unique_ptr<fv::volScalarField> alphaRho, nu;
+        std::unique_ptr<models::IncompressibleMomentumTransport> turbulence;
+    };
+    const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
+    // reactingTwoPhaseEulerFoam's algorithm (phaseProperties names a phase
+    // system type): the drag and virtual mass enter the momentum matrices
+    // before relaxation, the blending weights the models by the continuous
+    // fractions, the pressure equation recomputes the drag after the energy
+    // equations, and the kinetic energy has no old-time level.
+    bool reacting() const { return reacting_; }
+
+    // Building blocks. Public because nvcc does not allow device lambdas in
+    // private or protected member functions.
+
+    // The phases' properties on cells and boundary faces.
+    void phaseDiameter(int i, fv::volScalarField& d) const;
+    void phaseNu(int i, fv::volScalarField& nu) const;
+    void phaseCp(int i, fv::volScalarField& cp, bool cpv) const;
+    void phaseKappa(int i, fv::volScalarField& kappa) const;
+    // Blending functions f1, f2 of a model (linear between the fully and
+    // partly dispersed fractions).
+    void blending(int model, fv::volScalarField& f1, fv::volScalarField& f2) const;
+    // Drag K (cells and boundary faces), virtual mass and heat transfer
+    // coefficients (cells).
+    void dragCoefficient(fv::volScalarField& Kd) const;
+    void dispersedDrag(int disp, fv::volScalarField& K) const;
+    // The drag model's CdRe of the pair with phase disp dispersed.
+    void dispersedCdRe(int disp, fv::volScalarField& CdRe) const;
+    void dragOrCdRe(int disp, fv::volScalarField& out, bool cdReOnly) const;
+    // Lift plus wall lubrication (blended, zero on the faces where phase
+    // 1's flux is fixed), the force on phase 1 (twoPhaseSystem::F).
+    void interfacialForce(fv::volVectorField& F);
+    // One of them (model 3 lift, 4 wall lubrication) into x; false if no
+    // pair has the model.
+    bool blendedForce(int model, fv::volVectorField& x);
+    // Turbulent dispersion diffusivity D (twoPhaseSystem::D).
+    void turbulentDispersion(fv::volScalarField& D) const;
+    bool hasInterfacialForce() const;
+    bool hasTurbulentDispersion() const;
+    // Eo = |rho_d - rho_c| |g| d^2/sigma of the pair with phase disp
+    // dispersed, for the diameter dd (cells and boundary faces).
+    void eotvos(int disp, const fv::volScalarField& dd, fv::volScalarField& Eo) const;
+    void segregatedDrag(fv::volScalarField& K) const;
+    void virtualMassCoefficient(Array<scalar>& Vm) const;
+    void heatTransferCoefficient(Array<scalar>& Kh) const;
+    // calcPhi: alphaf1 phi1 + alphaf2 phi2.
+    void mixtureFlux();
+    // U = alpha1 U1 + alpha2 U2 and rho = alpha1 rho1 + alpha2 rho2.
+    void mixtureVelocity();
+    void mixtureDensity();
+    // twoPhaseSystem::solve.
+    void solveAlpha(bool finalIter = false);
+    // IATE: the kappai equation and the diameter (fluid.correct()).
+    void correctIATE(int i, bool finalIter);
+    void iateDsm(int i, fv::volScalarField& d) const;
+    void iateSource(int i, Array<scalar>& R) const;
+    // contErrs.H.
+    void continuityErrors(int i);
+    // UEqns.H for one phase (stored in UEqn_[i]).
+    void assembleMomentum(int i, const Array<scalar>& Kd, const Array<scalar>& Vm, bool finalIter);
+    // EEqns.H (both phases assembled, then solved).
+    void solveEnergy(bool finalIter);
+    // pEqn.H. Kd: the drag of the momentum equations.
+    void correctPressure(const fv::volScalarField& Kd, bool finalIter);
+    void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
+    void updateKineticEnergy(int i);
+    // DDtU.H.
+    void substantiveDerivative(int i, bool mrf = true);
+    // p_rgh = p - rho gh on cells and the boundary faces that take
+    // assignments.
+    void pRghFromP();
+    // The fields a phase's turbulence model reads (alpha rho, nu), from the
+    // current fraction and thermo.
+    void updateTurbulenceInputs(int i);
+    // The phase's effective kinematic viscosity nut + nu (or nu, laminar)
+    // into o (cells and boundary faces).
+    void phaseNuEff(int i, fv::volScalarField& o) const;
+    // mut = rho nut of the phase (zero when laminar), cells and faces.
+    void phaseMut(int i, fv::volScalarField& o) const;
+    // mixtureKEpsilon (both phases; phase 1 is the gas): the coupled
+    // mixture k and epsilon equations, then the phases' fields from them.
+    void correctMixtureKEpsilon(bool finalIter);
+    // Ct2 = (1 + (Ct0 - 1) exp(-f(alpha_g)))^2, the gas-to-liquid turbulence
+    // response, on cells and boundary faces.
+    void mixtureCt2(fv::volScalarField& out);
+    // The Lahey bubble-induced production, per cell.
+    void mixtureBubbleG(Array<scalar>& out) const;
+    // continuousGasKEqn / NicenoKEqn of phase i: the k equation's coupling
+    // source and the added viscosity of NicenoKEqn and SmagorinskyZhang
+    // (cells and boundary faces).
+    void phaseKEqnSource(int i, Array<scalar>& su, Array<scalar>& sp) const;
+    // pPrime of phase i (phasePressure; zero otherwise), cells and boundary
+    // faces (0 there).
+    void phasePPrime(int i, fv::volScalarField& out) const;
+    bool hasPhasePressure() const;
+    // kineticTheory of phase i: the granular temperature equation, then the
+    // particle, bulk and frictional viscosities (OpenFOAM's correct()).
+    void correctKineticTheory(int i, bool finalIter);
+    // Its share of the momentum equation, OpenFOAM's divDevRhoReff:
+    // -laplacian(rho nut, U) - div(rho nut dev2(T(grad U)) + rho lambda div(phi) I).
+    void kineticTheoryStress(int i, fv::fvVectorMatrix& M);
+    void nicenoNutExtra(int i, fv::volScalarField& extra) const;
+
+    // Public (not protected/private) for nvcc's device lambdas, as above.
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void initFields();
+    class PhaseServices;
+    void courant(scalar& mean, scalar& max) const;
+
+private:
+    void readPhaseProperties();
+    void readPhase(Phase& ph, const io::Dictionary& d);
+    void readInterfacialModels(const io::Dictionary& d);
+    void readAlphaSettings();
+    void storeStepOldTimes();
+    void createPhaseTurbulence();
+    void setDeltaT(bool initial, scalar co);
+
+    std::array<Phase, 2> phases_;
+    bool reacting_ = false;
+    io::FieldData pData_, dgdtData_;
+    std::unique_ptr<fv::volScalarField> rho_;
+    Array<scalar> dgdt_;
+    scalar pMin_ = 0;
+    // Surface tension of the pair (IATE).
+    scalar sigma_ = 0;
+    // p_rgh's old level: OpenFOAM stores it the first time the pressure
+    // equation asks for it, after p_rgh = p - rho gh of the first corrector.
+    Array<scalar> pRghOld_;
+    bool hasPRghOld_ = false;
+    std::array<std::unique_ptr<fv::fvVectorMatrix>, 2> UEqn_;
+    label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
+    fv::mules::Controls mulesControls_;
+
+    // Interfacial models. Pair index: 0 = phase 1 in phase 2, 1 = phase 2
+    // in phase 1; drag also has the segregated model of the unordered pair.
+    struct Blending {
+        scalar maxFull[2] = {0, 0}, maxPart[2] = {0, 0};
+        // none: f1 = (phase 2 is not the continuous phase), f2 = (phase 1
+        // is), uniform.
+        bool none = false;
+        scalar f1 = 0, f2 = 0;
+    };
+    // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
+    // 4 wall lubrication, 5 turbulent dispersion.
+    std::array<Blending, 6> blending_;
+    struct DragModel {
+        bool present = false;
+        // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
+        int type = 0;
+        scalar residualRe = 0;
+    };
+    std::array<DragModel, 2> drag_;
+    bool segregated_ = false;
+    scalar segM_ = 0, segN_ = 0;
+    std::array<bool, 2> vmPresent_{false, false};
+    std::array<scalar, 2> Cvm_{0, 0};
+    std::array<bool, 2> htPresent_{false, false};
+    // mixtureKEpsilon's mixture fields (OpenFOAM creates them at the first
+    // correct; km and epsilonm are read when the start time has them).
+    struct MixtureTurbulence {
+        bool on = false, initialised = false;
+        io::FieldData kmData, epsmData;
+        std::unique_ptr<fv::volScalarField> km, epsm, Ct2, rhom;
+        std::unique_ptr<fv::surfaceScalarField> phim;
+    };
+    MixtureTurbulence mixture_;
+    std::array<scalar, 2> htResidualAlpha_{0, 0};
+    // Aspect ratio E0 per ordered pair (constant model; 0 when absent).
+    std::array<scalar, 2> aspectE0_{0, 0};
+    // Lift (0 constantCoefficient, 1 Tomiyama), wall lubrication (0 Antal,
+    // 1 Frank, 2 TomiyamaWallLubrication) and turbulent dispersion (0
+    // constantCoefficient, 1 LopezDeBertodano, 2 Burns, 3 Gosman) per
+    // ordered pair.
+    struct ForceModel {
+        bool present = false;
+        int type = 0;
+        scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
+    };
+    std::array<ForceModel, 2> lift_, wallLub_, turbDisp_;
+    // Wall distance and nearest-wall normal (cells, then boundary faces),
+    // for wall lubrication.
+    std::unique_ptr<fv::volScalarField> yWall_;
+    std::unique_ptr<fv::volVectorField> nWall_;
+    // implicitPhasePressure: the particle-pressure diffusivity
+    // Df1 + Df2 of the last pressure corrector (faces), once there is one.
+    bool implicitPhasePressure_ = false;
+    std::unique_ptr<fv::surfaceScalarField> pPrimeByA_;
+};
+
+}  // namespace vela::solvers

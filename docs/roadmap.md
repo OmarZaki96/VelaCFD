@@ -137,6 +137,9 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
 - Done: `interPhaseChangeFoam` cases (Kunz, Merkle and SchnerrSauer
   cavitation), validated against OpenFOAM on a boiling-tank case (the
   cavitatingBullet tutorial diverges in OpenFOAM on CI-sized meshes).
+- Done: `interCondensatingEvaporatingFoam` cases (temperature-driven
+  condensation and evaporation, constant model), validated against OpenFOAM
+  on the condensatingVessel tutorial.
 - Done: laminar `multiphaseInterFoam` cases (any number of phases,
   pairwise surface tension and contact angles), validated against OpenFOAM on damBreak4phase.
 - Done: turbulence (RAS/LES on the mixture) for `compressibleInterFoam`,
@@ -147,6 +150,28 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   the dahl tutorial.
 - Done: `twoLiquidMixingFoam` cases (two miscible liquids), validated
   against OpenFOAM on the lockExchange tutorial.
+- Done: `twoPhaseEulerFoam` cases (Euler-Euler, two compressible
+  phases: SchillerNaumann and segregated drag, constant virtual mass,
+  Ranz-Marshall heat transfer, linear blending, MRF, semi-implicit
+  fvOptions sources, RAS `kEpsilon` and `mixtureKEpsilon` and LES
+  `Smagorinsky`, `SmagorinskyZhang`, `continuousGasKEqn` and `NicenoKEqn`
+  phase turbulence, the IATE diameter, the phasePressure and
+  kineticTheory particle phases with Ergun/Wen-Yu drag, lift, wall
+  lubrication and turbulent dispersion), validated against
+  OpenFOAM on the laminar, RAS and LES bubbleColumn, bubbleColumnIATE and
+  laminar and RAS fluidisedBed tutorials and on bubble columns with each
+  interfacial force switched on.
+- Done: `reactingTwoPhaseEulerFoam` cases (basicTwoPhaseSystem, pure
+  laminar phases; reactingEulerFoam's blending, momentum, energy and
+  pressure algorithm), validated against OpenFOAM on the laminar
+  bubbleColumn tutorial. Next: phase turbulence, lift, wall lubrication,
+  turbulent dispersion, MRF and fvOptions in this mode, then
+  `reactingMultiphaseEulerFoam`.
+- Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
+  incompressible Euler-Euler solver: eight drag models and blending,
+  virtual mass, surface tension, interface compression, contact angles,
+  MRF), validated against OpenFOAM on the bubbleColumn, damBreak4phase and
+  mixerVessel2D tutorials.
 - Next: fvOptions and `transonic` for `compressibleInterFoam`; the
   `twoPhaseTransport` per-phase models.
 - Next: MRF (needs a working reference: OpenFOAM v1912's

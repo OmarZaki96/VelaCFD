@@ -87,6 +87,7 @@ void IncompressibleSolver::makeGh(bool log) {
             const Vec3 dir{std::abs(g_.x) / magG, std::abs(g_.y) / magG, std::abs(g_.z) / magG};
             ghRef = dot(g_, dir * hRef_);
         }
+        ctx_->registry().setGravity(g_, ghRef);
         // (On a moving mesh the same fields are recomputed.)
         if (!gh_) gh_ = std::make_unique<fv::volScalarField>(calcField(ctx, "gh"));
         if (!ghf_) ghf_ = std::make_unique<fv::surfaceScalarField>(ctx, "ghf", scalar(0));

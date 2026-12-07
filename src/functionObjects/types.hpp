@@ -604,6 +604,26 @@ private:
     bool disabled_ = false;
 };
 
+// wallBoundedStreamLine: tracks of particles moving over wall faces along
+// the velocity projected onto them, seeded at patch face centres
+// (patchSeed), written like streamLine.
+class WallBoundedStreamLine : public FunctionObject {
+public:
+    WallBoundedStreamLine(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "wallBoundedStreamLine"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::vector<std::string> fields_;
+    std::string U_, format_, axis_;
+    bool forward_ = true;
+    label lifeTime_ = 0;
+    std::vector<label> seedFaces_;
+    std::unique_ptr<CellPointInterpolation> cellPoint_;
+    bool disabled_ = false;
+};
+
 // ddt (field) and ddt2 (fields; magSqr or mag of the derivative).
 class TimeDerivative : public FunctionObject {
 public:
@@ -831,6 +851,23 @@ public:
 private:
     void run(const std::vector<std::string>& calls) const;
     std::vector<std::string> executeCalls_, writeCalls_, endCalls_;
+};
+
+// energySpectrum: the kinetic energy spectrum E(kappa) of U on a uniform
+// N x N x N box mesh (3D FFT), one table per write time (OpenFOAM v1912's
+// binning).
+class EnergySpectrum : public FunctionObject {
+public:
+    EnergySpectrum(Host& host, std::string name, const io::Dictionary& dict);
+    std::string type() const override { return "energySpectrum"; }
+    void execute() override {}
+    void write() override;
+
+private:
+    std::string UName_;
+    label N_ = 0;
+    double L_ = 1;
+    std::vector<label> index_;  // cell at IJK position (i fastest)
 };
 
 // AMIWeights: per cyclicAMI pair (owner side), the min, max and average of

@@ -101,6 +101,9 @@ public:
 
 private:
     std::vector<linalg::SolverPerformance> solveImpl(linalg::LinearSolver& solver, const Array<T>* su);
+    // The solve of a field with an overset patch (vela/fv/overset.hpp).
+    std::vector<linalg::SolverPerformance> solveOverset(linalg::LinearSolver& solver, const Array<T>* su,
+                                                        const Overset& ov);
     // Every coefficient array, for the fused whole-matrix updates.
     detail::FvMatrixArrays<T> arrays();
     // this += a * o in one kernel.

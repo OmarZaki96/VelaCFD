@@ -14,6 +14,7 @@
 #include "vela/core/exec.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
+#include "vela/fv/overset.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/linalg/vector_ops.hpp"
 
@@ -544,6 +545,11 @@ VolField<T> laplacianExplicit(const Array<scalar>& gms, const VolField<T>& vf, c
 
 // --------------------------------------------------- implicit kernels
 template <class T>
+void subtractVolumeScaledKernel(const FvView v, const T* d, T* src) {
+    parallel_for(v.m.nCells, VELA_LAMBDA(label c) { src[c] -= v.m.V[c] * d[c]; });
+}
+
+template <class T>
 FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const LaplacianScheme& s,
                               const GradScheme& gs, const Array<T>* extraFlux = nullptr) {
     psi.updateGhosts();
@@ -596,6 +602,18 @@ FvMatrix<T> laplacianImplicit(const Array<scalar>& gms, VolField<T>& psi, const 
                 }
             });
         // source -= V * div(faceFluxCorrection)
+        const Overset* ov = ctx.overset();
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (ov && !ov->solving()) {
+                // Overset: fvc::div's surfaceIntegrate field interpolates its
+                // interpolated cells (correctBoundaryConditions).
+                Array<T> d(ctx.nCells());
+                surfaceSumKernel(v, ffc.data(), 1, true, false, d.data());
+                ov->interpolate(d.data());
+                subtractVolumeScaledKernel(v, d.data(), M.source().data());
+                return M;
+            }
+        }
         surfaceSumKernel(v, ffc.data(), -1, false, true, M.source().data());
     }
     return M;
@@ -696,7 +714,24 @@ VolField<GradType<T>> grad(const VolField<T>& vf, const GradScheme& s) {
     } else {
         gaussGradKernel(v, vi, vb, g.internal().data());
     }
-    if (s.cellLimited) cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+    // Overset: the gradient's correctBoundaryConditions interpolates its
+    // interpolated cells (unless the name, e.g. grad(p), is suppressed);
+    // cellLimited does it again after limiting.
+    const Overset* ov = ctx.overset();
+    if (ov && (ov->solving() || ov->suppressed(g.name()))) ov = nullptr;
+    if constexpr (!std::is_same_v<T, scalar> && !std::is_same_v<T, Vec3>) {
+        if (ov) io::refuse("overset", "overset: gradients of " + vf.name() + " are not interpolated yet");
+    }
+    auto interp = [&] {
+        if constexpr (std::is_same_v<T, scalar> || std::is_same_v<T, Vec3>) {
+            if (ov) ov->interpolate(g.internal().data());
+        }
+    };
+    interp();
+    if (s.cellLimited) {
+        cellLimitKernel(v, vi, vb, s.limitCoeff, g.internal().data());
+        interp();
+    }
     // Coupled patches: the gradient across the coupling (OpenFOAM evaluates
     // the gradient's coupled patch fields, i.e. the neighbour's gradient).
     ctx.fillGhosts(g.internal().data());

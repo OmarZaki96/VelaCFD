@@ -89,6 +89,7 @@ struct WallDistance {
     std::vector<scalar> cells;     // [nCells]
     std::vector<scalar> boundary;  // [nBoundaryFaces]
     std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<Vec3> boundaryNormals;  // [nBoundaryFaces] the same for boundary faces (if requested)
     std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
 };
 // withNormals: also carry the wall-face normals (OpenFOAM wallDist n).
@@ -270,6 +271,90 @@ class BuoyantKEpsilon : public KEpsilon {
 public:
     BuoyantKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
     std::string type() const override { return "buoyantKEpsilon"; }
+};
+
+// One phase of the two-phase mixture k-epsilon model (Behzadi et al. 2004),
+// phasePressure (twoPhaseEulerFoam's particle phase): no stress and nut 0;
+// the particle pressure derivative pPrime = g0 min(exp(preAlphaExp (alpha -
+// alphaMax)), expMax), zero on the boundary, enters the solver's pressure
+// and phase-fraction equations.
+class PhasePressure : public EddyViscosity {
+public:
+    PhasePressure(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "phasePressure"; }
+    void correct(bool) override {}
+    std::vector<io::FieldData> writeData() const override;
+    scalar alphaMax() const { return alphaMax_; }
+    scalar preAlphaExp() const { return preAlphaExp_; }
+    scalar expMax() const { return expMax_; }
+    scalar g0() const { return g0_; }
+
+private:
+    scalar alphaMax_ = 0, preAlphaExp_ = 0, expMax_ = 0, g0_ = 0;
+};
+
+// kineticTheory (twoPhaseEulerFoam's particle phase): the granular
+// temperature Theta.<phase>, the particle viscosity nut (kinetic plus
+// frictional) and bulk viscosity lambda. The equations need the other
+// phase and the drag, so the two-phase solver corrects them (correct()
+// does nothing here); this holds the fields and coefficients. Submodels:
+// viscosity and conductivity Gidaspow, granular pressure Lun, radial
+// distribution SinclairJackson, frictional stress JohnsonJackson.
+class KineticTheory : public EddyViscosity {
+public:
+    KineticTheory(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "kineticTheory"; }
+    void correct(bool) override {}
+    void storeOldTimes() override { Theta_.storeOldTime(); }
+    std::vector<io::FieldData> writeData() const override;
+    const fv::volScalarField* findField(const std::string& name) const override {
+        if (name == "Theta") return &Theta_;
+        return EddyViscosity::findField(name);
+    }
+
+    fv::volScalarField& Theta() { return Theta_; }
+    fv::volScalarField& nutField() { return nut_; }
+    fv::volScalarField& lambda() { return lambda_; }
+    fv::volScalarField& nuFric() { return nuFric_; }
+    const fv::volScalarField& lambda() const { return lambda_; }
+
+    bool equilibrium = false;
+    scalar e = 0, alphaMax = 0, alphaMinFriction = 0, residualAlpha = 0, maxNut = 1000;
+    // JohnsonJackson: Fr, eta, p, phi (radians), alphaDeltaMin.
+    scalar Fr = 0, eta = 0, pExp = 0, phiFric = 0, alphaDeltaMin = 0;
+
+private:
+    io::FieldData thetaData_, nuFricData_;
+    fv::volScalarField Theta_, lambda_, nuFric_;
+};
+
+// OpenFOAM mixtureKEpsilon (Euler-Euler phases only). The model holds the
+// phase's k, epsilon and nut with their wall functions; the coupled
+// mixture equations need both phases and the interfacial models, so the
+// two-phase solver solves them (correct() does nothing here).
+class MixtureKEpsilon : public KEpsilon {
+public:
+    MixtureKEpsilon(const ModelContext& mc, const io::Dictionary& coeffs);
+    std::string type() const override { return "mixtureKEpsilon"; }
+    void correct(bool /*finalIter*/) override {}
+
+    fv::volScalarField& kRef() { return k_; }
+    fv::volScalarField& epsilonRef() { return epsilon_; }
+    fv::volScalarField& nutRef() { return nut_; }
+    const io::FieldData& kData() const { return kData_; }
+    const io::FieldData& epsilonData() const { return epsData_; }
+    scalar Cmu() const { return Cmu_; }
+    scalar C1() const { return C1_; }
+    scalar C2() const { return C2_; }
+    scalar C3() const { return C3_; }
+    scalar Cp() const { return Cp_; }
+    scalar sigmak() const { return sigmak_; }
+    scalar sigmaEps() const { return sigmaEps_; }
+    scalar kMin() const { return kMin_; }
+    scalar epsilonMin() const { return epsilonMin_; }
+
+private:
+    scalar Cp_ = 0.25;
 };
 
 // k-omega SST (Menter 2003), OpenFOAM kOmegaSST with nutkWallFunction,
