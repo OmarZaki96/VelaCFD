@@ -119,7 +119,9 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
 3. `adjustPhi` when p has no fixed level.
 4. SIMPLEC: `rAtU = 1/(1/rAU - H1)` (PIMPLE limits it to `0.1/rAU`), with the
    matching `phiHbyA` and `HbyA` corrections.
-5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`.
+5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`. As in
+   OpenFOAM, the patch values are not re-evaluated until the solve: the
+   previous values enter the non-orthogonal correction.
 6. Non-orthogonal loop on `laplacian(rAtU, p) == div(phiHbyA)`, with
    `setReference` from `pRefCell`/`pRefPoint` and `pRefValue`; the final
    pass sets `phi = phiHbyA - pEqn.flux()`.

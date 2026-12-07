@@ -409,7 +409,7 @@ PRghFluxes IncompressibleSolver::pRghFluxes(fv::fvVectorMatrix& UEqn, const Pres
                 g[k] = (ph[f] - ubf) / (v.m.magSf[f] * ra[f]);
             });
     }
-    p.correctBoundaryConditions();
+    correctBoundaryKeepingFixedFluxValues(p);
     return out;
 }
 
