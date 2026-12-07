@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <limits>
+#include <sstream>
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/parser.hpp"
@@ -361,8 +362,11 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
         xyz[3 * i + 1] = points[i].y;
         xyz[3 * i + 2] = points[i].z;
     }
-    std::string s = fileHeader("vectorField", location, "points", opts);
-    appendScalarList(s, xyz.data(), points.size(), 3, opts);
+    // OpenFOAM writes points with at least 10 significant digits.
+    WriteOptions popts = opts;
+    if (popts.precision > 0 && popts.precision < 10) popts.precision = 10;
+    std::string s = fileHeader("vectorField", location, "points", popts);
+    appendScalarList(s, xyz.data(), points.size(), 3, popts);
     s += fileFooter();
     writeFileContents((fs::path(dir) / "points").string(), s, opts.compress);
 }
@@ -425,21 +429,40 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
             Dictionary d;
             const PatchInfo* info = nullptr;
             if (extras && i < extras->patches.size() && extras->patches[i].name == p.name) info = &extras->patches[i];
+            // OpenFOAM's order: type, physicalType, inGroups, nFaces,
+            // startFace, then the patch type's own entries. Scalars are
+            // written the way an OpenFOAM stream does (6 significant digits).
             d.setText("type", p.type);
-            if (info) {
-                for (const Entry* e : info->dict.entries()) {
-                    const std::string& k = e->keyword();
-                    if (k == "type" || k == "nFaces" || k == "startFace") continue;
-                    if (e->isDict())
-                        d.set(k, e->dict());
-                    else
-                        d.set(k, e->stream());
+            auto copy = [&](const Entry* e) {
+                if (e->isDict()) {
+                    d.set(e->keyword(), e->dict());
+                    return;
                 }
+                TokenList toks = e->stream();
+                for (Token& t : toks) {
+                    if (t.type != Token::Type::Scalar) continue;
+                    std::ostringstream os;
+                    os << t.scalarValue;
+                    t = Token::makeWord(os.str(), t.line);
+                }
+                d.set(e->keyword(), std::move(toks));
+            };
+            if (info) {
+                for (const char* k : {"physicalType", "inGroups"})
+                    if (const Entry* e = info->dict.findEntry(k)) copy(e);
             } else if (p.type == "wall" || isConstraintPatchType(p.type)) {
                 d.setText("inGroups", "List<word> 1(" + p.type + ")");
             }
             d.setText("nFaces", std::to_string(p.size));
             d.setText("startFace", std::to_string(p.start));
+            if (info) {
+                for (const Entry* e : info->dict.entries()) {
+                    const std::string& k = e->keyword();
+                    if (k == "type" || k == "nFaces" || k == "startFace" || k == "physicalType" || k == "inGroups")
+                        continue;
+                    copy(e);
+                }
+            }
             s += "    " + p.name + "\n    {\n";
             std::string body = d.toString();
             // indent body by 8
