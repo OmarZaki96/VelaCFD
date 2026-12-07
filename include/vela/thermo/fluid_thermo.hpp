@@ -9,9 +9,10 @@
 //   type             hePsiThermo | heRhoThermo | heSolidThermo | heheuPsiThermo
 //   mixture          pureMixture | multiComponentMixture | reactingMixture
 //                    (heheuPsiThermo: homogeneousMixture | inhomogeneousMixture)
-//   transport        const | sutherland | constIso (solids)
-//   thermo           hConst | eConst | janaf
-//   equationOfState  perfectGas
+//   transport        const | sutherland | polynomial | constIso (solids)
+//   thermo           hConst | eConst | janaf | hPolynomial
+//   equationOfState  perfectGas | rhoConst | incompressiblePerfectGas |
+//                    perfectFluid | rPolynomial | icoPolynomial
 //   specie           specie
 //   energy           sensibleEnthalpy | sensibleInternalEnergy |
 //                    absoluteEnthalpy (heheuPsiThermo)
@@ -50,15 +51,17 @@ VELA_HD inline scalar thermoSqrt(scalar x) {
 // selected transport / thermo / equation of state / energy combination.
 struct ThermoProperties {
     enum Energy : int { sensibleEnthalpy = 0, sensibleInternalEnergy = 1, absoluteEnthalpy = 2 };
-    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2 };
-    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2 };
+    enum Capacity : int { hConst = 0, eConst = 1, janaf = 2, hPolynomial = 3 };
+    enum Transport : int { constTransport = 0, sutherland = 1, constIso = 2, polynomial = 3 };
     enum EquationOfState : int {
         perfectGas = 0,
         rhoConst = 1,
         incompressiblePerfectGas = 2,
         perfectFluid = 3,
-        rPolynomial = 4
+        rPolynomial = 4,
+        icoPolynomial = 5
     };
+    static constexpr int kPoly = 8;  // coefficients of the <8> polynomials
 
     int energy = sensibleEnthalpy;
     int capacity = hConst;
@@ -114,6 +117,26 @@ struct ThermoProperties {
         return T < Tlow ? Tlow : Thigh;
     }
 
+    // Polynomials in T: icoPolynomial rho, hPolynomial Cp and its integral
+    // hs (offset so that hs(Tstd) = Hf), polynomial transport mu and kappa.
+    scalar rhoC[kPoly] = {};
+    scalar CpC[kPoly] = {};
+    scalar hC[kPoly + 1] = {};
+    scalar muC[kPoly] = {};
+    scalar kappaC[kPoly] = {};
+
+    // c0 + c1 x + c2 x^2 + ... summed in order, the powers by repeated
+    // multiplication (OpenFOAM's Polynomial::value).
+    template <int N>
+    VELA_HD static scalar poly(const scalar (&c)[N], scalar x) {
+        scalar v = c[0], px = 1;
+        for (int i = 1; i < N; ++i) {
+            px *= x;
+            v += c[i] * px;
+        }
+        return v;
+    }
+
     // perfectGas rho = p/(R T); rhoConst rho = rho0; incompressiblePerfectGas
     // rho = pRef/(R T); perfectFluid rho = rho0 + p/(R T) (R its own
     // constant); rPolynomial 1/rho = C0 + C1 T + C2 T^2 - C3 p - C4 p T.
@@ -122,6 +145,7 @@ struct ThermoProperties {
     // state).
     VELA_HD scalar rho(scalar p, scalar T) const {
         if (eos == rPolynomial) return scalar(1) / (C[0] + (C[1] + C[2] * T - C[4] * p) * T - C[3] * p);
+        if (eos == icoPolynomial) return poly(rhoC, T);
         return eos == perfectGas     ? p / (R * T)
                : eos == rhoConst     ? rho0
                : eos == perfectFluid ? rho0 + p / (R * T)
@@ -143,15 +167,21 @@ struct ThermoProperties {
         return eos == perfectGas ? R : scalar(0);
     }
 
-    // hConst (Cp given) / eConst (Cv given), with OpenFOAM's H <-> E
-    // conversions through the equation of state.
-    // janaf (Cp polynomial) behaves as hConst: E = H - p/rho.
+    // hConst (Cp given) / eConst (Cv given) / hPolynomial (Cp(T) given),
+    // with OpenFOAM's H <-> E conversions through the equation of state.
+    // janaf and hPolynomial (Cp polynomials) behave as hConst: E = H - p/rho.
     VELA_HD scalar Cv(scalar p, scalar T) const { return capacity == eConst ? c : Cp(p, T) - CpMCv(p, T); }
     VELA_HD scalar Cp(scalar p, scalar T) const {
-        return capacity == hConst ? c : capacity == janaf ? janafCp(T) : c + CpMCv(p, T);
+        return capacity == hConst        ? c
+               : capacity == janaf       ? janafCp(T)
+               : capacity == hPolynomial ? poly(CpC, T)
+                                         : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
-        return capacity == hConst ? c * T : capacity == janaf ? janafHa(T) - janafHc() : c * T + p / rho(p, T);
+        return capacity == hConst        ? c * T
+               : capacity == janaf       ? janafHa(T) - janafHc()
+               : capacity == hPolynomial ? poly(hC, T) - Hf
+                                         : c * T + p / rho(p, T);
     }
     VELA_HD scalar Es(scalar p, scalar T) const { return capacity == eConst ? c * T : Hs(p, T) - p / rho(p, T); }
     VELA_HD scalar gamma(scalar p, scalar T) const {
@@ -173,10 +203,12 @@ struct ThermoProperties {
     // Transport.
     VELA_HD scalar mu(scalar /*p*/, scalar T) const {
         if (transport == constIso) return scalar(0);
+        if (transport == polynomial) return poly(muC, T);
         return transport == constTransport ? mu0 : As * thermoSqrt(T) / (scalar(1) + Ts / T);
     }
     VELA_HD scalar kappa(scalar p, scalar T) const {
         if (transport == constIso) return kappa0;
+        if (transport == polynomial) return poly(kappaC, T);
         if (transport == constTransport) return Cp(p, T) * mu(p, T) * rPr;
         const scalar cv = Cv(p, T);
         return mu(p, T) * cv * (scalar(1.32) + scalar(1.77) * R / cv);
