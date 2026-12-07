@@ -32,6 +32,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/set_fields.hpp"
 
 namespace {
 
@@ -74,7 +75,9 @@ enum class Kind {
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
-    potential
+    potential,
+    laplacian,
+    financial
 };
 
 struct Application {
@@ -105,6 +108,8 @@ const std::vector<Application> applications = {
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
+    {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
@@ -124,6 +129,9 @@ const std::vector<Application> applications = {
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
     {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
+    {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer "
+     "(basicTwoPhaseSystem, pure phases, laminar)"},
     {"multiphaseEulerFoam", Kind::multiphaseEuler,
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
@@ -158,7 +166,9 @@ void printHelp() {
                  "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
                  "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
               << apps::commonUsage()
-              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n";
+              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
+              << "Utilities (vela <utility> -help for their options):\n"
+              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -191,6 +201,8 @@ std::string applicationOf(const std::string& caseDir) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "setFields")
+        return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -287,6 +299,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::laplacian:
+                return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::financial:
+                return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
             case Kind::solidDisplacement:
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:

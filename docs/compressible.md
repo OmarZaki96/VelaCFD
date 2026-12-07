@@ -75,13 +75,13 @@ pressure of 1e5 Pa and the pressure solver stalls.
 |---|---|
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
-| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
-| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration) |
-| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
+| `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`), `polynomial` (`muCoeffs<8>`, `kappaCoeffs<8>`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration), `hPolynomial` (`CpCoeffs<8>`, `Hf`; the sensible enthalpy is the integral of Cp from 298.15 K) |
+| `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`), `rPolynomial` (`C`, five coefficients) and `icoPolynomial` (`rhoCoeffs<8>`, rho a polynomial in T) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
 
-Anything else (polynomial or tabulated properties, liquidProperties,
+Anything else (tabulated properties, liquidProperties,
 other equations of state, mixtures) is refused with the name of the entry. The
 gas constant is OpenFOAM's (RR = 1000 NA k with its `controlDict`
 constants). Temperature follows from the energy by OpenFOAM's Newton

@@ -143,6 +143,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/srf.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
+  src/solvers/basic_more.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/sixdof_motion.cpp
@@ -182,6 +183,8 @@ set(VELA_CUDA_SOURCES
   src/functionObjects/field_utilities.cpp
   src/functionObjects/map_fields.cpp
   src/functionObjects/energy_spectrum.cpp
+  src/utilities/topo_sources.cpp
+  src/utilities/set_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp

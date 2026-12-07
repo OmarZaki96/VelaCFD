@@ -161,6 +161,12 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   OpenFOAM on the laminar, RAS and LES bubbleColumn, bubbleColumnIATE and
   laminar and RAS fluidisedBed tutorials and on bubble columns with each
   interfacial force switched on.
+- Done: `reactingTwoPhaseEulerFoam` cases (basicTwoPhaseSystem, pure
+  laminar phases; reactingEulerFoam's blending, momentum, energy and
+  pressure algorithm), validated against OpenFOAM on the laminar
+  bubbleColumn tutorial. Next: phase turbulence, lift, wall lubrication,
+  turbulent dispersion, MRF and fvOptions in this mode, then
+  `reactingMultiphaseEulerFoam`.
 - Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
   incompressible Euler-Euler solver: eight drag models and blending,
   virtual mass, surface tension, interface compression, contact angles,
