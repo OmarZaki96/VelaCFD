@@ -76,7 +76,9 @@ enum class Kind {
     solidDisplacement,
     solidEquilibriumDisplacement,
     potential,
-    boundary
+    boundary,
+    laplacian,
+    financial
 };
 
 struct Application {
@@ -108,6 +110,8 @@ const std::vector<Application> applications = {
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
+    {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
@@ -127,6 +131,9 @@ const std::vector<Application> applications = {
      "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
     {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
+    {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer "
+     "(basicTwoPhaseSystem, pure phases, laminar)"},
     {"multiphaseEulerFoam", Kind::multiphaseEuler,
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
@@ -292,6 +299,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
             case Kind::boundary:
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
+            case Kind::laplacian:
+                return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::financial:
+                return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
             case Kind::solidDisplacement:
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:

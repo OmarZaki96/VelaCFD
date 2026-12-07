@@ -18,6 +18,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseInterFoam` | any number of immiscible phases, VOF on `p_rgh` with pairwise surface tension, PIMPLE; see [multiphase.md](multiphase.md#multiphaseinterfoam-cases) | `PIMPLE` |
 | `vela` | `twoPhaseEulerFoam` | two compressible phases with their own velocities and temperatures (Euler-Euler: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#twophaseeulerfoam-cases) | `PIMPLE` |
+| `vela` | `reactingTwoPhaseEulerFoam` | two compressible phases, reactingEulerFoam's algorithm (basicTwoPhaseSystem, pure laminar phases: drag, virtual mass, heat transfer), PIMPLE; see [multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `multiphaseEulerFoam` | any number of incompressible phases with their own velocities (Euler-Euler: drag, virtual mass, surface tension), PIMPLE; see [multiphase.md](multiphase.md#multiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
@@ -31,6 +32,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `solidEquilibriumDisplacementFoam` | steady solid displacement through a `Dcorr` correction; see [below](#solidequilibriumdisplacementfoam) | `stressAnalysis` |
 | `vela` | `potentialFoam` | potential flow: initial `U` and `phi` (optionally `Phi` and `p`); see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `potentialFlow` |
 | `vela` | `boundaryFoam` | steady 1D fully developed flow between two parallel walls at mean velocity `Ubar`; see [below](#boundaryfoam) | none (`PISO` entries are not read) |
+| `vela` | `laplacianFoam` | transient diffusion of `T` with diffusivity `DT`; see [below](#laplacianfoam-and-financialfoam) | `SIMPLE` |
+| `vela` | `financialFoam` | Black-Scholes equation for the value `V` of a commodity; see [below](#laplacianfoam-and-financialfoam) | none |
 | `vela` | `overPimpleDyMFoam` | transient incompressible PIMPLE on overset meshes in motion (inverseDistance or cellVolumeWeight stencil); see [below](#overpimpledymfoam-overset-meshes) | `PIMPLE` |
 | `vela` | `overSimpleFoam` | steady incompressible SIMPLE on overset meshes (inverseDistance or cellVolumeWeight stencil); see [below](#oversimplefoam-overset-meshes) | `SIMPLE` |
 
@@ -56,6 +59,8 @@ compressible two-phase solver
 ([multiphase.md](multiphase.md#multiphaseinterfoam-cases)),
 `twoPhaseEulerFoam` with the Euler-Euler two-phase solver
 ([multiphase.md](multiphase.md#twophaseeulerfoam-cases)),
+`reactingTwoPhaseEulerFoam` with the same solver in reactingEulerFoam's
+algorithm ([multiphase.md](multiphase.md#reactingtwophaseeulerfoam-cases)),
 `multiphaseEulerFoam` with the N-phase Euler-Euler solver
 ([multiphase.md](multiphase.md#multiphaseeulerfoam-cases)), the buoyant
 and Boussinesq applications with the buoyant solvers
@@ -823,6 +828,29 @@ v1912 to 2e-11 in `U`, `k`, `epsilon`, `nut` and `R`, and to 1e-10 in every
 graph, after 400 steps. Vela normalises the epsilon residual differently on
 wall-function cells, so the gate runs a fixed number of k and epsilon
 sweeps instead of a residual tolerance.
+
+## laplacianFoam and financialFoam
+
+- **laplacianFoam** reads `T` and the diffusivity `DT`: the field
+  `<time>/DT` when the file exists, else `DT` from
+  `constant/transportProperties`. Each time step solves
+  `ddt(T) - laplacian(DT,T) = fvOptions` `SIMPLE/nNonOrthogonalCorrectors`
+  + 1 times (`residualControl` ends the run as in OpenFOAM). At write times
+  it also writes `DT`, `gradTx`, `gradTy`, `gradTz` and `flux`
+  (`DT*grad(T)`).
+- **financialFoam** reads `strike`, `r` and `sigma` from
+  `constant/financialProperties`, sets `V = max(x - strike, 0)` on the cells
+  and all patches, and solves
+  `ddt(V) + div(phi,V) - Sp(div(phi),V) - laplacian(DV,V) = -Sp(r,V)` with
+  `phi = (sigma^2 - r)(Cf & Sf)` and `DV = sigma^2 x^2/2`. It writes `V` and
+  `delta = d(V)/dx` (from the step's starting `V`, as OpenFOAM) and the raw
+  graphs `graphs/<time>/V.xy` and `delta.xy` (`graphFormat raw` only).
+
+Validation (tests/solvers/openfoam_validation.sh): the laplacianFoam flange
+tutorial (ANSYS tetrahedral mesh) matches v1912 to 2e-10 in all written
+fields after 20 steps, with `DT` from transportProperties and as a
+non-uniform field; the financialFoam europeanCall tutorial matches `V`,
+`delta` and both graphs to 3e-10 after 250 steps.
 
 ## overPimpleDyMFoam (overset meshes)
 

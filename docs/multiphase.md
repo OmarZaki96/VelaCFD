@@ -817,6 +817,64 @@ closed air-filled box with every interfacial model of the tutorial (bounded
 fraction, water volume kept, the column spreads, determinism) and checks
 that an unimplemented drag model is refused.
 
+## reactingTwoPhaseEulerFoam cases
+
+A case whose `system/controlDict` names `application reactingTwoPhaseEulerFoam;`
+and whose `constant/phaseProperties` names `type basicTwoPhaseSystem;` runs
+the Euler-Euler two-phase solver (`src/solvers/two_phase_euler.cpp`) with
+OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
+`twoPhaseEulerFoam`'s in these places:
+
+- **Blending** by the continuous fractions: `linear` reads
+  `minFullyContinuousAlpha.<phase>` and `minPartlyContinuousAlpha.<phase>`;
+  a model is `K_seg (1 - f1 - f2) + K_1in2 f1 + K_2in1 f2`, with f1 from
+  the second phase's fraction and f2 from the first's (`none` with
+  `continuousPhase` gives 1 or 0). The drag is zero on the boundary faces
+  where the first phase's flux is fixed.
+- **Momentum**: the phase equation has `fvm::SuSp(-contErr, U)`; the drag
+  (implicit) and virtual mass enter the matrix before it is relaxed.
+- **Pressure**: the drag is computed again after the energy equations for
+  the partial-elimination correctors, while the explicit drag flux keeps
+  the momentum equations' drag; the ddt flux correction filters each phase
+  by its own face-averaged fraction.
+- **Energy**: the kinetic energy has no old-time level (its time
+  derivative is the change of `alpha rho`), the pressure work uses the
+  phase's own fraction, the heat transfer and gravity work are added before
+  relaxation, and the Ranz-Marshall Prandtl number uses `Cpv`.
+- **segregated drag** limits the fractions by their residual values.
+
+Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
+`sensibleInternalEnergy`, laminar (Stokes) phases, constant and isothermal
+diameters, SchillerNaumann and segregated drag, constantCoefficient virtual
+mass, RanzMarshall heat transfer, linear or no blending, constant surface
+tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
+steps. Refused: other phase systems and phase models, phase turbulence,
+IATE, lift, wall lubrication, turbulent dispersion, phase transfer, MRF and
+fvOptions (not implemented yet in this mode), and everything
+`twoPhaseEulerFoam` cases refuse.
+
+`tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
+runs OpenFOAM v1912 `reactingTwoPhaseEulerFoam` and `vela -strict` on the
+laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
+
+| case | settings | t | largest difference |
+|---|---|---|---|
+| bubbleColumn | tutorial (3 outer correctors, 2 alpha sub-cycles) | 0.1 | L2 ~6e-6 |
+| bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~1e-8 |
+| bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1e-9 |
+| bubbleColumnNoBlending | as bubbleColumnLinear, blending none (water continuous) | 0.02 | ~8e-11 |
+
+The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
+`U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative
+to their largest values; the gates are 1e-7 at every written time and 1e-5
+in the L2 norm for the tutorial case, whose uniform initial energy makes
+`limitedLinear` follow the last bit of each value. Without blending the flow
+amplifies round-off quickly (OpenFOAM's own velocities move by 2e-3 at
+t = 0.05 when the water density changes by one unit in the last place), so
+that case stops at 0.02. Each comparison has a must-fail control (water
+density +0.1%), and a determinism gate requires identical bytes from two
+runs and different bytes after a one-ULP density change.
+
 ## multiphaseEulerFoam cases
 
 A case whose `system/controlDict` names `application multiphaseEulerFoam;`
