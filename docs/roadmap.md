@@ -106,7 +106,7 @@ chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
 interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
-reactingTwoPhaseEulerFoam, reactingFoam, rhoReactingFoam and XiFoam.
+reactingTwoPhaseEulerFoam, reactingFoam, rhoReactingFoam, XiFoam and XiDyMFoam.
 
 Still to do, roughly in the order they are planned:
 
@@ -116,7 +116,7 @@ Still to do, roughly in the order they are planned:
 | Lagrangian particles | icoUncoupledKinematicParcelFoam, uncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
 | Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam, reactingMultiphaseEulerFoam | planned |
 | Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
-| Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam, XiDyMFoam | planned |
+| Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Heat transfer | thermoFoam, overBuoyantPimpleDyMFoam | planned |
 | Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
 | Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |

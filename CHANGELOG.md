@@ -15,7 +15,7 @@ This release takes VelaCFD from incompressible flow to most of OpenFOAM
 v1912's solver families. Each item is checked against OpenFOAM v1912 on its
 tutorials, and the details are in the sections below and in `docs/`.
 
-- **Solvers:** 41 OpenFOAM applications through `vela`. Incompressible
+- **Solvers:** 42 OpenFOAM applications through `vela`. Incompressible
   (porousSimpleFoam, SRF, adjointShapeOptimizationFoam, nonNewtonianIcoFoam,
   scalarTransportFoam, potentialFoam, laplacianFoam, financialFoam), solid
   stress (solidDisplacementFoam, solidEquilibriumDisplacementFoam) and
@@ -35,7 +35,7 @@ tutorials, and the details are in the sections below and in `docs/`.
   conjugate heat transfer, radiation (P1, fvDOM, viewFactor, solarLoad),
   thermal baffles and externalCoupled.
 - **Combustion:** reactingFoam and rhoReactingFoam with finite-rate chemistry
-  (PaSR, EDC), and premixed XiFoam.
+  (PaSR, EDC), and premixed XiFoam and XiDyMFoam.
 - **Moving meshes:** solid-body and Laplacian mesh motion, multi-motion
   zones, adaptive refinement (dynamicRefineFvMesh), and moving meshes in
   interFoam and rhoPimpleFoam.
@@ -863,6 +863,9 @@ tutorials, and the details are in the sections below and in `docs/`.
   `01` forms of the limited schemes. Validated against OpenFOAM v1912 on
   moriyoshiHomogeneous (~1e-12 over 200 steps with upwind enthalpy
   convection).
+- `XiDyMFoam`: premixed b-Xi combustion on moving meshes (motion solvers and solid-body motion), matching OpenFOAM v1912's mesh update, `correctPhi`, `rhoUf` and `dpdt` handling; ignition cells follow the moving mesh.
+- XiFoam and XiDyMFoam accept the LES model `kEqn` (epsilon from `Ce k^1.5/delta`, as v1912); the XiDyMFoam tutorial annularCombustorTurbine runs and matches v1912.
+- `cylindricalInletVelocity` (axial, radial and swirl velocity as Function1s of time).
 
 ### Changed
 
@@ -1213,6 +1216,9 @@ tutorials, and the details are in the sections below and in `docs/`.
 - `symmetryPlane`/`symmetry` gradients of fields whose boundary values were
   not set by the condition (component fields) use the internal values, as
   OpenFOAM.
+- `pressureInletOutletVelocity` starts from the file's `value`, as v1912, instead of evaluating the condition at start-up; this changed the first steps of compressible runs whose outlet flux is read by another condition (e.g. `waveTransmissive`).
+- Compressible solvers: no `ddtCorr` flux correction on `cyclicAMI` faces, as v1912.
+- A `$dict` expansion inside a dictionary that is itself inside a list (e.g. `ignitionSites ({ location (...); $noIgnitionProperties; });`) is read.
 
 ### Performance
 
