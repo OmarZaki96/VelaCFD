@@ -401,7 +401,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // unrefinement (pimpleFoam); the others wait.
     if (refinement_ && turbulenceProps_->simulationType != "laminar") {
         const io::TurbulenceProperties& tp = *turbulenceProps_;
-        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "kOmega", "kOmegaSST", "SpalartAllmaras"};
+        static const std::set<std::string> ras{"kEpsilon", "RNGkEpsilon", "realizableKE", "kOmega", "kOmegaSST", "SpalartAllmaras"};
         static const std::set<std::string> les{"Smagorinsky", "kEqn", "WALE"};
         std::string why;
         if (setup_.twoPhase)
