@@ -17,7 +17,10 @@ VELA_HD inline scalar minS(scalar a, scalar b) { return a < b ? a : b; }
 
 // Reads <startTime>/<name> and makes the device field from it.
 inline fv::volScalarField readModelField(const ModelContext& mc, const std::string& name, io::FieldData& data) {
-    data = mc.caseRef.readField(name, mc.startTime);
+    data = mc.caseRef.readField(mc.fieldName(name), mc.startTime);
+    // OpenFOAM names the field after its file, whatever the header says
+    // (the LES bubbleColumn's k.air reads "object k;").
+    data.name = mc.fieldName(name);
     return solvers::makeVolField<scalar>(mc.U.context(), data);
 }
 

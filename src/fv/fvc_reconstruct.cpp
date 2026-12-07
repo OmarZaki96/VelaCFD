@@ -28,7 +28,7 @@ VELA_HD inline Tensor invT(const Tensor& t) {
 
 }  // namespace
 
-volVectorField reconstruct(const surfaceScalarField& ssf) {
+volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing) {
     const FvContext& ctx = ssf.context();
     const FvView v = ctx.view();
     volVectorField out(ctx, "volIntegrate(" + ssf.name() + ")", Vec3{}, "zeroGradient");
@@ -45,7 +45,8 @@ volVectorField reconstruct(const surfaceScalarField& ssf) {
     // the already-updated x (and y). It matters where the faces are not
     // aligned with the axes (a deforming mesh).
     const char* aliasEnv = std::getenv("VELA_EMULATE_V1912_ALIASING");
-    const bool alias = aliasEnv && *aliasEnv && std::string(aliasEnv) != "0";
+    // multiphaseEulerFoam's MRF validation asks for it with v1912Aliasing.
+    const bool alias = v1912Aliasing || (aliasEnv && *aliasEnv && std::string(aliasEnv) != "0");
     const label parity = aliasEnv && std::string(aliasEnv) == "even" ? 0 : 1;
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {

@@ -39,6 +39,12 @@ constexpr scalar kVSmallMotion = scalar(1e-300);
 void IncompressibleSolver::createMeshMotion(double t0) {
     motion_ = fv::MeshMotion::New(case_.dir(), *polyMesh_, case_.meshExtras());
     if (!motion_) return;
+    if (motion_->overset() != setup_.overset) {
+        io::refuse("dynamicMesh", motion_->overset()
+                                      ? "constant/dynamicMeshDict: dynamicOversetFvMesh needs an overset solver "
+                                        "(overPimpleDyMFoam)"
+                                      : "overPimpleDyMFoam needs a dynamicOversetFvMesh (constant/dynamicMeshDict)");
+    }
     movedMesh_ = std::make_unique<PolyMesh>(*polyMesh_);
     meshPoints0_ = polyMesh_->points;
     if (t0 != 0) {
@@ -133,6 +139,7 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         stepStartPoints_ = movedMesh_->points;
         motionTimeIndex_ = time_->timeIndex();
     }
+    const std::vector<Vec3> oldPoints = ctx_->overset() ? movedMesh_->points : std::vector<Vec3>{};
     MotionSolveServices services;
     services.solver = [this](const std::string& name) -> linalg::LinearSolver& { return linearSolver(name); };
     services.log = [this](const std::vector<linalg::SolverPerformance>& perf) { logSolve(perf, false); };
@@ -153,7 +160,15 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
     } else {
-        movedMesh_->points = motion_->points(time_->value());
+        std::vector<Vec3> p = motion_->points(time_->value());
+        movedMesh_->points.swap(p);
+    }
+    if (ctx_->overset()) {
+        // dynamicOversetFvMesh (a dynamicMotionSolverListFvMesh) moves the
+        // points by the displacement: old + (new - old), which can differ
+        // from new in the last bit.
+        std::vector<Vec3>& p = movedMesh_->points;
+        for (std::size_t i = 0; i < p.size(); ++i) p[i] = oldPoints[i] + (p[i] - oldPoints[i]);
     }
     if (decomposedCouplings_) {
         std::shared_ptr<const parallel::AmiHalo> amiHalo;

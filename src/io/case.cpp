@@ -283,8 +283,13 @@ TransportProperties readTransportProperties(const std::string& caseDir) {
 }
 
 TurbulenceProperties readTurbulenceProperties(const std::string& caseDir, const std::string& region) {
+    return readTurbulencePropertiesFile(firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region),
+                                        caseDir);
+}
+
+TurbulenceProperties readTurbulencePropertiesFile(const std::string& file, const std::string& caseDir) {
     TurbulenceProperties t;
-    t.file = firstExisting(caseDir, {"momentumTransport", "turbulenceProperties"}, region);
+    t.file = file;
     if (t.file.empty()) return t;  // laminar
     ParseOptions po;
     po.caseDir = caseDir;
@@ -369,6 +374,9 @@ FieldData Case::readField(const std::string& name, const std::string& time) cons
     const std::string path =
         o && o->time.name == time ? o->fieldDir + "/" + name : fieldPath(dataDir_, region_, time, name);
     FieldData f = io::readField(path, &extras_.patches, &patchSizes_, -1, parse_);
+    // OpenFOAM names a field by its file (the IOobject), whatever the
+    // header's `object` says (condensatingVessel's 0/U has `object U.air;`).
+    if (name.find('/') == std::string::npos) f.name = name;
     // (A rebuilt solver's fields were checked when the run started.)
     if (!o) notices().watch(f.boundaryField, path, fieldRules);
     long long expected = -1;
