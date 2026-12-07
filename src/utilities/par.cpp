@@ -305,6 +305,10 @@ int runDecomposePar(const std::vector<std::string>& argv) {
         std::string method;
         const std::vector<label> cellProc = decomposeCells(dict, a.caseDir, mesh, geo, nProcs, method);
         std::cout << "Selecting decompositionMethod " << method << " [" << nProcs << "]\n\n";
+        if (method == "scotch") {
+            std::cout << "Note: approximated [method scotch]: the split is balanced and valid but not the cells "
+                         "OpenFOAM's scotch would choose\n\n";
+        }
         std::cout << "Finished decomposition\n\nDistributing cells to processors\n\nConstructing processor meshes\n";
         const std::vector<ProcMesh> procs = splitMesh(mesh, extras, cellProc, nProcs);
         if (a.cellDist) {

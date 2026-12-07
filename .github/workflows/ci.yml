@@ -29,11 +29,12 @@ jobs:
       - name: Install OpenMP for clang
         if: matrix.compiler == 'clang'
         run: sudo apt-get update && sudo apt-get install -y libomp-dev
-      - name: Install MPI
-        # gcc builds run the multi-rank tests; clang builds check that
-        # VelaCFD still builds and runs without MPI.
+      - name: Install MPI and Scotch
+        # gcc builds run the multi-rank tests and build decomposePar's scotch
+        # method; clang builds check that VelaCFD still builds and runs
+        # without MPI and Scotch.
         if: matrix.compiler == 'gcc'
-        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin
+        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libscotch-dev
       - name: Configure
         run: |
           if [ "${{ matrix.compiler }}" = clang ]; then export CC=clang CXX=clang++; fi
@@ -101,7 +102,7 @@ jobs:
       - name: Install OpenFOAM and VTK
         run: |
           sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet vtk
       - name: Build
