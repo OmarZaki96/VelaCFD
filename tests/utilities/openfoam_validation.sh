@@ -58,6 +58,10 @@
 #                 without -overwrite), every patch type's boundary entry, a
 #                 reordered cyclic pair and the createPatchDicts of 11
 #                 tutorials
+#   blockMesh     `vela blockMesh` against blockMesh: the whole polyMesh
+#                 (points to 1e-9, faces, owner, neighbour, boundary,
+#                 zones) for 7 synthetic block layouts and every tutorial
+#                 blockMeshDict OpenFOAM can run here
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -66,7 +70,8 @@
 # checkMesh of pitzDaily scaled by 1.001 for VelaCFD, and foamToVTK of the
 # cavity without point data for VelaCFD, and topoSet of pitzDaily with
 # 0.1 changed to 0.099 in VelaCFD's dictionary, and createPatch of pitzDaily
-# with VelaCFD's first new patch renamed.
+# with VelaCFD's first new patch renamed, and blockMesh of the cavity with
+# its first grading ratio changed from 1 to 1.01.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -1091,6 +1096,156 @@ oscillatingBox|multiphase/potentialFreeSurfaceDyMFoam/oscillatingBox|blockMesh &
 cylinderMesh|incompressible/overPimpleDyMFoam/cylinder/cylinderMesh|extrudeMesh|-overwrite
 annularCombustor|combustion/XiDyMFoam/annularCombustorTurbine|blockMesh|-dict system/createPatchDict.cyclic -overwrite
 CASES
+fi
+
+# Runs both blockMesh on copies <name>.of / <name>.vela of <dir> and
+# compares the polyMesh they write. expect = fail changes the first
+# simpleGrading ratio of VelaCFD's dictionary by 1%.
+block_pair() {  # name dir expect
+    local name=$1 dir=$2 expect=$3
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -rL "$dir" "$WORK/$name.of"
+    (
+        cd "$WORK/$name.of"
+        find . -name '*.gz' -exec gunzip -f {} +
+        rm -rf constant/polyMesh
+        sed -i '/^functions/,$d' system/controlDict
+    )
+    cp -r "$WORK/$name.of" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i '0,/simpleGrading (1 /s/simpleGrading (1 /simpleGrading (1.01 /' \
+        "$WORK/$name.vela/system/blockMeshDict"
+    (cd "$WORK/$name.of" && blockMesh >log.blockMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM blockMesh failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || {
+        echo "FAIL $name: vela blockMesh failed:"; tail -3 "$WORK/$name.vela/log.blockMesh"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_block_mesh.py" "$WORK/$name.of/constant/polyMesh" \
+        "$WORK/$name.vela/constant/polyMesh") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name (${res##*(}"; else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected blockMesh; then
+    S=$WORK/block-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Synthetic blocks: point numbering across blocks, boundary face order
+    # on every block face, a distorted block with 12 edge gradings, curved
+    # edges (arcs, polyLine, spline), multi-grading cell counts, default
+    # faces and arcs whose middle point is off the short arc.
+    newcase() {  # name; blockMeshDict body on stdin
+        mkdir -p "$S/$1/system" "$S/$1/constant"
+        cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/$1/system/"
+        { echo 'FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }'; cat; } \
+            >"$S/$1/system/blockMeshDict"
+    }
+    newcase twoBlocks <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1) (2 0 0) (2 1 0) (2 0 1) (2 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (2 2 1) simpleGrading (1 1 1) hex (1 8 9 2 5 10 11 6) zone1 (2 2 1) simpleGrading (1 1 1));
+boundary
+(
+    left { type patch; faces ((0 4 7 3)); }
+    right { type patch; faces ((8 9 11 10)); }
+    rest { type wall; faces ((0 1 5 4) (1 8 10 5) (3 7 6 2) (2 6 11 9) (0 3 2 1) (1 2 9 8) (4 5 6 7) (5 10 11 6)); }
+);
+DICT
+    newcase faces <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
+boundary
+(
+    xm { type patch; faces ((7 3 0 4)); }
+    xp { type patch; faces ((1 2 6 5)); }
+    yp { type patch; faces ((3 7 6 2)); }
+    zm { type patch; faces ((0 3 2 1)); }
+);
+DICT
+    newcase edgeGrading <<'DICT'
+vertices ((0 0 0) (1.2 0.1 0) (1.3 1.1 0.2) (0.1 0.9 0) (0 0.1 1) (1.1 0 1.3) (1.4 1.2 1.1) (0.2 1 0.9));
+blocks (hex (0 1 2 3 4 5 6 7) (4 5 6) edgeGrading (2 3 0.5 4  1.5 0.3 5 2.5  3 0.7 1.8 6));
+boundary ();
+DICT
+    newcase curvedEdges <<'DICT'
+vertices ((0 0 0) (1.2 0.1 0) (1.3 1.1 0.2) (0.1 0.9 0) (0 0.1 1) (1.1 0 1.3) (1.4 1.2 1.1) (0.2 1 0.9));
+blocks (hex (0 1 2 3 4 5 6 7) (4 5 6) edgeGrading (2 3 0.5 4  1.5 0.3 5 2.5  3 0.7 1.8 6));
+edges
+(
+    arc 0 1 (0.6 -0.2 0.05)
+    arc 2 3 (0.7 1.3 0.1)
+    polyLine 1 5 ((1.3 0.05 0.4) (1.25 0.1 0.8))
+    spline 4 7 ((0.1 0.4 1.1) (0.15 0.7 0.95))
+);
+boundary ();
+DICT
+    newcase multiGrading <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks
+(
+    hex (0 1 2 3 4 5 6 7) (17 13 10) simpleGrading
+    (((0.2 0.3 4) (0.6 0.4 1) (0.2 0.3 0.25)) ((1 0.27 3) (2 0.5 1) (1 0.23 0.5)) ((0.3 0.44 1) (0.3 0.12 1) (0.4 0.44 1)))
+);
+boundary ();
+DICT
+    newcase arcSides <<'DICT'
+vertices ((1 0 0) (2 0 0) (0 2 0) (0 1 0) (1 0 1) (2 0 1) (0 2 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (1 8 1) simpleGrading (1 1 1));
+edges ( arc 0 3 (-1 0 0) arc 4 7 (0 -1 1) );
+boundary ( walls { type wall; faces ((0 4 7 3)); } );
+DICT
+    newcase defaultFaces <<'DICT'
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
+defaultPatch { name sides; type wall; }
+boundary ( top { type patch; faces ((4 5 6 7)); } );
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces; do
+        block_pair "blockMesh_$c" "$S/$c" pass
+    done
+    block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
+
+    # Every tutorial blockMeshDict: multi-block meshes, curved edges,
+    # collapsed (wedge and prism) blocks, cyclic halves ordered, default
+    # patches, mapped, overset (generic and loaded) and AMI patches, binary
+    # meshes. Skipped: cases OpenFOAM's blockMesh cannot run here (#codeStream
+    # needs a compiler) and cases VelaCFD refuses (projection onto geometry,
+    # mergePatchPairs, #eval).
+    n_ok=0 n_skip=0 n_refused=0
+    while read -r dict; do
+        tut=${dict%/system/blockMeshDict}
+        name=blockMesh_$(echo "${tut#"$TUT"/}" | tr '/' '_')
+        [ -f "$tut/system/controlDict" ] || { n_skip=$((n_skip + 1)); continue; }
+        case "$tut" in */lumpedPointMotion/*) n_skip=$((n_skip + 1)); continue ;; esac  # controlDict uses ${FOAM_EXECUTABLE}
+        rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        cp -rL "$tut" "$WORK/$name.of"
+        (
+            cd "$WORK/$name.of"
+            find . -name '*.gz' -exec gunzip -f {} +
+            rm -rf constant/polyMesh
+            sed -i '/^functions/,$d' system/controlDict
+        )
+        cp -r "$WORK/$name.of" "$WORK/$name.vela"
+        if ! (cd "$WORK/$name.of" && blockMesh >log.blockMesh 2>&1); then
+            n_skip=$((n_skip + 1)); continue
+        fi
+        rc=0
+        (cd "$WORK/$name.vela" && "$BUILD/vela" blockMesh >log.blockMesh 2>&1) || rc=$?
+        if [ $rc != 0 ]; then
+            if grep -q "not supported" "$WORK/$name.vela/log.blockMesh"; then
+                n_refused=$((n_refused + 1)); continue
+            fi
+            echo "FAIL $name: vela blockMesh failed:"; tail -3 "$WORK/$name.vela/log.blockMesh"; fail=1; continue
+        fi
+        if res=$(python3 "$HERE/compare_block_mesh.py" "$WORK/$name.of/constant/polyMesh" \
+            "$WORK/$name.vela/constant/polyMesh"); then
+            n_ok=$((n_ok + 1))
+            rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else
+            echo "$res" | head -5; echo "FAIL $name"; fail=1
+        fi
+    done < <(find "$TUT" -path '*/system/blockMeshDict' | sort)
+    echo "ok   blockMesh tutorials: $n_ok identical, $n_refused refused (unsupported features), $n_skip skipped"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

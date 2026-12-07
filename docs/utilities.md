@@ -14,7 +14,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela topoSet` | topoSet | done |
 | `vela createPatch` | createPatch | done |
-| blockMesh | | planned |
+| `vela blockMesh` | blockMesh | done (no projection, mergePatchPairs) |
 
 ## setFields
 
@@ -401,3 +401,43 @@ dictionaries covering the boundary entries of every patch type, a cyclic
 pair whose neighbour faces need reordering and rotating, the
 createPatchDicts of 11 tutorials (binary meshes, zones, rotational
 cyclicSlip, extruded overset meshes) and a must-fail control.
+
+## blockMesh
+
+```
+vela blockMesh [-case <dir>] [-dict <file>] [-region <name>]
+```
+
+Builds constant/polyMesh from system/blockMeshDict (or
+constant/polyMesh/blockMeshDict, or `-dict`), as OpenFOAM v1912's blockMesh
+does, point for point:
+
+- `vertices`, `scale` (or `convertToMeters`), `blocks` of `hex` shape with
+  an optional cell zone name, cell counts and `simpleGrading` or
+  `edgeGrading`, each ratio a number or a list of (length fraction, cell
+  fraction, expansion ratio) segments; collapsed vertices give wedge,
+  prism and pyramid cells.
+- `edges`: `arc` (three-point form), `polyLine`, `spline` (Catmull-Rom)
+  and `line`.
+- `boundary` (or the older `patches` list) with any patch type, and
+  `defaultPatch` for the faces in no patch. Cyclic halves are ordered face
+  by face as OpenFOAM orders them.
+- Points are numbered block by block, a point shared by blocks keeps its
+  first number; cells block by block; internal faces in upper-triangular
+  order; boundary faces patch by patch in OpenFOAM's order.
+
+Not supported yet (stop with `unsupported`): projection onto `geometry`
+(`project` vertices, edges and faces), `mergePatchPairs`, `#eval` in the
+dictionary, and the `-blockTopology`, `-noClean` and `-sets` options.
+
+### Validation
+
+The `blockMesh` section of `tests/utilities/openfoam_validation.sh` runs
+both tools on 7 synthetic block layouts (numbering across blocks, the
+boundary face order on every block face, 12 different edge gradings on a
+distorted block, arcs, polyLine and spline edges, multi-grading cell
+counts, default faces, arcs whose middle point is off the short arc) and on
+every tutorial blockMeshDict, and compares the whole polyMesh (points to
+1e-9 of the mesh size, everything else exactly; compare_block_mesh.py). It
+matches all 276 tutorials OpenFOAM can build here; 14 use the unsupported
+features above. A must-fail control changes one grading ratio.

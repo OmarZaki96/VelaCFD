@@ -400,7 +400,10 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     }
     {
         std::string s = fileHeader("labelList", loc, "neighbour", opts, note);
-        appendLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
+        if (mesh.neighbour.empty())
+            s += "0\n";  // OpenFOAM writes the empty neighbour list as its size alone
+        else
+            appendLabelList(s, mesh.neighbour.data(), mesh.neighbour.size(), opts);
         s += fileFooter();
         writeFileContents((base / "neighbour").string(), s, opts.compress);
     }

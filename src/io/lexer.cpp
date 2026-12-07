@@ -631,6 +631,12 @@ std::vector<std::int64_t> Lexer::readLabelList() {
         return out;
     }
     const std::int64_t count = readListSize();
+    // OpenFOAM writes an empty list as its size alone (e.g. the
+    // neighbour file of a mesh without internal faces).
+    if (count == 0) {
+        skipWhitespaceAndComments();
+        if (pos_ >= buf_.size() || (buf_[pos_] != '(' && buf_[pos_] != '{')) return {};
+    }
     const char open = expectOpen();
     if (open == '{') {
         std::int64_t v = 0;
@@ -686,6 +692,12 @@ std::vector<double> Lexer::readScalarList(int nComp) {
     }
 
     const std::int64_t count = readListSize();
+    // OpenFOAM writes an empty list as its size alone (e.g. the
+    // neighbour file of a mesh without internal faces).
+    if (count == 0) {
+        skipWhitespaceAndComments();
+        if (pos_ >= buf_.size() || (buf_[pos_] != '(' && buf_[pos_] != '{')) return {};
+    }
     const char open = expectOpen();
     if (open == '{') {
         std::vector<double> elem(nc);
@@ -712,9 +724,18 @@ std::vector<double> Lexer::readScalarList(int nComp) {
 void Lexer::readFaceList(std::vector<std::int64_t>& offsets, std::vector<std::int64_t>& vertices) {
     if (format_.binary) error("binary faceList is not supported (OpenFOAM writes faceCompactList)");
     const std::int64_t count = readListSize();
-    expectPunct('(');
     offsets.clear();
     vertices.clear();
+    // OpenFOAM writes an empty list as its size alone (e.g. the
+    // neighbour file of a mesh without internal faces).
+    if (count == 0) {
+        skipWhitespaceAndComments();
+        if (pos_ >= buf_.size() || (buf_[pos_] != '(' && buf_[pos_] != '{')) {
+            offsets.push_back(0);
+            return;
+        }
+    }
+    expectPunct('(');
     offsets.reserve(static_cast<std::size_t>(count) + 1);
     vertices.reserve(static_cast<std::size_t>(count) * 4);
     offsets.push_back(0);
