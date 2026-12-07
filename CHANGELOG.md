@@ -15,7 +15,7 @@ This release takes VelaCFD from incompressible flow to most of OpenFOAM
 v1912's solver families. Each item is checked against OpenFOAM v1912 on its
 tutorials, and the details are in the sections below and in `docs/`.
 
-- **Solvers:** about 30 OpenFOAM applications through `vela`. Incompressible
+- **Solvers:** 41 OpenFOAM applications through `vela`. Incompressible
   (porousSimpleFoam, SRF, adjointShapeOptimizationFoam, nonNewtonianIcoFoam,
   scalarTransportFoam, potentialFoam, laplacianFoam, financialFoam), solid
   stress (solidDisplacementFoam, solidEquilibriumDisplacementFoam) and
