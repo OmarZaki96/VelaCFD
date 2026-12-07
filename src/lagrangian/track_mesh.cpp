@@ -161,7 +161,8 @@ TrackMesh::TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const s
         nGeometricD_ = (geometricD_[0] > 0) + (geometricD_[1] > 0) + (geometricD_[2] > 0);
     }
     {
-        Vec3 lo{1e300, 1e300, 1e300}, hi{-1e300, -1e300, -1e300};
+        const scalar big = std::numeric_limits<scalar>::max();
+        Vec3 lo{big, big, big}, hi{-big, -big, -big};
         for (const Vec3& p : mesh.points) {
             lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
             hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
