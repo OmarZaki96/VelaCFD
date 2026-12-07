@@ -41,6 +41,7 @@
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/check_mesh.hpp"
+#include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
@@ -216,7 +217,8 @@ void printHelp() {
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
-              << "  checkMesh        check the mesh and report its quality\n\n";
+              << "  checkMesh        check the mesh and report its quality\n"
+              << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -259,6 +261,8 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToVTK")
+        return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {

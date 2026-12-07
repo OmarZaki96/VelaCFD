@@ -42,12 +42,19 @@
 #                 snappyHexMesh (polyhedra), Fluent and shipped meshes,
 #                 cell/face zones, rotational cyclics, wedges, several regions, high aspect
 #                 ratio and severely non-orthogonal faces, a nanometre mesh
+#   foamToVTK     `vela foamToVTK` against foamToVTK: every file written
+#                 must be identical (binary and ascii): solved cavity with
+#                 symmetric tensor and tensor fields, pitzDaily with the
+#                 time, field and patch selection options, polyhedra
+#                 (snappyHexMesh igloo), translational and rotational
+#                 cyclics
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
 # decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM, and the cavity
 # mapped by VelaCFD with mapNearest against interpolate by OpenFOAM, and
-# checkMesh of pitzDaily scaled by 1.001 for VelaCFD.
+# checkMesh of pitzDaily scaled by 1.001 for VelaCFD, and foamToVTK of the
+# cavity without point data for VelaCFD.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -682,6 +689,106 @@ CASES
     (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)
     check_pair checkMesh_pitzDailyStartTime "$C/pitzDaily" pass
     check_pair checkMesh_control "$C/pitzDaily" fail -constant
+fi
+
+# ---------------------------------------------------------------- foamToVTK
+# Runs both foamToVTK on copies of <dir>; every file they write must be
+# identical. With expect = fail, VelaCFD gets -no-point-data in addition.
+vtk_pair() {  # name dir expect [foamToVTK args...]
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    mkdir -p "$WORK/$name.of" "$WORK/$name.vela"
+    # Same case directory name on both sides (it names the files).
+    cp -r "$dir" "$WORK/$name.of/"
+    cp -r "$dir" "$WORK/$name.vela/"
+    local c
+    c=$(basename "$dir")
+    rm -rf "$WORK/$name.of/$c/VTK" "$WORK/$name.vela/$c/VTK"
+    local vargs=("$@") vtk=VTK prev=""
+    for a in "$@"; do [ "$prev" = -name ] && vtk=$a; prev=$a; done
+    if [ "$expect" = fail ]; then vargs+=(-no-point-data); fi
+    (cd "$WORK/$name.of/$c" && foamToVTK "$@" >log.foamToVTK 2>&1) || {
+        echo "FAIL $name: OpenFOAM foamToVTK failed"; fail=1; return; }
+    (cd "$WORK/$name.vela/$c" && "$BUILD/vela" foamToVTK "${vargs[@]}" >log.foamToVTK 2>&1) || {
+        echo "FAIL $name: vela foamToVTK failed:"; tail -3 "$WORK/$name.vela/$c/log.foamToVTK"; fail=1; return; }
+    local out ok=1
+    out=$(diff -r "$WORK/$name.of/$c/$vtk" "$WORK/$name.vela/$c/$vtk" 2>&1) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(find "$WORK/$name.of/$c/$vtk" -type f | wc -l) files)"
+        else
+            echo "$out" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected foamToVTK; then
+    V=$WORK/vtk-cases
+    rm -rf "$V" && mkdir -p "$V"
+    run_steps() {  # dir solver endTime writeInterval
+        (
+            cd "$1"
+            foamDictionary -entry functions -remove system/controlDict >/dev/null 2>&1 || true
+            foamDictionary -entry endTime -set "$3" system/controlDict >/dev/null
+            foamDictionary -entry writeInterval -set "$4" system/controlDict >/dev/null
+            "$2" >log.solver 2>&1
+        )
+    }
+    # cavity solved to t = 0.1 (time index from uniform/time), plus
+    # symmetric tensor, tensor and nonuniform scalar fields in 0/.
+    if [ -d "$TUT/incompressible/icoFoam/cavity/cavity" ]; then
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$V/cavity"
+    else
+        cp -r "$TUT/incompressible/icoFoam/cavity" "$V/cavity"
+    fi
+    prepare "$V/cavity"
+    run_steps "$V/cavity" icoFoam 0.1 20
+    python3 - "$V/cavity/0" <<'PY'
+import random, sys
+random.seed(1)
+for cls, n, name in [("volSymmTensorField", 6, "S"), ("volTensorField", 9, "T"), ("volScalarField", 1, "s")]:
+    kind = {1: "scalar", 6: "symmTensor", 9: "tensor"}[n]
+    tup = lambda: ("(%s)" % " ".join("%.6g" % random.uniform(-1, 1) for _ in range(n))) if n > 1 else "%.6g" % random.uniform(-1, 1)
+    one = "(%s)" % " ".join(str(k + 1) for k in range(n)) if n > 1 else "3"
+    with open("%s/%s" % (sys.argv[1], name), "w") as f:
+        f.write("FoamFile { version 2.0; format ascii; class %s; object %s; }\n" % (cls, name))
+        f.write("dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<%s> 400 (\n" % kind)
+        f.write("\n".join(tup() for _ in range(400)))
+        f.write("\n);\nboundaryField { movingWall { type fixedValue; value uniform %s; } "
+                "fixedWalls { type zeroGradient; } frontAndBack { type empty; } }\n" % one)
+PY
+    vtk_pair vtk_cavity "$V/cavity" pass
+    vtk_pair vtk_cavityAscii "$V/cavity" pass -ascii
+    vtk_pair vtk_control "$V/cavity" fail -ascii
+
+    # pitzDaily after 20 simpleFoam iterations (wall functions), with the
+    # selection options.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$V/pitzDaily"
+    prepare "$V/pitzDaily"
+    run_steps "$V/pitzDaily" simpleFoam 20 10
+    vtk_pair vtk_pitzDaily "$V/pitzDaily" pass -ascii
+    vtk_pair vtk_pitzDailyFields "$V/pitzDaily" pass -ascii -noZero -fields '(U k)' -no-point-data
+    vtk_pair vtk_pitzDailyPatches "$V/pitzDaily" pass -latestTime -patches '(inlet outlet)' -no-internal
+    vtk_pair vtk_pitzDailyExclude "$V/pitzDaily" pass -ascii -time '5:15' -excludePatches '(".*Wall")' -fields '("n.*")'
+    vtk_pair vtk_pitzDailyName "$V/pitzDaily" pass -ascii -time ':10' -no-boundary -name out
+
+    # Polyhedra: iglooWithFridges from snappyHexMesh.
+    cp -rL "$TUT/heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges" "$V/igloo"
+    (cd "$V/igloo" && blockMesh >log.blockMesh 2>&1 && snappyHexMesh -overwrite >log.snappyHexMesh 2>&1)
+    vtk_pair vtk_igloo "$V/igloo" pass
+
+    # Translational cyclics (channel395) and rotational ones (SRF mixer
+    # after 5 iterations): point values join both sides.
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$V/channel395"
+    prepare "$V/channel395"
+    vtk_pair vtk_channel395 "$V/channel395" pass -ascii
+    cp -r "$TUT/incompressible/SRFSimpleFoam/mixer" "$V/mixer"
+    prepare "$V/mixer"
+    run_steps "$V/mixer" SRFSimpleFoam 5 5
+    vtk_pair vtk_mixer "$V/mixer" pass -ascii -latestTime
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

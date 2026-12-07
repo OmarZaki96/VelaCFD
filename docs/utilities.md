@@ -11,7 +11,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`) |
 | `vela checkMesh` | checkMesh | done (default checks) |
-| foamToVTK, topoSet / createPatch, blockMesh | | planned |
+| `vela foamToVTK` | foamToVTK | done (VTK XML) |
+| topoSet / createPatch, blockMesh | | planned |
 
 ## setFields
 
@@ -264,3 +265,42 @@ variables), nanoNozzle (nanometre cells, cellZones) and
 windshieldDefrost (writePrecision 10), iglooWithFridges (snappyHexMesh,
 polyhedra), plus a must-fail control (the
 mesh scaled by 1.001 for VelaCFD only).
+
+## foamToVTK
+
+```
+vela foamToVTK [-case <dir>] [-ascii] [-time <list>] [-latestTime] [-noZero]
+               [-fields <list>] [-patches <list>] [-excludePatches <list>]
+               [-no-internal] [-no-boundary] [-no-point-data] [-name <dir>]
+               [-overwrite]
+```
+
+Writes the mesh and the volume fields (scalars, vectors, symmetric
+tensors, tensors) of every time directory, or the selected ones, as
+OpenFOAM v1912's foamToVTK does, byte for byte: `VTK/<case>_<index>.vtm`
+with `internal.vtu` and `boundary/<patch>.vtp` (empty patches left out),
+and `VTK/<case>.vtm.series` for ParaView. `<index>` is the time index from
+`<time>/uniform/time`. Cell data are the cell and patch values; point
+data are inverse-distance averages of the cells around each point
+(patch values on patch points, both sides of cyclic patches joined) and,
+on patches, of the faces around each point. Polyhedral cells (from
+snappyHexMesh) are written as VTK polyhedra. Output is binary unless
+`-ascii`. `-time` takes values and ranges (`0.1`, `1:5`, `:5`, `5:`,
+comma separated); `-fields` and the patch options take names and quoted
+regular expressions.
+
+Not supported yet (stop with `unsupported`): `-legacy`, `-poly-decomp`,
+`-one-boundary`, `-surfaceFields`, `-faceZones`, cell/face/point set and
+zone subsets, `-region(s)`, `-with-ids`, `-nearCellValue`, `-constant`,
+decomposed cases and lagrangian clouds.
+
+### Validation
+
+The `foamToVTK` section of `tests/utilities/openfoam_validation.sh`
+requires every file both tools write to be identical: a cavity solved to
+t = 0.1 with symmetric tensor and tensor fields (binary and ascii),
+pitzDaily after 20 simpleFoam iterations with the time, field and patch
+selection options and `-name`, the iglooWithFridges snappyHexMesh mesh
+(polyhedra), channel395 (translational cyclics) and the SRF mixer after
+5 iterations (rotational cyclics), plus a must-fail control (VelaCFD
+without point data).
