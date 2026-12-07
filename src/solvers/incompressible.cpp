@@ -943,6 +943,26 @@ void IncompressibleSolver::adjustPhi(fv::surfaceScalarField& phiHbyA) {
     }
 }
 
+const scalar* IncompressibleSolver::ddtCorrGhostMask() {
+    // cyclicAMI faces get no correction (OpenFOAM's ddtCouplingCoeff is 0 on
+    // cyclicAMIFvPatch; cyclicACMIFvPatch is not one, so its faces keep it).
+    if (!ddtCorrGhostMaskSet_) {
+        ddtCorrGhostMaskSet_ = true;
+        const Couplings& cp = mesh_->couplings();
+        std::vector<scalar> gm(static_cast<std::size_t>(cp.nGhosts), scalar(1));
+        bool any = false;
+        for (std::size_t pi = 0; pi < polyMesh_->patches.size(); ++pi) {
+            const Patch& p = polyMesh_->patches[pi];
+            const label g0 = cp.patchGhostStart.empty() ? -1 : cp.patchGhostStart[pi];
+            if (g0 < 0 || (p.type != "cyclicAMI" && p.type != "cyclicPeriodicAMI")) continue;
+            for (label i = 0; i < p.size; ++i) gm[static_cast<std::size_t>(g0 + i)] = 0;
+            any = any || p.size > 0;
+        }
+        if (any) ddtCorrGhostMask_.assign(gm);
+    }
+    return ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
+}
+
 void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -1063,24 +1083,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             }
         }
         const scalar* fm = fixMask.data();
-        // cyclicAMI faces get no correction either (OpenFOAM's
-        // ddtCouplingCoeff is 0 on cyclicAMIFvPatch; cyclicACMIFvPatch is
-        // not one, so its faces keep it).
-        if (!ddtCorrGhostMaskSet_) {
-            ddtCorrGhostMaskSet_ = true;
-            const Couplings& cp = mesh_->couplings();
-            std::vector<scalar> gm(static_cast<std::size_t>(cp.nGhosts), scalar(1));
-            bool any = false;
-            for (std::size_t pi = 0; pi < polyMesh_->patches.size(); ++pi) {
-                const Patch& p = polyMesh_->patches[pi];
-                const label g0 = cp.patchGhostStart.empty() ? -1 : cp.patchGhostStart[pi];
-                if (g0 < 0 || (p.type != "cyclicAMI" && p.type != "cyclicPeriodicAMI")) continue;
-                for (label i = 0; i < p.size; ++i) gm[static_cast<std::size_t>(g0 + i)] = 0;
-                any = any || p.size > 0;
-            }
-            if (any) ddtCorrGhostMask_.assign(gm);
-        }
-        const scalar* gmask = ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
+        const scalar* gmask = ddtCorrGhostMask();
         const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
