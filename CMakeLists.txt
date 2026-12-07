@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.2.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.3.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -143,6 +143,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/srf.cpp
   src/solvers/adjoint_shape.cpp
   src/solvers/basic.cpp
+  src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
   src/solvers/dns.cpp
   src/solvers/pimple.cpp
