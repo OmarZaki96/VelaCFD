@@ -696,6 +696,7 @@ void IncompressibleSolver::profileMark(const char* phase) {
     ph->seconds += std::chrono::duration<double>(now - lastMark_).count();
     ph->kernels += c.kernels - markExec_.kernels;
     ph->graphs += c.graphs - markExec_.graphs;
+    ph->graphNodeUpdates += c.graphNodeUpdates - markExec_.graphNodeUpdates;
     ph->hostReductions += c.hostReductions - markExec_.hostReductions;
     ph->mpiCollectives += c.mpiCollectives - markExec_.mpiCollectives;
     ph->haloExchanges += c.haloExchanges - markExec_.haloExchanges;
@@ -725,10 +726,11 @@ void IncompressibleSolver::logTimingSummary() {
             const auto per = [&](long long v) { return fmt("%.0f", static_cast<double>(v) / nIt); };
             log_ << "    " << ph.name << ": " << fmt("%.4g", ph.seconds) << " s ("
                  << fmt("%.1f", loop > 0 ? 100.0 * ph.seconds / loop : 0.0) << "%), kernels " << per(ph.kernels)
-                 << ", graphs " << per(ph.graphs) << ", host-waiting reductions " << per(ph.hostReductions)
-                 << ", copies to device " << per(ph.copiesIn) << " ("
-                 << fmt("%.3g", static_cast<double>(ph.bytesIn) / nIt / 1e6) << " MB), to host " << per(ph.copiesOut)
-                 << " (" << fmt("%.3g", static_cast<double>(ph.bytesOut) / nIt / 1e6) << " MB), allocations "
+                 << ", graphs " << per(ph.graphs) << " (" << per(ph.graphNodeUpdates)
+                 << " nodes updated), host-waiting reductions " << per(ph.hostReductions) << ", copies to device "
+                 << per(ph.copiesIn) << " (" << fmt("%.3g", static_cast<double>(ph.bytesIn) / nIt / 1e6)
+                 << " MB), to host " << per(ph.copiesOut) << " ("
+                 << fmt("%.3g", static_cast<double>(ph.bytesOut) / nIt / 1e6) << " MB), allocations "
                  << per(ph.allocations);
             if (ph.mpiCollectives > 0 || ph.haloExchanges > 0) {
                 log_ << ", MPI collectives " << per(ph.mpiCollectives) << ", halo exchanges " << per(ph.haloExchanges)
