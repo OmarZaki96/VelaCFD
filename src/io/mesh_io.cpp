@@ -317,38 +317,6 @@ std::string meshNote(const PolyMesh& m) {
            "  nFaces:" + std::to_string(m.nFaces()) + "  nInternalFaces:" + std::to_string(m.nInternalFaces());
 }
 
-void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
-                const WriteOptions& opts) {
-    std::string s = fileHeader(className, "constant/polyMesh", fs::path(path).filename().string(), opts);
-    s += std::to_string(zones.size()) + "\n(\n";
-    for (const auto& z : zones) {
-        s += z.name + "\n{\n    type " + z.type + ";\n    " + labelsKey + " List<label> ";
-        std::string list;
-        appendLabelList(list, z.labels.data(), z.labels.size(), opts);
-        if (!list.empty() && list.back() == '\n') list.pop_back();
-        s += list + ";\n";
-        if (!z.flipMap.empty()) {
-            s += "    flipMap List<bool> " + std::to_string(z.flipMap.size());
-            if (opts.binary) {
-                s += "\n(";
-                for (bool b : z.flipMap) s += static_cast<char>(b ? 1 : 0);
-                s += ")";
-            } else {
-                s += "(";
-                for (std::size_t i = 0; i < z.flipMap.size(); ++i) {
-                    if (i) s += ' ';
-                    s += z.flipMap[i] ? '1' : '0';
-                }
-                s += ")";
-            }
-            s += ";\n";
-        }
-        s += "}\n";
-    }
-    s += ")\n";
-    s += fileFooter();
-    writeFileContents(path, s, opts.compress);
-}
 
 }  // namespace
 
@@ -487,6 +455,39 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
         if (!extras->pointZones.empty())
             writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts);
     }
+}
+
+void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
+                const WriteOptions& opts) {
+    std::string s = fileHeader(className, "constant/polyMesh", fs::path(path).filename().string(), opts);
+    s += std::to_string(zones.size()) + "\n(\n";
+    for (const auto& z : zones) {
+        s += z.name + "\n{\n    type " + z.type + ";\n    " + labelsKey + " List<label> ";
+        std::string list;
+        appendLabelList(list, z.labels.data(), z.labels.size(), opts);
+        if (!list.empty() && list.back() == '\n') list.pop_back();
+        s += list + ";\n";
+        if (!z.flipMap.empty()) {
+            s += "    flipMap List<bool> " + std::to_string(z.flipMap.size());
+            if (opts.binary) {
+                s += "\n(";
+                for (bool b : z.flipMap) s += static_cast<char>(b ? 1 : 0);
+                s += ")";
+            } else {
+                s += "(";
+                for (std::size_t i = 0; i < z.flipMap.size(); ++i) {
+                    if (i) s += ' ';
+                    s += z.flipMap[i] ? '1' : '0';
+                }
+                s += ")";
+            }
+            s += ";\n";
+        }
+        s += "}\n";
+    }
+    s += ")\n";
+    s += fileFooter();
+    writeFileContents(path, s, opts.compress);
 }
 
 }  // namespace vela::io

@@ -398,6 +398,7 @@ int runSetFields(const std::vector<std::string>& args) {
         for (const auto& [type, rd] : sources) {
             std::vector<char> selected;
             const SetKind kind = topoSourceKind(type);
+            if (kind == SetKind::point) io::refuse("setFields", "point source " + type + " in setFieldsDict");
             std::string line = applyTopoSource(type, rd, ctx, selected);
             std::string::size_type pos = 0;
             while ((pos = line.find('\n', pos)) != std::string::npos) line.replace(pos, 1, "\n    "), pos += 5;

@@ -48,13 +48,18 @@
 #                 time, field and patch selection options, polyhedra
 #                 (snappyHexMesh igloo), translational and rotational
 #                 cyclics
+#   topoSet       `vela topoSet` against topoSet: every set and zone
+#                 (labels, face flips) after every action and source kind
+#                 on pitzDaily (two dictionaries) and the topoSetDicts of
+#                 12 tutorials
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
 # decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM, and the cavity
 # mapped by VelaCFD with mapNearest against interpolate by OpenFOAM, and
 # checkMesh of pitzDaily scaled by 1.001 for VelaCFD, and foamToVTK of the
-# cavity without point data for VelaCFD.
+# cavity without point data for VelaCFD, and topoSet of pitzDaily with
+# 0.1 changed to 0.099 in VelaCFD's dictionary.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -789,6 +794,123 @@ PY
     prepare "$V/mixer"
     run_steps "$V/mixer" SRFSimpleFoam 5 5
     vtk_pair vtk_mixer "$V/mixer" pass -ascii -latestTime
+fi
+
+# ---------------------------------------------------------------- topoSet
+# Runs both topoSet on copies of <dir> (mesh already made) with the given
+# dictionary; every set and zone must hold the same labels and flips
+# (tests/utilities/compare_topo_set.py). With expect = fail, the VelaCFD
+# copy of the dictionary has 0.1 changed to 0.099.
+topo_pair() {  # name dir expect dict
+    local name=$1 dir=$2 expect=$3 dict=$4
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i 's/0\.1 /0.099 /g' "$WORK/$name.vela/$dict"
+    (cd "$WORK/$name.of" && topoSet -dict "$dict" >log.topoSet 2>&1) || {
+        echo "FAIL $name: OpenFOAM topoSet failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" topoSet -dict "$dict" >log.topoSet 2>&1) || {
+        echo "FAIL $name: vela topoSet failed:"; tail -3 "$WORK/$name.vela/log.topoSet"; fail=1; return; }
+    local out ok=1
+    out=$(python3 "$HERE/compare_topo_set.py" "$WORK/$name.of/constant/polyMesh" \
+        "$WORK/$name.vela/constant/polyMesh") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(find "$WORK/$name.of/constant/polyMesh/sets" -type f 2>/dev/null | wc -l) sets)"
+        else
+            echo "$out" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected topoSet; then
+    S=$WORK/topo-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Every action and the cell, face, point and zone sources on pitzDaily;
+    # the second dictionary works on the sets and zones of the first.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    prepare "$S/pitzDaily"
+    cat >"$S/pitzDaily/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0 -0.01 -1) (0.1 0.01 1); }
+    { name c1; type cellSet; action add; source sphereToCell; centre (0.2 0 0); radius 0.01; }
+    { name c1; type cellSet; action subtract; source boxToCell; box (0.05 -1 -1) (0.06 1 1); }
+    { name c2; type cellSet; action new; set c1; source cellToCell; }
+    { name c2; type cellSet; action invert; }
+    { name f1; type faceSet; action new; source patchToFace; patch inlet; }
+    { name f2; type faceSet; action new; source cellToFace; set c1; option all; }
+    { name f3; type faceSet; action new; source cellToFace; set c1; option both; }
+    { name p1; type pointSet; action new; source cellToPoint; set c1; option all; }
+    { name p2; type pointSet; action new; source faceToPoint; set f1; option all; }
+    { name p3; type pointSet; action new; source boxToPoint; box (0 -0.01 -1) (0.1 0.01 1); }
+    { name c3; type cellSet; action new; source pointToCell; set p3; option any; }
+    { name c4; type cellSet; action new; source faceToCell; set f1; option owner; }
+    { name z1; type cellZoneSet; action new; source setToCellZone; set c1; }
+    { name fz; type faceZoneSet; action new; source setToFaceZone; faceSet f3; }
+    { name c5; type cellSet; action new; source boxToCell; box (0 -1 -1) (1 1 1); }
+    { name c5; type cellSet; action subset; source boxToCell; box (0.1 -1 -1) (0.2 1 1); }
+    { name c6; type cellSet; action new; source zoneToCell; zone z1; }
+    { name c7; type cellSet; action new; source regionToCell; set c2; insidePoints ((0.25 0 0)); }
+    { name c2; type cellSet; action remove; }
+);
+DICT
+    topo_pair topoSet_pitzDaily "$S/pitzDaily" pass system/topoSetDict
+    topo_pair topoSet_control "$S/pitzDaily" fail system/topoSetDict
+    cp -r "$WORK/topoSet_pitzDaily.of" "$S/pitzDaily2"
+    cat >"$S/pitzDaily2/system/topoSetDict2" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name fz2; type faceZoneSet; action new; source setsToFaceZone; faceSet f3; cellSet c1; }
+    { name fz3; type faceZoneSet; action new; source setsToFaceZone; sourceInfo { faceSet f2; cellSet c1; flip true; } }
+    { name pz; type pointZoneSet; action new; source setToPointZone; set p2; }
+    { name z1; type cellZoneSet; action add; source setToCellZone; set c4; }
+    { name z1; type cellZoneSet; action subtract; source setToCellZone; set c3; }
+    { name fz; type faceZoneSet; action invert; }
+    { name fz4; type faceZoneSet; action new; source faceZoneToFaceZone; zone fz2; }
+    { name p4; type pointSet; action new; source zoneToPoint; zone pz; }
+    { name p4; type pointSet; action add; source nearestToPoint; points ((0.1 0 0) (0.2 0.01 0)); }
+    { name p4; type pointSet; action add; source labelToPoint; value (1 2 3); }
+    { name f5; type faceSet; action new; source pointToFace; set p1; option all; }
+    { name f6; type faceSet; action new; source pointToFace; set p1; option edge; }
+    { name c7; type cellSet; action new; source pointToCell; set p2; option edge; }
+    { name p5; type pointSet; action new; source pointToPoint; set p2; }
+    { name p5; type pointSet; action clear; }
+    { name z2; type cellZoneSet; action new; source setToCellZone; set c3; }
+    { name z2; type cellZoneSet; action remove; }
+);
+DICT
+    topo_pair topoSet_pitzDailyZones "$S/pitzDaily2" pass system/topoSetDict2
+
+    # Tutorial dictionaries (meshes from blockMesh): zones in binary cases,
+    # empty zones, regionToCell on overset meshes, faceZones for baffles.
+    while IFS='|' read -r name tut dict; do
+        cp -rL "$TUT/$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            if [ -d 0.orig ]; then rm -rf 0 && cp -r 0.orig 0; fi
+            blockMesh >log.blockMesh 2>&1
+        )
+        topo_pair "topoSet_$name" "$S/$name" pass "system/$dict"
+    done <<'CASES'
+smallPoolFire3D|combustion/fireFoam/LES/smallPoolFire3D|topoSetDict
+multiRegionHeater|heatTransfer/chtMultiRegionFoam/multiRegionHeater|topoSetDict
+simpleCar|incompressible/simpleFoam/simpleCar|topoSetDict
+throttle|multiphase/cavitatingFoam/LES/throttle|topoSetDict.1
+filter|lagrangian/reactingParcelFoam/filter|topoSetDict
+turbineSiting|incompressible/simpleFoam/turbineSiting|topoSetDict
+twoSimpleRotors|incompressible/overPimpleDyMFoam/twoSimpleRotors|topoSetDict
+overHeatTransfer|basic/overLaplacianDyMFoam/heatTransfer|topoSetDict
+addLayersToFaceZone|mesh/snappyHexMesh/addLayersToFaceZone|topoSetDict
+porousBlockage|incompressible/pisoFoam/laminar/porousBlockage|topoSetDict
+TJunctionFan|incompressible/pimpleFoam/RAS/TJunctionFan|topoSetDict
+oscillatingInletACMI2D|incompressible/pimpleFoam/RAS/oscillatingInletACMI2D|topoSetDict
+CASES
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

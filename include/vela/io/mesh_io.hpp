@@ -71,6 +71,11 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, c
 void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDirectory, const std::string& location,
                  const WriteOptions& opts = {});
 
+// Write a cellZones / faceZones / pointZones file (labelsKey cellLabels,
+// faceLabels or pointLabels).
+void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
+                const WriteOptions& opts = {});
+
 // True for patch types OpenFOAM treats as constraint types (empty, cyclic,
 // symmetryPlane, wedge, processor, ...).
 bool isConstraintPatchType(const std::string& type);

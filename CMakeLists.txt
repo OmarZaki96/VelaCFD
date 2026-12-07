@@ -205,6 +205,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/map_fields.cpp
   src/utilities/check_mesh.cpp
   src/utilities/foam_to_vtk.cpp
+  src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp

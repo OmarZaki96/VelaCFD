@@ -12,7 +12,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela mapFields` | mapFields | done (`-consistent`) |
 | `vela checkMesh` | checkMesh | done (default checks) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
-| topoSet / createPatch, blockMesh | | planned |
+| `vela topoSet` | topoSet | done |
+| createPatch, blockMesh | | planned |
 
 ## setFields
 
@@ -304,3 +305,45 @@ selection options and `-name`, the iglooWithFridges snappyHexMesh mesh
 (polyhedra), channel395 (translational cyclics) and the SRF mixer after
 5 iterations (rotational cyclics), plus a must-fail control (VelaCFD
 without point data).
+
+## topoSet
+
+```
+vela topoSet [-case <dir>] [-dict <file>]
+```
+
+Applies the `actions` of system/topoSetDict (or `-dict`) in order, as
+OpenFOAM v1912's topoSet does: each action reads its set from
+constant/polyMesh/sets (or its zone from the mesh), changes it and writes
+it back, so later actions see the earlier results.
+
+- Set types: cellSet, faceSet, pointSet, cellZoneSet, faceZoneSet,
+  pointZoneSet. Zone sets are written as a set file and as the zone in
+  constant/polyMesh/cellZones, faceZones or pointZones (other zones kept).
+- Actions: new, add, subtract (delete), subset, invert, clear, remove,
+  list.
+- Cell sources: the setFields ones (boxToCell, rotatedBoxToCell,
+  sphereToCell, cylinderToCell, labelToCell, cellToCell, zoneToCell,
+  nearestToCell, fieldToCell, nbrToCell, faceToCell) plus pointToCell
+  (any, edge) and regionToCell / regionsToCell (connected regions holding
+  `insidePoints`, within `set` when given). Face sources: boxToFace,
+  patchToFace, labelToFace, faceToFace, zoneToFace, normalToFace,
+  cellToFace, pointToFace (any, all, edge). Point sources: boxToPoint,
+  labelToPoint, pointToPoint, zoneToPoint, nearestToPoint, cellToPoint,
+  faceToPoint. Zone sources: setToCellZone, setToFaceZone, setsToFaceZone
+  (faces oriented away from `cellSet`, `flip` reverses), faceZoneToFaceZone,
+  setToPointZone. A `sourceInfo` sub-dictionary is accepted too.
+
+Set files are written sorted (OpenFOAM writes them in hash order; both
+read either). Not supported yet (stop with `unsupported`): other sources
+(surfaceToCell, searchableSurfaceToFace, ...), regionToCell `nErode`,
+`-region`, `-time` and decomposed cases.
+
+### Validation
+
+The `topoSet` section of `tests/utilities/openfoam_validation.sh`
+compares every set and zone both tools write (labels, face flips;
+compare_topo_set.py): two pitzDaily dictionaries with every action and
+every source kind, the topoSetDicts of 12 tutorials (fire, multi-region,
+overset regionsToCell, baffles, porous zones, binary cases, empty zones)
+and a must-fail control.
