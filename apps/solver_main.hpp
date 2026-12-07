@@ -18,7 +18,9 @@
 #include <cstring>
 #include <exception>
 #include <iostream>
+#include <memory>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "vela/core/memory.hpp"
@@ -26,6 +28,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/incompressible.hpp"
 
 #ifndef VELA_VERSION_STRING
 #define VELA_VERSION_STRING "unknown"
@@ -249,8 +252,25 @@ int runSolver(const Options& o, const char* name) {
             std::cout << "End\n\n" << std::flush;
             return 0;
         }
-        Solver solver(o.caseDir, std::cout);
-        return solver.run();
+        if constexpr (std::is_base_of_v<solvers::IncompressibleSolver, Solver>) {
+            // Adaptive refinement rebuilds the solver on each new mesh; the
+            // rebuilt solver continues the time step (its set-up is not logged).
+            std::ostream log(std::cout.rdbuf());
+            auto solver = std::make_unique<Solver>(o.caseDir, log);
+            int rc = solver->run();
+            while (auto state = solver->takeResumeState()) {
+                solver.reset();
+                log.rdbuf(nullptr);
+                solver = std::make_unique<Solver>(o.caseDir, log);
+                log.rdbuf(std::cout.rdbuf());
+                solver->resume(std::move(state));
+                rc = solver->run();
+            }
+            return rc;
+        } else {
+            Solver solver(o.caseDir, std::cout);
+            return solver.run();
+        }
     } catch (const io::UnsupportedError& e) {
         return fatal(name, e, 2, o.noticesAll);
     } catch (const std::exception& e) {

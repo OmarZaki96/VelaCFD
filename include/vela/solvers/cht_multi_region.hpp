@@ -46,6 +46,7 @@ public:
     void updateCoupledTemperature(Region& r);
     void updateBoundaryKappa(Region& r);
     void solveSolid(Region& r, bool finalIter);
+    fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);
     void write();
     scalar solidDiffusionNumber() const;
@@ -59,6 +60,9 @@ private:
     std::vector<std::unique_ptr<Region>> regions_;
     double cpu0_ = 0;
     std::string num(double x) const;
+    void createFunctionObjects();
+    std::unique_ptr<class ExternalCoupled> external_;
+    bool stopAtNextWrite_ = false;
 };
 
 class ChtMultiRegionSimpleSolver : public ChtMultiRegionSolver {

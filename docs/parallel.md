@@ -6,10 +6,14 @@ against OpenFOAM v1912 run with `-parallel` (see Validation below).
 ## Usage
 
 ```
-decomposePar
+vela decomposePar          # or OpenFOAM's decomposePar
 mpirun -np <n> vela -parallel
-reconstructPar
+vela reconstructPar        # or OpenFOAM's reconstructPar
 ```
+
+`vela decomposePar` and `vela reconstructPar` write the same files as
+OpenFOAM's (see [utilities.md](utilities.md)), so no OpenFOAM installation
+is needed.
 
 One process per `processor*` directory and per GPU: rank r uses GPU
 `localRank % nGPUs`, where localRank is the rank among the processes on the
@@ -127,6 +131,17 @@ exchanges go through MPI. The log's `Exchanges:` line says which is used.
   solved over all processes with PCG (PBiCGStab for asymmetric matrices) to
   a relative tolerance of 0.01. The distributed levels are not fused into
   one kernel and are not recorded as CUDA graphs.
+- Small systems are not solved distributed: a linear system of at most
+  100000 cells over all processes (`VELA_GATHER_SOLVE_CELLS`, 0 never
+  gathers; GPU runs only, unless set, since CPU processes share the cores) is gathered onto every process (coefficients and right-hand
+  side, one gather each per solve, on the device with NCCL) and solved
+  there with the serial solver, fused and recorded as CUDA graphs, every
+  process repeating the same work; each process then keeps its own cells
+  of the solution. A distributed solve exchanges halo values and reduces
+  over the processes several times per iteration, which on small systems
+  costs more than the computation it shares out. The gathered matrix
+  numbers the cells process by process, so iteration counts can differ
+  slightly from a serial run's.
 - The pressure reference cell (`pRefCell`) refers to processor 0's mesh, as
   in OpenFOAM; with `pRefPoint` the processor with the nearest cell centre
   holds it.
@@ -172,9 +187,15 @@ cut between processors (k-epsilon on 2 and 4, k-omega SST on 4), and
 three interFoam cases: damBreak cut through the water column and the
 interface on 4 (2x2) and 3 (1x3), its RAS variant (k-epsilon wall
 functions) on 4, and capillaryRise with its contact-angle walls and
-interface split over 4, and two moving meshes (solidBody): mixerVesselAMI2D
-with its sliding cyclicAMI on one processor (2) and split between
-processors (4), and movingCone translated as a whole (wedge, 2 and 3).
+interface split over 4, and three moving meshes: mixerVesselAMI2D
+(solidBody) with its sliding cyclicAMI on one processor (2) and split
+between processors (4), movingCone translated as a whole (solidBody,
+wedge, 2 and 3), and the deforming channel (displacementLaplacian, 2 and
+4: the points on processor patches are interpolated from the cells of
+every processor that holds them; also with the inverseDistance and
+inverseVolume diffusivities on 4, inverseDistance against OpenFOAM's
+serial run), and the periodic channel with its cyclic split between
+processors (3), meeting the processor faces (2), and both (6).
 Results agree
 with OpenFOAM's parallel run and with VelaCFD's serial run to about 1e-10.
 Where OpenFOAM's own decomposed run differs from its serial one (k-epsilon

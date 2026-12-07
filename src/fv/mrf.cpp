@@ -50,9 +50,9 @@ void coriolisKernel(fvVectorMatrix& eqn, const Array<label>& cellsA, Vec3 Om, co
 }
 
 // phi[f - offset] -= rhof[f]*(Omega x (Cf - origin)).Sf (rhof = 1 when null),
-// or = 0 with `zero`.
+// or = 0 with `zero`; += with `absolute`.
 void relativeKernel(const FvMeshView m, scalar* phi, label offset, const Array<label>& facesA, Vec3 Om, Vec3 o,
-                    bool zero, const scalar* rhof = nullptr) {
+                    bool zero, const scalar* rhof = nullptr, bool absolute = false) {
     const label* faces = facesA.data();
     parallel_for(
         facesA.size(), VELA_LAMBDA(label i) {
@@ -61,8 +61,21 @@ void relativeKernel(const FvMeshView m, scalar* phi, label offset, const Array<l
                 phi[f - offset] = 0;
             } else {
                 const scalar r = rhof ? rhof[f] : scalar(1);
-                phi[f - offset] -= r * dot(cross(Om, m.Cf[f] - o), m.Sf[f]);
+                const scalar x = r * dot(cross(Om, m.Cf[f] - o), m.Sf[f]);
+                if (absolute)
+                    phi[f - offset] += x;
+                else
+                    phi[f - offset] -= x;
             }
+        });
+}
+
+void accelerationKernel(const Array<label>& cellsA, Vec3 Om, const Vec3* U, Vec3* ddtU) {
+    const label* cells = cellsA.data();
+    parallel_for(
+        cellsA.size(), VELA_LAMBDA(label i) {
+            const label c = cells[i];
+            ddtU[c] += cross(Om, U[c]);
         });
 }
 
@@ -246,6 +259,37 @@ void MRFZoneList::zeroFilter(surfaceScalarField& phi) const {
         relativeKernel(m, p, 0, z->includedFaces, Vec3{}, Vec3{}, true);
         relativeKernel(m, p, 0, z->excludedFaces, Vec3{}, Vec3{}, true);
     }
+}
+
+void MRFZoneList::makeRelative(Array<scalar>& phi) const {
+    const double t = host_.time();
+    const FvMeshView m = host_.ctx.view().m;
+    scalar* p = phi.data();
+    for (const auto& z : zones_) {
+        const Vec3 Om = z->Omega(t);
+        relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, true);
+        relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false);
+    }
+}
+
+void MRFZoneList::makeAbsolute(Array<scalar>& phi) const {
+    const double t = host_.time();
+    const FvMeshView m = host_.ctx.view().m;
+    scalar* p = phi.data();
+    for (const auto& z : zones_) {
+        const Vec3 Om = z->Omega(t);
+        relativeKernel(m, p, 0, z->internalFaces, Om, z->origin, false, nullptr, true);
+        relativeKernel(m, p, 0, z->includedFaces, Om, z->origin, false, nullptr, true);
+        relativeKernel(m, p, 0, z->excludedFaces, Om, z->origin, false, nullptr, true);
+    }
+}
+
+void MRFZoneList::makeAbsolute(surfaceScalarField& phi) const { makeAbsolute(phi.values()); }
+
+void MRFZoneList::addAcceleration(const volVectorField& U, Array<Vec3>& ddtU) const {
+    const double t = host_.time();
+    for (const auto& z : zones_) accelerationKernel(z->cells, z->Omega(t), U.internal().data(), ddtU.data());
 }
 
 }  // namespace vela::fv

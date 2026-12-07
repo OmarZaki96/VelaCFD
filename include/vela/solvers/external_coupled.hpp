@@ -1,0 +1,94 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// OpenFOAM's externalCoupled function object in multi-region cases:
+// file-based coupling of boundary values with an external program through
+// a communications directory and a lock file (OpenFOAM.lock).
+//
+// On the first execution the patch geometry is written to patchPoints and
+// patchFaces in each group directory (when missing). Every calcFrequency-th
+// execution (the first one included) the selected fields of the selected
+// patches are written to
+//   <commsDir>/<region1_region2...>/<patch group>/<field>.out
+// one line per face ("value snGrad" on a fixedValue patch, "value snGrad
+// refValue refGradient valueFraction" on a mixed one), the lock file is
+// removed, and the run waits until the external program creates it again;
+// the values in <field>.in are then applied: a fixedValue patch reads
+// "refValue refGradient valueFraction" and takes refValue, a mixed patch
+// reads the five columns of its .out line and takes the last three. With
+// initByExternal the first execution waits for the lock and reads
+// <field>.in before writing. A lock file containing action=writeNow (write
+// and stop), action=nextWrite (stop at the next write time) or
+// action=noWriteNow (stop without writing) ends the run. At the end the
+// data files are removed and the lock file reads status=done.
+
+#include <iosfwd>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/core/config.hpp"
+
+namespace vela::io {
+class Case;
+class Dictionary;
+}  // namespace vela::io
+namespace vela::fv {
+class FvContext;
+template <class T>
+class VolField;
+}  // namespace vela::fv
+
+namespace vela::solvers {
+
+class ExternalCoupled {
+public:
+    // A region the object may couple: its name, mesh context, polyMesh
+    // directory (patch groups) and a lookup of its scalar fields.
+    struct RegionAccess {
+        std::string name;
+        const fv::FvContext* ctx = nullptr;
+        std::string polyMeshDir;
+        fv::VolField<scalar>* (*field)(void* owner, const std::string& name) = nullptr;
+        void* owner = nullptr;
+    };
+    enum class Stop { none, writeNow, nextWrite, noWriteNow };
+
+    ExternalCoupled(const io::Case& c, const std::string& name, const io::Dictionary& dict,
+                    const std::vector<RegionAccess>& regions, std::ostream& log, int precision);
+    ~ExternalCoupled();
+
+    // After each time step (OpenFOAM's functionObject execute).
+    void execute();
+    // Once after the last step.
+    void end();
+    // A stop the external program asked for through the lock file.
+    Stop stopRequest() const { return stop_; }
+
+    struct Group;
+
+private:
+    void writeGeometry();
+    void writeData();
+    void readData();
+    void removeLock();
+    void waitForLock();
+    void removeFiles(const char* ext, const char* who);
+    std::string lockFile() const;
+
+    std::ostream& log_;
+    bool logOn_ = false;
+    int precision_ = 8;
+    std::string commsDir_;
+    double waitInterval_ = 1, timeOut_ = 100;
+    bool initByExternal_ = false;
+    label calcFrequency_ = 1;
+    long long calls_ = 0;
+    bool initialised_ = false;
+    Stop stop_ = Stop::none;
+    std::vector<RegionAccess> regions_;
+    std::vector<std::unique_ptr<Group>> groups_;
+};
+
+}  // namespace vela::solvers

@@ -503,7 +503,9 @@ Probes::Probes(Host& host, std::string name, const io::Dictionary& dict, bool pa
         }
     }
     if (!dict.getOrDefault<bool>("fixedLocations", true)) {
-        io::notices().ignored(file, scope + "/fixedLocations", "the mesh does not move, so probes stay where they are");
+        io::notices().ignored(file, scope + "/fixedLocations",
+                              "probes keep the cells found at the start (they move with a moving mesh, but interpolate "
+                              "as on the initial mesh)");
     }
     io::notices().ignored(dict, "includeOutOfBounds", "points outside the mesh are written as -1e+300");
 
@@ -682,7 +684,6 @@ constexpr double kSigmaV1912 = 5.670408558060824e-08;
 
 ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::Dictionary& dict)
     : Probes(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes in parallel runs");
     if (!host.thermo())
         io::refuse("functionObjects", dict.path() + ": thermoCoupleProbes needs a compressible (thermo) solver");
     if (cellPoint_)
@@ -718,6 +719,23 @@ ThermoCoupleProbes::ThermoCoupleProbes(Host& host, std::string name, const io::D
     if (Tc_.empty()) {
         const auto T = sample(host.thermo()->T());
         Tc_.assign(T.begin(), T.end());
+        syncTc();
+    }
+}
+
+// Decomposed runs: each bead is integrated by the processor holding its
+// probe; every processor then keeps all bead temperatures (OpenFOAM v1912
+// stores the whole list in each processor's functionObjectProperties).
+void ThermoCoupleProbes::syncTc() {
+    if (parallel::nRanks() <= 1) return;
+    std::vector<double> mine(Tc_.size(), 0.0);
+    for (std::size_t k = 0; k < Tc_.size(); ++k)
+        if (cells_[k] >= 0) mine[k] = Tc_[k];
+    const std::vector<double> all = parallel::allGathervOf(mine);
+    for (std::size_t k = 0; k < Tc_.size(); ++k) {
+        double v = 0;
+        for (std::size_t r = 0; r * Tc_.size() + k < all.size(); ++r) v += all[r * Tc_.size() + k];
+        Tc_[k] = v;
     }
 }
 
@@ -775,6 +793,7 @@ void ThermoCoupleProbes::advance() {
         }
         Tc_[k] = y;
     }
+    syncTc();
 }
 
 int ThermoCoupleProbes::rowMode(const std::string& field, std::vector<scalar>& vals) const {
@@ -1327,6 +1346,12 @@ void FieldAverage::execute() {
             if (it.vMean) publish(*it.vMean, &d);
             if (it.sMean) publish(*it.sMean, &d);
             if (it.sPrime2) publish(*it.sPrime2, &d2);
+            // ... and of the solver (fvOptions: URef UMean of
+            // acousticDampingSource).
+            fv::FieldRegistry& reg = host_.context().registry();
+            if (it.vMean) reg.add(*it.vMean);
+            if (it.sMean) reg.add(*it.sMean);
+            if (it.sPrime2) reg.add(*it.sPrime2);
         }
         ++it.count;
         it.totalTime += dt;
@@ -1348,6 +1373,16 @@ void FieldAverage::execute() {
             averageScalar(x.boundary().size(), a, b, x.boundary().data(), it.sMean->boundary().data(),
                           it.sPrime2 ? it.sPrime2->boundary().data() : nullptr);
         }
+    }
+}
+
+FieldAverage::~FieldAverage() {
+    fv::FieldRegistry& reg = host_.context().registry();
+    for (const auto& it : items_) {
+        if (it.count == 0) continue;
+        if (it.vMean) reg.remove(it.vMean->name());
+        if (it.sMean) reg.remove(it.sMean->name());
+        if (it.sPrime2) reg.remove(it.sPrime2->name());
     }
 }
 

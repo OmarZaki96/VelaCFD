@@ -18,7 +18,21 @@
 // The wall heat flux qr = -gammaRad snGrad(G) is written with G and a.
 // G is solved after the energy equation (and the thermo update) on the
 // first iteration and then every solverFreq time steps or iterations.
+//
+// fvDOM (radiationModel fvDOM; fvDOMCoeffs { nPhi; nTheta; tolerance;
+// maxIter; }): discrete ordinates, one intensity field ILambda_<i>_0 per
+// ray with greyDiffusiveRadiation walls; see docs/heat-transfer.md.
+//
+// viewFactor: grey surface-to-surface exchange between the agglomerated
+// walls (constant[/<region>]/finalAgglom, globalFaceFaces, F of OpenFOAM's
+// faceAgglomerate and viewFactorsGen); qr on greyDiffusiveRadiationViewFactor
+// patches, no gas source.
+//
+// solarLoad: direct, sky-diffuse and ground-reflected sunlight per band on
+// the walls (qr, qprimaryRad_<band>) with v1912's shading rays; no gas
+// source, single-region solvers only.
 
+#include <functional>
 #include <memory>
 #include <ostream>
 #include <string>
@@ -28,6 +42,7 @@
 #include "vela/fv/fv_matrix.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
+#include "vela/linalg/solver.hpp"
 
 namespace vela::thermo {
 class FluidThermo;
@@ -53,14 +68,20 @@ public:
     virtual std::vector<io::FieldData> writeData() const = 0;
     // Radiative heat flux on the boundary faces (qr), for coupled walls.
     virtual const fv::volScalarField& qr() const = 0;
+    // Logs (and records for residualControl) the solves of G or the rays;
+    // without one they go to the log stream.
+    using SolveLogger = std::function<void(const std::vector<linalg::SolverPerformance>&)>;
+    void setSolveLogger(SolveLogger f) { logger_ = std::move(f); }
 
 protected:
     explicit Radiation(long long solverFreq) : solverFreq_(solverFreq) {}
     virtual void calculate(bool finalIter) = 0;
+    void logSolve(const std::vector<linalg::SolverPerformance>& perfs, std::ostream& log, int precision) const;
 
 private:
     long long solverFreq_ = 1;
     bool first_ = true;
+    SolveLogger logger_;
 };
 
 // Stefan-Boltzmann constant as OpenFOAM computes it from the constants of

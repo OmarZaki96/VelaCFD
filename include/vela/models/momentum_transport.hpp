@@ -55,6 +55,14 @@ public:
     // Two-phase (interFoam) solvers: the mixture's laminar kinematic
     // viscosity field, which the (incompressible) model uses as its nu.
     virtual const fv::volScalarField* laminarNu() const { return nullptr; }
+    // Gravity (constant/g of the p_rgh solvers; zero when not read), for
+    // buoyantKEpsilon.
+    virtual Vec3 gravity() const { return Vec3{}; }
+    // Euler-Euler phases (OpenFOAM PhaseCompressibleTurbulenceModel): rho()
+    // is the phase's alpha*rho and the model's flux alphaRhoPhi; this is the
+    // phase's volumetric flux, whose divergence is the models' div(U)
+    // (null otherwise: phi, or phi/interpolate(rho) when compressible).
+    virtual const fv::surfaceScalarField* volumetricFlux() const { return nullptr; }
     // Moving meshes: the mesh flux (device, one value per face), which makes
     // the relative flux phi absolute (OpenFOAM fvc::absolute); null for a
     // static mesh.
@@ -72,6 +80,10 @@ struct ModelContext {
     const PolyMesh& polyMesh;
     // constant/transportProperties (for generalised-Newtonian viscosity).
     const io::TransportProperties* transport = nullptr;
+    // Euler-Euler phases: the phase name, appended to the model's field
+    // files (k.air, epsilon.air, nut.air), as OpenFOAM's IOobject::groupName.
+    std::string group{};
+    std::string fieldName(const std::string& base) const { return group.empty() ? base : base + "." + group; }
 };
 
 class ViscosityModel;
@@ -86,6 +98,9 @@ public:
     virtual const fv::volScalarField& nuEff() const = 0;
     // Called once after construction (OpenFOAM turbulence->validate()).
     virtual void validate() {}
+    // validate() for a model rebuilt on a refined mesh from mapped fields:
+    // OpenFOAM validates once, on the starting mesh, and maps nut after.
+    virtual void validateMapped() { validate(); }
     // Update the model (solve transport equations) after the pressure
     // corrector, as OpenFOAM turbulence->correct(). `finalIter` selects the
     // "<field>Final" solver and relaxation settings in PIMPLE.

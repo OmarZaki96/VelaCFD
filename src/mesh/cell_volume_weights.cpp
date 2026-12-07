@@ -186,6 +186,20 @@ CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& sour
                 for (long long k = bucket(b.lo.z, all.lo.z); k <= bucket(b.hi.z, all.lo.z); ++k)
                     grid[key(i, j, k)].push_back(s);
     }
+    // Cell volumes (sums of the tetrahedra): overlaps below 1e-6 of the
+    // smaller cell are dropped, so that cells that only touch (round-off
+    // volumes) are not mapped, as OpenFOAM's meshToMesh.
+    const auto volumes = [](const CellTets& ct, label n) {
+        std::vector<double> V(static_cast<std::size_t>(n), 0.0);
+        for (label c = 0; c < n; ++c)
+            for (label a = ct.offsets[static_cast<std::size_t>(c)]; a < ct.offsets[static_cast<std::size_t>(c) + 1];
+                 ++a) {
+                const Tet& q = ct.tets[static_cast<std::size_t>(a)];
+                V[static_cast<std::size_t>(c)] += std::abs(dot(q[1] - q[0], cross(q[2] - q[0], q[3] - q[0]))) / 6;
+            }
+        return V;
+    };
+    const std::vector<double> VT = volumes(T, nt), VS = volumes(S, ns);
     CellVolumeWeights w;
     w.offsets.assign(static_cast<std::size_t>(nt) + 1, 0);
     std::vector<label> cand;
@@ -218,7 +232,7 @@ CellVolumeWeights cellVolumeWeights(const PolyMesh& target, const PolyMesh& sour
                         continue;
                     v += overlap(T.tets[static_cast<std::size_t>(a)], S.tets[static_cast<std::size_t>(b)]);
                 }
-            if (v > 0) {
+            if (v > 1e-6 * std::min(VT[static_cast<std::size_t>(t)], VS[static_cast<std::size_t>(s)])) {
                 w.cells.push_back(s);
                 w.volumes.push_back(v);
                 sum += v;

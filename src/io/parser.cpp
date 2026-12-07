@@ -164,6 +164,8 @@ private:
                            const std::string& fileDir);
     void readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out);
     void expandVariable(Lexer& lx, const Token& var, const Dictionary& ctx, TokenList& out);
+    // The entries of d as tokens ("key value;" and "key { ... }").
+    void appendDictTokens(const Dictionary& d, int line, TokenList& out);
     void directive(Lexer& lx, Dictionary& dict, const Token& tok, const std::string& fileDir);
     void includeFile(Lexer& lx, Dictionary& dict, const std::string& path, bool optional);
     std::string expandPath(Lexer& lx, const std::string& raw, const std::string& fileDir) const;
@@ -262,23 +264,32 @@ void Parser::parseKeywordEntry(Lexer& lx, Dictionary& dict, std::string key, boo
 }
 
 void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
-    int depth = 0;
+    std::string open;  // the open brackets, innermost last
     Token t;
     for (;;) {
         if (!lx.next(t)) lx.error("unexpected end of input, missing ';'");
         if (t.isPunct()) {
             const char c = t.punct;
-            if (c == ';' && depth == 0) return;
+            if (c == ';' && open.empty()) return;
             if (c == '(' || c == '[' || c == '{')
-                ++depth;
+                open.push_back(c);
             else if (c == ')' || c == ']' || c == '}') {
-                if (depth == 0) lx.error(std::string("unbalanced '") + c + "' (missing ';'?)");
-                --depth;
+                if (open.empty()) lx.error(std::string("unbalanced '") + c + "' (missing ';'?)");
+                open.pop_back();
             }
             out.push_back(std::move(t));
             continue;
         }
         if (t.isVariable()) {
+            // A dictionary inside a value's braces (a list of dictionaries,
+            // "( { a 1; $defaults; } )"): its entries are merged there, as
+            // OpenFOAM does when that dictionary is read.
+            const Entry* e = ctx.findScoped(t.text);
+            if (e && e->isDict() && !open.empty() && open.back() == '{') {
+                e->markUsed();
+                appendDictTokens(e->dict(), t.line, out);
+                continue;
+            }
             expandVariable(lx, t, ctx, out);
             continue;
         }
@@ -291,6 +302,24 @@ void Parser::readPrimitive(Lexer& lx, const Dictionary& ctx, TokenList& out) {
             lx.error("unexpected directive #" + t.text + " inside an entry");
         }
         out.push_back(std::move(t));
+    }
+}
+
+void Parser::appendDictTokens(const Dictionary& d, int line, TokenList& out) {
+    for (const Entry* e : d.entries()) {
+        e->markUsed();
+        out.push_back(e->isPattern() ? Token::makeString(e->keyword(), line) : Token::makeWord(e->keyword(), line));
+        if (e->isDict()) {
+            out.push_back(Token::makePunct('{', line));
+            appendDictTokens(e->dict(), line, out);
+            out.push_back(Token::makePunct('}', line));
+        } else {
+            for (Token t : e->stream()) {
+                t.line = line;
+                out.push_back(std::move(t));
+            }
+            out.push_back(Token::makePunct(';', line));
+        }
     }
 }
 

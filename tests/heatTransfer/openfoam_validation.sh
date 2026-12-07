@@ -41,6 +41,27 @@
 #                        boundaryRadiationProperties, a
 #                        MarshakRadiationFixedTemperature ceiling, solverFreq
 #                        2 and 2 outer correctors (G and GFinal solvers)
+#   hotRadiationRoomFvDOM  buoyantSimpleFoam hotRadiationRoomFvDOM (fvDOM, 60
+#                        rays, greyDiffusiveRadiation black walls, ray
+#                        relaxation), coarsened, solverFreq 1; G, four rays
+#                        and qr compared
+#   radiationRoomFvDOM   the same with 32 rays, grey walls (emissivity 0.6,
+#                        box 0.9, so the walls reflect), E = 200, a gas
+#                        emissivity that fvDOM ignores, solverFreq 2 and at
+#                        most 3 sweeps (rays converge and drop out)
+#   thermocoupleFvDOM    buoyantPimpleFoam thermocoupleTestCase (fvDOM,
+#                        laminar), coarsened, solverFreq 2, continued from
+#                        OpenFOAM's t = 0.2 (the rays read their restart
+#                        files)
+#   thermocouple2DFvDOM  the same case on a 2-D mesh (empty front and back:
+#                        12 rays in the x-y plane)
+#   circuitBoardBaffle1D buoyantSimpleFoam circuitBoardCooling with its 1D
+#                        thermal baffle (thermalBaffle1D, a heat flux in the
+#                        sheet), kEpsilon; the 3D baffle region is left out.
+#                        Its control scales the baffle's conductivity
+#   circuitBoardCooling  the whole tutorial: the 1D baffle and the 3D baffle
+#                        region (thermalBaffle region model), region T
+#                        compared too; the control scales its heat source Q
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -107,7 +128,8 @@ tutorialCase() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=()
+declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=() regionFields=()\
+    sourceControl=()
 turbFields="U p_rgh p T phi alphat nut k epsilon"
 
 c="$WORK/hotRoomSimple"
@@ -227,17 +249,134 @@ app[radiationRoom]=buoyantPimpleFoam
 fieldList[radiationRoom]="U p_rgh p T phi alphat nut k epsilon G"
 qrPatches[radiationRoom]="floor ceiling fixedWalls"
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom; do
+# fvDOM radiation (discrete ordinates). The rays' GAMG solver is tightened
+# like the others; a few rays are compared besides G and qr.
+c="$WORK/hotRadiationRoomFvDOM"
+tutorialCase buoyantSimpleFoam/hotRadiationRoomFvDOM "$c" 3 1 "3 3 3"
+fd -entry solverFreq -set 1 "$c/constant/radiationProperties"
+cases+=("hotRadiationRoomFvDOM 3")
+app[hotRadiationRoomFvDOM]=buoyantSimpleFoam
+domFields="G ILambda_0_0 ILambda_17_0 ILambda_42_0 ILambda_59_0"
+fieldList[hotRadiationRoomFvDOM]="U p_rgh p T phi alphat nut k epsilon $domFields"
+qrPatches[hotRadiationRoomFvDOM]="floor ceiling fixedWalls box"
+
+c="$WORK/radiationRoomFvDOM"
+cp -r "$WORK/hotRadiationRoomFvDOM" "$c"
+rm -rf "$c"/[1-9]* "$c"/log.*
+fd -entry endTime -set 4 "$c/system/controlDict"
+cat > "$c/constant/radiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object radiationProperties; }
+radiation on;
+radiationModel fvDOM;
+fvDOMCoeffs { nPhi 2; nTheta 4; tolerance 1e-3; maxIter 3; }
+solverFreq 2;
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs
+{
+    absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.3;
+    E E [1 -1 -3 0 0 0 0] 200;
+}
+scatterModel none;
+sootModel none;
+EOF
+cat > "$c/constant/boundaryRadiationProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object boundaryRadiationProperties; }
+".*" { type lookup; emissivity 0.6; absorptivity 0.6; transmissivity 0; }
+box { type lookup; emissivity 0.9; absorptivity 0.9; transmissivity 0; }
+EOF
+cases+=("radiationRoomFvDOM 4")
+app[radiationRoomFvDOM]=buoyantSimpleFoam
+fieldList[radiationRoomFvDOM]="U p_rgh p T phi alphat nut k epsilon G ILambda_0_0 ILambda_11_0 ILambda_20_0 ILambda_31_0"
+qrPatches[radiationRoomFvDOM]="floor ceiling fixedWalls box"
+
+c="$WORK/thermocoupleFvDOM"
+tutorialCase buoyantPimpleFoam/thermocoupleTestCase "$c" 0.6 2 "6 6 6"
+fd -entry solverFreq -set 2 "$c/constant/radiationProperties"
+cases+=("thermocoupleFvDOM 0.6")
+app[thermocoupleFvDOM]=buoyantPimpleFoam
+fieldList[thermocoupleFvDOM]="U p_rgh p T phi $domFields"
+qrPatches[thermocoupleFvDOM]="walls"
+warm[thermocoupleFvDOM]=0.2
+
+c="$WORK/thermocouple2DFvDOM"
+tutorialCase buoyantPimpleFoam/thermocoupleTestCase "$c" 0.4 2 "8 8 1"
+python3 - "$c" <<'EOF'
+import glob, sys
+c = sys.argv[1]
+p = c + "/system/blockMeshDict"
+t = open(p).read()
+faces = "            (0 3 2 1)\n            (4 5 6 7)\n"
+assert faces in t
+t = t.replace(faces, "").replace("    }\n);\n", "    }\n    frontBack { type empty; faces ( (0 3 2 1) (4 5 6 7) ); }\n);\n", 1)
+open(p, "w").write(t)
+for f in glob.glob(c + "/0/*"):
+    t = open(f).read()
+    i = t.index("{", t.index("boundaryField"))
+    open(f, "w").write(t[: i + 1] + "\n    frontBack { type empty; }\n" + t[i + 1 :])
+EOF
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry solverFreq -set 2 "$c/constant/radiationProperties"
+cases+=("thermocouple2DFvDOM 0.4")
+app[thermocouple2DFvDOM]=buoyantPimpleFoam
+fieldList[thermocouple2DFvDOM]="U p_rgh p T phi G ILambda_0_0 ILambda_5_0 ILambda_11_0"
+qrPatches[thermocouple2DFvDOM]="walls"
+
+# 1D thermal baffle: buoyantSimpleFoam circuitBoardCooling with its
+# thermalBaffle1D (thickness 5 mm, kappa 1, qs = 100 W/m2), made by
+# createBaffles; the tutorial's 3D baffle (a thermalBaffle region model) is
+# left out. The control scales the baffle's conductivity.
+c="$WORK/circuitBoardBaffle1D"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 20 10
+python3 - "$c/system/createBafflesDict" <<'PYEOF'
+import sys
+p = sys.argv[1]
+t = open(p).read()
+i = t.index('#include "./0/include/baffle3DSetup"')
+j = t.index("// ****", t.index("baffleFacesThermoBaffle3D"))
+open(p, "w").write(t[:i] + "\n}\n" + t[j:])
+PYEOF
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+rm -rf "$c/0/baffle3DRegion"
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("circuitBoardBaffle1D 20")
+app[circuitBoardBaffle1D]=buoyantSimpleFoam
+fieldList[circuitBoardBaffle1D]="U p_rgh p T phi alphat nut k epsilon"
+baffleControl[circuitBoardBaffle1D]=1
+
+# The whole tutorial: the 1D baffle and the 3D baffle (a thermalBaffle
+# region model, 50 layers of a 20 mm sheet with a heat source Q, solved
+# with the fluid's energy equation). Its outlet sees backflow on one face
+# from the second iteration. The region's T is compared as well; the
+# control scales the region's heat source.
+c="$WORK/circuitBoardCooling"
+tutorialCase buoyantSimpleFoam/circuitBoardCooling "$c" 10 10
+(cd "$c" && createBaffles -overwrite > log.createBaffles 2>&1) || { echo "$c: createBaffles failed"; exit 1; }
+fd -entry SIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry SIMPLE/pRefValue -remove "$c/system/fvSolution"
+fd -entry solvers/h/tolerance -set 1e-14 "$c/system/baffle3DRegion/fvSolution"
+fd -entry solvers/h/relTol -set 0 "$c/system/baffle3DRegion/fvSolution"
+cases+=("circuitBoardCooling 10")
+app[circuitBoardCooling]=buoyantSimpleFoam
+fieldList[circuitBoardCooling]="U p_rgh p T phi alphat nut k epsilon"
+regionFields[circuitBoardCooling]="baffle3DRegion T"
+sourceControl[circuitBoardCooling]=baffle3DRegion/Q
+tol[circuitBoardCooling]=1e-6
+
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
+    hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
 done
-# The radiation controls scale the absorption coefficient (0.5 in both
-# cases) instead.
+# The radiation controls scale the absorption coefficient instead.
 perturbAbsorptivity() {  # case-dir factor
-    sed -i -E "s/(absorptivity +absorptivity +\[[^]]*\] +)([0-9.eE+-]+)/\1$(python3 -c "print(0.5 * $2)")/" \
-        "$1/constant/radiationProperties"
-    grep -q "absorptivity .* $(python3 -c "print(0.5 * $2)");" "$1/constant/radiationProperties" ||
-        { echo "$1: absorptivity not scaled"; exit 1; }
+    local f="$1/constant/radiationProperties" a
+    a=$(sed -n -E "s/.*absorptivity +absorptivity +\[[^]]*\] +([0-9.eE+-]+);.*/\1/p" "$f")
+    [ -n "$a" ] || { echo "$1: absorptivity not found"; exit 1; }
+    a=$(python3 -c "print($a * $2)")
+    sed -i -E "s/(absorptivity +absorptivity +\[[^]]*\] +)([0-9.eE+-]+)/\1$a/" "$f"
+    grep -q "absorptivity .* $a;" "$f" || { echo "$1: absorptivity not scaled"; exit 1; }
 }
 
 # --- run and compare -----------------------------------------------------------
@@ -261,10 +400,12 @@ for entry in "${cases[@]}"; do
         w=${warm[$name]}
         rm -rf "$c"/[1-9]*
         fd -entry endTime -set "$w" "$c/system/controlDict"
+        fd -entry writeControl -set runTime "$c/system/controlDict"
         fd -entry writeInterval -set "$w" "$c/system/controlDict"
         (cd "$c" && $a > "log.warm" 2>&1) || { echo "$name: $a (warm start) failed"; tail "$c/log.warm"; exit 1; }
         fd -entry startFrom -set latestTime "$c/system/controlDict"
         fd -entry endTime -set "$t" "$c/system/controlDict"
+        fd -entry writeControl -set timeStep "$c/system/controlDict"
         fd -entry writeInterval -set 1 "$c/system/controlDict"
     fi
     cp -r "$c" "$v"
@@ -278,9 +419,23 @@ for entry in "${cases[@]}"; do
         # The radiative wall heat flux (G's boundary gradient).
         python3 "$PATCHCMP" "$v/$t" "$c/$t" "$tl" qr ${qrPatches[$name]} || fail=1
     fi
+    if [ -n "${regionFields[$name]:-}" ]; then
+        read -r rg rfields <<<"${regionFields[$name]}"
+        echo "  region $rg:"
+        python3 "$COMPARE" "$v/$t/$rg" "$c/$t/$rg" "$tl" $rfields || fail=1
+    fi
     # Must-fail control: nu (mu) x 1.001; absorptivity x 1.001 with radiation.
     if [ -n "${qrPatches[$name]:-}" ]; then
         perturbAbsorptivity "${v}_control" 1.001
+    elif [ -n "${sourceControl[$name]:-}" ]; then
+        # A region's volumetric heat source: Q = 17000 W/m3 x 1.001.
+        q="${v}_control/0/${sourceControl[$name]}"
+        sed -i -E 's/^(internalField +uniform +)17000;/\117017;/' "$q"
+        grep -q "^internalField *uniform 17017;" "$q" || { echo "$name: heat source not scaled"; exit 1; }
+    elif [ -n "${baffleControl[$name]:-}" ]; then
+        # The baffle's conductivity (kappa of its transport sub-dictionary).
+        sed -i -E '0,/^( +kappa +)1;/s//\11.001;/' "${v}_control/0/T"
+        grep -q "kappa *1.001;" "${v}_control/0/T" || { echo "$name: baffle kappa not scaled"; exit 1; }
     else
         python3 "$pt" "${v}_control" 1.001 > /dev/null
     fi
@@ -308,7 +463,7 @@ if [ -z "${VELA_CASES:-}" ] || [[ hotRadiationRoomWallHeatFlux =~ $VELA_CASES ]]
         PRELOAD="$WORK/shim/libdigest.so"
     fi
     c="$WORK/hotRadiationRoomWallHeatFlux"
-    rm -rf "$c" "${c}_vela" && cp -r "$WORK/hotRadiationRoom" "$c"
+    rm -rf "$c" "${c}_vela" "${c}_control" && cp -r "$WORK/hotRadiationRoom" "$c"
     rm -rf "$c"/[1-9]* "$c"/log.* "$c/postProcessing"
     fd -entry endTime -set 2 "$c/system/controlDict"
     printf 'functions { whf { type wallHeatFlux; libs ("libfieldFunctionObjects.so"); writeControl writeTime; } }\n' \

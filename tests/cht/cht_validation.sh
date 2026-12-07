@@ -14,6 +14,9 @@
 #   - transientSolids: chtMultiRegionFoam, fixed time step;
 #   - adaptiveSolids: chtMultiRegionFoam with adjustTimeStep and maxDi
 #     (the time steps are compared too), lighter solids so heat spreads;
+#   - anisotropicSolids, anisotropicTransient: rightSolid with transport
+#     constAnIso (kappa along axes turned 30 degrees about z); the
+#     transient one adaptive, its time step set by that solid;
 #   - heatSourceSolids, heatSourceTransient: fvOptions in the regions, a
 #     semi-implicit heat source in the heater (system/heater/fvOptions),
 #     limitTemperature and a fixedTemperatureConstraint at a point in
@@ -29,6 +32,8 @@
 #   - fluidRoomRadiation: fluidRoom with P1 radiation in the air
 #     (MarshakRadiation walls, emission, a fixed-temperature ceiling,
 #     solverFreq 2, two outer correctors); G compared, absorptivity control;
+#   - fluidRoomFvDOM: the same with fvDOM radiation (16 rays, grey
+#     greyDiffusiveRadiation walls, at most 3 sweeps); G compared;
 #   - fluidCavity: the buoyantSimpleFoam buoyantCavity tutorial
 #     (coarsened, kOmegaSST) as the fluid region of a
 #     chtMultiRegionSimpleFoam case, continued for 5 iterations from
@@ -37,6 +42,12 @@
 #     solids, contact-resistance layers, adjustable time step) to t = 0.02
 #     (17 steps). The air's p_rgh solves stop at 1e-7: both codes stall
 #     between 1e-8 and 1e-9 there (p_rgh ~ 1e5 Pa).
+#   - multiRegionHeaterRadiation: the chtMultiRegionSimpleFoam tutorial
+#     (viewFactor radiation in both airs from OpenFOAM's faceAgglomerate and
+#     viewFactorsGen files, turbulentTemperatureRadCoupledMixed walls,
+#     opaqueSolid solids whose emissivity the walls take) for 2
+#     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
+#     the walls' qr is compared too; control: the heater's emissivity.
 # Fluid regions compare T, U, p_rgh and p (and the turbulence fields).
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
@@ -78,7 +89,7 @@ import math, re, sys
 path, entry, how = sys.argv[1:4]
 key = entry.split("/")[-1]
 text = open(path).read()
-m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?)([-+0-9.eE]+)(\s*;)", text)
+m = re.search(r"(\b" + re.escape(key) + r"\s+(?:uniform\s+|" + re.escape(key) + r"\s+\[[^]]*\]\s*)?\(?)([-+0-9.eE]+)(\s*[;\s])", text)
 if not m:
     sys.exit(f"{path}: no {key} entry")
 old = float(m.group(2))
@@ -187,12 +198,51 @@ cases=()
 kappaCtl="constant/rightSolid/thermophysicalProperties kappa 1.001"
 voltCtl="0/solid/jouleHeatingSource:V value 1.001"
 TUT=${FOAM_TUTORIALS:-/usr/share/doc/openfoam-examples/examples}
-declare -A warm=()
+declare -A warm=() slave=() velaEnv=()
 newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 
 c="$WORK/steadySolids"
 newCase "$base" "$c"
 cases+=("steadySolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+
+# externalCoupled: the heater's hot wall (fixedValue) and rightSolid's
+# maxX (mixed) form the patch group coupleGroup that an external program
+# (tests/cht/external_slave.py) sets every 3 iterations: initial values
+# first (initByExternal), then each patch value + 10 (and refGradient -50,
+# valueFraction 0.5 on the mixed patch). The exchanged <field>.out files
+# are compared too.
+c="$WORK/externalCoupledSolids"
+newCase "$base" "$c"
+fd -entry boundaryField/maxX -set "{ type mixed; refValue uniform 400; refGradient uniform 0;
+    valueFraction uniform 1; value uniform 400; }" "$c/0/rightSolid/T"
+python3 - "$c/constant/heater/polyMesh/boundary" bottom "$c/constant/rightSolid/polyMesh/boundary" maxX <<'PYEOF'
+import re, sys
+for path, patch in zip(sys.argv[1::2], sys.argv[2::2]):
+    t = open(path).read()
+    m = re.search(r"\n\s*" + patch + r"\s*\n\s*\{[^}]*\}", t)
+    if not m:
+        sys.exit(f"{path}: no patch {patch}")
+    block = re.sub(r"inGroups\s+[^;]*;", "inGroups        List<word> 2(wall coupleGroup);", m.group(0))
+    t = t[: m.start()] + block + t[m.end():]
+    open(path, "w").write(t)
+PYEOF
+cat >> "$c/system/controlDict" <<'CDEOF'
+libs (fieldFunctionObjects);
+functions
+{
+    externalCoupled
+    {
+        type            externalCoupled;
+        libs            (fieldFunctionObjects);
+        commsDir        "<case>/comms";
+        initByExternal  true;
+        calcFrequency   3;
+        regions { "(heater|rightSolid)" { coupleGroup { writeFields (T); readFields (T); } } }
+    }
+}
+CDEOF
+slave[externalCoupledSolids]="T heater_rightSolid/coupleGroup 450"
+cases+=("externalCoupledSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
 
 transient() {  # case endTime deltaT writeInterval
     fd -entry application -set chtMultiRegionFoam "$1/system/controlDict"
@@ -211,6 +261,13 @@ newCase "$base" "$c"
 transient "$c" 2000 50 40
 cases+=("transientSolids chtMultiRegionFoam 2000 $kappaCtl")
 
+# The same coupling in time (every 3rd of 20 steps).
+c="$WORK/externalCoupledTransient"
+rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
+transient "$c" 1000 50 20
+slave[externalCoupledTransient]="T heater_rightSolid/coupleGroup 450"
+cases+=("externalCoupledTransient chtMultiRegionFoam 1000 $kappaCtl")
+
 c="$WORK/adaptiveSolids"
 newCase "$base" "$c"
 transient "$c" 40 1 20
@@ -220,6 +277,24 @@ fd -entry maxCo -add 0.5 "$c/system/controlDict"
 fd -entry maxDi -add 2 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 cases+=("adaptiveSolids chtMultiRegionFoam 40 $kappaCtl")
+
+# Anisotropic conductivity (transport constAnIso) in rightSolid, in axes
+# turned 30 degrees about z; the control scales its first component.
+anisotropic() {  # case kappa rotation-dictionary
+    local f="$1/constant/rightSolid/thermophysicalProperties"
+    sed -i -E "s/transport +constIso/transport constAnIso/; s/kappa +20;/kappa ($2);/" "$f"
+    echo "coordinateSystem { type cartesian; origin (0 0 0); $3 }" >> "$f"
+    grep -q "kappa ($2);" "$f" || { echo "$1: kappa not replaced"; exit 1; }
+}
+c="$WORK/anisotropicSolids"
+newCase "$base" "$c"
+anisotropic "$c" "20 5 1" "coordinateRotation { type axesRotation; e1 (0.8660254037844387 0.5 0); e3 (0 0 1); }"
+cases+=("anisotropicSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+# Transient, with the anisotropic solid setting the time step (maxDi).
+c="$WORK/anisotropicTransient"
+newCase "$WORK/adaptiveSolids" "$c"
+anisotropic "$c" "200 50 10" "rotation { type axes; e1 (0.8660254037844387 0.5 0); e3 (0 0 1); }"
+cases+=("anisotropicTransient chtMultiRegionFoam 40 $kappaCtl")
 
 # Heat sources and temperature constraints in the regions.
 heatSources() {
@@ -338,6 +413,27 @@ fd -entry relaxationFactors -set \
     '{ fields { p_rgh 0.7; p_rghFinal 1; } equations { "(U|h|k|epsilon)" 0.7; ".*Final" 1; } }' \
     "$c/system/air/fvSolution"
 cases+=("fluidRoomOuter chtMultiRegionFoam 20 $muCtl")
+# Polynomial air (heRhoThermo with icoPolynomial, hPolynomial and
+# polynomial transport: the heatExchanger tutorial's coefficients).
+c="$WORK/fluidRoomPolynomial"
+newCase "$WORK/fluidRoom" "$c"
+cat > "$c/constant/air/thermophysicalProperties" <<EOF
+$H
+thermoType { type heRhoThermo; mixture pureMixture; transport polynomial; thermo hPolynomial;
+    equationOfState icoPolynomial; specie specie; energy sensibleEnthalpy; }
+mixture
+{
+    specie { molWeight 28.85; }
+    equationOfState { rhoCoeffs<8> (4.0097 -0.016954 3.3057e-05 -3.0042e-08 1.0286e-11 0 0 0); }
+    thermodynamics { Hf 0; Sf 0; CpCoeffs<8> (948.76 0.39171 -0.00095999 1.393e-06 -6.2029e-10 0 0 0); }
+    transport
+    {
+        muCoeffs<8> (1.5061e-06 6.16e-08 -1.819e-11 0 0 0 0 0);
+        kappaCoeffs<8> (0.0025219 8.506e-05 -1.312e-08 0 0 0 0 0);
+    }
+}
+EOF
+cases+=("fluidRoomPolynomial chtMultiRegionFoam 20 constant/air/thermophysicalProperties muCoeffs<8> 1.001")
 # P1 radiation in the air (MarshakRadiation walls, emission, a ceiling at a
 # fixed radiation temperature, solverFreq 2, G and GFinal solvers).
 c="$WORK/fluidRoomRadiation"
@@ -357,6 +453,25 @@ dimensions [1 0 -3 0 0 0 0]; internalField uniform 0;
 boundaryField { ".*" { type MarshakRadiation; value uniform 0; }
     ceiling { type MarshakRadiationFixedTemperature; Trad uniform 350; value uniform 0; } }\n' > "$c/0/air/G"
 cases+=("fluidRoomRadiation chtMultiRegionFoam 20 constant/air/radiationProperties absorptivity 1.001")
+# fvDOM radiation in the air (16 rays, grey walls, emission, at most 3
+# sweeps, solverFreq 2, two outer correctors).
+c="$WORK/fluidRoomFvDOM"
+newCase "$WORK/fluidRoom" "$c"
+printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"
+fd -entry "solvers/Ii" -add "{ solver GAMG; smoother symGaussSeidel; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+    "$c/system/air/fvSolution"
+printf '%s\nradiation on; radiationModel fvDOM; solverFreq 2;
+fvDOMCoeffs { nPhi 2; nTheta 2; tolerance 1e-3; maxIter 3; }
+absorptionEmissionModel constantAbsorptionEmission;
+constantAbsorptionEmissionCoeffs { absorptivity absorptivity [0 -1 0 0 0 0 0] 0.5;
+    emissivity emissivity [0 -1 0 0 0 0 0] 0.5; E E [1 -1 -3 0 0 0 0] 100; }
+scatterModel none; sootModel none;\n' "$H" > "$c/constant/air/radiationProperties"
+printf '%s\n".*" { type lookup; emissivity 0.6; absorptivity 0.6; }\n' "$H" > "$c/constant/air/boundaryRadiationProperties"
+printf 'FoamFile { version 2.0; format ascii; class volScalarField; object IDefault; }
+dimensions [1 0 -3 0 0 0 0]; internalField uniform 0;
+boundaryField { ".*" { type greyDiffusiveRadiation; value uniform 0; } }\n' > "$c/0/air/IDefault"
+fd -entry "divSchemes/div(Ji,Ii_h)" -add "bounded Gauss linearUpwind grad(Ii_h)" "$c/system/air/fvSchemes"
+cases+=("fluidRoomFvDOM chtMultiRegionFoam 20 constant/air/radiationProperties absorptivity 1.001")
 c="$WORK/fluidCavity"
 fluidCase heatTransfer/buoyantSimpleFoam/buoyantCavity "$c" 25 1 "10 40 4" chtMultiRegionSimpleFoam
 sed -i 's/nutUWallFunction/nutkWallFunction/' "$c/0/air/nut"
@@ -382,6 +497,85 @@ fd -entry writePrecision -set 15 "$c/system/controlDict"
 for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
 for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
 cases+=("multiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
+
+# The multiRegionHeaterRadiation tutorial (Allrun.pre and Allrun without
+# RunFunctions).
+c="$WORK/multiRegionHeaterRadiation"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/multiRegionHeaterRadiation" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{rho,nut,alphat,epsilon,k,U,p_rgh,qr,G,IDefault}; done &&
+        for r in bottomAir topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done &&
+        for r in bottomAir topAir; do
+            faceAgglomerate -region $r -dict constant/viewFactorsDict > log.faceAgglomerate.$r 2>&1 &&
+                viewFactorsGen -region $r > log.viewFactorsGen.$r 2>&1 || exit 1
+        done
+) || { echo "multiRegionHeaterRadiation: case setup failed"; exit 1; }
+foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+fd -entry endTime -set 2 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomAir topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+for r in bottomAir topAir; do
+    fd -entry "solvers/p_rgh/tolerance" -set 1e-8 "$c/system/$r/fvSolution"
+    fd -entry solverFreq -set 2 "$c/constant/$r/radiationProperties"
+done
+cases+=("multiRegionHeaterRadiation chtMultiRegionSimpleFoam 2 constant/heater/radiationProperties emissivity 1.001")
+
+# The heatExchanger tutorial on a coarser mesh (air 10^3 cells per block,
+# porous 20x15x15), one iteration: polynomial air and water, MRF in the
+# air, constantHeatTransfer between the overlapping regions (air cells
+# that only touch the porous block take no heat). Its
+# interRegionExplicitPorositySource is not supported yet and removed; with
+# tight tolerances v1912 diverges from the second iteration. The air mesh
+# has curved cells, where v1912's reconstruct aliasing (see
+# tests/solvers/openfoam_validation.sh) changes U: Vela emulates it.
+c="$WORK/heatExchanger"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/heatExchanger" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+sed -i 's/(30 30 30)/(10 10 10)/' "$c/system/air/blockMeshDict"
+sed -i 's/(40 30 30)/(20 15 15)/' "$c/system/porous/blockMeshDict"
+(
+    cd "$c" && blockMesh -region air > log.blockMesh.air 2>&1 && blockMesh -region porous > log.blockMesh.porous 2>&1 &&
+        topoSet -region air -dict system/topoSetDict.1 > log.topoSet.1 2>&1 &&
+        createBaffles -region air -overwrite > log.createBaffles 2>&1 &&
+        topoSet -region air -dict system/topoSetDict.2 > log.topoSet.2 2>&1 &&
+        rm -rf constant/air/polyMesh/sets && cp -r 0.orig 0
+) || { echo "heatExchanger: case setup failed"; exit 1; }
+fd -entry porosityBlockage -remove "$c/constant/air/fvOptions"
+fd -entry endTime -set 1 "$c/system/controlDict"
+fd -entry writeInterval -set 1 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in air porous; do tightSolvers "$c/system/$r/fvSolution"; done
+velaEnv[heatExchanger]="VELA_EMULATE_V1912_ALIASING=1"
+cases+=("heatExchanger chtMultiRegionSimpleFoam 1 0/porous/htcConst internalField 1.1")
+
+# The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
+# patch geometry comes from the function object): heater minY and topAir
+# minX exchange T with tests/cht/external_slave.py every 4 iterations. The
+# tutorial's SIMPLE energyCoupling loops are not supported yet and removed.
+c="$WORK/externalCoupledHeater"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionSimpleFoam/externalCoupledHeater" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomWater topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+) || { echo "externalCoupledHeater: case setup failed"; exit 1; }
+fd -entry SIMPLE/energyCoupling -remove "$c/system/fvSolution"
+fd -entry endTime -set 9 "$c/system/controlDict"
+fd -entry writeInterval -set 9 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+slave[externalCoupledHeater]="T heater_topAir/coupleGroup 350"
+cases+=("externalCoupledHeater chtMultiRegionSimpleFoam 9 constant/topAir/thermophysicalProperties mu 1.001")
 
 # interRegion heat transfer (constantHeatTransfer) between regions that
 # overlap in space. boxSolid adds a one-block solid region (blockMesh
@@ -508,10 +702,115 @@ fd -entry ddtSchemes/default -set Euler "$c/system/block/fvSchemes"
 fd -entry relaxationFactors -remove "$c/system/block/fvSolution"
 heatTransferPair "$c" block air 5 2 no
 cases+=("interRegionFluid chtMultiRegionFoam 20 0/block/htcConst internalField 1.001")
+# variableHeatTransfer: the same block (master) with htc = AoV times the
+# air's Nu kappaEff/ds, Nu = a Re^b Pr^c (Re from |U|, rho and mut of the
+# turbulent air, recomputed every step).
+c="$WORK/interRegionVariable"
+newCase "$WORK/interRegionFluid" "$c"
+rm -f "$c/0/block/htcConst"
+cat > "$c/constant/block/fvOptions" <<EOF
+$H
+blockToair { type variableHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion air; master true;
+  nbrModel airToblock; fields (h); semiImplicit no; a 0.5; b 0.6; c 0.33; ds 0.05; Pr 0.7; }
+EOF
+cat > "$c/constant/air/fvOptions" <<EOF
+$H
+airToblock { type variableHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion block; master false;
+  nbrModel blockToair; fields (h); semiImplicit yes; }
+EOF
+cases+=("interRegionVariable chtMultiRegionFoam 20 0/block/AoV internalField 1.001")
+# tabulatedHeatTransfer between two fluid regions: the hotRoom air and a
+# shifted copy of it (air2) that overlaps part of it. htc = AoV times a 2-D
+# table of the air's |U| and the mapped |U| of air2 (clamped outside it).
+c="$WORK/interRegionTabulated"
+newCase "$WORK/fluidRoom" "$c"
+for d in constant system 0; do cp -r "$c/$d/air" "$c/$d/air2"; done
+(cd "$c" && transformPoints -region air2 -translate '(3.3 0 1.1)' > log.transformPoints 2>&1) ||
+    { echo "$c: transformPoints failed"; exit 1; }
+printf '%s\nregions ( fluid (air air2) solid () );\n' "$H" > "$c/constant/regionProperties"
+cat > "$c/constant/htcTable" <<EOF
+(
+    (0    ((0 5) (0.1 9) (0.3 20)))
+    (0.05 ((0 8) (0.05 12) (0.2 30)))
+    (0.2  ((0.02 15) (0.3 45)))
+)
+EOF
+cat > "$c/0/air/AoV" <<EOF
+FoamFile { version 2.0; format ascii; class volScalarField; object AoV; }
+dimensions [0 -1 0 0 0 0 0]; internalField uniform 2;
+boundaryField { ".*" { type zeroGradient; } }
+EOF
+cat > "$c/constant/air/fvOptions" <<EOF
+$H
+airToair2 { type tabulatedHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion air2; master true;
+  nbrModel air2Toair; fields (h); semiImplicit no; file "\$FOAM_CASE/constant/htcTable"; outOfBounds clamp; }
+EOF
+cat > "$c/constant/air2/fvOptions" <<EOF
+$H
+air2Toair { type tabulatedHeatTransfer; interpolationMethod cellVolumeWeight; nbrRegion air; master false;
+  nbrModel airToair2; fields (h); semiImplicit no; }
+EOF
+cases+=("interRegionTabulated chtMultiRegionFoam 20 0/air/AoV internalField 1.001")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
-vela() { "$BUILD/vela" -strict -case "$1" > "$2" 2>&1; }
+# Ubuntu's v1912 package aborts on any `functions` entry
+# (dictionary::digest()); OpenFOAM runs with a small LD_PRELOAD shim, as in
+# tests/functionObjects/openfoam_validation.sh.
+PRELOAD=""
+if [ "${WM_PROJECT_VERSION:-}" = "v1912" ] || [ "${WM_PROJECT_VERSION:-}" = "1912" ]; then
+    mkdir -p "$WORK/shim"
+    printf '%s\n' '#include <string.h>' \
+        'void* _ZNK4Foam10dictionary6digestEv(void* ret, const void* self) { (void)self; memset(ret, 0, 20); return ret; }' \
+        > "$WORK/shim/digest.c"
+    cc -shared -fPIC -O2 -o "$WORK/shim/libdigest.so" "$WORK/shim/digest.c"
+    PRELOAD="$WORK/shim/libdigest.so"
+fi
+# runCase <case-dir> <log> <command...>: with an external program for the
+# case (slave[name]), the solver runs in the background while it answers.
+runCase() {
+    local d=$1 lg=$2 name n pid sf sdir sinit
+    shift 2
+    name=$(basename "$d")
+    name=${name%_control}
+    name=${name%_vela}
+    if [ -z "${slave[$name]:-}" ]; then
+        (cd "$d" && "$@" > "$lg" 2>&1)
+        return
+    fi
+    read -r sf sdir sinit <<<"${slave[$name]}"
+    # The group's patches in file order: nFaces:type of the field.
+    n=$(python3 - "$d" "$sdir" "$sf" <<'PYEOF'
+import re, sys
+case, sdir, field = sys.argv[1:4]
+regions, group = sdir.split("/")
+out = []
+for r in regions.split("_"):
+    t = open(f"{case}/constant/{r}/polyMesh/boundary").read()
+    fld = open(f"{case}/0/{r}/{field}").read()
+    for m in re.finditer(r"\n\s*(\w+)\s*\n\s*\{([^}]*)\}", t):
+        if m.group(1) == group or re.search(r"inGroups[^;]*\b" + group + r"\b", m.group(2)):
+            n = re.search(r"nFaces\s+(\d+)", m.group(2)).group(1)
+            ty = re.search(r"\n\s*" + m.group(1) + r"\s*\{[^}]*?type\s+(\w+)", fld).group(1)
+            out.append(f"{n}:{ty}")
+print(",".join(out))
+PYEOF
+)
+    rm -rf "$d/comms"
+    (cd "$d" && "$@" > "$lg" 2>&1) &
+    pid=$!
+    python3 "$HERE/external_slave.py" "$d" "$sf" "$sdir" "$n" "$sinit" > "$d/log.slave" 2>&1 ||
+        { kill "$pid" 2>/dev/null; wait "$pid" || true; echo "$name: external program failed"; tail "$d/log.slave"; return 1; }
+    wait "$pid"
+}
+vela() {
+    local n
+    n=$(basename "$(dirname "$2")")
+    n=${n%_control}
+    n=${n%_vela}
+    # shellcheck disable=SC2086 # velaEnv holds NAME=value words
+    runCase "$(dirname "$2")" "$2" env ${velaEnv[$n]:-} "$BUILD/vela" -strict -case "$1"
+}
 compareRegions() {  # vela-time-dir openfoam-time-dir
     local ok=0 r f
     for r in $(cd "$2" && ls -d -- */ | tr -d / | grep -v '^uniform$'); do
@@ -524,6 +823,36 @@ compareRegions() {  # vela-time-dir openfoam-time-dir
         echo "  $r:"
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 $f | sed 's/^/  /' || ok=1
+        # viewFactor radiation: the walls' heat flux.
+        if [ -f "$2/../0/$r/qr" ]; then
+            python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 qr | sed 's/^/  /' || ok=1
+        fi
+    done
+    # externalCoupled: the patch values and gradients sent at each exchange.
+    if [ -d "$2/../comms/archive" ]; then
+        python3 - "$1/../comms/archive" "$2/../comms/archive" <<'PYEOF' || ok=1
+import os, sys
+a, b = sys.argv[1], sys.argv[2]
+fa, fb = sorted(os.listdir(a)), sorted(os.listdir(b))
+if fa != fb:
+    sys.exit(f"  exchanged files differ: {fa} vs {fb}")
+worst = 0.0
+for f in fb:
+    x = [float(v) for l in open(os.path.join(a, f)) for v in l.split()]
+    y = [float(v) for l in open(os.path.join(b, f)) for v in l.split()]
+    if len(x) != len(y):
+        sys.exit(f"  {f}: {len(x)} values vs {len(y)}")
+    scale = max(abs(v) for v in y)
+    worst = max([worst] + [abs(p - q) / scale for p, q in zip(x, y)])
+print(f"  exchanged files ({len(fb)}): max rel diff {worst:.2e}")
+sys.exit(0 if worst < 1e-6 else 1)
+PYEOF
+    fi
+    # ... and the patch geometry written for the external program.
+    for g in "$2"/../comms/*/*/patchPoints "$2"/../comms/*/*/patchFaces; do
+        [ -f "$g" ] || continue
+        f=${g#"$2/../"}
+        if cmp -s "$g" "$1/../$f"; then echo "  $f: identical"; else echo "  $f: differs"; ok=1; fi
     done
     return $ok
 }
@@ -547,7 +876,7 @@ for entry in "${cases[@]}"; do
     fi
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && $ofSolver > log.$ofSolver 2>&1) || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
+    runCase "$c" "log.$ofSolver" env LD_PRELOAD="$PRELOAD" $ofSolver || { echo "$name: $ofSolver failed"; tail "$c/log.$ofSolver"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
@@ -578,7 +907,7 @@ if [ -z "${MPIRUN:-}" ]; then
     [ "$(id -u)" = 0 ] && MPIRUN="$MPIRUN --allow-run-as-root"
 fi
 parCases=("transientSolids 2000 2_1_1 2 $kappaCtl" "steadySolids 30 3_1_1 3 $kappaCtl"
-    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
+    "heatSourceSolids 30 1_2_1 2 $kappaCtl" "anisotropicSolids 30 2_1_1 2 $kappaCtl" "fluidRoom 20 2_1_2 4 $muCtl"
     "multiRegionHeater 0.02 2_1_1 2 constant/topAir/thermophysicalProperties mu 1.001")
 if ! command -v mpirun > /dev/null || ! command -v reconstructPar > /dev/null; then
     echo "== decomposed runs: SKIPPED (mpirun or reconstructPar not found)"

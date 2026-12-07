@@ -27,23 +27,6 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Create tag (manual dispatch)
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
-            echo "::error::Tag '$TAG' is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1
-          fi
-          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
-            echo "::error::Run this workflow from main"; exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            echo "::error::Tag $TAG already exists"; exit 1
-          fi
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -a "$TAG" -m "VelaCFD $TAG"
-          git push origin "refs/tags/$TAG"
-
       - name: Check tag matches CMake project version
         run: |
           VER="${TAG#v}"
@@ -54,6 +37,41 @@ jobs:
             echo "::error::Tag $TAG does not match project VERSION $CMAKE_VER in CMakeLists.txt"
             exit 1
           fi
+
+      - name: Check changelog fragments were collected
+        run: |
+          left=$(find changelog.d -type f ! -name README.md ! -name .gitkeep 2>/dev/null | sort)
+          if [ -n "$left" ]; then
+            echo "::error::Uncollected changelog fragments (run ci/changelog/collect.py in the release PR):"
+            echo "$left"
+            exit 1
+          fi
+
+      - name: Create tag (manual dispatch)
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo "::error::Tag '$TAG' is not vX.Y.Z or vX.Y.Z-rc.N"; exit 1
+          fi
+          if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            echo "::error::Run this workflow from main"; exit 1
+          fi
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            # A tag left by an earlier dispatch that failed before publishing is
+            # moved to main's head; a tag that already has a release is never moved.
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "::error::Tag $TAG already exists and is released"; exit 1
+            fi
+            echo "Tag $TAG exists without a release: moving it to main's head"
+            git push origin ":refs/tags/$TAG"
+            git tag -d "$TAG"
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$TAG" -m "VelaCFD $TAG"
+          git push origin "refs/tags/$TAG"
 
       - name: Extract changelog section
         run: |

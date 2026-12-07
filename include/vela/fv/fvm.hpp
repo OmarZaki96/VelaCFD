@@ -32,6 +32,12 @@ template <class T>
 FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const LaplacianScheme& scheme = {},
                       const GradScheme& gradScheme = {});
 
+// laplacian(gamma, psi) with a tensor diffusivity (OpenFOAM's generic Gauss
+// laplacian): the face-normal part of Sf & gamma is implicit, the rest
+// explicit through interpolate(grad(psi.component(0))) with cmptGradScheme.
+fvScalarMatrix laplacian(const volTensorField& gamma, volScalarField& psi, const LaplacianScheme& scheme,
+                         const GradScheme& gradScheme, const GradScheme& cmptGradScheme);
+
 // div(phi, psi): Gauss convection. Weights from the interpolation scheme
 // are implicit; explicit parts (linearUpwind/LUST gradient corrections)
 // go to the source. "bounded" subtracts fvm::Sp(fvc::div(phi), psi).
@@ -39,6 +45,19 @@ FvMatrix<T> laplacian(const VolField<SymmTensor>& gamma, VolField<T>& psi, const
 template <class T>
 FvMatrix<T> div(const surfaceScalarField& phi, VolField<T>& psi, const DivScheme& scheme,
                 const GradScheme& gradScheme = {});
+
+// div(phi, psi) with given face weights (convection of one field of a
+// multivariate scheme, OpenFOAM's multivariateGaussConvectionScheme).
+FvMatrix<scalar> div(const surfaceScalarField& phi, volScalarField& psi, const Array<scalar>& weights,
+                     bool bounded = false);
+// Face weights of a multivariate scheme (OpenFOAM multivariateScheme):
+// linear and upwind as usual; a TVD-limited scheme takes, per face, the
+// smallest limiter over all the fields (each with its gradient scheme).
+// perField (OpenFOAM multivariateSelection): one limited scheme per field
+// instead of `scheme`, the limiter again the smallest over the fields.
+Array<scalar> multivariateWeights(const surfaceScalarField& phi, const std::vector<const volScalarField*>& fields,
+                                  const InterpScheme& scheme, const std::vector<GradScheme>& gradSchemes,
+                                  const std::vector<InterpScheme>& perField = {});
 
 // Sources: Sp adds V*sp to the diagonal; Su subtracts V*su from the
 // source (i.e. the term +su on the left-hand side); SuSp is implicit

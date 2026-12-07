@@ -1,0 +1,75 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+// A liquid and its vapour with temperature-driven phase change (OpenFOAM
+// interCondensatingEvaporatingFoam, v1912) on a static mesh: the VOF
+// equations of interPhaseChangeFoam, a temperature equation in rho*Cp form
+// with the latent heat of the phase change as a source, and the
+// temperaturePhaseChangeTwoPhaseMixture model "constant" (condensation and
+// evaporation rates proportional to the distance of the old temperature from
+// the saturation temperature TSat).
+//
+// See docs/multiphase.md for the v1912 behaviour that is reproduced (the
+// interface normal and curvature, and the mixture viscosity, keep their
+// start-up values).
+
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "vela/solvers/inter.hpp"
+
+namespace vela::solvers {
+
+class InterCondensatingEvaporatingSolver : public InterSolver {
+public:
+    InterCondensatingEvaporatingSolver(const std::string& caseDir, std::ostream& log);
+    ~InterCondensatingEvaporatingSolver() override;
+
+    void step() override;
+
+    const fv::volScalarField& T() const { return *T_; }
+    scalar TSat() const { return TSat_; }
+
+    // Building blocks. Public because nvcc does not allow device lambdas in
+    // private or protected member functions.
+
+    void correctMixture() override;
+    void alphaEqnStart(const fv::surfaceScalarField& phiCN) override;
+    bool alphaSources(const fv::surfaceScalarField& phiCN, Array<scalar>& Sp, Array<scalar>& Su,
+                      Array<scalar>& divU) override;
+    void addPRghSources(fv::fvScalarMatrix& pEqn, bool firstNonOrth) override;
+    // The model's mass rates per cell from the start-of-step temperature:
+    // mDot (condensation c, evaporation v, with the limited phase fractions)
+    // or mDotAlphal (without them; v negative).
+    void mDot(Array<scalar>& c, Array<scalar>& v) const;
+    void mDotAlphal(Array<scalar>& c, Array<scalar>& v) const;
+    // solve(fvm::ddt(rho) + fvc::div(rhoPhi)).
+    void solveRho();
+    // fvc::ddt(rho) + fvc::div(rhoPhi), the momentum equation's -Sp term.
+    void continuityError();
+    // TEqn.H.
+    void solveT(bool finalIter);
+
+    // rhoCp from rho and the limited fraction (constructor; a member
+    // function because nvcc's device lambdas cannot live in constructors).
+    void initRhoCp();
+
+protected:
+    const fv::volScalarField* findExtraScalarField(const std::string& name) const override;
+    void extraWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    void readThermo();
+
+    bool mixtureEnabled_ = true;
+    scalar TSat_ = 0, coeffC_ = 0, coeffE_ = 0, Prt_ = 1;
+    scalar Cp1_ = 0, Cp2_ = 0, kappa1_ = 0, kappa2_ = 0, hc_ = 0;
+    io::FieldData Tdata_, rhoData_;
+    std::unique_ptr<fv::volScalarField> T_, rhoCp_, kappaEff_;
+    Array<scalar> T0_, rhoCp0_;
+    Array<scalar> SpAlpha_, SuAlpha_, divU_, pSrc_, contErr_;
+};
+
+}  // namespace vela::solvers
