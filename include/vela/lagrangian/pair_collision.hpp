@@ -52,6 +52,12 @@ public:
     // (pairCollisionCoeffs U).
     const std::string& UName() const { return UName_; }
 
+    // Per-wall-patch contact properties (public: captured by device lambdas).
+    struct WallProps {
+        scalar Estar, Gstar, alpha, b, mu, cohesionEnergyDensity;
+        int cohesion;
+    };
+
 private:
     void buildInteractionLists();
     void cellOccupancy(const ParcelArrays& p);
@@ -68,10 +74,6 @@ private:
     scalar wallCollisionResolutionSteps_ = 1, wallVolumeFactor_ = 1;
     bool wallUseEquivalentSize_ = false;
     std::vector<label> patchMap_;
-    struct WallProps {
-        scalar Estar, Gstar, alpha, b, mu, cohesionEnergyDensity;
-        int cohesion;
-    };
     std::vector<WallProps> wallPropsHost_;
     Array<WallProps> wallProps_;
     Array<label> patchMapDev_;

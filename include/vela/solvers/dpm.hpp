@@ -55,7 +55,6 @@ protected:
     // PhaseIncompressibleTurbulenceModel): rho = alphac, flux alphaPhic,
     // divU = div(phic), nu = the constant laminar viscosity.
     const fv::volScalarField* densityField() const override { return turbulent_ ? alphac_.get() : nullptr; }
-    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
     const fv::volScalarField* laminarViscosityField() const override { return turbulent_ ? nucField_.get() : nullptr; }
     const fv::surfaceScalarField& turbulenceFlux() const override { return alphaPhic_ ? *alphaPhic_ : *phi_; }
     const fv::surfaceScalarField* turbulenceVolumetricFlux() const override {
@@ -65,6 +64,8 @@ protected:
 public:
     // nuEff = nut + nu of the continuous phase (public for nvcc).
     void updateNuEff();
+    // fvm::ddt(alphac, psi) for the turbulence equations (public for nvcc).
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override;
 
 private:
     bool turbulent_ = false;
