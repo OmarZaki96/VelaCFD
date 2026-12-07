@@ -91,14 +91,6 @@ OpenFOAM v1912 unless noted:
   (Function1s of time) about `origin` (or `centre`) and `axis`:
   `U = (omega a) x d + axialVelocity a + radialVelocity d/|d|`, with `d` the
   face centre's distance from the axis and `omega = rpm pi/30`.
-- `advective` and `waveTransmissive` (scalars and vectors): the outflow
-  equation `ddt(phi) + w snGrad(phi) = 0` discretised in time with the
-  field's ddt scheme (Euler, CrankNicolson read as Euler as in v1912's
-  condition, backward), with `w = phi/|Sf|` (`phi/rho` in the compressible
-  solvers) plus `sqrt(gamma/psi)` for waveTransmissive, and the optional
-  far-field relaxation `lInf`/`fieldInf`. Checked on the
-  annularCombustorTurbine tutorial (XiDyMFoam, waveTransmissive p) and with
-  rhoPimpleFoam.
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces
   (kinematic form; compressible forms in docs/compressible.md).
   `uniformTotalPressure` is the same with `p0` a Function1 of time.

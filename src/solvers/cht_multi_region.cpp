@@ -384,7 +384,7 @@ void JouleHeatingSource::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) {
     if (sigmaVsT_) {
         std::vector<scalar> T = r_.thermo->T().internalToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
-        sigma_->internal().assign(T);
+        sigma_->setInternal(T);
         T = r_.thermo->T().boundaryToHost();
         for (scalar& t : T) t = static_cast<scalar>(sigmaVsT_->value(static_cast<double>(t)));
         sigma_->boundary().assign(T);

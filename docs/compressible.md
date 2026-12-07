@@ -1,4 +1,4 @@
-# Compressible solvers: rhoSimpleFoam, rhoPimpleFoam and rhoCentralFoam
+# Compressible solvers: rhoSimpleFoam, rhoPorousSimpleFoam, rhoPimpleFoam, sonicFoam and rhoCentralFoam
 
 `vela` runs `rhoSimpleFoam` and `rhoPimpleFoam` cases with the pressure-based
 compressible solvers `velaRhoSimple` and `velaRhoPimple`. They follow
@@ -9,7 +9,9 @@ linear solvers are converged tightly. `phi` is the mass flux.
 | VelaCFD | OpenFOAM | Algorithm | fvSolution dictionary |
 |---|---|---|---|
 | `velaRhoSimple` | `rhoSimpleFoam` | steady SIMPLE, SIMPLEC (`consistent yes`), transonic | `SIMPLE` |
+| `velaRhoPorousSimple` | `rhoPorousSimpleFoam` | steady SIMPLE with porosity zones, pressure-explicit or pressure-implicit | `SIMPLE` |
 | `velaRhoPimple` | `rhoPimpleFoam` | transient PIMPLE / PISO, SIMPLEC, transonic | `PIMPLE` |
+| `velaSonic` | `sonicFoam` | transient PIMPLE, transonic pressure equation, internal energy | `PIMPLE` |
 | `velaRhoCentral` | `rhoCentralFoam` | density-based, explicit central schemes (Kurganov, Tadmor) | none |
 
 ```bash
@@ -21,6 +23,28 @@ velaRhoPimple -case path/to/cavity # direct entry point, same options
 `p0 - 0.5 rho |U|^2` by default, `p0/(1 + 0.5 psi |U|^2)` with `psi
 thermo:psi`, and the isentropic form with `gamma` above 1;
 `uniformTotalPressure` likewise, with `p0` a Function1 of time.
+`totalTemperature` gives `T0/(1 + 0.5 psi (gamma-1)/gamma |U|^2)` on
+inflow faces and `T0` on outflow faces. The non-reflecting outflow
+conditions `advective` and `waveTransmissive` (any field, usually p) advect
+the field out with the wave speed `phi/|Sf|` (divided by the face density
+for a mass flux), plus the speed of sound `sqrt(gamma/psi)` for
+`waveTransmissive`, using the field's ddt scheme (Euler, CrankNicolson,
+backward or localEuler) and the boundary values of the last time steps;
+with `lInf` the value relaxes towards `fieldInf` over that length.
+
+For rarefied gas at walls (rhoCentralFoam's own conditions):
+`maxwellSlipU` is a partial slip, U = vf Uref + (1 - vf)(I - nn).U_P with
+vf = 1/(1 + deltaCoeffs C1 mu/rho) and C1 = sqrt(psi pi/2)(2 - sigma)/sigma
+(`accommodationCoeff` sigma), and Uref = `Uwall` minus the thermal-creep
+term 3 nu/(4 T) (I - nn).grad(T) (`thermalCreep`, default on) and the
+curvature term C1/rho (I - nn).(n.tauMC) (`curvature`, default on);
+`smoluchowskiJumpT` is the matching temperature jump, mixed towards `Twall`
+with vf = 1/(1 + deltaCoeffs C2), C2 = mu/rho sqrt(psi pi/2) 2 gamma/(Pr
+(gamma + 1)) (2 - sigma)/sigma, where Pr is read from
+`mixture/transport/Pr` of thermophysicalProperties (even with Sutherland
+transport, which has no other use for it) and `gamma` defaults to 1.4.
+`partialSlip` (vectors, `valueFraction`, optional `refValue`) is the
+general blend of a fixed value and slip.
 
 Flow can be laminar, RAS (`kEpsilon`, `RNGkEpsilon`, `realizableKE`,
 `LaunderSharmaKE`, `v2f`, `kEpsilonPhitF`, `kOmega`, `kOmegaSST`,
@@ -52,7 +76,7 @@ pressure of 1e5 Pa and the pressure solver stalls.
 | `type` | `hePsiThermo`, `heRhoThermo` |
 | `mixture` | `pureMixture` (multi-species mixtures: `reactingFoam`, see [combustion.md](combustion.md)) |
 | `transport` | `const` (`mu`, `Pr`), `sutherland` (`As`, `Ts`) |
-| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `highCpCoeffs`, `lowCpCoeffs`) |
+| `thermo` | `hConst` (`Cp`, `Hf`), `eConst` (`Cv`, `Hf`), `janaf` (`Tlow`, `Thigh`, `Tcommon`, `lowCpCoeffs`, `highCpCoeffs`; molar coefficients, temperatures clamped to [Tlow, Thigh] in the temperature iteration) |
 | `equationOfState` | `perfectGas`; with `heRhoThermo` also `rhoConst` (`rho`), `incompressiblePerfectGas` (`pRef`), `perfectFluid` (`R`, `rho0`) and `rPolynomial` (`C`, five coefficients) |
 | `specie` | `specie` (`molWeight`) |
 | `energy` | `sensibleEnthalpy` (`h`), `sensibleInternalEnergy` (`e`) |
@@ -157,6 +181,7 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavityE | rhoPimpleFoam | eConst, e, 3 outer correctors, SIMPLEC |
 | sineWave | rhoPimpleFoam | backward, Sutherland, rhoMax, sine inlet pressure |
 | sineWaveTransonic | rhoPimpleFoam | heRhoThermo, transonic pressure equation |
+| sineWaveDamping (to t = 0.01) | rhoPimpleFoam | the full tutorial: `waveTransmissive` outlet (backward, lInf), `acousticDampingSource` towards the `fieldAverage` mean UMean (also compared) |
 | squareBend (coarse, laminar) | rhoSimpleFoam | heRhoThermo, Sutherland, e, transonic, SIMPLEC |
 | squareBendH | rhoSimpleFoam | hePsiThermo, h, SIMPLE, p and rho relaxation |
 | squareBendTotalPressureRho, -Psi | rhoSimpleFoam | `totalPressure` inlet, p0 - 0.5 rho U^2 and the psi form with gamma 1.4 |
@@ -184,6 +209,111 @@ the turbulent cases also compare the model's fields, nut and alphat):
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output
 (identical bytes) and once with As changed by one ULP (different bytes).
+
+## sonicFoam: trans-sonic and supersonic gas flow
+
+`velaSonic` (or `vela` with `application sonicFoam`) follows OpenFOAM
+v1912's sonicFoam: psiThermo (`hePsiThermo`) in internal energy, the
+continuity equation solved once at the start of each time step, then the
+PIMPLE loop of momentum, energy and nCorrectors pressure correctors in the
+transonic form
+
+    ddt(psi, p) + div(phid, p) - laplacian(rho rAU, p) = 0,
+    phid = interpolate(psi) (flux(HbyA) + rhorAUf ddtCorr(rho, U, phi)/interpolate(rho)),
+
+followed by the continuity equation, the continuity errors and the velocity
+correction. As in OpenFOAM, sonicFoam has no pressure limits,
+`fixedFluxPressure` constraint or relaxation of p, keeps the time step fixed
+(`adjustTimeStep` is reported as ignored), starts from rho = thermo.rho()
+(a `rho` file is not read) and does not write rho. psi's old-time level is
+created by its first use in the first pressure equation, after the first
+energy equation, as in OpenFOAM.
+
+Refused by name until implemented: time schemes other than Euler, MRF
+zones, fvOptions on the pressure equation. Laminar, RAS and LES models
+work as in rhoPimpleFoam.
+
+`supersonicFreestream` (velocity): a mixed condition for supersonic far
+fields that turns the cell velocity by the Prandtl-Meyer angle for the
+local pressure (expansion where p >= pInf, compression where p < pInf) from
+the freestream `UInf`, `pInf`, `TInf` and `gamma`; outflow faces where the
+result is subsonic become zero-gradient. As OpenFOAM, it stops with an
+error for a subsonic freestream or a subsonic inflow.
+
+### Validation
+
+`tests/compressible/sonic_validation.sh` runs the sonicFoam tutorials with
+OpenFOAM v1912 and `vela -strict`, every linear solver replaced by a tight
+PBiCGStab solve, and compares U, p, T and phi (and k, epsilon, nut and
+alphat for prism) to 1e-6 of the largest value (in practice 1e-12):
+
+| Case | Covers |
+|---|---|
+| shockTube (to t = 0.007, 700 steps) | setFields initial state, the tutorial's limitedLinear schemes |
+| forwardStep (to t = 0.05) | Mach 3 over a step, nOuterCorrectors 2; e, K and div(phiv,p) with linearUpwind |
+| prism (to t = 1e-4, 200 steps) | k-epsilon with wall functions, compressible::alphatWallFunction, `supersonicFreestream` far field, `waveTransmissive` outlet, limitedLinearV |
+
+Two tutorial settings are changed where a round-off difference from the
+linear solvers would switch a discrete decision: forwardStep starts from a
+uniform field, where the limitedLinear limiter of e, K and div(phiv,p)
+depends on the sign of round-off-sized differences (with the tutorial's
+schemes the fields differ by about 1e-7 after the first step), and prism's
+far-field walls are parallel to the flow, so their flux is round-off with
+a random sign, which flips the inletOutlet conditions of k and epsilon
+(zeroGradient in the gate). forwardStep is chaotic after about t = 0.07.
+Each comparison has a must-fail control (Cp x 1.001 must fail).
+
+The nacaAirfoil tutorial (k-epsilon on a converted STAR-CD mesh) runs and
+agrees to about 1e-8 in U, p and T after 50 steps, but epsilon in the
+wake cells behind the trailing edge differs by about 3e-7 from the first
+step (the same under rhoPimpleFoam), so it is not in the gate yet.
+
+## rhoPorousSimpleFoam: porous media
+
+`velaRhoPorousSimple` (or `vela` with `application rhoPorousSimpleFoam`)
+is rhoSimpleFoam with the porosity zones of `constant/porosityProperties`
+(`DarcyForchheimer`, `fixedCoeff` and `powerLaw` on a `cellZone`, with an
+optional `coordinateSystem`), as OpenFOAM v1912's rhoPorousSimpleFoam:
+
+- pressure-explicit porosity (`nUCorrectors 0`, the default): after the
+  momentum relaxation, the isotropic part of the resistance goes on the
+  diagonal and the rest to the source, and the momentum equation is
+  solved;
+- pressure-implicit porosity (`SIMPLE { nUCorrectors n; }`, n > 0): the
+  momentum equation is not solved. With TU = I A + resistance (A, the
+  relaxed diagonal) and trTU = inv(TU), U = trTU & (H - grad p) is
+  repeated n times, HbyA = trTU & H, and the pressure equation is
+  laplacian(rho trTU, p) = div(phiHbyA) with a tensor diffusivity: the
+  face-normal part of Sf & gamma is implicit, the rest explicit through the
+  interpolated gradient of p, as OpenFOAM's Gauss laplacian. As OpenFOAM,
+  the boundary values of trTU are inv(I A) of the face cells (without the
+  resistance).
+
+The rest (energy, pressure limits, relaxation, closed-domain correction,
+turbulence) is rhoSimpleFoam's. fvOptions on the pressure equation are
+refused by name until implemented.
+
+### Validation
+
+`tests/compressible/porous_validation.sh` runs the angledDuct tutorials
+(k-epsilon, a DarcyForchheimer zone at 45 degrees to the axes,
+fixedTemperatureConstraint) for 20 iterations with OpenFOAM v1912 and
+`vela -strict`, the linear solvers replaced by tight Krylov solves, and
+compares U, p, T, phi, k, epsilon, nut and alphat to 1e-6 of the largest
+value (in practice 1e-11), with a must-fail control (mu x 1.001):
+
+| Case | Covers |
+|---|---|
+| explicit | pressure-explicit porosity, as the tutorial |
+| implicit | pressure-implicit porosity (nUCorrectors 2), resistance axes along x, y, z |
+
+The implicit case aligns the porosity coordinate system with the axes. With
+the tutorial's rotated system, the resistance tensors have off-diagonal
+terms, and the Debian/Ubuntu OpenFOAM v1912 binaries compute `trTU & v`
+wrongly in odd-numbered cells (the product is written into the temporary it
+is reading, so the y component uses the new x); VelaCFD computes the
+product as written. The duct is still at 45 degrees to the resistance axes,
+so the off-diagonal part of the pressure Laplacian is exercised.
 
 ## rhoCentralFoam: density-based central schemes
 
@@ -213,10 +343,17 @@ central schemes of Kurganov and Tadmor in the form of Greenshields et al.
   `fvSolution` entries, as OpenFOAM: rhoCentralFoam has no PIMPLE loop);
 - the Courant number of the central scheme (`maxCo`, `adjustTimeStep`,
   `maxDeltaT`), computed from the wave speeds of the previous step as in
-  OpenFOAM.
+  OpenFOAM;
+- or local time stepping (`ddtSchemes { default localEuler; }`, every ddt
+  entry `localEuler`): rhoCentralFoam's `setRDeltaT.H`, rDeltaT =
+  max(1/maxDeltaT, sum of the face wave speeds/(2 maxCo V)) per cell
+  (`maxCo`, `maxDeltaT` and `rDeltaTSmoothingCoeff`, default 0.02, from
+  `controlDict`), smoothed; the boundary takes the unsmoothed cell values,
+  and rDeltaT is written.
 
 It needs `hePsiThermo` with `sensibleInternalEnergy` (`const` or `sutherland`
-transport, `hConst` or `eConst`) and the Euler time scheme. Decomposed runs (`-parallel`) are supported. Fields
+transport, `hConst`, `eConst` or `janaf`) and the Euler or localEuler time
+scheme. Decomposed runs (`-parallel`) are supported. Fields
 written: U, p, T and rho (OpenFOAM writes no flux). The Gauss-Seidel
 smoother is multicoloured in VelaCFD, so with the tutorials' loose `U`
 tolerance (`relTol 0.01`) viscous runs agree with OpenFOAM to the solver
@@ -228,6 +365,12 @@ applied) and `constant/MRFProperties` is not read; the log says so.
 
 Refused by name until implemented: other time schemes, `heRhoThermo` and
 the enthalpy.
+
+The biconic25-55Run35 tutorial (JANAF nitrogen, local time stepping,
+`maxwellSlipU` and `smoluchowskiJumpT` on a 0.1 degree wedge) runs, but on
+its slightly warped wedge mesh the viscous terms differ from OpenFOAM by
+about 6e-8 per step in the cells next to the axis (the inviscid part
+matches exactly), so it is not in the gate yet.
 
 ### Validation
 
@@ -245,6 +388,10 @@ every time step of the adjustable time stepping:
 | forwardStepViscous | mu 5e-3: viscous U and e corrections, sigmaDotU |
 | obliqueShock (to t = 0.5) | oblique shock reflection |
 | forwardStepKOmegaSST, -KEpsilon, -SpalartAllmaras, -KEqn | turbulent forwardStep (mu 5e-4, no-slip step with wall functions and compressible::alphatWallFunction): RAS k-omega SST, k-epsilon, Spalart-Allmaras with nutUSpaldingWallFunction, LES kEqn |
+| LadenburgJet60psi (to t = 2e-5) | the tutorial from its converged 0 directory: axisymmetric wedge mesh, Sutherland viscosity, `waveTransmissive` outlet, `totalPressure` and `totalTemperature` freestream |
+| LadenburgJetLTS (200 steps) | the same with local time stepping: `localEuler`, smoothed rDeltaT (also compared) and the `waveTransmissive` outlet on its per-cell time step |
+| forwardStepRarefied | viscous forwardStep with the step a `maxwellSlipU` (thermal creep and curvature) and `smoluchowskiJumpT` wall |
+| forwardStepLTS (60 steps) | viscous forwardStep with local time stepping, JANAF thermodynamics (both coefficient ranges) and Sutherland viscosity; also compares rDeltaT |
 | forwardStepFvOptions | k-omega SST with fvOptions sources for U, e and k (only k's applied) and an MRFProperties file (not read) |
 
 forwardStep is chaotic over long times (OpenFOAM's own round-off grows to

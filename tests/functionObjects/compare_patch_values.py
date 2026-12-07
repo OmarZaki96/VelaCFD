@@ -25,7 +25,8 @@ def patch_values(path, patch):
     rest = body[v.end():]
     if v.group(1) == "uniform":
         return [float(rest[: rest.index(";")])]
-    rest = rest[rest.index(">") + 1:]
+    if rest.startswith("List<"):  # else an empty list: "nonuniform 0()"
+        rest = rest[rest.index(">") + 1:]
     n = int(re.match(r"\s*(\d+)", rest).group(1))
     vals = [float(x) for x in rest[rest.index("(") + 1:].split(")")[0].split()[:n]]
     if len(vals) != n:
@@ -45,6 +46,9 @@ def main():
         if len(A) != len(B):
             print(f"  {field} on {patch}: {len(A)} values against {len(B)}")
             ok = False
+            continue
+        if not B:
+            print(f"  {field} on {patch}: no faces (both)")
             continue
         ref = max(abs(x) for x in B)
         diff = max(abs(x - y) for x, y in zip(A, B))

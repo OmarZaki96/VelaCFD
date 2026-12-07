@@ -12,6 +12,8 @@
 #   - forwardStep with a viscosity (mu 5e-3), which adds the implicit
 #     viscous and conductive corrections of U and e;
 #   - obliqueShock;
+#   - LadenburgJet60psi (axisymmetric wedge mesh, Sutherland viscosity,
+#     waveTransmissive, totalPressure and totalTemperature conditions);
 #   - turbulent forwardStep variants (RAS kOmegaSST, kEpsilon,
 #     SpalartAllmaras, LES kEqn) and one with fvOptions and MRFProperties
 #     (which rhoCentralFoam applies only to the model equations / ignores).
@@ -96,12 +98,84 @@ done
 cases+=("forwardStepViscous 0.05 U p T rho")
 control[forwardStepViscous]="1.001 mu"
 
+# Rarefied-gas walls: the viscous forwardStep with the step a
+# maxwellSlipU wall (thermal creep and curvature terms on) and a
+# smoluchowskiJumpT temperature jump (Pr from the transport entry).
+c="$WORK/forwardStepRarefied"
+newCase "$WORK/forwardStepViscous" "$c"
+fd -entry boundaryField/obstacle -set "{ type maxwellSlipU; accommodationCoeff 0.85; Uwall uniform (0 0 0); \
+thermalCreep on; curvature on; value uniform (0 0 0); }" "$c/0/U"
+fd -entry boundaryField/obstacle -set "{ type smoluchowskiJumpT; accommodationCoeff 0.85; Twall uniform 1.1; \
+gamma 1.4; value uniform 1; }" "$c/0/T"
+cases+=("forwardStepRarefied 0.05 U p T rho")
+control[forwardStepRarefied]="1.001 mu"
+
+# Local time stepping (ddt localEuler: rDeltaT from the central-scheme
+# wave speeds, maxCo, maxDeltaT and rDeltaTSmoothingCoeff) with JANAF
+# thermodynamics (constant low-temperature Cp, so that the sensible
+# enthalpy's reference value at Tstd = 298.15 K stays small in this
+# nondimensional case; high-temperature coefficients that add
+# 0.1 (T - Tcommon)^2 to Cp/R, continuous in Cp and h at Tcommon)
+# and Sutherland viscosity: the viscous forwardStep, 60 pseudo-time steps
+# (round-off differences grow quickly after that: 1e-11 at step 20, 1e-10
+# at 60, 1e-5 at 200).
+c="$WORK/forwardStepLTS"
+newCase "$WORK/forwardStepViscous" "$c"
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 60 "$c/system/controlDict"
+fd -entry writeInterval -set 60 "$c/system/controlDict"
+fd -entry maxCo -set 0.5 "$c/system/controlDict"
+fd -entry rDeltaTSmoothingCoeff -set 0.1 "$c/system/controlDict"
+fd -entry thermoType/thermo -set janaf "$c/constant/thermophysicalProperties"
+# (OpenFOAM's psiThermo has janaf only with sutherland transport.)
+fd -entry thermoType/transport -set sutherland "$c/constant/thermophysicalProperties"
+fd -entry mixture/transport -set "{ As 0.01; Ts 1; }" "$c/constant/thermophysicalProperties"
+fd -entry mixture/thermodynamics -set "{ Tlow 0.5; Thigh 5; Tcommon 1.5; \
+highCpCoeffs (3.625 -0.3 0.1 0 0 -1.0125 3); lowCpCoeffs (3.4 0 0 0 0 -0.9 3); }" \
+    "$c/constant/thermophysicalProperties"
+cases+=("forwardStepLTS 60 U p T rho rDeltaT")
+control[forwardStepLTS]="1.001 As"
+
 c="$WORK/obliqueShock"
 newCase "$TUT/obliqueShock" "$c"
 fd -entry endTime -set 0.5 "$c/system/controlDict"
 fd -entry writeInterval -set 0.5 "$c/system/controlDict"
 cases+=("obliqueShock 0.5 U p T rho")
 control[obliqueShock]="1.001 Cp"
+
+# LadenburgJet60psi: an axisymmetric (wedge) under-expanded jet started
+# from the tutorial's converged 0 directory (not 0.orig), with Sutherland
+# viscosity, waveTransmissive pressure at the outlet and totalPressure /
+# totalTemperature at the freestream boundary, to the tutorial's end time
+# (about 7600 steps). The tutorial's transport Pr is removed: OpenFOAM's
+# sutherland transport does not read it, which -strict reports.
+c="$WORK/LadenburgJet60psi"
+rm -rf "$c"
+cp -r "$TUT/LadenburgJet60psi" "$c"
+chmod -R u+w "$c"
+rm -rf "$c/0.orig" "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+fd -entry writePrecision -set 12 "$c/system/controlDict"
+fd -entry writeFormat -set ascii "$c/system/controlDict"
+fd -entry mixture/transport/Pr -remove "$c/constant/thermophysicalProperties"
+for k in U e; do
+    fd -entry "solvers/$k" -set "{ solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; maxIter 5000; }" \
+        "$c/system/fvSolution"
+done
+cases+=("LadenburgJet60psi 2e-05 U p T rho")
+control[LadenburgJet60psi]="1.001 Cp"
+# The same with local time stepping (the waveTransmissive outlet then takes
+# its time step from rDeltaT of its cells), 200 pseudo-time steps.
+c="$WORK/LadenburgJetLTS"
+rm -rf "$c" && cp -r "$WORK/LadenburgJet60psi" "$c"
+fd -entry ddtSchemes/default -set localEuler "$c/system/fvSchemes"
+fd -entry deltaT -set 1 "$c/system/controlDict"
+fd -entry endTime -set 200 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 200 "$c/system/controlDict"
+fd -entry rDeltaTSmoothingCoeff -set 0.1 "$c/system/controlDict"
+cases+=("LadenburgJetLTS 200 U p T rho rDeltaT")
+control[LadenburgJetLTS]="1.001 Cp"
 
 # Turbulent forwardStep: mu 5e-4, the step a no-slip wall with wall
 # functions (compressible::alphatWallFunction), k and omega/epsilon/nuTilda
