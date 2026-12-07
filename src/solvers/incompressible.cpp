@@ -997,7 +997,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             Vec3* hbb = HbyA.boundary().data();
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tensorDotV1912(ti[c], ph[c], aliased && c % 2 == 1); });
             parallel_for(
-                nb, VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+                nb,
+                VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
         } else {
             parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
             HbyA.correctBoundaryConditions();
@@ -1084,6 +1085,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         }
         const scalar* fm = fixMask.data();
         const scalar* gmask = ddtCorrGhostMask();
+        const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)
         const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
@@ -1096,7 +1098,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 const Vec3 Sf = v.m.Sf[f];
                 // Coupling coefficient from the old-time flux mismatch.
                 const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
-                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                scalar coeff =
+                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
                 if (f >= v.m.nInternalFaces)
                     coeff *= fm[f - v.m.nInternalFaces];
                 else if (gmask && f >= nPolyIn)
@@ -1194,8 +1197,9 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
         if (!mp || mp->type() != "fixedFluxPressure") continue;
         if (o.trTU)
-            io::refuse("0/" + pName, "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
-                                     "set its gradient (no constrainPressure)");
+            io::refuse("0/" + pName,
+                       "fixedFluxPressure with pressure-implicit porosity: porousSimpleFoam does not "
+                       "set its gradient (no constrainPressure)");
         anyFixedFlux = true;  // the same on every processor (the patch list is)
         if (mp->size() == 0) continue;
         const label s0 = mp->start(), b0 = mp->boundaryStart();

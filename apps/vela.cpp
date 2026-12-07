@@ -30,6 +30,7 @@
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/solid_displacement.hpp"
+#include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
@@ -68,7 +69,9 @@ enum class Kind {
     inter,
     rhoCentral,
     sonic,
+    sonicLiquid,
     rhoPorousSimple,
+    rhoPimpleAdiabatic,
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
@@ -144,7 +147,11 @@ const std::vector<Application> applications = {
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
+    {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
+     "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
+    {"sonicLiquidFoam", Kind::sonicLiquid,
+     "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
@@ -305,6 +312,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
+            case Kind::sonicLiquid:
+                return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
+            case Kind::rhoPimpleAdiabatic:
+                return apps::runSolver<solvers::RhoPimpleAdiabaticSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
             case Kind::chtSimple:
