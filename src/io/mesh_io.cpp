@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <limits>
 #include <sstream>
+#include <type_traits>
 
 #include "vela/io/lexer.hpp"
 #include "vela/io/parser.hpp"
@@ -74,12 +75,17 @@ std::vector<Zone> readZones(const std::string& path, const char* labelsKey) {
         Zone z;
         z.name = name;
         z.type = d.getOrDefault<std::string>("type", "");
-        if (d.found(labelsKey)) {
+        // An empty list is written "0" in binary files.
+        auto emptyList = [](const Dictionary& dd, const char* k) {
+            const TokenList& ts = dd.lookupStream(k);
+            return ts.size() == 1 && ts[0].isLabel() && ts[0].labelValue == 0;
+        };
+        if (d.found(labelsKey) && !emptyList(d, labelsKey)) {
             std::vector<std::int64_t> raw;
             raw = d.get<std::vector<std::int64_t>>(labelsKey);
             z.labels = toLabels(raw, lx);
         }
-        if (d.found("flipMap")) {
+        if (d.found("flipMap") && !emptyList(d, "flipMap")) {
             std::vector<std::int64_t> flips = d.get<std::vector<std::int64_t>>("flipMap");
             z.flipMap.assign(flips.begin(), flips.end());
         }
@@ -145,6 +151,18 @@ void readMapping(const Dictionary& d, label nFaces, PatchMapping& m) {
 std::vector<label> readSetLabels(const std::string& path) {
     FileHeader h;
     Lexer lx = openListFile(path, h);
+    if (lx.format().binary) {
+        // OpenFOAM writes set labels as text even when the header says
+        // binary: try text first (raw label bytes are not valid text).
+        Lexer text = lx;
+        StreamFormat f = lx.format();
+        f.binary = false;
+        text.setFormat(f);
+        try {
+            return toLabels(text.readLabelList(), text);
+        } catch (const ParseError&) {
+        }
+    }
     return toLabels(lx.readLabelList(), lx);
 }
 
@@ -317,7 +335,6 @@ std::string meshNote(const PolyMesh& m) {
            "  nFaces:" + std::to_string(m.nFaces()) + "  nInternalFaces:" + std::to_string(m.nInternalFaces());
 }
 
-
 }  // namespace
 
 void writePoints(const std::vector<Vec3>& points, const std::string& dir, const std::string& location,
@@ -339,11 +356,11 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
     writeFileContents((fs::path(dir) / "points").string(), s, opts.compress);
 }
 
-void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras) {
+void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOptions& opts, const MeshExtras* extras,
+                   const std::string& loc) {
     const fs::path base(dir);
     std::error_code ec;
     fs::create_directories(base, ec);
-    const std::string loc = "constant/polyMesh";
     const std::string note = meshNote(mesh);
 
     writePoints(mesh.points, dir, loc, opts);
@@ -449,43 +466,91 @@ void writePolyMesh(const PolyMesh& mesh, const std::string& dir, const WriteOpti
     }
     if (extras) {
         if (!extras->cellZones.empty())
-            writeZones(extras->cellZones, (base / "cellZones").string(), "regIOobject", "cellLabels", opts);
+            writeZones(extras->cellZones, (base / "cellZones").string(), "regIOobject", "cellLabels", opts, loc);
         if (!extras->faceZones.empty())
-            writeZones(extras->faceZones, (base / "faceZones").string(), "regIOobject", "faceLabels", opts);
+            writeZones(extras->faceZones, (base / "faceZones").string(), "regIOobject", "faceLabels", opts, loc);
         if (!extras->pointZones.empty())
-            writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts);
+            writeZones(extras->pointZones, (base / "pointZones").string(), "regIOobject", "pointLabels", opts, loc);
+    }
+}
+
+// A zone entry's list the way OpenFOAM writes it: "0()" (ASCII) or "0"
+// (binary) when empty, otherwise "List<T> " and the list: N(a b) for up to
+// 10 values, N{v} when all values are equal (ASCII), else one value per
+// line (ASCII) or the raw bytes (binary).
+template <class T, class Put>
+void appendZoneList(std::string& s, const char* type, const std::vector<T>& v, const WriteOptions& opts, Put put) {
+    const std::size_t n = v.size();
+    if (n == 0) {
+        s += opts.binary ? "0" : "0()";
+        return;
+    }
+    s += std::string("List<") + type + "> ";
+    if (opts.binary) {
+        s += "\n" + std::to_string(n) + "\n(";
+        for (const T& x : v) {
+            if constexpr (std::is_same_v<T, bool>) {
+                s += static_cast<char>(x ? 1 : 0);
+            } else {
+                const std::int32_t l = static_cast<std::int32_t>(x);
+                s.append(reinterpret_cast<const char*>(&l), sizeof l);
+            }
+        }
+        s += ")";
+        return;
+    }
+    const bool uniform = n > 1 && std::all_of(v.begin(), v.end(), [&](const T& x) { return x == v[0]; });
+    if (uniform) {
+        s += std::to_string(n) + "{";
+        put(s, v[0]);
+        s += "}";
+    } else if (n <= 10) {
+        s += std::to_string(n) + "(";
+        for (std::size_t i = 0; i < n; ++i) {
+            if (i) s += ' ';
+            put(s, v[i]);
+        }
+        s += ")";
+    } else {
+        s += "\n" + std::to_string(n) + "\n(\n";
+        for (const T& x : v) {
+            put(s, x);
+            s += '\n';
+        }
+        s += ")\n";
     }
 }
 
 void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
-                const WriteOptions& opts) {
-    std::string s = fileHeader(className, "constant/polyMesh", fs::path(path).filename().string(), opts);
-    s += std::to_string(zones.size()) + "\n(\n";
-    for (const auto& z : zones) {
-        s += z.name + "\n{\n    type " + z.type + ";\n    " + labelsKey + " List<label> ";
-        std::string list;
-        appendLabelList(list, z.labels.data(), z.labels.size(), opts);
-        if (!list.empty() && list.back() == '\n') list.pop_back();
-        s += list + ";\n";
-        if (!z.flipMap.empty()) {
-            s += "    flipMap List<bool> " + std::to_string(z.flipMap.size());
-            if (opts.binary) {
-                s += "\n(";
-                for (bool b : z.flipMap) s += static_cast<char>(b ? 1 : 0);
-                s += ")";
-            } else {
-                s += "(";
-                for (std::size_t i = 0; i < z.flipMap.size(); ++i) {
-                    if (i) s += ' ';
-                    s += z.flipMap[i] ? '1' : '0';
-                }
-                s += ")";
-            }
+                const WriteOptions& opts, const std::string& location) {
+    std::string s = fileHeader(className, location, fs::path(path).filename().string(), opts);
+    auto putLabel = [](std::string& o, label l) { o += std::to_string(l); };
+    auto putBool = [](std::string& o, bool b) { o += b ? '1' : '0'; };
+    auto key = [](std::string k) {
+        k.resize(std::max<std::size_t>(k.size() + 1, 16), ' ');
+        return k;
+    };
+    if (zones.empty()) {
+        s += "0()";
+    } else {
+        s += std::to_string(zones.size()) + "\n(\n";
+        for (std::size_t i = 0; i < zones.size(); ++i) {
+            const Zone& z = zones[i];
+            if (i) s += "\n";
+            s += z.name + "\n{\n    type " + z.type + ";\n" + key(labelsKey);
+            appendZoneList(s, "label", z.labels, opts, putLabel);
             s += ";\n";
+            if (z.type == "faceZone") {
+                std::vector<bool> flip = z.flipMap;
+                flip.resize(z.labels.size(), false);
+                s += key("flipMap");
+                appendZoneList(s, "bool", flip, opts, putBool);
+                s += ";\n";
+            }
+            s += "}\n";
         }
-        s += "}\n";
+        s += ")";
     }
-    s += ")\n";
     s += fileFooter();
     writeFileContents(path, s, opts.compress);
 }

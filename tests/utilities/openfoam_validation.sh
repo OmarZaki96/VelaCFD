@@ -52,6 +52,12 @@
 #                 (labels, face flips) after every action and source kind
 #                 on pitzDaily (two dictionaries) and the topoSetDicts of
 #                 12 tutorials
+#   createPatch   `vela createPatch` against createPatch: the whole written
+#                 polyMesh (points, faces, owner, neighbour, boundary,
+#                 zones) for patches and face sets on pitzDaily (with and
+#                 without -overwrite), every patch type's boundary entry, a
+#                 reordered cyclic pair and the createPatchDicts of 11
+#                 tutorials
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
@@ -59,7 +65,8 @@
 # mapped by VelaCFD with mapNearest against interpolate by OpenFOAM, and
 # checkMesh of pitzDaily scaled by 1.001 for VelaCFD, and foamToVTK of the
 # cavity without point data for VelaCFD, and topoSet of pitzDaily with
-# 0.1 changed to 0.099 in VelaCFD's dictionary.
+# 0.1 changed to 0.099 in VelaCFD's dictionary, and createPatch of pitzDaily
+# with VelaCFD's first new patch renamed.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -910,6 +917,179 @@ addLayersToFaceZone|mesh/snappyHexMesh/addLayersToFaceZone|topoSetDict
 porousBlockage|incompressible/pisoFoam/laminar/porousBlockage|topoSetDict
 TJunctionFan|incompressible/pimpleFoam/RAS/TJunctionFan|topoSetDict
 oscillatingInletACMI2D|incompressible/pimpleFoam/RAS/oscillatingInletACMI2D|topoSetDict
+CASES
+fi
+
+# Runs both createPatch on copies <name>.of / <name>.vela of <dir> and
+# compares the polyMesh they write (in <out>, relative to the case).
+# expect = fail renames the first patch the VelaCFD dictionary creates.
+patch_pair() {  # name dir expect out [createPatch arguments...]
+    local name=$1 dir=$2 expect=$3 out=$4
+    shift 4
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i '0,/name \+[A-Za-z]\+;/s/name \+\([A-Za-z]\+\);/name \1X;/' \
+        "$WORK/$name.vela/system/createPatchDict"
+    (cd "$WORK/$name.of" && createPatch "$@" >log.createPatch 2>&1) || {
+        echo "FAIL $name: OpenFOAM createPatch failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" createPatch "$@" >log.createPatch 2>&1) || {
+        echo "FAIL $name: vela createPatch failed:"; tail -3 "$WORK/$name.vela/log.createPatch"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_create_patch.py" "$WORK/$name.of/$out" "$WORK/$name.vela/$out") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(sed -n '/^[0-9]/{p;q}' "$WORK/$name.of/$out/boundary") patches)"
+        else
+            echo "$res" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected createPatch; then
+    S=$WORK/patch-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # pitzDaily: patches merged into a new wall patch, a face set (from
+    # topoSet) into a new patch, emptied patches removed.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$S/pitzDaily"
+    prepare "$S/pitzDaily"
+    cat >"$S/pitzDaily/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name fs; type faceSet; action new; source boxToFace; box (0.1 -1 -1) (0.2 1 1); }
+    { name fs; type faceSet; action subset; source patchToFace; patch frontAndBack; }
+);
+DICT
+    cat >"$S/pitzDaily/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name walls; patchInfo { type wall; } constructFrom patches; patches (upperWall "lower.*"); }
+    { name mid; patchInfo { type patch; } constructFrom set; set fs; }
+);
+DICT
+    (cd "$S/pitzDaily" && topoSet >log.topoSet 2>&1)
+    patch_pair createPatch_pitzDaily "$S/pitzDaily" pass constant/polyMesh -overwrite
+    patch_pair createPatch_control "$S/pitzDaily" fail constant/polyMesh -overwrite
+    patch_pair createPatch_pitzDailyTime "$S/pitzDaily" pass 1/polyMesh
+
+    # Patch types: the boundary entries each type writes back.
+    mkdir -p "$S/types/system" "$S/types/constant"
+    cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$S/types/system/"
+    cat >"$S/types/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (3 3 3) simpleGrading (1 1 1));
+boundary
+(
+    x0 { type patch; faces ((0 4 7 3)); }
+    x1 { type patch; faces ((1 2 6 5)); }
+    y0 { type patch; faces ((0 1 5 4)); }
+    y1 { type patch; faces ((3 7 6 2)); }
+    z0 { type patch; faces ((0 3 2 1)); }
+    z1 { type patch; faces ((4 5 6 7)); }
+);
+DICT
+    (cd "$S/types" && blockMesh >log.blockMesh 2>&1)
+    cp -r "$S/types" "$S/types2"
+    cat >"$S/types/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name A; patchInfo { type patch; junk 1; physicalType foo; transform rotational; inGroups (g1 g2); } constructFrom patches; patches (x0); }
+    { name B; patchInfo { type wall; junk 1; inGroups (g1); } constructFrom patches; patches (y0); }
+    { name C; patchInfo { type cyclicAMI; neighbourPatch D; transform noOrdering; junk 2; } constructFrom patches; patches (x1); }
+    { name D; patchInfo { type cyclicAMI; neighbourPatch C; transform noOrdering; matchTolerance 0.001; } constructFrom patches; patches (y1); }
+    { name E; patchInfo { type overset; junk 1; } constructFrom patches; patches (z0); }
+    { name z1; patchInfo { type wall; } constructFrom patches; patches (); }
+);
+DICT
+    cat >"$S/types2/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name A; patchInfo { type cyclicAMI; neighbourPatch B; transform rotational; rotationAxis (0 0 1); rotationCentre (0.5 0.5 0); inGroups (g1); lowWeightCorrection 0.2; requireMatch false; method mapNearestAMI; junk 3; } constructFrom patches; patches (x0); }
+    { name B; patchInfo { type cyclicAMI; neighbourPatch A; transform rotational; rotationAxis (0 0 1); rotationCentre (0.5 0.5 0); } constructFrom patches; patches (y0); }
+    { name C; patchInfo { type symmetry; junk 1; } constructFrom patches; patches (x1); }
+    { name D; patchInfo { type mappedPatch; sampleMode nearestCell; samplePatch C; offsetMode uniform; offset (0 0 0); junk 2; } constructFrom patches; patches (y1); }
+    { name E; patchInfo { type symmetryPlane; inGroups (g3); } constructFrom patches; patches (z0); }
+    { name F; patchInfo { type mappedWall; sampleMode nearestPatchFace; sampleRegion r; samplePatch C; } constructFrom patches; patches (z1); }
+);
+DICT
+    patch_pair createPatch_types "$S/types" pass constant/polyMesh -overwrite
+    patch_pair createPatch_types2 "$S/types2" pass constant/polyMesh -overwrite
+
+    # Cyclic pair from two patches of a two-block box whose neighbour half
+    # is in another order and starts its faces at other vertices: the
+    # neighbour faces are reordered and rotated to match the owner half.
+    mkdir -p "$S/cyclic/system" "$S/cyclic/constant"
+    cp "$S/types/system/"{controlDict,fvSchemes,fvSolution} "$S/cyclic/system/"
+    cat >"$S/cyclic/system/blockMeshDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+vertices ((0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)
+          (0 2 0) (1 2 0) (0 2 1) (1 2 1));
+blocks (hex (0 1 2 3 4 5 6 7) (4 3 2) simpleGrading (2 1.5 1)
+        hex (2 9 8 3 6 11 10 7) (2 4 2) simpleGrading (1 0.5 1));
+boundary
+(
+    left { type patch; faces ((0 4 7 3) (3 7 10 8)); }
+    right { type patch; faces ((9 11 6 2) (2 6 5 1)); }
+    walls { type wall; faces ((8 10 11 9) (1 5 4 0) (0 3 2 1) (4 5 6 7) (3 8 9 2) (7 6 11 10)); }
+);
+DICT
+    cat >"$S/cyclic/system/createPatchDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object createPatchDict; }
+pointSync false;
+patches
+(
+    { name cycL; patchInfo { type cyclic; neighbourPatch cycR; } constructFrom patches; patches (left); }
+    { name cycR; patchInfo { type cyclic; neighbourPatch cycL; } constructFrom patches; patches (right); }
+);
+DICT
+    (cd "$S/cyclic" && blockMesh >log.blockMesh 2>&1)
+    python3 - "$S/cyclic/constant/polyMesh/faces" <<'PY'
+import re, sys
+lines = open(sys.argv[1]).read().split("\n")
+idx = [k for k, l in enumerate(lines) if re.match(r"^\d+\(", l)]
+for j, k in enumerate(idx[92:102]):  # patch right: faces 92-101
+    v = re.findall(r"\d+", lines[k][2:])
+    r = j % 3 + 1
+    lines[k] = "4(" + " ".join(v[r:] + v[:r]) + ")"
+open(sys.argv[1], "w").write("\n".join(lines))
+PY
+    patch_pair createPatch_cyclic "$S/cyclic" pass constant/polyMesh -overwrite
+
+    # Tutorial dictionaries, on the mesh the tutorial builds before
+    # createPatch: binary cases, face sets, zones, rotational cyclicSlip,
+    # meshes that are not yet upper-triangular (extrudeMesh).
+    while IFS='|' read -r name tut prep args; do
+        cp -rL "$TUT/$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            if [ -d 0.orig ]; then rm -rf 0 && cp -r 0.orig 0; fi
+            eval "$prep" >log.prep 2>&1
+        ) || { echo "FAIL createPatch_$name: preparing the mesh failed"; fail=1; continue; }
+        # shellcheck disable=SC2086
+        patch_pair "createPatch_$name" "$S/$name" pass constant/polyMesh $args
+    done <<'CASES'
+iobasin|multiphase/interIsoFoam/iobasin|blockMesh|-overwrite
+smallPoolFire2D|combustion/fireFoam/LES/smallPoolFire2D|blockMesh && topoSet|-overwrite
+smallPoolFire3D|combustion/fireFoam/LES/smallPoolFire3D|blockMesh && topoSet|-overwrite
+simpleCar|incompressible/simpleFoam/simpleCar|blockMesh && topoSet|-overwrite
+flameSpreadPanel|combustion/fireFoam/LES/flameSpreadWaterSuppressionPanel|blockMesh && topoSet|-overwrite
+sphereDrop|multiphase/compressibleInterDyMFoam/laminar/sphereDrop|blockMesh && topoSet|-overwrite
+twoPhasePachuka|multiphase/MPPICInterFoam/twoPhasePachuka|m4 system/pachuka.m4 > system/blockMeshDict && blockMesh && topoSet|-overwrite
+ellipsekkLOmega|incompressible/pimpleFoam/RAS/ellipsekkLOmega|blockMesh && transformPoints -scale '(1.6666 1 1)' && mirrorMesh -dict system/mirrorMeshDict.X -overwrite && mirrorMesh -dict system/mirrorMeshDict.Y -overwrite && topoSet|-overwrite
+oscillatingBox|multiphase/potentialFreeSurfaceDyMFoam/oscillatingBox|blockMesh && topoSet && subsetMesh -overwrite c0 -patch floatingObject && topoSet -dict system/topoSetDict-selectBottom|-overwrite
+cylinderMesh|incompressible/overPimpleDyMFoam/cylinder/cylinderMesh|extrudeMesh|-overwrite
+annularCombustor|combustion/XiDyMFoam/annularCombustorTurbine|blockMesh|-dict system/createPatchDict.cyclic -overwrite
 CASES
 fi
 

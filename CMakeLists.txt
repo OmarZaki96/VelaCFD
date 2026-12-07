@@ -203,6 +203,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
   src/utilities/map_fields.cpp
+  src/utilities/create_patch.cpp
   src/utilities/check_mesh.cpp
   src/utilities/foam_to_vtk.cpp
   src/utilities/topo_set.cpp

@@ -13,7 +13,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela checkMesh` | checkMesh | done (default checks) |
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela topoSet` | topoSet | done |
-| createPatch, blockMesh | | planned |
+| `vela createPatch` | createPatch | done |
+| blockMesh | | planned |
 
 ## setFields
 
@@ -347,3 +348,56 @@ compare_topo_set.py): two pitzDaily dictionaries with every action and
 every source kind, the topoSetDicts of 12 tutorials (fire, multi-region,
 overset regionsToCell, baffles, porous zones, binary cases, empty zones)
 and a must-fail control.
+
+## createPatch
+
+```
+vela createPatch [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
+```
+
+Creates patches from the faces of other patches or of face sets, as
+OpenFOAM v1912's createPatch does with system/createPatchDict (or `-dict`,
+or system/<region>/createPatchDict with `-region`). Each entry of `patches`
+gives a `name`, a `patchInfo` dictionary (the patch type and its entries)
+and `constructFrom patches` (with `patches`, names or quoted regular
+expressions) or `constructFrom set` (with `set`, a faceSet in
+constant/polyMesh/sets; every face must be a boundary face).
+
+- A new patch is appended after the existing ones, in dictionary order. A
+  patch that already exists only receives the faces and keeps its type.
+- Faces keep their vertex order; each patch keeps the original order of
+  its faces. The neighbour half of a new cyclic (the one with the higher
+  patch index) is reordered and its faces rotated to match the owner half
+  face by face, using the `transform` of the pair (translational,
+  rotational, or worked out from the geometry when unknown).
+- Internal faces are put in upper-triangular order (meshes from
+  extrudeMesh may not be).
+- Patches left without faces are removed.
+- The mesh goes to <start time + deltaT>/polyMesh, or replaces
+  constant/polyMesh with `-overwrite`, which also deletes
+  constant/polyMesh/sets (set labels no longer apply). Empty cellZones,
+  faceZones and pointZones files are written as OpenFOAM does. Fields are
+  not changed.
+- Boundary entries are written the way OpenFOAM's patch classes write
+  them: groups of the type added to `inGroups`, the cyclic and cyclicAMI
+  defaults (`matchTolerance 0.0001`, `transform unknown`), `sampleRegion`
+  defaulting to region0 for mapped patches, and entries a known type does
+  not use dropped. Types createPatch does not load (overset, ...) keep every
+  entry of `patchInfo`.
+- `pointSync` is read but points are not moved (they match on the
+  tutorial meshes).
+
+Not supported yet (stop with `unsupported`): `rotationAngle` on cyclicAMI
+patches (OpenFOAM v1912 does not write it back consistently) and
+`-parallel`.
+
+### Validation
+
+The `createPatch` section of `tests/utilities/openfoam_validation.sh`
+compares the whole polyMesh both tools write (points, faces, owner,
+neighbour, boundary and zone files; compare_create_patch.py): pitzDaily with
+patches merged and a face set moved (with and without `-overwrite`), two
+dictionaries covering the boundary entries of every patch type, a cyclic
+pair whose neighbour faces need reordering and rotating, the
+createPatchDicts of 11 tutorials (binary meshes, zones, rotational
+cyclicSlip, extruded overset meshes) and a must-fail control.
