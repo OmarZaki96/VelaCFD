@@ -32,6 +32,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/set_fields.hpp"
 
 namespace {
 
@@ -165,7 +166,9 @@ void printHelp() {
                  "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
                  "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
               << apps::commonUsage()
-              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n";
+              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
+              << "Utilities (vela <utility> -help for their options):\n"
+              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -198,6 +201,8 @@ std::string applicationOf(const std::string& caseDir) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "setFields")
+        return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
