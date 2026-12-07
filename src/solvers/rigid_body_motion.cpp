@@ -24,6 +24,7 @@
 //   global origin after a translation t, interpolated by the point weight w:
 //   x = slerp(I, Rrel, w) (p0 - w t).
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <filesystem>
 #include <stdexcept>
@@ -431,7 +432,8 @@ RigidBodyMotion::RigidBodyMotion(const io::Dictionary& dict, const io::Dictionar
     const fs::path stateFile = fs::path(cs.dataDir()) / startTime / "uniform" / "rigidBodyMotionState";
     if (fs::exists(stateFile)) {
         const io::Dictionary s = io::readDictionary(stateFile.string(), cs.parseOptions());
-        for (auto [key, v] : {std::pair<const char*, Vn*>{"q", &q_}, {"qDot", &qd_}, {"qDdot", &qdd_}}) {
+        const std::array<std::pair<const char*, Vn*>, 3> entries{{{"q", &q_}, {"qDot", &qd_}, {"qDdot", &qdd_}}};
+        for (const auto& [key, v] : entries) {
             const std::vector<scalar> x = s.get<std::vector<scalar>>(key);
             if (x.size() != n) {
                 throw std::runtime_error(stateFile.string() + ": " + key + " has " + std::to_string(x.size()) +
