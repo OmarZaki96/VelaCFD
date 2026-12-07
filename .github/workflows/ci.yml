@@ -192,6 +192,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingTwoPhaseEuler"
+      - name: Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingMultiphaseEuler"
       - name: Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

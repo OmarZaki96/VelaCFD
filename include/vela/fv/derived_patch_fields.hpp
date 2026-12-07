@@ -48,15 +48,21 @@ private:
 // ghRef) for a given static pressure p (keyword p, uniform or per face),
 // with rho the patch values of the field named by `rho` (default rho) and
 // g, ghRef the solver's gravity.
+//
+// prghTotalPressure (total = true): p_rgh = p0 - 0.5 rho (1 - pos0(phi))
+// |U|^2 - rho (g.Cf - ghRef), keywords p0, U, phi, rho (defaults U, phi,
+// rho).
 class PrghPressurePatchField : public MixedPatchField<scalar> {
 public:
-    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec);
+    PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                           bool total = false);
     bool initialValueFromFile() const override { return true; }
     void updateCoeffs(const PatchUpdateArgs& args) override;
 
 private:
     Array<scalar> p_;
-    std::string rhoName_;
+    std::string rhoName_, UName_, phiName_;
+    bool total_ = false;
 };
 
 // totalTemperature (OpenFOAM totalTemperatureFvPatchScalarField):

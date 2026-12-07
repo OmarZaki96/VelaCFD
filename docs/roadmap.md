@@ -165,8 +165,10 @@ momentum smoother, and the function objects `probes`, `fieldAverage`,
   laminar phases; reactingEulerFoam's blending, momentum, energy and
   pressure algorithm), validated against OpenFOAM on the laminar
   bubbleColumn tutorial. Next: phase turbulence, lift, wall lubrication,
-  turbulent dispersion, MRF and fvOptions in this mode, then
-  `reactingMultiphaseEulerFoam`.
+  turbulent dispersion, MRF and fvOptions in this mode.
+- Done: two-phase `reactingMultiphaseEulerFoam` cases (basicMultiphaseSystem,
+  pure laminar phases), validated against OpenFOAM on the laminar
+  bubbleColumn tutorial. Next: N phases and MRF (mixerVessel2D).
 - Done: laminar `multiphaseEulerFoam` cases (v1912's N-phase
   incompressible Euler-Euler solver: eight drag models and blending,
   virtual mass, surface tension, interface compression, contact angles,

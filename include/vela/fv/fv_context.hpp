@@ -128,6 +128,8 @@ public:
     bool massFlux(const std::string& phiName) const { return massFluxes_.count(phiName) != 0; }
 
     void add(const VolField<scalar>& f);
+    // Registers f under another name (a phase density as thermo:rho.<phase>).
+    void add(const std::string& name, const VolField<scalar>& f) { scalars_[name] = &f; }
     void add(const VolField<Vec3>& f);
     void add(const SurfaceField<scalar>& f);
     void add(const VolField<Tensor>& f);
