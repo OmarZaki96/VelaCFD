@@ -149,12 +149,9 @@ ChemFoamSolver::ChemFoamSolver(const std::string& caseDir, std::ostream& log) : 
     } else {
         for (std::size_t i = 0; i < nSp; ++i)
             if (fr.found(ts.species[i])) Y0[i] = static_cast<scalar>(fr.get<double>(ts.species[i]));
-        scalar invW = 0, mTot = 0;
+        scalar mTot = 0;
         for (scalar y : Y0) mTot += y;
-        for (std::size_t i = 0; i < nSp; ++i) {
-            Y0[i] /= mTot;
-            invW += Y0[i] / W_[i];
-        }
+        for (scalar& y : Y0) y /= mTot;
     }
     const scalar pc = cellValue(*p_);
     h0_ = 0;
