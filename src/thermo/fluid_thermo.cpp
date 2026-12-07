@@ -479,7 +479,9 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
             pc.push_back(Y_.back()->internal().data());
             pb.push_back(Y_.back()->boundary().data());
         }
-        normaliseMassFractions();
+        // Only multiComponentMixture normalises: the premixed mixtures'
+        // b and ft (heheuPsiThermo) are not mass fractions of species.
+        if (settings_.premixed == notPremixed) normaliseMassFractions();
         YcPtr_.assign(pc);
         YbPtr_.assign(pb);
         speciesDev_.assign(settings_.speciesProps);
