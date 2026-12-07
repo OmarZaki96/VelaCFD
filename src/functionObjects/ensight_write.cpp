@@ -12,6 +12,7 @@
 #include <map>
 #include <ostream>
 #include <stdexcept>
+#include <tuple>
 
 #include "cell_shapes.hpp"
 #include "types.hpp"
@@ -81,6 +82,62 @@ private:
     bool binary_;
 };
 
+// Decomposed runs: every processor's lists one after the other, in rank order.
+std::vector<std::vector<label>> gatherLists(const std::vector<std::vector<label>>& local) {
+    std::vector<label> sizes, flat;
+    for (const std::vector<label>& v : local) {
+        sizes.push_back(static_cast<label>(v.size()));
+        flat.insert(flat.end(), v.begin(), v.end());
+    }
+    sizes = parallel::allGathervOf(sizes);
+    flat = parallel::allGathervOf(flat);
+    std::vector<std::vector<label>> all(sizes.size());
+    std::size_t k = 0;
+    for (std::size_t i = 0; i < sizes.size(); ++i) {
+        all[i].assign(flat.begin() + static_cast<std::ptrdiff_t>(k),
+                      flat.begin() + static_cast<std::ptrdiff_t>(k + static_cast<std::size_t>(sizes[i])));
+        k += static_cast<std::size_t>(sizes[i]);
+    }
+    return all;
+}
+
+// Decomposed runs: the processors' points merged as OpenFOAM v1912 writes
+// them: those of processor 0, then those of each next processor that no
+// lower processor has (points on processor patches are matched by their
+// coordinates, which decomposePar copies exactly). Returns the merged points
+// and sets `map` to this processor's local-to-merged numbers. Collective.
+std::vector<Vec3> mergePoints(const std::vector<Vec3>& local, const std::vector<std::uint8_t>& shared,
+                              std::vector<label>& map) {
+    std::vector<int> counts;
+    const std::vector<Vec3> all = parallel::allGathervOf(local, &counts);
+    const std::vector<std::uint8_t> flags = parallel::allGathervOf(shared);
+    using Key = std::tuple<scalar, scalar, scalar>;
+    std::map<Key, label> seen;
+    std::vector<Vec3> merged;
+    std::size_t i = 0;
+    for (int r = 0; r < static_cast<int>(counts.size()); ++r) {
+        for (int k = 0; k < counts[static_cast<std::size_t>(r)]; ++k, ++i) {
+            label g = -1;
+            if (flags[i]) {
+                const Key key{all[i].x, all[i].y, all[i].z};
+                const auto it = seen.find(key);
+                if (it != seen.end()) {
+                    g = it->second;
+                } else {
+                    g = static_cast<label>(merged.size());
+                    seen.emplace(key, g);
+                    merged.push_back(all[i]);
+                }
+            } else {
+                g = static_cast<label>(merged.size());
+                merged.push_back(all[i]);
+            }
+            if (r == parallel::myRank()) map.push_back(g);
+        }
+    }
+    return merged;
+}
+
 const char* cellTypeName(int k) {
     static const char* names[] = {"tetra4", "pyramid5", "penta6", "hexa8"};
     return names[k];
@@ -90,7 +147,6 @@ const char* cellTypeName(int k) {
 
 EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
-    if (parallel::nRanks() > 1) io::refuse("functionObjects", dict.path() + ": ensightWrite in parallel runs");
     for (const char* k : {"selection", "faceZones", "consider"}) {
         if (dict.found(k)) io::refuse("functionObjects", dict.path() + ": ensightWrite " + k);
     }
@@ -175,10 +231,62 @@ EnsightWrite::EnsightWrite(Host& host, std::string name, const io::Dictionary& d
         }
         parts_.push_back(std::move(part));
     }
+
+    points_ = mesh.points;
+    for (PatchPart& part : parts_) {
+        for (label g : part.points) part.coords.push_back(mesh.points[static_cast<std::size_t>(g)]);
+    }
+    if (parallel::nRanks() == 1) return;
+
+    // Decomposed runs: the master writes the merged mesh; elements of each
+    // type in rank order, point numbers merged.
+    std::vector<std::uint8_t> procPoint(mesh.points.size(), 0);
+    for (const Patch& p : mesh.patches) {
+        if (p.type != "processor") continue;
+        for (label f = p.start; f < p.start + p.size; ++f)
+            for (label i = 0; i < mesh.faceSize(f); ++i) procPoint[static_cast<std::size_t>(mesh.face(f)[i])] = 1;
+    }
+    const auto renumber = [](std::vector<std::vector<label>>& lists, const std::vector<label>& map) {
+        for (std::vector<label>& v : lists)
+            for (label& x : v) x = map[static_cast<std::size_t>(x)];
+    };
+    std::vector<label> map;
+    points_ = mergePoints(mesh.points, procPoint, map);
+    for (int b = 0; b < 4; ++b) {
+        renumber(cellPoints_[b], map);
+        cellPoints_[b] = gatherLists(cellPoints_[b]);
+    }
+    // Polyhedra: face counts, then the faces.
+    std::vector<std::vector<label>> counts(1), faces;
+    for (auto& cellFacesList : polyFaces_) {
+        counts[0].push_back(static_cast<label>(cellFacesList.size()));
+        renumber(cellFacesList, map);
+        for (const auto& f : cellFacesList) faces.push_back(f);
+    }
+    counts = gatherLists(counts);
+    faces = gatherLists(faces);
+    polyFaces_.clear();
+    std::size_t k = 0;
+    for (const std::vector<label>& c : counts) {
+        for (label n : c) {
+            polyFaces_.emplace_back(faces.begin() + static_cast<std::ptrdiff_t>(k),
+                                    faces.begin() + static_cast<std::ptrdiff_t>(k + static_cast<std::size_t>(n)));
+            k += static_cast<std::size_t>(n);
+        }
+    }
+    for (PatchPart& part : parts_) {
+        std::vector<std::uint8_t> shared;
+        for (label g : part.points) shared.push_back(procPoint[static_cast<std::size_t>(g)]);
+        std::vector<label> pmap;
+        part.coords = mergePoints(part.coords, shared, pmap);
+        for (int b = 0; b < 3; ++b) {
+            renumber(part.facePoints[b], pmap);
+            part.facePoints[b] = gatherLists(part.facePoints[b]);
+        }
+    }
 }
 
 void EnsightWrite::writeGeometry(const fs::path& file) const {
-    const PolyMesh& mesh = host_.polyMesh();
     EnsightFile os(file, binary_);
     if (binary_) os.str("C Binary");
     os.str("Ensight Geometry File");
@@ -186,16 +294,11 @@ void EnsightWrite::writeGeometry(const fs::path& file) const {
     os.str("node id assign");
     os.str("element id assign");
     int partNo = 1;
-    const auto coordinates = [&](const std::vector<label>* ids) {
+    const auto coordinates = [&](const std::vector<Vec3>& pts) {
         os.str("coordinates");
-        const std::size_t n = ids ? ids->size() : mesh.points.size();
-        os.integer(static_cast<long long>(n));
-        for (int d = 0; d < 3; ++d) {
-            for (std::size_t i = 0; i < n; ++i) {
-                const Vec3& x = mesh.points[ids ? static_cast<std::size_t>((*ids)[i]) : i];
-                os.value(static_cast<double>(d == 0 ? x.x : d == 1 ? x.y : x.z));
-            }
-        }
+        os.integer(static_cast<long long>(pts.size()));
+        for (int d = 0; d < 3; ++d)
+            for (const Vec3& x : pts) os.value(static_cast<double>(d == 0 ? x.x : d == 1 ? x.y : x.z));
     };
     const auto oneBased = [](std::vector<label> v) {
         for (label& x : v) ++x;
@@ -205,16 +308,16 @@ void EnsightWrite::writeGeometry(const fs::path& file) const {
     os.str("part");
     os.integer(partNo++);
     os.str("internalMesh");
-    coordinates(nullptr);
+    coordinates(points_);
     for (int b = 0; b < 4; ++b) {
-        if (cells_[b].empty()) continue;
+        if (cellPoints_[b].empty()) continue;
         os.str(cellTypeName(b));
-        os.integer(static_cast<long long>(cells_[b].size()));
+        os.integer(static_cast<long long>(cellPoints_[b].size()));
         for (const std::vector<label>& v : cellPoints_[b]) os.line(oneBased(v));
     }
-    if (!polyCells_.empty()) {
+    if (!polyFaces_.empty()) {
         os.str("nfaced");
-        os.integer(static_cast<long long>(polyCells_.size()));
+        os.integer(static_cast<long long>(polyFaces_.size()));
         for (const auto& faces : polyFaces_) os.integer(static_cast<long long>(faces.size()));
         for (const auto& faces : polyFaces_)
             for (const auto& f : faces) os.integer(static_cast<long long>(f.size()));
@@ -227,11 +330,11 @@ void EnsightWrite::writeGeometry(const fs::path& file) const {
         os.str("part");
         os.integer(partNo++);
         os.str(part.name);
-        coordinates(&part.points);
+        coordinates(part.coords);
         for (int b = 0; b < 3; ++b) {
-            if (part.faces[b].empty()) continue;
+            if (part.facePoints[b].empty()) continue;
             os.str(faceTypes[b]);
-            os.integer(static_cast<long long>(part.faces[b].size()));
+            os.integer(static_cast<long long>(part.facePoints[b].size()));
             if (b == 2)
                 for (const auto& v : part.facePoints[b]) os.integer(static_cast<long long>(v.size()));
             for (const auto& v : part.facePoints[b]) os.line(oneBased(v));
@@ -247,7 +350,8 @@ void EnsightWrite::write() {
     char idx[32];
     std::snprintf(idx, sizeof(idx), "%0*lld", width_, host_.timeIndex());
     const std::string tdir = idx;
-    fs::create_directories(dir / "data" / tdir);
+    const bool master = parallel::master();
+    if (master) fs::create_directories(dir / "data" / tdir);
 
     // Fields: scalars, then vectors, each sorted by name.
     std::vector<std::string> scalars, vectors;
@@ -273,12 +377,10 @@ void EnsightWrite::write() {
 
     if (geometryDir_.empty()) {
         geometryDir_ = tdir;
-        writeGeometry(dir / "data" / tdir / "geometry");
+        if (master) writeGeometry(dir / "data" / tdir / "geometry");
     }
 
     const auto writeField = [&](const std::string& f, int nc) {
-        EnsightFile os(dir / "data" / tdir / f, binary_);
-        os.str(tdir + "/" + f + (nc == 1 ? " <scalar>" : " <vector>"));
         std::vector<scalar> sc, sb;
         std::vector<Vec3> vc, vb;
         if (nc == 1) {
@@ -293,30 +395,54 @@ void EnsightWrite::write() {
             const Vec3& v = cell ? vc[i] : vb[i];
             return static_cast<double>(d == 0 ? v.x : d == 1 ? v.y : v.z);
         };
+        // Values of each part and element type, component by component,
+        // gathered over the processors in rank order (collective).
+        const auto values = [&](bool cell, const std::vector<label>& ids, label shift, int d) {
+            std::vector<scalar> v;
+            v.reserve(ids.size());
+            for (label i : ids) v.push_back(static_cast<scalar>(comp(cell, static_cast<std::size_t>(shift + i), d)));
+            return parallel::nRanks() > 1 ? parallel::allGatherv(v) : v;
+        };
+        std::vector<std::vector<scalar>> blocks;  // in file order
+        for (int b = 0; b < 5; ++b) {
+            if ((b < 4 ? cellPoints_[b].empty() : polyFaces_.empty())) continue;
+            for (int d = 0; d < nc; ++d) blocks.push_back(values(true, b < 4 ? cells_[b] : polyCells_, 0, d));
+        }
+        for (const PatchPart& part : parts_)
+            for (int b = 0; b < 3; ++b) {
+                if (part.facePoints[b].empty()) continue;
+                for (int d = 0; d < nc; ++d) blocks.push_back(values(false, part.faces[b], part.fvStart, d));
+            }
+        if (!master) return;
+        EnsightFile os(dir / "data" / tdir / f, binary_);
+        os.str(tdir + "/" + f + (nc == 1 ? " <scalar>" : " <vector>"));
+        std::size_t next = 0;
+        const auto put = [&]() {
+            for (int d = 0; d < nc; ++d)
+                for (scalar x : blocks[next++]) os.value(static_cast<double>(x));
+        };
         int partNo = 1;
         os.str("part");
         os.integer(partNo++);
         for (int b = 0; b < 5; ++b) {
-            const std::vector<label>& ids = b < 4 ? cells_[b] : polyCells_;
-            if (ids.empty()) continue;
+            if ((b < 4 ? cellPoints_[b].empty() : polyFaces_.empty())) continue;
             os.str(b < 4 ? cellTypeName(b) : "nfaced");
-            for (int d = 0; d < nc; ++d)
-                for (label c : ids) os.value(comp(true, static_cast<std::size_t>(c), d));
+            put();
         }
         static const char* faceTypes[] = {"tria3", "quad4", "nsided"};
         for (const PatchPart& part : parts_) {
             os.str("part");
             os.integer(partNo++);
             for (int b = 0; b < 3; ++b) {
-                if (part.faces[b].empty()) continue;
+                if (part.facePoints[b].empty()) continue;
                 os.str(faceTypes[b]);
-                for (int d = 0; d < nc; ++d)
-                    for (label k : part.faces[b]) os.value(comp(false, static_cast<std::size_t>(part.fvStart + k), d));
+                put();
             }
         }
     };
     for (const std::string& f : scalars) writeField(f, 1);
     for (const std::string& f : vectors) writeField(f, 3);
+    if (!master) return;
     {
         std::ofstream os(dir / "data" / tdir / "time");
         os << "#  index  time\n" << tdir << " " << host_.timeName() << "\n";

@@ -20,13 +20,20 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/dns.hpp"
+#include "vela/solvers/drift_flux.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
+#include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/solid_displacement.hpp"
+#include "vela/solvers/two_liquid_mixing.hpp"
+#include "vela/solvers/two_phase_euler.hpp"
+#include "vela/solvers/xi.hpp"
+#include "vela/utilities/set_fields.hpp"
 
 namespace {
 
@@ -35,18 +42,32 @@ using namespace vela;
 enum class Kind {
     compressibleInter,
     interPhaseChange,
+    interCondensatingEvaporating,
     multiphaseInter,
+    driftFlux,
+    twoLiquidMixing,
+    twoPhaseEuler,
+    multiphaseEuler,
     simple,
     porousSimple,
+    srfSimple,
+    srfPimple,
+    adjointShape,
     pimple,
+    overPimple,
+    overSimple,
     nonNewtonianIco,
     ico,
     dns,
     rhoSimple,
     rhoPimple,
     reacting,
+    rhoReacting,
+    xi,
     inter,
     rhoCentral,
+    sonic,
+    rhoPorousSimple,
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
@@ -56,7 +77,9 @@ enum class Kind {
     scalarTransport,
     solidDisplacement,
     solidEquilibriumDisplacement,
-    potential
+    potential,
+    laplacian,
+    financial
 };
 
 struct Application {
@@ -68,8 +91,14 @@ struct Application {
 const std::vector<Application> applications = {
     {"simpleFoam", Kind::simple, "steady incompressible, SIMPLE/SIMPLEC"},
     {"porousSimpleFoam", Kind::porousSimple, "steady incompressible, SIMPLE, porosity zones (pressure-explicit)"},
+    {"SRFSimpleFoam", Kind::srfSimple, "steady incompressible, SIMPLE, single rotating frame (Urel)"},
+    {"SRFPimpleFoam", Kind::srfPimple, "transient incompressible, PIMPLE, single rotating frame (Urel)"},
+    {"adjointShapeOptimizationFoam", Kind::adjointShape,
+     "steady incompressible, SIMPLE, adjoint duct shape optimisation (porosity alpha)"},
     {"pimpleFoam", Kind::pimple, "transient incompressible, PIMPLE"},
     {"pisoFoam", Kind::pimple, "transient incompressible, PISO (as pimpleFoam with one outer corrector)"},
+    {"overPimpleDyMFoam", Kind::overPimple, "transient incompressible on moving overset meshes (inverseDistance)"},
+    {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
     {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
@@ -82,17 +111,37 @@ const std::vector<Application> applications = {
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
+    {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
-     "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures; chemistry not yet)"},
+     "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry)"},
+    {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
+    {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
+    {"interCondensatingEvaporatingFoam", Kind::interCondensatingEvaporating,
+     "a liquid and its vapour with temperature-driven condensation and evaporation, VOF with MULES"},
     {"multiphaseInterFoam", Kind::multiphaseInter,
      "N incompressible immiscible fluids, VOF with MULES and pairwise surface tension (laminar, RAS, LES)"},
+    {"driftFluxFoam", Kind::driftFlux,
+     "two incompressible phases as a mixture with drift-flux relative motion (laminar, kEpsilon, buoyantKEpsilon)"},
+    {"twoLiquidMixingFoam", Kind::twoLiquidMixing,
+     "two miscible incompressible liquids, explicit MULES with diffusion (laminar, RAS, LES)"},
+    {"twoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, Euler-Euler with interfacial drag, virtual mass and heat transfer (laminar)"},
+    {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
+     "two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer "
+     "(basicTwoPhaseSystem, pure phases, laminar)"},
+    {"multiphaseEulerFoam", Kind::multiphaseEuler,
+     "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
+    {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
+     "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
+    {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
@@ -120,7 +169,9 @@ void printHelp() {
                  "(ignored, approximated, defaulted, unread); anything that would change the answer stops\n"
                  "the run with an \"unsupported [...]\" error.\n\nOptions:\n"
               << apps::commonUsage()
-              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n";
+              << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
+              << "Utilities (vela <utility> -help for their options):\n"
+              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -153,6 +204,8 @@ std::string applicationOf(const std::string& caseDir) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "setFields")
+        return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -185,8 +238,18 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SimpleSolver>(o, label.c_str());
             case Kind::pimple:
                 return apps::runSolver<solvers::PimpleSolver>(o, label.c_str());
+            case Kind::overPimple:
+                return apps::runSolver<solvers::OversetPimpleSolver>(o, label.c_str());
+            case Kind::overSimple:
+                return apps::runSolver<solvers::OversetSimpleSolver>(o, label.c_str());
             case Kind::porousSimple:
                 return apps::runSolver<solvers::PorousSimpleSolver>(o, label.c_str());
+            case Kind::srfSimple:
+                return apps::runSolver<solvers::SrfSimpleSolver>(o, label.c_str());
+            case Kind::srfPimple:
+                return apps::runSolver<solvers::SrfPimpleSolver>(o, label.c_str());
+            case Kind::adjointShape:
+                return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str());
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::dns:
@@ -199,12 +262,26 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPimpleSolver>(o, label.c_str());
             case Kind::reacting:
                 return apps::runSolver<solvers::ReactingSolver>(o, label.c_str());
+            case Kind::rhoReacting:
+                return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
+            case Kind::xi:
+                return apps::runSolver<solvers::XiSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::interPhaseChange:
                 return apps::runSolver<solvers::InterPhaseChangeSolver>(o, label.c_str());
+            case Kind::interCondensatingEvaporating:
+                return apps::runSolver<solvers::InterCondensatingEvaporatingSolver>(o, label.c_str());
             case Kind::multiphaseInter:
                 return apps::runSolver<solvers::MultiphaseInterSolver>(o, label.c_str());
+            case Kind::driftFlux:
+                return apps::runSolver<solvers::DriftFluxSolver>(o, label.c_str());
+            case Kind::twoLiquidMixing:
+                return apps::runSolver<solvers::TwoLiquidMixingSolver>(o, label.c_str());
+            case Kind::twoPhaseEuler:
+                return apps::runSolver<solvers::TwoPhaseEulerSolver>(o, label.c_str());
+            case Kind::multiphaseEuler:
+                return apps::runSolver<solvers::MultiphaseEulerSolver>(o, label.c_str());
             case Kind::compressibleInter:
                 return apps::runSolver<solvers::CompressibleInterSolver>(o, label.c_str());
             case Kind::boussinesqSimple:
@@ -215,6 +292,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BuoyantSimpleSolver>(o, label.c_str());
             case Kind::buoyantPimple:
                 return apps::runSolver<solvers::BuoyantPimpleSolver>(o, label.c_str());
+            case Kind::rhoPorousSimple:
+                return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
+            case Kind::sonic:
+                return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
             case Kind::chtSimple:
@@ -223,6 +304,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::laplacian:
+                return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::financial:
+                return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
             case Kind::solidDisplacement:
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:

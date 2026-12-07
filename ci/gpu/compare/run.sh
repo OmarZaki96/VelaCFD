@@ -2,9 +2,13 @@
 # Runs ON the GPU pod: VelaCFD vs brae on identical cases (prepared by prepare.sh).
 # Expects /tmp/vela-build.tgz (VelaCFD build + cases) and /tmp/brae-bundle.tgz (brae
 # binaries + the CUDA libraries they link). brae is AGPL: it is only built and run.
-# Env: CASE_TIMEOUT (s per run, default 1200), RUN_CODES (default "vela brae"),
+# For the full benchmark, RUN_CODES may also name spuma (needs /tmp/spuma-bundle.tgz
+# from ci/gpu/bench/build-spuma.sh; GPL, only built and run) and openfoam (OpenFOAM
+# v2412 from the openfoam.com packages, on all of the pod's CPU cores with MPI).
+# Env: CASE_TIMEOUT (s per run, default 600), RUN_CODES (default "vela brae"),
 # PROFILE_CASES (cases also run with VELA_PROFILE=1), CASE_VARIANTS (copies with a
-# changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars). Results: /tmp/cmp-out/{logs,summary.tsv}.
+# changed GAMG p solver, see below), EXTRA_RUNS (extra VelaCFD runs with env vars;
+# BIN=<ref> runs the build of an alternative commit instead). Results: /tmp/cmp-out/{logs,summary.tsv}.
 # If VelaCFD crashes on the 1M canary, a gdb backtrace is saved (logs/vela-crash-gdb.log)
 # and only brae is run.
 set -uo pipefail
@@ -15,7 +19,8 @@ VELA_BIN=/opt/vela/build; VELA_TAG=""; SKIP_VELA=""  # VELA_TAG labels the vela 
 echo "== GPU"; timeout 120 nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv || exit 1
 $SUDO mkdir -p /opt/vela /opt/brae && $SUDO chown "$(id -u)" /opt/vela /opt/brae
 tar -xzf /tmp/vela-build.tgz -C /opt/vela || exit 1
-tar -xzf /tmp/brae-bundle.tgz -C /opt/brae || exit 1
+has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
+if has brae; then tar -xzf /tmp/brae-bundle.tgz -C /opt/brae || exit 1; fi
 echo "== Installing brae's runtime libraries (OpenMPI, SCOTCH)"
 $SUDO apt-get update -qq 2>&1 | grep -vi 'legacy trusted.gpg' | tail -3
 $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
@@ -31,13 +36,26 @@ runOne() {
   local code=$1 name=$2 variant=$3; shift 3
   [ "$code" = vela ] && [ -n "$VELA_TAG" ] && variant="${variant:+$variant-}$VELA_TAG"
   local src=/opt/vela/cases/$name w=/tmp/cmp-run/$name tag="$name.$code${variant:+.$variant}"
-  local log="$OUT/logs/$tag.log" kind; kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
-  local cmd
+  local log="$OUT/logs/$tag.log" kind maxsteps
+  kind=$(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)
+  maxsteps=$(awk -v n="$name" '$1==n{print $3}' /opt/vela/cases/cases.txt)  # stop after N steps (optional)
+  local cmd app
+  case $kind in transient) app=velaPimple ;; rhosimple) app=velaRhoSimple ;; inter) app=velaInter ;; cli) app=vela ;; *) app=velaSimple ;; esac
   case $code in
-    vela) [ "$kind" = transient ] && cmd="$VELA_BIN/velaPimple -case $w" || cmd="$VELA_BIN/velaSimple -case $w" ;;
-    brae) cmd="/opt/brae/bin/brae -case $w" ;;  # run with libcuda preloaded (see below)
+    vela) cmd="$VELA_BIN/$app -case $w" ;;
+    brae) cmd="stdbuf -oL -eL /opt/brae/bin/brae -case $w" ;;  # line-buffered: brae block-buffers a pipe  # run with libcuda preloaded (see below)
+    # SPUMA: the case's own application, with the fixed-size device memory
+    # pool its README asks for on GPUs.
+    spuma) cmd="bash /tmp/spuma-run.sh $w" ;;
+    # OpenFOAM: decomposed over every core (scotch), as a CPU user would run it.
+    openfoam) cmd="bash /tmp/openfoam-run.sh $w" ;;
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
+  if [ "$code" = openfoam ]; then  # decomposition is set-up, not timed
+    (set +u; source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1
+     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod scotch;\n' "$(nproc)" > "$w/system/decomposeParDict"
+     decomposePar -case "$w" > "$OUT/logs/$tag.decomposePar.log" 2>&1)
+  fi
   echo "-- $tag: $* $cmd"
   local base; base=$(nvidia-smi --query-gpu=memory.used --format=csv,noheader,nounits | head -1)
   # One nvidia-smi call per sample (its own -lms loop block-buffers into the file).
@@ -46,9 +64,18 @@ runOne() {
   local t0=$EPOCHREALTIME
   # Both codes flush their log after every iteration, so each line is timestamped as
   # it is printed. stdin is /dev/null so a solver can't read the case list below.
-  env "$@" timeout "${CASE_TIMEOUT:-1200}" $cmd < /dev/null 2>&1 |
-    while IFS= read -r l; do printf '%s %s\n' "$EPOCHREALTIME" "$l"; done > "$log"
+  rm -f /tmp/cmp-stopped; local nsteps=0
+  env "$@" timeout "${CASE_TIMEOUT:-600}" $cmd < /dev/null 2>&1 |
+    while IFS= read -r l; do
+      printf '%s %s\n' "$EPOCHREALTIME" "$l"
+      # With a step cap (adjustable time steps), stop the solver when step N+1 starts. Both codes
+      # print "Time = t" at the start of a step (brae's interFoam prints "  t = ...").
+      if [ -n "$maxsteps" ] && [[ $l =~ ^(Time\ =|\ +t\ =) ]] && [ $((++nsteps)) -eq $((maxsteps + 1)) ]; then
+        touch /tmp/cmp-stopped; pkill -TERM -f -- "-case $w" || true
+      fi
+    done > "$log"
   local rc=${PIPESTATUS[0]}
+  [ -e /tmp/cmp-stopped ] && rc=0
   local t1=$EPOCHREALTIME
   kill $mpid 2>/dev/null; wait $mpid 2>/dev/null
   local peak; peak=$(sort -n "$OUT/logs/$tag.mem" | tail -1)
@@ -59,8 +86,8 @@ t0, t1 = float(t0), float(t1)
 times, res, exe, ncells, err = [], {}, None, "", ""
 for line in open(log, errors="replace"):
     ts, _, text = line.rstrip("\n").partition(" ")
-    if re.match(r"^Time = ", text): times.append(float(ts))
-    m = re.search(r"Solving for (\w+), Initial residual = ([0-9.eE+-]+)", text)
+    if re.match(r"^(Time = |\s+t = )", text): times.append(float(ts))
+    m = re.search(r"Solving for ([\w.]+), Initial residual = ([0-9.eE+-]+)", text)
     if m: res[m.group(1)] = m.group(2)
     m = re.match(r"^ExecutionTime = ([0-9.eE+-]+)", text)
     if m: exe = float(m.group(1))
@@ -73,14 +100,28 @@ status = "ok" if rc == "0" else ("timeout" if rc == "124" else f"exit {rc}")
 row = [name, code, variant, kind, str(len(times)), f"{med:.5f}", f"{t1 - t0:.2f}", f"{startup:.2f}",
        f"{exe:.2f}" if exe is not None else "-", str(int(peak) - int(base)),
        res.get("p", "-"), res.get("Ux", "-"), res.get("Uy", "-"), res.get("k", "-"), res.get("epsilon", "-"),
-       status + (f" ({err})" if err and rc != "0" else "")]
+       status + (f" ({err})" if err and rc != "0" else ""),
+       " ".join(f"{k}={v}" for k, v in res.items()) or "-"]
 print("\t".join(row))
 PY
   tail -n 1 "$OUT/summary.tsv"
 }
 
 command -v python3 >/dev/null || $SUDO apt-get install -y -qq python3 >/dev/null 2>&1
-printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\n' > "$OUT/summary.tsv"
+cat > /tmp/spuma-run.sh <<'SH'
+set +u
+export LD_LIBRARY_PATH=/opt/spuma/nvlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+source /opt/spuma/etc/bashrc > /dev/null 2>&1
+app=$(foamDictionary -entry application -value "$1/system/controlDict")
+exec "$app" -case "$1" -pool fixedSizeMemoryPool -poolSize "${SPUMA_POOL_GB:-40}"
+SH
+cat > /tmp/openfoam-run.sh <<'SH'
+set +u
+source /usr/lib/openfoam/openfoam2412/etc/bashrc > /dev/null 2>&1
+app=$(foamDictionary -entry application -value "$1/system/controlDict")
+exec mpirun --allow-run-as-root --oversubscribe -np "$(nproc)" "$app" -parallel -case "$1"
+SH
+printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\tall_last_initial_residuals\n' > "$OUT/summary.tsv"
 # The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
 # library, and it lacks some symbols brae binds directly (e.g. cuLaunchKernel_ptsz,
 # the per-thread-default-stream variants). VelaCFD is unaffected: its static CUDA
@@ -98,7 +139,7 @@ makeCudaShim() {
   command -v nm >/dev/null || $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends binutils >/dev/null 2>&1
   local lib; lib=$(ldconfig -p | awk '/libcuda\.so\.1 /{print $NF; exit}')
   nm -D --defined-only "$lib" | awk '{print $3}' | sed 's/@.*//' | sort -u > /tmp/cu-have.txt
-  nm -D --undefined-only /opt/brae/bin/brae /opt/brae/bin/brae_pimpleFoam | awk '{print $2}' |
+  nm -D --undefined-only /opt/brae/bin/brae* | awk '{print $2}' |
     sed 's/@.*//' | grep -E '^cu[A-Z]' | sort -u | comm -23 - /tmp/cu-have.txt > /tmp/cu-missing.txt
   echo "libcuda: $lib ($(wc -l < /tmp/cu-have.txt) symbols); missing for brae: $(tr '\n' ' ' < /tmp/cu-missing.txt)"
   [ -s /tmp/cu-missing.txt ] || return 0
@@ -159,8 +200,19 @@ if grep -q '^pitzDailyLaminar_r9 ' /opt/vela/cases/cases.txt; then
     exit 3
   fi
 fi
+if has spuma; then
+  echo "== SPUMA"
+  tar -xzf /tmp/spuma-bundle.tgz -C /opt || exit 1
+  cat /opt/spuma/BUILD_INFO
+fi
+if has openfoam; then
+  echo "== OpenFOAM v2412 (CPU reference, $(nproc) cores)"
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null 2>&1
+  curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | $SUDO bash >/dev/null 2>&1
+  $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openfoam2412-default 2>&1 | tail -1
+  ls /usr/lib/openfoam/openfoam2412/etc/bashrc || { echo "OpenFOAM v2412 install failed; skipping it"; RUN_CODES=${RUN_CODES/openfoam/}; }
+fi
 echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
-has() { case " ${RUN_CODES:-vela brae} " in *" $1 "*) return 0 ;; esac; return 1; }
 # CASE_VARIANTS: "case:variant ..." copies of a case with the GAMG p solver changed
 # (VelaCFD only), run as <case>-<variant>. Variants: mixed (mixedPrecision yes),
 # pre1 (nPreSweeps 1), pcg (PCG preconditioned by GAMG, same tolerance and relTol).
@@ -177,15 +229,20 @@ for cv in ${CASE_VARIANTS:-}; do
     echo "WARNING: could not apply variant $v to $name"; rm -rf "$dst"; continue
   fi
   echo "-- $name-$v p solver:"; perl -0ne 'print $1 if /(\n\s*"?p"?\s*\n\s*\{.*?\n\s*\})/s' "$f"; echo
-  echo "$name-$v $(awk -v n="$name" '$1==n{print $2}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
+  echo "$name-$v $(awk -v n="$name" '$1==n{print $2, $3}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
 done
-while read -r name kind; do
+while read -r name kind _; do
   [ -n "$name" ] || continue
   [ -n "$SKIP_VELA" ] || runOne vela "$name" ""
   case " ${PROFILE_CASES:-} " in *" $name "*) [ -n "$SKIP_VELA" ] || runOne vela "$name" prof1 VELA_PROFILE=1 ;; esac
   case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
+  has spuma && runOne spuma "$name" ""
+  has openfoam && runOne openfoam "$name" ""
   has brae || continue
-  runOne brae "$name" "" $BRAE_ENV
+  [ "$kind" = cli ] && continue   # `vela` CLI cases: no brae equivalent wired up
+  # brae's pimpleFoam sweeps U/k/epsilon Gauss-Seidel on one CPU thread unless told not to.
+  if [ "$kind" = transient ]; then runOne brae "$name" "" $BRAE_ENV BRAE_GS_HOST_SMOOTHER=0
+  else runOne brae "$name" "" $BRAE_ENV; fi
   if [ "$kind" = steady ] && [ "$name" = pitzDailyLaminar_r9 ]; then
     runOne brae "$name" amgfp64 $BRAE_ENV BRAE_AMG_FP32=0
     runOne brae "$name" casePsolver $BRAE_ENV BRAE_PRESSURE_CASE_SOLVER=1
@@ -196,7 +253,23 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
   IFS=";" read -ra extra <<< "$EXTRA_RUNS"
   for e in "${extra[@]}"; do
     read -r xc xv xenv <<< "$e"; [ -n "$xc" ] || continue
-    runOne vela "$xc" "$xv" $xenv
+    # BIN=<ref> picks an alternative build (workflow input vela_alt_refs).
+    bin=/opt/vela/build; envs=()
+    # PSET=key:value adds "key value;" to the p solver entry of a copy of the case.
+    psets=()
+    for kv in $xenv; do case $kv in BIN=*) bin=/opt/vela/build-${kv#BIN=} ;; PSET=*) psets+=("${kv#PSET=}") ;; *) envs+=("$kv") ;; esac; done
+    [ -x "$bin/velaSimple" ] || { echo "WARNING: no build at $bin, skipping $e"; continue; }
+    if [ ${#psets[@]} -gt 0 ]; then
+      src=/opt/vela/cases/$xc; dst=$src-$xv; rm -rf "$dst"; cp -r "$src" "$dst"; f=$dst/system/fvSolution
+      for ps in "${psets[@]}"; do
+        perl -0pi -e "s/(\n\s*\"?p\"?\s*\n\s*\{\s*\n)/\${1}        ${ps%%:*} ${ps#*:};\n/" "$f"
+      done
+      if cmp -s "$src/system/fvSolution" "$f"; then echo "WARNING: PSET not applied to $xc, skipping $e"; rm -rf "$dst"; continue; fi
+      echo "-- $xc-$xv p solver:"; perl -0ne 'print $1 if /(\n\s*"?p"?\s*\n\s*\{.*?\n\s*\})/s' "$f"; echo
+      echo "$xc-$xv $(awk -v n="$xc" '$1==n{print $2, $3}' /opt/vela/cases/cases.txt)" >> /opt/vela/cases/cases.txt
+      xc=$xc-$xv
+    fi
+    VELA_BIN=$bin runOne vela "$xc" "$xv" "${envs[@]}"
   done
 fi
 echo "== Summary"

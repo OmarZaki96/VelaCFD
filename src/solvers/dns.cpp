@@ -9,12 +9,12 @@
 // the spectrum are computed on the host.
 #include "vela/solvers/dns.hpp"
 
-#include <limits>
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <ostream>
 #include <stdexcept>
 
@@ -150,7 +150,7 @@ WaveNumberMesh makeWaveNumbers(const std::vector<Vec3>& points, const std::vecto
 DnsSolver::DnsSolver(const std::string& caseDir, std::ostream& log)
     : IcoSolver(caseDir, log, [] {
           Setup s;
-          s.pressureReference = false;
+          s.noPressureReference = true;
           s.plainPiso = true;
           return s;
       }()) {
@@ -205,7 +205,8 @@ void DnsSolver::advanceForcing() {
         if (sqrK < sqrKupper && sqrK > sqrKlower) {
             ++count;
             const cvec w = weinerProcess();
-            for (int c = 0; c < 3; ++c) uo_[i][c] = double(1.0 - alpha_ * deltaT_) * uo_[i][c] + double(scale_ * sigma_) * w[c];
+            for (int c = 0; c < 3; ++c)
+                uo_[i][c] = double(1.0 - alpha_ * deltaT_) * uo_[i][c] + double(scale_ * sigma_) * w[c];
         }
     }
     log_ << "    Number of forced K = " << count << "\n";

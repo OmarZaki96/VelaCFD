@@ -29,6 +29,16 @@ struct PatchCoupling {
     std::string nonOverlapPatch;     // cyclicACMI: the blockage patch
     std::string periodicPatch;       // cyclicPeriodicAMI: the cyclic that repeats the geometry
     bool AMIRequireMatch{true};
+    scalar matchTolerance{scalar(1e-4)};  // coupledPolyPatch default
+    // cyclicPeriodicAMI: the stored number of periodic transforms (updated
+    // each time the AMI is rebuilt, as OpenFOAM's nTransforms_), the
+    // number of sectors and the iteration limit of the replication.
+    mutable int nTransforms{0};
+    mutable int nTransformsIn{0};
+    mutable std::size_t geometryHash{0};
+    mutable bool hasGeometryHash{false};
+    int nSectors{0};
+    int maxIter{36};
 };
 
 // Sampling settings of a mappedPatch / mappedWall patch (boundary-file
@@ -85,6 +95,10 @@ struct Patch {
 //  - boundary faces follow, grouped by patch, normals pointing outwards.
 // This is the format read from and written to OpenFOAM cases; the GPU solver
 // works on the derived FvMesh.
+// Wall patch types (OpenFOAM's wallPolyPatch and the mapped wall derived
+// from it): wall functions and wall distance apply to both.
+inline bool isWallPatchType(const std::string& type) { return type == "wall" || type == "mappedWall"; }
+
 struct PolyMesh {
     std::vector<Vec3> points;
     std::vector<label> faceOffsets;   // size nFaces()+1

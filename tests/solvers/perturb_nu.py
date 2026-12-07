@@ -9,15 +9,51 @@
 # Handles "nu 1e-05;", "nu [0 2 -1 0 0 0 0] 1e-05;" and "nu nu [..] 1e-05;"
 # in constant/transportProperties or constant/physicalProperties. Cases with
 # a generalised-Newtonian transportModel have no nu: their nu0 is perturbed.
-# scalarTransportFoam cases have no viscosity: their diffusivity DT is.
+# scalarTransportFoam and laplacianFoam cases have no viscosity: their
+# diffusivity DT is (the field 0/DT when the case has one). financialFoam
+# cases: the volatility sigma in constant/financialProperties.
 import math
 import os
 import re
 import sys
 
 
+def scale(text, m, how, name, path):
+    nu = float(m.group(2))
+    new = math.nextafter(nu, math.inf) if how == "ulp" else nu * float(how)
+    text = text[: m.start(2)] + repr(new) + text[m.end(2):]
+    with open(path, "w") as f:
+        f.write(text)
+    print(f"  control: {name} {nu!r} -> {new!r}")
+
+
+def scale_field(path, how):
+    # Every value of the internalField list (or its uniform value).
+    with open(path) as f:
+        text = f.read()
+    m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*\d+\s*\(([^)]*)\)", text)
+    if not m:
+        m = re.search(r"internalField\s+uniform\s+()([-+0-9.eE]+)", text)
+        return scale(text, m, how, "DT (field)", path)
+    vals = [float(x) for x in m.group(1).split()]
+    new = [math.nextafter(x, math.inf) if how == "ulp" else x * float(how) for x in vals]
+    body = "\n" + "\n".join(repr(x) for x in new) + "\n"
+    text = text[: m.start(1)] + body + text[m.end(1):]
+    with open(path, "w") as f:
+        f.write(text)
+    print(f"  control: DT field x {how}")
+
+
 def main():
     case, how = sys.argv[1], sys.argv[2]
+    if os.path.exists(os.path.join(case, "0", "DT")):
+        return scale_field(os.path.join(case, "0", "DT"), how)
+    fin = os.path.join(case, "constant", "financialProperties")
+    if os.path.exists(fin):
+        with open(fin) as f:
+            text = f.read()
+        m = re.search(r"^(\s*sigma\b[^;]*?)([-+0-9.eE]+)(\s*;)", text, re.M)
+        return scale(text, m, how, "sigma", fin)
     for name in ("physicalProperties", "transportProperties"):
         path = os.path.join(case, "constant", name)
         if os.path.exists(path):
@@ -39,12 +75,7 @@ def main():
         name = "DT"
     if not m:
         sys.exit(f"{path}: no nu entry")
-    nu = float(m.group(2))
-    new = math.nextafter(nu, math.inf) if how == "ulp" else nu * float(how)
-    text = text[: m.start(2)] + repr(new) + text[m.end(2):]
-    with open(path, "w") as f:
-        f.write(text)
-    print(f"  control: {name} {nu!r} -> {new!r}")
+    scale(text, m, how, name, path)
 
 
 if __name__ == "__main__":

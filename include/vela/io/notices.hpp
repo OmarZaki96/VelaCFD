@@ -147,6 +147,7 @@ Notices& notices();
 // notices for harmless ones (function objects, libs, ...).
 // movingMesh: the solver moves meshes (a dynamicMotionSolverFvMesh is then
 // checked by the motion itself, vela/fv/mesh_motion.hpp).
-void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false);
+void checkCaseSupport(const std::string& caseDir, const Dictionary& controlDict, bool movingMesh = false,
+                      bool refiningMesh = false);
 
 }  // namespace vela::io

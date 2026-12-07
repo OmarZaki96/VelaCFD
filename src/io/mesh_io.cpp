@@ -99,6 +99,11 @@ void readCoupling(const Dictionary& d, PatchCoupling& c) {
     d.readIfPresent("requireMatch", c.AMIRequireMatch);
     d.readIfPresent("nonOverlapPatch", c.nonOverlapPatch);
     d.readIfPresent("periodicPatch", c.periodicPatch);
+    d.readIfPresent("matchTolerance", c.matchTolerance);
+    label v = 0;
+    if (d.readIfPresent("nTransforms", v)) c.nTransforms = static_cast<int>(v);
+    if (d.readIfPresent("nSectors", v)) c.nSectors = static_cast<int>(v);
+    if (d.readIfPresent("maxIter", v)) c.maxIter = static_cast<int>(v);
 }
 
 // mappedPatchBase::readOffsetMode: an explicit offsetMode, else the entry
@@ -187,10 +192,12 @@ std::vector<PatchInfo> readBoundary(const std::string& dir, std::vector<Patch>* 
         if (patches) {
             Patch p;
             p.name = name;
-            p.type = info.type;
+            // cyclicSlip differs from cyclic only for point motion (slip
+            // of the points); its fields are cyclic (cyclicSlipFvPatch).
+            p.type = info.type == "cyclicSlip" ? "cyclic" : info.type;
             p.size = d.get<label>("nFaces");
             p.start = d.get<label>("startFace");
-            if (info.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
+            if (p.type == "cyclic" || info.type == "cyclicAMI" || info.type == "cyclicACMI" ||
                 info.type == "cyclicPeriodicAMI")
                 readCoupling(d, p.coupling);
             if (info.type == "mappedPatch" || info.type == "mappedWall") readMapping(d, p.size, p.mapping);
