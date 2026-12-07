@@ -185,6 +185,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
+  src/utilities/map_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
