@@ -335,6 +335,19 @@ int selectDevice(int localRank) {
 #endif
 }
 
+std::size_t deviceMemoryBytes() {
+#if defined(VELA_ENABLE_CUDA)
+    std::size_t freeB = 0, total = 0;
+    if (cudaMemGetInfo(&freeB, &total) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return 0;
+    }
+    return total;
+#else
+    return 0;
+#endif
+}
+
 void* allocatePinned(std::size_t bytes) {
     if (bytes == 0) return nullptr;
 #if defined(VELA_ENABLE_CUDA)

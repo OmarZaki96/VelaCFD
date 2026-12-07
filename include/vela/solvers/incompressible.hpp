@@ -159,10 +159,9 @@ public:
     // Runs the time / iteration loop to the end. Returns 0 on success.
     virtual int run() = 0;
 
-    // Public only because they hold extended __device__ lambdas (nvcc
+    // Public only because it holds extended __device__ lambdas (nvcc
     // refuses those in private or protected member functions).
     Array<scalar> ddtCorrBoundaryMask() const;
-    void ensureDdtCorrGhostMask();
     // Runs the controlDict function objects on the fields of each of the
     // given time directories (the first is the start time the solver was
     // built at), as write times, without solving (OpenFOAM's -postProcess).
@@ -373,6 +372,11 @@ protected:
         // transport model are read; U is read only if `readU`.
         bool passive = false;
         bool readU = true;
+        // No pressure field (boundaryFoam): p() is an unwritten zero
+        // placeholder, the rest (transport, turbulence) is read as usual.
+        bool readP = true;
+        // phi is written with U (boundaryFoam's phi is never written).
+        bool writePhi = true;
         // The solved velocity field (SRF solvers: Urel).
         std::string velocityName = "U";
         // The derived solver creates the momentum transport model itself
@@ -470,6 +474,7 @@ protected:
     class SolverServices;
     class FunctionObjectHost;
     Setup setup_;
+    bool hasPressure() const { return !setup_.passive && setup_.readP; }
     bool compressible_ = false;
     std::ostream& log_;
     std::string algorithm_;
@@ -517,6 +522,9 @@ protected:
     // (OpenFOAM's ddtCouplingCoeff), else 1; empty without such ghosts.
     Array<scalar> ddtCorrGhostMask_;
     bool ddtCorrGhostMaskSet_ = false;
+    // ddtCorrGhostMask_ (built on first use), or null without such ghosts.
+    // Coupled faces are FvMesh faces from nPolyInternalFaces on, in ghost order.
+    const scalar* ddtCorrGhostMask();
     label nOldPhi_ = 0;
     Array<scalar> pPrevIter_, pPrevIterBoundary_;
 

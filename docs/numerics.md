@@ -90,7 +90,12 @@ OpenFOAM v1912 unless noted:
 - `surfaceNormalFixedValue`: `refValue` along the face normal, optional
   Function1 `ramp`.
 - `pressureInletOutletVelocity`: zero gradient for outflow, normal-direction
-  value from the flux for inflow (directionMixed).
+  value from the flux for inflow (directionMixed). As in v1912 the first
+  boundary value is the file's `value`, not an evaluation of the condition.
+- `cylindricalInletVelocity`: `axialVelocity`, `radialVelocity` and `rpm`
+  (Function1s of time) about `origin` (or `centre`) and `axis`:
+  `U = (omega a) x d + axialVelocity a + radialVelocity d/|d|`, with `d` the
+  face centre's distance from the axis and `omega = rpm pi/30`.
 - `fluxCorrectedVelocity`: the zero-gradient value with its normal
   component replaced by `phi / |Sf|` (flux named by `phi`).
 - `totalPressure`: `p0 - 0.5|U|^2` on inflow faces, `p0` on outflow faces

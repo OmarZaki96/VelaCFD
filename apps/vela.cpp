@@ -14,6 +14,7 @@
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/basic.hpp"
+#include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/cht_multi_region.hpp"
@@ -32,6 +33,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/set_fields.hpp"
 
 namespace {
@@ -62,6 +64,7 @@ enum class Kind {
     reacting,
     rhoReacting,
     xi,
+    xiDyM,
     inter,
     rhoCentral,
     sonic,
@@ -76,6 +79,7 @@ enum class Kind {
     solidDisplacement,
     solidEquilibriumDisplacement,
     potential,
+    boundary,
     laplacian,
     financial
 };
@@ -108,6 +112,7 @@ const std::vector<Application> applications = {
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
+    {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
@@ -116,6 +121,7 @@ const std::vector<Application> applications = {
      "transient multi-species compressible, PIMPLE (janaf/sutherland mixtures, laminar finite-rate chemistry)"},
     {"rhoReactingFoam", Kind::rhoReacting, "reactingFoam with heRhoThermo and rhoPimpleFoam's pressure corrector"},
     {"XiFoam", Kind::xi, "premixed turbulent combustion, b-Xi flame wrinkling model (heheuPsiThermo)"},
+    {"XiDyMFoam", Kind::xiDyM, "XiFoam on a moving mesh (dynamicMeshDict)"},
     {"interFoam", Kind::inter, "two incompressible immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"interPhaseChangeFoam", Kind::interPhaseChange,
      "two incompressible phases with cavitation (Kunz, Merkle, SchnerrSauer), VOF with MULES"},
@@ -168,7 +174,9 @@ void printHelp() {
               << apps::commonUsage()
               << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
               << "Utilities (vela <utility> -help for their options):\n"
-              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n\n";
+              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
+              << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
+              << "  reconstructPar   join processor directories back into the case\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -203,6 +211,10 @@ std::string applicationOf(const std::string& caseDir) {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "decomposePar")
+        return utilities::runDecomposePar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "reconstructPar")
+        return utilities::runReconstructPar(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -261,6 +273,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoReactingSolver>(o, label.c_str());
             case Kind::xi:
                 return apps::runSolver<solvers::XiSolver>(o, label.c_str());
+            case Kind::xiDyM:
+                return apps::runSolver<solvers::XiDyMSolver>(o, label.c_str());
             case Kind::inter:
                 return apps::runSolver<solvers::InterSolver>(o, label.c_str());
             case Kind::interPhaseChange:
@@ -299,6 +313,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::boundary:
+                return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
             case Kind::financial:

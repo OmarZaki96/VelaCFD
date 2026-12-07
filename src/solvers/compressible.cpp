@@ -1419,6 +1419,8 @@ void CompressibleSolver::correctPressureRho(fv::fvVectorMatrix& UEqn, const Pres
             if (limitPressure()) p.correctBoundaryConditions();
             rhoFromThermo();
         }
+        // XiDyMFoam: rhoUf from the rho of the continuity equation.
+        if (meshMoving()) correctRhoUf();
         updateDpdt();
     } else if (o.consistent) {
         solveContinuity();
@@ -1471,7 +1473,7 @@ void CompressibleSolver::legacyPressureDdt(Array<scalar>& ddtRho, Array<scalar>&
         nc, VELA_LAMBDA(label c) {
             dr[c] = 0;
             D[c] = rDt * ps[c] * m.V[c];
-            S[c] = rDt * ps0[c] * p0[c] * m.V[c];
+            S[c] = rDt * ps0[c] * p0[c] * m.V0[c];
         });
 }
 
@@ -1582,22 +1584,16 @@ void CompressibleSolver::addRhoDdtCorr(const fv::surfaceScalarField& rhorAUf, fv
     if (!mrf_->empty()) ddtCorr = std::make_unique<fv::surfaceScalarField>(ctx, "ddtCorr", scalar(0));
     scalar* ph = ddtCorr ? ddtCorr->values().data() : phiHbyA.values().data();
     const label nInt = mv.nInternalFaces;
-    // fvcDdtPhiCoeff(rhoU0, ...): rhoU0 = rho0*U0 has calculated patches,
-    // which fix the value, so boundary faces get no correction; coupled
-    // faces do, except cyclicAMI ones.
-    ensureDdtCorrGhostMask();
-    const scalar* gmask = ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
+    // No correction on cyclicAMI faces either (ddtCouplingCoeff).
+    const scalar* gmask = ddtCorrGhostMask();
     const label nPolyIn = mesh_->nPolyInternalFaces();
     parallel_for(
         nf, VELA_LAMBDA(label f) {
             if (v.active(f) <= 0) return;
             const Vec3 Sf = mv.Sf[f];
             const scalar phiCorr = p0[f] - dot(Sf, r0f[f]);
-            scalar coeff = scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1));
-            if (f >= nInt)
-                coeff = 0;
-            else if (gmask && f >= nPolyIn)
-                coeff *= gmask[f - nPolyIn];
+            scalar coeff = f < nInt ? scalar(1) - minS(absS(phiCorr) / (absS(p0[f]) + kSmall), scalar(1)) : scalar(0);
+            if (gmask && f < nInt && f >= nPolyIn) coeff *= gmask[f - nPolyIn];
             scalar corr;
             if (cnPhi)
                 corr = coeff * ((a0 * p0[f] + ocf * cnPhi[f]) - dot(Sf, xf[f]));

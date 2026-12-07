@@ -752,6 +752,41 @@ void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
                        omega_->value(ctx_.registry().time()), refValue().data());
 }
 
+// ------------------------------------------------ cylindricalInletVelocity
+namespace {
+void cylindricalInletKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar axial,
+                            scalar radial, scalar omega, Vec3* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const Vec3 r = m.Cf[start + i] - origin;
+            const Vec3 d = r - a * dot(a, r);
+            rv[i] = cross(a * omega, d) + a * axial + (d * radial) / mag(d);
+        });
+}
+}  // namespace
+
+CylindricalInletVelocityPatchField::CylindricalInletVelocityPatchField(const FvContext& ctx, label patchi,
+                                                                       const PatchFieldSpec<Vec3>& spec)
+    : MixedPatchField<Vec3>(ctx, patchi, Kind::fixedValue, needValueOrZero(spec), "cylindricalInletVelocity") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "cylindricalInletVelocity");
+    origin_ = d.found("origin") ? d.get<Vec3>("origin") : d.get<Vec3>("centre");
+    axis_ = d.get<Vec3>("axis");
+    if (mag(axis_) == 0)
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": cylindricalInletVelocity axis is zero");
+    axial_ = Function1<scalar>::New("axialVelocity", d);
+    radial_ = Function1<scalar>::New("radialVelocity", d);
+    rpm_ = Function1<scalar>::New("rpm", d);
+}
+
+void CylindricalInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
+    if (size_ == 0) return;
+    const double t = ctx_.registry().time();
+    const double pi = 3.14159265358979323846;
+    const scalar omega = static_cast<scalar>(rpm_->value(t) * pi / 30);  // rpmToRads
+    cylindricalInletKernel(ctx_.mesh().view(), start_, size_, origin_, axis_ / mag(axis_), axial_->value(t),
+                           radial_->value(t), omega, refValue().data());
+}
+
 // ------------------------------------------------------- uniformFixedValue
 namespace {
 template <class T>

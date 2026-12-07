@@ -21,9 +21,18 @@
 #                 cell centres exactly on the source boundaries, one run
 #                 per source (cellZone from blockMesh; sets and a faceZone
 #                 from OpenFOAM's topoSet)
+#   decompose     `vela decomposePar` against decomposePar: every file of
+#                 processor*/ (meshes, addressing, sets, fields of each
+#                 selected time) and -cellDist output must match
+#                 (tests/utilities/compare_trees.py); simple and
+#                 hierarchical on cavity (solved times with phi), pitzDaily,
+#                 channel395 (cyclics, zones) and a sheared 3D box; then
+#                 `vela reconstructPar` against reconstructPar on the
+#                 OpenFOAM-decomposed cavity
 #
-# Must-fail control: the damBreak tutorial with the region value changed
-# from 1 to 0.999 in the VelaCFD copy must FAIL.
+# Must-fail controls: the damBreak tutorial with the region value changed
+# from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
+# decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -301,6 +310,142 @@ faceZone|zoneToFace|zone fz;
 normal|normalToFace|normal (1 0 0); cos 0.01;
 cellToFaceAll|cellToFace|set c0; option all;
 EOF
+fi
+
+# ---------------------------------------------------------------- decompose
+TREES="$HERE/compare_trees.py"
+decompose_pair() {  # name dir expect [decomposePar args...]
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    [ "$expect" = pass ] || sed -i 's/(2 2 1)/(4 1 1)/' "$WORK/$name.vela/system/decomposeParDict"
+    (cd "$WORK/$name.of" && decomposePar "$@" >log.decomposePar 2>&1) || {
+        echo "FAIL $name: OpenFOAM decomposePar failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" decomposePar "$@" >log.decomposePar 2>&1) || {
+        echo "FAIL $name: vela decomposePar failed:"; tail -3 "$WORK/$name.vela/log.decomposePar"; fail=1; return; }
+    local out ok=1
+    # shellcheck disable=SC2046
+    out=$(python3 "$TREES" "$WORK/$name.of" "$WORK/$name.vela" log.decomposePar $(cd "$dir" && ls)) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then
+            echo "ok   $name ($(find "$WORK/$name.of" -maxdepth 1 -name 'processor*' | wc -l) processors)"
+        else
+            echo "$out" | head -5; echo "FAIL $name"; fail=1
+        fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+reconstruct_pair() {  # name decomposed-dir [reconstructPar args...]
+    local name=$1 dir=$2
+    shift 2
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    mkdir "$WORK/$name.of" "$WORK/$name.vela"
+    (cd "$dir" && for d in system constant processor*; do cp -r "$d" "$WORK/$name.of/"; cp -r "$d" "$WORK/$name.vela/"; done)
+    (cd "$WORK/$name.of" && reconstructPar "$@" >log.reconstructPar 2>&1) || {
+        echo "FAIL $name: OpenFOAM reconstructPar failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" reconstructPar "$@" >log.reconstructPar 2>&1) || {
+        echo "FAIL $name: vela reconstructPar failed:"; tail -3 "$WORK/$name.vela/log.reconstructPar"; fail=1; return; }
+    local out
+    # shellcheck disable=SC2046
+    if out=$(python3 "$TREES" "$WORK/$name.of" "$WORK/$name.vela" log.reconstructPar system constant \
+        $(cd "$dir" && ls -d processor*)); then
+        echo "ok   $name ($(find "$WORK/$name.of" -maxdepth 1 -name '[0-9]*' | wc -l) times)"
+    else
+        echo "$out" | head -5; echo "FAIL $name"; fail=1
+    fi
+}
+write_dpd() {  # file method "nx ny nz"
+    local np
+    np=$(echo "$3" | awk '{print $1*$2*$3}')
+    cat >"$1" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }
+numberOfSubdomains $np;
+method $2;
+coeffs { n ($3); }
+EOF
+}
+
+if selected decompose; then
+    D=$WORK/decompose-cases
+    rm -rf "$D" && mkdir -p "$D"
+    # cavity solved to t = 0.01 (phi, uniform/), sets from topoSet.
+    if [ -d "$TUT/incompressible/icoFoam/cavity/cavity" ]; then
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$D/cavity"
+    else
+        cp -r "$TUT/incompressible/icoFoam/cavity" "$D/cavity"
+    fi
+    prepare "$D/cavity"
+    (
+        cd "$D/cavity"
+        foamDictionary -entry endTime -set 0.01 system/controlDict >/dev/null
+        foamDictionary -entry writeControl -set timeStep system/controlDict >/dev/null
+        foamDictionary -entry writeInterval -set 1 system/controlDict >/dev/null
+        icoFoam >log.icoFoam 2>&1
+        cat >system/topoSetDict <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c1; type cellSet; action new; source boxToCell; box (0.02 0.03 -1) (0.07 0.08 1); }
+    { name f1; type faceSet; action new; source cellToFace; set c1; option all; }
+    { name p1; type pointSet; action new; source cellToPoint; set c1; option all; }
+);
+EOF
+        topoSet >log.topoSet 2>&1
+    )
+    write_dpd "$D/cavity/system/decomposeParDict" simple "2 2 1"
+    decompose_pair decompose_cavity "$D/cavity" pass -time 0:1 -cellDist
+    decompose_pair decompose_cavityControl "$D/cavity" fail -time 0:1
+    reconstruct_pair reconstruct_cavity "$WORK/decompose_cavity.of"
+    reconstruct_pair reconstruct_cavityWithZero "$WORK/decompose_cavity.of" -withZero
+    reconstruct_pair reconstruct_cavityLatest "$WORK/decompose_cavity.of" -latestTime -fields '(U)'
+
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$D/pitzDaily"
+    prepare "$D/pitzDaily"
+    write_dpd "$D/pitzDaily/system/decomposeParDict" hierarchical "2 2 1"
+    decompose_pair decompose_pitzDaily "$D/pitzDaily" pass
+
+    cp -r "$TUT/incompressible/pimpleFoam/LES/channel395" "$D/channel395"
+    prepare "$D/channel395"
+    decompose_pair decompose_channel395 "$D/channel395" pass
+    write_dpd "$D/channel395/system/decomposeParDict" hierarchical "2 2 2"
+    decompose_pair decompose_channel395Hierarchical "$D/channel395" pass
+
+    # Sheared, graded 3D box: no ties between cell centres, so every cell
+    # of v1912's split is reproduced.
+    cp -r "$D/cavity" "$D/box"
+    (
+        cd "$D/box"
+        rm -rf 0.0* constant/polyMesh/sets
+        cat >system/blockMeshDict <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ((0 0 0) (1 0 0.05) (1.07 1 0.05) (0.07 1 0) (0 0 1) (1 0 1.05) (1.07 1 1.05) (0.07 1 1));
+blocks (hex (0 1 2 3 4 5 6 7) (12 10 9) simpleGrading (1 1.5 1));
+boundary
+(
+    movingWall { type wall; faces ((3 7 6 2)); }
+    fixedWalls { type wall; faces ((0 4 7 3) (2 6 5 1) (1 5 4 0)); }
+    frontAndBack { type patch; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF
+        blockMesh >log.blockMesh 2>&1
+        sed -i 's/type *empty;/type zeroGradient;/' 0/p
+        sed -i 's/type *empty;/type fixedValue; value uniform (0 0 0);/' 0/U
+    )
+    for spec in "simple|2 3 4" "simple|4 2 3" "simple|5 1 3" "hierarchical|3 4 2" "hierarchical|5 1 3" "hierarchical|2 3 4"; do
+        n=${spec#*|}
+        write_dpd "$D/box/system/decomposeParDict" "${spec%%|*}" "$n"
+        decompose_pair "decompose_box_${spec%%|*}_${n// /}" "$D/box" pass
+    done
+
+    # Methods VelaCFD does not have must stop with the unsupported exit code.
+    write_dpd "$D/box/system/decomposeParDict" scotch "2 1 1"
+    rc=0
+    (cd "$D/box" && "$BUILD/vela" decomposePar -force >log.scotch 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   decompose_scotchRefused"; else echo "FAIL decompose_scotchRefused (exit $rc)"; fail=1; fi
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

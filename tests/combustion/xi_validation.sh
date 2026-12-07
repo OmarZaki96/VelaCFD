@@ -14,7 +14,18 @@
 #   - moriyoshiHomogeneousModels: that case with SuModel transport and
 #     XiModel algebraic, to 0.5 ms;
 #   - moriyoshiHomogeneousEquilibrium: SuModel equilibrium with a constant
-#     laminar flame speed, to 0.5 ms.
+#     laminar flame speed, to 0.5 ms;
+#   - moriyoshiHomogeneousStretched (XiDyMFoam): the upwind case with its
+#     right plane moved 10 mm in 1 ms (displacementLaplacian), to 0.5 ms;
+#   - moriyoshiHomogeneousTranslating (XiDyMFoam): the upwind case moving as
+#     a solid body (linearMotion), to 0.5 ms;
+#   - annularCombustorTurbine (XiDyMFoam tutorial): inhomogeneous mixture,
+#     LES kEqn, a rotating cellZone behind cyclicAMI, a
+#     cylindricalInletVelocity inlet and waveTransmissive outlet. The mesh
+#     is the tutorial's without snappyHexMesh refinement; the rotor turns at
+#     200 rad/s (the tutorial's 2000 makes v1912 itself fail), the initial U
+#     is a smooth non-uniform field (perturb_u.py) and the scalars are
+#     upwind, so no limiter switches on round-off; 20 steps of 2 us.
 # With the tutorial's limitedLinear ha and hau, the multivariate limiter is
 # set where the enthalpy is uniform by differences of one unit in the last
 # place between neighbouring cells, and it switches between 0 and 1 on
@@ -86,18 +97,19 @@ mvUpwind() {  # case
         -set "Gauss multivariateSelection { fu limitedLinear01 1; ft limitedLinear01 1; b limitedLinear01 1; ha upwind; hau upwind; }" \
         "$1/system/fvSchemes"
 }
-# Reactants' molecular weight *= factor, or the next double above it (ulp).
-perturbW() {  # case factor|ulp
-    python3 - "$1/constant/thermophysicalProperties" "$2" <<'PY'
+# Molecular weight of a mixture component (default: the reactants) *= factor,
+# or the next double above it (ulp).
+perturbW() {  # case factor|ulp [component]
+    python3 - "$1/constant/thermophysicalProperties" "$2" "${3:-reactants}" <<'PY'
 import math, re, sys
-p, how = sys.argv[1], sys.argv[2]
+p, how, comp = sys.argv[1], sys.argv[2], sys.argv[3]
 s = open(p).read()
-i = re.search(r"^reactants\s*\{", s, re.M).end()
+i = re.search(r"^" + comp + r"\s*\{", s, re.M).end()
 m = re.compile(r"(molWeight\s+)([-+0-9.eE]+)").search(s, i)
 old = float(m.group(2))
 new = math.nextafter(old, math.inf) if how == "ulp" else old * float(how)
 open(p, "w").write(s[: m.start(2)] + repr(new) + s[m.end(2):])
-print(f"  control: reactants molWeight {old!r} -> {new!r}")
+print(f"  control: {comp} molWeight {old!r} -> {new!r}")
 PY
 }
 
@@ -137,6 +149,119 @@ fd -entry laminarFlameSpeedCorrelation -set constant "$c/constant/combustionProp
 cases+=("moriyoshiHomogeneousEquilibrium 0.0005 $FIELDS")
 tolerance[moriyoshiHomogeneousEquilibrium]=1e-9
 
+xidym() {  # case
+    fd -entry application -set XiDyMFoam "$1/system/controlDict"
+    fd -entry "divSchemes/div(meshPhi,p)" -add "Gauss linear" "$1/system/fvSchemes"
+    # XiDyMFoam reads g (readGravitationalAcceleration.H) but does not use it.
+    cat > "$1/constant/g" <<'B'
+FoamFile { version 2.0; format ascii; class uniformDimensionedVectorField; object g; }
+dimensions [0 1 -2 0 0 0 0];
+value (0 0 0);
+B
+    fd -entry 'solvers/"(cellDisplacement|pcorr).*"' \
+        -add '{ solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; }' "$1/system/fvSolution"
+}
+c="$WORK/moriyoshiHomogeneousStretched"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+xidym "$c"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolverLibs ("libfvMotionSolvers.so");
+motionSolver displacementLaplacian;
+displacementLaplacianCoeffs { diffusivity uniform; }
+B
+# The moving right plane is a slip wall (a point displacement on a symmetry
+# plane is not allowed); its fields are zero-gradient.
+sed -i "/^ *right$/,/}/s/symmetryPlane/wall/" "$c/system/blockMeshDict"
+for f in "$c"/0/*; do
+    case $(basename "$f") in
+        U) fd -entry boundaryField/right -set '{ type slip; }' "$f" ;;
+        *) fd -entry boundaryField/right -set '{ type zeroGradient; }' "$f" ;;
+    esac
+done
+cat > "$c/0/pointDisplacement" <<'B'
+FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }
+dimensions [0 1 0 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField
+{
+    "(left|top|bottom)" { type symmetryPlane; }
+    right { type uniformFixedValue; uniformValue table ((0 (0 0 0)) (0.001 (0.001 0 0))); value uniform (0 0 0); }
+    frontAndBack { type empty; }
+}
+B
+cases+=("moriyoshiHomogeneousStretched 0.0005 $FIELDS meshPhi rhoUf cellDisplacement")
+# On a moving mesh the two codes part at about 1e-10 from the second step on
+# (the same for a translation at 1 and at 10 m/s; it does not grow with
+# the motion), so these cases are compared at 1e-8.
+tolerance[moriyoshiHomogeneousStretched]=1e-8
+
+c="$WORK/moriyoshiHomogeneousTranslating"
+newCase "$WORK/moriyoshiHomogeneousUpwind" "$c"
+endTime "$c" 0.0005
+xidym "$c"
+cat > "$c/constant/dynamicMeshDict" <<'B'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+motionSolver solidBody;
+solidBodyMotionFunction linearMotion;
+velocity (10 5 0);
+B
+cases+=("moriyoshiHomogeneousTranslating 0.0005 $FIELDS meshPhi rhoUf")
+tolerance[moriyoshiHomogeneousTranslating]=1e-8
+
+# annularCombustorTurbine: the tutorial's mesh steps (Allrun.mesh) at
+# refinement level 0, then its 0.orig with a non-uniform U.
+ATUT="${TUT%/XiFoam/*}/XiDyMFoam/annularCombustorTurbine"
+annularMesh() {  # case (the if/|| caller turns off set -e, hence the && chain)
+    (
+        cd "$1" &&
+        sed -i 's/level (1 1);/level (0 0);/' system/snappyHexMeshDict &&
+        blockMesh > log.blockMesh 2>&1 &&
+        createPatch -dict system/createPatchDict.cyclic -overwrite > log.createPatch.cyclic 2>&1 &&
+        snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 &&
+        rm -rf 0 &&
+        createPatch -dict system/createPatchDict.ami -overwrite > log.createPatch.ami 2>&1 &&
+        transformPoints -scale '(0.01 0.01 0.01)' > log.transformPoints 2>&1 &&
+        mergeOrSplitBaffles -split -overwrite > log.mergeOrSplitBaffles 2>&1 &&
+        cp -r 0.orig 0 &&
+        rm -f 0/pPotential &&
+        python3 "$HERE/perturb_u.py" .
+    )
+}
+declare -A mesher=() component=()
+if [ -d "$ATUT" ]; then
+    c="$WORK/annularCombustorTurbine"
+    rm -rf "$c" && cp -r "$ATUT" "$c" && chmod -R u+w "$c"
+    rm -rf "$c"/0 "$c"/[1-9]* "$c"/log.* "$c"/constant/polyMesh
+    for e in "startFrom startTime" "writeFormat ascii" "writePrecision 17" "adjustTimeStep no" \
+             "deltaT 2e-06" "endTime 4e-05" "writeControl timeStep" "writeInterval 20" \
+             "runTimeModifiable false"; do
+        fd -entry "${e% *}" -set "${e#* }" "$c/system/controlDict"
+    done
+    fd -entry solvers -set '{
+        "(p|Phi|rho|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-12; relTol 0; minIter 1; maxIter 3000; }
+        "(U|b|ft|fu|Su|Xi|ha|hau|k|epsilon)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; minIter 1; }
+    }' "$c/system/fvSolution"
+    for k in 'div(phi,K)' 'div(phi,k)' 'div(phi,epsilon)' 'div(phi,R)' 'div(phiXi,Xi)' 'div(phiXi,Su)' 'div(phiSt,b)'; do
+        fd -entry "divSchemes/$k" -set "Gauss upwind" "$c/system/fvSchemes"
+    done
+    fd -entry 'divSchemes/div(phi,ft_b_ha_hau)' \
+        -set "Gauss multivariateSelection { fu upwind; ft upwind; b upwind; ha upwind; hau upwind; }" \
+        "$c/system/fvSchemes"
+    fd -entry solidBodyCoeffs/rotatingMotionCoeffs/omega -set 200 "$c/constant/dynamicMeshDict"
+    cases+=("annularCombustorTurbine 4e-05 U p T Tu b ft Xi Su St k nut alphat phi rho meshPhi rhoUf")
+    # Xi transport ends a few orders above round-off (PBiCGStab on a
+    # nearly singular Xi system); every other field agrees to about 1e-11.
+    tolerance[annularCombustorTurbine]=1e-8
+    mesher[annularCombustorTurbine]=annularMesh
+    component[annularCombustorTurbine]=oxidant
+else
+    echo "== annularCombustorTurbine tutorial not found ($ATUT); skipped"
+fi
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file
@@ -146,19 +271,24 @@ for entry in "${cases[@]}"; do
     read -r name t fields <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     c="$WORK/$name"
-    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    if [ -n "${mesher[$name]:-}" ]; then
+        "${mesher[$name]}" "$c" || { echo "$name: meshing failed"; exit 1; }
+    else
+        (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    fi
     v="$WORK/${name}_vela"
     rm -rf "$v" "${v}_control"
     cp -r "$c" "$v"
     cp -r "$c" "${v}_control"
-    (cd "$c" && XiFoam > log.XiFoam 2>&1) || { echo "$name: XiFoam failed"; tail "$c/log.XiFoam"; exit 1; }
+    app=$(foamDictionary -entry application -value "$c/system/controlDict")
+    (cd "$c" && $app > log.$app 2>&1) || { echo "$name: $app failed"; tail "$c/log.$app"; exit 1; }
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
-    grep -q "^VelaCFD .* vela (XiFoam)" "$v/log.vela" || { echo "$name: vela did not run XiFoam"; fail=1; }
+    grep -q "^VelaCFD .* vela ($app)" "$v/log.vela" || { echo "$name: vela did not run $app"; fail=1; }
     echo "== $name (t = $t)"
     tol=${tolerance[$name]:-1e-6}
     # shellcheck disable=SC2086
     python3 "$COMPARE" "$v/$t" "$c/$t" "$tol" $fields || fail=1
-    perturbW "${v}_control" 1.001
+    perturbW "${v}_control" 1.001 "${component[$name]:-reactants}"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
     # shellcheck disable=SC2086
     if python3 "$COMPARE" "${v}_control/$t" "$c/$t" "$tol" $fields > "${v}_control/compare.txt"; then
