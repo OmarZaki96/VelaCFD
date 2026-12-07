@@ -10,7 +10,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela setFields` | setFields | done |
 | `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`) |
-| checkMesh, foamToVTK, topoSet / createPatch, blockMesh | | planned |
+| `vela checkMesh` | checkMesh | done (default checks) |
+| foamToVTK, topoSet / createPatch, blockMesh | | planned |
 
 ## setFields
 
@@ -224,3 +225,42 @@ the default source time, sub-millimetre cells, pitzDaily after 20
 simpleFoam iterations mapped onto a coarser pitzDaily (wall functions,
 inlet and outlet types), a solved sheared 3D box onto another 3D box, a
 must-fail control and the refusal of non-consistent mapping.
+
+## checkMesh
+
+```
+vela checkMesh [-case <dir>] [-constant]
+```
+
+Prints the same report as OpenFOAM v1912's checkMesh with its default
+checks, line for line: mesh statistics, cell types, topology (boundary
+definition, addressing, upper-triangular face order, regions), patch,
+faceZone and cellZone tables, and geometry (bounding box, empty and wedge
+directions, openness, aspect ratio, face areas, cell volumes,
+non-orthogonality including cyclic faces, face pyramids, skewness).
+Numbers are printed with the case's writePrecision, as OpenFOAM does. It
+writes the same sets to constant/polyMesh/sets (upperTriangularFace,
+nonOrthoFaces, highAspectRatioCells, nonManifoldPoints, region<i>) and
+constant/cellToRegion for a mesh in several regions, and exits 0 even when
+checks fail, like OpenFOAM.
+
+Not supported yet (stop with `unsupported`): `-allGeometry`,
+`-allTopology`, `-writeFields`, `-writeSets`, `-meshQuality`, `-region`,
+`-time` and `-latestTime`. Quantities that are pure round-off (openness,
+skewness of perfectly regular meshes, around 1e-16 to 1e-13) print other
+digits than OpenFOAM's.
+
+### Validation
+
+The `checkMesh` section of `tests/utilities/openfoam_validation.sh`
+compares the whole report (numbers to 1e-5, round-off-sized ones below
+1e-10) and every set written on 15 tutorial meshes: pitzDaily, elbow
+(Fluent), airFoil2D, tank3D and sphereTransport (shipped meshes),
+channel395 (zones, cyclics), the SRF mixer (rotational cyclics),
+backwardFacingStep2D (high aspect ratio, severely non-orthogonal faces),
+twoSimpleRotors (three regions, empty patches), DLR_A_LTS (wedges),
+squareBend and TJunctionArrheniusBirdCarreauTransport (controlDict
+variables), nanoNozzle (nanometre cells, cellZones) and
+windshieldDefrost (writePrecision 10), iglooWithFridges (snappyHexMesh,
+polyhedra), plus a must-fail control (the
+mesh scaled by 1.001 for VelaCFD only).
