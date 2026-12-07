@@ -33,6 +33,7 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/set_fields.hpp"
 
 namespace {
@@ -173,7 +174,9 @@ void printHelp() {
               << apps::commonUsage()
               << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
               << "Utilities (vela <utility> -help for their options):\n"
-              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n\n";
+              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
+              << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
+              << "  reconstructPar   join processor directories back into the case\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -208,6 +211,10 @@ std::string applicationOf(const std::string& caseDir) {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "decomposePar")
+        return utilities::runDecomposePar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "reconstructPar")
+        return utilities::runReconstructPar(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {

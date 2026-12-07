@@ -54,7 +54,7 @@ std::string fieldValueText(const std::vector<double>& v, bool uniform, int nComp
                            const WriteOptions& opts) {
     const std::size_t nc = static_cast<std::size_t>(nComp);
     std::string s;
-    if (uniform || (v.size() > nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
+    if (uniform || (v.size() >= nc && allEqual(v, nComp)) || (v.size() == nc && uniform)) {
         s = "uniform ";
         if (nComp == 1) {
             appendScalar(s, v.empty() ? 0.0 : v[0], opts.precision);
@@ -251,9 +251,19 @@ FieldData readField(const std::string& path, const std::vector<PatchInfo>* patch
 void writeField(const std::string& path, const FieldData& f, const std::string& location, const WriteOptions& opts) {
     std::string s = fileHeader(f.className, location, f.name, opts);
     s += "dimensions      " + f.dimensions.toString() + ";\n\n";
+    // OpenFOAM writes `oriented` (surface fields) between dimensions and
+    // internalField, other top-level entries after internalField.
+    Dictionary rest = f.extra;
+    if (const Entry* e = f.extra.findEntry("oriented")) {
+        Dictionary o;
+        o.set("oriented", e->stream());
+        writeDictionary(s, o, 0, opts);
+        s += "\n";
+        rest.remove("oriented");
+    }
     s += "internalField   " + fieldValueText(f.internal, f.internalUniform, f.nComponents, f.className, opts) + ";\n\n";
-    if (!f.extra.empty()) {
-        writeDictionary(s, f.extra, 0, opts);
+    if (!rest.empty()) {
+        writeDictionary(s, rest, 0, opts);
         s += "\n";
     }
     s += "boundaryField\n{\n";
