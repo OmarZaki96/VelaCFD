@@ -22,6 +22,19 @@ namespace {
 
 using L = io::UnreadLevel;
 
+// OpenFOAM's standard temperature (thermodynamicConstants Tstd) [K].
+constexpr double kTstd = 298.15;
+
+// The coefficients of a <8> polynomial, keyword <name><8>.
+void readPoly(const io::Dictionary& d, const std::string& name, scalar (&c)[ThermoProperties::kPoly]) {
+    const std::string key = name + "<" + std::to_string(ThermoProperties::kPoly) + ">";
+    const auto v = d.get<std::vector<double>>(key);
+    if (v.size() != static_cast<std::size_t>(ThermoProperties::kPoly))
+        throw std::runtime_error(d.sourceName() + ": " + key + " needs " + std::to_string(ThermoProperties::kPoly) +
+                                 " coefficients");
+    for (int i = 0; i < ThermoProperties::kPoly; ++i) c[i] = static_cast<scalar>(v[static_cast<std::size_t>(i)]);
+}
+
 const std::vector<io::UnreadRule> thermoRules = {
     // Comments and alternatives that tutorials keep in the file.
     {"mixture/specie/nMoles", L::quiet},
@@ -172,18 +185,18 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             refuseModel("equationOfState", word(tt, "equationOfState"), "rhoConst for heSolidThermo");
         if (word(tt, "energy") != "sensibleEnthalpy")
             refuseModel("energy", word(tt, "energy"), "sensibleEnthalpy for heSolidThermo");
-    } else if (transport != "const" && transport != "sutherland") {
-        refuseModel("transport", transport, "const, sutherland");
+    } else if (transport != "const" && transport != "sutherland" && transport != "polynomial") {
+        refuseModel("transport", transport, "const, sutherland, polynomial");
     }
-    if (thermo != "hConst" && thermo != "eConst" && thermo != "janaf")
-        refuseModel("thermo", thermo, "hConst, eConst, janaf");
+    if (thermo != "hConst" && thermo != "eConst" && thermo != "janaf" && thermo != "hPolynomial")
+        refuseModel("thermo", thermo, "hConst, eConst, janaf, hPolynomial");
     if (multi && (thermo != "janaf" || transport != "sutherland" || eos != "perfectGas"))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "sutherland/janaf/perfectGas with a multi-component mixture");
     if (eos != "perfectGas" && eos != "rhoConst" && eos != "incompressiblePerfectGas" && eos != "perfectFluid" &&
-        eos != "rPolynomial")
+        eos != "rPolynomial" && eos != "icoPolynomial")
         refuseModel("equationOfState", eos,
-                    "perfectGas, rhoConst, incompressiblePerfectGas, perfectFluid, rPolynomial");
+                    "perfectGas, rhoConst, incompressiblePerfectGas, perfectFluid, rPolynomial, icoPolynomial");
     // OpenFOAM v1912 builds hePsiThermo only with perfectGas (psi = 0 otherwise).
     if (eos != "perfectGas" && s.type == "hePsiThermo")
         refuseModel("equationOfState", eos + " with hePsiThermo", "perfectGas with hePsiThermo; use heRhoThermo");
@@ -205,11 +218,12 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         p.W = static_cast<scalar>(sp.get<double>("molWeight"));
         p.RR = static_cast<scalar>(universalGasConstant());
         p.R = static_cast<scalar>(universalGasConstant() / sp.get<double>("molWeight"));
-        p.eos = eos == "perfectGas"     ? ThermoProperties::perfectGas
-                : eos == "rhoConst"     ? ThermoProperties::rhoConst
-                : eos == "perfectFluid" ? ThermoProperties::perfectFluid
-                : eos == "rPolynomial"  ? ThermoProperties::rPolynomial
-                                        : ThermoProperties::incompressiblePerfectGas;
+        p.eos = eos == "perfectGas"      ? ThermoProperties::perfectGas
+                : eos == "rhoConst"      ? ThermoProperties::rhoConst
+                : eos == "perfectFluid"  ? ThermoProperties::perfectFluid
+                : eos == "rPolynomial"   ? ThermoProperties::rPolynomial
+                : eos == "icoPolynomial" ? ThermoProperties::icoPolynomial
+                                         : ThermoProperties::incompressiblePerfectGas;
         if (eos != "perfectGas") {
             const io::Dictionary& ed = mix.subDict("equationOfState");
             if (eos == "rhoConst") {
@@ -222,6 +236,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 const auto c = ed.get<std::vector<double>>("C");
                 if (c.size() != 5) throw std::runtime_error(ed.sourceName() + ": rPolynomial C needs 5 coefficients");
                 for (int i = 0; i < 5; ++i) p.C[i] = static_cast<scalar>(c[i]);
+            } else if (eos == "icoPolynomial") {
+                readPoly(ed, "rhoCoeffs", p.rhoC);
             } else {
                 p.pRef = static_cast<scalar>(ed.get<double>("pRef"));
             }
@@ -241,6 +257,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 p.hi[i] = static_cast<scalar>(hiC[static_cast<std::size_t>(i)] * double(p.R));
                 p.lo[i] = static_cast<scalar>(loC[static_cast<std::size_t>(i)] * double(p.R));
             }
+        } else if (thermo == "hPolynomial") {
+            // hs = integral of Cp, offset so that it equals Hf at Tstd.
+            p.capacity = ThermoProperties::hPolynomial;
+            p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+            readPoly(td, "CpCoeffs", p.CpC);
+            p.hC[0] = 0;
+            for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
+            p.hC[0] += p.Hf - ThermoProperties::poly(p.hC, static_cast<scalar>(kTstd));
         } else {
             p.capacity = thermo == "hConst" ? ThermoProperties::hConst : ThermoProperties::eConst;
             p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));
@@ -256,6 +280,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         } else if (solid) {
             p.transport = ThermoProperties::constIso;
             p.kappa0 = static_cast<scalar>(tr.get<double>("kappa"));
+        } else if (transport == "polynomial") {
+            p.transport = ThermoProperties::polynomial;
+            readPoly(tr, "muCoeffs", p.muC);
+            readPoly(tr, "kappaCoeffs", p.kappaC);
         } else if (transport == "const") {
             p.transport = ThermoProperties::constTransport;
             p.mu0 = static_cast<scalar>(tr.get<double>("mu"));

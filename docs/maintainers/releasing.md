@@ -14,7 +14,10 @@ fixes only.
      fragment into `## [Unreleased]` and deletes the fragment files (the
      `Release` workflow refuses a tag while fragments are left);
    - renames `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`,
-     adds a fresh empty `## [Unreleased]` above it, and updates the compare
+     adds a `### Highlights` summary at the top of the new section (a few
+     bullets grouped by area: solvers, turbulence, multiphase, ...; the
+     GitHub Release opens with it), adds a fresh empty `## [Unreleased]`
+     above it, and updates the compare
      links at the bottom.
 3. Merge the release PR (squash).
 4. Tag the merge commit and push the tag:
