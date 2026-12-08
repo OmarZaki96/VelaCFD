@@ -2009,6 +2009,21 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
+# cavityRefine2D: the 2-D cavity (10 x 10 x 1, empty front and back) with
+# the same refinement: v1912 refines 2-D meshes in 3-D (8 children per
+# cell, more cell layers between the empty patches), and so does Vela.
+c2="$WORK/cavityRefine2D"
+newCase "$c" "$c2"
+cp "$TUT/incompressible/icoFoam/cavity/cavity/system/blockMeshDict" "$c2/system/blockMeshDict"
+sed -i 's/(20 20 1)/(10 10 1)/' "$c2/system/blockMeshDict"
+bc "$c2" U frontAndBack "type empty;"
+bc "$c2" p frontAndBack "type empty;"
+fd -entry deltaT -set 0.005 "$c2/system/controlDict"
+fd -entry endTime -set 0.05 "$c2/system/controlDict"
+fd -entry writeInterval -set 2 "$c2/system/controlDict"
+cases+=("cavityRefine2D pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
+tolerance[cavityRefine2D]=1e-10
+refined[cavityRefine2D]=1
 # The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
 # cavity's wall functions on every wall. After an unrefinement nut is the
 # mapped one (not the model's function of k and epsilon) until the model

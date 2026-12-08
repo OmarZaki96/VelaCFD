@@ -323,9 +323,11 @@ void IncompressibleSolver::createRefinement() {
     if (c.maxRefinement <= 0) throw std::runtime_error("dynamicRefineFvMesh: maxRefinement must be positive");
     if (parallel::active()) io::refuse("dynamicMesh", "dynamicRefineFvMesh in a decomposed run is not supported yet");
     for (const Patch& p : polyMesh_->patches) {
-        if (p.type == "empty" || p.type == "wedge")
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a 2-D mesh (patch " + p.name + " is " + p.type +
-                                          "): OpenFOAM v1912 refines it in 3-D");
+        // A 2-D (empty) mesh is refined in 3-D, as OpenFOAM v1912 does: the
+        // empty patches stay empty, with more faces and cell layers.
+        if (p.type == "wedge")
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a wedge mesh (patch " + p.name +
+                                          ") is not supported yet: OpenFOAM v1912 refines it in 3-D");
         if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicACMI")
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
