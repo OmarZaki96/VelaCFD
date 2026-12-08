@@ -332,8 +332,8 @@ void IncompressibleSolver::createRefinement() {
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
     const io::MeshExtras& ex = case_.meshExtras();
-    if (!ex.cellZones.empty() || !ex.faceZones.empty() || !ex.pointZones.empty())
-        io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with zones is not supported yet");
+    if (!ex.faceZones.empty() || !ex.pointZones.empty())
+        io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with face or point zones is not supported yet");
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
     const bool restart = io::fileExists(timeMesh + "/faces");
     if (io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
@@ -367,8 +367,8 @@ void IncompressibleSolver::createRefinement() {
                        "restarting dynamicRefineFvMesh from " + startTimeName_ + "/polyMesh: " + e.what());
         }
         const io::MeshExtras& tex = overlay->extras;
-        if (!tex.cellZones.empty() || !tex.faceZones.empty() || !tex.pointZones.empty())
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with zones is not supported yet");
+        if (!tex.faceZones.empty() || !tex.pointZones.empty())
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with face or point zones is not supported yet");
         io::setCaseOverlay(overlay);
         polyMesh_ = &case_.readMesh();
         io::setCaseOverlay(nullptr);
@@ -457,6 +457,27 @@ bool IncompressibleSolver::refineMesh() {
     overlay->time = io::TimeDir{time_->value(), time_->timeName()};
     overlay->mesh = refinement_->engine->hex().mesh();
     overlay->extras = case_.meshExtras();
+    // cellZones: a refined cell's children stay in its zone, a merged cell
+    // takes its children's (OpenFOAM v1912).
+    if (!overlay->extras.cellZones.empty()) {
+        std::vector<label> zone(static_cast<std::size_t>(meshes.front()->nCells), -1);
+        for (std::size_t z = 0; z < overlay->extras.cellZones.size(); ++z)
+            for (label c : overlay->extras.cellZones[z].labels)
+                zone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+        for (const HexRefinementMap& m : maps) {
+            std::vector<label> next(m.cellMap.size(), -1);
+            for (std::size_t c = 0; c < next.size(); ++c) {
+                const label src = m.cellMap[c] >= 0 ? m.cellMap[c] : m.cellSources[c][0];
+                next[c] = zone[static_cast<std::size_t>(src)];
+            }
+            zone = std::move(next);
+        }
+        for (io::Zone& z : overlay->extras.cellZones) z.labels.clear();
+        for (std::size_t c = 0; c < zone.size(); ++c) {
+            if (zone[c] >= 0)
+                overlay->extras.cellZones[static_cast<std::size_t>(zone[c])].labels.push_back(static_cast<label>(c));
+        }
+    }
     overlay->fieldDir = dir;
     refinement_->meshWritten = false;
 
@@ -572,7 +593,7 @@ void IncompressibleSolver::writeRefinedMesh() const {
     const HexRefinement& hex = refinement_->engine->hex();
     const io::WriteOptions opts = case_.control().writeOptions();
     if (!refinement_->meshWritten) {
-        io::writePolyMesh(hex.mesh(), tdir + "/polyMesh", opts);
+        io::writePolyMesh(hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(), tname + "/polyMesh");
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", hex.cellLevel(), opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel", hex.pointLevel(), opts);
         refinement_->meshWritten = true;

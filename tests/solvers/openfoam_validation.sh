@@ -2024,6 +2024,28 @@ fd -entry writeInterval -set 2 "$c2/system/controlDict"
 cases+=("cavityRefine2D pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
 tolerance[cavityRefine2D]=1e-10
 refined[cavityRefine2D]=1
+# cavityRefine2DMRF: the same with a cellZone (a corner box, made by
+# topoSet) holding an MRF zone at 20 rad/s whose walls do not rotate. The
+# zone's cells are refined and unrefined with the rest: children stay in
+# their parent's zone.
+c2m="$WORK/cavityRefine2DMRF"
+newCase "$c2" "$c2m"
+(cd "$c2m" && blockMesh > log.blockMesh 2>&1)
+cat > "$c2m/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions (
+ { name z; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 0.05 1); }
+ { name z; type cellZoneSet; action new; source setToCellZone; set z; }
+);
+EOF2
+(cd "$c2m" && topoSet > log.topoSet 2>&1) || { echo "cavityRefine2DMRF: topoSet failed"; exit 1; }
+cat > "$c2m/constant/MRFProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object MRFProperties; }
+MRF1 { cellZone z; active yes; nonRotatingPatches (movingWall fixedWalls); origin (0.025 0.025 0); axis (0 0 1); omega 20; }
+EOF2
+cases+=("cavityRefine2DMRF pimpleFoam velaPimple 0.05 U p phi Uf cellLevel")
+tolerance[cavityRefine2DMRF]=1e-10
+refined[cavityRefine2DMRF]=1
 # Restarts from a refined mesh: OpenFOAM runs cavityRefine (3-D) and
 # cavityRefine2D to the middle time, writing the refined mesh with its
 # cellLevel, pointLevel and refinementHistory; both codes continue from it,

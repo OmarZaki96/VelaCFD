@@ -510,7 +510,13 @@ the written mesh (a cell was split if the written mesh has a point of the
 next level at its centre), then continues on the written mesh's own
 numbering.
 
-Not yet (refused with `[dynamicMesh]`): `wedge` meshes, coupled patches, mesh zones, decomposed runs,
+cellZones are kept through the changes (a refined cell's children stay
+in its zone, a merged cell takes its children's), so MRF zones and zone
+fvOptions work; an MRF zone with rotating walls (boundary faces outside
+`nonRotatingPatches`) is refused, as v1912 sets their velocity
+differently after a refinement.
+
+Not yet (refused with `[dynamicMesh]`): `wedge` meshes, coupled patches, face and point zones, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
@@ -1210,6 +1216,7 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 | cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
+| cavityRefine2DMRF, pimpleFoam (adaptive refinement, MRF) | cavityRefine2D with an MRF zone (a topoSet cellZone in a corner, 20 rad/s, walls not rotating) refined and unrefined with the mesh | U, p, phi, Uf and cellLevel agree to about 1e-13 |
 | cavityRefineRestart, cavityRefine2DRestart, pimpleFoam (adaptive refinement) | OpenFOAM runs cavityRefine and cavityRefine2D to the middle time; both codes restart from the refined mesh written there and refine and unrefine it further | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cavityRefine2D, pimpleFoam (adaptive refinement) | the 2-D cavity (10 x 10 x 1, empty front and back) with the same refinement, refined in 3-D as v1912 does, 10 steps | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cavityRefine_kEpsilon, cavityRefine_realizableKE, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps (realizableKE: k and epsilon with minIter 40) | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
