@@ -177,4 +177,27 @@ void assignBoundary(fv::VolField<T>& f, const Array<T>& newB) {
     assignBoundaryLike(f, f.boundary().data(), newB);
 }
 
+// 1 on boundary faces whose value an arithmetic update (+=, -=, *=) changes:
+// OpenFOAM's fixedValue, mixed and directionMixed conditions (and the ones
+// derived from them) ignore these updates.
+template <class T>
+Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
+    std::vector<scalar> m(static_cast<std::size_t>(f.context().nBoundaryFaces()), scalar(1));
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const fv::PatchField<T>& pf = f.patchField(i);
+        bool ignores = pf.fixesValue() && !pf.assignable();
+        if (auto* mp = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
+            using K = typename fv::MixedPatchField<T>::Kind;
+            const K k = mp->kind();
+            ignores = k == K::fixedValue || k == K::mixed || k == K::inletOutlet || k == K::outletInlet;
+        }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (dynamic_cast<const fv::PressureInletOutletVelocityPatchField*>(&pf)) ignores = true;
+        }
+        if (!ignores) continue;
+        for (label k = 0; k < pf.size(); ++k) m[static_cast<std::size_t>(pf.boundaryStart() + k)] = 0;
+    }
+    return Array<scalar>(m);
+}
+
 }  // namespace vela::solvers::euler
