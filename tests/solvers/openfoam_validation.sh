@@ -195,6 +195,40 @@ cp "$TUT/incompressible/simpleFoam/pitzDaily/system/fvSchemes" "$c4/system/fvSch
 fd -entry endTime -set 10 "$c4/system/controlDict"
 fd -entry writeInterval -set 10 "$c4/system/controlDict"
 cases+=("pitzDailyKEpsilon simpleFoam velaSimple 10 U p phi k epsilon nut")
+# The other nut wall functions of v1912 on the same start, each patch with
+# its own settings: nutkRoughWallFunction (Ks+ in the transitional and the
+# fully rough range), nutUWallFunction, nutURoughWallFunction and
+# nutTabulatedWallFunction (a log10 Spalding table written by OpenFOAM's
+# wallFunctionTable).
+wfCase() {  # name lower-wall-dict upper-wall-dict
+    local cw="$WORK/$1"
+    newCase "$c4" "$cw"
+    bc "$cw" nut lowerWall "$2"
+    bc "$cw" nut upperWall "$3"
+    cases+=("$1 simpleFoam velaSimple 10 U p phi k epsilon nut")
+}
+wfCase pitzDailyKEpsilon_nutkRough "type nutkRoughWallFunction; Ks uniform 1e-3; Cs uniform 0.5; value uniform 0;" \
+    "type nutkRoughWallFunction; Ks uniform 5e-3; Cs uniform 0.3; value uniform 0;"
+wfCase pitzDailyKEpsilon_nutU "type nutUWallFunction; value uniform 0;" "type nutUWallFunction; value uniform 0;"
+wfCase pitzDailyKEpsilon_nutURough \
+    "type nutURoughWallFunction; roughnessHeight 1e-3; roughnessConstant 0.5; roughnessFactor 1; value uniform 0;" \
+    "type nutURoughWallFunction; roughnessHeight 5e-3; roughnessConstant 0.3; roughnessFactor 1.5; value uniform 0;"
+wfCase pitzDailyKEpsilon_nutTabulated \
+    "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;" \
+    "type nutTabulatedWallFunction; uPlusTable uPlusWallFunctionData; value uniform 0;"
+cat > "$WORK/pitzDailyKEpsilon_nutTabulated/constant/wallFunctionDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object wallFunctionDict; }
+tabulatedWallFunction SpaldingsLaw;
+invertedTableName uPlusWallFunctionData;
+dx 0.2;
+x0 -3;
+xMax 7;
+log10 yes;
+bound yes;
+SpaldingsLawCoeffs { kappa 0.41; E 9.8; }
+DICT
+(cd "$WORK/pitzDailyKEpsilon_nutTabulated" && wallFunctionTable > log.wallFunctionTable 2>&1) ||
+    { echo "wallFunctionTable failed"; exit 1; }
 
 # Transient pitzDaily with k-epsilon (pimpleFoam tutorial: PIMPLE in PISO
 # mode, adjustable time step, Final solver settings).
@@ -1129,6 +1163,36 @@ c="$WORK/cavityBirdCarreau"
 newCase "$WORK/cavity" "$c"
 nonNewtonian "$c" BirdCarreau "nu0 0.05; nuInf 0.01; k 0.5; n 0.5; a 2.5;"
 cases+=("cavityBirdCarreau pimpleFoam velaPimple 0.5 U p phi")
+# Maxwell viscoelastic laminar model (sigma transport, vanAlbada on a
+# symmTensor, explicit div(nuM grad(U)) against the implicit laplacian of
+# nu + nuM): the planarContraction tutorial (100 steps) and the
+# planarPoiseuille start-up flow with its momentum source (400 steps; the
+# 1D flow has p and phi at round-off level, so U and sigma are compared).
+# The must-fail control scales nuM (perturb_nu.py).
+maxwellCase() {  # src dst endTime
+    newCase "$1" "$2"
+    local c=$2
+    [ -f "$c/system/controlDict.template" ] && sed "s|END_TIME|$3|" "$c/system/controlDict.template" > "$c/system/controlDict"
+    [ -f "$c/constant/turbulenceProperties.template" ] &&
+        sed "s|LAMINAR_MODEL|Maxwell|" "$c/constant/turbulenceProperties.template" > "$c/constant/turbulenceProperties"
+    # The function objects (#includeFunc needs the case directory) are not compared.
+    sed -i '/^functions/,/^}/d' "$c/system/controlDict"
+    fd -entry solvers -set '{ p { solver PCG; preconditioner DIC; tolerance 1e-14; relTol 0; maxIter 5000; } pFinal { $p; } "(U|sigma)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-14; relTol 0; maxIter 5000; } "(U|sigma)Final" { $U; } }' "$c/system/fvSolution"
+    fd -entry endTime -set "$3" "$c/system/controlDict"
+    fd -entry writeInterval -set "$3" "$c/system/controlDict"
+    fd -entry writePrecision -set 12 "$c/system/controlDict"
+}
+c="$WORK/planarContractionMaxwell"
+maxwellCase "$TUT/incompressible/pimpleFoam/laminar/planarContraction" "$c" 0.02
+# p has a fixed outlet value: OpenFOAM never reads the reference entries.
+fd -entry PIMPLE/pRefCell -remove "$c/system/fvSolution"
+fd -entry PIMPLE/pRefValue -remove "$c/system/fvSolution"
+cases+=("planarContractionMaxwell pimpleFoam velaPimple 0.02 U p phi sigma")
+tolerance[planarContractionMaxwell]=1e-9
+c="$WORK/planarPoiseuilleMaxwell"
+maxwellCase "$TUT/incompressible/pimpleFoam/laminar/planarPoiseuille" "$c" 2
+cases+=("planarPoiseuilleMaxwell pimpleFoam velaPimple 2 U sigma")
+tolerance[planarPoiseuilleMaxwell]=1e-9
 # Generalised-Newtonian fluids with turbulence models: a shear-thinning
 # CrossPowerLaw fluid (nu from 1e-4 down to 1e-5) in the k-epsilon, k-omega
 # SST and Spalart-Allmaras (Spalding walls) pitzDaily cases and the LES case

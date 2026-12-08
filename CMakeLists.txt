@@ -138,6 +138,7 @@ set(VELA_CUDA_SOURCES
   src/models/dynamic_k_eqn.cpp
   src/models/dynamic_lagrangian.cpp
   src/models/reynolds_stress.cpp
+  src/models/maxwell.cpp
   src/models/des.cpp
   src/models/k_omega_sst_lm.cpp
   src/models/viscosity.cpp

@@ -172,6 +172,30 @@ private:
     fv::volScalarField nuEff_;
 };
 
+// simulationType laminar, laminarModel Maxwell (OpenFOAM v1912
+// laminarModels::Maxwell): upper-convected Maxwell viscoelastic stress sigma
+// (read from <time>/sigma), transported by
+//   ddt(sigma) + div(phi, sigma) + sigma/lambda
+//     = twoSymm(sigma & grad(U)) - (nuM/lambda) twoSymm(grad(U)),
+// with the momentum stress
+//   div(nuM grad(U)) + div(sigma) - div(nu dev2(T(grad(U))))
+//     - laplacian(nu + nuM, U).
+class LaminarMaxwell : public LaminarStokes {
+public:
+    LaminarMaxwell(const ModelContext& mc, const io::Dictionary& coeffs);
+    ~LaminarMaxwell() override;
+    std::string type() const override { return "Maxwell"; }
+    bool supportsMeshMotion() const override { return false; }
+    void correct(bool finalIter) override;
+    void storeOldTimes() override;
+    std::vector<io::FieldData> writeData() const override;
+    fv::fvVectorMatrix divDevReff(fv::volVectorField& U) const override;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+
 // Creates the model named in constant/momentumTransport (or
 // turbulenceProperties). Throws for models that are not implemented.
 std::unique_ptr<IncompressibleMomentumTransport> makeMomentumTransport(const io::TurbulenceProperties& props,

@@ -11,7 +11,8 @@
 # a generalised-Newtonian transportModel have no nu: their nu0 is perturbed.
 # scalarTransportFoam and laplacianFoam cases have no viscosity: their
 # diffusivity DT is (the field 0/DT when the case has one). financialFoam
-# cases: the volatility sigma in constant/financialProperties.
+# cases: the volatility sigma in constant/financialProperties. Maxwell
+# (viscoelastic) cases: the polymer viscosity nuM, which dominates nu.
 import math
 import os
 import re
@@ -54,6 +55,15 @@ def main():
             text = f.read()
         m = re.search(r"^(\s*sigma\b[^;]*?)([-+0-9.eE]+)(\s*;)", text, re.M)
         return scale(text, m, how, "sigma", fin)
+    for name in ("momentumTransport", "turbulenceProperties"):
+        tp = os.path.join(case, "constant", name)
+        if os.path.exists(tp):
+            with open(tp) as f:
+                text = f.read()
+            if re.search(r"^\s*(laminarModel|model)\s+Maxwell\s*;", text, re.M):
+                m = re.search(r"^(\s*nuM\b[^;]*?)([-+0-9.eE]+)(\s*;)", text, re.M)
+                return scale(text, m, how, "nuM", tp)
+            break
     for name in ("physicalProperties", "transportProperties"):
         path = os.path.join(case, "constant", name)
         if os.path.exists(path):
