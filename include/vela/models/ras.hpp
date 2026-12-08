@@ -176,6 +176,13 @@ public:
     // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
     // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
     void nutUTabulatedWallFunction(label patchi);
+    // nutURoughWallFunction settings of one patch (public: device lambdas
+    // capture it).
+    struct URough {
+        label patch;
+        scalar height, constant, factor, tolerance;
+        label maxIter;
+    };
     struct UPlusTable {
         label patch;
         Array<scalar> data;
@@ -207,11 +214,6 @@ protected:
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
     std::vector<label> nutUPatches_, nutkRoughPatches_;
-    struct URough {
-        label patch;
-        scalar height, constant, factor, tolerance;
-        label maxIter;
-    };
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
