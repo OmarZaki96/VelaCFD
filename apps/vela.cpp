@@ -246,11 +246,8 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
-              << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)
-"
-              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)
-
-";
+              << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
+              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
