@@ -530,6 +530,10 @@ split into the same four parts (the partner cell keeps its level), and
 cyclicRefine, cyclicRefine3D and cyclicRefineRotational; restarts from a
 refined cyclic mesh: cyclicRefine3DRestart, cyclicRefine3DFromVela,
 cyclicRefineRotationalRestart, cyclicRefineRotationalFromVela).
+`cyclicAMI` patches are refined as v1912 refines them: the refinement does
+not reach across the AMI (each side is split on its own, so the faces stop
+matching), and the AMI weights are rebuilt on each new mesh (gate
+cyclicAMIRefineRotational and its restarts).
 
 Function objects follow the refined mesh as v1912's do: `probes` find
 their cells again, `surfaceFieldValue` (patches) writes its header again
@@ -557,7 +561,7 @@ meshes are refined in 3-D, as v1912 does (gates wedgeRefine and
 prismRefine). v1912's wedge refinement is unstable with an unsteady
 inlet; VelaCFD follows it to the blow-up.
 
-Not yet (refused with `[dynamicMesh]`): cyclicAMI and other coupled patches, decomposed runs,
+Not yet (refused with `[dynamicMesh]`): cyclicACMI, cyclicSlip, processor patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
@@ -1261,6 +1265,7 @@ in solver iteration paths do not hide discretisation differences:
 | cavityRefineRestart, cavityRefine2DRestart, pimpleFoam (adaptive refinement) | OpenFOAM runs cavityRefine and cavityRefine2D to the middle time; both codes restart from the refined mesh written there and refine and unrefine it further | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cyclicRefine, cyclicRefine3D, pimpleFoam (adaptive refinement, cyclic) | a channel periodic in x driven by its top wall with a setFields disturbance: 2-D (10 x 10 x 1) refined and unrefined across the cyclic, and 3-D (8 x 8 x 4) over 15 steps | U, p, phi, Uf and cellLevel agree to about 1e-13 at every step |
 | cyclicRefineRotational, pimpleFoam (adaptive refinement, rotational cyclic) | a 90° annular sector (6 x 8 x 3) with its sides as a rotational cyclic pair, driven by its outer wall with a setFields disturbance next to one side, 15 steps to two levels with unrefinement; and restarts from OpenFOAM's and VelaCFD's middle-time mesh | U, p, phi, Uf and cellLevel agree to about 1e-13 at every step |
+| cyclicAMIRefineRotational, pimpleFoam (adaptive refinement, cyclicAMI) | the same sector with cyclicAMI sides, refined on each side independently (non-matching AMI faces in a closed domain), and restarts | U, p, phi, Uf and cellLevel agree to about 1e-11 at every step |
 | prismRefineZones, pimpleFoam (adaptive refinement, zones) | prismRefine to the first unrefinement with an oriented faceZone across the pipe, a faceZone on the outlet, an overlapping copy of the first, and a pointZone | fields agree to about 1e-11; zone members and orientations identical |
 | wedgeRefine, prismRefine, pimpleFoam (adaptive refinement) | a 5° pipe slice (40 x 12, prisms at the axis): as a wedge with a steady inlet, 3 steps; and with walls instead of the wedge and axis patches and a pulsing inlet, refined and unrefined over 20 steps | U, p, phi, Uf and cellLevel agree to about 1e-11 |
 | cavityRefine2D, pimpleFoam (adaptive refinement) | the 2-D cavity (10 x 10 x 1, empty front and back) with the same refinement, refined in 3-D as v1912 does, 10 steps | U, p, phi, Uf and cellLevel agree to about 1e-12 |

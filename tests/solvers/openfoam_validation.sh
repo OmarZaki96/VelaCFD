@@ -2475,12 +2475,30 @@ EOF2
 cases+=("cyclicRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
 tolerance[cyclicRefineRotational]=1e-10
 refined[cyclicRefineRotational]=1
+# cyclicAMIRefineRotational: the same sector with cyclicAMI sides. v1912
+# does not couple the refinement across an AMI (each side is refined on its
+# own, so the faces stop matching and the weights are rebuilt on each
+# mesh). In this closed domain the level of p depends on the reference
+# cell's diagonal, which excludes the coupled coefficients (as OpenFOAM's
+# setReference), because the AMI matrix is not symmetric once the faces
+# stop matching.
+c=$WORK/cyclicAMIRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefineRotational" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+sed -i 's/type cyclic;/type cyclicAMI;/g' "$c/system/blockMeshDict"
+sed -i -E 's/type( +)cyclic;/type cyclicAMI;/g' "$c/0/U" "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cyclicAMIRefineRotational: blockMesh failed"; exit 1; }
+cases+=("cyclicAMIRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicAMIRefineRotational]=1e-10
+refined[cyclicAMIRefineRotational]=1
 # Restarts from the refined cyclic mesh written at the middle time, by
 # OpenFOAM and by VelaCFD.
 amrRestart cyclicRefine3DRestart cyclicRefine3D 0.01 0.03
 amrRestart cyclicRefine3DFromVela cyclicRefine3D 0.01 0.03 vela
 amrRestart cyclicRefineRotationalRestart cyclicRefineRotational 0.01 0.03
 amrRestart cyclicRefineRotationalFromVela cyclicRefineRotational 0.01 0.03 vela
+amrRestart cyclicAMIRefineRotationalRestart cyclicAMIRefineRotational 0.01 0.03
+amrRestart cyclicAMIRefineRotationalFromVela cyclicAMIRefineRotational 0.01 0.03 vela
 
 # --- run and compare -----------------------------------------------------------
 fail=0

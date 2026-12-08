@@ -327,7 +327,7 @@ void IncompressibleSolver::createRefinement() {
         // OpenFOAM v1912 does: the empty and wedge patches stay planar, with
         // more faces and cell layers (the prisms on a wedge axis are
         // protected).
-        if (p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicACMI" || p.type == "cyclicSlip" ||
+        if (p.type == "processor" || p.type == "cyclicACMI" || p.type == "cyclicSlip" ||
             p.type == "processorCyclic")
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
