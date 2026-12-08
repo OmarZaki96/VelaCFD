@@ -45,8 +45,10 @@ and run.
 - Known differences to state with the results: OpenFOAM v2412 and SPUMA
   (based on it) read the v1912 tutorial cases, and decomposed OpenFOAM
   follows a slightly different iteration path than a serial run. SPUMA
-  runs parts it has not ported (for example some linear solvers or
-  interFoam) on the CPU without saying so.
+  runs parts it has not ported (for example some linear solvers) on the
+  CPU without saying so. SPUMA ships no interFoam (as of 1ff2d45), so
+  damBreak shows "not available" for spuma; the build needs only
+  simpleFoam and pimpleFoam.
 
 ## Cost estimate (2026-12)
 
