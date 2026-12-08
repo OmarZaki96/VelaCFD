@@ -8,6 +8,7 @@
 
 #include "vela/solvers/two_phase_euler.hpp"
 
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -31,6 +32,7 @@
 #include "vela/models/ras.hpp"
 #include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
+
 
 namespace vela::solvers {
 
@@ -169,11 +171,18 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.
     if (pp.findEntry("type")) {
         const std::string t = pp.get<std::string>("type");
-        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem")
+        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
+            t != "interfaceCompositionPhaseChangeTwoPhaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
-                                                     "basicMultiphaseSystem)");
+                                                     "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
+                                                     "interfaceCompositionPhaseChangeTwoPhaseSystem)");
         reacting_ = true;
+        // Both phase-change systems have the two-resistance heat transfer
+        // and the interface temperature (thermalPhaseChange_); the interface
+        // composition one takes its mass transfer from the species.
+        interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem";
+        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_;
         multiphaseSystem_ = t == "basicMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
@@ -213,9 +222,17 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
 void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     if (reacting_) {
         const std::string t = d.get<std::string>("type");
-        if (t != "purePhaseModel")
+        if (t != "purePhaseModel" && !(t == "multiComponentPhaseModel" && !multiphaseSystem_))
             io::refuse("reactingPhaseModel", d.sourceName() + ": " + ph.name + ": phase model " + t +
-                                                 " is not implemented yet (purePhaseModel)");
+                                                 " is not implemented yet (purePhaseModel; "
+                                                 "multiComponentPhaseModel in two-phase systems)");
+        ph.multiComponent = t == "multiComponentPhaseModel";
+        // Sct: the turbulent Schmidt number of multi-component phases; pure
+        // phases have no species to diffuse and do not read it.
+        if (ph.multiComponent)
+            ph.Sct = entryValue(d, "Sct");
+        else
+            (void)d.findEntry("Sct");
     }
     ph.residualAlpha = entryValue(d, "residualAlpha");
     ph.alphaMax = d.findEntry("alphaMax") ? entryValue(d, "alphaMax") : scalar(1);
@@ -363,6 +380,12 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         if (!d) throw std::runtime_error(src + ": blending: no " + modelNames[m] + " or default method");
         blending_[static_cast<std::size_t>(m)] = readBlending(*d);
     }
+    if (interfaceComposition_) {
+        const io::Dictionary* d = bd->findDict("massTransfer");
+        if (!d) d = def;
+        if (!d) throw std::runtime_error(src + ": blending: no massTransfer or default method");
+        blending_[6] = readBlending(*d);
+    }
     // Lift, wall lubrication and turbulent dispersion: their own method or
     // the default (needed only when the model table has entries).
     const char* forceNames[3] = {"lift", "wallLubrication", "turbulentDispersion"};
@@ -459,7 +482,19 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         vmPresent_[static_cast<std::size_t>(k)] = true;
         Cvm_[static_cast<std::size_t>(k)] = entryValue(p.dict, "Cvm");
     }
-    for (const PairEntry& p : pairTable(pp, "heatTransfer", false)) {
+    // Two-resistance heat transfer (thermal phase change): heatTransfer.<phase>
+    // tables, the saturation model and the interfacial mass transfer.
+    if (thermalPhaseChange_) {
+        readThermalPhaseChange(pp, src);
+        // interfaceComposition (InterfaceCompositionPhaseChange systems) is
+        // not read by thermal phase change systems.
+        if (interfaceComposition_)
+            readInterfaceComposition(pp, src);
+        else
+            (void)pp.findEntry("interfaceComposition");
+    }
+    for (const PairEntry& p :
+         thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
         const std::string type = p.dict.get<std::string>("type");
         if (isUnordered(p) || type != "RanzMarshall")
             io::refuse("heatTransferModel", src + ": heat transfer model " + type + " for (" + p.first + " " + p.kind +
@@ -535,9 +570,19 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         }
     };
     if (reacting_) {
-        const euler::PairOrientation po = euler::reactingPairOrientation(pp);
+        const euler::PairOrientation po =
+            thermalPhaseChange_ ? euler::reactingPairOrientation(pp, {phases_[0].name, phases_[1].name},
+                                                                 interfaceComposition_)
+                                : euler::reactingPairOrientation(pp);
         const std::string k = euler::PairOrientation::key(phases_[0].name, phases_[1].name);
         const auto st = po.stored.find(k);
+        if (thermalPhaseChange_) {
+            // phasePair::name(): phase1 + "And" + Phase2 of the stored pair.
+            pcPhase1_ = st != po.stored.end() && st->second != phases_[0].name ? 1 : 0;
+            std::string n2 = phases_[static_cast<std::size_t>(1 - pcPhase1_)].name;
+            if (!n2.empty()) n2[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(n2[0])));
+            pcPairName_ = phases_[static_cast<std::size_t>(pcPhase1_)].name + "And" + n2;
+        }
         for (int w = 0; w < 3; ++w) {
             const auto tb = po.blended.find(w == 0 ? "lift" : w == 1 ? "wallLubrication" : "turbulentDispersion");
             if (tb == po.blended.end() || st == po.stored.end()) continue;
@@ -654,14 +699,63 @@ void TwoPhaseEulerSolver::initFields() {
             io::refuse("thermophysicalProperties", s.file + ": type " + s.type +
                                                        " is not implemented for twoPhaseEulerFoam phases "
                                                        "(heRhoThermo)");
-        if (s.props.energy != thermo::ThermoProperties::sensibleInternalEnergy)
+        if (s.props.energy != thermo::ThermoProperties::sensibleInternalEnergy &&
+            !(reacting_ && s.props.energy == thermo::ThermoProperties::sensibleEnthalpy))
             io::refuse("twoPhaseEulerFoamEnthalpy",
                        s.file +
                            ": energy sensibleEnthalpy in twoPhaseEulerFoam cases is not implemented yet "
                            "(sensibleInternalEnergy is)");
         if (reacting_) ph.pressureWorkAlphaLimit = s.dict.getOrDefault<scalar>("pressureWorkAlphaLimit", scalar(0));
         io::FieldData td = case_.readField("T." + ph.name, startTimeName_);
-        ph.thermo = std::make_unique<thermo::FluidThermo>(ctx, std::move(s), std::move(td), *pStatic_);
+        // A pureMixture ignores a species list, its inert specie and the
+        // species' dictionaries (bubbleColumnEvaporating's liquid has them).
+        if (s.species.empty()) {
+            (void)s.dict.findEntry("inertSpecie");
+            if (s.dict.findEntry("species"))
+                for (const std::string& n : s.dict.get<std::vector<std::string>>("species"))
+                    if (const io::Entry* e = s.dict.findEntry(n)) {
+                        // the whole specie dictionary, as nothing reads it
+                        std::vector<const io::Entry*> stack{e};
+                        while (!stack.empty()) {
+                            const io::Entry* x = stack.back();
+                            stack.pop_back();
+                            x->markUsed();
+                            if (x->isDict())
+                                for (const io::Entry* y : x->dict().entries()) stack.push_back(y);
+                        }
+                    }
+        }
+        // multiComponentMixture: <specie>.<phase> files, else Ydefault.<phase>
+        // (time directory, constant, 0).
+        std::vector<io::FieldData> Yd;
+        if (s.species.empty() == ph.multiComponent)
+            io::refuse("reactingPhaseModel",
+                       s.file + ": " + (ph.multiComponent ? "multiComponentPhaseModel needs a multi-component mixture"
+                                                          : "a multi-component mixture needs multiComponentPhaseModel"));
+        for (const std::string& sp : s.species) {
+            const std::string n = sp + "." + ph.name;
+            io::FieldData f;
+            if (case_.hasField(n, startTimeName_)) {
+                f = case_.readField(n, startTimeName_);
+            } else {
+                const std::string yd = "Ydefault." + ph.name;
+                if (case_.hasField(yd, startTimeName_))
+                    f = case_.readField(yd, startTimeName_);
+                else if (case_.hasField(yd, "constant"))
+                    f = case_.readField(yd, "constant");
+                else
+                    f = case_.readField(yd, "0");
+            }
+            f.name = n;
+            Yd.push_back(std::move(f));
+        }
+        const std::string inertName = s.inertSpecie;
+        ph.thermo = std::make_unique<thermo::FluidThermo>(ctx, std::move(s), std::move(td), *pStatic_, std::move(Yd));
+        if (ph.multiComponent) {
+            ph.inert = ph.thermo->inertIndex();
+            if (!inertName.empty() && ph.inert < 0)
+                throw std::runtime_error("inertSpecie " + inertName + " is not a specie of phase " + ph.name);
+        }
         ph.K = std::make_unique<fv::volScalarField>(calculated(ctx, "K." + ph.name));
         zeroedArrayS(ph.contErr, nc);
         ph.DDtU = Array<Vec3>(nc);
@@ -715,6 +809,9 @@ void TwoPhaseEulerSolver::initFields() {
         substantiveDerivative(i, false);
     }
     readAlphaSettings();
+    // TwoResistanceHeatTransferPhaseSystem: the initial interface
+    // temperature, as if there were no mass transfer.
+    if (thermalPhaseChange_) initInterfaceThermo();
 }
 
 void TwoPhaseEulerSolver::readAlphaSettings() {
@@ -875,12 +972,16 @@ void TwoPhaseEulerSolver::phaseNu(int i, fv::volScalarField& nu) const {
 
 void TwoPhaseEulerSolver::phaseCp(int i, fv::volScalarField& cp, bool cpv) const {
     const thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
-    const thermo::ThermoProperties tp = th.properties();
+    // The mixture at the local composition (multi-component phases).
+    const thermo::FluidThermo::MixtureView mv = th.mixtureView();
     const SP p = rd(*pStatic_);
     const SP T = rd(th.T());
     const SW o = wr(cp);
     cellsAndFaces(
-        *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = cpv ? tp.Cpv(p(k, b), T(k, b)) : tp.Cp(p(k, b), T(k, b)); });
+        *ctx_, VELA_LAMBDA(label k, bool b) {
+            const thermo::ThermoProperties tp = b ? mv.face(k) : mv.cell(k);
+            o(k, b) = cpv ? tp.Cpv(p(k, b), T(k, b)) : tp.Cp(p(k, b), T(k, b));
+        });
 }
 
 void TwoPhaseEulerSolver::phaseKappa(int i, fv::volScalarField& kappa) const {
@@ -3147,7 +3248,32 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
             // exact negation.
             scalar* D = B.ldu().diag().data();
             const scalar* k = Kd.data();
-            parallel_for(nc, VELA_LAMBDA(label c) { D[c] = -(-(v.m.V[c] * k[c]) - D[c]); });
+            if (thermalPhaseChange_) {
+                // + the mass transfer: phase 1 of the pair += dmdt21 U2 -
+                // fvm::Sp(dmdt21, U1), phase 2 -= dmdt12 U1 - fvm::Sp(dmdt12,
+                // U2) (dmdt21 = posPart(dmdt), dmdt12 = negPart(dmdt)).
+                Vec3* S = B.source().data();
+                const scalar* m = iDmdt_.data();
+                const Vec3* uo = phases_[static_cast<std::size_t>(1 - i)].U->internal().data();
+                const bool first = i == pcPhase1_;
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = v.m.V[c];
+                        const scalar mtD = -(V * k[c]) - D[c];
+                        const Vec3 mtS = -S[c];
+                        if (first) {
+                            const scalar d21 = maxS(m[c], scalar(0));
+                            D[c] = -(mtD + -(V * d21));
+                            S[c] = -(mtS + -(V * (d21 * uo[c])));
+                        } else {
+                            const scalar d12 = minS(m[c], scalar(0));
+                            D[c] = -(mtD - -(V * d12));
+                            S[c] = -(mtS - -(V * (d12 * uo[c])));
+                        }
+                    });
+            } else {
+                parallel_for(nc, VELA_LAMBDA(label c) { D[c] = -(-(v.m.V[c] * k[c]) - D[c]); });
+            }
         }
         *M += B;
     }
@@ -3209,6 +3335,16 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     });
             }
         }
+    } else if (thermalPhaseChange_) {
+        // correctEnergyTransport: the interface temperature and the
+        // interfacial mass transfer at the start of each energy corrector.
+        correctInterfaceThermo();
+        tD.resize(2);
+        tS.resize(2);
+        for (int i = 0; i < 2; ++i) {
+            phases_[static_cast<std::size_t>(i)].thermo->updateEnergyBoundaries();
+            phaseChangeHeatTransfer(i, tD[static_cast<std::size_t>(i)], tS[static_cast<std::size_t>(i)]);
+        }
     } else {
         heatTransferCoefficient(Kh);
     }
@@ -3219,7 +3355,9 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         const Phase& po = phases_[static_cast<std::size_t>(multiphaseSystem_ ? i : 1 - i)];
         thermo::FluidThermo& th = *ph.thermo;
         fv::volScalarField& he = th.he();
-        const std::string hn = "e." + ph.name;
+        const bool enthalpy = th.properties().energy == thermo::ThermoProperties::sensibleEnthalpy;
+        // The phase's energy field name, e.<phase> or h.<phase>.
+        const std::string hn = (enthalpy ? "h." : "e.") + ph.name;
         th.updateEnergyBoundaries();
         const fv::GradScheme gs = schemes_.grad("grad(" + hn + ")");
         auto M = std::make_unique<fv::fvScalarMatrix>(
@@ -3251,6 +3389,9 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const scalar* b1 = pw.alpha->internal().data();
             const scalar* b10 = pw.alpha0.data();
             const scalar pwL = reacting_ ? ph.pressureWorkAlphaLimit : scalar(0);
+            // Enthalpy (reactingEulerFoam): - alpha dpdt when the thermo has
+            // dpdt (filtered in the same way).
+            const scalar* dpdt = enthalpy && th.dpdt() ? dpdt_.data() : nullptr;
             parallel_for(
                 nc, VELA_LAMBDA(label c) {
                     const scalar V = v.m.V[c];
@@ -3261,6 +3402,14 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
                     S[c] -= V * ddtK;
                     S[c] -= V * dk[c];
                     S[c] += V * (ce[c] * k[c]);
+                    if (enthalpy) {
+                        if (dpdt) {
+                            scalar pw = a[c] * dpdt[c];
+                            if (pwL > 0) pw = (maxS(a[c] - pwL, scalar(0)) / maxS(a[c] - pwL, pwL)) * pw;
+                            S[c] += V * pw;
+                        }
+                        return;
+                    }
                     scalar pw = dpp[c] + p[c] * (rDt * (b1[c] - b10[c]));
                     // filterPressureWork: max(alpha - L, 0)/max(alpha - L, L).
                     if (pwL > 0) pw = (maxS(a[c] - pwL, scalar(0)) / maxS(a[c] - pwL, pwL)) * pw;
@@ -3310,7 +3459,7 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
             const scalar* r = th.rhoField()->internal().data();
             const Vec3* u = ph.U->internal().data();
             const bool re = reacting_;
-            if (multiphaseSystem_) {
+            if (multiphaseSystem_ || thermalPhaseChange_) {
                 const scalar* mD = tD[static_cast<std::size_t>(i)].data();
                 const scalar* mS = tS[static_cast<std::size_t>(i)].data();
                 parallel_for(
@@ -3338,13 +3487,22 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
         Eq[static_cast<std::size_t>(i)] = std::move(M);
     }
     for (int i = 0; i < np; ++i) {
-        const std::string hn = "e." + phases_[static_cast<std::size_t>(i)].name;
+        const thermo::FluidThermo& thi = *phases_[static_cast<std::size_t>(i)].thermo;
+        const std::string hn =
+            (thi.properties().energy == thermo::ThermoProperties::sensibleEnthalpy ? "h." : "e.") +
+            phases_[static_cast<std::size_t>(i)].name;
         auto perf = Eq[static_cast<std::size_t>(i)]->solve(linearSolver(finalIter ? hn + "Final" : hn));
-        for (auto& sp : perf) sp.fieldName = hn;  // the phase's energy, e.<phase>
+        for (auto& sp : perf) sp.fieldName = hn;  // the phase's energy, e.<phase> or h.<phase>
         logSolve(perf);
     }
     for (int i = 0; i < np; ++i) {
         thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
+        // MultiComponentPhaseModel::correctThermo: the composition first.
+        if (phases_[static_cast<std::size_t>(i)].multiComponent) {
+            correctComposition(i);
+            // The interfacial transfer follows the corrected fractions.
+            if (interfaceComposition_) updateCompositionDmdt();
+        }
         th.correct();
         const scalar* T = th.T().internal().data();
         scalar mn = minOf(nc, T);
@@ -3823,6 +3981,17 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
         Array<scalar> d1, s1, d2, s2;
         phaseCompressibility(0, d1, s1);
         phaseCompressibility(1, d2, s2);
+        if (thermalPhaseChange_) {
+            // pEqnComp_i -= dmdt_i/rho_i
+            for (int i = 0; i < 2; ++i) {
+                Array<scalar> md;
+                phaseChangeDmdt(i, md);
+                scalar* S = (i == 0 ? s1 : s2).data();
+                const scalar* m = md.data();
+                const scalar* r = phases_[static_cast<std::size_t>(i)].thermo->rhoField()->internal().data();
+                parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (m[c] / r[c]); });
+            }
+        }
         // p_rgh_0
         const Array<scalar> pRgh0 = p.internal().clone();
         const Array<scalar> pRgh0B = p.boundary().clone();
@@ -4021,6 +4190,8 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         ph.U->storeOldTime();
         ph.U0B = ph.U->boundary().clone();
         ph.thermo->storeOldTimes();
+        if (ph.multiComponent)
+            for (label k = 0; k < ph.thermo->nSpecies(); ++k) ph.thermo->Y(k).storeOldTime();
         if (ph.kappai) ph.kappai->storeOldTime();
         if (ph.hasAlpha0) {
             ph.alpha0 = ph.alpha->internal().clone();
@@ -4037,6 +4208,12 @@ void TwoPhaseEulerSolver::storeStepOldTimes() {
         mixture_.epsm->storeOldTime();
     }
     if (hasPRghOld_) pRghOld_ = p_->internal().clone();
+    bool dpdt = false;
+    for (const Phase& ph : phases_) dpdt = dpdt || ph.thermo->dpdt();
+    if (dpdt) {
+        pOld_ = pStatic_->internal().clone();
+        hasPOld_ = true;
+    }
 }
 
 void TwoPhaseEulerSolver::step() {
@@ -4060,6 +4237,7 @@ void TwoPhaseEulerSolver::step() {
             solveAlpha(final);
             correctDiameters();
             for (int i = 0; i < 2; ++i) continuityErrors(i);
+            solveSpecies(final);
             log_ << "Constructing momentum equations\n";
             for (Phase& ph : phases_) ph.U->updateCoeffs();
             fv::volScalarField Kd = calculated(*ctx_, "Kd");
@@ -4076,6 +4254,7 @@ void TwoPhaseEulerSolver::step() {
             correctPressure(Kd, final);
             for (int i = 0; i < 2; ++i) substantiveDerivative(i);
             for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
+            updateDpdt();
             // if (pimple.turbCorr()) fluid.correctTurbulence();
             if (final) correctPhaseTurbulence(final);
             continue;
@@ -4104,6 +4283,25 @@ void TwoPhaseEulerSolver::step() {
         // (turbOnFinalIterOnly).
         if (final) correctPhaseTurbulence(final);
     }
+}
+
+void TwoPhaseEulerSolver::updateDpdt() {
+    // fluid.correctKinematics(): dpdt = fvc::ddt(p) (Euler) when a phase's
+    // thermo has dpdt, with p's value at the start of the time step.
+    bool need = false;
+    for (const Phase& ph : phases_) need = need || ph.thermo->dpdt();
+    if (!need) return;
+    const label nc = ctx_->nCells();
+    const scalar* p = pStatic_->internal().data();
+    if (!hasPOld_) {
+        pOld_ = pStatic_->internal().clone();
+        hasPOld_ = true;
+    }
+    if (dpdt_.size() != nc) zeroedArrayS(dpdt_, nc);
+    const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    const scalar* p0 = pOld_.data();
+    scalar* o = dpdt_.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (p[c] - p0[c]); });
 }
 
 void TwoPhaseEulerSolver::correctDiameters() {
@@ -4297,6 +4495,9 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         f.name = ph.phi->name();
         data.push_back(std::move(f));
         data.push_back(ph.thermo->TwriteData());
+        if (ph.multiComponent)
+            for (label k = 0; k < ph.thermo->nSpecies(); ++k)
+                data.push_back(toFieldData(ph.thermo->Y(k), ph.thermo->Ydata(k)));
         if (ph.turbulence)
             for (io::FieldData& f : ph.turbulence->writeData()) data.push_back(std::move(f));
         if (ph.alphat) data.push_back(toFieldData(*ph.alphat, ph.alphatData));
@@ -4314,6 +4515,22 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
         data.push_back(toFieldData(*mixture_.rhom, dimensions(1, -3, 0), "calculated"));
     }
     data.push_back(toFieldData(*pStatic_, pData_));
+    if (thermalPhaseChange_) {
+        // iDmdt is a field of the thermal system only (the interface
+        // composition system keeps its parts unwritten).
+        if (!interfaceComposition_) {
+            fv::volScalarField m = calculated(*ctx_, "iDmdt." + pcPairName_);
+            m.internal() = iDmdt_.clone();
+            m.correctBoundaryConditions();
+            data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+        }
+        fv::volScalarField tf = calculated(*ctx_, "Tf." + pcPairName_);
+        tf.internal() = Tf_.clone();
+        tf.correctBoundaryConditions();
+        io::DimensionSet dT;
+        dT.exponents[3] = 1;
+        data.push_back(toFieldData(tf, dT, "calculated"));
+    }
     // Ur = U1 - U2 and the compressibility source dgdt (two-phase systems).
     if (multiphaseSystem_) return;
     {

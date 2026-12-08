@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.3.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.4.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -173,6 +173,9 @@ set(VELA_CUDA_SOURCES
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_multiphase_alpha.cpp
   src/solvers/reacting_multiphase_pressure.cpp
+  src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_species.cpp
+  src/solvers/reacting_interface_composition.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -186,7 +189,10 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
+  src/lagrangian/cloud_files.cpp
+  src/lagrangian/dsmc_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/dsmc.cpp
   src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
@@ -220,6 +226,9 @@ set(VELA_CUDA_SOURCES
   src/utilities/transform_points.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/merge_meshes.cpp
+  src/utilities/refine_mesh.cpp
+  src/utilities/set_alpha_field.cpp
+  src/utilities/surface_feature_extract.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp

@@ -30,6 +30,8 @@ public:
     explicit MRFZoneList(const OptionsHost& host, bool read = true);
     ~MRFZoneList();
     bool empty() const { return zones_.empty(); }
+    // True if a zone has rotating-wall boundary faces.
+    bool hasRotatingWalls() const;
 
     // Rotating-wall velocity on the zone's moving boundary faces.
     void correctBoundaryVelocity(volVectorField& U);

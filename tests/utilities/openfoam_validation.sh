@@ -1200,7 +1200,31 @@ blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
 defaultPatch { name sides; type wall; }
 boundary ( top { type patch; faces ((4 5 6 7)); } );
 DICT
-    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces; do
+    # Projected vertices and edges: a graded block on a tilted cylinder, a
+    # quarter shell on a sphere (both edge directions).
+    newcase projectCylinder <<'DICT'
+geometry { cyl { type cylinder; point1 (0.1 -0.2 -2); point2 (-0.1 0.3 2); radius 1.3; } }
+vertices
+(
+    project (1.4 0.1 0) (cyl) project (0.2 1.5 0.1) (cyl) (0.1 0.5 0.1) (0.6 0.1 0)
+    project (1.3 0.2 0.6) (cyl) project (0.1 1.4 0.7) (cyl) (0.1 0.5 0.7) (0.6 0.1 0.6)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (9 3 2) simpleGrading (3 1 0.5));
+edges ( project 0 1 (cyl) project 5 4 (cyl) );
+boundary ();
+DICT
+    newcase projectSphere <<'DICT'
+geometry { ball { type sphere; centre (0.1 0 -0.1); radius 2; } }
+vertices
+(
+    (1 0 0) (0 1 0) (0 1 1) (1 0 1)
+    project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
+boundary ();
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail
@@ -1965,6 +1989,10 @@ runApplication() {
         *) : ;;
     esac
 }
+# Allrun helper functions sometimes call mesh tools directly.
+for t in blockMesh topoSet setFields createPatch surfaceFeatureExtract setSet; do
+    eval "$t() { WM_PROJECT_DIR=\$REAL_WM command $t \"\$@\"; }"
+done
 UTILITY() { runApplication UTILITY "$@"; }
 runParallel() { :; }
 restore0Dir() { rm -rf 0; if [ -d 0.orig ]; then cp -r 0.orig 0; fi; return 0; }
@@ -2359,6 +2387,305 @@ PY
     RN_VELA_DIR=$S/shuffled2 renumber_pair renumberMesh_control "$S/shuffled1" . fail -overwrite
     rm -rf "${S:?}"/shuffled* "${S:?}/dict" "${S:?}/two" "${S:?}/fine" "${S:?}/base"
     replay_calls renumberMesh renumber_pair "$S"
+fi
+
+# Runs both refineMesh with the given arguments, in subdirectory <sub> of
+# copies of <dir>, and compares the whole copies (compare_trees.py).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
+# must-fail control gives VelaCFD another case (RF_VELA_DIR).
+refine_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${RF_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    (cd "$WORK/$name.of/$sub" && refineMesh "$@" >log.refineMesh 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM refineMesh failed"; return; fi
+        echo "FAIL $name: OpenFOAM refineMesh failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" refineMesh "$@" >log.refineMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.refineMesh")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela refineMesh failed:"; tail -3 "$WORK/$name.vela/$sub/log.refineMesh"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.refineMesh) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected refineMesh; then
+    S=$WORK/refine-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # rf_case <dir> <blocks> [grading] [wall]: the cavity with <blocks> cells,
+    # optionally graded, and with walls instead of the empty front and back.
+    rf_case() {
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$1"
+        sed -i "s/(20 20 1)/($2)/" "$1/system/blockMeshDict"
+        if [ -n "${3:-}" ]; then sed -i "s/simpleGrading (1 1 1)/simpleGrading ($3)/" "$1/system/blockMeshDict"; fi
+        if [ -n "${4:-}" ]; then sed -i 's/type empty;/type wall;/' "$1/system/blockMeshDict"; fi
+        prepare "$1"
+    }
+    # rf_setup <case> <seed> <directions> <options> [tan1] [tan2] [extra]:
+    # a random cellSet "c" (a third of the cells), zones, other sets, and
+    # the refineMeshDict.
+    rf_setup() {
+        python3 - "$@" <<'PY'
+import os, random, re, sys
+case, seed, dirs, opts = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+t1 = sys.argv[5] if len(sys.argv) > 5 else '(1 0 0)'
+t2 = sys.argv[6] if len(sys.argv) > 6 else '(0 1 0)'
+d = case + '/constant/polyMesh/'
+random.seed(seed)
+def count(p):
+    s = open(p).read(); s = s[s.index('}', s.index('FoamFile')) + 1:]
+    return int(re.search(r'(\d+)\s*\(', s).group(1)), s
+nF, _ = count(d + 'owner'); _, so = count(d + 'owner'); _, sn = count(d + 'neighbour')
+cells = [int(x) for x in so[so.index('(') + 1:so.rindex(')')].split()] + [int(x) for x in sn[sn.index('(') + 1:sn.rindex(')')].split()]
+nc = max(cells) + 1
+def w(p, cls, obj, loc, body):
+    open(p, 'w').write('FoamFile { version 2.0; format ascii; class %s; location "%s"; object %s; }\n%s\n' % (cls, loc, obj, body))
+pick = lambda n, k: random.sample(range(n), k)
+os.makedirs(d + 'sets', exist_ok=True)
+sel = pick(nc, max(1, nc // 3))
+w(d + 'sets/c', 'cellSet', 'c', 'constant/polyMesh/sets', '%d(%s)' % (len(sel), ' '.join(map(str, sel))))
+w(d + 'sets/other', 'cellSet', 'other', 'constant/polyMesh/sets', '2(%d 0)' % (nc - 1))
+w(d + 'cellZones', 'regIOobject', 'cellZones', 'constant/polyMesh',
+  '1(cz { type cellZone; cellLabels List<label> 4(%s); })' % ' '.join(map(str, pick(nc, 4))))
+fz = pick(nF, 6)
+w(d + 'faceZones', 'regIOobject', 'faceZones', 'constant/polyMesh',
+  '1(fz { type faceZone; faceLabels List<label> 6(%s); flipMap List<bool> 6(%s); })'
+  % (' '.join(map(str, fz)), ' '.join(str(random.randint(0, 1)) for _ in fz)))
+w(d + 'pointZones', 'regIOobject', 'pointZones', 'constant/polyMesh', '1(pz { type pointZone; pointLabels List<label> 2(5 3); })')
+w(case + '/system/refineMeshDict', 'dictionary', 'refineMeshDict', 'system',
+  'set c;\ncoordinateSystem global;\nglobalCoeffs { tan1 %s; tan2 %s; }\ndirections (%s);\n%s\nwriteMesh false;' % (t1, t2, dirs, opts))
+PY
+    }
+    shuffle_cells() {  # case seed: renumber the cells at random (faces kept upper-triangular)
+        python3 - "$1" "$2" <<'PY'
+import random, re, sys
+case, seed = sys.argv[1], int(sys.argv[2])
+d = case + '/constant/polyMesh/'
+random.seed(seed)
+def split(p):
+    s = open(p).read()
+    i = s.index('(', s.index('}', s.index('FoamFile'))); j = s.rindex(')')
+    return re.sub(r'note\s+"[^"]*";', '', s[:i]), s[i + 1:j], s[j:]
+h, b, t = split(d + 'faces'); F = re.findall(r'\d+\([^)]*\)', b)
+ho, bo, to = split(d + 'owner'); O = list(map(int, bo.split()))
+hn, bn, tn = split(d + 'neighbour'); N = list(map(int, bn.split()))
+nc = max(O + N) + 1; perm = list(range(nc)); random.shuffle(perm)
+nI = len(N); fl = []
+for f in range(nI):
+    o, n, fv = perm[O[f]], perm[N[f]], F[f]
+    if o > n:
+        o, n = n, o
+        m = re.match(r'(\d+)\(([^)]*)\)', fv); v = m.group(2).split()
+        fv = '%s(%s)' % (m.group(1), ' '.join([v[0]] + v[:0:-1]))
+    fl.append((o, n, f, fv))
+fl.sort(key=lambda x: (x[0], x[1]))
+F[:nI] = [x[3] for x in fl]
+open(d + 'faces', 'w').write(h + '(\n' + '\n'.join(F) + '\n' + t)
+open(d + 'owner', 'w').write(ho + '(\n' + '\n'.join(map(str, [x[0] for x in fl] + [perm[o] for o in O[nI:]])) + '\n' + to)
+open(d + 'neighbour', 'w').write(hn + '(\n' + '\n'.join(map(str, [x[1] for x in fl])) + '\n' + tn)
+PY
+    }
+    hexOpts='useHexTopology true; geometricCut false;'
+    topoOpts='useHexTopology false; geometricCut false;'
+    geomOpts='useHexTopology false; geometricCut true;'
+    rf_case "$S/c2d" "6 5 1"
+    rf_case "$S/c3d" "4 3 3" "" wall
+    rf_case "$S/graded" "4 3 3" "3 0.5 2" wall
+    n=0
+    for spec in "c2d|tan1|$hexOpts" "c2d|tan2 tan1|$hexOpts" "c2d|tan1 normal|$hexOpts" "c3d|tan2 normal|$hexOpts" \
+                "c3d|normal tan2 tan1|$topoOpts" "c3d|tan1|$geomOpts" "graded|tan1 tan2|$geomOpts" \
+                "graded|tan2 tan1 normal|$geomOpts" "graded|normal tan1|$hexOpts"; do
+        n=$((n + 1))
+        IFS='|' read -r base dirs opts <<<"$spec"
+        cp -r "$S/$base" "$S/r$n"
+        [ $((n % 2)) = 0 ] && shuffle_cells "$S/r$n" "$n"
+        rf_setup "$S/r$n" "$n" "$dirs" "$opts"
+        refine_pair "refineMesh_${base}_$(echo "$dirs" | tr ' ' _)_$n" "$S/r$n" . pass -overwrite
+    done
+    # A rotated coordinate system, a new time, exact (17 digit) points of
+    # geometric cuts, -all and no dictionary on 2-D meshes.
+    cp -r "$S/c3d" "$S/rot"
+    rf_setup "$S/rot" 21 "tan1 tan2" "$geomOpts" "(0 1 0)" "(0 0 1)"
+    refine_pair refineMesh_rotated "$S/rot" . pass -overwrite
+    refine_pair refineMesh_newTime "$S/r2" . pass
+    cp -r "$S/r7" "$S/exact"
+    foamDictionary -entry writePrecision -set 17 "$S/exact/system/controlDict" >/dev/null
+    refine_pair refineMesh_exact "$S/exact" . pass -overwrite
+    refine_pair refineMesh_all "$S/r1" . pass -all -overwrite
+    cp -r "$S/r2" "$S/nodict" && rm "$S/nodict/system/refineMeshDict"
+    refine_pair refineMesh_noDict "$S/nodict" . pass -overwrite
+    RF_VELA_DIR=$S/r3 refine_pair refineMesh_control "$S/r1" . fail -overwrite
+    rm -rf "${S:?}"/c2d "${S:?}"/c3d "${S:?}"/graded "${S:?}"/r[0-9]* "${S:?}"/rot "${S:?}"/exact "${S:?}"/nodict
+    replay_calls refineMesh refine_pair "$S"
+fi
+
+# Runs both setAlphaField, in subdirectory <sub> of a copy of <dir> (the
+# vela side copies SA_VELA_DIR instead when set); binary cases are switched
+# to ascii in both copies, since the volume fractions agree to round-off.
+alpha_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${SA_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local t
+    for t in of vela; do
+        if grep -qE '^ *writeFormat +binary' "$WORK/$name.$t/$sub/system/controlDict"; then
+            sed -i -E 's/^( *writeFormat +)binary/\1ascii/' "$WORK/$name.$t/$sub/system/controlDict"; fi
+    done
+    (cd "$WORK/$name.of/$sub" && setAlphaField "$@" >log.setAlphaField 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM setAlphaField failed"; return; fi
+        echo "FAIL $name: OpenFOAM setAlphaField failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" setAlphaField "$@" >log.setAlphaField 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.setAlphaField")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela setAlphaField failed:"; tail -3 "$WORK/$name.vela/$sub/log.setAlphaField"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.setAlphaField) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected setAlphaField; then
+    S=$WORK/alpha-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # sa_case <dir> <vertices> <cells> <grading> <dict body>: a one-block
+    # mesh (planar faces), alpha.water with assorted patch types, the dict.
+    sa_case() {
+        mkdir -p "$1/system" "$1/constant" "$1/0"
+        cp "$TUT/incompressible/icoFoam/cavity/cavity/system/"{controlDict,fvSchemes,fvSolution} "$1/system/"
+        sed -i -E 's/^( *writePrecision +).*/\117;/' "$1/system/controlDict"
+        cat >"$1/system/blockMeshDict" <<EOD
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 1;
+vertices ( $2 );
+blocks ( hex (0 1 2 3 4 5 6 7) ($3) simpleGrading ($4) );
+boundary
+(
+    a { type wall; faces ((0 4 7 3)); }
+    b { type patch; faces ((2 6 5 1)); }
+    c { type patch; faces ((1 5 4 0)); }
+    d { type patch; faces ((3 7 6 2)); }
+    e { type ${6:-patch}; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOD
+        cat >"$1/0/alpha.water" <<'EOD'
+FoamFile { version 2.0; format ascii; class volScalarField; object alpha.water; }
+dimensions [0 0 0 0 0 0 0];
+internalField uniform 0.25;
+boundaryField
+{
+    a { type zeroGradient; value uniform 7; }
+    b { type calculated; value uniform 3; }
+    c { type inletOutlet; inletValue uniform 0; value uniform 2; }
+    d { type fixedValue; value uniform 4; }
+    e { type zeroGradient; }
+}
+EOD
+        if [ "${6:-patch}" = empty ]; then sed -i 's/e { type zeroGradient; }/e { type empty; }/' "$1/0/alpha.water"; fi
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object setAlphaFieldDict; }\n%s\n' "$5" \
+            >"$1/system/setAlphaFieldDict"
+        (cd "$1" && blockMesh >log.blockMesh 2>&1)
+    }
+    cube="(0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 1) (1 0 1) (1 1 1) (0 1 1)"
+    # An affine (sheared, rotated) block: planar faces, no axis alignment.
+    skew="(0 0 0) (1 0.2 0.1) (1.3 1.1 0.3) (0.3 0.9 0.2) (0.1 -0.2 1) (1.1 0 1.1) (1.4 0.9 1.3) (0.4 0.7 1.2)"
+    flat="(0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 0.1) (1 0 0.1) (1 1 0.1) (0 1 0.1)"
+    n=0
+    for spec in "cube|7 7 7|1 1 1|type sphere; radius 0.3; origin (0.47 0.52 0.49);" \
+                "cube|9 8 7|3 0.5 2|type sphere; radius 0.41; origin (0.5 0.5 0.5);" \
+                "skew|8 7 6|1 2 0.5|type cylinder; radius 0.27; direction (0 0.6 0.8); origin (0.6 0.5 0.6);" \
+                "cube|8 8 8|1 1 1|type cylinder; radius 0.25; direction (0 1 0); origin (0.5 0 0.5);" \
+                "skew|7 7 7|1 1 1|type plane; direction (0.2 0.3 1); origin (0.6 0.5 0.6);" \
+                "cube|6 6 6|1 1 1|type plane; direction (1 0 1); origin (0.5 0.5 0.5);" \
+                "cube|12 3 6|2 1 1|type sin; direction (1 0 0); up (0 0 1); origin (-0.5 0 0.5); period 0.7; amplitude 0.1;" \
+                "flat|16 16 1|1 1 1|type cylinder; radius 0.3; direction (0 0 1); origin (0.45 0.55 0);|empty" \
+                "flat|20 10 1|1 1 1|type sin; direction (0 1 0); up (1 0 0); origin (0.513 0.021 0); period 0.4; amplitude 0.07;|empty"; do
+        n=$((n + 1))
+        IFS='|' read -r mesh cells grading body etype <<<"$spec"
+        case $mesh in cube) v=$cube ;; skew) v=$skew ;; flat) v=$flat ;; esac
+        sa_case "$S/a$n" "$v" "$cells" "$grading" "field alpha.water; $body" "$etype"
+        alpha_pair "setAlphaField_$(echo "$body" | cut -d' ' -f2 | tr -d ';')_$n" "$S/a$n" . pass
+    done
+    # A quoted field name.
+    cp -r "$S/a1" "$S/bin"
+    sed -i 's/field alpha.water;/field "alpha.water";/' "$S/bin/system/setAlphaFieldDict"
+    alpha_pair setAlphaField_quoted "$S/bin" . pass
+    cp -r "$S/a1" "$S/ctl" && sed -i 's/radius 0.3;/radius 0.31;/' "$S/ctl/system/setAlphaFieldDict"
+    SA_VELA_DIR=$S/ctl alpha_pair setAlphaField_control "$S/a1" . fail
+    rm -rf "${S:?}"/a[0-9]* "${S:?}"/bin "${S:?}"/ctl
+    replay_calls setAlphaField alpha_pair "$S"
+fi
+
+# Runs both surfaceFeatureExtract, in subdirectory <sub> of copies of <dir>
+# (the vela side copies SFE_VELA_DIR instead when set). The outputs must
+# agree byte for byte after their headers (compare_feature_edges.py) and the
+# whole trees token by token (OBJ date lines dropped). When OpenFOAM stops
+# with an error (a tutorial naming a missing surface), VelaCFD must stop too
+# and leave the same files.
+sfe_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${SFE_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local orc=0 rc=0
+    (cd "$WORK/$name.of/$sub" && surfaceFeatureExtract "$@" >log.surfaceFeatureExtract 2>&1) || orc=$?
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" surfaceFeatureExtract "$@" >log.surfaceFeatureExtract 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.surfaceFeatureExtract")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $orc != 0 ] && [ "$expect" != tutorial ]; then
+        echo "FAIL $name: OpenFOAM surfaceFeatureExtract failed"; fail=1; return; fi
+    if { [ $orc = 0 ] && [ $rc != 0 ]; } || { [ $orc != 0 ] && [ $rc != 1 ]; }; then
+        echo "FAIL $name: vela surfaceFeatureExtract exit code $rc (OpenFOAM $orc):"
+        tail -3 "$WORK/$name.vela/$sub/log.surfaceFeatureExtract"; fail=1; return; fi
+    find "$WORK/$name.of" "$WORK/$name.vela" -path '*extendedFeatureEdgeMesh/*.obj' \
+        -exec sed -i '/^# Wavefront OBJ file written/d' {} +
+    local res ok=1
+    res=$(python3 "$HERE/compare_feature_edges.py" "$WORK/$name.of/$sub" "$WORK/$name.vela/$sub") || ok=0
+    if [ $ok = 1 ]; then
+        res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.surfaceFeatureExtract) || ok=0
+    fi
+    local note=""
+    [ $orc = 0 ] || note=" (both stop with an error)"
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name$note"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected surfaceFeatureExtract; then
+    S=$WORK/sfe-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    python3 "$HERE/make_feature_surfaces.py" "$S/gen"
+    for c in "$S"/gen/*; do
+        sfe_pair "surfaceFeatureExtract_$(basename "$c")" "$c" . pass
+    done
+    cp -r "$S/gen/shapes" "$S/ctl"
+    sed -i '/^ball.obj/,/^}/s/includedAngle 165;/includedAngle 160;/' "$S/ctl/system/surfaceFeatureExtractDict"
+    SFE_VELA_DIR=$S/ctl sfe_pair surfaceFeatureExtract_control "$S/gen/shapes" . fail
+    rm -rf "${S:?}/gen" "${S:?}/ctl"
+    replay_calls surfaceFeatureExtract sfe_pair "$S"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

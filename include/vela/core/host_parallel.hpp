@@ -29,7 +29,10 @@ void hostParallelFor(label n, const F& f, label minPerThread = 4096) {
         return;
     }
     auto run = [&](label t) {
-        const label b = n * t / nt, e = n * (t + 1) / nt;
+        // In 64 bits: n * t exceeds a 32-bit label on large meshes with many
+        // threads (19.6M faces x thread 110 on a 128-thread host).
+        const label b = static_cast<label>(static_cast<long long>(n) * t / nt);
+        const label e = static_cast<label>(static_cast<long long>(n) * (t + 1) / nt);
         for (label i = b; i < e; ++i) f(i);
     };
     std::vector<std::thread> pool;

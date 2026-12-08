@@ -1,1 +1,0 @@
-- `shallowWaterFoam`: inviscid shallow-water equations with rotation (depth `h`, momentum `hU`, bed `h0`), validated against OpenFOAM v1912 on the squareBump tutorial (1e-14).

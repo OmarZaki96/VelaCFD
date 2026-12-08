@@ -1,1 +1,0 @@
-- Adaptive mesh refinement (`dynamicRefineFvMesh`) in `pimpleFoam` now runs with the `realizableKE` turbulence model, matching OpenFOAM v1912 to round-off through refinement and unrefinement.

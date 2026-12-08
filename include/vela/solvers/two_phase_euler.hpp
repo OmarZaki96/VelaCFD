@@ -101,6 +101,11 @@ public:
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
         scalar Prt = 1;
+        // multiComponentPhaseModel: the turbulent Schmidt number and the
+        // inert specie (-1: none; the mass fractions are then normalised).
+        bool multiComponent = false;
+        scalar Sct = 1;
+        label inert = -1;
         Array<scalar> alphatWallPrt;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
@@ -303,6 +308,40 @@ public:
     void phaseMut(int i, fv::volScalarField& o) const;
     // mixtureKEpsilon (both phases; phase 1 is the gas): the coupled
     // mixture k and epsilon equations, then the phases' fields from them.
+    // thermalPhaseChangeTwoPhaseSystem (reacting_phase_change.cpp): the
+    // saturation model, the two-resistance heat transfer of each side of the
+    // interface (heatTransfer.<phase>), the interface temperature Tf and the
+    // interfacial mass transfer iDmdt (into pcPhase1_, the pair's first
+    // phase as v1912 stores it).
+    void readThermalPhaseChange(const io::Dictionary& pp, const std::string& src);
+    void readSaturation(const io::Dictionary& pp, const std::string& src);
+    void readSideHeatTransfer(const io::Dictionary& pp, const std::string& src);
+    void sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const;
+    // multiComponentPhaseModel: the species equations (YEqns.H) and the
+    // composition correction of correctThermo.
+    void solveSpecies(bool finalIter);
+    void correctComposition(int i);
+    void saturationTemperature(Array<scalar>& Tsat) const;
+    void initInterfaceThermo();
+    void correctInterfaceThermo();
+    // The heat transfer matrix of phase i (diagonal hD and source hS, as
+    // OpenFOAM's heatTransfer()[phase]).
+    void phaseChangeHeatTransfer(int i, Array<scalar>& hD, Array<scalar>& hS) const;
+    // dmdts()[i]: the mass transfer into phase i (cells).
+    void phaseChangeDmdt(int i, Array<scalar>& dmdt) const;
+    // interfaceCompositionPhaseChangeTwoPhaseSystem
+    // (reacting_interface_composition.cpp): the interface composition
+    // (saturated) and mass transfer (spherical, Frossling) models,
+    // the species sources of massTransfer() (Su + Sp Y, kept per model and
+    // specie), the Newton update of Tf and iDmdt = sum (Su + Sp Y).
+    void readInterfaceComposition(const io::Dictionary& pp, const std::string& src);
+    void massTransferK(int side, Array<scalar>& K) const;
+    void compositionSources();
+    void addCompositionTransfer(int i, label k, fv::fvScalarMatrix& M) const;
+    void updateCompositionDmdt();
+    void correctCompositionInterfaceThermo();
+    void resolveCompositionSpecies();
+    void updateDpdt();
     void correctDiameters();
     void createPhaseAlphat(int i);
     void correctEnergyTransport(int i);
@@ -362,6 +401,9 @@ private:
     // equation asks for it, after p_rgh = p - rho gh of the first corrector.
     Array<scalar> pRghOld_;
     bool hasPRghOld_ = false;
+    // reactingEulerFoam's dpdt (enthalpy phases) and p.oldTime().
+    Array<scalar> dpdt_, pOld_;
+    bool hasPOld_ = false;
     std::vector<std::unique_ptr<fv::fvVectorMatrix>> UEqn_ = std::vector<std::unique_ptr<fv::fvVectorMatrix>>(2);
     label nAlphaSubCycles_ = 1, nAlphaCorr_ = 1;
     fv::mules::Controls mulesControls_;
@@ -376,8 +418,8 @@ private:
         scalar f1 = 0, f2 = 0;
     };
     // Blending per model: 0 drag, 1 virtual mass, 2 heat transfer, 3 lift,
-    // 4 wall lubrication, 5 turbulent dispersion.
-    std::array<Blending, 6> blending_;
+    // 4 wall lubrication, 5 turbulent dispersion, 6 mass transfer.
+    std::array<Blending, 7> blending_;
     struct DragModel {
         bool present = false;
         // 0 SchillerNaumann, 1 Ergun, 2 WenYu, 3 GidaspowErgunWenYu.
@@ -409,6 +451,44 @@ private:
     std::array<scalar, 3> forceSign_{1, 1, 1};
     std::array<int, 3> forceFixedPhase_{0, 0, 0};
     bool tdStoredSecond_ = false;
+    // thermalPhaseChangeTwoPhaseSystem.
+    struct SideHeatTransfer {
+        bool present = false;
+        int type = 0;  // 0 RanzMarshall, 1 spherical, 2 constantNu
+        scalar residualAlpha = 0;
+        scalar Nu = 0;
+    };
+    bool thermalPhaseChange_ = false, phaseChange_ = false;
+    int saturationType_ = 0;  // 0 constant, 1 Antoine
+    scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
+    std::array<std::array<SideHeatTransfer, 2>, 2> sideHT_{};  // [side][dispersed phase]
+    int pcPhase1_ = 0;
+    scalar iDmdtRelax_ = 1;
+    std::string pcPairName_;
+    Array<scalar> iDmdt_, Tf_;
+    // interfaceCompositionPhaseChangeTwoPhaseSystem.
+    bool interfaceComposition_ = false;
+    int nInterfaceCorrectors_ = 1;
+    struct SideMassTransfer {
+        bool present = false;
+        int type = 0;  // 0 spherical, 1 Frossling
+        scalar Le = 1;
+    };
+    std::array<std::array<SideMassTransfer, 2>, 2> sideMT_{};  // [side][dispersed phase]
+    // One model of an ordered pair "(phase in other)": the phase's side.
+    struct CompositionModel {
+        int phase = 0;
+        std::vector<std::string> names;   // the species
+        std::vector<label> species;       // in the phase's thermo
+        std::vector<label> otherSpecies;  // in the other phase's thermo, or -1
+        scalar Le = 1;
+        // saturated: 0 ArdenBuck, 1 Antoine, 2 AntoineExtended, 3 constant.
+        int sat = 0;
+        scalar A = 0, B = 0, C = 0, D = 0, E = 0, F = 0, pSat = 0;
+        // massTransfer(): Su, Sp and the explicit transfer Su + Sp Y.
+        std::vector<Array<scalar>> Su, Sp, Ex;
+    };
+    std::vector<CompositionModel> compModels_;
     // Wall distance and nearest-wall normal (cells, then boundary faces),
     // for wall lubrication.
     std::unique_ptr<fv::volScalarField> yWall_;

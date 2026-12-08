@@ -193,8 +193,11 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
     } else if (transport != "const" && transport != "sutherland" && transport != "polynomial") {
         refuseModel("transport", transport, "const, sutherland, polynomial");
     }
-    if (thermo != "hConst" && thermo != "eConst" && thermo != "janaf" && thermo != "hPolynomial")
-        refuseModel("thermo", thermo, "hConst, eConst, janaf, hPolynomial");
+    if (thermo != "hConst" && thermo != "eConst" && thermo != "hRefConst" && thermo != "eRefConst" &&
+        thermo != "janaf" && thermo != "hPolynomial")
+        refuseModel("thermo", thermo, "hConst, eConst, hRefConst, eRefConst, janaf, hPolynomial");
+    if ((multi || solid) && (thermo == "hRefConst" || thermo == "eRefConst"))
+        refuseModel("thermo", thermo + " with " + mixture, "single-component fluids");
     if (multi && (thermo != "janaf" || transport != "sutherland" || eos != "perfectGas"))
         refuseModel("thermoType", transport + "/" + thermo + "/" + eos + " with " + mixture,
                     "sutherland/janaf/perfectGas with a multi-component mixture");
@@ -271,9 +274,16 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
             for (int i = 0; i < ThermoProperties::kPoly; ++i) p.hC[i + 1] = p.CpC[i] / static_cast<scalar>(i + 1);
             p.hC[0] += p.Hf - ThermoProperties::poly(p.hC, static_cast<scalar>(kTstd));
         } else {
-            p.capacity = thermo == "hConst" ? ThermoProperties::hConst : ThermoProperties::eConst;
-            p.c = static_cast<scalar>(td.get<double>(thermo == "hConst" ? "Cp" : "Cv"));
+            const bool h = thermo == "hConst" || thermo == "hRefConst";
+            p.capacity = h ? ThermoProperties::hConst : ThermoProperties::eConst;
+            p.c = static_cast<scalar>(td.get<double>(h ? "Cp" : "Cv"));
             p.Hf = static_cast<scalar>(td.get<double>("Hf"));
+            // hRefConst: Hs = Cp (T - Tref) + Href; eRefConst: Es = Cv (T -
+            // Tref) + Eref.
+            if (thermo == "hRefConst" || thermo == "eRefConst") {
+                p.Tref = static_cast<scalar>(td.get<double>("Tref"));
+                p.heRef = static_cast<scalar>(td.get<double>(h ? "Href" : "Eref"));
+            }
         }
         const io::Dictionary& tr = mix.subDict("transport");
         if (solid && transport == "constAnIso") {

@@ -1,1 +1,0 @@
-- Crank-Nicolson `ddt` terms with several PIMPLE outer correctors: the previous time derivative is now advanced on every assembly of the equation, as v1912 does, not once per time step (pimpleFoam cavity with three outer correctors now matches v1912 to 1e-12; it differed by 5e-4).

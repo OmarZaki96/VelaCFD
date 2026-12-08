@@ -516,6 +516,7 @@ void TwoPhaseEulerSolver::stepMultiphase(bool final, const io::Dictionary* d) {
     // DUDt (no MRF term in reactingEulerFoam) and K.
     for (int i = 0; i < np; ++i) substantiveDerivative(i, false);
     for (int i = 0; i < np; ++i) updateKineticEnergy(i);
+    updateDpdt();
 }
 
 // ============================================================== Courant

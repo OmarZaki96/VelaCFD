@@ -92,40 +92,53 @@ CHT, reacting flow, moving and overset meshes, and adaptive refinement. The
 full list is in [CHANGELOG.md](../CHANGELOG.md#030---2026-12-07). `vela -help`
 lists what a build supports.
 
+## 0.4: utilities, particles and the rest of the solver families (released 2026-12-08)
+
+Lagrangian particle tracking on the GPU (icoUncoupledKinematicParcelFoam,
+DPMFoam, MPPICFoam), dsmcFoam, electrostaticFoam, fireFoam, chemFoam,
+thermoFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, boundaryFoam, dnsFoam,
+shallowWaterFoam, phase change and turbulence in reacting Euler cases, rigid-body
+mesh motion, and the case-setup utilities (`vela blockMesh`, `checkMesh`,
+`decomposePar`, `reconstructPar`, `topoSet`, `mapFields` and more). The full
+list is in [CHANGELOG.md](../CHANGELOG.md#040---2026-12-08).
+
 ## Toward full OpenFOAM v1912 coverage
 
-v1912 applications that `vela` runs (as of 0.3.0): simpleFoam, pimpleFoam,
-pisoFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
+The 57 v1912 applications that `vela` runs (as of 0.4.0): simpleFoam, pimpleFoam,
+pisoFoam, boundaryFoam, shallowWaterFoam, dnsFoam, icoFoam, nonNewtonianIcoFoam, porousSimpleFoam, SRFSimpleFoam,
 SRFPimpleFoam, adjointShapeOptimizationFoam, overSimpleFoam,
 overPimpleDyMFoam, scalarTransportFoam, potentialFoam, laplacianFoam,
 financialFoam, solidDisplacementFoam, solidEquilibriumDisplacementFoam,
 rhoSimpleFoam, rhoPimpleFoam, rhoPorousSimpleFoam, rhoCentralFoam,
-sonicFoam, buoyantSimpleFoam, buoyantPimpleFoam, overBuoyantPimpleDyMFoam,
+sonicFoam, rhoPimpleAdiabaticFoam, sonicLiquidFoam, thermoFoam, buoyantSimpleFoam, buoyantPimpleFoam,
+overBuoyantPimpleDyMFoam,
 buoyantBoussinesqSimpleFoam, buoyantBoussinesqPimpleFoam,
 chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
 interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
 reactingTwoPhaseEulerFoam, reactingMultiphaseEulerFoam, reactingFoam,
-rhoReactingFoam, XiFoam and XiDyMFoam.
+rhoReactingFoam, fireFoam, chemFoam, XiFoam, XiDyMFoam,
+icoUncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, dsmcFoam and
+electrostaticFoam.
 
 Still to do, roughly in the order they are planned:
 
 | Family | Remaining v1912 applications | Status |
 |---|---|---|
-| Incompressible | boundaryFoam, shallowWaterFoam, dnsFoam | in review |
-| Lagrangian particles | icoUncoupledKinematicParcelFoam, uncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
+| Lagrangian particles | uncoupledKinematicParcelFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
 | Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam | planned |
-| Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
-| Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
-| Heat transfer | overBuoyantPimpleDyMFoam | in review |
-| Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
-| Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |
+| Compressible | overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
+| Combustion | rhoReactingBuoyantFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
+| Electromagnetics | magneticFoam, mhdFoam | planned |
+| Discrete methods | mdFoam, mdEquilibrationFoam (dsmcFoam is done) | in progress |
 | Optimisation | adjointOptimisationFoam | planned |
 
 Beyond the solvers themselves, full coverage also means the remaining
 boundary conditions, function objects and fvOptions of each family, and the
-case-setup utilities that cases commonly call (`setFields` is done).
+case-setup utilities that cases commonly call (`blockMesh`, `checkMesh`,
+`setFields`, `topoSet`, `decomposePar`, `reconstructPar`, `mapFields` and
+about a dozen more are done; `snappyHexMesh` is the largest one left).
 
 - `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
   laminar and turbulent (RAS, LES), wedge meshes, the `waveTransmissive`,

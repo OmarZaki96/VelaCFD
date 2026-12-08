@@ -368,7 +368,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         description_ = solver;
         return;
     }
-    if (solver == "displacementLaplacian" || solver == "velocityLaplacian") {
+    if (solver == "displacementLaplacian" || solver == "velocityLaplacian" || solver == "displacementSBRStress") {
         const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
         const io::Dictionary& lc = sub ? *sub : dict;
         coeffs_ = &lc;
@@ -434,12 +434,12 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         return;
     }
     if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
-        io::refuse("dynamicMesh",
-                   "constant/dynamicMeshDict: motionSolver " + solver +
-                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
-                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
-                       "displacementComponentLaplacian, displacementLaplacian, sixDoFRigidBodyMotion and "
-                       "rigidBodyMotion are)");
+        io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
+                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                                      "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
+                                      "displacementComponentLaplacian, displacementLaplacian, displacementSBRStress, "
+                                      "sixDoFRigidBodyMotion and "
+                                      "rigidBodyMotion are)");
     }
     // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
     // solid-body motion (points = moved initial points + displacement).

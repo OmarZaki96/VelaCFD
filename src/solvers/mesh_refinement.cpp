@@ -26,8 +26,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <map>
 #include <fstream>
+#include <map>
 #include <ostream>
 #include <random>
 #include <sstream>
@@ -51,8 +51,8 @@ struct MeshRefinement {
     std::unique_ptr<io::Dictionary> dict;
     DynamicRefinementControls controls;
     std::unique_ptr<DynamicRefinement> engine;
-    std::string snapshotDir;      // the rebuilt solvers' fields
-    bool meshWritten = false;     // the current mesh is written
+    std::string snapshotDir;   // the rebuilt solvers' fields
+    bool meshWritten = false;  // the current mesh is written
     // Values OpenFOAM computes once on the starting mesh (interfaceProperties'
     // deltaN), kept for the rebuilt solvers.
     std::map<std::string, scalar> startValues;
@@ -147,8 +147,8 @@ void mapPatchDict(io::Dictionary& d, const std::vector<std::vector<label>>& src,
         if (!e->isStream() || e->keyword() == "value") continue;
         const io::TokenList& t = e->stream();
         if (t.empty() || !t[0].isWord("nonuniform") || t.size() < 2) continue;
-        const int n = t[1].compound ? (t[1].compound->isLabel ? 0 : t[1].compound->nComponents)
-                                    : listComponents(t[1].text);
+        const int n =
+            t[1].compound ? (t[1].compound->isLabel ? 0 : t[1].compound->nComponents) : listComponents(t[1].text);
         if (n == 0) continue;
         const std::vector<double> old = io::readPatchEntry(d, e->keyword(), n, oldSize);
         d.setText(e->keyword(), listText(meanOf(old, src, n), n));
@@ -323,25 +323,54 @@ void IncompressibleSolver::createRefinement() {
     if (c.maxRefinement <= 0) throw std::runtime_error("dynamicRefineFvMesh: maxRefinement must be positive");
     if (parallel::active()) io::refuse("dynamicMesh", "dynamicRefineFvMesh in a decomposed run is not supported yet");
     for (const Patch& p : polyMesh_->patches) {
-        if (p.type == "empty" || p.type == "wedge")
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a 2-D mesh (patch " + p.name + " is " + p.type +
-                                          "): OpenFOAM v1912 refines it in 3-D");
+        // A 2-D (empty) mesh is refined in 3-D, as OpenFOAM v1912 does: the
+        // empty patches stay empty, with more faces and cell layers.
+        if (p.type == "wedge")
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a wedge mesh (patch " + p.name +
+                                          ") is not supported yet: OpenFOAM v1912 refines it in 3-D");
         if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicACMI")
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
     const io::MeshExtras& ex = case_.meshExtras();
-    if (!ex.cellZones.empty() || !ex.faceZones.empty() || !ex.pointZones.empty())
-        io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with zones is not supported yet");
-    if (io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/faces") ||
-        io::fileExists(case_.dataDir() + "/" + startTimeName_ + "/polyMesh/cellLevel") ||
-        io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
-        io::refuse("dynamicMesh", "restarting a dynamicRefineFvMesh run from a refined mesh is not supported yet");
-    if (const io::Dictionary* fns = case_.control().dict.findDict("functions"); fns && !fns->empty())
-        io::refuse("dynamicMesh", "function objects with dynamicRefineFvMesh are not supported yet");
+    if (!ex.faceZones.empty() || !ex.pointZones.empty())
+        io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with face or point zones is not supported yet");
+    const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
+    const bool restart = io::fileExists(timeMesh + "/faces");
+    if (io::fileExists(case_.dir() + "/constant/polyMesh/cellLevel"))
+        io::refuse("dynamicMesh",
+                   "dynamicRefineFvMesh starting from a refined constant/polyMesh (with a cellLevel) "
+                   "is not supported yet");
+    if (restart && !io::fileExists(timeMesh + "/pointLevel"))
+        io::refuse("dynamicMesh", "restarting dynamicRefineFvMesh from " + startTimeName_ +
+                                      "/polyMesh without its pointLevel is not supported");
     try {
         r->engine = std::make_unique<DynamicRefinement>(*polyMesh_, c);
     } catch (const std::runtime_error& e) {
         io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
+    }
+    if (restart) {
+        // A restart from a refined mesh: OpenFOAM reads <time>/polyMesh (and
+        // its refinement levels) and continues refining and unrefining it.
+        // The engine replays the refinement of the starting mesh
+        // (constant/polyMesh) and takes over the written mesh's numbering;
+        // the solver then runs on the written mesh.
+        auto overlay = std::make_shared<io::CaseOverlay>();
+        overlay->time = io::TimeDir{startTimeValue_, startTimeName_};
+        overlay->mesh = io::readPolyMesh(timeMesh, &overlay->extras);
+        overlay->fieldDir = case_.dataDir() + "/" + startTimeName_;
+        try {
+            r->engine->hex().restore(overlay->mesh, io::readSetLabels(timeMesh + "/pointLevel"));
+        } catch (const std::runtime_error& e) {
+            io::refuse("dynamicMesh",
+                       "restarting dynamicRefineFvMesh from " + startTimeName_ + "/polyMesh: " + e.what());
+        }
+        const io::MeshExtras& tex = overlay->extras;
+        if (!tex.faceZones.empty() || !tex.pointZones.empty())
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a mesh with face or point zones is not supported yet");
+        io::setCaseOverlay(overlay);
+        polyMesh_ = &case_.readMesh();
+        io::setCaseOverlay(nullptr);
+        r->meshWritten = true;
     }
     {
         std::random_device rd;
@@ -408,11 +437,15 @@ bool IncompressibleSolver::refineMesh() {
             fillBoundaryValues(*vf, f);
         }
     }
-    for (std::size_t i = 0; i < maps.size(); ++i) {
-        const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
-        const MeshGeometry g = computeGeometry(*meshes[i + 1]);
-        for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &g);
-    }
+    std::vector<MeshGeometry> newGeometry;
+    for (std::size_t i = 0; i < maps.size(); ++i) newGeometry.push_back(computeGeometry(*meshes[i + 1]));
+    auto map = [&](io::FieldData& f) {
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
+            mapField(f, ch, oldVolumes[i], &newGeometry[i]);
+        }
+    };
+    for (io::FieldData& f : data) map(f);
     const std::string& dir = refinement_->snapshotDir;
     {
         std::error_code ec;
@@ -426,6 +459,27 @@ bool IncompressibleSolver::refineMesh() {
     overlay->time = io::TimeDir{time_->value(), time_->timeName()};
     overlay->mesh = refinement_->engine->hex().mesh();
     overlay->extras = case_.meshExtras();
+    // cellZones: a refined cell's children stay in its zone, a merged cell
+    // takes its children's (OpenFOAM v1912).
+    if (!overlay->extras.cellZones.empty()) {
+        std::vector<label> zone(static_cast<std::size_t>(meshes.front()->nCells), -1);
+        for (std::size_t z = 0; z < overlay->extras.cellZones.size(); ++z)
+            for (label c : overlay->extras.cellZones[z].labels)
+                zone[static_cast<std::size_t>(c)] = static_cast<label>(z);
+        for (const HexRefinementMap& m : maps) {
+            std::vector<label> next(m.cellMap.size(), -1);
+            for (std::size_t c = 0; c < next.size(); ++c) {
+                const label src = m.cellMap[c] >= 0 ? m.cellMap[c] : m.cellSources[c][0];
+                next[c] = zone[static_cast<std::size_t>(src)];
+            }
+            zone = std::move(next);
+        }
+        for (io::Zone& z : overlay->extras.cellZones) z.labels.clear();
+        for (std::size_t c = 0; c < zone.size(); ++c) {
+            if (zone[c] >= 0)
+                overlay->extras.cellZones[static_cast<std::size_t>(zone[c])].labels.push_back(static_cast<label>(c));
+        }
+    }
     overlay->fieldDir = dir;
     refinement_->meshWritten = false;
 
@@ -442,6 +496,7 @@ bool IncompressibleSolver::refineMesh() {
     st->start = start_;
     st->loopStart = loopStart_;
     st->lastMark = lastMark_;
+    carryFunctionObjects(*st, map);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -497,6 +552,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
     lastMark_ = st->lastMark;
     ctx_->registry().setTime(time_->value());
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    adoptFunctionObjects(*st);
     resuming_ = true;
     topoChanged_ = true;
     for (const auto& e : fs::directory_iterator(st->overlay->fieldDir)) {
@@ -541,9 +597,35 @@ void IncompressibleSolver::writeRefinedMesh() const {
     const HexRefinement& hex = refinement_->engine->hex();
     const io::WriteOptions opts = case_.control().writeOptions();
     if (!refinement_->meshWritten) {
-        io::writePolyMesh(hex.mesh(), tdir + "/polyMesh", opts);
+        io::writePolyMesh(hex.mesh(), tdir + "/polyMesh", opts, &case_.meshExtras(), tname + "/polyMesh");
         writeLabelList(tdir + "/polyMesh/cellLevel", tname + "/polyMesh", "cellLevel", hex.cellLevel(), opts);
         writeLabelList(tdir + "/polyMesh/pointLevel", tname + "/polyMesh", "pointLevel", hex.pointLevel(), opts);
+        // refinementHistory and level0Edge, so that OpenFOAM can restart
+        // from this mesh too.
+        {
+            std::vector<std::pair<label, std::vector<label>>> splitCells;
+            std::vector<label> visible;
+            hex.refinementHistory(splitCells, visible);
+            std::ostringstream os;
+            io::WriteOptions ascii = opts;
+            ascii.binary = false;
+            os << io::fileHeader("refinementHistory", tname + "/polyMesh", "refinementHistory", ascii);
+            os << "// splitCells\n\n" << splitCells.size() << "\n(\n";
+            for (const auto& [parent, children] : splitCells) {
+                os << parent << " " << children.size() << "(";
+                for (std::size_t k = 0; k < children.size(); ++k) os << (k ? " " : "") << children[k];
+                os << ")\n";
+            }
+            os << ")\n\n// visibleCells\n\n" << visible.size() << "\n(\n";
+            for (label v : visible) os << v << "\n";
+            os << ")\n" << io::fileFooter();
+            std::ofstream(tdir + "/polyMesh/refinementHistory") << os.str();
+            std::ostringstream ls;
+            ls << io::fileHeader("uniformDimensionedScalarField", tname + "/polyMesh", "level0Edge", ascii);
+            ls.precision(16);
+            ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n" << io::fileFooter();
+            std::ofstream(tdir + "/polyMesh/level0Edge") << ls.str();
+        }
         refinement_->meshWritten = true;
     }
     if (refinement_->controls.dumpLevel) {
