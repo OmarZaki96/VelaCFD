@@ -134,6 +134,17 @@ public:
     virtual void addEnergySource(fv::fvScalarMatrix& /*E*/) {}
     // Pressure corrector (pEqn.H / pcEqn.H).
     void correctPressureRho(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // The p_rgh pressure corrector of the buoyant solvers (buoyantSimpleFoam,
+    // buoyantPimpleFoam; o.parcelPRgh: reactingParcelFoam): the p_rgh
+    // equation, the flux and velocity corrections, p from p_rgh, its level,
+    // and rho. Needs gh (makeGh). Defined in buoyant.cpp.
+    void correctPressurePRgh(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // p_rgh = p - rho gh on cells and boundary faces.
+    void pRghFromP();
+    // p += shift on cells and boundary faces.
+    void shiftThermoPressure(scalar shift);
+    // rho (U.g) on the right-hand side of the energy equation.
+    void addBuoyancyEnergySource(fv::fvScalarMatrix& E);
     // Continuity (rhoEqn.H): solves ddt(rho) + div(phi) = 0 for rho.
     void solveContinuity();
     // compressibleContinuityErrs.H: rho against thermo.rho().

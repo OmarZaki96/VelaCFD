@@ -23,7 +23,8 @@
 namespace vela::lagrangian {
 
 constexpr int kMaxCarrierSpecies = 64;
-constexpr double kThermoRR = 8314.47;  // OpenFOAM's RR [J/(kmol K)]
+// OpenFOAM's RR = 1e3*NA*k [J/(kmol K)] (thermodynamicConstants).
+constexpr double kThermoRR = 1e3 * (thermo::kAvogadro * thermo::kBoltzmann);
 constexpr double kThermoSmall = 1e-15, kThermoRootVSmall = 1e-150, kThermoGreat = 1e15;
 
 // The absolute enthalpy of one carrier specie (per unit mass).

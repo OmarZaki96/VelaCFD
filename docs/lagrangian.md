@@ -13,13 +13,15 @@ summary and patch statistics are copied back to the host.
 | `velaIcoUncoupledKinematicParcel`, `vela` | `icoUncoupledKinematicParcelFoam` | done, with `pairCollision`; validated on the hopper tutorial |
 | `velaDPM`, `vela` | `DPMFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt tutorial |
 | `velaMPPIC`, `vela` | `MPPICFoam` | done (laminar, RAS or LES continuous phase); validated on the Goldschmidt and column tutorials and the column with patch injectors and a kEqn LES carrier |
-| | `sprayFoam` | planned, after the reacting solvers |
+| `vela` | `reactingParcelFoam` | in progress: one-way reacting multiphase cloud with heat transfer and evaporation (liquids H2O, C7H16); validated on the parcelInBox tutorial |
+| | `sprayFoam` | planned (breakup, coupled sources, aachenBomb) |
 
 ```bash
 vela -case hopperInitialState              # application icoUncoupledKinematicParcelFoam
 velaIcoUncoupledKinematicParcel -case c -cloud myCloud
 vela -case Goldschmidt                     # application DPMFoam
 vela -case column                          # application MPPICFoam
+vela -case parcelInBox                     # application reactingParcelFoam
 ```
 
 ## icoUncoupledKinematicParcelFoam cases
@@ -205,6 +207,39 @@ only) and matches the first step of the cyclone to 1e-13; without it
 VelaCFD runs the case with the correct reconstruction. The carrier
 turbulence model is validated on the column instead (below).
 
+## reactingParcelFoam cases
+
+reactingParcelFoam solves a compressible reacting carrier (`heRhoThermo`
+with a multi-component mixture: `janaf`/`sutherland`/`perfectGas` or
+`hPolynomial`/`polynomial`/`icoPolynomial` species; reactingFoam's species
+equations and chemistry) on `p_rgh` with gravity, as OpenFOAM v1912's
+reactingParcelFoam: the cloud evolves first, in the carrier of the previous
+step, then `rhoEqn` (one outer corrector), the PIMPLE outer correctors and
+`rho = thermo.rho()`. The p_rgh equation sets no reference level (closed
+boxes are singular, as in OpenFOAM) and applies the pressure limits after
+the continuity equation.
+
+The cloud (`reactingCloud1`, or `-cloud <name>`) is a
+`ReactingMultiphaseCloud`:
+
+- parcels carry their temperature `T`, heat capacity `Cp`, injected mass
+  `mass0` and mass fractions (`Ygas`, `Yliquid`, `Ysolid` and
+  `Y<name><state>`, e.g. `YH2O(l)`); all are written and read on restart,
+  as is the phase-change mass of `<cloud>OutputProperties`;
+- `compositionModel singleMixtureFraction`, the
+  liquids from `thermophysicalProperties` (`liquids`; H2O and C7H16 with
+  OpenFOAM's NSRDS coefficients, per-liquid overrides);
+- `heatTransferModel RanzMarshall` (without `BirdCorrection` yet), Euler or
+  analytical integration of `T`;
+- `phaseChangeModel liquidEvaporation` or `liquidEvaporationBoil`, with
+  `enthalpyTransfer latentHeat` or `enthalpyDifference`;
+- carrier `T`, `Cp`, `kappa`, `p`, `rho` and `thermo:mu` interpolated with
+  `cell` (U also `cellPoint`); `uniform`, `normal` or `fixedValue` sizes.
+
+Not yet: two-way coupling (`coupled yes`: the sources SU, SYi, Sh and Srho),
+devolatilisation and surface reactions, surface films, breakup and the
+spray parcels of sprayFoam.
+
 ## Validation
 
 `tests/lagrangian/kinematic_validation.sh <build-dir>` runs OpenFOAM v1912
@@ -253,6 +288,18 @@ OpenFOAM's order, so they can be compared parcel by parcel too; where the
 flow is chaotic or the models switch (collisions, MPPIC packing), only the
 first steps match parcel by parcel and the rest is compared statistically
 against several OpenFOAM runs.
+
+`tests/lagrangian/reacting_validation.sh <build-dir>` runs reactingParcelFoam
+on the parcelInBox tutorial (one 100 um water droplet at 350 K in air at
+473 K, one-way, 0.5 s): the droplet matches OpenFOAM exactly in the first
+step and to 1e-8 over the first three steps; at 0.5 s (94% of the droplet
+evaporated) its temperature agrees to 2e-9, its diameter and the
+phase-change mass to 2e-6, the carrier fields to 1e-13. The remaining
+difference is the carrier's velocity: the closed box's p_rgh equation has
+no reference level, so the velocity is round-off noise (1e-10 m/s) that
+differs between the codes, and the droplet's Nusselt number sees it
+through sqrt(Re). A restart from OpenFOAM's 0.2 s output matches as well,
+and a 0.1% change of the injection temperature must fail the comparison.
 
 `tests/lagrangian/dpm_validation.sh <build-dir>` runs DPMFoam on the
 Goldschmidt tutorial (24750 glass beads fluidised by air: coupled cloud,

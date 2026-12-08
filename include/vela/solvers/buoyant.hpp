@@ -31,15 +31,12 @@ public:
     // private or protected member functions.
 
     // pEqn.H of buoyantSimpleFoam (steady) or buoyantPimpleFoam
-    // (transient): the p_rgh equation, the flux and velocity corrections,
-    // p from p_rgh, its level, and rho.
-    void correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    // (transient): CompressibleSolver::correctPressurePRgh.
+    void correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+        correctPressurePRgh(UEqn, o);
+    }
     // EEqn.H: rho (U.g) on the right-hand side.
     void addEnergySource(fv::fvScalarMatrix& E) override;
-    // p_rgh = p - rho gh on cells and boundary faces.
-    void pRghFromP();
-    // p += shift on cells and boundary faces.
-    void shiftThermoPressure(scalar shift);
     // Qdot and kappa of a fluid region with species.
     void addWriteData(std::vector<io::FieldData>& data) const override { addSpeciesWriteData(data); }
 

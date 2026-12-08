@@ -165,6 +165,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/lagrangian/dsmc_validation.sh build "$RUNNER_TEMP/dsmc"
+      - name: Reacting parcel cloud validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/reacting_validation.sh build "$RUNNER_TEMP/reactingParcel"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

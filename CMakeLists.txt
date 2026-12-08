@@ -194,6 +194,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/lagrangian.cpp
   src/solvers/dsmc.cpp
   src/solvers/dpm.cpp
+  src/solvers/reacting_parcel.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp

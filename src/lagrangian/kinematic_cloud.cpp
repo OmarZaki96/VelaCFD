@@ -1055,7 +1055,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     if (thermoCloud) {
         // PhaseChangeModel::addToPhaseChangeMass, in parcel order.
         const auto pm = parcelPhaseChange_.toHost();
-        for (scalar v : pm) phaseChangeMass_ += double(v);
+        for (scalar v : pm) phaseChangeMass_.cur += double(v);
     }
     const label failCode = failed_.toHost()[0];
     if (failCode == 2)
@@ -1283,8 +1283,14 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
         in.maxValue = nd.get<double>("maxValue");
         if (in.minValue < 0 || in.maxValue < in.minValue)
             throw std::runtime_error(rel + ": " + key + ": normal size distribution needs 0 <= minValue <= maxValue");
+    } else if (st == "uniform") {
+        in.sizeDist = 2;
+        const io::Dictionary& ud = sd.subDict("uniformDistribution");
+        in.minValue = ud.get<double>("minValue");
+        in.maxValue = ud.get<double>("maxValue");
     } else {
-        refuse("sizeDistribution", rel + ": size distribution " + st + " is not supported yet (fixedValue, normal)");
+        refuse("sizeDistribution",
+               rel + ": size distribution " + st + " is not supported yet (fixedValue, normal, uniform)");
     }
     if (in.type == 0) {
         in.positions = readVectorList(case_.constantDir() + "/" + d.get<std::string>("positionsFile"));
@@ -1380,6 +1386,8 @@ void KinematicCloud::readInjector(const std::string& rel, const std::string& key
 
 double KinematicCloud::sampleSize(const Injector& in) {
     if (in.sizeDist == 0) return in.dValue;
+    // distributionModels::uniform::sample: Random::position(min, max).
+    if (in.sizeDist == 2) return in.minValue + rnd_.sample01() * (in.maxValue - in.minValue);
     // distributionModels::normal::sample: a truncated normal through an
     // approximate inverse error function (a = 0.147).
     const double a = std::erf((in.minValue - in.expectation) / in.variance);
@@ -1753,6 +1761,21 @@ void KinematicCloud::info() const {
              << "      - stick                       = " << stickN_[i] << ", " << num(stickMass_[i].total()) << "\n";
     }
     if (colliding_) log_ << "    Rotational kinetic energy       = " << num(rke) << "\n";
+    if (reacting_.kind != CloudKind::kinematic) {
+        // ThermoCloud::info (0, 0 without parcels), ReactingCloud and
+        // ReactingMultiphaseCloud: the sub-models' transferred masses.
+        const auto T = parcels_.T.toHost();
+        double Tmin = 0, Tmax = 0;
+        if (!T.empty()) {
+            Tmin = *std::min_element(T.begin(), T.end());
+            Tmax = *std::max_element(T.begin(), T.end());
+        }
+        log_ << "    Temperature min/max             = " << num(Tmin) << ", " << num(Tmax) << "\n"
+             << "    Mass transfer phase change      = " << num(phaseChangeMass_.total()) << "\n";
+        if (reacting_.kind == CloudKind::reactingMultiphase)
+            log_ << "    Mass transfer devolatilisation  = 0\n"
+                 << "    Mass transfer surface reaction  = 0\n";
+    }
     if (mppic_) {
         // MPPICCloud::info: the extremes of theta and the fewest parcels a
         // cell would hold at the largest volume fraction.
@@ -2017,7 +2040,11 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
             lists("massStick", [&](std::size_t i) { return fmt(stickMass_[i].total(), prec); });
             os << "    }\n";
         }
-        os << "}\n\n\n// ************************************************************************* //\n";
+        os << "}\n\n";
+        if (reacting_.kind != CloudKind::kinematic)
+            os << "phaseChangeModel\n{\n    mass            " << fmt(phaseChangeMass_.total(), prec) << ";\n}\n\n";
+        os << "\n// ************************************************************************* //\n";
+        phaseChangeMass_.fold();
         escapedMass_.fold();
         for (auto& m : escapeMass_) m.fold();
         for (auto& m : stickMass_) m.fold();
@@ -2124,6 +2151,29 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
         h.active.back() = act[K];
     }
     auto has = [&](const char* f) { return std::filesystem::exists(dir + "/" + f); };
+    if (reacting_.kind != CloudKind::kinematic) {
+        // ThermoParcel T, Cp; ReactingParcel mass0 and the mass fractions
+        // (the names write() uses).
+        auto need = [&](const std::string& f) {
+            if (!has(f.c_str())) throw std::runtime_error(dir + "/" + f + " not found (cloud " + name_ + ")");
+            return scalars(f.c_str());
+        };
+        h.T = need("T");
+        h.Cp = need("Cp");
+        h.mass0 = need("mass0");
+        const std::size_t nY = static_cast<std::size_t>(h.nY);
+        auto setColumn = [&](std::size_t j, const std::vector<scalar>& v) {
+            for (std::size_t k = 0; k < v.size(); ++k) h.Y[k * nY + j] = v[k];
+        };
+        const char* typeNames[3] = {"gas", "liquid", "solid"};
+        for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+            const CompositionPhase& p = reacting_.phases[ph];
+            const int o = reacting_.phaseOffset(static_cast<int>(ph));
+            if (reacting_.kind == CloudKind::reactingMultiphase) setColumn(ph, need(std::string("Y") + typeNames[p.type]));
+            for (std::size_t i = 0; i < p.names.size(); ++i)
+                setColumn(static_cast<std::size_t>(o) + i, need("Y" + p.names[i] + p.stateLabel()));
+        }
+    }
     if (has("f")) h.f = vectors("f");
     if (has("angularMomentum")) h.angularMomentum = vectors("angularMomentum");
     if (has("torque")) h.torque = vectors("torque");
@@ -2181,6 +2231,8 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
                     in.parcelsAddedTotal = static_cast<label>(m->getOrDefault<double>("parcelsAddedTotal", 0.0));
                     in.timeStep0 = m->getOrDefault<double>("timeStep0", 0.0);
                 }
+        if (const io::Dictionary* pc = op.findDict("phaseChangeModel"))
+            phaseChangeMass_ = WriteSum{pc->getOrDefault<double>("mass", 0.0), 0.0};
         if (const io::Dictionary* pm = op.findDict("patchInteractionModel")) {
             escapedParcels_ = static_cast<label>(pm->getOrDefault<double>("escapedParcels", 0.0));
             escapedMass_ = WriteSum{pm->getOrDefault<double>("escapedMass", 0.0), 0.0};

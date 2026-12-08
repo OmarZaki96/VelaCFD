@@ -130,6 +130,12 @@ struct PressureCorrectorOptions {
     // porousSimpleFoam: its rAU (or trTU) is named "rAU" (scheme
     // laplacian(rAU,p)).
     bool porous = false;
+    // reactingParcelFoam's p_rgh corrector (CompressibleSolver::
+    // correctPressurePRgh): the parcels' mass source Srho (per cell, null:
+    // none) on the right-hand side, no reference level, and the pressure
+    // limits applied after the continuity equation.
+    bool parcelPRgh = false;
+    const scalar* Srho = nullptr;
 };
 
 // Validation only: VELA_EMULATE_V1912_ALIASING=1 reproduces a defect of the

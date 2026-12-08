@@ -27,7 +27,10 @@ class ReactingSolver : public CompressibleSolver {
 public:
     // fire: fireFoam (FireSolver): the p_rgh form, and the combustion model
     // set up by the derived class instead of the chemistry.
-    ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false);
+    // buoyant: the p_rgh form with reactingFoam's chemistry and transport
+    // (reactingParcelFoam, ReactingParcelSolver).
+    ReactingSolver(const std::string& caseDir, std::ostream& log, bool rhoThermo = false, bool fire = false,
+                   bool buoyant = false);
     int run() override;
     void step();
 

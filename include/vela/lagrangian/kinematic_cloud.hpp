@@ -13,7 +13,7 @@
 //   - carrier values at the parcel from the cell (`cell`) or the tet
 //     (`cellPoint`, with point values from the cells) interpolation;
 //   - injection: manualInjection (positions file), patchInjection (random
-//     points on a patch); fixedValue or normal size distributions;
+//     points on a patch); fixedValue, uniform or normal size distributions;
 //   - walls: standardWallInteraction (rebound, stick, escape); parcels
 //     reaching other patches escape.
 // Everything that would change the result and is not implemented is refused
@@ -148,7 +148,7 @@ public:
                           const std::vector<thermo::ThermoProperties>& speciesProps,
                           const std::vector<const Array<scalar>*>& Y);
     // Total mass transferred by phase change (ReactingCloud info).
-    double phaseChangeMass() const { return phaseChangeMass_; }
+    double phaseChangeMass() const { return phaseChangeMass_.total(); }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
@@ -220,7 +220,8 @@ private:
     int nCarrier_ = 0;
     Array<thermo::LiquidMixtureView> liquidView_;
     Array<scalar> parcelPhaseChange_;  // per parcel, last move
-    double phaseChangeMass_ = 0;
+    // PhaseChangeModel mass: the value of the last write (base) + since.
+    mutable WriteSum phaseChangeMass_;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;
@@ -271,7 +272,7 @@ private:
         Vec3 U0;
         label parcelsAddedTotal = 0, nInjections = 0;
         double massInjected = 0;
-        // sizeDistribution: 0 fixedValue, 1 normal (expectation, variance
+        // sizeDistribution: 0 fixedValue, 2 uniform (min, max), 1 normal (expectation, variance
         // (the standard deviation, as OpenFOAM uses it), min, max)
         int sizeDist = 0;
         double dValue = 0, expectation = 0, variance = 0, minValue = 0, maxValue = 0;

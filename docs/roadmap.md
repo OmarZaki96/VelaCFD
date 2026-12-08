@@ -164,8 +164,11 @@ case-setup utilities that cases commonly call (`setFields` is done).
 - `patchInjection`, several injectors, `normal` sizes and
   `cellValueSourceCorrection`: done, validated on the MPPICFoam column with
   two patch injectors added.
-- Next: the MPPICFoam cyclone (snappyHexMesh mesh), then `sprayFoam` after
-  the reacting solvers.
+- `reactingParcelFoam` stage A (one-way reacting multiphase cloud: heat
+  transfer, liquid evaporation, NSRDS liquids): done, validated on the
+  parcelInBox tutorial.
+- Next: two-way coupled reacting clouds, then `sprayFoam` (spray parcels,
+  breakup, cone nozzle injection; aachenBomb with chemistry).
 
 ## Release cadence
 
