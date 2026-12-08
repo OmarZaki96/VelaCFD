@@ -2610,5 +2610,59 @@ EOD
     replay_calls setAlphaField alpha_pair "$S"
 fi
 
+# Runs both surfaceFeatureExtract, in subdirectory <sub> of copies of <dir>
+# (the vela side copies SFE_VELA_DIR instead when set). The outputs must
+# agree byte for byte after their headers (compare_feature_edges.py) and the
+# whole trees token by token (OBJ date lines dropped). When OpenFOAM stops
+# with an error (a tutorial naming a missing surface), VelaCFD must stop too
+# and leave the same files.
+sfe_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${SFE_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    local orc=0 rc=0
+    (cd "$WORK/$name.of/$sub" && surfaceFeatureExtract "$@" >log.surfaceFeatureExtract 2>&1) || orc=$?
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" surfaceFeatureExtract "$@" >log.surfaceFeatureExtract 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.surfaceFeatureExtract")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $orc != 0 ] && [ "$expect" != tutorial ]; then
+        echo "FAIL $name: OpenFOAM surfaceFeatureExtract failed"; fail=1; return; fi
+    if { [ $orc = 0 ] && [ $rc != 0 ]; } || { [ $orc != 0 ] && [ $rc != 1 ]; }; then
+        echo "FAIL $name: vela surfaceFeatureExtract exit code $rc (OpenFOAM $orc):"
+        tail -3 "$WORK/$name.vela/$sub/log.surfaceFeatureExtract"; fail=1; return; fi
+    find "$WORK/$name.of" "$WORK/$name.vela" -path '*extendedFeatureEdgeMesh/*.obj' \
+        -exec sed -i '/^# Wavefront OBJ file written/d' {} +
+    local res ok=1
+    res=$(python3 "$HERE/compare_feature_edges.py" "$WORK/$name.of/$sub" "$WORK/$name.vela/$sub") || ok=0
+    if [ $ok = 1 ]; then
+        res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.surfaceFeatureExtract) || ok=0
+    fi
+    local note=""
+    [ $orc = 0 ] || note=" (both stop with an error)"
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name$note"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected surfaceFeatureExtract; then
+    S=$WORK/sfe-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    python3 "$HERE/make_feature_surfaces.py" "$S/gen"
+    for c in "$S"/gen/*; do
+        sfe_pair "surfaceFeatureExtract_$(basename "$c")" "$c" . pass
+    done
+    cp -r "$S/gen/shapes" "$S/ctl"
+    sed -i '/^ball.obj/,/^}/s/includedAngle 165;/includedAngle 160;/' "$S/ctl/system/surfaceFeatureExtractDict"
+    SFE_VELA_DIR=$S/ctl sfe_pair surfaceFeatureExtract_control "$S/gen/shapes" . fail
+    rm -rf "${S:?}/gen" "${S:?}/ctl"
+    replay_calls surfaceFeatureExtract sfe_pair "$S"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail
