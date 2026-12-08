@@ -19,6 +19,10 @@ struct WriteOptions {
     int precision = 0;
     // Write gzip-compressed files (name.gz), like writeCompression on.
     bool compress = false;
+    // Least precision of a polyMesh points file: OpenFOAM writes points
+    // with at least 10 digits from most utilities (blockMesh, createPatch,
+    // decomposePar) but at writePrecision from subsetMesh.
+    int pointsMinPrecision = 10;
 };
 
 // "FoamFile { ... }" header with a short banner. `location` may be empty.

@@ -15,6 +15,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela topoSet` | topoSet | done |
 | `vela createPatch` | createPatch | done |
 | `vela blockMesh` | blockMesh | done (no projection, mergePatchPairs) |
+| `vela subsetMesh` | subsetMesh | done (volume fields) |
 
 ## setFields
 
@@ -445,3 +446,47 @@ every tutorial blockMeshDict, and compares the whole polyMesh (points to
 1e-9 of the mesh size, everything else exactly; compare_block_mesh.py). It
 matches all 281 tutorials OpenFOAM can build here; 9 use the unsupported
 features above. A must-fail control changes one grading ratio.
+
+## subsetMesh
+
+```bash
+vela subsetMesh <cellSet> [-case <dir>] [-patch <name>] [-overwrite] [-resultTime <time>]
+```
+
+Keeps the cells of a cellSet (`constant/polyMesh/sets/<cellSet>`) and the
+volume fields of the start time on them, as OpenFOAM's subsetMesh does:
+
+- Cells, the points they use and the internal faces keep their original
+  order. Boundary faces stay patch by patch in their original order.
+- Internal faces with only one kept cell are "exposed". They go, in their
+  original order and pointing out of the kept cell, to the end of the
+  `-patch` patch, or to a new last patch `oldInternalFaces` (type `empty`).
+- Every per-face entry of a field's patch (`value`, `inletValue`, `p0`,
+  `gradient`, ...) takes the kept cell's value on exposed faces.
+  `uniformFixedValue` is re-evaluated from its constant `uniformValue`, a
+  `totalPressure` patch without a value gets `p0`, and types OpenFOAM writes
+  without a value (`fixedGradient`, `zeroGradient`, ...) lose it. A list
+  whose values are all equal is written `uniform`, an emptied patch
+  `nonuniform 0()`. `*.orig` field files are subset too.
+- Zones keep their kept members (all three zone files are written), and
+  the other sets in `polyMesh/sets` are subset next to the new mesh; the
+  subsetting set itself is not written.
+- `-overwrite` writes the mesh to `constant/polyMesh` and the fields to the
+  start time. Otherwise both go to the start time plus `deltaT`, or to
+  `-resultTime`. Points are written at `writePrecision`, as OpenFOAM's
+  subsetMesh writes them.
+
+Not supported yet: `-region`, `-zone`, `-patches`, `-time`, surface and
+point fields.
+
+### Validation
+
+The `subsetMesh` section of `tests/utilities/openfoam_validation.sh` runs
+both tools on a 5x5 cavity (a box of cells away from the walls, and one
+touching a wall with a nonuniform field on 12 patch types, with and without
+`-patch`, `-overwrite` and `-resultTime`) and on every tutorial whose
+Allrun calls subsetMesh (20 runs, its Allrun replayed with OpenFOAM up to
+subsetMesh). The mesh, zones and sets must match exactly and the fields by
+value (`compare_subset_mesh.py`: OpenFOAM writes some patch dictionaries in
+its own form, such as `totalPressure` with `rho`, `psi` and `gamma`). A
+must-fail control puts the exposed faces in another patch.

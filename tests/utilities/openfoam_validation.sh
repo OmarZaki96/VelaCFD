@@ -1248,5 +1248,116 @@ DICT
     echo "ok   blockMesh tutorials: $n_ok identical, $n_refused refused (unsupported features), $n_skip skipped"
 fi
 
+# Runs both subsetMesh with the given arguments on copies of <dir> and
+# compares the whole case (compare_subset_mesh.py). expect = pass | fail;
+# a fail control gives VelaCFD <vela-args> instead.
+subset_pair() {  # name dir expect args [vela-args]
+    local name=$1 dir=$2 expect=$3 args=$4 vargs=${5:-$4}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && subsetMesh $args >log.subsetMesh 2>&1) || {
+        echo "FAIL $name: OpenFOAM subsetMesh failed"; fail=1; return; }
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" subsetMesh $vargs >log.subsetMesh 2>&1) || {
+        echo "FAIL $name: vela subsetMesh failed:"; tail -3 "$WORK/$name.vela/log.subsetMesh"; fail=1; return; }
+    local res ok=1
+    res=$(python3 "$HERE/compare_subset_mesh.py" "$WORK/$name.of" "$WORK/$name.vela" log.subsetMesh pre.log) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected subsetMesh; then
+    S=$WORK/subset-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Cavity 5x5: a box of cells off the walls (exposed faces only), and one
+    # touching the bottom wall (exposed faces appended to kept wall faces),
+    # with a nonuniform field on 14 patch types.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/inner"
+    sed -i 's/(20 20 1)/(5 5 1)/' "$S/inner/system/blockMeshDict"
+    prepare "$S/inner"
+    cp -r "$S/inner" "$S/wall"
+    for c in inner:"(0.02 0.02 -1)" wall:"(0.02 -1 -1)"; do
+        cat >"$S/${c%%:*}/system/topoSetDict" <<DICT
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c0; type cellSet; action new; source boxToCell; box ${c#*:} (0.08 0.07 1); }
+    { name keep; type cellSet; action new; source boxToCell; box (0 0 -1) (0.05 0.05 1); }
+    { name f0; type faceSet; action new; source cellToFace; set keep; option all; }
+    { name p0; type pointSet; action new; source cellToPoint; set keep; option all; }
+);
+DICT
+        (cd "$S/${c%%:*}" && topoSet >log.topoSet 2>&1)
+    done
+    python3 - "$S/wall/0" <<'PY'
+import sys
+d = sys.argv[1]
+vals = " ".join(str(i + 1) for i in range(25))
+types = {
+    "fixedValue": "type fixedValue; value uniform 7;",
+    "calculated": "type calculated; value uniform 7;",
+    "inletOutlet": "type inletOutlet; inletValue uniform 7; value uniform 7;",
+    "outletInlet": "type outletInlet; outletValue uniform 7;",
+    "fixedGradient": "type fixedGradient; gradient uniform 2; value uniform 7;",
+    "zeroGradient": "type zeroGradient;",
+    "slip": "type slip;",
+    "totalPressure": "type totalPressure; p0 uniform 7;",
+    "uniformFixedValue": "type uniformFixedValue; uniformValue constant 7;",
+    "fixedMean": "type fixedMean; meanValue 7; value uniform 7;",
+    "nutkWallFunction": "type nutkWallFunction; value uniform 7;",
+    "kqRWallFunction": "type kqRWallFunction; value uniform 7;",
+}
+for n, t in types.items():
+    with open(f"{d}/f_{n}", "w") as f:
+        f.write("FoamFile { version 2.0; format ascii; class volScalarField; object f_%s; }\n"
+                "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> 25 (%s);\n"
+                "boundaryField { movingWall { type zeroGradient; } fixedWalls { %s } frontAndBack { type empty; } }\n"
+                % (n, vals, t))
+PY
+    subset_pair subsetMesh_inner "$S/inner" pass "c0 -patch movingWall -overwrite"
+    subset_pair subsetMesh_wallTypes "$S/wall" pass "c0 -patch fixedWalls"
+    subset_pair subsetMesh_oldInternalFaces "$S/wall" pass "c0 -overwrite"
+    subset_pair subsetMesh_resultTime "$S/wall" pass "c0 -patch fixedWalls -resultTime 3"
+    subset_pair subsetMesh_control "$S/wall" fail "c0 -patch fixedWalls" "c0 -patch movingWall"
+
+    # Every tutorial that runs subsetMesh: its Allrun up to subsetMesh with
+    # OpenFOAM, then both subsetMesh with the tutorial's arguments.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=subsetMesh_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name"
+        cp -rL "$tut" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            awk '/subsetMesh/{exit} {print}' "$(basename "$allrun")" | grep -v 'RunFunctions\|cd "${0' >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    "$@" >"log.$1.$RANDOM" 2>&1
+}
+runParallel() { runApplication "$@"; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+SH
+            bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+            rm -f rf.sh pre.sh
+        )
+        args=$(grep -m1 subsetMesh "$allrun" | sed 's/.*subsetMesh//')
+        before=$fail
+        subset_pair "$name" "$S/$name" pass "$args" >"$S/result.txt"
+        grep -v '^ok' "$S/result.txt" || true
+        [ $fail != "$before" ] || n_ok=$((n_ok + 1))
+        rm -rf "$S/$name"
+    done < <(grep -rl --include='All*' 'runApplication.*subsetMesh' "$TUT" | sort)
+    echo "ok   subsetMesh tutorials: $n_ok identical"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

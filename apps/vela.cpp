@@ -47,6 +47,7 @@
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/subset_mesh.hpp"
 #include "vela/utilities/topo_set.hpp"
 
 namespace {
@@ -224,7 +225,8 @@ void printHelp() {
               << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
               << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
               << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
-              << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n\n";
+              << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
+              << "  subsetMesh       keep the cells of a cellSet and the fields on them\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -275,6 +277,8 @@ int main(int argc, char** argv) {
         return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createPatch")
         return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "subsetMesh")
+        return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {

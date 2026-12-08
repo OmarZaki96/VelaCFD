@@ -347,9 +347,10 @@ void writePoints(const std::vector<Vec3>& points, const std::string& dir, const 
         xyz[3 * i + 1] = points[i].y;
         xyz[3 * i + 2] = points[i].z;
     }
-    // OpenFOAM writes points with at least 10 significant digits.
+    // OpenFOAM writes points with at least 10 significant digits (most
+    // utilities; see WriteOptions::pointsMinPrecision).
     WriteOptions popts = opts;
-    if (popts.precision > 0 && popts.precision < 10) popts.precision = 10;
+    if (popts.precision > 0 && popts.precision < opts.pointsMinPrecision) popts.precision = opts.pointsMinPrecision;
     std::string s = fileHeader("vectorField", location, "points", popts);
     appendScalarList(s, xyz.data(), points.size(), 3, popts);
     s += fileFooter();
