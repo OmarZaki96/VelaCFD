@@ -267,6 +267,14 @@ needs `applyPointLocation false;` (v1912's default, `true`, reads a
 `solidBodyDisplacementLaplacianCoeffs`, as for `solidBody`): the points are
 the initial points moved by the solid body plus the displacement.
 
+`displacementSBRStress` (coefficients in `displacementSBRStressCoeffs`,
+with a `diffusivity`) solves the solid-body-rotation stress equation for
+the cell displacement instead of the Laplacian: twice the diffusivity in
+the Laplacian plus the explicit divergence of the diffusivity times
+`Sf & (grad(d)^T - grad(d)) - Sf tr(grad(d))`, the gradient taken with the
+boundary values of the previous step, as OpenFOAM v1912 does.
+`surfaceAlignedSBRStress` is refused for now.
+
 `dynamicFvMesh dynamicMultiMotionSolverFvMesh` runs one motion solver per
 cellZone (entries of `dynamicMultiMotionSolverFvMeshCoeffs`, each with
 `solver`, `cellZone` and the solver's coefficients); each moves the points
@@ -281,7 +289,16 @@ patches' own faces get 1/SMALL, which makes the solver's normalised
 residual tiny from the first iteration, in OpenFOAM too, so give the
 `cellDisplacement` solver a `minIter` when the motion matters),
 `inverseVolume (patches)`, one over the cell volume interpolated linearly
-to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
+to the faces, `inverseFaceDistance (patches)`, one over the face-cell wave
+distance from each face centre to the patches' face centres (the patches'
+own faces take their cell's), `inversePointDistance (patches)`, one over
+the mean, over the face's points, of the point-edge wave distance to the
+patches' points (the patches' own faces take the mean over their cell's
+points), `motionDirectional (dx dy dz)` (`velocityLaplacian` only, as in
+OpenFOAM), directional along the cell motion velocity of the previous
+solve (the first step solves once more with the uniform diffusivity
+first, as v1912 does), `file <name>`, a surfaceScalarField read once from
+`constant/<name>`, and the wrappers `quadratic <diffusivity>` (the square) and
 `exponential <alpha> <diffusivity>` (exp(-alpha/diffusivity)), e.g.
 `quadratic inverseDistance (movingWall)`. With `moveMeshOuterCorrectors
 yes` the Laplacian solvers move the mesh in every outer corrector, solving
@@ -1186,6 +1203,7 @@ in solver iteration paths do not hide discretisation differences:
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
+| skewed channel, pimpleFoam (moving mesh) | the deforming channel on an irregular 3-D mesh (skewed, graded block with the interior points moved pseudo-randomly); displacementLaplacian with the uniform, inverseFaceDistance, inversePointDistance and file diffusivities, displacementSBRStress with inverseVolume, velocityLaplacian with motionDirectional, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 3e-11 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | movingChannelSolidBody | the deforming channel turned about its centre at 5 rad/s by `solidBodyDisplacementLaplacian` while its top wall comes down, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
 | movingChannelMulti | the deforming channel as two cellZones under `dynamicMultiMotionSolverFvMesh`: displacementLaplacian on the left, a translating solid body on the right, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |

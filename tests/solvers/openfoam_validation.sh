@@ -1776,6 +1776,71 @@ movingConeDisplacement movingConeQuadratic "quadratic inverseDistance (movingWal
 movingConeDisplacement movingConeExponential "exponential 2000 inverseDistance (movingWall)"
 movingConeDisplacement movingConeInverseVolume "inverseVolume (movingWall)"
 
+# skewedChannel: the deforming channel on an irregular 3-D mesh (a skewed,
+# graded block with the interior points moved pseudo-randomly; walls all
+# round), where OpenFOAM's face-cell and point-edge waves do not find the
+# exact nearest patch face or point and the cellMotion face values differ
+# from the plain point average. inverseFaceDistance / inversePointDistance
+# to the moving top wall.
+skewedChannel() {  # name diffusivity
+    local c=$WORK/$1
+    deformingChannel "$c"
+    sed -i -e 's/^vertices .*/vertices ((0 0 0) (1 0 0) (1.2 0.3 0) (0.1 0.15 0) (0 0 0.2) (1 0.05 0.25) (1.25 0.35 0.2) (0.1 0.2 0.25));/' \
+        -e 's/(40 16 1) simpleGrading (1 1 1)/(12 8 5) simpleGrading (2 0.5 1.5)/' \
+        -e 's/frontAndBack { type empty;/frontAndBack { type wall;/' "$c/system/blockMeshDict"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type noSlip; }/' "$c/0/U"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type zeroGradient; }/' "$c/0/p"
+    sed -i 's/frontAndBack { type empty; }/frontAndBack { type fixedValue; value uniform (0 0 0); }/' \
+        "$c/0/pointDisplacement"
+    sed -i "s/diffusivity uniform;/diffusivity $2;/" "$c/constant/dynamicMeshDict"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/turbulenceProperties"
+    rm -rf "$c/constant/polyMesh"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && python3 "$HERE/perturb_points.py" . 0.005) ||
+        { echo "$1: mesh failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple 0.02 U p phi meshPhi cellDisplacement pointDisplacement")
+    tolerance[$1]=1e-9
+}
+skewedChannel skewedChannelUniform uniform
+skewedChannel skewedChannelInverseFaceDistance "inverseFaceDistance (top)"
+skewedChannel skewedChannelInversePointDistance "inversePointDistance (top)"
+# skewedChannelSBRStress: displacementSBRStress (the solid-body-rotation
+# stress equation, its explicit part from the gradient of the previous
+# displacement) with the inverseVolume diffusivity.
+skewedChannel skewedChannelSBRStress "inverseVolume (top)"
+sed -i 's/displacementLaplacian; displacementLaplacianCoeffs/displacementSBRStress; displacementSBRStressCoeffs/' \
+    "$WORK/skewedChannelSBRStress/constant/dynamicMeshDict"
+# skewedChannelFile: the file diffusivity, a surfaceScalarField read once
+# from constant/ (smoothly varying internal values, one value per patch).
+skewedChannel skewedChannelFile "file motionWeights"
+python3 - "$WORK/skewedChannelFile" <<'EOF2'
+import math, re, sys
+c = sys.argv[1]
+s = open(c + "/constant/polyMesh/neighbour").read()
+n = int(re.search(r"\n(\d+)\s*\(", s[s.index("}", s.index("FoamFile")):]).group(1))
+vals = "\n".join("%.12g" % (1 + 0.8 * math.sin(0.05 * k)) for k in range(n))
+bf = " ".join("%s { type calculated; value uniform %g; }" % (p, v)
+              for p, v in [("inlet", 2), ("outlet", 0.5), ("bottom", 3), ("top", 1.5), ("frontAndBack", 0.7)])
+open(c + "/constant/motionWeights", "w").write(
+    "FoamFile { version 2.0; format ascii; class surfaceScalarField; object motionWeights; }\n"
+    "dimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> %d\n(\n%s\n);\n"
+    "boundaryField { %s }\n" % (n, vals, bf))
+EOF2
+# skewedChannelMotionDirectional: velocityLaplacian (the top wall's point
+# velocity) with motionDirectional, whose diffusivity follows the cell
+# motion velocity of the previous solve (v1912 solves once more, with the
+# uniform diffusivity, before the first step's solve).
+skewedChannel skewedChannelMotionDirectional "motionDirectional (1 200 0)"
+c=$WORK/skewedChannelMotionDirectional
+sed -i 's/displacementLaplacian; displacementLaplacianCoeffs/velocityLaplacian; velocityLaplacianCoeffs/' \
+    "$c/constant/dynamicMeshDict"
+sed -e 's/pointDisplacement/pointMotionU/' -e 's/\[0 1 0 0 0 0 0\]/[0 1 -1 0 0 0 0]/' \
+    -e 's/uniformFixedValue; uniformValue table ((0 (0 0 0)) (1 (0 -0.05 0)))/fixedValue; value uniform (0 -0.05 0)/' \
+    "$c/0/pointDisplacement" > "$c/0/pointMotionU"
+rm "$c/0/pointDisplacement"
+sed -i 's/cellDisplacement/cellMotionU/' "$c/system/fvSolution"
+cases[-1]="skewedChannelMotionDirectional pimpleFoam velaPimple 0.02 U p phi meshPhi cellMotionU pointMotionU"
+
 # movingConeComponent / movingConeVelocity: the cone moved by
 # displacementComponentLaplacian (x displacement, from the initial points)
 # and by velocityLaplacian (the point velocity vector, moving the current
