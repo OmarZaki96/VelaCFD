@@ -1,0 +1,1 @@
+- `reactingTwoPhaseEulerFoam` cases run with `PIMPLE { faceMomentum yes; }` (face momentum equations, face drag and virtual mass, drag-coupled phase fluxes), as the steamInjection tutorial ships; validated against OpenFOAM v1912 to ~3e-9 over 30 steps. Lift, wall lubrication, turbulent dispersion, phase pressure, MRF and fvOptions are refused with it for now.

@@ -28,6 +28,9 @@
 #                           its injection source and with faceMomentum no,
 #                           from a seeded steam cloud in water around the
 #                           saturation temperature, 30 steps
+#   steamInjectionFace      the same with faceMomentum yes (face momentum
+#                           equations, face drag and virtual mass), as the
+#                           tutorial runs
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -340,6 +343,17 @@ cases+=("steamInjection 0.03")
 base[steamInjection]="alpha.steam p_rgh p U.steam U.water T.steam T.water phi.steam phi.water"
 extra[steamInjection]="iDmdt.steamAndWater Tf.steamAndWater"
 ctrl[steamInjection]='s/^\( *rho0  *\)959;/\1960;/'
+
+# The same with faceMomentum yes, as the tutorial ships it (pUf: face
+# momentum equations, face drag and virtual mass).
+c2="$WORK/steamInjectionFace"
+rm -rf "$c2"
+cp -r "$c" "$c2"
+fd -entry PIMPLE/faceMomentum -set yes "$c2/system/fvSolution"
+cases+=("steamInjectionFace 0.03")
+base[steamInjectionFace]=${base[steamInjection]}
+extra[steamInjectionFace]=${extra[steamInjection]}
+ctrl[steamInjectionFace]=${ctrl[steamInjection]}
 
 # Multi-component gas and interface-composition phase change, on the
 # bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;
