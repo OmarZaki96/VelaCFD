@@ -424,6 +424,17 @@ public:
     const fv::volScalarField& psi() const { return *psi_; }
     const fv::volScalarField& mu() const { return *mu_; }
     const fv::volScalarField& alpha() const { return *alpha_; }
+    // The thermo fields a mesh change maps (OpenFOAM maps every registered
+    // field; they are recomputed at the next correct()): he, psi, mu, alpha
+    // and the thermodynamic density, by name.
+    fv::volScalarField* mappedField(const std::string& name) {
+        if (name == "he") return he_.get();
+        if (name == "psi") return psi_.get();
+        if (name == "mu") return mu_.get();
+        if (name == "alpha") return alpha_.get();
+        if (name == "rho") return rho_.get();
+        return nullptr;
+    }
     const io::FieldData& Tdata() const { return Tdata_; }
 
     // Multi-component mixtures (OpenFOAM basicSpecieMixture): mass
