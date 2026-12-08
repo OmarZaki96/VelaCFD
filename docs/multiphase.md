@@ -1062,9 +1062,13 @@ differs in these places:
   RAS `kEpsilon` and `kOmegaSST` and LES `Smagorinsky` and `kEqn`, each on
   its phase's fraction, density and flux, corrected after the final
   outer corrector's pressure solution as in the two-phase solver.
+- Turbulent dispersion (`constantCoefficient`, `LopezDeBertodano`, `Burns`,
+  `Gosman`, blended with the `turbulentDispersion` or default method) per
+  pair: with the pair's stored first phase s1, `phiF_s1 +=
+  interpolate(rAU_s1 D) snGrad(alpha_s1)|Sf|` and the other phase gets the
+  opposite with its own `rAU`, as v1912's MomentumTransferPhaseSystem.
 
-Refused in this mode: `partialElimination`, `turbulentDispersion` and
-`phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
+Refused in this mode: `partialElimination`, `phaseTransfer` models, the two-phase turbulence models (mixtureKEpsilon,
 continuousGasKEqn, NicenoKEqn, SmagorinskyZhang, phasePressure,
 kineticTheory), and everything
 reactingTwoPhaseEulerFoam cases refuse except MRF.
@@ -1084,6 +1088,8 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | bubbleColumnKEpsilon | as bubbleColumnOneCycle with kEpsilon in both phases, fractions within [0.01, 0.99], six steps of 1e-3 s | ~2e-9 |
 | bubbleColumnKOmegaSST | the same with kOmegaSST | ~2e-9 |
 | bubbleColumnLES | the same with kEqn (water) and Smagorinsky (air) | ~2e-9 |
+| bubbleColumnDispersion | bubbleColumnKEpsilon with Burns (air in water) and LopezDeBertodano (water in air) turbulent dispersion | ~1.4e-9 |
+| bubbleColumnDispersionGosman | bubbleColumnKEpsilon with Gosman (air in water) and constantCoefficient (water in air) | ~8e-10 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |

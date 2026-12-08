@@ -22,6 +22,8 @@
 #   bubbleColumnKEpsilon, bubbleColumnKOmegaSST, bubbleColumnLES
 #                           phase turbulence: kEpsilon, kOmegaSST, and kEqn
 #                           (water) with Smagorinsky (air)
+#   bubbleColumnDispersion, bubbleColumnDispersionGosman
+#                           bubbleColumnKEpsilon with turbulent dispersion
 #   bubbleColumnAdjustable  as bubbleColumnLinear with maxCo 0.1: the deltaT
 #                           sequence must be identical
 #   column3Phase            bubbleColumnLinear with a third phase (oil, a
@@ -185,6 +187,9 @@ threePhase() {
 setTable() {  # file key body: replace the table "key ( ... );"
     python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
 }
+setEmptyTable() {  # file key body: fill the empty table "key ();"
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\s*\(\s*\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
 wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
 linearEnergy() {
     sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"
@@ -313,6 +318,23 @@ for v in KEpsilon KOmegaSST LES; do
 done
 fieldsOf[bubbleColumnKEpsilon]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.air k.water epsilon.air epsilon.water nut.air nut.water alphat.air alphat.water"
 fieldsOf[bubbleColumnKOmegaSST]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.air k.water omega.air omega.water nut.air nut.water alphat.air alphat.water"
+# Turbulent dispersion on bubbleColumnKEpsilon: Burns (air in water) with
+# LopezDeBertodano (water in air), and Gosman (air in water) with
+# constantCoefficient (water in air) listed first.
+for td in Dispersion DispersionGosman; do
+    c2="$WORK/bubbleColumn$td"
+    rm -rf "$c2"
+    cp -r "$WORK/bubbleColumnKEpsilon" "$c2"
+    cases+=("bubbleColumn$td 0.006")
+done
+setEmptyTable "$WORK/bubbleColumnDispersion/constant/phaseProperties" turbulentDispersion \
+    '    (air in water) { type Burns; sigma 0.7; residualAlpha 1e-3; }
+    (water in air) { type LopezDeBertodano; Ctd 0.5; }'
+setEmptyTable "$WORK/bubbleColumnDispersionGosman/constant/phaseProperties" turbulentDispersion \
+    '    (water in air) { type constantCoefficient; Ctd 1.0; }
+    (air in water) { type Gosman; sigma 0.7; }'
+fieldsOf[bubbleColumnDispersion]=${fieldsOf[bubbleColumnKEpsilon]}
+fieldsOf[bubbleColumnDispersionGosman]=${fieldsOf[bubbleColumnKEpsilon]}
 fieldsOf[bubbleColumnLES]="alpha.air alpha.water p_rgh p U.air U.water T.air T.water phi.air phi.water k.water nut.air nut.water alphat.air alphat.water"
 
 threeFields="alpha.air alpha.water alpha.oil p_rgh p U.air U.water U.oil T.air T.water T.oil
