@@ -613,6 +613,7 @@ std::vector<std::string> supportedFvOptionTypes() {
             "radialActuationDiskSource",
             "rotorDisk",
             "buoyancyForce",
+            "directionalPressureGradientExplicitSource",
             "acousticDampingSource",
             "tabulatedAccelerationSource",
             "limitTemperature",
