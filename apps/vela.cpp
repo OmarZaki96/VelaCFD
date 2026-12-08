@@ -20,6 +20,7 @@
 #include "vela/solvers/cht_multi_region.hpp"
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
+#include "vela/solvers/dns.hpp"
 #include "vela/solvers/drift_flux.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
@@ -61,6 +62,7 @@ enum class Kind {
     overSimple,
     nonNewtonianIco,
     ico,
+    dns,
     shallowWater,
     rhoSimple,
     rhoPimple,
@@ -107,6 +109,7 @@ const std::vector<Application> applications = {
     {"overPimpleDyMFoam", Kind::overPimple, "transient incompressible on moving overset meshes (inverseDistance)"},
     {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
+    {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
     {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
@@ -271,6 +274,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::AdjointShapeSolver>(o, label.c_str());
             case Kind::ico:
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
+            case Kind::dns:
+                return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
             case Kind::shallowWater:
                 return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:

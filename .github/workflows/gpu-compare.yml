@@ -28,7 +28,7 @@ on:
         description: "VelaCFD commit to benchmark (empty = this branch)"
         default: ""
       codes:
-        description: "Codes to run, any of 'vela brae spuma openfoam' (spuma and openfoam: the full benchmark, see ci/gpu/bench/README.md)"
+        description: "Codes to run, any of 'vela brae spuma openfoam openfoam1' (spuma, openfoam = all physical cores, openfoam1 = one core: the full benchmark, see ci/gpu/bench/README.md)"
         default: "vela brae"
       profile_cases:
         description: "Cases also run with VELA_PROFILE=1 (e.g. pitzDailyLaminar_r9)"

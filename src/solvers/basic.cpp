@@ -400,14 +400,20 @@ bool emulateV1912Aliasing() {
 }
 
 NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log)
-    : PimpleSolver(caseDir, log, false) {
+    : NonNewtonianIcoSolver(caseDir, log, Setup{}) {}
+
+NonNewtonianIcoSolver::NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : PimpleSolver(caseDir, log, setup) {
     // OpenFOAM's nonNewtonianIcoFoam reads no turbulence model.
     if (turbulenceProps_->simulationType != "laminar")
         io::refuse(turbulenceProps_->file, "nonNewtonianIcoFoam is laminar: simulationType " +
                                                turbulenceProps_->simulationType + " is not used by it");
 }
 
-IcoSolver::IcoSolver(const std::string& caseDir, std::ostream& log) : NonNewtonianIcoSolver(caseDir, log) {
+IcoSolver::IcoSolver(const std::string& caseDir, std::ostream& log) : IcoSolver(caseDir, log, Setup{}) {}
+
+IcoSolver::IcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup)
+    : NonNewtonianIcoSolver(caseDir, log, setup) {
     if (turbulence_->nuField())
         io::refuse("transportProperties",
                    "icoFoam reads a constant nu: use nonNewtonianIcoFoam for transportModel " + transportProps_->model);
