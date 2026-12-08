@@ -48,7 +48,11 @@
 #     opaqueSolid solids whose emissivity the walls take) for 2
 #     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
 #     the walls' qr is compared too; control: the heater's emissivity.
-# Fluid regions compare T, U, p_rgh and p (and the turbulence fields).
+#   - reverseBurner: the chtMultiRegionFoam tutorial, lit at once: methane
+#     combustion (one-step chemistry, PaSR, kEpsilon) in the gas region, a
+#     steady (steadyState ddt) steel solid; control: the reaction's A;
+# Fluid regions compare T, U, p_rgh and p (and the turbulence fields;
+# species, Qdot and kappa when reacting).
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
 # Must-fail controls: each comparison is repeated with the conductivity of
@@ -705,6 +709,26 @@ for r in air ice; do
 done
 offsetT[iceMelting]="air:274 ice:274"
 cases+=("iceMelting chtMultiRegionFoam 0.2 system/ice/fvOptions L 1.001")
+# The reverseBurner tutorial (Allrun without decomposition): a reacting gas
+# region (reactingMixture, methane one-step chemistry, EulerImplicit, PaSR,
+# kEpsilon) beside a steel solid that is steady (ddt steadyState) in the
+# transient run and cooled by an externalWallHeatFluxTemperature wall. To
+# burn within the compared steps (to t = 5e-4, adjustable time step), the
+# gas starts as lean premixed methane and the ignition source (100 times stronger)
+# starts at once. Species, Qdot and PaSR's kappa are compared too.
+c="$WORK/reverseBurner"
+rm -rf "${c:?}" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/reverseBurner" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && splitMeshRegions -cellZonesOnly -overwrite > log.splitMeshRegions 2>&1 &&
+    topoSet -region gas > log.topoSet 2>&1) || { echo "reverseBurner: case setup failed"; exit 1; }
+fd -entry endTime -set 5e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 5e-4 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+fd -entry options/energySource/timeStart -set 0 "$c/constant/gas/fvOptions"
+fd -entry options/energySource/injectionRateSuSp/h -set "(2e9 0)" "$c/constant/gas/fvOptions"
+for f in "CH4 0.05" "O2 0.2" "N2 0.75"; do fd -entry internalField -set "uniform ${f#* }" "$c/0/gas/${f%% *}"; done
+for r in gas solid; do tightSolvers "$c/system/$r/fvSolution"; done
+cases+=("reverseBurner chtMultiRegionFoam 0.0005 constant/gas/reactions A 1.001")
 # The solarBeamWithTrees tutorial (Allrun.pre without RunFunctions): fvDOM
 # in two bands with wideBandDiffusiveRadiation walls, absorbing tree zones
 # (multiBandZoneAbsorptionEmission) and the sun's beam entering through
@@ -1000,6 +1024,16 @@ compareRegions() {  # vela-time-dir openfoam-time-dir [region:T-offset ...]
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
         # solidificationMeltingSource: the liquid fraction.
         for x in "$2/$r"/*:alpha1; do [ -f "$x" ] && f="$f $(basename "$x")"; done
+        # Fluid regions of chtMultiRegionFoam: Qdot. Reacting ones (a
+        # Ydefault file): the species (named in capitals and digits) and
+        # the combustion model's kappa.
+        [ -f "$2/$r/Qdot" ] && f="$f Qdot"
+        if [ -f "$2/../0/$r/Ydefault" ]; then
+            for x in "$2/$r"/*; do
+                q=$(basename "$x")
+                case $q in T | U | G) ;; *:kappa) f="$f $q" ;; *) [[ $q =~ ^[A-Z][A-Z0-9]*$ ]] && f="$f $q" ;; esac
+            done
+        fi
         if [ -f "$2/$r/U" ]; then
             f="$f U p_rgh p"
             for x in alphat nut k epsilon omega G; do [ -f "$2/$r/$x" ] && f="$f $x"; done

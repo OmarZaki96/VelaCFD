@@ -118,6 +118,7 @@ struct ChtMultiRegionSolver::Region {
     std::unique_ptr<fv::volScalarField> rhoWall;  // density for thermalInertia (fluid regions)
     label nNonOrthCorr = 0;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
+    bool steadyDdt = false;  // solid with ddt steadyState in a transient run: no ddt term
     // Finite-volume options of the region (heat sources, constraints) and
     // the density their sources are weighted with.
     std::unique_ptr<fv::volScalarField> rho;
@@ -345,11 +346,11 @@ void coupledTemperatureGatheredKernel(label n, label start, const FvMeshView me,
 // mCpDtNbr: valueFraction = alpha/(alpha + KDelta), refValue = (nbrKDelta
 // Tnbr + (mCpDt + mCpDtNbr) Told)/alpha (refGrad unchanged).
 void coupledInertiaKernel(label n, label start, const FvMeshView me, const FvMeshView nbr,
-                          thermo::ThermoProperties tpMe, thermo::ThermoProperties tpNbr, const scalar* pMeB,
-                          const scalar* TMeB, const scalar* rhoMeB, const scalar* pNbrB, const scalar* TNbrB,
-                          const scalar* rhoNbrB, const scalar* kappaMeB, const scalar* kappaNbrB, scalar contactRes,
-                          const scalar* TNbrC, const label* nbrFace, const scalar* Told, scalar rDt, scalar* refValue,
-                          scalar* valueFraction) {
+                          thermo::FluidThermo::MixtureView tpMe, thermo::FluidThermo::MixtureView tpNbr,
+                          const scalar* pMeB, const scalar* TMeB, const scalar* rhoMeB, const scalar* pNbrB,
+                          const scalar* TNbrB, const scalar* rhoNbrB, const scalar* kappaMeB, const scalar* kappaNbrB,
+                          scalar contactRes, const scalar* TNbrC, const label* nbrFace, const scalar* Told, scalar rDt,
+                          scalar* refValue, scalar* valueFraction) {
     parallel_for(
         n, VELA_LAMBDA(label k) {
             const label f = start + k;
@@ -359,8 +360,8 @@ void coupledInertiaKernel(label n, label start, const FvMeshView me, const FvMes
             const scalar KDelta = kappaMeB[b] * me.deltaCoeffs[f];
             const scalar nbrKDelta = contactRes > 0 ? contactRes : kappaNbrB[gb] * nbr.deltaCoeffs[g];
             const scalar Tn = contactRes > 0 ? TNbrB[gb] : TNbrC[nbr.owner[g]];
-            const scalar mCpDt = tpMe.Cp(pMeB[b], TMeB[b]) * rhoMeB[b] / me.deltaCoeffs[f] * rDt;
-            const scalar mCpDtNbr = tpNbr.Cp(pNbrB[gb], TNbrB[gb]) * rhoNbrB[gb] / nbr.deltaCoeffs[g] * rDt;
+            const scalar mCpDt = tpMe.face(b).Cp(pMeB[b], TMeB[b]) * rhoMeB[b] / me.deltaCoeffs[f] * rDt;
+            const scalar mCpDtNbr = tpNbr.face(gb).Cp(pNbrB[gb], TNbrB[gb]) * rhoNbrB[gb] / nbr.deltaCoeffs[g] * rDt;
             const scalar alpha = nbrKDelta + mCpDt + mCpDtNbr;
             valueFraction[k] = alpha / (alpha + KDelta);
             refValue[k] = (nbrKDelta * Tn + (mCpDt + mCpDtNbr) * Told[k]) / alpha;
@@ -443,10 +444,12 @@ void sampleFacesKernel(label n, label start, const FvMeshView m, const scalar* k
 // Conductivity on the boundary faces: kappa(p, T) of a solid
 // (kappaMethod solidThermo); kappa + Cp alphat of a fluid (kappaMethod
 // fluidThermo: the turbulence model's kappaEff, alphat null when laminar).
-void boundaryKappaKernel(label nb, thermo::ThermoProperties tp, const scalar* pB, const scalar* TB,
+void boundaryKappaKernel(label nb, thermo::FluidThermo::MixtureView mv, const scalar* pB, const scalar* TB,
                          const scalar* alphatB, scalar* out) {
     parallel_for(
         nb, VELA_LAMBDA(label b) {
+            // A multi-component fluid: the mixture at the face's composition.
+            const thermo::ThermoProperties tp = mv.face(b);
             const scalar k = tp.kappa(pB[b], TB[b]);
             out[b] = alphatB ? k + tp.Cp(pB[b], TB[b]) * alphatB[b] : k;
         });
@@ -750,6 +753,10 @@ void InterRegionHeatTransfer::initialise() {
                                  " is not an interRegion heat transfer option of region " + nbrRegionName_);
     if (nbrModel_->master() == master_)
         throw std::runtime_error(where + "exactly one of " + name() + " and " + nbrModelName_ + " must be the master");
+    if (r_.thermo->multiComponent() || nbr_->thermo->multiComponent())
+        io::refuse("fvOptions", where +
+                                    "interRegion heat transfer between multi-component mixtures is not "
+                                    "supported yet");
     if (master_) {
         if (kind_ == variable && (!nbr_->fluid || !nbr_->fluid->alphat()))
             io::refuse("fvOptions", where + "variableHeatTransfer needs a turbulent fluid region as nbrRegion (" +
@@ -1178,7 +1185,14 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
         if (algo) r.nNonOrthCorr = algo->getOrDefault<label>("nNonOrthogonalCorrectors", 0);
         if (transient_) {
             for (const char* term : {"ddt(rho,h)", "ddt(betav*rho,h)"}) {
-                if (r.schemes->ddt(term).kind != fv::DdtScheme::Kind::Euler)
+                const auto kind = r.schemes->ddt(term).kind;
+                // A solid may be steady in a transient run (reverseBurner):
+                // its ddt term vanishes.
+                if (r.solid && kind == fv::DdtScheme::Kind::steadyState) {
+                    r.steadyDdt = true;
+                    continue;
+                }
+                if (kind != fv::DdtScheme::Kind::Euler)
                     io::refuse("ddtSchemes", "region " + r.name + ": only the Euler time scheme is supported (" +
                                                  std::string(term) + ")");
             }
@@ -1422,7 +1436,7 @@ int ChtMultiRegionSolver::postProcess(const std::vector<std::string>&) {
 
 void ChtMultiRegionSolver::updateBoundaryKappa(Region& r) {
     const fv::volScalarField* at = r.fluid ? r.fluid->alphat() : nullptr;
-    boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->properties(), r.p->boundary().data(),
+    boundaryKappaKernel(r.ctx->nBoundaryFaces(), r.thermo->mixtureView(), r.p->boundary().data(),
                         r.thermo->T().boundary().data(), at ? at->boundary().data() : nullptr, r.kappaB.data());
 }
 
@@ -1563,7 +1577,7 @@ void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWall
             const scalar* rhoMe = wallDensity(r);
             const scalar* rhoNbr = wallDensity(s);
             coupledInertiaKernel(mp.size(), mp.start(), r.ctx->mesh().view(), s.ctx->mesh().view(),
-                                 r.thermo->properties(), s.thermo->properties(), r.p->boundary().data(),
+                                 r.thermo->mixtureView(), s.thermo->mixtureView(), r.p->boundary().data(),
                                  T.boundary().data(), rhoMe, s.p->boundary().data(), Tn.boundary().data(), rhoNbr,
                                  r.kappaB.data(), s.kappaB.data(), c.contactRes, Tn.internal().data(), c.nbrFace.data(),
                                  c.Told.data(), scalar(1) / static_cast<scalar>(time_->deltaT()), mp.refValue().data(),
@@ -1602,7 +1616,7 @@ void ChtMultiRegionSolver::solveSolid(Region& r, bool finalIter) {
                 : fv::fvm::laplacian(th.alpha(), h, r.schemes->laplacian("laplacian(alpha,h)"),
                                      r.schemes->grad("grad(h)"));
         E.negate();
-        if (transient_) {
+        if (transient_ && !r.steadyDdt) {
             solidDdtKernel(m, scalar(1) / static_cast<scalar>(time_->deltaT()), r.rho->internal().data(),
                            h.oldTime().data(), E.ldu().diag().data(), E.source().data());
         }

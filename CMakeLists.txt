@@ -170,6 +170,8 @@ set(VELA_CUDA_SOURCES
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/reacting_multiphase_euler.cpp
+  src/solvers/reacting_multiphase_alpha.cpp
+  src/solvers/reacting_multiphase_pressure.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -189,6 +191,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
   src/solvers/xi.cpp
@@ -216,6 +219,8 @@ set(VELA_CUDA_SOURCES
   src/utilities/transform_points.cpp
   src/utilities/extrude_mesh.cpp
   src/utilities/merge_meshes.cpp
+  src/utilities/refine_mesh.cpp
+  src/utilities/set_alpha_field.cpp
   src/utilities/renumber_mesh.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
