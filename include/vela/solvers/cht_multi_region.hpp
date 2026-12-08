@@ -27,6 +27,10 @@
 
 namespace vela::solvers {
 
+namespace cht_detail {
+struct ExternalWall;
+}
+
 class ChtMultiRegionSolver {
 public:
     ChtMultiRegionSolver(const std::string& caseDir, std::ostream& log, bool transient);
@@ -43,8 +47,10 @@ public:
 
     // Building blocks; public because nvcc does not allow device lambdas in
     // private member functions.
-    void updateCoupledTemperature(Region& r);
+    void updateCoupledTemperature(Region& r, bool externalWalls = true);
     void updateBoundaryKappa(Region& r);
+    const scalar* wallDensity(Region& r);
+    cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
     void solveSolid(Region& r, bool finalIter);
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);

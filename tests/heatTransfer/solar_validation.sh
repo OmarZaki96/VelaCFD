@@ -9,6 +9,8 @@
 #   carSolarPanel     buoyantSimpleFoam simpleCarSolarPanel tutorial (snappy
 #                     mesh, fair-weather sun, two bands, transparent roof),
 #                     without reflected rays, 1 iteration
+#   carSolarPanelReflected  the same with the tutorial's reflected rays
+#                     (qreflective_0/1 compared too)
 #   twistedBoxTracking  the tutorial's block mesh with three corners moved
 #                     (warped quads), buoyantPimpleFoam over 800 s with sun
 #                     tracking every 300 s; compared at 300, 600 and 800 s
@@ -26,8 +28,7 @@
 # The tutorial's p_rgh roof condition (prghTotalPressure, not supported yet)
 # is fixedValue in both codes; the solar fluxes do not depend on the flow.
 # Must-fail controls scale every absorptivity by 1.001 in the VelaCFD copy;
-# that comparison must FAIL. The unmodified tutorial (useReflectedRays true)
-# must be refused by name.
+# that comparison must FAIL.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/heatTransfer/solar_validation.sh <build-dir> [work-dir]
 
@@ -99,7 +100,7 @@ PYEOF
 }
 
 cases=()
-declare -A app=() times=() flow=()
+declare -A app=() times=() flow=() extra=()
 
 c="$WORK/carSolarPanel"
 baseCase "$c"
@@ -109,6 +110,13 @@ blockMeshCase "$c"
 cases+=(carSolarPanel)
 app[carSolarPanel]=buoyantSimpleFoam
 times[carSolarPanel]=1
+c="$WORK/carSolarPanelReflected"
+rm -rf "${c:?}" && cp -r "$WORK/carSolarPanel" "$c"
+rad useReflectedRays true "$c"
+cases+=(carSolarPanelReflected)
+app[carSolarPanelReflected]=buoyantSimpleFoam
+times[carSolarPanelReflected]=1
+extra[carSolarPanelReflected]="qreflective_0 qreflective_1"
 
 c="$WORK/twistedBoxTracking"
 twistedBox "$c"
@@ -182,9 +190,9 @@ rad sunDirection "(-1 0 -0.3)" "$WORK/saddle"
 
 # --- run and compare -----------------------------------------------------------
 fail=0
-fields="qr qprimaryRad_0 qprimaryRad_1"
 for name in "${cases[@]}"; do
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
+    fields="qr qprimaryRad_0 qprimaryRad_1 ${extra[$name]:-}"
     c="$WORK/$name"
     v="$WORK/${name}_vela"
     a=${app[$name]}
@@ -231,26 +239,6 @@ PYEOF
         echo "  must-fail control: detected (as required)"
     fi
 done
-
-# Reflected rays are refused by name.
-if [ -z "${VELA_CASES:-}" ] || [[ refusal =~ $VELA_CASES ]]; then
-    r="$WORK/carSolarPanel_reflected"
-    rm -rf "$r"
-    cp -r "$WORK/carSolarPanel" "$r"
-    rm -rf "$r"/[1-9]*
-    rad useReflectedRays true "$r"
-    echo "== refusal (useReflectedRays true)"
-    if "$BUILD/vela" -strict -case "$r" > "$r/log.vela" 2>&1; then
-        echo "  vela ran a case with reflected rays"
-        fail=1
-    elif grep -q "useReflectedRays" "$r/log.vela"; then
-        echo "  refused by name (as required)"
-    else
-        echo "  vela failed without naming useReflectedRays"
-        tail -5 "$r/log.vela"
-        fail=1
-    fi
-fi
 
 if [ "$fail" -ne 0 ]; then
     echo "== solarLoad validation FAILED"
