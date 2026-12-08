@@ -559,6 +559,29 @@ fd -entry writePrecision -set 15 "$c/system/controlDict"
 for r in bottomWater topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
 for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/topAir/fvSolution"; done
 cases+=("multiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
+# The snappyMultiRegionHeater tutorial: the same heater on a snappyHexMesh
+# mesh (serial meshing instead of the tutorial's 6 processes).
+c="$WORK/snappyMultiRegionHeater"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/snappyMultiRegionHeater" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0" "$c/constant/polyMesh/sets"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && surfaceFeatureExtract > log.surfaceFeatureExtract 2>&1 &&
+        snappyHexMesh -overwrite > log.snappyHexMesh 2>&1 && cp -r 0.orig 0 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        for r in heater leftSolid rightSolid; do rm -f 0/$r/{nut,alphat,epsilon,k,U,p_rgh}; done &&
+        for r in bottomAir topAir heater leftSolid rightSolid; do
+            changeDictionary -region $r > log.changeDictionary.$r 2>&1 || exit 1
+        done
+) || { echo "snappyMultiRegionHeater: case setup failed"; exit 1; }
+foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+fd -entry endTime -set 0.02 "$c/system/controlDict"
+fd -entry writeInterval -set 0.02 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in bottomAir topAir heater leftSolid rightSolid; do tightSolvers "$c/system/$r/fvSolution"; done
+for r in bottomAir topAir; do
+    for k in p_rgh p_rghFinal; do fd -entry "solvers/$k/tolerance" -set 1e-7 "$c/system/$r/fvSolution"; done
+done
+cases+=("snappyMultiRegionHeater chtMultiRegionFoam 0.02 constant/topAir/thermophysicalProperties mu 1.001")
 
 # The multiRegionHeaterRadiation tutorial (Allrun.pre and Allrun without
 # RunFunctions).

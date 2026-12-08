@@ -71,6 +71,8 @@
 #                        oscillating through a background mesh, laminar,
 #                        10 steps of 2 ms), cellTypes, rhoUf and dpdt too
 #   movingBoxKEpsilon    the same with the tutorial's kEpsilon switched on
+#   movingBoxKOmegaSST   the same with kOmegaSST (wall distance interpolated)
+#   movingBoxRealizableKE  the same with realizableKE
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -469,6 +471,32 @@ app[movingBoxKEpsilon]=overBuoyantPimpleDyMFoam
 fieldList[movingBoxKEpsilon]="U p_rgh p T phi rhoUf dpdt k epsilon nut alphat cellTypes"
 perturb[movingBoxKEpsilon]="$HERE/../compressible/perturb_mu.py"
 tol[movingBoxKEpsilon]=1e-6
+# kOmegaSST: an omega file from the tutorial's epsilon, meshWave wall
+# distance (OpenFOAM interpolates y in the interpolated cells after each
+# motion, as any registered field).
+c="$WORK/movingBoxKOmegaSST"
+rm -rf "$c" && cp -r "$WORK/movingBoxKEpsilon" "$c"
+fd -entry RAS/RASModel -set kOmegaSST "$c/constant/turbulenceProperties"
+sed -e 's/\[0 2 -3 0 0 0 0\]/[0 0 -1 0 0 0 0]/; s/epsilonWallFunction/omegaWallFunction/; s/uniform 0.1/uniform 1/g' \
+    -e 's/object *epsilon;/object omega;/' "$c/0/epsilon" > "$c/0/omega"
+rm -f "$c/0/epsilon"
+fd -entry "divSchemes/div(phi,omega)" -add "Gauss limitedLinear 1" "$c/system/fvSchemes"
+fd -entry wallDist -add "{ method meshWave; }" "$c/system/fvSchemes"
+sed -i 's/"(U|k|epsilon)"/"(U|k|epsilon|omega)"/; s/"(U|k|epsilon)Final"/"(U|k|epsilon|omega)Final"/' "$c/system/fvSolution"
+grep -q '"(U|k|epsilon|omega)Final"' "$c/system/fvSolution" || { echo "movingBoxKOmegaSST: solver edit failed"; exit 1; }
+cases+=("movingBoxKOmegaSST 0.02")
+app[movingBoxKOmegaSST]=overBuoyantPimpleDyMFoam
+fieldList[movingBoxKOmegaSST]="U p_rgh p T phi rhoUf dpdt k omega nut alphat cellTypes"
+perturb[movingBoxKOmegaSST]="$HERE/../compressible/perturb_mu.py"
+tol[movingBoxKOmegaSST]=1e-6
+c="$WORK/movingBoxRealizableKE"
+rm -rf "$c" && cp -r "$WORK/movingBoxKEpsilon" "$c"
+fd -entry RAS/RASModel -set realizableKE "$c/constant/turbulenceProperties"
+cases+=("movingBoxRealizableKE 0.02")
+app[movingBoxRealizableKE]=overBuoyantPimpleDyMFoam
+fieldList[movingBoxRealizableKE]="U p_rgh p T phi rhoUf dpdt k epsilon nut alphat cellTypes"
+perturb[movingBoxRealizableKE]="$HERE/../compressible/perturb_mu.py"
+tol[movingBoxRealizableKE]=1e-6
 
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
