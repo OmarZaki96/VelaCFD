@@ -22,6 +22,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <unordered_map>
 #include <vector>
 
@@ -102,6 +103,10 @@ public:
     void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
                            std::vector<label>& visibleCells) const;
 
+    // Cells on the two sides of each coupled (cyclic) face pair of the
+    // current mesh.
+    void forCoupledCells(const std::function<void(label, label)>& f) const;
+
     // Points of each cell (the face points, sorted) and cells of each point.
     std::vector<std::vector<label>> cellPoints() const;
     std::vector<std::vector<label>> pointCells() const;
@@ -156,6 +161,16 @@ private:
     std::unordered_map<Key, label, KeyHash> meshFace_;                   // current mesh face of a key
     std::vector<std::string> patchNames_;
     scalar level0Edge_ = 0;
+
+    // Translational cyclic patches: face k of the first patch couples to
+    // face k of the second. A split coupled face splits its partner too
+    // (the partner cell keeps its level and its face is emitted in parts), and 2:1 consistency holds across the
+    // coupling.
+    std::vector<std::pair<label, label>> couples_;
+    std::vector<label> couplePartnerPatch_;          // per patch: its partner (-1)
+    std::unordered_map<label, label> pointPartner_;  // coupled points, both ways
+    bool partnerKey(const Key& k, Key& out) const;
+    void linkPoints(label a, label b);
 };
 
 }  // namespace vela
