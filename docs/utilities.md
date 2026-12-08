@@ -21,6 +21,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
 | `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
+| `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 
 ## setFields
 
@@ -725,3 +726,40 @@ calls extrudeMesh (snappyHexMesh included) and compares each call (9
 identical; the 3 `constructFrom surface` calls are refused). Every
 file of the case must hold the same tokens. A must-fail control changes
 the thickness by 3%.
+
+## mergeMeshes
+
+```bash
+vela mergeMeshes [-overwrite] [-masterRegion <name>] [-addRegion <name>] [-resultTime <time>]
+                 <masterCase> <addCase>
+```
+
+Appends the mesh of `<addCase>` to the mesh of `<masterCase>`, as
+OpenFOAM's mergeMeshes does. Nothing is stitched: coincident points and
+faces stay separate.
+
+- Points, cells and internal faces: the master's, then the added ones.
+- Patches: the master's, then the added mesh's other patches. A patch of
+  the same name and type is shared (the master's entry kept); one of the
+  same name but another type is added as `<name>_<addCase directory>`.
+  Each patch holds the master's faces, then the added ones; patches
+  without faces are kept. Entries are written as OpenFOAM writes them.
+- Zones: the master's, then the added mesh's new names, members
+  renumbered and sorted (face flips follow).
+- Fields are not touched. The mesh goes to the master's start time plus
+  deltaT (or `-resultTime`), or to `constant` with `-overwrite`, in the
+  master's format but at the added case's `writePrecision` (OpenFOAM's
+  default precision is that of the controlDict read last).
+
+Refused: meshes in time directories, coupled patches (cyclic, cyclicAMI,
+processor), `-parallel`.
+
+### Validation
+
+The `mergeMeshes` section of `tests/utilities/openfoam_validation.sh`
+merges two cavity meshes (both ways round), with zones on both sides,
+clashing patch types, patches without faces, generic patch types, other
+regions, start times, precisions, `-resultTime` and an absolute add-case
+path; then replays every tutorial Allrun that calls mergeMeshes (all 6
+identical). Every file of the
+case must hold the same tokens. A must-fail control merges another mesh.

@@ -1935,6 +1935,78 @@ SH
     done < <(grep -rl --include='All*' '^[^#]*runApplication.*transformPoints' "$TUT" | sort)
 fi
 
+# Replays the tutorials' own calls of <utility> and compares each with
+# <pair-function> (name dir sub expect args...): the outermost Allrun script
+# is run with stand-in run functions (meshing tools run, solvers do not)
+# that save the tutorial tree at each call, direct calls included.
+replay_calls() {  # utility pair-function work-dir
+    local util=$1 pair=$2 S=$3 allrun top d up parent name c n_ok=0
+    mkdir -p "$S/wm/bin/tools"
+    # Tutorial scripts run under /bin/sh: the stand-ins are POSIX shell.
+    sed "s/UTILITY/$util/g" >"$S/wm/bin/tools/RunFunctions" <<'SH'
+runApplication() {
+    while :; do case "$1" in -s|-suffix) shift 2 ;; -*) shift ;; *) break ;; esac; done
+    case "$1" in
+        UTILITY)
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r "$ROOT" "$CALLS/call_$n/tree"
+            realpath --relative-to="$ROOT" . >"$CALLS/call_$n/sub"
+            shift
+            : >"$CALLS/call_$n/args"
+            for a in "$@"; do
+                printf "'%s' " "$(printf '%s' "$a" | sed "s/'/'\\\\''/g")" >>"$CALLS/call_$n/args"
+            done
+            WM_PROJECT_DIR=$REAL_WM command UTILITY "$@" >"log.UTILITY.$n" 2>&1 ;;
+        blockMesh|topoSet|setFields|createPatch|surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|\
+        mirrorMesh|refineMesh|createBaffles|mergeOrSplitBaffles|setSet|stitchMesh|mergeMeshes|renumberMesh|\
+        changeDictionary|extrude2DMesh|polyDualMesh|extrudeMesh)
+            WM_PROJECT_DIR=$REAL_WM command "$@" >>"log.$1" 2>&1 ;;
+        *) : ;;
+    esac
+}
+UTILITY() { runApplication UTILITY "$@"; }
+runParallel() { :; }
+restore0Dir() { rm -rf 0; if [ -d 0.orig ]; then cp -r 0.orig 0; fi; return 0; }
+getApplication() { echo none; }
+foamListRegions() { :; }
+cleanCase() { :; }
+cleanCase0() { :; }
+SH
+    while read -r allrun; do
+        # Climb to the outermost script that runs this one's directory.
+        top=$allrun
+        while :; do
+            d=$(dirname "$top"); up=$(dirname "$d")
+            parent=$(grep -l "$(basename "$d")" "$up"/Allrun* 2>/dev/null | head -1) || true
+            [ -n "$parent" ] || break
+            top=$parent
+        done
+        name=${util}_call_$(dirname "${top#"$TUT"/}" | tr '/' '_')
+        [ ! -d "$S/$name.calls" ] || continue
+        rm -rf "${S:?}/${name:?}"
+        cp -rL "$(dirname "$top")" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            ROOT=$S/$name CALLS=$S/$name.calls REAL_WM=$WM_PROJECT_DIR WM_PROJECT_DIR=$S/wm \
+                timeout 1500 bash "./$(basename "$top")" >replay.log 2>&1 || true
+        )
+        rm -rf "${S:?}/${name:?}"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            before=$fail
+            eval "set -- $(cat "$c/args")"
+            "$pair" "$name.$(basename "$c")" "$c/tree" "$(cat "$c/sub")" tutorial "$@" >"$S/result.txt"
+            cat "$S/result.txt"
+            if grep -q '^ok ' "$S/result.txt"; then n_ok=$((n_ok + 1)); fi
+        done
+        rm -rf "${S:?}/${name:?}.calls"
+    done < <(grep -rlE --include='All*' "^[^#]*\b$util( |\$)" "$TUT" | sort)
+    echo "ok   $util tutorial calls: $n_ok identical"
+}
+
 # Runs both extrudeMesh on copies <name>.of / <name>.vela of <dir>, in its
 # subdirectory <sub>, and compares the whole copies (compare_trees.py).
 # expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
@@ -2054,70 +2126,121 @@ PY
     wedge_case wedgeFlip '(-0.001 0.01 0)' 2 '' flip
     rm -rf "${S:?}"/ex_* "${S:?}"/wedge*
 
-    # The tutorials' own extrudeMesh calls: the outermost Allrun script is
-    # replayed with stand-in run functions (meshing tools run, solvers do
-    # not) that save the tutorial tree at each extrudeMesh call.
-    mkdir -p "$S/wm/bin/tools"
-    cat >"$S/wm/bin/tools/RunFunctions" <<'SH'
-runApplication() {
-    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
-    case "$1" in
-        extrudeMesh)
-            local n
-            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
-            mkdir -p "$CALLS/call_$n"
-            cp -r "$ROOT" "$CALLS/call_$n/tree"
-            realpath --relative-to="$ROOT" . >"$CALLS/call_$n/sub"
-            shift
-            if [ $# -gt 0 ]; then printf '%q ' "$@"; fi >"$CALLS/call_$n/args"
-            WM_PROJECT_DIR=$REAL_WM extrudeMesh "$@" >"log.extrudeMesh.$n" 2>&1 ;;
-        blockMesh|topoSet|setFields|createPatch|surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|\
-        mirrorMesh|refineMesh|createBaffles|mergeOrSplitBaffles|setSet|stitchMesh|mergeMeshes|renumberMesh|\
-        changeDictionary|extrude2DMesh|polyDualMesh)
-            WM_PROJECT_DIR=$REAL_WM "$@" >"log.$1.$RANDOM" 2>&1 ;;
-        *) : ;;
-    esac
+    # The tutorials' own extrudeMesh calls.
+    replay_calls extrudeMesh ex_pair "$S"
+fi
+
+# Runs both mergeMeshes with the given arguments, in subdirectory <sub> of
+# copies of <dir>, and compares the whole copies (compare_trees.py).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
+# must-fail control gives VelaCFD the arguments in MM_VELA_ARGS instead.
+merge_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    (cd "$WORK/$name.of/$sub" && mergeMeshes "$@" >log.mergeMeshes 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM mergeMeshes failed"; return; fi
+        echo "FAIL $name: OpenFOAM mergeMeshes failed"; fail=1; return; }
+    [ -z "${MM_VELA_ARGS:-}" ] || eval "set -- $MM_VELA_ARGS"
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" mergeMeshes "$@" >log.mergeMeshes 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.mergeMeshes")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela mergeMeshes failed:"; tail -3 "$WORK/$name.vela/$sub/log.mergeMeshes"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.mergeMeshes) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
 }
-runParallel() { :; }
-restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
-getApplication() { echo none; }
-foamListRegions() { :; }
-cleanCase() { :; }
-cleanCase0() { :; }
-SH
-    n_ok=0
-    while read -r allrun; do
-        # Climb to the outermost script that runs this one's directory.
-        top=$allrun
-        while :; do
-            d=$(dirname "$top"); up=$(dirname "$d")
-            parent=$(grep -l "$(basename "$d")" "$up"/Allrun* 2>/dev/null | head -1) || true
-            [ -n "$parent" ] || break
-            top=$parent
-        done
-        name=extrudeMesh_call_$(dirname "${top#"$TUT"/}" | tr '/' '_')
-        [ ! -d "$S/$name.calls" ] || continue
-        rm -rf "${S:?}/${name:?}"
-        cp -rL "$(dirname "$top")" "$S/$name"
-        mkdir -p "$S/$name.calls"
-        (
-            cd "$S/$name"
-            find . -name '*.gz' -exec gunzip -f {} +
-            ROOT=$S/$name CALLS=$S/$name.calls REAL_WM=$WM_PROJECT_DIR WM_PROJECT_DIR=$S/wm \
-                timeout 1500 bash "./$(basename "$top")" >replay.log 2>&1 || true
-        )
-        rm -rf "${S:?}/${name:?}"
-        for c in "$S/$name.calls"/call_*; do
-            [ -d "$c" ] || continue
-            before=$fail
-            eval "set -- $(cat "$c/args")"
-            ex_pair "$name.$(basename "$c")" "$c/tree" "$(cat "$c/sub")" tutorial "$@" >"$S/result.txt"
-            cat "$S/result.txt"
-            [ $fail != "$before" ] || grep -q '^refused\|^skipped' "$S/result.txt" || n_ok=$((n_ok + 1))
-        done
-        rm -rf "${S:?}/${name:?}.calls"
-    done < <(grep -rl --include='All*' '^[^#]*runApplication.*extrudeMesh' "$TUT" | sort)
-    echo "ok   extrudeMesh tutorial calls: $n_ok identical"
+
+if selected mergeMeshes; then
+    S=$WORK/merge-cases
+    rm -rf "${S:?}" && mkdir -p "$S/base"
+    # Master: the cavity at 3x2. Added: a 2x2 cavity at half size, moved
+    # aside, its lid renamed; then variants with zones on both, patch types
+    # that clash, patches without faces and other regions.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base/m"
+    sed -i 's/(20 20 1)/(3 2 1)/' "$S/base/m/system/blockMeshDict"
+    prepare "$S/base/m"
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base/a"
+    sed -i 's/convertToMeters 0.1;/convertToMeters 0.05;/; s/(20 20 1)/(2 2 1)/; s/movingWall/lid/' \
+        "$S/base/a/system/blockMeshDict"
+    prepare "$S/base/a"
+    (cd "$S/base/a" && transformPoints -translate '(0.2 0 0)' >log.transformPoints 2>&1)
+    python3 - "$S" <<'PY'
+import re, shutil, sys
+S = sys.argv[1]
+def cp(src, dst): shutil.copytree(S + '/' + src, S + '/' + dst)
+def zones(d, kind, body):
+    open('%s/%s/constant/polyMesh/%s' % (S, d, kind), 'w').write(
+        'FoamFile { version 2.0; format ascii; class regIOobject; location "constant/polyMesh"; object %s; }\n%s\n' % (kind, body))
+def edit(d, f):
+    p = '%s/%s/constant/polyMesh/boundary' % (S, d)
+    text = f(open(p).read())
+    open(p, 'w').write(text)
+def nfaces(d):
+    return int(re.search(r'\n(\d+)\n\(', open('%s/%s/constant/polyMesh/faces' % (S, d)).read()).group(1))
+def add_patch(d, text):
+    def f(s):
+        m = re.search(r'\n(\d+)\n\(', s)
+        s = s[:m.start(1)] + str(int(m.group(1)) + 1) + s[m.end(1):]
+        j = s.rindex(')')
+        return s[:j] + text + '\n' + s[j:]
+    edit(d, f)
+cp('base', 'zones')
+zones('zones/m', 'cellZones', '2(cA { type cellZone; cellLabels List<label> 2(4 1); } cB { type cellZone; cellLabels List<label> 1(0); })')
+zones('zones/m', 'faceZones', '1(fA { type faceZone; faceLabels List<label> 3(5 2 12); flipMap List<bool> 3(1 0 1); })')
+zones('zones/m', 'pointZones', '1(pA { type pointZone; pointLabels List<label> 2(7 3); })')
+zones('zones/a', 'cellZones', '2(cB { type cellZone; cellLabels List<label> 2(3 1); } cC { type cellZone; cellLabels List<label> 1(2); })')
+zones('zones/a', 'faceZones', '2(fB { type faceZone; faceLabels List<label> 1(1); flipMap List<bool> 1(1); } fA { type faceZone; faceLabels List<label> 2(0 9); flipMap List<bool> 2(0 1); })')
+zones('zones/a', 'pointZones', '1(pA { type pointZone; pointLabels List<label> 3(9 0 4); })')
+# Same name, other type: the added patch is renamed <name>_a.
+edit('zones/a', lambda s: s.replace('type            wall;', 'type patch;'))
+cp('zones', 'patches')
+add_patch('patches/m', 'extra { type wall; nFaces 0; startFace %d; }' % nfaces('patches/m'))
+add_patch('patches/a', 'extra2 { type wall; nFaces 0; startFace %d; }' % nfaces('patches/a'))
+edit('patches/m', lambda s: s.replace('type            empty;', 'type            myGeneric;\n        zzz 1;', 1))
+edit('patches/a', lambda s: s.replace('type            empty;', 'type            empty;\n        zzz 1;', 1))
+cp('zones', 'regions')
+shutil.move(S + '/regions/m/constant/polyMesh', S + '/regions/m/constant/r1')
+shutil.move(S + '/regions/a/constant/polyMesh', S + '/regions/a/constant/r2')
+for d in ('regions/m/constant/r1', 'regions/a/constant/r2'):
+    shutil.move(S + '/' + d, S + '/' + d + 'tmp'); import os; os.makedirs(S + '/' + d)
+    shutil.move(S + '/' + d + 'tmp', S + '/' + d + '/polyMesh')
+cp('zones', 'precision')
+p = S + '/precision/m/system/controlDict'
+text = re.sub(r'\nwritePrecision\s+[^;]*;', '\nwritePrecision 12;', open(p).read())
+open(p, 'w').write(text)
+cp('zones', 'started')
+p = S + '/started/m/system/controlDict'
+text = re.sub(r'\nstartTime\s+[^;]*;', '\nstartTime 0.5;', open(p).read())
+open(p, 'w').write(text)
+PY
+    merge_pair mergeMeshes_basic "$S/base" m pass . ../a -overwrite
+    merge_pair mergeMeshes_reversed "$S/base" a pass . ../m -overwrite
+    merge_pair mergeMeshes_zones "$S/zones" m pass . ../a -overwrite
+    merge_pair mergeMeshes_zonesReversed "$S/zones" a pass . ../m
+    merge_pair mergeMeshes_patches "$S/patches" m pass . ../a -overwrite
+    # Points at the added case's writePrecision (the controlDict read last).
+    merge_pair mergeMeshes_precision "$S/precision" m pass . ../a -overwrite
+    merge_pair mergeMeshes_precisionReversed "$S/precision" a pass . ../m -overwrite
+    merge_pair mergeMeshes_newTime "$S/started" m pass . ../a
+    merge_pair mergeMeshes_resultTime "$S/started" m pass . ../a -resultTime 7
+    merge_pair mergeMeshes_overwriteResultTime "$S/started" m pass . ../a -overwrite -resultTime 3
+    merge_pair mergeMeshes_absolute "$S/zones" m pass . "$S/zones/a/" -overwrite
+    merge_pair mergeMeshes_regions "$S/regions" m pass . ../a -masterRegion r1 -addRegion r2 -overwrite
+    merge_pair mergeMeshes_regionsNewTime "$S/regions" m pass . ../a -masterRegion r1 -addRegion r2
+    MM_VELA_ARGS='. ../m -overwrite' merge_pair mergeMeshes_control "$S/zones" m fail . ../a -overwrite
+    rm -rf "${S:?}/base" "${S:?}/zones" "${S:?}/patches" "${S:?}/regions" "${S:?}/started" "${S:?}/precision"
+    replay_calls mergeMeshes merge_pair "$S"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
