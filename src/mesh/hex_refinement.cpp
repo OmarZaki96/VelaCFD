@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 
+#include "vela/mesh/coupling.hpp"
 #include "vela/mesh/geometry.hpp"
 
 namespace vela {
@@ -176,8 +177,8 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
         const label* v = mesh.face(f);
         meshFace_[polyKey(std::vector<label>(v, v + mesh.faceSize(f)))] = f;
     }
-    // Translational cyclics: the points of face k of one side and of its
-    // partner, matched by the separation.
+    // Cyclics (translational or rotational): the points of face k of one side and of its
+    // partner, matched through the rigid transform.
     couplePartnerPatch_.assign(mesh.patches.size(), -1);
     const scalar tol = scalar(1e-6) * level0Edge_;
     for (std::size_t a = 0; a < mesh.patches.size(); ++a) {
@@ -194,16 +195,21 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
         if (pa.size != pb.size)
             throw std::runtime_error("cyclic patches " + pa.name + " and " + pb.name + " differ in size");
         couples_.emplace_back(static_cast<label>(a), b);
-        Vec3 sep0{};
+        // The rigid transform taking the first side onto the second
+        // (a translation, or a rotation of the face normals), from face 0.
+        Tensor R{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        Vec3 t{};
         for (label k = 0; k < pa.size; ++k) {
             Vec3 ca, cb, sa, sb;
             faceCentreAndArea(mesh, pa.start + k, ca, sa);
             faceCentreAndArea(mesh, pb.start + k, cb, sb);
-            const Vec3 sep = cb - ca;
-            if (k == 0) sep0 = sep;
-            if (mag(sep - sep0) > tol)
+            if (k == 0) {
+                R = rotationOnto(sa / mag(sa), -sb / mag(sb));
+                t = cb - dot(R, ca);
+            }
+            if (mag(dot(R, ca) + t - cb) > tol)
                 throw std::runtime_error("cyclic patches " + pa.name + " and " + pb.name +
-                                         " are not translational (only translational cyclics are supported)");
+                                         " are not related by one rigid transform");
             const label* va = mesh.face(pa.start + k);
             const label* vb = mesh.face(pb.start + k);
             const label n = mesh.faceSize(pa.start + k);
@@ -211,7 +217,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
             for (label i = 0; i < n; ++i) {
                 label w = -1;
                 for (label j = 0; j < n; ++j) {
-                    if (mag(mesh.points[vb[j]] - (mesh.points[va[i]] + sep)) <= tol) w = vb[j];
+                    if (mag(mesh.points[vb[j]] - (dot(R, mesh.points[va[i]]) + t)) <= tol) w = vb[j];
                 }
                 if (w < 0) throw std::runtime_error("cyclic patches " + pa.name + " and " + pb.name + " do not match");
                 for (const auto& [x, y] : {std::pair<label, label>{va[i], w}, std::pair<label, label>{w, va[i]}}) {

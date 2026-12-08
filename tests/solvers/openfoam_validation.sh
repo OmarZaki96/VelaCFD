@@ -2430,10 +2430,57 @@ EOF2
 }
 cyclicRefine cyclicRefine "10 10 1" 0.1 empty empty empty "(0.03 0.03 -1) (0.06 0.07 1)" 0.01 0.05 0.02
 cyclicRefine cyclicRefine3D "8 8 4" 0.5 wall noSlip zeroGradient "(0 0.03 0.01) (0.03 0.07 0.04)" 0.03 0.02 0.01
+# cyclicRefineRotational: a 90-degree annular sector whose sides are a
+# rotational cyclic pair (the moving outer wall drives a swirl; a blob of
+# fluid next to one side starts the refinement), with cyclicRefine3D's
+# controls. Partner points are matched through the rotation.
+c=$WORK/cyclicRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefine3D" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+cat > "$c/system/blockMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0.5 0 0) (1 0 0) (0 1 0) (0 0.5 0) (0.5 0 0.3) (1 0 0.3) (0 1 0.3) (0 0.5 0.3) );
+blocks ( hex (0 1 2 3 4 5 6 7) (6 8 3) simpleGrading (1 1 1) );
+edges ( arc 1 2 (0.7071067811865476 0.7071067811865476 0) arc 0 3 (0.3535533905932738 0.3535533905932738 0)
+        arc 5 6 (0.7071067811865476 0.7071067811865476 0.3) arc 4 7 (0.3535533905932738 0.3535533905932738 0.3) );
+boundary
+(
+    side0  { type cyclic; neighbourPatch side90; transform rotational; rotationAxis (0 0 1); rotationCentre (0 0 0); faces ((0 4 5 1)); }
+    side90 { type cyclic; neighbourPatch side0;  transform rotational; rotationAxis (0 0 1); rotationCentre (0 0 0); faces ((3 2 6 7)); }
+    inner { type wall; faces ((0 3 7 4)); }
+    outer { type wall; faces ((1 5 6 2)); }
+    frontAndBack { type wall; faces ((0 1 2 3) (4 7 6 5)); }
+);
+EOF2
+cat > "$c/0/U" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { side0 { type cyclic; } side90 { type cyclic; } inner { type noSlip; } outer { type fixedValue; value uniform (0 0 0.2); } frontAndBack { type noSlip; } }
+EOF2
+cat > "$c/0/p" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField { side0 { type cyclic; } side90 { type cyclic; } inner { type zeroGradient; } outer { type zeroGradient; } frontAndBack { type zeroGradient; } }
+EOF2
+cat > "$c/system/setFieldsDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volVectorFieldValue U (0 0 0) );
+regions ( boxToCell { box (0.06 0 0.005) (0.09 0.02 0.02); fieldValues ( volVectorFieldValue U (-0.2 0.5 0.1) ); } );
+EOF2
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1) ||
+    { echo "cyclicRefineRotational: blockMesh/setFields failed"; exit 1; }
+cases+=("cyclicRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicRefineRotational]=1e-10
+refined[cyclicRefineRotational]=1
 # Restarts from the refined cyclic mesh written at the middle time, by
 # OpenFOAM and by VelaCFD.
 amrRestart cyclicRefine3DRestart cyclicRefine3D 0.01 0.03
 amrRestart cyclicRefine3DFromVela cyclicRefine3D 0.01 0.03 vela
+amrRestart cyclicRefineRotationalRestart cyclicRefineRotational 0.01 0.03
+amrRestart cyclicRefineRotationalFromVela cyclicRefineRotational 0.01 0.03 vela
 
 # --- run and compare -----------------------------------------------------------
 fail=0
