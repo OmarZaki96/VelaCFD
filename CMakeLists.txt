@@ -197,6 +197,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
+  src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -215,6 +216,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/mesh_subset.cpp
   src/utilities/split_mesh_regions.cpp
   src/utilities/create_baffles.cpp
+  src/utilities/transform_points.cpp
   src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
   src/utilities/create_patch.cpp

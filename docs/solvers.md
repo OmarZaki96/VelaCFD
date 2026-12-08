@@ -26,6 +26,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `multiphaseEulerFoam` | any number of incompressible phases with their own velocities (Euler-Euler: drag, virtual mass, surface tension), PIMPLE; see [multiphase.md](multiphase.md#multiphaseeulerfoam-cases) | `PIMPLE` |
 | `vela` | `buoyantBoussinesqSimpleFoam`, `buoyantBoussinesqPimpleFoam` | buoyant Boussinesq flow with temperature on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
 | `vela` | `buoyantSimpleFoam`, `buoyantPimpleFoam` | buoyant compressible flow with the energy equation on `p_rgh`, SIMPLE / PIMPLE; see [heat-transfer.md](heat-transfer.md) | `SIMPLE` / `PIMPLE` |
+| `vela` | `thermoFoam` | energy transport on a frozen flow field (U, phi, rho and alphat fixed); see [heat-transfer.md](heat-transfer.md#thermofoam-energy-on-a-frozen-flow) | `SIMPLE` / `PIMPLE` |
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
@@ -349,9 +350,10 @@ fields. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
 (and `pointDisplacement` with the fields), and a restart reads it. interFoam
 takes `rho rho;` (the mixture density; p is the static pressure);
 rhoPimpleFoam takes the pressure in Pa and the compressible viscous stress
-whatever `rho` names, as v1912's forces do. The `point`, `plane` and
-`orientation` constraints, other restraints and decomposed runs are refused
-for now.
+whatever `rho` names, as v1912's forces do. Decomposed runs sum the force
+over the processors and weight each point by its distance to the nearest
+body point on any processor. The `point`, `plane` and `orientation`
+constraints and other restraints are refused for now.
 
 ### Rigid bodies on joints (rigidBodyMotion)
 
@@ -402,8 +404,8 @@ interpolated by quaternion slerp; points on `fixedValue` patches of
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart. Bodies attached to other bodies, more than one body, the
 quaternion (`Rs`, `floating`) joints, `accelerationDamping`, other
-restraints and decomposed runs are refused for now (rhoPimpleFoam works
-as for `sixDoFRigidBodyMotion`).
+restraints are refused for now (rhoPimpleFoam and decomposed runs work as
+for `sixDoFRigidBodyMotion`).
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for

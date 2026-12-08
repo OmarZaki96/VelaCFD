@@ -19,6 +19,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
 | `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
+| `vela transformPoints` | transformPoints | done (no sphericalTensor fields) |
 
 ## setFields
 
@@ -626,3 +627,56 @@ tutorial Allruns, each replayed with OpenFOAM's mesh tools (10 identical;
 circuitBoardCooling's STL baffles are refused, and foamyHexMesh's mixer
 cannot run here). Every file of the case must hold the same tokens. A
 must-fail control compares against a cyclic baffle.
+
+## transformPoints
+
+```bash
+vela transformPoints [-case <dir>] [-region <name>] [-time <value>] [-translate <vector>]
+                     [-origin <point>] [-rotate '((a)(b))'] [-rotate-angle '((axis) degrees)']
+                     [-rollPitchYaw <vector>] [-yawPitchRoll <vector>] [-scale <scalar|vector>]
+                     [-rotateFields]
+```
+
+Translates, rotates and scales the mesh points as OpenFOAM's
+transformPoints does:
+
+- The steps run in a fixed order, whatever the order on the command line:
+  `-translate`, then one rotation, then `-scale`. The rotation and the
+  scaling are about `-origin` when it is given.
+- One rotation is used: `-rotate` (turn vector a onto vector b; b = -a
+  reflects through the plane normal to a, as OpenFOAM does), else
+  `-rotate-angle`, else `-rollPitchYaw` (Rx(roll) Ry(pitch) Rz(yaw)), else
+  `-yawPitchRoll` (Rz(yaw) Ry(pitch) Rx(roll)), all in degrees.
+- The time is `-time <value>` or the controlDict start time. The points
+  come from the latest `polyMesh/points` at or before it (else
+  `constant`); they are written back to `constant` if they came from there,
+  else into that time. Points are written with at least 10 digits.
+- `-rotateFields` rotates the volume and surface fields of the time when
+  there is a rotation: internal values and patch values (other patch
+  entries stay as written), every field rewritten as OpenFOAM writes it
+  back. Point fields are left alone.
+
+Not supported yet: `sphericalTensor` fields with `-rotateFields`,
+`-parallel`.
+
+### Validation
+
+The `transformPoints` section of `tests/utilities/openfoam_validation.sh`
+runs both tools on a 4x4 cavity with vector, tensor, symmTensor and
+surface fields and a dozen patch types, for every rotation option, the
+origin, vector scaling, translation and the `-time` and points-instance
+rules; then on every tutorial case meshed by blockMesh alone, rotating,
+scaling and translating its mesh and fields (217 identical; 34 refused,
+mostly cases whose controlDict `libs` bring patch types written in their
+own form, value-less `cyclicAMI` and inlet types evaluated from data; 18
+that OpenFOAM itself cannot run here are skipped); then on the 4 tutorial
+Allrun calls (identical). Every file of the case must hold the same
+tokens. A must-fail control compares against another start time.
+
+Fields are written back the way OpenFOAM writes them: types from
+OpenFOAM's finiteVolume library keep only their own entries in their own
+order (Function1 constants as `constant X`, values filled in from
+`inletValue`, `p0`, `freestreamValue`, ...), patches without faces get
+empty lists, surface fields keep only type and value, and other patch
+types are written back as they are (as OpenFOAM's generic patch fields
+do) unless the controlDict loads libraries, which is refused.

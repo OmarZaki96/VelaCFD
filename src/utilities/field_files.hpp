@@ -14,6 +14,7 @@
 #include "vela/io/case.hpp"
 #include "vela/io/dictionary.hpp"
 #include "vela/io/token.hpp"
+#include "vela/io/field_io.hpp"
 #include "vela/io/writer.hpp"
 
 namespace vela::utilities {
@@ -52,5 +53,18 @@ const std::set<std::string>& noValuePatchTypes();
 // the controlDict start time if it exists.
 std::vector<std::string> selectTimes(const std::string& caseDir, const io::ControlDict& control, bool latest,
                                      bool noZero, const std::string& ranges);
+
+// The constant of a "constant X" / "uniform X" / "X" entry (nc components),
+// empty if it is anything else.
+std::vector<double> constantOf(const io::TokenList& t, int nc);
+
+// A patch field as OpenFOAM writes it back when a utility reads and
+// rewrites the field (probed type by type): defaulted entries filled in,
+// entries reordered, `value` constructed where the file has none. `pi`: the
+// cell values next to the patch faces; `size` faces; `tool` names the
+// utility in refusals.
+void writtenForm(io::PatchFieldData& pd, const std::vector<double>& pi, int nc, label size, bool cyclicOwner,
+                 const io::WriteOptions& wo, const std::string& where, const char* tool,
+                 const std::string& fieldName = "");
 
 }  // namespace vela::utilities

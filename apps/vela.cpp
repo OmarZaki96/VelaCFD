@@ -45,6 +45,7 @@
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
 #include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
 #include "vela/utilities/create_patch.hpp"
@@ -94,6 +95,7 @@ enum class Kind {
     sonicLiquid,
     rhoPorousSimple,
     rhoPimpleAdiabatic,
+    thermo,
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
@@ -197,6 +199,8 @@ const std::vector<Application> applications = {
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
      "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
+    {"thermoFoam", Kind::thermo,
+     "energy transport and thermodynamics on a frozen flow field, SIMPLE or PIMPLE (laminar, RAS, LES; radiation)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"sonicLiquidFoam", Kind::sonicLiquid,
      "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
@@ -242,7 +246,11 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
-              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n\n";
+              << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)
+"
+              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)
+
+";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -299,6 +307,8 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "transformPoints")
+        return utilities::runTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
         return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
     // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...`.
@@ -409,6 +419,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
             case Kind::rhoPimpleAdiabatic:
                 return apps::runSolver<solvers::RhoPimpleAdiabaticSolver>(o, label.c_str());
+            case Kind::thermo:
+                return apps::runSolver<solvers::ThermoSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
             case Kind::chtSimple:

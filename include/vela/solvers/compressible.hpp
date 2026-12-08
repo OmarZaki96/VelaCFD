@@ -241,6 +241,12 @@ protected:
     bool transient_ = false;
     bool buoyant_ = false;
     bool rhoIO_ = true;
+    // thermoFoam: the energy equation in its transient form (ddt terms only
+    // when transient), always with the iteration's own solver and
+    // relaxation names, and without diffusion when there is no turbulence
+    // model.
+    bool frozenFlow_ = false;
+    bool energyDiffusion_ = true;
     fv::volScalarField* pt_ = nullptr;  // thermodynamic pressure
     io::FieldData ptData_;              // buoyant: p as read
     TimeLevels<scalar> pt0_;            // buoyant: old levels of p
@@ -416,6 +422,14 @@ private:
     // Previous iterates of U and phiByRho (fvc::alphaCorr).
     Array<Vec3> UPrevC_, UPrevB_;
     Array<scalar> pbrPrev_;
+};
+
+// thermoFoam: energy transport and thermodynamics on a frozen flow field.
+// U, phi, rho and K keep their start values, alphat its stored values.
+class ThermoSolver : public CompressibleSolver {
+public:
+    ThermoSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
 };
 
 }  // namespace vela::solvers

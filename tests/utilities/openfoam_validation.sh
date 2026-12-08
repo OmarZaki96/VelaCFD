@@ -1773,5 +1773,167 @@ SH
     echo "ok   createBaffles tutorial calls: $n_ok identical"
 fi
 
+# Runs both transformPoints with the given arguments on copies of <dir> and
+# compares the whole case. expect = pass | fail | tutorial (skipped when
+# OpenFOAM itself fails). VTP_DIR, if set, gives VelaCFD another case (the
+# must-fail control).
+tp_pair() {  # name dir expect args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${VTP_DIR:-$dir}" "$WORK/$name.vela"
+    (cd "$WORK/$name.of" && transformPoints "$@" >log.transformPoints 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM transformPoints failed"; return; fi
+        echo "FAIL $name: OpenFOAM transformPoints failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela" && "$BUILD/vela" transformPoints "$@" >log.transformPoints 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "refused $name: $(tail -1 "$WORK/$name.vela/log.transformPoints")"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela transformPoints failed:"; tail -3 "$WORK/$name.vela/log.transformPoints"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.transformPoints) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected transformPoints; then
+    S=$WORK/transform-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # Cavity 4x4 with vector, tensor, symmTensor, surface and point fields
+    # and one field per patch type OpenFOAM writes back in its own form.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base"
+    sed -i 's/(20 20 1)/(4 4 1)/' "$S/base/system/blockMeshDict"
+    prepare "$S/base"
+    sed -i 's/internalField   uniform (0 0 0);/internalField   nonuniform List<vector> 16((1 2 3) (4 5 6) (7 8 9) (1 0 0) (0 1 0) (0 0 1) (1 1 0) (0 1 1) (1 0 1) (2 0 0) (0 2 0) (0 0 2) (3 1 0) (0 3 1) (1 0 3) (1 1 1));/' "$S/base/0/U"
+    hdr() { printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\ndimensions [0 0 0 0 0 0 0];\n' "$1" "$2"; }
+    { hdr volTensorField T; echo 'internalField uniform (1 2 3 4 5 6 7 8 9);'
+      echo 'boundaryField { movingWall { type fixedValue; value uniform (1 0 0 0 1 0 0 0 2); } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }'; } >"$S/base/0/T"
+    { hdr volSymmTensorField R; echo 'internalField uniform (1 2 3 4 5 6);'
+      echo 'boundaryField { movingWall { type calculated; value uniform (1 0 0 1 0 2); } fixedWalls { type zeroGradient; } frontAndBack { type empty; } }'; } >"$S/base/0/R"
+    { hdr surfaceVectorField phiV; echo 'internalField uniform (1 2 3);'
+      echo 'boundaryField { movingWall { type calculated; value uniform (1 0 0); } fixedWalls { type calculated; value uniform (0 1 0); } frontAndBack { type empty; value nonuniform List<vector> 0(); } }'; } >"$S/base/0/phiV"
+    { hdr pointVectorField pd; echo 'internalField uniform (1 2 3);'
+      echo 'boundaryField { movingWall { type fixedValue; value uniform (1 0 0); } fixedWalls { type fixedValue; value uniform (1 0 0); } frontAndBack { type empty; } }'; } >"$S/base/0/pd"
+    n=0
+    for t in "mixed; refValue uniform (1 0 0); refGradient uniform (0 0 0); valueFraction uniform 0.5;" \
+        "inletOutlet; value uniform (1 0 0); inletValue uniform (2 0 0);" "uniformFixedValue; uniformValue (1 2 0);" \
+        "uniformInletOutlet; uniformInletValue (1 0 0); phi phiX;" "pressureInletOutletVelocity; inletValue uniform (1 0 0); value uniform (1 1 0);" \
+        "freestreamVelocity; freestreamValue uniform (200 0 0);" "flowRateInletVelocity; massFlowRate 0.01; rhoInlet 1000; value uniform (0 0 0);" \
+        "rotatingWallVelocity; axis (0 1 0); origin (0 0 0); omega 13.2; value uniform (0 0 0);" \
+        "turbulentInlet; referenceField uniform (10 0 0); fluctuationScale (0.02 0.01 0.01); value uniform (1 0 0);" \
+        "SRFVelocity; inletValue uniform (0 0 -10); relative no; value uniform (0 0 0);" \
+        "fixedValue; value nonuniform List<vector> 12((1 0 0) (2 0 0) (3 0 0) (4 0 0) (5 0 0) (6 0 0) (7 0 0) (8 0 0) (9 0 0) (1 1 0) (1 2 0) (1 3 0));" \
+        "zeroGradient; value uniform (1 0 0);" "nutkWallFunction; Cmu 0.09; value uniform (0 0 0);"; do
+        n=$((n + 1))
+        { hdr volVectorField "v$n"; echo 'internalField uniform (1 2 3);'
+          printf 'boundaryField { movingWall { type noSlip; } fixedWalls { type %s } frontAndBack { type empty; } }\n' "$t"; } >"$S/base/0/v$n"
+    done
+    for t in "fixedFluxPressure;" "totalPressure; p0 uniform 3;" "prghTotalHydrostaticPressure; p0 uniform 1; value uniform 1;" \
+        "waveTransmissive; field p; psi thermo:psi; gamma 1.4; fieldInf 1; lInf 3; value uniform 1;" \
+        "freestreamPressure; freestreamValue uniform 5; supersonic true;" "fixedMean; meanValue 3; value uniform 1;"; do
+        n=$((n + 1))
+        { hdr volScalarField "s$n"; echo 'internalField nonuniform List<scalar> 16(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);'
+          printf 'boundaryField { movingWall { type zeroGradient; } fixedWalls { type %s } frontAndBack { type empty; } }\n' "$t"; } >"$S/base/0/s$n"
+    done
+    tp_pair transformPoints_translate "$S/base" pass -translate '(1 2 3)' -rotateFields
+    tp_pair transformPoints_rotateAngle "$S/base" pass -rotate-angle '((1 1 0) 30)' -rotateFields
+    tp_pair transformPoints_rotate "$S/base" pass -rotate '((1 0 0) (1 1 0))' -rotateFields
+    tp_pair transformPoints_reflect "$S/base" pass -rotate '((2 0 0) (-1 0 0))' -rotateFields
+    tp_pair transformPoints_rollPitchYaw "$S/base" pass -rollPitchYaw '(10 20 30)' -rotateFields -yawPitchRoll '(1 2 3)'
+    tp_pair transformPoints_yawPitchRoll "$S/base" pass -yawPitchRoll '(10 20 30)' -rotateFields
+    tp_pair transformPoints_all "$S/base" pass -origin '(1 0 2)' -scale '(1 2 3)' -rotate-angle '((0 0 1) 90)' \
+        -translate '(0 0 1)' -rotateFields
+    tp_pair transformPoints_scale "$S/base" pass -scale 0.001
+    tp_pair transformPoints_noFields "$S/base" pass -rotate-angle '((0 0 1) 45)'
+    # Times: points in a time directory, a -time without a directory, a
+    # controlDict start time without a directory.
+    cp -r "$S/base" "$S/times"
+    cp -r "$S/times/0" "$S/times/0.5"
+    cp -r "$S/times/0" "$S/times/1"
+    mkdir -p "$S/times/0.5/polyMesh"
+    cp "$S/times/constant/polyMesh/points" "$S/times/0.5/polyMesh/"
+    tp_pair transformPoints_time "$S/times" pass -rotate-angle '((0 0 1) 30)' -rotateFields -time 0.5
+    tp_pair transformPoints_timeLater "$S/times" pass -rotate-angle '((0 0 1) 30)' -rotateFields -time 1
+    tp_pair transformPoints_timeMissing "$S/times" pass -rotate-angle '((0 0 1) 30)' -rotateFields -time 0.7
+    sed -i 's/^startTime .*/startTime 0.25;/' "$S/times/system/controlDict"
+    tp_pair transformPoints_startTime "$S/times" pass -rotate-angle '((0 0 1) 30)' -rotateFields
+    VTP_DIR="$S/times" tp_pair transformPoints_control "$S/base" fail -rotate-angle '((0 0 1) 30)' -rotateFields
+
+    # Every tutorial case meshed by blockMesh alone: rotate, scale and
+    # translate its mesh and fields.
+    n_ok=0
+    while read -r bmd; do
+        c=$(dirname "$(dirname "$bmd")")
+        { [ -d "$c/0" ] || [ -d "$c/0.orig" ]; } && [ ! -d "$c/constant/polyMesh" ] || continue
+        name=transformPoints_$(echo "${c#"$TUT"/}" | tr '/' '_')
+        rm -rf "${S:?}/${name:?}"
+        cp -rL "$c" "$S/$name"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            [ -d 0 ] || cp -r 0.orig 0
+            timeout 120 blockMesh >log.blockMesh 2>&1
+        ) || { rm -rf "${S:?}/${name:?}"; continue; }
+        before=$fail
+        tp_pair "$name" "$S/$name" tutorial -rotate-angle '((1 2 3) 37)' -rotateFields -scale '(2 1 3)' \
+            -translate '(1 0 0)' -origin '(0 1 0)' >"$S/result.txt"
+        grep -v '^ok' "$S/result.txt" || true
+        [ $fail != "$before" ] || grep -q '^refused\|^skipped' "$S/result.txt" || n_ok=$((n_ok + 1))
+        rm -rf "${S:?}/${name:?}"
+    done < <(find "$TUT" -path '*/system/blockMeshDict' | sort)
+    echo "ok   transformPoints tutorial cases: $n_ok identical"
+
+    # The tutorial Allrun calls, replayed on copies of the case.
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=transformPoints_call_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "${S:?}/${name:?}" "${S:?}/${name:?}.calls"
+        cp -rL "$tut" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            grep -v 'RunFunctions\|cd "${0\|^cd \|exit' "$(basename "$allrun")" >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        transformPoints)
+            local n
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r . "$CALLS/call_$n/case"
+            shift
+            printf '%q ' "$@" >"$CALLS/call_$n/args"
+            transformPoints "$@" >"log.transformPoints.$n" 2>&1 ;;
+        blockMesh|topoSet|setFields|extrudeMesh|createPatch|surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|\
+        mirrorMesh|refineMesh|createBaffles|mergeOrSplitBaffles|setSet|stitchMesh|mergeMeshes|renumberMesh|\
+        changeDictionary|extrude2DMesh|polyDualMesh)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+getApplication() { echo none; }
+foamListRegions() { :; }
+SH
+            CALLS="$S/$name.calls" timeout 1500 bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+        )
+        rm -rf "${S:?}/${name:?}"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            eval "set -- $(cat "$c/args")"
+            tp_pair "$name.$(basename "$c")" "$c/case" tutorial "$@"
+        done
+        rm -rf "${S:?}/${name:?}.calls"
+    done < <(grep -rl --include='All*' '^[^#]*runApplication.*transformPoints' "$TUT" | sort)
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail
