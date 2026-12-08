@@ -47,6 +47,8 @@
 #include "vela/utilities/transform_points.hpp"
 #include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/merge_meshes.hpp"
+#include "vela/utilities/refine_mesh.hpp"
+#include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/renumber_mesh.hpp"
 #include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
@@ -246,7 +248,9 @@ void printHelp() {
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
-              << "  renumberMesh     renumber the cells to reduce the bandwidth\n\n";
+              << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
+              << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
+              << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -303,6 +307,10 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setAlphaField")
+        return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refineMesh")
+        return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "renumberMesh")
         return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "mergeMeshes")
