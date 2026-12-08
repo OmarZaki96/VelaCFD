@@ -323,8 +323,20 @@ The energy keeps the overset patch type of T. Laminar flow, kEpsilon,
 realizableKE and kOmegaSST (the turbulence models validated on overset
 meshes) are supported; kOmegaSST's wall distance is recomputed after each
 motion and then interpolated in the interpolated cells like every other
-registered field, as OpenFOAM does. Other turbulence models, `correctPhi`, `moveMeshOuterCorrectors`, radiation, MRF
-and internal energy are refused by name.
+registered field, as OpenFOAM does. Other turbulence models, `correctPhi`,
+`moveMeshOuterCorrectors`, radiation, MRF and internal energy are refused
+by name.
+
+## Inlet heat addition
+
+`outletMappedUniformInletHeatAddition` (temperature, compressible
+solvers) recirculates an outlet's temperature to an inlet with a heat
+input: a uniform fixed value `Tout + Q/(sum(phi) Cp)` clipped to
+`[TMin, TMax]` (defaults 0 and 5000 K), where `Tout` is the flux-weighted
+mean temperature of `outletPatch`, `sum(phi)` its mass flow and `Cp` the
+plain mean of the thermo's Cp over its faces. While the outlet flux is
+not positive the inlet takes the area-weighted outlet mean. As in
+OpenFOAM v1912 it is updated when the energy equation is assembled.
 
 ## Not supported yet
 
@@ -371,6 +383,12 @@ U ~1e-7); movingBoxKOmegaSST (omega from the tutorial's epsilon, meshWave
 wall distance) and movingBoxRealizableKE do the same for those models
 (~1e-8). Run with the tutorial's adjustable time
 step for 20 steps the time steps agree to ~1e-9 and U to 3e-7.
+TJunctionHeat runs the rhoPimpleFoam/RAS/TJunction tutorial (kEpsilon,
+totalPressure inlet ramp, viscous dissipation) with its
+`outletMappedUniformInletHeatAddition` inlet for 40 steps of 0.25 ms: all
+fields agree to ~1e-11 and the inlet temperature (304.07 K at the end) to
+1e-14; its control scales Q by 0.1%. h, k and epsilon use upwind there:
+limitedLinear on their nearly uniform fields amplifies round-off.
 
 `tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
 both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,

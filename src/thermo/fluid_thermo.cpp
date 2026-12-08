@@ -1051,6 +1051,17 @@ Array<scalar> FluidThermo::CpCells() const {
     return out;
 }
 
+Array<scalar> FluidThermo::CpBoundary() const {
+    const MixtureView mv = mixtureView();
+    const label nb = ctx_.nBoundaryFaces();
+    Array<scalar> out(nb);
+    scalar* o = out.data();
+    const scalar* pb = p_.boundary().data();
+    const scalar* Tb = T_->boundary().data();
+    parallel_for(nb, VELA_LAMBDA(label b) { o[b] = mv.face(b).Cp(pb[b], Tb[b]); });
+    return out;
+}
+
 void FluidThermo::storeOldTimes() {
     he_->storeOldTime();
     T_->storeOldTime();

@@ -73,6 +73,8 @@
 #   movingBoxKEpsilon    the same with the tutorial's kEpsilon switched on
 #   movingBoxKOmegaSST   the same with kOmegaSST (wall distance interpolated)
 #   movingBoxRealizableKE  the same with realizableKE
+#   TJunctionHeat        rhoPimpleFoam TJunction: outletMappedUniformInletHeatAddition
+#                        inlet temperature (40 steps; control: Q x 1.001)
 # The radiation cases also compare the wall heat flux qr on every wall.
 #
 # Must-fail controls: each comparison is repeated with nu (mu for the
@@ -174,7 +176,7 @@ EOF2
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=() regionFields=()\
-    sourceControl=()
+    sourceControl=() sedControl=()
 turbFields="U p_rgh p T phi alphat nut k epsilon"
 
 c="$WORK/hotRoomSimple"
@@ -497,6 +499,38 @@ app[movingBoxRealizableKE]=overBuoyantPimpleDyMFoam
 fieldList[movingBoxRealizableKE]="U p_rgh p T phi rhoUf dpdt k epsilon nut alphat cellTypes"
 perturb[movingBoxRealizableKE]="$HERE/../compressible/perturb_mu.py"
 tol[movingBoxRealizableKE]=1e-6
+# rhoPimpleFoam/RAS/TJunction: outletMappedUniformInletHeatAddition at the
+# inlet (outlet1's flux-weighted T plus Q/(phi Cp), clipped to [300, 500]),
+# 40 fixed steps of 0.25 ms (Courant < 1). Upwind for h, k and epsilon: limitedLinear on the
+# nearly uniform fields amplifies round-off differences of the summation
+# order (as in the fvOptions gate).
+c="$WORK/TJunctionHeat"
+rm -rf "$c" && cp -r "$(dirname "$TUT")/compressible/rhoPimpleFoam/RAS/TJunction" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "TJunctionHeat: blockMesh failed"; exit 1; }
+foamDictionary -entry functions -remove "$c/system/controlDict" > /dev/null 2>&1 || true
+for e in "adjustTimeStep no" "endTime 0.01" "deltaT 0.00025" "writeControl timeStep" "writeInterval 40" \
+    "writePrecision 15" "runTimeModifiable false"; do
+    fd -entry "${e%% *}" -set "${e#* }" "$c/system/controlDict"
+done
+for k in h k epsilon; do fd -entry "divSchemes/div(phi,$k)" -set "Gauss upwind" "$c/system/fvSchemes"; done
+# OpenFOAM v1912 reads "active", not the tutorial's "enabled" (same default).
+sed -i 's/enabled  *true;/active          true;/' "$c/constant/fvOptions"
+cat > "$c/system/fvSolution" <<EOF
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers {
+ "(p|pFinal)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+ "(rho|rhoFinal)" { solver diagonal; }
+ "(U|k|epsilon|h)(|Final)" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { momentumPredictor no; transonic no; nOuterCorrectors 1; nCorrectors 5; nNonOrthogonalCorrectors 0; }
+relaxationFactors { equations { ".*" 1; } }
+EOF
+cases+=("TJunctionHeat 0.01")
+app[TJunctionHeat]=rhoPimpleFoam
+fieldList[TJunctionHeat]="U p T rho phi k epsilon nut alphat"
+tol[TJunctionHeat]=1e-6
+sedControl[TJunctionHeat]="0/T s/Q  *5;/Q 5.005;/"
 
 for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
@@ -566,6 +600,11 @@ for entry in "${cases[@]}"; do
         q="${v}_control/0/${sourceControl[$name]}"
         sed -i -E 's/^(internalField +uniform +)17000;/\117017;/' "$q"
         grep -q "^internalField *uniform 17017;" "$q" || { echo "$name: heat source not scaled"; exit 1; }
+    elif [ -n "${sedControl[$name]:-}" ]; then
+        # A boundary-condition parameter changed by 0.1%: "<file> <sed expression>".
+        read -r sf se <<<"${sedControl[$name]}"
+        sed -i -E "$se" "${v}_control/$sf"
+        cmp -s "${v}_control/$sf" "$c/$sf" && { echo "$name: control edit did not apply: $se"; exit 1; }
     elif [ -n "${baffleControl[$name]:-}" ]; then
         # The baffle's conductivity (kappa of its transport sub-dictionary).
         sed -i -E '0,/^( +kappa +)1;/s//\11.001;/' "${v}_control/0/T"
