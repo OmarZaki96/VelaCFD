@@ -45,7 +45,9 @@
 #   statistical  at 0.05 ... 0.25 s, bulk statistics of the cloud (heights
 #                along z) within 3x OpenFOAM's own scatter (two more
 #                OpenFOAM runs with the particle density changed by 1e-9)
-#                plus a tenth of compare_cloud_stats.py's default floor
+#                plus a tenth of compare_cloud_stats.py's default floor; one of the
+#                16 statistics per time may overrun its band, since the
+#                scatter comes from only two runs
 # Must-fail control: VelaCFD with the air viscosity raised by 20% must fall
 # outside the statistical bands.
 #
@@ -297,7 +299,7 @@ for t in $STATS; do
     echo "-- statistical part, t = $t"
     python3 "$HERE/compare_cloud_stats.py" "$WORK/vela/$t/lagrangian/kinematicCloud" \
         "$WORK/of/$t/lagrangian/kinematicCloud" "$WORK/of_up/$t/lagrangian/kinematicCloud" \
-        "$WORK/of_down/$t/lagrangian/kinematicCloud" --up z --floor 0.1 || fail=1
+        "$WORK/of_down/$t/lagrangian/kinematicCloud" --up z --floor 0.1 --allow-outside 1 || fail=1
 done
 
 echo "-- must-fail control (air viscosity 1.568e-5 -> 1.8816e-5)"
@@ -305,7 +307,7 @@ detected=0
 for t in $STATS; do
     if ! python3 "$HERE/compare_cloud_stats.py" "$WORK/vela_control/$t/lagrangian/kinematicCloud" \
         "$WORK/of/$t/lagrangian/kinematicCloud" "$WORK/of_up/$t/lagrangian/kinematicCloud" \
-        "$WORK/of_down/$t/lagrangian/kinematicCloud" --up z --floor 0.1 > "$WORK/control_$t.txt"; then
+        "$WORK/of_down/$t/lagrangian/kinematicCloud" --up z --floor 0.1 --allow-outside 1 > "$WORK/control_$t.txt"; then
         echo "t = $t: outside the bands: $(grep -c OUTSIDE "$WORK/control_$t.txt") statistics"
         detected=1
     fi

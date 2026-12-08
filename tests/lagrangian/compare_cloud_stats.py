@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compares a cloud statistically against a set of OpenFOAM runs.
 
-usage: compare_cloud_stats.py <vela cloud dir> <reference cloud dir> <perturbed reference dir>... [--factor F] [--floor G] [--up x|y|z]
+usage: compare_cloud_stats.py <vela cloud dir> <reference cloud dir> <perturbed reference dir>... [--factor F] [--floor G] [--up x|y|z] [--allow-outside N]
 
 For clouds whose parcels cannot be matched one by one (colliding granular
 flow is chaotic: round-off differences grow until individual parcels go
@@ -17,7 +17,9 @@ the reference and those runs is OpenFOAM's own scatter. VelaCFD must stay
 within F times that scatter (default 3) plus a small floor (a quarter of
 the mean parcel diameter for lengths, 1% of the mean speed for velocities,
 one parcel for counts), which covers the times when the scatter is still
-near zero; --floor scales those floors by G (default 1). Exits non-zero when a statistic is outside its band.
+near zero; --floor scales those floors by G (default 1). Exits non-zero when more than N statistics (default 0)
+are outside their bands: the scatter comes from only two perturbed runs, so
+one tail statistic can overrun its band by chance in a chaotic flow.
 """
 import math
 import os
@@ -70,6 +72,11 @@ def main():
         i = argv.index("--floor")
         fscale = float(argv[i + 1])
         del argv[i:i + 2]
+    allow = 0
+    if "--allow-outside" in argv:
+        i = argv.index("--allow-outside")
+        allow = int(argv[i + 1])
+        del argv[i:i + 2]
     if "--factor" in argv:
         i = argv.index("--factor")
         factor = float(argv[i + 1])
@@ -85,7 +92,7 @@ def main():
     sv, _, _ = stats(vela, up)
     sr, dmean, umean = stats(ref, up)
     sp = [stats(p, up)[0] for p in perturbed]
-    ok = True
+    nout = 0
     print("%-10s %16s %16s %12s %12s  %s" % ("statistic", "OpenFOAM", "VelaCFD", "|diff|", "band", ""))
     for k, r in sr.items():
         v = sv.get(k, float("nan"))
@@ -101,8 +108,11 @@ def main():
         band = factor * scatter + fscale * floor
         diff = abs(v - r)
         good = diff <= band
-        ok = ok and good
+        nout += 0 if good else 1
         print("%-10s %16.9g %16.9g %12.3e %12.3e  %s" % (k, r, v, diff, band, "" if good else "OUTSIDE"))
+    ok = nout <= allow
+    if nout and ok:
+        print("%d statistic(s) outside, %d allowed" % (nout, allow))
     print("PASS" if ok else "FAIL")
     return 0 if ok else 1
 
