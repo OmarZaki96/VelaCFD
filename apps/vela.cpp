@@ -24,6 +24,8 @@
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/dsmc.hpp"
+#include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/inter.hpp"
@@ -34,15 +36,31 @@
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/block_mesh.hpp"
+#include "vela/utilities/change_dictionary.hpp"
+#include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/transform_points.hpp"
+#include "vela/utilities/extrude_mesh.hpp"
+#include "vela/utilities/merge_meshes.hpp"
+#include "vela/utilities/refine_mesh.hpp"
+#include "vela/utilities/set_alpha_field.hpp"
+#include "vela/utilities/surface_feature_extract.hpp"
+#include "vela/utilities/renumber_mesh.hpp"
+#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
+#include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/subset_mesh.hpp"
+#include "vela/utilities/topo_set.hpp"
 
 namespace {
 
@@ -70,6 +88,7 @@ enum class Kind {
     nonNewtonianIco,
     ico,
     dns,
+    shallowWater,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -82,6 +101,7 @@ enum class Kind {
     sonicLiquid,
     rhoPorousSimple,
     rhoPimpleAdiabatic,
+    thermo,
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
@@ -97,7 +117,11 @@ enum class Kind {
     financial,
     icoUncoupledKinematicParcel,
     dpm,
-    mppic
+    mppic,
+    electrostatic,
+    dsmc,
+    dsmcInitialise,
+    mhd
 };
 
 struct Application {
@@ -119,6 +143,7 @@ const std::vector<Application> applications = {
     {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
     {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
+    {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
     {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
@@ -131,7 +156,12 @@ const std::vector<Application> applications = {
      "-pName)"},
     {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
+    {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
+    {"mhdFoam", Kind::mhd, "incompressible laminar magnetohydrodynamics (PISO + magnetic induction)"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
+    {"dsmcFoam", Kind::dsmc, "direct simulation Monte Carlo of rarefied multi-species gas flows (the dsmc cloud)"},
+    {"dsmcInitialise", Kind::dsmcInitialise,
+     "fills a case with dsmc parcels from system/dsmcInitialiseDict (also `vela dsmcInitialise`)"},
     {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"DPMFoam", Kind::dpm,
@@ -168,7 +198,7 @@ const std::vector<Application> applications = {
      "(basicTwoPhaseSystem, pure phases, laminar)"},
     {"reactingMultiphaseEulerFoam", Kind::twoPhaseEuler,
      "compressible phases, reactingEulerFoam's multiphase algorithm with blended drag, virtual mass and heat "
-     "transfer (basicMultiphaseSystem of two pure phases, laminar)"},
+     "transfer and surface tension (basicMultiphaseSystem of N pure phases, MRF, laminar)"},
     {"multiphaseEulerFoam", Kind::multiphaseEuler,
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
@@ -177,6 +207,8 @@ const std::vector<Application> applications = {
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
     {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
      "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
+    {"thermoFoam", Kind::thermo,
+     "energy transport and thermodynamics on a frozen flow field, SIMPLE or PIMPLE (laminar, RAS, LES; radiation)"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
     {"sonicLiquidFoam", Kind::sonicLiquid,
      "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
@@ -213,7 +245,23 @@ void printHelp() {
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
-              << "  checkMesh        check the mesh and report its quality\n\n";
+              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n"
+              << "  checkMesh        check the mesh and report its quality\n"
+              << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
+              << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
+              << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
+              << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
+              << "  subsetMesh       keep the cells of a cellSet and the fields on them\n"
+              << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
+              << "  splitMeshRegions split the mesh into one region per cell zone\n"
+              << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
+              << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
+              << "  mergeMeshes      append the mesh of one case to another's\n"
+              << "  renumberMesh     renumber the cells to reduce the bandwidth\n"
+              << "  refineMesh       split cells of a cellSet in chosen directions (system/refineMeshDict)\n"
+              << "  setAlphaField    set a volume fraction from a plane, sphere, cylinder or sine wave\n"
+              << "  surfaceFeatureExtract  feature edges of surfaces (system/surfaceFeatureExtractDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -256,6 +304,42 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToVTK")
+        return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "topoSet")
+        return utilities::runTopoSet(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "blockMesh")
+        return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createPatch")
+        return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "subsetMesh")
+        return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "changeDictionary")
+        return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createBaffles")
+        return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
+        return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "setAlphaField")
+        return utilities::runSetAlphaField(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "refineMesh")
+        return utilities::runRefineMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "renumberMesh")
+        return utilities::runRenumberMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mergeMeshes")
+        return utilities::runMergeMeshes(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "extrudeMesh")
+        return utilities::runExtrudeMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "transformPoints")
+        return utilities::runTransformPoints(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
+        return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
+    // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...`.
+    std::vector<char*> args(argv, argv + argc);
+    std::string solverFlag = "-solver";
+    if (argc > 1 && std::string(argv[1]) == "dsmcInitialise") args.insert(args.begin() + 1, solverFlag.data());
+    argc = static_cast<int>(args.size());
+    argv = args.data();
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -304,6 +388,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::dns:
                 return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
+            case Kind::shallowWater:
+                return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:
@@ -356,6 +442,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
             case Kind::rhoPimpleAdiabatic:
                 return apps::runSolver<solvers::RhoPimpleAdiabaticSolver>(o, label.c_str());
+            case Kind::thermo:
+                return apps::runSolver<solvers::ThermoSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
             case Kind::chtSimple:
@@ -368,12 +456,20 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
+            case Kind::electrostatic:
+                return apps::runSolver<solvers::ElectrostaticSolver>(o, label.c_str());
+            case Kind::mhd:
+                return apps::runSolver<solvers::MhdSolver>(o, label.c_str());
             case Kind::financial:
                 return apps::runSolver<solvers::FinancialSolver>(o, label.c_str());
             case Kind::solidDisplacement:
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:
                 return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
+            case Kind::dsmc:
+                return apps::runSolver<solvers::DsmcSolver>(o, label.c_str());
+            case Kind::dsmcInitialise:
+                return apps::runSolver<solvers::DsmcInitialiseSolver>(o, label.c_str());
             case Kind::icoUncoupledKinematicParcel:
                 if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str());

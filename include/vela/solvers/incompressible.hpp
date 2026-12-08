@@ -29,7 +29,9 @@
 
 namespace vela::functionObjects {
 class FunctionObjectList;
-}
+class PatchForces;
+class Host;
+}  // namespace vela::functionObjects
 
 namespace vela::thermo {
 class FluidThermo;
@@ -38,6 +40,7 @@ class FluidThermo;
 namespace vela::solvers {
 
 class LaplacianMotion;
+class BodyMotion;
 struct MeshRefinement;
 
 // OpenFOAM's Time: current time, step and write control.
@@ -92,6 +95,8 @@ private:
 // What a solver rebuilt on a refined mesh takes over from the solver it
 // replaces (IncompressibleSolver::takeResumeState / resume).
 struct ResumeState {
+    ResumeState();
+    ~ResumeState();  // the function-object types are complete there
     std::unique_ptr<RunTime> time;
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<const io::CaseOverlay> overlay;
@@ -100,6 +105,11 @@ struct ResumeState {
     bool unreadScanned = false;
     double setupSeconds = 0, writeSeconds = 0, cpu0 = 0;
     std::chrono::steady_clock::time_point start, loopStart, lastMark;
+    // The function objects carried over (released from the old mesh), with
+    // their fields mapped to the new one.
+    std::unique_ptr<functionObjects::Host> foHost;
+    std::unique_ptr<functionObjects::FunctionObjectList> functionObjects;
+    std::vector<io::FieldData> foFields;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -155,6 +165,10 @@ public:
 
     // Runs the time / iteration loop to the end. Returns 0 on success.
     virtual int run() = 0;
+
+    // Public only because it holds extended __device__ lambdas (nvcc
+    // refuses those in private or protected member functions).
+    Array<scalar> ddtCorrBoundaryMask() const;
     // Runs the controlDict function objects on the fields of each of the
     // given time directories (the first is the start time the solver was
     // built at), as write times, without solving (OpenFOAM's -postProcess).
@@ -244,6 +258,9 @@ public:
     // Crank-Nicolson history of the pressure equation's flux correction
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
+    // phiHbyA += interpolate(rAU)*ddtCorr(U, phi) for transient runs (the
+    // ddt(U) scheme's form: Euler, backward or Crank-Nicolson).
+    void addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient);
     void storePrevIter();
     virtual void courantNumber(scalar& mean, scalar& max) const;
     void writeFields();
@@ -255,6 +272,11 @@ public:
     // last one, as OpenFOAM's Time::run().
     void startFunctionObjects();
     void executeFunctionObjects();
+    // Adaptive refinement: hands the function objects (released from this
+    // mesh, their fields mapped by `map`) to the rebuilt solver, which
+    // takes them over on its mesh.
+    void carryFunctionObjects(ResumeState& st, const std::function<void(io::FieldData&)>& map);
+    void adoptFunctionObjects(ResumeState& st);
     void endFunctionObjects();
     // After executeFunctionObjects(): true when a function object ended the
     // run (runTimeControl, abort). `done`: the fields were written as the
@@ -418,6 +440,10 @@ protected:
     // equations (models::TransportServices).
     virtual const fv::volScalarField* densityField() const { return nullptr; }
     virtual const fv::volScalarField* dynamicViscosityField() const { return nullptr; }
+    // The density of the forces on moving bodies (sixDoFRigidBodyMotion's
+    // rho): the density field, also in solvers whose transport models see
+    // none (interFoam).
+    virtual const fv::volScalarField* forceDensityField() const { return densityField(); }
     virtual void addRhoDdt(fv::fvScalarMatrix& /*eqn*/, const fv::volScalarField& /*psi*/) {}
     virtual void addRhoDdt(fv::FvMatrix<SymmTensor>& /*eqn*/, const fv::VolField<SymmTensor>& /*psi*/) {}
     // Two-phase solvers: the mixture's laminar kinematic viscosity.
@@ -447,6 +473,13 @@ protected:
     // dynamicMultiMotionSolverFvMesh: per part, its Laplacian solver (null
     // for a solid body).
     std::vector<std::unique_ptr<LaplacianMotion>> partMotions_;
+    // sixDoFRigidBodyMotion: the body (made at the first move) and the fluid
+    // force on its patches.
+    std::unique_ptr<BodyMotion> bodyMotion_;
+    std::unique_ptr<functionObjects::PatchForces> bodyForces_;
+    void moveBodies(bool firstIter);
+    functionObjects::Host& functionObjectHost();
+    void writeBodyState() const;
     std::unique_ptr<PolyMesh> movedMesh_;  // the mesh at the current points
     std::vector<Vec3> meshPoints0_;        // the points of constant/polyMesh
     // Decomposed runs: the couplings of a (moved) mesh, processor and split
@@ -508,6 +541,7 @@ protected:
     std::unique_ptr<fv::OptionsHost> optionsHost_;
     // Gravity (p_rgh solvers): g, hRef, gh, ghf and the static pressure p.
     Vec3 g_{};
+    bool gravityRead_ = false;  // constant/g read (p_rgh solvers)
     scalar hRef_ = 0;
     std::unique_ptr<fv::volScalarField> gh_, pStatic_;
     std::unique_ptr<fv::surfaceScalarField> ghf_;

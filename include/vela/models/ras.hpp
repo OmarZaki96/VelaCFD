@@ -86,11 +86,13 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
 // patches like OpenFOAM's FaceCellWave, carrying the wall point through the
 // patch transform.
 struct WallDistance {
-    std::vector<scalar> cells;     // [nCells]
-    std::vector<scalar> boundary;  // [nBoundaryFaces]
-    std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<scalar> cells;          // [nCells]
+    std::vector<scalar> boundary;       // [nBoundaryFaces]
+    std::vector<Vec3> normals;          // [nCells] unit normal of the nearest wall face (if requested)
     std::vector<Vec3> boundaryNormals;  // [nBoundaryFaces] the same for boundary faces (if requested)
-    std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
+    std::vector<scalar> data;           // [nCells] wallData of the nearest wall face (if given)
+    std::vector<scalar> faces;          // [nFaces] the wave's face distances (no SMALL, no wall
+                                        // correction; GREAT where unreached)
 };
 // withNormals: also carry the wall-face normals (OpenFOAM wallDist n).
 // wallData (per boundary face; read on wall faces): a scalar carried with
@@ -185,6 +187,19 @@ public:
     // constant/<uPlusTable> table of Re_y = |U_p| y/nu (uniform in x, or
     // in log10(x)), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| - nu).
     void nutUTabulatedWallFunction(label patchi);
+    // nutURoughWallFunction settings of one patch (public: device lambdas
+    // capture it).
+    // kLowReWallFunction coefficients of one patch (public: device lambdas
+    // capture it).
+    struct KLowRe {
+        label patch;
+        scalar Ceps2, Ck, Bk, C;
+    };
+    struct URough {
+        label patch;
+        scalar height, constant, factor, tolerance;
+        label maxIter;
+    };
     struct UPlusTable {
         label patch;
         Array<scalar> data;
@@ -216,18 +231,9 @@ protected:
     const PolyMesh& polyMesh_;
     std::vector<label> nutkPatches_, nutUBlendedPatches_, nutUSpaldingPatches_, nutLowRePatches_;
     std::vector<label> nutUPatches_, nutkRoughPatches_;
-    struct URough {
-        label patch;
-        scalar height, constant, factor, tolerance;
-        label maxIter;
-    };
     std::vector<URough> nutURoughPatches_;
     Array<scalar> nutKs_, nutCs_;  // nutkRoughWallFunction Ks, Cs per boundary face
     std::vector<UPlusTable> nutUTabulatedPatches_;
-    struct KLowRe {
-        label patch;
-        scalar Ceps2, Ck, Bk, C;
-    };
     mutable bool kLowReRead_ = false;
     mutable std::vector<KLowRe> kLowRePatches_;
     Array<scalar> nutBlendN_;  // nutUBlendedWallFunction exponent per boundary face

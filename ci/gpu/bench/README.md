@@ -9,7 +9,7 @@ runs every code on the same prepared cases, on one rented GPU pod. With
 | vela | this repository's build | the pod's GPU |
 | brae | simd-ai/brae at `BRAE_COMMIT` (AGPL, built and run only) | the pod's GPU |
 | spuma | CINECA SPUMA (GPL, built and run only, unmodified), the case's own application with `-pool fixedSizeMemoryPool` | the pod's GPU |
-| openfoam | OpenFOAM v2412 from the openfoam.com packages, decomposed with scotch, one process per physical core | the pod's CPU |
+| openfoam | OpenFOAM v2412 from the openfoam.com packages, decomposed with scotch, one rank per `OF_CELLS_PER_RANK` cells (default 20000), at most one per physical core and within the container's CPU quota; serial below that | the pod's CPU |
 | openfoam1 | the same OpenFOAM, serial on one core, stopped after `OF1_TIMEOUT` seconds (default 180; enough for the median time per iteration) | one CPU core |
 
 No code from brae, SPUMA or OpenFOAM enters VelaCFD; they are only built
@@ -40,13 +40,25 @@ and run.
   11-60, so start-up and the first iterations' set-up are not counted; the
   wall time of the whole run is reported too.
 - `agreement.tsv` compares each code's last initial residuals of p and Ux
-  with OpenFOAM's (all cores). Runs with a ratio outside 0.5-2, or that
-  failed, are flagged: their timing does not compare like with like.
+  (p_rgh and alpha.water for interFoam cases) with a reference: decomposed
+  OpenFOAM if it finished cleanly, else serial OpenFOAM if it did, else none.
+  Runs with a ratio outside 0.5-2, that failed, diverged (non-finite
+  residuals) or printed no residuals are flagged: their timing does not
+  compare like with like.
+- Too many ranks make OpenFOAM slower, not faster (run 9 put 128 ranks on a
+  12k-cell mesh: 2.6 s per iteration against 0.013 s serial), hence the
+  cells-per-rank rule; the log states the rank count per case.
+- The transient pitzDaily cases hold deltaT fixed at a tenth of the
+  tutorial's, divided by the refinement factor (max Courant number about 2).
+  The tutorial's 1e-4 relies on adjustTimeStep; held fixed it diverges in
+  every code at r9.
 - Known differences to state with the results: OpenFOAM v2412 and SPUMA
   (based on it) read the v1912 tutorial cases, and decomposed OpenFOAM
   follows a slightly different iteration path than a serial run. SPUMA
-  runs parts it has not ported (for example some linear solvers or
-  interFoam) on the CPU without saying so.
+  runs parts it has not ported (for example some linear solvers) on the
+  CPU without saying so. SPUMA ships no interFoam (as of 1ff2d45), so
+  damBreak shows "not available" for spuma; the build needs only
+  simpleFoam and pimpleFoam.
 
 ## Cost estimate (2026-12)
 

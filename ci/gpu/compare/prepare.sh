@@ -68,8 +68,12 @@ for f in $TRANSIENT; do
   c="$OUT/pitzDailyPimple_r$f"
   cp -r "$src" "$c"; chmod -R u+w "$c"
   dt=$(foamDictionary -entry deltaT -value "$c/system/controlDict")
-  # Refining N x N shrinks cells N times: shrink deltaT too so the Courant number matches.
-  ndt=$(awk -v d="$dt" -v n="$f" 'BEGIN{printf "%.6g", d/n}')
+  # Fixed deltaT (every code takes the same steps): the tutorial's 1e-4 only works
+  # with its adjustTimeStep (maxCo 5); held fixed, the impulsive start reaches a
+  # Courant number of 14 in step 2 and blows up (OpenFOAM v1912 at r9: 470 by
+  # step 4). A tenth of it keeps max Co near 1.5-2. Refining N x N shrinks cells
+  # N times, so deltaT shrinks N times too.
+  ndt=$(awk -v d="$dt" -v n="$f" 'BEGIN{printf "%.6g", d/(10*n)}')
   fd -entry deltaT -set "$ndt" "$c/system/controlDict"
   fd -entry adjustTimeStep -set no "$c/system/controlDict" || true
   common "$c" "$(awk -v d="$ndt" 'BEGIN{printf "%.6g", 40*d}')"

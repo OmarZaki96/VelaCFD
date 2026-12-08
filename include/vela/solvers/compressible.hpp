@@ -20,6 +20,7 @@
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/radiation.hpp"
 #include "vela/solvers/thermal_baffle.hpp"
+#include "vela/thermo/chemistry.hpp"
 #include "vela/thermo/fluid_thermo.hpp"
 
 namespace vela::solvers {
@@ -209,6 +210,44 @@ public:
     // rhoPimpleAdiabaticFoam: phiByRho).
     virtual void addWriteData(std::vector<io::FieldData>& /*data*/) const {}
 
+    // ---- species and combustion (reactingFoam family, fireFoam, the
+    // fluid regions of chtMultiRegionFoam; src/solvers/species.cpp) ----
+    // Set up the species transport of a multi-component mixture: Qdot
+    // (read if present) and, unless fire (fireFoam sets up its own
+    // combustion model), the chemistry and its combustion model.
+    void setupSpecies(bool rhoThermo, bool fire);
+    // Qdot alone (read if present, else zero): the heat release field that
+    // every chtMultiRegionFoam fluid region has and writes.
+    void setupQdot();
+    bool hasSpecies() const { return inert_ >= 0; }
+    // Species equations (YEqn.H); also computes the multivariate convection
+    // weights, which the energy equation then uses when heMultivariate
+    // (reactingFoam; chtMultiRegionFoam's energy uses div(phi,he)).
+    // finalIter: the relaxation factor of the final iteration.
+    void solveSpecies(bool heMultivariate = true, bool finalIter = false);
+    // Y = 1 - sum of the other species, clipped at zero, on cells and
+    // assignable boundary faces of the inert specie.
+    void updateInert(const Array<scalar>& sumYc, const Array<scalar>& sumYb);
+    // Effective dynamic viscosity mu + rho*nut (laminar: mu), cells and faces.
+    fv::volScalarField muEff() const;
+    // eqn == rate (per cell): source += V*rate (times kappa when given).
+    void addRate(fv::fvScalarMatrix& eqn, const scalar* rate, const scalar* kappa = nullptr) const;
+    // reaction->correct() and Qdot = reaction->Qdot() (laminar, PaSR, EDC).
+    void correctReaction();
+    // combustion->correct() and Qdot before the species equations (the
+    // chemistry, when on).
+    virtual void correctCombustion() {
+        if (chemistry_) correctReaction();
+    }
+    // == R(Yi) of the combustion model other than the chemistry's.
+    virtual void addSpecieReactionRate(fv::fvScalarMatrix& /*eqn*/, label /*specie*/) {}
+    // EEqn == Qdot (when the chemistry is on).
+    void addQdot(fv::fvScalarMatrix& E) {
+        if (chemistry_) addRate(E, Qdot_->internal().data());
+    }
+    // Qdot and the combustion model's kappa.
+    void addSpeciesWriteData(std::vector<io::FieldData>& data) const;
+
     // ---- moving mesh (rhoPimpleFoam with a dynamicMeshDict) ----
     // createRhoUfIfPresent.H: rhoUf from the file, else interpolate(rho*U).
     void setupMeshMotionRho();
@@ -241,6 +280,12 @@ protected:
     bool transient_ = false;
     bool buoyant_ = false;
     bool rhoIO_ = true;
+    // thermoFoam: the energy equation in its transient form (ddt terms only
+    // when transient), always with the iteration's own solver and
+    // relaxation names, and without diffusion when there is no turbulence
+    // model.
+    bool frozenFlow_ = false;
+    bool energyDiffusion_ = true;
     fv::volScalarField* pt_ = nullptr;  // thermodynamic pressure
     io::FieldData ptData_;              // buoyant: p as read
     TimeLevels<scalar> pt0_;            // buoyant: old levels of p
@@ -275,6 +320,20 @@ protected:
     // Face weights of the energy convection (a multivariate scheme); null:
     // the div(phi,he) scheme.
     const Array<scalar>* heConvectionWeights_ = nullptr;
+    // Species (setupSpecies): the inert specie (-1: no species transport),
+    // the chemistry and combustion model settings, PaSR / EDC's reacting
+    // fraction kappa ("<model>:kappa", written), the species' multivariate
+    // convection weights and the heat release Qdot.
+    // Species diffusivity: muEff (reactingFoam) or alphaEff (fireFoam).
+    bool alphaEffDiffusion_ = false;
+    label inert_ = -1;
+    std::unique_ptr<thermo::Chemistry> chemistry_;
+    thermo::ChemistrySettings chem_;
+    std::unique_ptr<fv::volScalarField> kappa_;
+    Array<scalar> mvWeights_;
+    std::unique_ptr<fv::volScalarField> Qdot_;
+    io::FieldData QdotData_;
+    bool QdotFromFile_ = false;
     TimeLevels<Vec3> U0_;
     Array<scalar> phi0_, phi00_;
     bool hasPhi0_ = false, hasPhi00_ = false;
@@ -416,6 +475,14 @@ private:
     // Previous iterates of U and phiByRho (fvc::alphaCorr).
     Array<Vec3> UPrevC_, UPrevB_;
     Array<scalar> pbrPrev_;
+};
+
+// thermoFoam: energy transport and thermodynamics on a frozen flow field.
+// U, phi, rho and K keep their start values, alphat its stored values.
+class ThermoSolver : public CompressibleSolver {
+public:
+    ThermoSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
 };
 
 }  // namespace vela::solvers

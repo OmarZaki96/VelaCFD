@@ -10,7 +10,7 @@
 //   mixture          pureMixture | multiComponentMixture | reactingMixture
 //                    (heheuPsiThermo: homogeneousMixture | inhomogeneousMixture)
 //   transport        const | sutherland | polynomial | constIso (solids)
-//   thermo           hConst | eConst | janaf | hPolynomial
+//   thermo           hConst | eConst | hRefConst | eRefConst | janaf | hPolynomial
 //   equationOfState  perfectGas | rhoConst | incompressiblePerfectGas |
 //                    perfectFluid | rPolynomial | icoPolynomial
 //   specie           specie
@@ -71,6 +71,10 @@ struct ThermoProperties {
     scalar W = 0;       // molecular weight [kg/kmol] (species of a mixture)
     scalar RR = 0;      // universal gas constant [J/(kmol K)] (species of a mixture)
     scalar c = 0;       // Cp (hConst) or Cv (eConst) [J/(kg K)]
+    // hRefConst / eRefConst: the energy is c (T - Tref) + heRef (Href or
+    // Eref); hConst / eConst have Tref = heRef = 0.
+    scalar Tref = 0;
+    scalar heRef = 0;
     scalar Hf = 0;      // heat of formation [J/kg]
     scalar mu0 = 0;     // const: dynamic viscosity [kg/(m s)]
     scalar rPr = 1;     // const: 1/Pr
@@ -178,12 +182,22 @@ struct ThermoProperties {
                                          : c + CpMCv(p, T);
     }
     VELA_HD scalar Hs(scalar p, scalar T) const {
-        return capacity == hConst        ? c * T
+        return capacity == hConst        ? c * (T - Tref) + heRef
                : capacity == janaf       ? janafHa(T) - janafHc()
                : capacity == hPolynomial ? poly(hC, T) - Hf
-                                         : c * T + p / rho(p, T);
+                                         : (c * (T - Tref) + heRef) + p / rho(p, T);
     }
-    VELA_HD scalar Es(scalar p, scalar T) const { return capacity == eConst ? c * T : Hs(p, T) - p / rho(p, T); }
+    VELA_HD scalar Es(scalar p, scalar T) const {
+        return capacity == eConst ? c * (T - Tref) + heRef : Hs(p, T) - p / rho(p, T);
+    }
+    // Absolute enthalpy: the sensible enthalpy plus the heat of formation
+    // (eConst: (Es + Hf) + p/rho; janaf and hPolynomial: their polynomials).
+    VELA_HD scalar Ha(scalar p, scalar T) const {
+        return capacity == janaf         ? janafHa(T)
+               : capacity == hPolynomial ? poly(hC, T)
+               : capacity == eConst      ? ((c * (T - Tref) + heRef) + Hf) + p / rho(p, T)
+                                         : Hs(p, T) + Hf;
+    }
     VELA_HD scalar gamma(scalar p, scalar T) const {
         const scalar cp = Cp(p, T);
         return cp / (cp - CpMCv(p, T));

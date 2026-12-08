@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 
-project(VelaCFD VERSION 0.3.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
+project(VelaCFD VERSION 0.4.0 DESCRIPTION "GPU-native finite-volume CFD with OpenFOAM case compatibility" LANGUAGES CXX)
 
 option(VELA_ENABLE_CUDA "Build the CUDA backend (otherwise the CPU reference backend)" ON)
 option(VELA_SINGLE_PRECISION "Use float instead of double for vela::scalar" OFF)
@@ -60,6 +60,7 @@ set(VELA_HOST_SOURCES
   src/io/values.cpp
   src/io/dictionary.cpp
   src/io/parser.cpp
+  src/io/expression.cpp
   src/io/writer.cpp
   src/io/mesh_io.cpp
   src/io/field_io.cpp
@@ -151,9 +152,14 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
+  src/solvers/electromagnetics.cpp
   src/solvers/dns.cpp
+  src/solvers/shallow_water.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
+  src/solvers/sixdof_motion.cpp
+  src/solvers/body_motion.cpp
+  src/solvers/rigid_body_motion.cpp
   src/solvers/moving_mesh.cpp
   src/solvers/overset_pimple.cpp
   src/solvers/mesh_refinement.cpp
@@ -166,6 +172,11 @@ set(VELA_CUDA_SOURCES
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
   src/solvers/reacting_multiphase_euler.cpp
+  src/solvers/reacting_multiphase_alpha.cpp
+  src/solvers/reacting_multiphase_pressure.cpp
+  src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_species.cpp
+  src/solvers/reacting_interface_composition.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -179,17 +190,22 @@ set(VELA_CUDA_SOURCES
   src/lagrangian/point_interpolation.cpp
   src/lagrangian/pair_collision.cpp
   src/lagrangian/mppic.cpp
+  src/lagrangian/cloud_files.cpp
+  src/lagrangian/dsmc_cloud.cpp
   src/solvers/lagrangian.cpp
+  src/solvers/dsmc.cpp
   src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
   src/solvers/sonic_liquid.cpp
+  src/solvers/thermo_foam.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -203,8 +219,26 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
+  src/utilities/field_files.cpp
+  src/utilities/subset_mesh.cpp
+  src/utilities/mesh_subset.cpp
+  src/utilities/split_mesh_regions.cpp
+  src/utilities/create_baffles.cpp
+  src/utilities/transform_points.cpp
+  src/utilities/extrude_mesh.cpp
+  src/utilities/merge_meshes.cpp
+  src/utilities/refine_mesh.cpp
+  src/utilities/set_alpha_field.cpp
+  src/utilities/surface_feature_extract.cpp
+  src/utilities/renumber_mesh.cpp
+  src/utilities/change_dictionary.cpp
   src/utilities/map_fields.cpp
+  src/utilities/create_patch.cpp
+  src/utilities/patch_entries.cpp
+  src/utilities/block_mesh.cpp
   src/utilities/check_mesh.cpp
+  src/utilities/foam_to_vtk.cpp
+  src/utilities/topo_set.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp

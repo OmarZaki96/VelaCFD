@@ -63,7 +63,8 @@ A fluid region takes one step of the buoyant solver on its own mesh:
 - steady: one `buoyantSimpleFoam` iteration (momentum, energy, pressure,
   turbulence), with its relaxation;
 - transient: on the first outer corrector the density equation; then
-  momentum (if `momentumPredictor`), energy and the `nCorrectors` pressure
+  momentum (if `momentumPredictor`), the species of a multi-component
+  mixture (below), energy and the `nCorrectors` pressure
   correctors; turbulence on every outer corrector (v1912's
   `chtMultiRegionFoam` ignores `turbOnFinalIterOnly`); the density from the thermophysical model after
   the final one. As `chtMultiRegionFoam`, which has no `createDpdt`, the old
@@ -74,7 +75,9 @@ A solid region:
 
 - steady: `-laplacian(alpha, h) = fvOptions(rho, h)`;
 - transient: `ddt(rho, h) - laplacian(alpha, h) = fvOptions(rho, h)`
-  (Euler), with the `hFinal` solver on the final outer corrector;
+  (Euler, or `steadyState`: the solid then has no ddt term, as the
+  reverseBurner tutorial's), with the `hFinal` solver on the final outer
+  corrector;
 - the equation is relaxed with `relaxationFactors/equations/h` (`hFinal`
   on the final outer corrector, unrelaxed when absent), constrained by the
   options, solved, and the options correct `h`;
@@ -140,6 +143,9 @@ Each region reads its own options, `constant/<region>/fvOptions` or else
 `limitTemperature` and `fixedTemperatureConstraint` (validated below), and
 `jouleHeatingSource`. Options that need a flow field (`buoyancyEnergy`,
 `viscousDissipation`, momentum sources) have nothing to act on in a solid.
+Fluid regions take every option of the compressible solvers; a region of
+melting ice (the windshieldDefrost tutorial) is a fluid region with
+`solidificationMeltingSource`.
 
 `jouleHeatingSource` (as the `jouleHeatingSolid` tutorial) heats a solid
 by an electric current. Each time the energy equation is assembled it
@@ -294,6 +300,23 @@ be split differently from the patch it samples. Diffusion numbers and the
 logged min/max T are reduced over all processors. `constantHeatTransfer`
 is refused in decomposed runs for now.
 
+## Reacting fluid regions
+
+In `chtMultiRegionFoam` (transient), a fluid region with a multi-component
+mixture (`multiComponentMixture`, `reactingMixture`) carries its species and
+combustion model as `reactingFoam` does (the reverseBurner tutorial):
+`constant/<region>/combustionProperties` (`laminar`, `PaSR`, `EDC`, or
+`none`) and `chemistryProperties`, one equation per specie but the inert one
+after momentum (`div(phi,Yi_h)` multivariate scheme, `muEff` diffusion,
+solver `Yi`, relaxed as `<specie>` or `<specie>Final`), and `Qdot` in the
+energy equation, which keeps its own `div(phi,h)` scheme. `Qdot` (and the
+combustion model's `kappa`) are written. File paths in the chemistry
+dictionaries may start with `$FOAM_CASE` (the case, not the region).
+Coupled walls take the conductivity and heat capacity of the mixture at
+each face's composition. `chtMultiRegionSimpleFoam` keeps the composition
+frozen, as v1912 does. interRegion heat transfer next to multi-component
+mixtures is refused.
+
 ## Not yet supported
 
 Refused by name until implemented: the other `interRegion` options (see
@@ -302,7 +325,8 @@ other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
 fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
-patches; cyclic patches in regions; time schemes other than Euler; the
+patches; cyclic patches in regions; time schemes other than Euler (and
+`steadyState` in solids); the
 `energyCoupling` loops of `SIMPLE`/`PIMPLE` (used by the
 externalCoupledHeater tutorial); function objects other than
 `externalCoupled`. Fluid
@@ -349,6 +373,9 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
 | externalSolarLoad (the tutorial: viewFactor with two bands, solarLoad inside with reflected rays, external walls; 3 steps) | chtMultiRegionFoam | 4e-9 |
 | externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
+| solarBeamWithTrees (the tutorial: fvDOM in two bands, absorbing tree zones, the sun's beam through the open sides; 3 steps) | chtMultiRegionFoam | 1e-9 (air T deviation 1e-10) |
+| reverseBurner (the tutorial to t = 5e-4, lit at once in lean premixed methane: one-step chemistry, PaSR, kEpsilon gas; steady steel solid with an external wall) | chtMultiRegionFoam | gas 1e-9 (species 4e-9, Qdot 2e-9, nut 7e-7), solid 5e-10; identical time steps |
+| iceMelting (windshieldDefrost's cabin and ice dictionaries on a 2-D box: warm air next to ice at 274 K, `solidificationMeltingSource`; 20 steps. v1912 blows up on the tutorial's own mesh) | chtMultiRegionFoam | ice 1e-11 (alpha1 3e-12), air 6e-8 |
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

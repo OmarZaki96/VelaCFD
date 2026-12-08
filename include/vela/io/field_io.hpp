@@ -26,6 +26,9 @@ struct PatchFieldData {
     bool hasValue = false;
     bool valueUniform = true;
     std::vector<double> value;  // from the "value" entry; 1 tuple if uniform
+    // Write the dict's "value" entry where it stands instead of `value` at
+    // the end (patch types that write entries after their value).
+    bool valueInPlace = false;
 };
 
 struct FieldData {

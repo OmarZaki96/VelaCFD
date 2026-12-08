@@ -211,6 +211,18 @@ public:
     // Fields the solver writes with its own fields at write times
     // (scalarTransport's field).
     virtual std::vector<io::FieldData> writeData() const { return {}; }
+    // Adaptive refinement rebuilds the solver on each new mesh and carries
+    // the function objects over (their files, counters and averages):
+    // releaseMesh() drops what was built on the old mesh, while the old
+    // solver still exists; attachMesh() builds it again on the host's new
+    // mesh. Only objects that can (supportsMeshChange) are allowed then.
+    virtual bool supportsMeshChange() const { return false; }
+    virtual void releaseMesh() {}
+    virtual void attachMesh() {}
+    // Fields mapped to the new mesh like the solver's (fieldAverage's
+    // means), taken before releaseMesh and given back after attachMesh.
+    virtual std::vector<io::FieldData> mappedFields() const { return {}; }
+    virtual void setMappedFields(const std::vector<io::FieldData>& /*fields*/) {}
 
 protected:
     // Indices of the mesh patches selected by `patches` (names, regular
@@ -266,11 +278,41 @@ public:
     void end();
     // Fields to write with the solver's fields.
     std::vector<io::FieldData> writeData() const;
+    // Adaptive refinement (see FunctionObject::supportsMeshChange): the
+    // "name (type)" of the objects that cannot follow a mesh change.
+    std::vector<std::string> withoutMeshChange() const;
+    std::vector<io::FieldData> mappedFields() const;
+    void releaseMesh();
+    void attachMesh(const std::vector<io::FieldData>& mapped);
 
 private:
     struct Item;
     Host& host_;
     std::vector<std::unique_ptr<Item>> items_;
+};
+
+// The fluid force and moment on a set of patches, integrated as the forces
+// function object does (pressure and viscous parts), about a point given at
+// each call: for motion solvers (sixDoFRigidBodyMotion). rhoName "rhoInf":
+// p and nuEff are kinematic and scaled by rhoInf; otherwise p is in Pa and
+// the viscous stress is rho nuEff with the given density field. The
+// pressure is the solver's field "p" (the static pressure of p_rgh solvers).
+class PatchForces {
+public:
+    // rho: the density field (used unless rhoName is "rhoInf").
+    PatchForces(Host& host, const std::vector<label>& patches, const std::string& rhoName, scalar rhoInf,
+                const fv::volScalarField* rho);
+    ~PatchForces();
+    // Total (pressure + viscous) force and moment about CofR.
+    void compute(const Vec3& CofR, Vec3& force, Vec3& moment);
+
+private:
+    Host& host_;
+    std::string rhoName_;
+    scalar rhoInf_;
+    const fv::volScalarField* rho_;
+    Array<label> faces_;
+    Array<scalar> sums_, work_, visc_;
 };
 
 // Names of the implemented function object types.

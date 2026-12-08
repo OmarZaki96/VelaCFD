@@ -1,0 +1,16 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#pragma once
+
+#include <string>
+
+namespace vela::io {
+
+// Evaluate a scalar expression as written in an OpenFOAM "#eval" directive:
+// numbers, + - * / and unary signs, ^ for powers, parentheses and the usual
+// functions (sin cos tan asin acos atan atan2 sinh cosh tanh sqrt cbrt exp
+// log log10 pow mag abs sign floor ceil round min max hypot degToRad radToDeg
+// pi()). Throws std::runtime_error on a syntax error or an unknown name.
+double evaluateExpression(const std::string& text);
+
+}  // namespace vela::io

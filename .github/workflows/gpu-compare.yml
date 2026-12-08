@@ -222,8 +222,10 @@ jobs:
           sudo chown -R "$(id -u)" spuma-src 2>/dev/null || true
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
           [ $rc -eq 0 ] || [ $rc -eq 75 ]
+      # Any unfinished build (time budget used up, or a failure after hours of
+      # compiling) keeps what it compiled, so the next dispatch continues.
       - name: Save partial build
-        if: steps.build.outputs.rc == '75'
+        if: always() && steps.build.outputs.rc != '' && steps.build.outputs.rc != '0'
         uses: actions/cache/save@v4
         with:
           path: spuma-src

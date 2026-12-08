@@ -52,9 +52,16 @@ c.writeParaViewStub();                        // <case>.foam for ParaView
   `$WM_PROJECT_DIR/etc`, with a built-in `caseDicts/setConstraintTypes`),
   `#remove`, `#inputMode merge|overwrite|protect|error`.
 - `#includeFunc` / `#includeModel` are ignored with a warning (function objects
-  are not implemented yet). `#calc`, `#codeStream` and `#eval` need run-time
-  compilation or expression evaluation and are rejected with a message
-  asking for a literal value.
+  are not implemented yet). `#calc` and `#codeStream` need run-time
+  compilation and are rejected with a message asking for a literal value.
+- `#eval{ ... }`, `#eval "..."` and `#eval #{ ... #}` evaluate a scalar
+  expression: `+ - * / % ^`, parentheses, `$var` / `${var}` substitution and
+  the functions `sin cos tan asin acos atan atan2 sinh cosh tanh sqrt cbrt exp
+  log log10 pow hypot mag abs sign floor ceil round min max degToRad radToDeg
+  pi()`. As in OpenFOAM, a `$var` holding a scalar enters the expression
+  written at the stream precision (controlDict's `writePrecision` for
+  `vela blockMesh`, 6 elsewhere), so `#eval{ -1*$y }` can differ from `-$y`
+  in the seventh digit. Vector and field expressions are not supported.
 - Gzip-compressed files: `points.gz` is read when `points` is absent
   (needs zlib at build time, which CMake picks up automatically).
 - Dimensions as exponents (`[0 2 -1 0 0 0 0]`) or units (`[m^2/s]`).

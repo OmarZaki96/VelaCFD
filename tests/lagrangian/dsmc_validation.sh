@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+# VelaCFD - GPU-native finite-volume CFD
+# SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#
+# Validation gate of the direct simulation Monte Carlo solver: VelaCFD (the
+# `vela` command, as dsmcFoam and dsmcInitialise) against a real OpenFOAM
+# installation, on the three non-periodic dsmcFoam tutorials. DSMC is
+# stochastic, but both codes draw the same random numbers in the same order,
+# so every comparison is exact: the cloud files (parcel order, barycentric
+# coordinates, U, Ei, typeId, origId) and the written fields must be
+# identical at 17 significant digits.
+#
+# Cases:
+#   init      dsmcInitialise on each tutorial, against OpenFOAM's
+#   stream    freeSpaceStream (FreeStream inflow, VHS, open patches), 100 steps
+#   corner    supersonicCorner (MaxwellianThermal walls, symmetryPlane), 20 steps
+#   wedge     wedge15Ma5 (2-D: empty patches, Larsen-Borgnakke VHS), 40 steps
+#   restart   wedge15Ma5 restarted at step 20 by both codes from OpenFOAM's
+#             output (the random generator is reseeded on restart)
+# The dsmcFoam runs start from OpenFOAM's own initial state.
+#
+# Must-fail control: the wedge comparison is repeated with the N2 mass
+# changed by 1e-6 relative in the VelaCFD copy, and it must FAIL.
+# Determinism: the wedge run is repeated and must give the same files.
+#
+# Usage: source <OpenFOAM>/etc/bashrc; tests/lagrangian/dsmc_validation.sh <build-dir> [work-dir]
+
+set -eo pipefail
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+BUILD=$(cd "${1:?usage: dsmc_validation.sh <build-dir> [work-dir]}" && pwd)
+WORK=${2:-$(mktemp -d)}
+mkdir -p "$WORK"
+WORK=$(cd "$WORK" && pwd)
+command -v dsmcFoam >/dev/null || { echo "OpenFOAM is not sourced (dsmcFoam not found)"; exit 1; }
+[ -x "$BUILD/vela" ] || { echo "missing $BUILD/vela"; exit 1; }
+CLOUD="python3 $HERE/compare_dsmc.py"
+FIELDS="python3 $HERE/../solvers/compare_fields.py"
+FIELD_LIST="rhoN rhoM dsmcRhoN linearKE internalE iDof momentum q fD boundaryT boundaryU dsmcSigmaTcRMax"
+
+TUT=""
+for d in "${FOAM_TUTORIALS:-}" /usr/share/doc/openfoam-examples/examples /usr/share/openfoam/tutorials; do
+    if [ -n "$d" ] && [ -d "$d/discreteMethods/dsmcFoam/wedge15Ma5" ]; then
+        TUT=$d/discreteMethods/dsmcFoam
+        break
+    fi
+done
+[ -n "$TUT" ] || { echo "OpenFOAM tutorials not found (set FOAM_TUTORIALS)"; exit 1; }
+echo "== OpenFOAM: $(command -v dsmcFoam), tutorials: $TUT, work dir: $WORK"
+
+# edit <file> <python expression on s>: rewrites a file with a substitution.
+edit() {
+    python3 - "$1" "$2" <<'PY'
+import re, sys
+p, expr = sys.argv[1], sys.argv[2]
+s = open(p).read()
+s2 = eval(expr, {"re": re, "s": s})
+if s2 == s:
+    sys.exit("edit had no effect on " + p + ": " + expr)
+open(p, "w").write(s2)
+PY
+}
+
+# prepare <tutorial> <dir> <endTime> <writeInterval>: copies a tutorial,
+# drops its function objects (the Debian build's includeFunc digest bug
+# aborts them), writes at 17 digits and meshes it.
+prepare() {
+    rm -rf "$2"
+    cp -r "$TUT/$1" "$2"
+    chmod -R u+w "$2"
+    rm -rf "$2"/log.* "$2/constant/polyMesh"
+    python3 - "$2/system/controlDict" "$3" "$4" <<'PY'
+import re, sys
+p, end, interval = sys.argv[1:4]
+s = open(p).read()
+i = s.find("\nfunctions")
+if i >= 0:
+    j = s.index("{", i)
+    depth = 0
+    for k in range(j, len(s)):
+        depth += {"{": 1, "}": -1}.get(s[k], 0)
+        if depth == 0:
+            break
+    s = s[:i] + s[k + 1:]
+for key, val in (("endTime", end), ("writeInterval", interval), ("writePrecision", "17"),
+                 ("writeControl", "runTime")):
+    s = re.sub(r"\n" + key + r"\s+[^;]*;", "\n" + key + " " + val + ";", s)
+open(p, "w").write(s)
+PY
+    (cd "$2" && blockMesh > log.blockMesh 2>&1) || { echo "blockMesh failed in $2"; exit 1; }
+}
+
+fail=0
+check() {  # <label> <reference time dir> <vela time dir> <cloud name>
+    echo "-- $1"
+    $CLOUD "$2/lagrangian/$4" "$3/lagrangian/$4" || fail=1
+    $FIELDS "$2" "$3" 0 $FIELD_LIST || fail=1
+}
+
+runOF() {  # <dir> <app>
+    (cd "$1" && "$2" > "log.$2" 2>&1) || { echo "$2 failed in $1"; tail -20 "$1/log.$2"; exit 1; }
+}
+runVela() {  # <dir> [vela arguments]
+    local d=$1
+    shift
+    "$BUILD/vela" "$@" -strict -case "$d" > "$d/log.vela" 2>&1 || { echo "vela failed in $d"; tail -20 "$d/log.vela"; exit 1; }
+}
+
+# -- dsmcInitialise and the runs ------------------------------------------
+declare -A endTime=([freeSpaceStream]=1e-4 [supersonicCorner]=2e-5 [wedge15Ma5]=8e-5)
+declare -A writeInterval=([freeSpaceStream]=5e-5 [supersonicCorner]=1e-5 [wedge15Ma5]=4e-5)
+for t in freeSpaceStream supersonicCorner wedge15Ma5; do
+    of="$WORK/$t.of"
+    prepare "$t" "$of" "${endTime[$t]}" "${writeInterval[$t]}"
+    init="$WORK/$t.init"
+    rm -rf "$init"
+    cp -r "$of" "$init"
+    runOF "$of" dsmcInitialise
+    runVela "$init" dsmcInitialise
+    echo "-- init: $t"
+    $CLOUD "$of/0/lagrangian/dsmc" "$init/0/lagrangian/dsmc" || fail=1
+    $FIELDS "$of/0" "$init/0" 0 dsmcSigmaTcRMax rhoN || fail=1
+    vela="$WORK/$t.vela"
+    rm -rf "$vela"
+    cp -r "$of" "$vela"
+    runOF "$of" dsmcFoam
+    runVela "$vela"
+    for w in $(cd "$of" && ls -d [0-9]* | grep -v '^0$'); do
+        check "$t at $w" "$of/$w" "$vela/$w" dsmc
+    done
+done
+
+# -- restart ---------------------------------------------------------------
+for c in of vela; do
+    d="$WORK/restart.$c"
+    rm -rf "$d"
+    mkdir -p "$d"
+    cp -r "$WORK/wedge15Ma5.of/constant" "$WORK/wedge15Ma5.of/system" "$WORK/wedge15Ma5.of/4e-05" "$d/"
+    edit "$d/system/controlDict" "re.sub(r'\nstartFrom\s+[^;]*;', '\nstartFrom latestTime;', s)"
+done
+runOF "$WORK/restart.of" dsmcFoam
+runVela "$WORK/restart.vela"
+check "restart at 8e-05" "$WORK/restart.of/8e-05" "$WORK/restart.vela/8e-05" dsmc
+
+# -- determinism -------------------------------------------------------------
+again="$WORK/wedge15Ma5.again"
+rm -rf "$again"
+mkdir -p "$again"
+cp -r "$WORK/wedge15Ma5.of/constant" "$WORK/wedge15Ma5.of/system" "$WORK/wedge15Ma5.of/0" "$again/"
+runVela "$again"
+echo "-- determinism"
+for f in lagrangian/dsmc/coordinates lagrangian/dsmc/U lagrangian/dsmc/Ei rhoN q; do
+    cmp -s "$WORK/wedge15Ma5.vela/8e-05/$f" "$again/8e-05/$f" || { echo "  $f differs between two runs  FAILED"; fail=1; }
+done
+
+# -- must-fail control -------------------------------------------------------
+ctl="$WORK/wedge15Ma5.control"
+rm -rf "$ctl"
+mkdir -p "$ctl"
+cp -r "$WORK/wedge15Ma5.of/constant" "$WORK/wedge15Ma5.of/system" "$WORK/wedge15Ma5.of/0" "$ctl/"
+edit "$ctl/constant/dsmcProperties" "s.replace('46.5e-27', '46.500047e-27', 1)"
+runVela "$ctl"
+echo "-- must-fail control (N2 mass changed by 1e-6)"
+if $CLOUD "$WORK/wedge15Ma5.of/8e-05/lagrangian/dsmc" "$ctl/8e-05/lagrangian/dsmc" > "$ctl/compare.log"; then
+    echo "  the control matched OpenFOAM: the comparison cannot detect a change  FAILED"
+    fail=1
+else
+    echo "  differs as expected"
+fi
+
+if [ "$fail" -ne 0 ]; then
+    echo "DSMC VALIDATION FAILED"
+    exit 1
+fi
+echo "DSMC VALIDATION PASSED"

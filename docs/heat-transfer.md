@@ -139,7 +139,25 @@ sootModel       none;
 - **fvDOM energy source**: as P1 with `Rp = 4 a sigma`: v1912's fvDOM uses
   the absorptivity for emission too and ignores `emissivity`. Before the
   first radiation solve (also after a restart) only `-E` remains.
-- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_0`.
+- **fvDOM written fields**: `G`, `qr`, `qin` and every `ILambda_<i>_<band>`.
+- **fvDOM bands** (`multiBandZoneAbsorptionEmission`: per-band
+  `absorptivity`, replaced in the cellZones of its `zones`): every ray
+  solves one intensity per band, with `wideBandDiffusiveRadiation` walls
+  (per-band emissivities from `multiBandAbsorption` in
+  `boundaryRadiationProperties`; `transparent` patches transmit). As
+  v1912 only the first band's absorption coefficient is ever set: the
+  other bands' gas neither absorbs nor emits, and each band's walls emit
+  the full `sigma Tw^4`. `G` and the wall fluxes add over the bands.
+- **fvDOM sun beam** (`useExternalBeam true`, `spectralDistribution` and
+  `solarCalculatorCoeffs` with a fixed or tracked sun and the
+  constant, fair-weather or theoretical-maximum load; 3-D meshes): the rays
+  are turned so that one points along the sunlight, as v1912 (first the
+  rotation taking y onto the sun direction, then, at start-up and each
+  time the tracked sun moves, the one taking the nearest ray onto it), and
+  on that ray every wall face emits `t Edn f_band/|dAve|` on top of its
+  diffuse part, `t` its transmissivity. The sun direction follows v1912's
+  arithmetic exactly, because several rays are equally close to it and
+  round-off picks the beam ray.
 - **viewFactor** (grey diffuse surface-to-surface exchange,
   `viewFactorCoeffs { smoothing; constantEmissivity; }`): between the
   agglomerated wall faces of OpenFOAM's `faceAgglomerate` and
@@ -205,8 +223,9 @@ sootModel       none;
 
 solarLoad in multi-region cases other than inside viewFactor
 (`useSolarLoad`), non-zero `qro`, fvDOM's
-`useSolarLoad`, `useExternalBeam` and `cacheDiv`, 2-D meshes whose empty
-direction is not z, absorption/emission models, scatter and soot models
+`useSolarLoad` and `cacheDiv`, the sun beam in decomposed runs, 2-D meshes
+whose empty direction is not z, other absorption/emission models, scatter
+and soot models
 are refused by name,
 and so is radiation in the Boussinesq solvers (which have none in
 OpenFOAM either).
@@ -253,12 +272,32 @@ sides are coupled by mixed conditions as `turbulentTemperatureCoupledBaffleMixed
 regions, other extrude models, `expansionRatio` other than 1, other
 solid transports and decomposed runs are refused by name.
 
+## thermoFoam: energy on a frozen flow
+
+`application thermoFoam;` runs VelaCFD's frozen-flow energy solver
+(`src/solvers/thermo_foam.cpp`, a fluid thermo with `h` or `e`). As
+OpenFOAM v1912's thermoFoam:
+
+- U, the mass flux phi (read, else `interpolate(rho U) & Sf`), rho
+  (`thermo.rho()` at the start) and `K = 0.5|U|^2` never change, and dpdt
+  is zero.
+- The turbulence model is created but never corrected, so `alphat` keeps
+  the values read from `0/alphat`, wall functions included. Without a
+  `constant/turbulenceProperties` file the equation has no diffusion term
+  at all.
+- The energy equation is the transient one (`fvc::ddt(rho, K)` and
+  `div(phi,K)`, or `div(phiv,p)` for `e`); with a `SIMPLE` dictionary in
+  `fvSolution` the run is steady and its time derivatives vanish, otherwise
+  it is transient with a fixed time step. The equation is solved once per
+  non-orthogonal corrector with the field's own solver and relaxation
+  (never the `Final` ones), followed by `thermo.correct()` and the radiation
+  update; fvOptions act on it as usual.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
   [above](#radiation)); the simpleCarSolarPanel tutorial needs a
-  supported roof pressure condition instead of `prghTotalPressure`, and
-  solarBeamWithTrees does not run.
+  supported roof pressure condition instead of `prghTotalPressure`.
 - `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
@@ -287,6 +326,15 @@ fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
 circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
 region) for 10 iterations and also compares the region's T (~1e-9); its
 control scales the region's heat source by 0.1%.
+
+`tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
+both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,
+40 iterations) with the heater raised to 600 K: SIMPLE with kEpsilon and P1
+radiation, PIMPLE with `h` and with `e`, no turbulenceProperties (no
+diffusion) and a `semiImplicitSource` on `h`. T agrees to ~1e-13 (gate
+1e-8) and the frozen U, phi and alphat are identical; each control raises
+the heater to 600.6 K (the no-diffusion case changes the `h` relaxation
+factor instead).
 
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree

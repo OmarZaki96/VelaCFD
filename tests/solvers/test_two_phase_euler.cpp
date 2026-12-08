@@ -304,15 +304,15 @@ void testRefusesUnknownLift() {
     CHECK(refused);
 }
 
-// reactingTwoPhaseEulerFoam: force models are not implemented in this mode
-// yet and are refused.
-void testReactingRefusesLift() {
+// reactingTwoPhaseEulerFoam: turbulent dispersion is not implemented in
+// this mode yet and is refused.
+void testReactingRefusesPhaseTransfer() {
     TempDir d("euler6");
     writeBox(d.str(), "1027", "SchillerNaumann");
     makeReacting(d.str());
     const std::string f = d.str() + "/constant/phaseProperties";
     std::string s = readText(f);
-    replaceOnce(s, "lift ( );", "lift ( (air in water) { type constantCoefficient; Cl 0.5; } );");
+    replaceOnce(s, "phaseTransfer ( );", "phaseTransfer ( (air in water) { type spherical; } );");
     writeText(f, s);
     std::ostringstream log;
     bool refused = false;
@@ -324,12 +324,59 @@ void testReactingRefusesLift() {
     CHECK(refused);
 }
 
+void testThermalPhaseChangeRefusesSaturationModel() {
+    TempDir d("euler7");
+    writeBox(d.str(), "1027", "SchillerNaumann");
+    makeReacting(d.str());
+    const std::string f = d.str() + "/constant/phaseProperties";
+    std::string s = readText(f);
+    replaceOnce(s, "type basicTwoPhaseSystem;",
+                "type thermalPhaseChangeTwoPhaseSystem;\nphaseChange on;\n"
+                "saturationModel { type polynomial; C<8> (0 0 0 0 0 0 0 0); }");
+    writeText(f, s);
+    std::ostringstream log;
+    bool refused = false;
+    try {
+        solvers::TwoPhaseEulerSolver s2(d.str(), log);
+    } catch (const io::UnsupportedError& e) {
+        refused = std::string(e.what()).find("saturation model polynomial") != std::string::npos;
+    }
+    CHECK(refused);
+}
+
+void testInterfaceCompositionRefusesHenry() {
+    // Henry needs a multi-component liquid (const/eConst species), which is
+    // not implemented: the case is refused by name.
+    TempDir d("euler8");
+    writeBox(d.str(), "1027", "SchillerNaumann");
+    makeReacting(d.str());
+    const std::string f = d.str() + "/constant/phaseProperties";
+    std::string s = readText(f);
+    replaceOnce(s, "type basicTwoPhaseSystem;",
+                "type interfaceCompositionPhaseChangeTwoPhaseSystem;\n"
+                "heatTransfer.air ((air in water) { type spherical; residualAlpha 1e-4; });\n"
+                "heatTransfer.water ((air in water) { type RanzMarshall; residualAlpha 1e-4; });\n"
+                "massTransfer.water ((air in water) { type Frossling; Le 1; });\n"
+                "interfaceComposition ((water in air) { type Henry; species (air); k (1.5e-2); Le 1; });");
+    writeText(f, s);
+    std::ostringstream log;
+    bool refused = false;
+    try {
+        solvers::TwoPhaseEulerSolver s2(d.str(), log);
+    } catch (const io::UnsupportedError& e) {
+        refused = std::string(e.what()).find("model Henry") != std::string::npos;
+    }
+    CHECK(refused);
+}
+
 }  // namespace
 
 static void run() {
     testDamBreak(false);
     testDamBreak(true);
-    testReactingRefusesLift();
+    testReactingRefusesPhaseTransfer();
+    testThermalPhaseChangeRefusesSaturationModel();
+    testInterfaceCompositionRefusesHenry();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

@@ -106,6 +106,19 @@ static void testRoundTrip() {
               back.cellZones[0].labels == cz.labels);
         CHECK(back.faceZones.size() == 1 && back.faceZones[0].flipMap == fz.flipMap &&
               back.faceZones[0].labels == fz.labels);
+        // OpenFOAM writes an empty list in binary format as its bare size
+        // (splitMeshRegions: the other regions' zones in each region).
+        writeText(dir + "/cellZones", std::string(test::kHeader("regIOobject", "cellZones")) +
+                                          "2 ( empty { type cellZone; cellLabels 0; } "
+                                          "porous { type cellZone; cellLabels List<label> 3(0 5 7); } )");
+        writeText(dir + "/faceZones", std::string(test::kHeader("regIOobject", "faceZones")) +
+                                          "1 ( baffle { type faceZone; faceLabels 0; "
+                                          "flipMap 0; } )");
+        MeshExtras empty;
+        readPolyMesh(dir, &empty);
+        CHECK(empty.cellZones.size() == 2 && empty.cellZones[0].labels.empty() &&
+              empty.cellZones[1].labels == cz.labels);
+        CHECK(empty.faceZones.size() == 1 && empty.faceZones[0].labels.empty() && empty.faceZones[0].flipMap.empty());
     }
 }
 

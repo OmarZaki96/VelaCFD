@@ -48,6 +48,7 @@ void IncompressibleSolver::readGravity() {
     gd = io::readDictionary(gFile, po);
     io::notices().watch(gd, gFile, {{"dimensions", io::UnreadLevel::silent}});
     g_ = gd.get<Vec3>("value");
+    gravityRead_ = true;
     log_ << "\nReading hRef\n";
     const std::string hFile = case_.dir() + "/constant/hRef";
     if (io::fileExists(hFile)) {

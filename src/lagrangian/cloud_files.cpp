@@ -1,0 +1,212 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+#include "vela/lagrangian/cloud_files.hpp"
+
+#include <cctype>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+
+#include "vela/io/case.hpp"
+#include "vela/io/parser.hpp"
+#include "vela/lagrangian/tracking.hpp"
+
+namespace vela::lagrangian {
+
+namespace {
+constexpr double kSmall = 1e-15;
+constexpr double kRootVSmall = 1e-150;
+struct D3 {
+    double x = 0, y = 0, z = 0;
+};
+D3 d3(const Vec3& v) { return {double(v.x), double(v.y), double(v.z)}; }
+Vec3 v3(const D3& v) { return Vec3{static_cast<scalar>(v.x), static_cast<scalar>(v.y), static_cast<scalar>(v.z)}; }
+D3 operator+(const D3& a, const D3& b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+D3 operator-(const D3& a, const D3& b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+D3 operator*(double s, const D3& a) { return {s * a.x, s * a.y, s * a.z}; }
+D3 operator/(const D3& a, double s) { return {a.x / s, a.y / s, a.z / s}; }
+double dot(const D3& a, const D3& b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+D3 cross(const D3& a, const D3& b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+double mag(const D3& a) { return std::sqrt(dot(a, a)); }
+D3 normalised(const D3& a) {
+    const double s = mag(a);
+    return s < kRootVSmall ? D3{} : a / s;
+}
+}  // namespace
+
+std::string cloudNumber(double x, int prec) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.*g", prec, x);
+    return buf;
+}
+
+void writeFoamHeader(std::ostream& os, const std::string& cls, const std::string& loc, const std::string& obj) {
+    os << "/*--------------------------------*- C++ -*----------------------------------*\\\n"
+          "  VelaCFD                                                                    \n"
+          "\\*---------------------------------------------------------------------------*/\n"
+          "FoamFile\n{\n    version     2.0;\n    format      ascii;\n    class       "
+       << cls << ";\n    location    \"" << loc << "\";\n    object      " << obj
+       << ";\n}\n// * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * * //\n\n";
+}
+
+void writeCloudList(const std::string& path, const std::string& cls, const std::string& loc, const std::string& obj,
+                    const std::vector<std::string>& items) {
+    std::ofstream os(path);
+    writeFoamHeader(os, cls, loc, obj);
+    bool uniform = items.size() > 1;
+    for (std::size_t k = 1; uniform && k < items.size(); ++k) uniform = items[k] == items[0];
+    if (uniform) {
+        os << items.size() << "{" << items[0] << "}\n";
+    } else {
+        os << "\n" << items.size() << "\n(\n";
+        for (const auto& x : items) os << x << "\n";
+        os << ")\n";
+    }
+    os << "\n\n// ************************************************************************* //\n";
+}
+
+std::vector<std::string> cloudListTokens(const std::string& path) {
+    std::ifstream in(path);
+    if (!in) throw std::runtime_error("cannot read " + path);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    const std::string t = ss.str();
+    std::string clean;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        if (t.compare(i, 2, "//") == 0) {
+            while (i < t.size() && t[i] != '\n') ++i;
+        } else if (t.compare(i, 2, "/*") == 0) {
+            const std::size_t e = t.find("*/", i + 2);
+            i = e == std::string::npos ? t.size() : e + 1;
+        } else {
+            clean += t[i];
+        }
+    }
+    const std::size_t h = clean.find("FoamFile");
+    if (h != std::string::npos) clean.erase(0, clean.find('}', h) + 1);
+    std::vector<std::string> tok;
+    std::string cur;
+    for (char ch : clean) {
+        if (std::isspace(static_cast<unsigned char>(ch)) || ch == '(' || ch == ')' || ch == '{' || ch == '}' ||
+            ch == ';') {
+            if (!cur.empty()) tok.push_back(cur), cur.clear();
+            if (ch == '(' || ch == ')' || ch == '{' || ch == '}') tok.emplace_back(1, ch);
+        } else {
+            cur += ch;
+        }
+    }
+    if (!cur.empty()) tok.push_back(cur);
+    return tok;
+}
+
+double readOfScalar(const std::string& t) {
+    std::size_t used = 0;
+    const long double v = std::stold(t, &used);
+    if (used != t.size()) throw std::runtime_error("bad number '" + t + "'");
+    return static_cast<double>(v);
+}
+
+std::vector<double> readCloudNumbers(const std::string& path, std::size_t n, int width) {
+    if (n == 0 && !std::filesystem::exists(path)) return {};
+    const auto tok = cloudListTokens(path);
+    std::vector<double> out;
+    std::size_t i = 0;
+    const std::size_t size = static_cast<std::size_t>(std::stoll(tok.at(i++)));
+    if (size != n)
+        throw std::runtime_error(path + ": " + std::to_string(size) + " entries, expected " + std::to_string(n));
+    const bool uniform = tok.at(i) == "{";
+    ++i;
+    std::vector<double> item;
+    const std::size_t want = n * static_cast<std::size_t>(width);
+    while (i < tok.size() && out.size() < want) {
+        const std::string& t = tok[i++];
+        if (t == "(" || t == ")") continue;
+        if (t == "}") break;
+        item.push_back(readOfScalar(t));
+        if (static_cast<int>(item.size()) == width) {
+            if (uniform) {
+                for (std::size_t k = 0; k < n; ++k) out.insert(out.end(), item.begin(), item.end());
+                break;
+            }
+            out.insert(out.end(), item.begin(), item.end());
+            item.clear();
+        }
+    }
+    if (out.size() != want) throw std::runtime_error(path + ": cannot read the list");
+    return out;
+}
+
+TrackState locateFromCellCentre(const TrackMesh& mesh, const TrackMeshView& view, const Vec3& pos, label cell) {
+    const auto& co = mesh.cellOffsets();
+    const auto& cf = mesh.cellFaces();
+    TrackState s;
+    s.cell = cell;
+    s.y = Bary{scalar(1) - 3 * scalar(kSmall), scalar(kSmall), scalar(kSmall), scalar(kSmall)};
+    s.tetFace = cf[static_cast<std::size_t>(co[static_cast<std::size_t>(cell)])];
+    s.tetPt = 1;
+    s.face = -1;
+    s.stepFraction = 0;
+    bool ok = true;
+    track(view, s, pos - position(view, s), 0, ok);
+    if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+    if (!onFace(s)) return s;
+    // On a boundary face: track the part tangential to the face first,
+    // then the normal part (direction: the patch face normal).
+    const PolyMesh& pm = mesh.mesh();
+    const label* f = pm.face(s.face);
+    const label nf = pm.faceSize(s.face);
+    // face::areaNormal (central decomposition), then unitNormal.
+    D3 an;
+    if (nf == 3) {
+        const D3 a = d3(pm.points[static_cast<std::size_t>(f[0])]), b = d3(pm.points[static_cast<std::size_t>(f[1])]),
+                 c = d3(pm.points[static_cast<std::size_t>(f[2])]);
+        an = 0.5 * cross(b - a, c - a);
+    } else {
+        D3 centre;
+        for (label k = 0; k < nf; ++k) centre = centre + d3(pm.points[static_cast<std::size_t>(f[k])]);
+        centre = centre / double(nf);
+        for (label k = 0; k < nf; ++k) {
+            const D3 a = d3(pm.points[static_cast<std::size_t>(f[k])]);
+            const D3 b = d3(pm.points[static_cast<std::size_t>(f[k < nf - 1 ? k + 1 : 0])]);
+            an = an + 0.5 * cross(b - a, centre - a);
+        }
+    }
+    const D3 dir = normalised(an);
+    const D3 n = dir / mag(dir);
+    const D3 sv = d3(pos) - d3(mesh.geometry().cellCentres[static_cast<std::size_t>(cell)]);
+    const D3 sN = dot(sv, n) * n;
+    const D3 sT = sv - sN;
+    s.y = Bary{1, 0, 0, 0};
+    s.tetFace = cf[static_cast<std::size_t>(co[static_cast<std::size_t>(cell)])];
+    s.tetPt = 1;
+    s.face = -1;
+    track(view, s, v3(sT), 0, ok);
+    track(view, s, v3(sN), 0, ok);
+    if (!ok) throw std::runtime_error("a particle could not be located (broken mesh topology)");
+    return s;
+}
+
+label readParticleCount(const std::string& caseDir, const std::string& timeDir, const std::string& cloud) {
+    const std::string up = timeDir + "/uniform/lagrangian/" + cloud + "/cloudProperties";
+    if (!io::fileExists(up)) return 0;
+    io::ParseOptions po;
+    po.caseDir = caseDir;
+    const io::Dictionary d = io::readDictionary(up, po);
+    if (const io::Dictionary* p0 = d.findDict("processor0")) return p0->getOrDefault<label>("particleCount", 0);
+    return 0;
+}
+
+void writeCloudProperties(const std::string& timeDir, const std::string& cloud, label particleCount) {
+    const std::string time = timeDir.substr(timeDir.find_last_of('/') + 1);
+    const std::string udir = timeDir + "/uniform/lagrangian/" + cloud;
+    std::filesystem::create_directories(udir);
+    std::ofstream os(udir + "/cloudProperties");
+    writeFoamHeader(os, "dictionary", time + "/uniform/lagrangian/" + cloud, "cloudProperties");
+    os << "geometry        coordinates;\n\nprocessor0\n{\n    particleCount   " << particleCount
+       << ";\n}\n\n\n// ************************************************************************* //\n";
+}
+
+}  // namespace vela::lagrangian

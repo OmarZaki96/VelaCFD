@@ -121,6 +121,7 @@ protected:
     const fv::volScalarField* laminarViscosityField() const override { return nu_.get(); }
     const fv::volScalarField& pRghDensity() const override { return *rho_; }
     const fv::volScalarField* ddtCorrDensity() const override { return rho_.get(); }
+    const fv::volScalarField* forceDensityField() const override { return rho_.get(); }
     const scalar* localRDeltaT() const override { return lts_ ? rDeltaT_.data() : nullptr; }
 
     void readProperties();

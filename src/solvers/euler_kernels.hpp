@@ -160,9 +160,10 @@ void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) 
             // calculated patches) derive from fixedValue: they ignore it too.
             if (kind == K::calculated && isFixedWallFunction(pf.type())) continue;
             if (kind == K::inletOutlet || kind == K::outletInlet) {
-                const scalar* w = mp->valueFraction().data();
-                const T* rv = mp->refValue().data();
-                parallel_for(n, VELA_LAMBDA(label k) { out[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * nb[b0 + k]; });
+                // OpenFOAM's inletOutlet assignment: valueFraction refValue +
+                // (1 - valueFraction) value, the valueFraction being the
+                // constructor's 0 until a flux has updated it.
+                mp->assign(nb, out);
                 continue;
             }
             parallel_for(n, VELA_LAMBDA(label k) { out[b0 + k] = nb[b0 + k]; });
@@ -175,6 +176,29 @@ void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) 
 template <class T>
 void assignBoundary(fv::VolField<T>& f, const Array<T>& newB) {
     assignBoundaryLike(f, f.boundary().data(), newB);
+}
+
+// 1 on boundary faces whose value an arithmetic update (+=, -=, *=) changes:
+// OpenFOAM's fixedValue, mixed and directionMixed conditions (and the ones
+// derived from them) ignore these updates.
+template <class T>
+Array<scalar> reactingArithmeticFaces(const fv::VolField<T>& f) {
+    std::vector<scalar> m(static_cast<std::size_t>(f.context().nBoundaryFaces()), scalar(1));
+    for (label i = 0; i < f.nPatches(); ++i) {
+        const fv::PatchField<T>& pf = f.patchField(i);
+        bool ignores = pf.fixesValue() && !pf.assignable();
+        if (auto* mp = dynamic_cast<const fv::MixedPatchField<T>*>(&pf)) {
+            using K = typename fv::MixedPatchField<T>::Kind;
+            const K k = mp->kind();
+            ignores = k == K::fixedValue || k == K::mixed || k == K::inletOutlet || k == K::outletInlet;
+        }
+        if constexpr (std::is_same_v<T, Vec3>) {
+            if (dynamic_cast<const fv::PressureInletOutletVelocityPatchField*>(&pf)) ignores = true;
+        }
+        if (!ignores) continue;
+        for (label k = 0; k < pf.size(); ++k) m[static_cast<std::size_t>(pf.boundaryStart() + k)] = 0;
+    }
+    return Array<scalar>(m);
 }
 
 }  // namespace vela::solvers::euler

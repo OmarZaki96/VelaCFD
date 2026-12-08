@@ -48,7 +48,11 @@
 #     opaqueSolid solids whose emissivity the walls take) for 2
 #     iterations, radiation solved on both (solverFreq 2), p_rgh to 1e-8;
 #     the walls' qr is compared too; control: the heater's emissivity.
-# Fluid regions compare T, U, p_rgh and p (and the turbulence fields).
+#   - reverseBurner: the chtMultiRegionFoam tutorial, lit at once: methane
+#     combustion (one-step chemistry, PaSR, kEpsilon) in the gas region, a
+#     steady (steadyState ddt) steel solid; control: the reaction's A;
+# Fluid regions compare T, U, p_rgh and p (and the turbulence fields;
+# species, Qdot and kappa when reacting).
 # Linear solvers converge to 1e-12. VelaCFD runs with -strict.
 #
 # Must-fail controls: each comparison is repeated with the conductivity of
@@ -637,6 +641,123 @@ fd -entry radiationModel -set solarLoad "$c2/constant/air/radiationProperties"
 sed -i 's/greyDiffusiveRadiationViewFactor;/calculated;/' "$c2/0/air/qr"
 offsetT[externalSolarLoadSolar]="air:300 floor:300"
 cases+=("externalSolarLoadSolar chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
+# Ice melting (solidificationMeltingSource). OpenFOAM v1912 itself blows
+# up in the first step of the windshieldDefrost tutorial (its 0.5 mm
+# windshield of sheared cells), so this case takes the tutorial's cabin and
+# ice dictionaries onto a 2-D box: warm air (heater 320 K) next to a slab of
+# ice at 274 K, both fluid regions (laminar), the far wall at 276 K, 20
+# steps of 0.01 s. The ice melts from the first step: liquid fraction
+# (compared too), latent heat, Carman-Kozeny drag and Boussinesq buoyancy.
+c="$WORK/iceMelting"
+W="$TUT/heatTransfer/chtMultiRegionFoam/windshieldDefrost"
+rm -rf "${c:?}" && mkdir -p "$c/system/air" "$c/system/ice" "$c/constant/air" "$c/constant/ice"
+cp "$W/constant/g" "$c/constant/"
+cat > "$c/constant/regionProperties" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object regionProperties; }
+regions ( fluid (air ice) solid () );
+EOF
+cp "$W/system/fvSchemes" "$W/system/fvSolution" "$c/system/"
+cat > "$c/system/controlDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application chtMultiRegionFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime 0.2; deltaT 0.01;
+writeControl timeStep; writeInterval 20; purgeWrite 0; writeFormat ascii; writePrecision 15;
+writeCompression off; timeFormat general; timePrecision 6; runTimeModifiable false;
+adjustTimeStep no; maxCo 5; maxDi 10; maxDeltaT 1;
+EOF
+cat > "$c/system/blockMeshDict" <<'EOF'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+convertToMeters 0.01;
+vertices ( (0 0 0) (8 0 0) (10 0 0) (10 10 0) (8 10 0) (0 10 0)
+           (0 0 1) (8 0 1) (10 0 1) (10 10 1) (8 10 1) (0 10 1) );
+blocks ( hex (0 1 4 5 6 7 10 11) air (16 20 1) simpleGrading (1 1 1)
+         hex (1 2 3 4 7 8 9 10) ice (8 20 1) simpleGrading (1 1 1) );
+boundary (
+    heater { type wall; faces ((0 6 11 5)); }
+    cold { type wall; faces ((2 3 9 8)); }
+    walls { type wall; faces ((0 1 7 6) (1 2 8 7) (5 11 10 4) (4 10 9 3)); }
+    frontAndBack { type empty; faces ((0 5 4 1) (1 4 3 2) (6 7 10 11) (7 8 9 10)); }
+);
+EOF
+cp "$W/constant/cabin/thermophysicalProperties" "$c/constant/air/"
+cp "$W/constant/ice/thermophysicalProperties" "$c/constant/ice/"
+cp "$W/system/ice/fvSchemes" "$W/system/ice/fvSolution" "$W/system/ice/fvOptions" "$c/system/ice/"
+cp "$W/system/ice/fvSchemes" "$W/system/ice/fvSolution" "$c/system/air/"
+for r in air ice; do
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/$r/turbulenceProperties"
+    tightSolvers "$c/system/$r/fvSolution"
+done
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1) ||
+    { echo "iceMelting: case setup failed"; exit 1; }
+rm -rf "${c:?}/0"
+iceField() {  # region class name dimensions value patch-entries
+    printf 'FoamFile { version 2.0; format ascii; class %s; object %s; }\ndimensions %s;\ninternalField uniform %s;\nboundaryField\n{\n    frontAndBack { type empty; }\n%s\n}\n' \
+        "$2" "$3" "$4" "$5" "$6" > "$c/0/$1/$3"
+}
+for r in air ice; do
+    mkdir -p "$c/0/$r"
+    if [ $r = air ]; then T0=300 o=ice; else T0=274 o=air; fi
+    iceField $r volScalarField T "[0 0 0 1 0 0 0]" $T0 "    heater { type fixedValue; value uniform 320; }
+    cold { type fixedValue; value uniform 276; }
+    walls { type zeroGradient; }
+    ${r}_to_$o { type compressible::turbulentTemperatureCoupledBaffleMixed; value uniform $T0; Tnbr T;
+        kappaMethod fluidThermo; kappa none; }"
+    iceField $r volVectorField U "[0 1 -1 0 0 0 0]" "(0 0 0)" '    ".*" { type noSlip; }'
+    iceField $r volScalarField p "[1 -1 -2 0 0 0 0]" 1e5 '    ".*" { type calculated; value uniform 1e5; }'
+    iceField $r volScalarField p_rgh "[1 -1 -2 0 0 0 0]" 1e5 '    ".*" { type fixedFluxPressure; value uniform 1e5; }'
+done
+offsetT[iceMelting]="air:274 ice:274"
+cases+=("iceMelting chtMultiRegionFoam 0.2 system/ice/fvOptions L 1.001")
+# The reverseBurner tutorial (Allrun without decomposition): a reacting gas
+# region (reactingMixture, methane one-step chemistry, EulerImplicit, PaSR,
+# kEpsilon) beside a steel solid that is steady (ddt steadyState) in the
+# transient run and cooled by an externalWallHeatFluxTemperature wall. To
+# burn within the compared steps (to t = 5e-4, adjustable time step), the
+# gas starts as lean premixed methane and the ignition source (100 times stronger)
+# starts at once. Species, Qdot and PaSR's kappa are compared too.
+c="$WORK/reverseBurner"
+rm -rf "${c:?}" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/reverseBurner" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.*
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && splitMeshRegions -cellZonesOnly -overwrite > log.splitMeshRegions 2>&1 &&
+    topoSet -region gas > log.topoSet 2>&1) || { echo "reverseBurner: case setup failed"; exit 1; }
+fd -entry endTime -set 5e-4 "$c/system/controlDict"
+fd -entry writeInterval -set 5e-4 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+fd -entry options/energySource/timeStart -set 0 "$c/constant/gas/fvOptions"
+fd -entry options/energySource/injectionRateSuSp/h -set "(2e9 0)" "$c/constant/gas/fvOptions"
+for f in "CH4 0.05" "O2 0.2" "N2 0.75"; do fd -entry internalField -set "uniform ${f#* }" "$c/0/gas/${f%% *}"; done
+for r in gas solid; do tightSolvers "$c/system/$r/fvSolution"; done
+cases+=("reverseBurner chtMultiRegionFoam 0.0005 constant/gas/reactions A 1.001")
+# The solarBeamWithTrees tutorial (Allrun.pre without RunFunctions): fvDOM
+# in two bands with wideBandDiffusiveRadiation walls, absorbing tree zones
+# (multiBandZoneAbsorptionEmission) and the sun's beam entering through
+# the open sides (useExternalBeam, tracked sun); 3 steps of 1 s with the
+# radiation solved every step. The ray solver stalls near 1e-12, so the
+# rays are solved to 1e-9.
+c="$WORK/solarBeamWithTrees"
+newCase "$TUT/heatTransfer/chtMultiRegionFoam/solarBeamWithTrees" "$c"
+chmod -R u+w "$c"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        rm -rf 0 constant/domain3 system/domain3 && cp -r 0.orig 0 &&
+        for r in air solid floor; do
+            changeDictionary -region $r -subDict dictionaryReplacement > log.changeDictionary.$r 2>&1 || exit 1
+        done &&
+        topoSet -region air > log.topoSet.air 2>&1
+) || { echo "solarBeamWithTrees: case setup failed"; exit 1; }
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+fd -entry solverFreq -set 1 "$c/constant/air/radiationProperties"
+for r in air solid floor; do tightSolvers "$c/system/$r/fvSolution"; done
+fd -entry solvers/Ii/tolerance -set 1e-9 "$c/system/air/fvSolution"
+fd -entry solvers/Ii/maxIter -set 300 "$c/system/air/fvSolution"
+offsetT[solarBeamWithTrees]="air:300"
+cases+=("solarBeamWithTrees chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
@@ -901,6 +1022,18 @@ compareRegions() {  # vela-time-dir openfoam-time-dir [region:T-offset ...]
         f=T
         for o in ${3:-}; do [ "${o%%:*}" = "$r" ] && f="T@${o#*:}"; done
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
+        # solidificationMeltingSource: the liquid fraction.
+        for x in "$2/$r"/*:alpha1; do [ -f "$x" ] && f="$f $(basename "$x")"; done
+        # Fluid regions of chtMultiRegionFoam: Qdot. Reacting ones (a
+        # Ydefault file): the species (named in capitals and digits) and
+        # the combustion model's kappa.
+        [ -f "$2/$r/Qdot" ] && f="$f Qdot"
+        if [ -f "$2/../0/$r/Ydefault" ]; then
+            for x in "$2/$r"/*; do
+                q=$(basename "$x")
+                case $q in T | U | G) ;; *:kappa) f="$f $q" ;; *) [[ $q =~ ^[A-Z][A-Z0-9]*$ ]] && f="$f $q" ;; esac
+            done
+        fi
         if [ -f "$2/$r/U" ]; then
             f="$f U p_rgh p"
             for x in alphat nut k epsilon omega G; do [ -f "$2/$r/$x" ] && f="$f $x"; done

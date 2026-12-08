@@ -33,6 +33,9 @@ public:
     Forces(Host& host, std::string name, const io::Dictionary& dict, bool coeffs);
     std::string type() const override { return coeffs_ ? "forceCoeffs" : "forces"; }
     void execute() override;
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override;
+    void attachMesh() override;
 
     Vec3 pressureForce() const { return forceP_; }
     Vec3 viscousForce() const { return forceV_; }
@@ -40,6 +43,7 @@ public:
     Vec3 viscousMoment() const { return momentV_; }
 
 private:
+    void setFaces();
     void calculate();
     void writeForces();
     void writeCoefficients();
@@ -109,6 +113,7 @@ class SolverInfo : public FunctionObject {
 public:
     SolverInfo(Host& host, std::string name, const io::Dictionary& dict, bool residualsOnly);
     std::string type() const override { return residualsOnly_ ? "residuals" : "solverInfo"; }
+    bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
 
@@ -135,8 +140,12 @@ public:
     }
     void execute() override;
     void write() override;
+    bool supportsMeshChange() const override { return kind_ != Kind::wallHeatFlux; }
+    void releaseMesh() override;
+    void attachMesh() override { makeFields(); }
 
 private:
+    void makeFields();
     void computeYPlus();
     void computeWallShearStress();
     void computeWallHeatFlux();
@@ -178,10 +187,14 @@ class FieldMinMax : public FunctionObject {
 public:
     FieldMinMax(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "fieldMinMax"; }
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { skipFace_ = Array<int>(); }
+    void attachMesh() override { setSkipFaces(); }
     void execute() override {}
     void write() override;
 
 private:
+    void setSkipFaces();
     std::vector<std::string> fields_;
     bool component_ = false, location_ = true;
     Array<int> skipFace_;  // per boundary face: 1 on empty and processor patches
@@ -200,6 +213,10 @@ public:
     std::string type() const override { return patch_ ? "patchProbes" : "probes"; }
     void execute() override {}
     void write() override;
+    // probes find their cells again on a new mesh (OpenFOAM v1912).
+    bool supportsMeshChange() const override { return !patch_; }
+    void releaseMesh() override;
+    void attachMesh() override;
 
 protected:
     // Rows of `field`: 0 the sampled values, 1 the values in `vals` (set
@@ -211,6 +228,7 @@ protected:
     }
     template <class T>
     std::vector<T> sample(const fv::VolField<T>& f) const;
+    void locate(bool newMesh);
 
     std::vector<std::string> fields_;
     std::vector<Vec3> points_;
@@ -269,8 +287,14 @@ public:
     std::string type() const override { return "surfaceFieldValue"; }
     void execute() override {}
     void write() override;
+    // Patches only; the header is written again after a mesh change, with
+    // the new faces and area (OpenFOAM v1912).
+    bool supportsMeshChange() const override { return disabled_ || (patch_ >= 0 && !sampled_); }
+    void releaseMesh() override;
+    void attachMesh() override;
 
 private:
+    void setPatchFaces();
     // Patch values of a field: 1 or 3 components per face, or empty if the
     // field does not exist.
     std::vector<double> patchValues(const std::string& field, int& nComponents) const;
@@ -305,6 +329,11 @@ public:
     std::string type() const override { return "fieldAverage"; }
     void execute() override;
     void write() override;
+    // The means are mapped to the new mesh like the solver's fields.
+    bool supportsMeshChange() const override { return true; }
+    std::vector<io::FieldData> mappedFields() const override;
+    void releaseMesh() override;
+    void setMappedFields(const std::vector<io::FieldData>& fields) override;
 
 private:
     struct Item {
@@ -318,6 +347,7 @@ private:
         bool resolved = false, missing = false;  // field found / not found at the first execute
     };
     bool resolve(Item& it);
+    void unregister(const Item& it) const;
     std::vector<Item> items_;
 };
 
@@ -329,6 +359,11 @@ public:
     std::string type() const override { return Q_ ? "Q" : "vorticity"; }
     void execute() override;
     void write() override;
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override {
+        q_.reset();
+        curl_.reset();
+    }
 
 private:
     bool Q_;
@@ -353,6 +388,8 @@ public:
     std::string type() const override {
         return kind_ == Kind::CourantNo ? "CourantNo" : kind_ == Kind::enstrophy ? "enstrophy" : "pressure";
     }
+    bool supportsMeshChange() const override { return true; }
+    void releaseMesh() override { result_.reset(); }
     void execute() override;
     void write() override;
 
@@ -471,8 +508,13 @@ public:
     std::string type() const override { return "volFieldValue"; }
     void execute() override {}
     void write() override;
+    // The header keeps the starting mesh's cells and volume (OpenFOAM
+    // v1912); the values are of the current mesh.
+    bool supportsMeshChange() const override { return true; }
+    void attachMesh() override;
 
 private:
+    void setCells();
     std::vector<std::string> fields_;
     std::string operation_, weightField_, region_;
     std::vector<label> cells_;
@@ -487,6 +529,7 @@ class WriteObjects : public FunctionObject {
 public:
     WriteObjects(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "writeObjects"; }
+    bool supportsMeshChange() const override { return true; }
     void execute() override {}
     void write() override;
 
@@ -699,6 +742,7 @@ class ContinuityError : public FunctionObject {
 public:
     ContinuityError(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "continuityError"; }
+    bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
 
@@ -711,6 +755,7 @@ class TimeInfo : public FunctionObject {
 public:
     TimeInfo(Host& host, std::string name, const io::Dictionary& dict);
     std::string type() const override { return "timeInfo"; }
+    bool supportsMeshChange() const override { return true; }
     void execute() override;
     void write() override;
 
