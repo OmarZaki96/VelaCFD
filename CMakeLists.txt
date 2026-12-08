@@ -189,6 +189,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/species.cpp
   src/solvers/chem.cpp
   src/solvers/fire.cpp
   src/solvers/xi.cpp
