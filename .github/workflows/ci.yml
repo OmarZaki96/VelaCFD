@@ -140,6 +140,14 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/combustion/xi_validation.sh build "$RUNNER_TEMP/xi"
+      - name: Fire (fireFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/fire_validation.sh build "$RUNNER_TEMP/fire"
+      - name: Single-cell chemistry (chemFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/combustion/chem_validation.sh build "$RUNNER_TEMP/chem"
       - name: Isentropic aeroacoustics solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true

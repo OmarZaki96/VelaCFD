@@ -1,0 +1,1 @@
+- Multi-component mixtures divide the mass fractions by their sum at start-up, as OpenFOAM's multiComponentMixture (fixedValue- and mixed-type boundary values are left as read).

@@ -292,10 +292,19 @@ fluxes are pure round-off.
 | hotRoomSimple | buoyantBoussinesqSimpleFoam hotRoom, kEpsilon, Jayatilleke walls, 20 iterations | ~1e-12 |
 | hotRoomPimple | buoyantBoussinesqPimpleFoam hotRoom, PISO with 2 correctors, 20 steps | ~7e-10 |
 | hotRoomPimpleOuter | the same with the momentum predictor, 2 outer correctors, relaxation | ~1e-10 |
+| hotRoomPimpleRefined | hotRoomPimple with the cells around the heater refined 2:1 (non-orthogonal faces up to 25 degrees, corrected schemes) | ~2e-10 |
 | BenardCells | buoyantBoussinesqPimpleFoam BenardCells, laminar, 40 steps | ~2e-10 |
 | buoyantCavity | buoyantSimpleFoam buoyantCavity (10x40x4 cells), kOmegaSST, closed volume, iterations 21-25 | ~4e-7 |
 | hotRoomCompressible | buoyantPimpleFoam hotRoom (10x5x10 cells), kEpsilon, p level from the mass, 10 steps | ~2e-8 |
 | hotRoomCompressibleOuter | the same with 2 outer correctors and relaxation | ~4e-7 |
+| hotRoomCompressibleRefined | hotRoomCompressible with the cells around the heater refined 2:1 (non-orthogonal, corrected schemes) | ~1e-8 |
+
+`constrainPressure` sets only the `fixedFluxPressure` gradient: as in
+OpenFOAM, the patch values stay as the previous pressure solve left them
+until the next solve evaluates the patch, and those stale values enter
+`grad(p_rgh)` in the laplacian's non-orthogonal correction. On the refined
+hotRoomCompressible, re-evaluating them (as VelaCFD did before) changes U
+by 6e-3 of its maximum after 10 steps.
 
 `test_buoyant` (ctest, also run by the GPU workflow) checks a still fluid at
 the reference temperature (hydrostatic `p`), a heated square cavity (the

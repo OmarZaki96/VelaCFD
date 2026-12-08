@@ -289,6 +289,39 @@ void TotalPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
                         refValue().data());
 }
 
+// ------------------------------------------- prghTotalHydrostaticPressure
+namespace {
+void prghTotalHydrostaticKernel(label n, const scalar* ph, const scalar* rho, const scalar* phi, const Vec3* U,
+                                scalar* rv) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar inflow = scalar(1) - (phi[i] >= 0 ? scalar(1) : scalar(0));
+            rv[i] = ph[i] - scalar(0.5) * rho[i] * inflow * magSqr(U[i]);
+        });
+}
+}  // namespace
+
+PrghTotalHydrostaticPressurePatchField::PrghTotalHydrostaticPressurePatchField(const FvContext& ctx, label patchi,
+                                                                               const PatchFieldSpec<scalar>& spec)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, spec, "prghTotalHydrostaticPressure") {
+    const io::Dictionary& d = *needDict(ctx, patchi, spec.dict, "prghTotalHydrostaticPressure");
+    UName_ = word(d, "U", "U");
+    phiName_ = word(d, "phi", "phi");
+    rhoName_ = word(d, "rho", "rho");
+    phRghName_ = word(d, "ph_rgh", "ph_rgh");
+    if (d.found("p0")) d.findEntry("p0")->markUsed();  // read by v1912's parent class, unused
+}
+
+void PrghTotalHydrostaticPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
+    if (size_ == 0) return;
+    if (!ctx_.registry().scalarField(phRghName_))
+        throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
+                                 ": prghTotalHydrostaticPressure needs the field " + phRghName_ +
+                                 " (fireFoam's PIMPLE hydrostaticInitialization)");
+    prghTotalHydrostaticKernel(size_, patchValues(phRghName_), patchValues(rhoName_), patchFlux(args, phiName_),
+                               patchVectorValues(UName_), refValue().data());
+}
+
 // --------------------------------------------------------- prghPressure
 namespace {
 PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
@@ -758,8 +791,8 @@ void RotatingWallVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
 
 // ------------------------------------------------ cylindricalInletVelocity
 namespace {
-void cylindricalInletKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar axial,
-                            scalar radial, scalar omega, Vec3* rv) {
+void cylindricalInletKernel(const FvMeshView m, label start, label n, Vec3 origin, Vec3 a, scalar axial, scalar radial,
+                            scalar omega, Vec3* rv) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const Vec3 r = m.Cf[start + i] - origin;
@@ -1275,8 +1308,8 @@ void copyKernel(label n, const T* src, T* dst) {
 // boundary of rDeltaT).
 template <class T>
 void advectiveKernel(const FvMeshView m, label start, label n, const scalar* phi, const scalar* rho, const scalar* psi,
-                     scalar gamma, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf,
-                     const T* old, const T* oldOld, T* rv, scalar* vf) {
+                     scalar gamma, int scheme, scalar dt, const scalar* rDeltaT, scalar lInf, T fieldInf, const T* old,
+                     const T* oldOld, T* rv, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -1312,8 +1345,7 @@ PatchFieldSpec<T> advectiveSpec(PatchFieldSpec<T> s, label n) {
 template <class T>
 AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<T>& spec,
                                             bool waveTransmissive)
-    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed,
-                         advectiveSpec(spec, ctx.patches()[patchi].size),
+    : MixedPatchField<T>(ctx, patchi, MixedPatchField<T>::Kind::mixed, advectiveSpec(spec, ctx.patches()[patchi].size),
                          waveTransmissive ? "waveTransmissive" : "advective"),
       wave_(waveTransmissive),
       valueGiven_(!spec.value.empty()),
@@ -1335,8 +1367,8 @@ AdvectivePatchField<T>::AdvectivePatchField(const FvContext& ctx, label patchi, 
             throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " with lInf needs fieldInf");
         fieldInf_ = readPatchValues<T>(d, "fieldInf", 1).at(0);
         if (lInf_ < 0) {
-            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type +
-                                     " needs a positive lInf, got " + std::to_string(lInf_));
+            throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs a positive lInf, got " +
+                                     std::to_string(lInf_));
         }
     }
     // Older cases name the field; OpenFOAM v1912 ignores the entry.
@@ -1398,8 +1430,9 @@ void AdvectivePatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
         case DdtScheme::Kind::localEuler: {
             scheme = 2;
             const VolField<scalar>* r = reg.scalarField("rDeltaT");
-            if (!r) throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + ": " + this->type() +
-                                             " with localEuler needs the solver's rDeltaT field");
+            if (!r)
+                throw std::runtime_error("patch " + patchName(this->ctx_, this->patchi_) + ": " + this->type() +
+                                         " with localEuler needs the solver's rDeltaT field");
             rDeltaT = r->internal().data();
             break;
         }
@@ -1728,8 +1761,8 @@ void smoluchowskiKernel(const FvMeshView m, label start, label n, scalar sigma, 
                         scalar* rg, scalar* vf) {
     parallel_for(
         n, VELA_LAMBDA(label i) {
-            const scalar C2 = mu[i] / rho[i] * std::sqrt(psi[i] * piByTwo) * 2 * gamma / Pr / (gamma + 1) *
-                              (2 - sigma) / sigma;
+            const scalar C2 =
+                mu[i] / rho[i] * std::sqrt(psi[i] * piByTwo) * 2 * gamma / Pr / (gamma + 1) * (2 - sigma) / sigma;
             vf[i] = 1 / (1 + m.deltaCoeffs[start + i] * C2);
             rv[i] = Twall[i];
             rg[i] = 0;
@@ -1775,8 +1808,8 @@ void PartialSlipPatchField::gradientInternalCoeffs(Vec3* out) const {
                       out + bstart_);
 }
 void PartialSlipPatchField::gradientBoundaryCoeffs(const Vec3* internal, const Vec3*, Vec3* out) const {
-    partialSlipKernel(ctx_.mesh().view(), start_, size_, 4, refValue_.data(), valueFraction_.data(), internal,
-                      nullptr, out + bstart_);
+    partialSlipKernel(ctx_.mesh().view(), start_, size_, 4, refValue_.data(), valueFraction_.data(), internal, nullptr,
+                      out + bstart_);
 }
 
 MaxwellSlipUPatchField::MaxwellSlipUPatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<Vec3>& spec)
@@ -1886,8 +1919,8 @@ void SmoluchowskiJumpTPatchField::updateCoeffs(const PatchUpdateArgs&) {
         Pr_ = static_cast<scalar>(td->subDict("mixture").subDict("transport").get<double>("Pr"));
     }
     smoluchowskiKernel(ctx_.mesh().view(), start_, size_, accommodationCoeff_, gamma_, Pr_, patchValues(psiName_),
-                       patchValues(muName_), patchValues(rhoName_), Twall_.data(), refValue().data(),
-                       refGrad().data(), valueFraction().data());
+                       patchValues(muName_), patchValues(rhoName_), Twall_.data(), refValue().data(), refGrad().data(),
+                       valueFraction().data());
 }
 
 namespace {
@@ -1908,9 +1941,9 @@ scalar supersonicFreestreamKernel(const FvMeshView m, label start, label n, Vec3
                                   scalar MachInf, const Vec3* Uc, const scalar* pp, const scalar* psi, Vec3* Up,
                                   scalar* vf) {
     const Vec3 UInfHat = UInf / mag(UInf);
-    const scalar nuMachInf =
-        std::sqrt((gamma + 1) / (gamma - 1)) * std::atan(std::sqrt((gamma - 1) / (gamma + 1) * (MachInf * MachInf - 1))) -
-        std::atan(MachInf * MachInf - 1);
+    const scalar nuMachInf = std::sqrt((gamma + 1) / (gamma - 1)) *
+                                 std::atan(std::sqrt((gamma - 1) / (gamma + 1) * (MachInf * MachInf - 1))) -
+                             std::atan(MachInf * MachInf - 1);
     return parallel_sum<scalar>(
         n, VELA_LAMBDA(label i) {
             const label f = start + i;
@@ -1923,8 +1956,8 @@ scalar supersonicFreestreamKernel(const FvMeshView m, label start, label n, Vec3
             vf[i] = 1;
             scalar bad = 0;
             if (pp[i] >= pInf) {  // outflow
-                const scalar fpp = std::sqrt(MachInf * MachInf - 1) / (gamma * (MachInf * MachInf)) * mag(Ut) *
-                                   std::log(pp[i] / pInf);
+                const scalar fpp =
+                    std::sqrt(MachInf * MachInf - 1) / (gamma * (MachInf * MachInf)) * mag(Ut) * std::log(pp[i] / pInf);
                 Up[i] = Ut + fpp * nHatInf;
                 const scalar Mach = mag(Up[i]) / std::sqrt(gamma / psi[i]);
                 if (Mach <= 1) {  // subsonic
@@ -1983,8 +2016,8 @@ void SupersonicFreestreamPatchField::updateCoeffs(const PatchUpdateArgs& args) {
                                  ": supersonicFreestream needs a supersonic freestream (MachInf < 1)");
     const Vec3* Uc = static_cast<const Vec3*>(args.internal);
     if (!Uc) throw std::runtime_error("supersonicFreestream: the cell values are needed");
-    const scalar bad = supersonicFreestreamKernel(ctx_.mesh().view(), start_, size_, UInf_, pInf_, gamma_, MachInf,
-                                                  Uc, p, psi, refValue().data(), valueFraction().data());
+    const scalar bad = supersonicFreestreamKernel(ctx_.mesh().view(), start_, size_, UInf_, pInf_, gamma_, MachInf, Uc,
+                                                  p, psi, refValue().data(), valueFraction().data());
     if (bad > 0)
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
                                  ": supersonicFreestream: unphysical subsonic inflow has been generated");
@@ -1995,8 +2028,7 @@ template std::vector<scalar> readPatchValues<scalar>(const io::Dictionary&, cons
 template std::vector<Vec3> readPatchValues<Vec3>(const io::Dictionary&, const std::string&, label);
 template std::vector<Tensor> readPatchValues<Tensor>(const io::Dictionary&, const std::string&, label);
 template std::vector<SymmTensor> readPatchValues<SymmTensor>(const io::Dictionary&, const std::string&, label);
-template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::Dictionary&, const std::string&,
-                                                                     label);
+template std::vector<SymmTensorGrad> readPatchValues<SymmTensorGrad>(const io::Dictionary&, const std::string&, label);
 template class UniformFixedValuePatchField<scalar>;
 template class UniformFixedValuePatchField<Vec3>;
 template class FixedMeanPatchField<scalar>;

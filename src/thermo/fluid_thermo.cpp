@@ -7,11 +7,13 @@
 #include "vela/thermo/fluid_thermo.hpp"
 
 #include <stdexcept>
+#include <utility>
 
 #include "vela/core/exec.hpp"
 #include "vela/fv/patch_fields.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
+#include "vela/parallel/comm.hpp"
 #include "vela/solvers/case_fields.hpp"
 
 namespace vela::thermo {
@@ -161,11 +163,14 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         refuseModel("type", s.type, "hePsiThermo, heRhoThermo, heSolidThermo, heheuPsiThermo");
     s.mixture = mixture;
     const bool premixed = s.type == "heheuPsiThermo";
-    const bool multi = !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture");
+    const bool singleStep = mixture == "singleStepReactingMixture";
+    const bool multi =
+        !premixed && (mixture == "multiComponentMixture" || mixture == "reactingMixture" || singleStep);
     if (premixed && mixture != "homogeneousMixture" && mixture != "inhomogeneousMixture")
         refuseModel("mixture", mixture + " with heheuPsiThermo", "homogeneousMixture, inhomogeneousMixture");
     if (!premixed && mixture != "pureMixture" && !multi)
-        refuseModel("mixture", mixture, "pureMixture, multiComponentMixture, reactingMixture");
+        refuseModel("mixture", mixture,
+                    "pureMixture, multiComponentMixture, reactingMixture, singleStepReactingMixture");
     if (multi && s.type == "heSolidThermo") refuseModel("mixture", mixture + " with heSolidThermo", "pureMixture");
     if (tt.found("properties"))
         refuseModel("properties", word(tt, "properties"), "the specie/thermo/transport form; liquidProperties later");
@@ -318,15 +323,22 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         // from foamChemistryFile and their thermo from foamChemistryThermoFile.
         const io::Dictionary* thermoDict = &s.dict;
         io::Dictionary chem, thermoFile;
-        if (mixture == "reactingMixture") {
-            if (!cp) throw std::runtime_error(source + ": reactingMixture needs a case directory");
+        if (mixture == "reactingMixture" || singleStep) {
+            if (!cp) throw std::runtime_error(source + ": " + mixture + " needs a case directory");
             const io::Case& c = *cp;
-            const std::string reader = s.dict.getOrDefault<std::string>("chemistryReader", "foamChemistryReader");
+            // v1912 defaults to chemkinReader (CHEMKINFile, ...).
+            const std::string reader = s.dict.getOrDefault<std::string>(
+                "chemistryReader", s.dict.found("CHEMKINFile") ? "chemkinReader" : "foamChemistryReader");
+            if (reader == "chemkinReader")
+                io::refuse("chemistryReader",
+                           source + ": chemkinReader (CHEMKIN files) is not supported yet; convert them with "
+                                    "chemkinToFoam and set chemistryReader foamChemistryReader");
             if (reader != "foamChemistryReader") refuseModel("chemistryReader", reader, "foamChemistryReader");
             const auto path = [&](const std::string& key) {
                 std::string f = s.dict.get<std::string>(key);
-                const std::string tag = "<constant>";
-                if (f.compare(0, tag.size(), tag) == 0) f = c.constantDir() + f.substr(tag.size());
+                for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
+                                              std::pair<std::string, std::string>{"<case>", c.dir()}})
+                    if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
                 return f;
             };
             chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());
@@ -341,6 +353,8 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
         for (const std::string& n : s.species) s.speciesProps.push_back(readSpecie(thermoDict->subDict(n)));
         s.props = s.speciesProps.front();
         s.inertSpecie = s.dict.getOrDefault<std::string>("inertSpecie", "");
+        // singleStepReactingMixture: the fuel and its one reaction.
+        if (singleStep) s.fuel = s.dict.get<std::string>("fuel");
     }
     s.dpdt = s.dict.getOrDefault<bool>("dpdt", true);
     s.updateT = s.dict.getOrDefault<bool>("updateT", true);
@@ -406,6 +420,47 @@ std::vector<io::FieldData> FluidThermo::readMassFractions(const io::Case& c, con
     return Y;
 }
 
+// multiComponentMixture::correctMassFractions (at construction): every Y is
+// divided by the sum of all of them, cells and boundary faces. The division
+// is OpenFOAM's GeometricField operator/=, which fixedValue- and
+// mixed-derived conditions (inletOutlet, ...) ignore: their face values stay
+// as read, so a fixedValue fuel inlet next to a calculated inert specie
+// keeps a sum above one there until the inert specie is next recomputed.
+void FluidThermo::normaliseMassFractions() {
+    if (Y_.empty()) return;
+    const std::size_t nc = static_cast<std::size_t>(ctx_.nCells());
+    const std::size_t nb = static_cast<std::size_t>(ctx_.nBoundaryFaces());
+    std::vector<std::vector<scalar>> hc, hb;
+    std::vector<scalar> tc(nc, scalar(0)), tb(nb, scalar(0));
+    for (const auto& y : Y_) {
+        hc.push_back(y->internal().toHost());
+        hb.push_back(y->boundary().toHost());
+        for (std::size_t c = 0; c < nc; ++c) tc[c] += hc.back()[c];
+        for (std::size_t f = 0; f < nb; ++f) tb[f] += hb.back()[f];
+    }
+    scalar mx = 0;
+    for (scalar t : tc) mx = std::max(mx, std::abs(t));
+    if (parallel::max(mx) < 1e-300) throw std::runtime_error("thermo: the sum of the mass fractions is zero");
+    for (std::size_t i = 0; i < Y_.size(); ++i) {
+        fv::volScalarField& y = *Y_[i];
+        for (std::size_t c = 0; c < nc; ++c) hc[i][c] /= tc[c];
+        for (label pi = 0; pi < y.nPatches(); ++pi) {
+            const fv::PatchField<scalar>& pf = y.patchField(pi);
+            bool keeps = pf.fixesValue();
+            if (const auto* m = dynamic_cast<const fv::MixedPatchField<scalar>*>(&pf))
+                keeps = m->kind() != fv::MixedPatchField<scalar>::Kind::calculated &&
+                        m->kind() != fv::MixedPatchField<scalar>::Kind::zeroGradient &&
+                        m->kind() != fv::MixedPatchField<scalar>::Kind::fixedGradient;
+            if (keeps) continue;
+            const std::size_t s = static_cast<std::size_t>(pf.boundaryStart());
+            for (std::size_t f = s; f < s + static_cast<std::size_t>(pf.size()); ++f) hb[i][f] /= tb[f];
+        }
+        y.internal().assign(hc[i]);
+        y.boundary().assign(hb[i]);
+        y.updateGhosts();
+    }
+}
+
 FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::FieldData Tdata, fv::volScalarField& p,
                          std::vector<io::FieldData> Ydata, io::FieldData TuData)
     : settings_(std::move(settings)), ctx_(ctx), p_(p) {
@@ -424,6 +479,9 @@ FluidThermo::FluidThermo(const fv::FvContext& ctx, ThermoSettings settings, io::
             pc.push_back(Y_.back()->internal().data());
             pb.push_back(Y_.back()->boundary().data());
         }
+        // Only multiComponentMixture normalises: the premixed mixtures'
+        // b and ft (heheuPsiThermo) are not mass fractions of species.
+        if (settings_.premixed == notPremixed) normaliseMassFractions();
         YcPtr_.assign(pc);
         YbPtr_.assign(pb);
         speciesDev_.assign(settings_.speciesProps);

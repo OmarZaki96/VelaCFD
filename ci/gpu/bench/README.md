@@ -9,7 +9,8 @@ runs every code on the same prepared cases, on one rented GPU pod. With
 | vela | this repository's build | the pod's GPU |
 | brae | simd-ai/brae at `BRAE_COMMIT` (AGPL, built and run only) | the pod's GPU |
 | spuma | CINECA SPUMA (GPL, built and run only, unmodified), the case's own application with `-pool fixedSizeMemoryPool` | the pod's GPU |
-| openfoam | OpenFOAM v2412 from the openfoam.com packages, decomposed with scotch over every pod core | the pod's CPU |
+| openfoam | OpenFOAM v2412 from the openfoam.com packages, decomposed with scotch, one process per physical core | the pod's CPU |
+| openfoam1 | the same OpenFOAM, serial on one core, stopped after `OF1_TIMEOUT` seconds (default 180; enough for the median time per iteration) | one CPU core |
 
 No code from brae, SPUMA or OpenFOAM enters VelaCFD; they are only built
 and run.
@@ -23,11 +24,29 @@ and run.
    stops before renting a GPU: dispatch the workflow again until it passes
    (about 2 dispatches). The finished bundle is cached, so later runs skip
    the build. `vars.SPUMA_REF` pins a SPUMA commit.
-2. Dispatch `gpu-compare.yml` with `codes: vela brae spuma openfoam`, the
+2. Dispatch `gpu-compare.yml` with `codes: vela brae spuma openfoam openfoam1`, the
    provider (`runpod`) and the GPU (A100 80 GB). The summary
    (`summary.tsv`) has the median seconds per iteration of iterations
    11-60, wall time, start-up time, peak GPU memory and the last initial
-   residuals of every run.
+   residuals of every run; `agreement.tsv` checks the residuals agree.
+
+## Making the comparison fair
+
+- Every code runs the same case directory: the same mesh (OpenFOAM's
+  blockMesh, binary), schemes, linear solvers and tolerances, for the same
+  fixed number of SIMPLE iterations (100) or time steps (40). Codes do not
+  get their own tuned settings.
+- The timing is the median wall time per iteration or step over iterations
+  11-60, so start-up and the first iterations' set-up are not counted; the
+  wall time of the whole run is reported too.
+- `agreement.tsv` compares each code's last initial residuals of p and Ux
+  with OpenFOAM's (all cores). Runs with a ratio outside 0.5-2, or that
+  failed, are flagged: their timing does not compare like with like.
+- Known differences to state with the results: OpenFOAM v2412 and SPUMA
+  (based on it) read the v1912 tutorial cases, and decomposed OpenFOAM
+  follows a slightly different iteration path than a serial run. SPUMA
+  runs parts it has not ported (for example some linear solvers or
+  interFoam) on the CPU without saying so.
 
 ## Cost estimate (2026-12)
 
@@ -40,7 +59,8 @@ and run.
     in brae's range; start-up is OpenFOAM's).
   - OpenFOAM v2412 on the pod's CPU cores: about 20-40 min, mostly the
     4.9M-cell cases; plus about 3 min to install it.
-  - Total about 1.2-1.7 pod-hours: **about $2-3.5**.
+  - OpenFOAM on one core: at most 3 min per case.
+  - Total about 1.3-2 pod-hours: **about $2-3.5**.
 - If the SPUMA build had to run on the pod instead (no free runner), add
   about 1-1.5 hours, about $2-3 more.
 

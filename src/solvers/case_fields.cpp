@@ -6,6 +6,8 @@
 #include <memory>
 #include <stdexcept>
 
+#include "vela/core/exec.hpp"
+
 namespace vela::solvers {
 
 namespace {
@@ -301,6 +303,19 @@ template io::FieldData toFieldData<Vec3>(const fv::VolField<Vec3>&, const io::Di
 template fv::VolField<SymmTensor> makeVolField<SymmTensor>(const fv::FvContext&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::FieldData&);
 template io::FieldData toFieldData<SymmTensor>(const fv::VolField<SymmTensor>&, const io::DimensionSet&,
-                                                const std::string&);
+                                               const std::string&);
+
+void correctBoundaryKeepingFixedFluxValues(fv::volScalarField& p) {
+    const Array<scalar> saved = p.boundary().clone();
+    p.correctBoundaryConditions();
+    for (label i = 0; i < p.nPatches(); ++i) {
+        auto* mp = dynamic_cast<fv::MixedPatchField<scalar>*>(&p.patchField(i));
+        if (!mp || mp->type() != "fixedFluxPressure" || mp->size() == 0) continue;
+        const label b0 = mp->boundaryStart();
+        const scalar* sv = saved.data();
+        scalar* pb = p.boundary().data();
+        parallel_for(mp->size(), VELA_LAMBDA(label k) { pb[b0 + k] = sv[b0 + k]; });
+    }
+}
 
 }  // namespace vela::solvers

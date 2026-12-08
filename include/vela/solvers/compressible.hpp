@@ -253,6 +253,9 @@ protected:
     std::unique_ptr<thermo::FluidThermo> thermo_;
     // Thermal radiation (buoyant solvers; null without a model).
     std::unique_ptr<Radiation> radiation_;
+    // fireFoam: radiation->correct() before the energy equation (the
+    // buoyant solvers correct it after thermo.correct()).
+    bool radiationBeforeEnergy_ = false;
     io::FieldData rhoData_;
     bool rhoFromFile_ = false;
     bool writePhi_ = true;  // rhoCentralFoam does not write phi

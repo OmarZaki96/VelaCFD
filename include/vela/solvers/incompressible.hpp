@@ -164,6 +164,7 @@ public:
 
     // Access for tests.
     const fv::volVectorField& U() const { return *U_; }
+    const PolyMesh& polyMeshRef() const { return *polyMesh_; }
     const fv::volScalarField& p() const { return *p_; }
     const fv::surfaceScalarField& phi() const { return *phi_; }
     const fv::FvContext& context() const { return *ctx_; }
@@ -378,6 +379,13 @@ protected:
         // The solver can move the mesh (constant/dynamicMeshDict with a
         // dynamicMotionSolverFvMesh; pimpleFoam). Others refuse such cases.
         bool movingMesh = false;
+        // A pressure without a fixed level gets no reference cell
+        // (setRefCell): dnsFoam sets none and solves the singular equation.
+        bool noPressureReference = false;
+        // dnsFoam's PISO loop: always a momentum predictor, no
+        // non-orthogonal correctors, and never the "Final" pressure solver
+        // (its loop never completes pisoControl's non-orthogonal count).
+        bool plainPiso = false;
         // Overset solvers (overPimpleDyMFoam): dynamicOversetFvMesh meshes.
         bool overset = false;
         // The solver refines meshes (a dynamicRefineFvMesh).
@@ -648,6 +656,9 @@ class NonNewtonianIcoSolver : public PimpleSolver {
 public:
     NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log);
     fv::fvVectorMatrix momentumStress(fv::volVectorField& U) override;
+
+protected:
+    NonNewtonianIcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // SRFSimpleFoam / SRFPimpleFoam: the relative velocity Urel in the single
@@ -712,6 +723,9 @@ private:
 class IcoSolver : public NonNewtonianIcoSolver {
 public:
     IcoSolver(const std::string& caseDir, std::ostream& log);
+
+protected:
+    IcoSolver(const std::string& caseDir, std::ostream& log, const Setup& setup);
 };
 
 // overPimpleDyMFoam: pimpleFoam on overset meshes (dynamicOversetFvMesh,

@@ -47,13 +47,16 @@ runOne() {
     # SPUMA: the case's own application, with the fixed-size device memory
     # pool its README asks for on GPUs.
     spuma) cmd="bash /tmp/spuma-run.sh $w" ;;
-    # OpenFOAM: decomposed over every core (scotch), as a CPU user would run it.
+    # OpenFOAM: decomposed over every physical core (scotch), as a CPU user would
+    # run it; openfoam1: serial on one core (capped at OF1_TIMEOUT seconds, default
+    # 180: the median per-iteration time needs only the first iterations).
     openfoam) cmd="bash /tmp/openfoam-run.sh $w" ;;
+    openfoam1) cmd="bash /tmp/openfoam1-run.sh $w" ;;
   esac
   rm -rf /tmp/cmp-run; mkdir -p /tmp/cmp-run; cp -r "$src" "$w"
   if [ "$code" = openfoam ]; then  # decomposition is set-up, not timed
     (set +u; source /usr/lib/openfoam/openfoam2412/etc/bashrc >/dev/null 2>&1
-     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod scotch;\n' "$(nproc)" > "$w/system/decomposeParDict"
+     printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains %s;\nmethod scotch;\n' "$OF_NP" > "$w/system/decomposeParDict"
      decomposePar -case "$w" > "$OUT/logs/$tag.decomposePar.log" 2>&1)
   fi
   echo "-- $tag: $* $cmd"
@@ -65,7 +68,9 @@ runOne() {
   # Both codes flush their log after every iteration, so each line is timestamped as
   # it is printed. stdin is /dev/null so a solver can't read the case list below.
   rm -f /tmp/cmp-stopped; local nsteps=0
-  env "$@" timeout "${CASE_TIMEOUT:-600}" $cmd < /dev/null 2>&1 |
+  local limit=${CASE_TIMEOUT:-600}
+  [ "$code" = openfoam1 ] && limit=${OF1_TIMEOUT:-180}
+  env "$@" timeout "$limit" $cmd < /dev/null 2>&1 |
     while IFS= read -r l; do
       printf '%s %s\n' "$EPOCHREALTIME" "$l"
       # With a step cap (adjustable time steps), stop the solver when step N+1 starts. Both codes
@@ -119,8 +124,19 @@ cat > /tmp/openfoam-run.sh <<'SH'
 set +u
 source /usr/lib/openfoam/openfoam2412/etc/bashrc > /dev/null 2>&1
 app=$(foamDictionary -entry application -value "$1/system/controlDict")
-exec mpirun --allow-run-as-root --oversubscribe -np "$(nproc)" "$app" -parallel -case "$1"
+exec mpirun --allow-run-as-root --bind-to core -np "$OF_NP" "$app" -parallel -case "$1"
 SH
+cat > /tmp/openfoam1-run.sh <<'SH'
+set +u
+source /usr/lib/openfoam/openfoam2412/etc/bashrc > /dev/null 2>&1
+app=$(foamDictionary -entry application -value "$1/system/controlDict")
+exec "$app" -case "$1"
+SH
+# Physical cores this pod may use (hyperthreads share a core's floating-point
+# units, so OpenFOAM users run one process per physical core).
+OF_NP=$(lscpu -p=Core,Socket 2>/dev/null | grep -v '^#' | sort -u | wc -l)
+[ "$OF_NP" -ge 1 ] 2>/dev/null && [ "$OF_NP" -le "$(nproc)" ] || OF_NP=$(nproc)
+export OF_NP
 printf 'case\tcode\tvariant\tkind\titers\tmedian_s_per_it(11-60)\twall_s\tstartup_s\tlast_ExecutionTime_s\tpeak_GPU_MiB\tp_res\tUx_res\tUy_res\tk_res\teps_res\tstatus\tall_last_initial_residuals\n' > "$OUT/summary.tsv"
 # The pods' libcuda.so.1 is packet.ai's small forwarding library, not NVIDIA's driver
 # library, and it lacks some symbols brae binds directly (e.g. cuLaunchKernel_ptsz,
@@ -205,12 +221,12 @@ if has spuma; then
   tar -xzf /tmp/spuma-bundle.tgz -C /opt || exit 1
   cat /opt/spuma/BUILD_INFO
 fi
-if has openfoam; then
-  echo "== OpenFOAM v2412 (CPU reference, $(nproc) cores)"
+if has openfoam || has openfoam1; then
+  echo "== OpenFOAM v2412 (CPU reference: $OF_NP physical cores of $(nproc) CPUs, $(lscpu | sed -n 's/^Model name: *//p' | head -1))"
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends curl ca-certificates >/dev/null 2>&1
   curl -fsSL https://dl.openfoam.com/add-debian-repo.sh | $SUDO bash >/dev/null 2>&1
   $SUDO env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openfoam2412-default 2>&1 | tail -1
-  ls /usr/lib/openfoam/openfoam2412/etc/bashrc || { echo "OpenFOAM v2412 install failed; skipping it"; RUN_CODES=${RUN_CODES/openfoam/}; }
+  ls /usr/lib/openfoam/openfoam2412/etc/bashrc || { echo "OpenFOAM v2412 install failed; skipping it"; RUN_CODES=${RUN_CODES//openfoam1/}; RUN_CODES=${RUN_CODES//openfoam/}; }
 fi
 echo "== Runs (codes: ${RUN_CODES:-vela brae}; VELA_PROFILE=1 pass on: ${PROFILE_CASES:-none})"
 # CASE_VARIANTS: "case:variant ..." copies of a case with the GAMG p solver changed
@@ -238,6 +254,7 @@ while read -r name kind _; do
   case $name in *-mixed|*-pre1|*-pcg) continue ;; esac
   has spuma && runOne spuma "$name" ""
   has openfoam && runOne openfoam "$name" ""
+  has openfoam1 && runOne openfoam1 "$name" ""
   has brae || continue
   [ "$kind" = cli ] && continue   # `vela` CLI cases: no brae equivalent wired up
   # brae's pimpleFoam sweeps U/k/epsilon Gauss-Seidel on one CPU thread unless told not to.
@@ -274,3 +291,31 @@ if [ -z "$SKIP_VELA" ] && [ -n "${EXTRA_RUNS:-}" ]; then
 fi
 echo "== Summary"
 column -t -s $'\t' "$OUT/summary.tsv" 2>/dev/null || cat "$OUT/summary.tsv"
+# Agreement: every code's last initial residuals of p and Ux against the
+# reference (OpenFOAM on all cores, else serial). The codes run the same case
+# files for the same number of iterations or steps, so their residuals should
+# be close; a ratio outside 0.5-2 flags a run that did not solve the same
+# problem the same way (or failed), and its timing should not be compared.
+python3 - "$OUT/summary.tsv" <<'PY' | tee "$OUT/agreement.tsv"
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1]), delimiter="\t"))
+def f(v):
+    try: return float(v)
+    except ValueError: return None
+ref = {}
+for r in rows:
+    if r["variant"] == "-" and r["code"] in ("openfoam", "openfoam1") and (r["case"] not in ref or r["code"] == "openfoam"):
+        ref[r["case"]] = r
+print("case\tcode\tvariant\titers\tp_ratio\tUx_ratio\tflag")
+for r in rows:
+    q = ref.get(r["case"])
+    out = []
+    for k in ("p_res", "Ux_res"):
+        a, b = f(r[k]), f(q[k]) if q else None
+        out.append(a / b if a is not None and b else None)
+    flag = "no reference" if not q else ("OK" if all(x is not None and 0.5 <= x <= 2 for x in out) else "CHECK")
+    if r["code"] == "openfoam1" and r["status"].startswith("timeout"):
+        flag = "partial: serial run stopped after " + r["iters"] + " iterations (timing only)"
+    elif not r["status"].startswith("ok"): flag = "FAILED: " + r["status"]
+    print("\t".join([r["case"], r["code"], r["variant"], r["iters"]] + [f"{x:.3g}" if x is not None else "-" for x in out] + [flag]))
+PY

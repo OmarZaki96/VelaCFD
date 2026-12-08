@@ -764,6 +764,156 @@ void InterRegionHeatTransfer::addSup(fv::fvScalarMatrix& eqn, label /*fieldi*/) 
                           r_.p->internal().data());
 }
 
+// interRegionExplicitPorositySource: a porosity model (DarcyForchheimer)
+// that lives in the neighbour region and resists this region's flow. Per
+// momentum assembly (as v1912): this region's U, rho and mu are mapped to
+// the neighbour's cells (0 where nothing overlaps); the resistance is
+// assembled there over the zone that v1912 creates for it, which lists the
+// neighbour cell of every internal face (so a cell counts once per face
+// it neighbours, and a cell that neighbours none is left out); the
+// resulting diagonal and source are mapped back with this region's
+// weights.
+void addCellDiagSource(fv::fvVectorMatrix& eqn, const scalar* d, const Vec3* sCells) {
+    scalar* diag = eqn.ldu().diag().data();
+    Vec3* src = eqn.source().data();
+    parallel_for(
+        eqn.context().nCells(), VELA_LAMBDA(label c) {
+            diag[c] += d[c];
+            src[c] += sCells[c];
+        });
+}
+
+class InterRegionPorosity : public fv::FvOption {
+public:
+    InterRegionPorosity(ChtMultiRegionSolver::Region& r, const RegionList& regions, const std::string& name,
+                        const std::string& type, const io::Dictionary& dict, const fv::OptionsHost& host)
+        : FvOption(name, type, dict, host), r_(r), regions_(regions) {
+        const io::Dictionary& c = coeffs();
+        const std::string where = "fvOptions " + name + ": ";
+        if (parallel::active())
+            io::refuse("parallel", where + type + " is not supported in decomposed runs yet; run the case serially");
+        nbrRegionName_ = c.get<std::string>("nbrRegion");
+        const std::string method = c.getOrDefault<std::string>("interpolationMethod", "direct");
+        if (method != "cellVolumeWeight")
+            io::refuse("interRegionInterpolation",
+                       where + "interpolationMethod " + method + " (cellVolumeWeight is supported)");
+        for (const char* k : {"U", "mu"}) {
+            const std::string def = std::string(k) == "U" ? "U" : "thermo:mu";
+            const std::string v = c.getOrDefault<std::string>(k, def);
+            if (v != def) io::refuse("fvOptions", where + k + " " + v + " (" + def + " is supported)");
+        }
+        setFieldNames({"U"});
+        const std::string model = c.get<std::string>("type");
+        if (model != "DarcyForchheimer")
+            io::refuse("fvOptions", where + "porosity model " + model + " (DarcyForchheimer is supported)");
+        const io::Dictionary* mc = c.findDict(model + "Coeffs");
+        if (!mc) mc = &c;
+        Vec3 origin, e1{1, 0, 0}, e2{0, 1, 0}, e3{0, 0, 1};
+        if (const io::Dictionary* cs = mc->findDict("coordinateSystem"))
+            fv::options_detail::readCoordinateSystem(*cs, origin, e1, e2, e3);
+        const auto adjust = [&](Vec3 v, const std::string& what) {
+            const scalar mx = std::max(v.x, std::max(v.y, v.z));
+            if (mx < 0) throw std::runtime_error(where + what + ": cannot have all resistances set to negative");
+            for (scalar* x : {&v.x, &v.y, &v.z})
+                if (*x < 0) *x *= -mx;
+            return v;
+        };
+        const Vec3 d = adjust(fv::options_detail::readDimensionedVector(*mc, "d"), "d");
+        const Vec3 f = adjust(fv::options_detail::readDimensionedVector(*mc, "f"), "f");
+        const auto toGlobal = [&](const Vec3& v) {
+            return v.x * outer(e1, e1) + v.y * outer(e2, e2) + v.z * outer(e3, e3);
+        };
+        D_ = toGlobal(d);
+        F_ = toGlobal(scalar(0.5) * f);
+    }
+
+    void addSup(fv::fvVectorMatrix& /*eqn*/, label) override {
+        io::refuse("fvOptions", "fvOptions " + name() +
+                                    ": interRegionExplicitPorositySource needs a compressible "
+                                    "momentum equation");
+    }
+
+    void addSup(const fv::volScalarField& rho, fv::fvVectorMatrix& eqn, label) override {
+        if (!ready_) initialise();
+        const std::vector<Vec3> U = eqn.psi().internalToHost();
+        const std::vector<scalar> rhoC = rho.internalToHost();
+        if (!host_.mu) throw std::runtime_error(name() + ": no dynamic viscosity for the porosity");
+        const std::vector<scalar> muC = host_.mu->internalToHost();
+        // This region's fields on the neighbour cells.
+        const std::size_t nN = offN_.size() - 1;
+        std::vector<Vec3> UN(nN, Vec3{0, 0, 0});
+        std::vector<double> rhoN(nN, 0.0), muN(nN, 0.0);
+        for (std::size_t c = 0; c < nN; ++c)
+            for (label k = offN_[c]; k < offN_[c + 1]; ++k) {
+                const std::size_t i = static_cast<std::size_t>(cellsN_[static_cast<std::size_t>(k)]);
+                const scalar w = static_cast<scalar>(wN_[static_cast<std::size_t>(k)]);
+                UN[c] += w * U[i];
+                rhoN[c] += w * rhoC[i];
+                muN[c] += w * muC[i];
+            }
+        // The resistance in the neighbour region, over its zone.
+        std::vector<double> diagN(nN, 0.0);
+        std::vector<Vec3> srcN(nN, Vec3{0, 0, 0});
+        const Tensor I{1, 0, 0, 0, 1, 0, 0, 0, 1};
+        for (const label cz : zone_) {
+            const std::size_t c = static_cast<std::size_t>(cz);
+            const Tensor Cd = scalar(muN[c]) * D_ + (scalar(rhoN[c]) * mag(UN[c])) * F_;
+            const scalar iso = tr(Cd);
+            diagN[c] += VN_[c] * iso;
+            srcN[c] -= VN_[c] * dot(Cd - iso * I, UN[c]);
+        }
+        // Back to this region's cells.
+        const std::size_t n = offO_.size() - 1;
+        std::vector<scalar> diag(n, 0);
+        std::vector<Vec3> src(n, Vec3{0, 0, 0});
+        for (std::size_t c = 0; c < n; ++c)
+            for (label k = offO_[c]; k < offO_[c + 1]; ++k) {
+                const std::size_t j = static_cast<std::size_t>(cellsO_[static_cast<std::size_t>(k)]);
+                const scalar w = static_cast<scalar>(wO_[static_cast<std::size_t>(k)]);
+                diag[c] += w * scalar(diagN[j]);
+                src[c] += w * srcN[j];
+            }
+        diagD_.assign(diag);
+        srcD_.assign(src);
+        addCellDiagSource(eqn, diagD_.data(), srcD_.data());
+    }
+
+private:
+    void initialise() {
+        const std::string where = "fvOptions " + name() + ": ";
+        ChtMultiRegionSolver::Region* nbr = nullptr;
+        for (const auto& rp : regions_)
+            if (rp->name == nbrRegionName_) nbr = rp.get();
+        if (!nbr) throw std::runtime_error(where + "nbrRegion " + nbrRegionName_ + " is not a region of the case");
+        if (!r_.fluid) io::refuse("fvOptions", where + "interRegionExplicitPorositySource needs a fluid region");
+        const PolyMesh& me = host_.polyMesh;
+        if (!nbr->fluid) io::refuse("fvOptions", where + "nbrRegion " + nbrRegionName_ + " must be a fluid region");
+        const PolyMesh& other = nbr->fluid->polyMeshRef();
+        const CellVolumeWeights wo = cellVolumeWeights(me, other), wn = cellVolumeWeights(other, me);
+        offO_.assign(wo.offsets.begin(), wo.offsets.end());
+        cellsO_.assign(wo.cells.begin(), wo.cells.end());
+        wO_.assign(wo.weights.begin(), wo.weights.end());
+        offN_.assign(wn.offsets.begin(), wn.offsets.end());
+        cellsN_.assign(wn.cells.begin(), wn.cells.end());
+        wN_.assign(wn.weights.begin(), wn.weights.end());
+        zone_.assign(other.neighbour.begin(), other.neighbour.end());
+        const std::vector<scalar>& V = nbr->ctx->mesh().hostGeometry().cellVolumes;
+        VN_.assign(V.begin(), V.end());
+        ready_ = true;
+    }
+
+    ChtMultiRegionSolver::Region& r_;
+    const RegionList& regions_;
+    std::string nbrRegionName_;
+    Tensor D_{}, F_{};
+    bool ready_ = false;
+    std::vector<label> offO_, cellsO_, offN_, cellsN_, zone_;
+    std::vector<double> wO_, wN_;
+    std::vector<scalar> VN_;
+    Array<scalar> diagD_;
+    Array<Vec3> srcD_;
+};
+
 std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, const RegionList& regions,
                                                const std::string& name, const std::string& type,
                                                const io::Dictionary& dict, const fv::OptionsHost& host) {
@@ -776,7 +926,9 @@ std::unique_ptr<fv::FvOption> makeRegionOption(ChtMultiRegionSolver::Region& r, 
     }
     if (type == "constantHeatTransfer" || type == "variableHeatTransfer" || type == "tabulatedHeatTransfer")
         return std::make_unique<InterRegionHeatTransfer>(r, regions, name, type, dict, host);
-    for (const char* t : {"tabulatedNTUHeatTransfer", "interRegionExplicitPorositySource"})
+    if (type == "interRegionExplicitPorositySource")
+        return std::make_unique<InterRegionPorosity>(r, regions, name, type, dict, host);
+    for (const char* t : {"tabulatedNTUHeatTransfer"})
         if (type == t)
             io::refuse("fvOptions", "region " + r.name + ": " + name + ": " + type +
                                         " is not supported yet (constantHeatTransfer, variableHeatTransfer and "
