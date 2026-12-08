@@ -185,11 +185,13 @@ VELA_HD inline scalar CdReSphere(scalar Re) {
 }  // namespace
 
 KinematicCloud::KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g,
-                               std::ostream& log, const std::string& phase, bool mppic)
+                               std::ostream& log, const std::string& phase, bool mppic, CloudKind kind)
     : name_(name), phase_(phase), case_(c), mesh_(mesh), g_(g), log_(log) {
+    reacting_.kind = kind;
     mppicCloud_ = mppic;
-    colliding_ = !mppic;
+    colliding_ = !mppic && kind == CloudKind::kinematic;
     readProperties();
+    parcels_.nY = reacting_.nY();
     failed_ = Array<label>(1);
 }
 
@@ -373,6 +375,28 @@ bool KinematicCloud::needsPointValues(const std::string& field) const {
     return false;
 }
 
+void KinematicCloud::setParcelThermo(HostParcels& h, std::size_t k) const {
+    // ThermoCloud: T0, Cp0; ReactingCloud: Y = YMixture0, mass0 = mass;
+    // ReactingMultiphaseCloud: the phases' Y0.
+    const ReactingSettings& r = reacting_;
+    h.T[k] = static_cast<scalar>(r.T0);
+    h.Cp[k] = static_cast<scalar>(r.Cp0);
+    const std::size_t nY = static_cast<std::size_t>(h.nY);
+    scalar* Y = h.Y.data() + k * nY;
+    if (r.kind == CloudKind::reacting) {
+        for (std::size_t i = 0; i < r.phases[0].Y0.size(); ++i) Y[i] = static_cast<scalar>(r.phases[0].Y0[i]);
+    } else {
+        for (int j = 0; j < 3; ++j) Y[j] = static_cast<scalar>(r.YMixture0[static_cast<std::size_t>(j)]);
+        for (int ph = 0; ph < 3; ++ph) {
+            const CompositionPhase& p = r.phases[static_cast<std::size_t>(ph)];
+            const int o = r.phaseOffset(ph);
+            for (std::size_t i = 0; i < p.Y0.size(); ++i) Y[static_cast<std::size_t>(o) + i] = static_cast<scalar>(p.Y0[i]);
+        }
+    }
+    const double d = h.d[k];
+    h.mass0[k] = static_cast<scalar>(double(h.rho[k]) * (kPi / 6 * d * d * d));
+}
+
 void KinematicCloud::readProperties() {
     const std::string file = case_.constantDir() + "/" + name_ + "Properties";
     io::ParseOptions po;
@@ -385,7 +409,9 @@ void KinematicCloud::readProperties() {
     if (coupled_) {
         // sourceTerms schemes: U semiImplicit|explicit <relaxation>.
         const io::Dictionary& sch = sol.subDict("sourceTerms").subDict("schemes");
+        const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
         for (const std::string& k : sch.keys()) {
+            if (thermoCloud && (k == "rho" || k == "Yi" || k == "h" || k == "radiation")) continue;
             if (k != "U")
                 refuse("sourceTerms", rel + ": source term scheme for " + k + " (a kinematic cloud has U only)");
             const io::TokenList& t = sch.lookupStream(k);
@@ -395,6 +421,11 @@ void KinematicCloud::readProperties() {
             semiImplicitU_ = scheme == "semiImplicit";
             sourceCoeffU_ = t.size() > 1 ? std::stod(io::toString(io::TokenList(t.begin() + 1, t.end()))) : 1.0;
         }
+    }
+    if (reacting_.kind != CloudKind::kinematic) {
+        const io::Dictionary thermoDict =
+            io::readDictionary(case_.constantDir() + "/thermophysicalProperties", po);
+        reacting_ = readReactingSettings(reacting_.kind, dict, thermoDict, rel);
     }
     transient_ = sol.getOrDefault<bool>("transient", true);
     if (!transient_) refuse("transient", rel + ": steady-state clouds are not supported yet");
@@ -1260,6 +1291,7 @@ void KinematicCloud::inject(double time, double deltaT) {
                 st.face = -1;
                 st.stepFraction = 0;
                 pushNewParcel(hn, st, U, static_cast<scalar>(dk), static_cast<scalar>(rhoP), npS, oid, in.injectorId);
+                if (reacting_.kind != CloudKind::kinematic) setParcelThermo(hn, hn.size() - 1);
                 pos.push_back(p);
                 lagDt.push_back(static_cast<scalar>(dt));
                 // checkParcelProperties: stepFraction = (carrierDt - lagrangianDt)/carrierDt
@@ -1609,6 +1641,33 @@ void KinematicCloud::write(const std::string& dir, int prec) const {
     writeList(out + "/origProcId", "labelField", loc, "origProcId", std::vector<label>(d.size(), 0), lb);
     writeList(out + "/typeId", "labelField", loc, "typeId", tid, lb);
     writeList(out + "/active", "labelField", loc, "active", act, lb);
+    if (reacting_.kind != CloudKind::kinematic) {
+        // ThermoParcel T, Cp; ReactingParcel mass0 and the mass fractions:
+        // Y<component><state> (multiphase: also Y<phase type> per phase).
+        writeList(out + "/T", "scalarField", loc, "T", parcels_.T.toHost(), sc);
+        writeList(out + "/Cp", "scalarField", loc, "Cp", parcels_.Cp.toHost(), sc);
+        writeList(out + "/mass0", "scalarField", loc, "mass0", parcels_.mass0.toHost(), sc);
+        const auto Yall = parcels_.Y.toHost();
+        const std::size_t nY = static_cast<std::size_t>(parcels_.nY), np = d.size();
+        auto column = [&](std::size_t j) {
+            std::vector<scalar> v(np);
+            for (std::size_t k = 0; k < np; ++k) v[k] = Yall[k * nY + j];
+            return v;
+        };
+        const char* typeNames[3] = {"gas", "liquid", "solid"};
+        for (std::size_t ph = 0; ph < reacting_.phases.size(); ++ph) {
+            const CompositionPhase& p = reacting_.phases[ph];
+            const int o = reacting_.phaseOffset(static_cast<int>(ph));
+            if (reacting_.kind == CloudKind::reactingMultiphase) {
+                const std::string n = std::string("Y") + typeNames[p.type];
+                writeList(out + "/" + n, "scalarField", loc, n, column(ph), sc);
+            }
+            for (std::size_t i = 0; i < p.names.size(); ++i) {
+                const std::string n = "Y" + p.names[i] + p.stateLabel();
+                writeList(out + "/" + n, "scalarField", loc, n, column(static_cast<std::size_t>(o) + i), sc);
+            }
+        }
+    }
     const HostParcels h = parcels_.download();
     if (mppic_) writeList(out + "/UCorrect", "vectorField", loc, "UCorrect", h.UCorrect, vec);
     if (colliding_) {

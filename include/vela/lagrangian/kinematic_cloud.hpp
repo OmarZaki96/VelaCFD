@@ -28,6 +28,7 @@
 #include "vela/io/case.hpp"
 #include "vela/lagrangian/mppic.hpp"
 #include "vela/lagrangian/pair_collision.hpp"
+#include "vela/lagrangian/reacting_settings.hpp"
 #include "vela/lagrangian/track_mesh.hpp"
 
 namespace vela::lagrangian {
@@ -117,8 +118,13 @@ public:
     // (DPMFoam's continuous phase), as the interpolationSchemes name them.
     // mppic: an MPPIC cloud (MPPICFoam's basicKinematicMPPICCloud: no
     // collision model, packing/damping/isotropy corrections after the move).
+    // kind: a thermo / reacting cloud (ReactingCloud, ReactingMultiphaseCloud)
+    // also reads the carrier's constant/thermophysicalProperties (liquids).
     KinematicCloud(const std::string& name, const io::Case& c, const TrackMesh& mesh, const Vec3& g, std::ostream& log,
-                   const std::string& phase = "", bool mppic = false);
+                   const std::string& phase = "", bool mppic = false, CloudKind kind = CloudKind::kinematic);
+    CloudKind kind() const { return reacting_.kind; }
+    const ReactingSettings& reactingSettings() const { return reacting_; }
+    ReactingSettings& reactingSettings() { return reacting_; }
     ~KinematicCloud();
 
     const std::string& name() const { return name_; }
@@ -189,10 +195,14 @@ public:
 
 private:
     void readProperties();
+    // Thermo properties of the new parcel k of h (setParcelThermoProperties
+    // and checkParcelProperties of the thermo / reacting clouds).
+    void setParcelThermo(HostParcels& h, std::size_t k) const;
     void mppicMotion(scalar dt);
     void info() const;
 
     std::string name_, phase_;
+    ReactingSettings reacting_;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;
