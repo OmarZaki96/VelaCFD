@@ -1,2 +1,0 @@
-- chtMultiRegionFoam: fluid regions with a multi-component mixture no longer silently skip the species equations, and coupled walls use the mixture's conductivity at each face instead of a fixed single-specie value.
-- Chemistry file paths starting with `$FOAM_CASE` are expanded (multi-region tutorials use them).

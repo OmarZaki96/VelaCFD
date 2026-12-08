@@ -1,1 +1,0 @@
-- MRF zones on moving meshes in `pimpleFoam` and `rhoPimpleFoam`: the zone fluxes and rotating walls follow the moved faces, matching OpenFOAM v1912.
