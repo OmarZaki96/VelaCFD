@@ -304,19 +304,27 @@ void TwoPhaseEulerSolver::correctPressureMultiphaseN(const std::vector<PhaseTran
             const scalar* a = af[I(i)].values().data();
             const scalar* h = phiHbyAi[I(i)]->values().data();
             const scalar* r = alpharAUf[I(i)]->values().data();
-            const bool first = i == 0;
             const bool last = i == np - 1;
-            parallel_for(
-                nf, VELA_LAMBDA(label f) {
-                    if (v.active(f) == 0) {
-                        o[f] = 0;
-                        orf[f] = 0;
-                        return;
-                    }
-                    o[f] = first ? a[f] * h[f] : o[f] + a[f] * h[f];
-                    const scalar x = first ? a[f] * r[f] : orf[f] + a[f] * r[f];
-                    orf[f] = last ? absS(x) : x;
-                });
+            // The first phase sets the sums and the others add to them: two
+            // kernels, since nvcc 12.6 never finishes compiling this kernel
+            // when the choice is made inside it.
+            if (i == 0) {
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        const bool on = v.active(f) != 0;
+                        o[f] = on ? a[f] * h[f] : scalar(0);
+                        const scalar x = on ? a[f] * r[f] : scalar(0);
+                        orf[f] = last ? absS(x) : x;
+                    });
+            } else {
+                parallel_for(
+                    nf, VELA_LAMBDA(label f) {
+                        const bool on = v.active(f) != 0;
+                        o[f] = on ? o[f] + a[f] * h[f] : scalar(0);
+                        const scalar x = on ? orf[f] + a[f] * r[f] : scalar(0);
+                        orf[f] = last ? absS(x) : x;
+                    });
+            }
         }
         if (mrf) mrf_->makeRelative(phiHbyA);
         // fixedFluxPressure: snGrad = (phiHbyA - sum alphaf_i phi_i)/(|Sf| rAUf).

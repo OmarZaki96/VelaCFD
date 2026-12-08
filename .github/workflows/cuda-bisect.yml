@@ -16,7 +16,7 @@ jobs:
       fail-fast: false
       matrix:
         cuda: ["12-6"]
-        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        shard: [fix]
         include:
           - cuda: "12-9"
             shard: ref
@@ -39,8 +39,7 @@ jobs:
       - name: Variants
         run: |
           for f in alpha pressure; do python3 ci/bisect/cuda_bisect.py src/solvers/reacting_multiphase_$f.cpp vars; done
-          if [ "${{ matrix.shard }}" = ref ]; then find vars -name '*.cpp' ! -name '*__orig.cpp' ! -name '*__stub_all.cpp' -delete; fi
+          find vars -name '*.cpp' ! -name '*__orig.cpp' ! -name '*__stub_all.cpp' -delete
       - name: Compile
         run: |
-          if [ "${{ matrix.shard }}" = ref ]; then python3 ci/bisect/run_shard.py build vars 0 1 1500 4
-          else python3 ci/bisect/run_shard.py build vars ${{ matrix.shard }} 19 600 3; fi
+          python3 ci/bisect/run_shard.py build vars 0 1 900 4
