@@ -151,8 +151,8 @@ patches.
 
 ### Moving meshes
 
-rhoPimpleFoam cases with a `dynamicMotionSolverFvMesh` (solidBody or
-the Laplacian motion solvers, as pimpleFoam;
+rhoPimpleFoam cases with a `dynamicMotionSolverFvMesh` (solidBody, the
+Laplacian motion solvers, `sixDoFRigidBodyMotion` or `rigidBodyMotion`, as pimpleFoam;
 see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 
 - the face momentum `rhoUf` (read from the start time if present, else
@@ -176,7 +176,7 @@ see [solvers.md](solvers.md)) follow OpenFOAM v1912's rhoPimpleFoam:
 Refused by name until implemented: local time stepping in decomposed runs
 or with coupled patches (`localEulerCoupled`). On moving meshes: other
 than Euler time schemes, local time stepping, the transonic pressure
-equation, MRF zones and `compressible::alphatJayatillekeWallFunction`;
+equation and `compressible::alphatJayatillekeWallFunction`;
 rhoSimpleFoam and the buoyant solvers refuse moving meshes.
 
 ## Validation
@@ -214,12 +214,14 @@ the turbulent cases also compare the model's fields, nut and alphat):
 | cavitydynamicKEqn, cavitydynamicLagrangian | rhoPimpleFoam | dynamic LES models, simple test filter |
 | cavity{SpalartAllmaras,kOmegaSST}{DES,DDES,IDDES} | rhoPimpleFoam | DES variants (IDDESDelta for IDDES) |
 | cavityStretched | rhoPimpleFoam | moving mesh: displacementLaplacian, the right wall recedes (the gas expands), movingWallVelocity, h with dpdt; also meshPhi and rhoUf (~2e-9) |
+| cavityStretchedMRF | rhoPimpleFoam | cavityStretched with an MRF zone (20 rad/s) over its middle cells (~2e-9, as cavityStretched) |
 | cavityEStretched, -Outer | rhoPimpleFoam | the same with e, 3 outer correctors, SIMPLEC; -Outer moves at every outer corrector (~1e-6: round-off is amplified, a 1e-10 change of mu moves the result as much) |
 | cavityStretchedNoCorrectPhi | rhoPimpleFoam | `correctPhi no` |
 | cavityKOmegaSSTStretched | rhoPimpleFoam | k-omega SST on the deforming mesh (upwind k and omega: their uniform start gives round-off gradients that switch TVD limiters) |
 | cavityRotating | rhoPimpleFoam | solidBody rotatingMotion of the whole cavity (PBiCGStab for U and h) |
 | cavityFastWall | rhoPimpleFoam | the right wall recedes at 10 m/s (dt 2.5e-5, correctPhi); h convected linearly, since h is uniform to round-off after the first step and a TVD limiter would be picked by round-off (~1e-11) |
 | boxFastWall, -Restart | rhoPimpleFoam | a 70 x 35 mm box of 1 mm cells, symmetry planes, a wall receding at 10 m/s, 2 outer correctors; -Restart continues from a written time, reading dpdt (~2e-11) |
+| sixDoFRho, rigidBodyRho | rhoPimpleFoam | a light body (0.5 kg) on a spring in air on the floatingObject mesh, moved by sixDoFRigidBodyMotion (Newmark, line and axis constraints) or rigidBodyMotion (symplectic, Pa/Ra/Rz joints); fields and body state (~5e-11) |
 
 Each comparison has a must-fail control (viscosity x 1.001 must fail the
 comparison), and a determinism gate runs sineWave twice with binary output

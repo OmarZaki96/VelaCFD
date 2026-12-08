@@ -1,0 +1,1 @@
+- `vela blockMesh` merges blocks collapsed by two distinct vertices at the same place (pipeCyclic's wedge) and orders prism faces as OpenFOAM does.

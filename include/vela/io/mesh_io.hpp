@@ -63,13 +63,20 @@ std::vector<PatchInfo> readBoundary(const std::string& polyMeshDirectory, std::v
 // Write a polyMesh directory (points, faces, owner, neighbour, boundary and
 // any zones in `extras`). Faces are written as faceList in ASCII and
 // faceCompactList in binary, like OpenFOAM.
+// `location` goes into the file headers (e.g. "1/polyMesh" for a mesh
+// written into a time directory).
 void writePolyMesh(const PolyMesh& mesh, const std::string& polyMeshDirectory, const WriteOptions& opts = {},
-                   const MeshExtras* extras = nullptr);
+                   const MeshExtras* extras = nullptr, const std::string& location = "constant/polyMesh");
 
 // Write only the points file into `polyMeshDirectory` (a moving mesh's
 // <time>/polyMesh/points); `location` goes into the header.
 void writePoints(const std::vector<Vec3>& points, const std::string& polyMeshDirectory, const std::string& location,
                  const WriteOptions& opts = {});
+
+// Write a cellZones / faceZones / pointZones file (labelsKey cellLabels,
+// faceLabels or pointLabels).
+void writeZones(const std::vector<Zone>& zones, const std::string& path, const char* className, const char* labelsKey,
+                const WriteOptions& opts = {}, const std::string& location = "constant/polyMesh");
 
 // True for patch types OpenFOAM treats as constraint types (empty, cyclic,
 // symmetryPlane, wedge, processor, ...).

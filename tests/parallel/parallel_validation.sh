@@ -326,6 +326,99 @@ DICT
 cases+=("movingConeSolidBody pimpleFoam 0.0002 2_1_1 2 U p phi meshPhi")
 cases+=("movingConeSolidBody pimpleFoam 0.0002 3_1_1 3 U p phi meshPhi")
 
+# Rigid bodies moved by the flow (sixDoFRigidBodyMotion, rigidBodyMotion)
+# on the floatingObject mesh, the body split between the processors: the
+# patch force is summed over them and each point's motion weight comes from
+# the nearest body point on any processor. The closed box leaves p without
+# a fixed level: pRefPoint (an interior point, the same cell whatever the
+# decomposition) sets it. A body free to turn about every axis amplifies
+# round-off (OpenFOAM's own decomposed run then differs from its serial one
+# by 2e-4), so the sixDoF body is held to a line and an axis. The flow
+# starting from rest still amplifies round-off: the decomposition alone
+# moves it by ~1e-5 in both codes, so the comparison with the serial run is
+# for information (decompRef), and 5 steps keep VelaCFD and OpenFOAM, each
+# decomposed the same way, within the gate.
+bodyBase() {  # name "dynamicMeshDict entries"
+    local c="$WORK/$1"
+    rm -rf "$c" && mkdir -p "$c/constant" "$c/system" "$c/0"
+    cp "$TUT/multiphase/interFoam/RAS/floatingObject/system/"{blockMeshDict,topoSetDict} "$c/system/"
+    cat > "$c/system/controlDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.025; deltaT 0.005;
+writeControl timeStep; writeInterval 5; writeFormat ascii; writePrecision 16; timeFormat general; timePrecision 6;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(p|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U(|Final)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { correctPhi yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefPoint (0.13 0.17 0.21); pRefValue 0; }
+EOF2
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }\ntransportModel Newtonian;\nnu [0 2 -1 0 0 0 0] 1e-4;\n' \
+        > "$c/constant/transportProperties"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/turbulenceProperties"
+    printf 'FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type noSlip; } atmosphere { type noSlip; } floatingObject { type movingWallVelocity; value uniform (0 0 0); } }\n' \
+        > "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object p; }\ndimensions [0 2 -2 0 0 0 0]; internalField uniform 0;\nboundaryField { ".*" { type zeroGradient; } }\n' \
+        > "$c/0/p"
+    printf 'FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }\ndimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type fixedValue; value uniform (0 0 0); } atmosphere { type fixedValue; value uniform (0 0 0); } floatingObject { type calculated; value uniform (0 0 0); } }\n' \
+        > "$c/0/pointDisplacement"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+$2
+EOF2
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) ||
+        { echo "$1: mesh generation failed"; exit 1; }
+}
+bodyBase sixDoFBody "motionSolverLibs (sixDoFRigidBodyMotion);
+motionSolver sixDoFRigidBodyMotion;
+sixDoFRigidBodyMotionCoeffs
+{
+    patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+    centreOfMass (0.5 0.45 0.35); mass 15; momentOfInertia (0.36 0.425 0.1625);
+    velocity (0.1 0 0); angularMomentum (0.01 0.02 0.03); g (0 0 -9.81);
+    rho rhoInf; rhoInf 1000; report on;
+    solver { type Newmark; } accelerationRelaxation 0.7; accelerationDamping 0.9;
+    constraints { fixedLine { sixDoFRigidBodyMotionConstraint line; centreOfRotation (0.5 0.45 0.1); direction (0 0.6 0.8); }
+                  fixedAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 0.6 0.8); } }
+    restraints { spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.45 0.9); refAttachmentPt (0.5 0.45 0.6); stiffness 500; damping 3; restLength 0.2; } }
+}"
+cases+=("sixDoFBody pimpleFoam 0.025 2_1_1 2 U p phi meshPhi Uf pointDisplacement")
+bodyBase rigidBodyBody "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rhoInf 1000;
+rigidBodyMotionCoeffs
+{
+    report on; rho rhoInf; g (1 -3 -9.81);
+    solver { type symplectic; } accelerationRelaxation 0.8;
+    restraints { spring { type linearSpring; body floatingObject; anchor (0.6 0.45 0.9); refAttachmentPt (0.05 0 0.5); stiffness 500; damping 3; restLength 0.2; } }
+    bodies
+    {
+        floatingObject
+        {
+            type rigidBody; mass 15; centreOfMass (0.02 -0.01 0.25); inertia (0.36 0.01 -0.02 0.425 0.015 0.1625); parent root;
+            transform (0.936 0.352 0 -0.352 0.936 0 0 0 1) (0.5 0.45 0.1);
+            joint { type composite; joints ( { type Pa; axis (0.6 0 0.8); } { type Ra; axis (0 0.8 0.6); } { type Rz; } ); }
+            patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+        }
+    }
+}"
+cases+=("rigidBodyBody pimpleFoam 0.025 1_2_1 2 U p phi meshPhi Uf pointDisplacement")
+
 # The deforming channel (tests/solvers/deforming_channel.sh): the top wall
 # moved down by displacementLaplacian, so the cell displacement equation is
 # solved across the processor patches and the points on them take their
@@ -409,7 +502,7 @@ velaRef=" pipeCyclicAMISST pipeCyclicRotationalSST "
 # round-off the reference cell is not a mere constant (OpenFOAM's
 # decomposed run differs from its serial one by 1e-3 in U, and by 2e-6 when
 # its serial run uses processor 0's first cell as pRefCell).
-decompRef=" mixerVesselAMI2D "
+decompRef=" mixerVesselAMI2D sixDoFBody rigidBodyBody "
 
 # --- run and compare -------------------------------------------------------------
 fail=0
@@ -467,6 +560,13 @@ for entry in "${cases[@]}"; do
     else
         python3 "$SOLVERS/compare_fields.py" "$v/$t" "$ref/$t" 1e-6 $fields || fail=1
     fi
+    # Rigid bodies: every processor writes the body state.
+    for st in sixDoFRigidBodyMotionState rigidBodyMotionState; do
+        [ -f "$of/processor0/$t/uniform/$st" ] || continue
+        for ((r = 0; r < n; ++r)); do
+            python3 "$SOLVERS/compare_body_state.py" "$v/processor$r/$t" "$of/processor$r/$t" 1e-6 || fail=1
+        done
+    done
     if [ ! -d "$s/$t" ]; then
         newCase "$base" "$s"
         meshIfNeeded "$s"

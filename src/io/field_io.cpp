@@ -275,14 +275,14 @@ void writeField(const std::string& path, const FieldData& f, const std::string& 
             Dictionary d;
             d.setText("type", p.type.empty() ? p.dict.getOrDefault<std::string>("type", "calculated") : p.type);
             for (const Entry* e : p.dict.entries()) {
-                if (e->keyword() == "type" || e->keyword() == "value") continue;
+                if (e->keyword() == "type" || (e->keyword() == "value" && !p.valueInPlace)) continue;
                 if (e->isDict())
                     d.set(e->keyword(), e->dict());
                 else
                     d.set(e->keyword(), e->stream());
             }
             writeDictionary(s, d, 8, opts);
-            if (p.hasValue) {
+            if (p.hasValue && !p.valueInPlace) {
                 s += "        value           " +
                      fieldValueText(p.value, p.valueUniform, f.nComponents, f.className, opts) + ";\n";
             }

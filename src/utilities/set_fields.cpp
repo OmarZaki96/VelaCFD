@@ -29,6 +29,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "field_files.hpp"
 #include "vela/io/case.hpp"
 #include "vela/io/field_io.hpp"
 #include "vela/io/notices.hpp"
@@ -103,29 +104,6 @@ const std::set<std::string>& keepValueTypes() {
                                             "fan",
                                             "uniformJump",
                                             "uniformJumpAMI"};
-    return s;
-}
-
-// Patch types OpenFOAM writes without a value entry.
-const std::set<std::string>& noValueTypes() {
-    static const std::set<std::string> s = {"zeroGradient",
-                                            "fixedGradient",
-                                            "slip",
-                                            "partialSlip",
-                                            "noSlip",
-                                            "fixedNormalSlip",
-                                            "empty",
-                                            "symmetry",
-                                            "symmetryPlane",
-                                            "wedge",
-                                            "cyclic",
-                                            "cyclicAMI",
-                                            "cyclicACMI",
-                                            "cyclicSlip",
-                                            "cyclicPeriodicAMI",
-                                            "fixedInternalValue",
-                                            "processor",
-                                            "processorCyclic"};
     return s;
 }
 
@@ -258,7 +236,7 @@ private:
         const Patch& patch = mesh_.patches[p];
         const int nc = f.nComponents;
         const std::size_t n = static_cast<std::size_t>(patch.size);
-        if (noValueTypes().count(pd.type) || patch.type == "empty") {
+        if (noValuePatchTypes().count(pd.type) || patch.type == "empty") {
             pd.hasValue = false;
             pd.value.clear();
             return;
@@ -398,6 +376,7 @@ int runSetFields(const std::vector<std::string>& args) {
         for (const auto& [type, rd] : sources) {
             std::vector<char> selected;
             const SetKind kind = topoSourceKind(type);
+            if (kind == SetKind::point) io::refuse("setFields", "point source " + type + " in setFieldsDict");
             std::string line = applyTopoSource(type, rd, ctx, selected);
             std::string::size_type pos = 0;
             while ((pos = line.find('\n', pos)) != std::string::npos) line.replace(pos, 1, "\n    "), pos += 5;

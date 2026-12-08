@@ -101,56 +101,7 @@ VtkWrite::VtkWrite(Host& host, std::string name, const io::Dictionary& dict)
 
 namespace {
 
-struct Array {
-    std::string name;
-    int nc = 1;
-    std::vector<float> values;
-};
-
-void openArray(std::ostream& os, const char* type, const std::string& name, int nc, bool ascii) {
-    os << "        <DataArray type='" << type << "' Name='" << name << "'";
-    if (nc > 1) os << " NumberOfComponents='" << nc << "'";
-    os << " format='" << (ascii ? "ascii" : "binary") << "'>\n";
-}
-
-void writeArrays(std::ostream& os, const char* tag, const std::vector<Array>& arrays, const char* idName,
-                 const std::vector<std::int32_t>* ids, bool ascii, int P) {
-    if (arrays.empty() && !ids) return;
-    os << "      <" << tag << ">\n";
-    if (ids) {
-        openArray(os, "Int32", idName, 1, ascii);
-        vtkxml::writeData(os, *ids, ascii, P);
-        os << "        </DataArray>\n";
-    }
-    for (const Array& a : arrays) {
-        openArray(os, "Float32", a.name, a.nc, ascii);
-        vtkxml::writeData(os, a.values, ascii, P);
-        os << "        </DataArray>\n";
-    }
-    os << "      </" << tag << ">\n";
-}
-
-void writeTimeValue(std::ostream& os, const char* indent, double t, bool ascii, int P) {
-    os << indent << "<FieldData>\n"
-       << indent << "  <DataArray type='Float32' Name='TimeValue' NumberOfTuples='1' format='"
-       << (ascii ? "ascii" : "binary") << "'>\n";
-    vtkxml::writeData(os, std::vector<float>{static_cast<float>(t)}, ascii, P);
-    os << indent << "  </DataArray>\n" << indent << "</FieldData>\n";
-}
-
-void writePoints(std::ostream& os, const std::vector<Vec3>& pts, bool ascii, int P) {
-    os << "      <Points>\n";
-    openArray(os, "Float32", "Points", 3, ascii);
-    std::vector<float> xyz;
-    xyz.reserve(3 * pts.size());
-    for (const Vec3& x : pts) {
-        xyz.push_back(static_cast<float>(x.x));
-        xyz.push_back(static_cast<float>(x.y));
-        xyz.push_back(static_cast<float>(x.z));
-    }
-    vtkxml::writeData(os, xyz, ascii, P);
-    os << "        </DataArray>\n      </Points>\n";
-}
+using namespace vtkxml;
 
 // A piece of a file: points, cells (or polygons) and their data.
 struct Piece {
@@ -186,23 +137,6 @@ void append(std::vector<float>& out, const Vec3& v) {
     out.push_back(static_cast<float>(v.x));
     out.push_back(static_cast<float>(v.y));
     out.push_back(static_cast<float>(v.z));
-}
-
-void writeVtm(const fs::path& path, const std::string& timeName, double t, const std::string& internal,
-              const std::vector<std::pair<std::string, std::string>>& patches, int P) {
-    std::ofstream os(path);
-    os << "<?xml version='1.0'?>\n<!-- time='" << timeName
-       << "' -->\n<VTKFile type='vtkMultiBlockDataSet' version='1.0' byte_order='LittleEndian' "
-          "header_type='UInt64'>\n  <vtkMultiBlockDataSet>\n";
-    if (!internal.empty()) os << "    <DataSet name='internal' file='" << internal << "' />\n";
-    if (!patches.empty()) {
-        os << "    <Block name='boundary'>\n";
-        for (const auto& [n, f] : patches) os << "      <DataSet name='" << n << "' file='" << f << "' />\n";
-        os << "    </Block>\n";
-    }
-    os << "  </vtkMultiBlockDataSet>\n";
-    writeTimeValue(os, "  ", t, true, P);
-    os << "</VTKFile>\n";
 }
 
 }  // namespace
