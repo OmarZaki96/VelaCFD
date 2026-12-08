@@ -208,6 +208,12 @@ void EddyViscosity::kLowReWallFunction(fv::volScalarField& k) const {
     if (k.name() != mc_.fieldName("k")) return;
     if (!kLowReRead_) {
         kLowReRead_ = true;
+        // Read the coefficients only when a patch has the condition: a
+        // second read of k would report its other entries as unread.
+        bool any = false;
+        for (label i = 0; i < static_cast<label>(k.context().patches().size()); ++i)
+            any = any || k.patchField(i).type() == "kLowReWallFunction";
+        if (!any) return;
         const io::FieldData kd = mc_.caseRef.readField(mc_.fieldName("k"), mc_.startTime);
         for (std::size_t i = 0; i < kd.patches.size(); ++i) {
             if (kd.patches[i].type != "kLowReWallFunction") continue;
