@@ -96,12 +96,15 @@ for line in open(log, errors="replace"):
     if m: res[m.group(1)] = m.group(2)
     m = re.match(r"^ExecutionTime = ([0-9.eE+-]+)", text)
     if m: exe = float(m.group(1))
+    m = re.match(r"^SPUMA_NOT_AVAILABLE: (.*)", text)
+    if m: err = "not available: " + m.group(1)
     if ("FATAL" in text or "rror:" in text or "ERROR" in text) and not err: err = text.strip()[:80]
 gaps = [b - a for a, b in zip(times, times[1:])]
 win = gaps[10:60]  # gaps after iterations 11..60 (1-based)
 med = statistics.median(win) if win else float("nan")
 startup = (times[0] - t0) if times else float("nan")
 status = "ok" if rc == "0" else ("timeout" if rc == "124" else f"exit {rc}")
+if err.startswith("not available"): status, err = err, ""  # the code lacks this solver: not a failure
 row = [name, code, variant, kind, str(len(times)), f"{med:.5f}", f"{t1 - t0:.2f}", f"{startup:.2f}",
        f"{exe:.2f}" if exe is not None else "-", str(int(peak) - int(base)),
        res.get("p", "-"), res.get("Ux", "-"), res.get("Uy", "-"), res.get("k", "-"), res.get("epsilon", "-"),
@@ -118,6 +121,7 @@ set +u
 export LD_LIBRARY_PATH=/opt/spuma/nvlib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 source /opt/spuma/etc/bashrc > /dev/null 2>&1
 app=$(foamDictionary -entry application -value "$1/system/controlDict")
+command -v "$app" > /dev/null || { echo "SPUMA_NOT_AVAILABLE: SPUMA has no $app"; exit 3; }
 exec "$app" -case "$1" -pool fixedSizeMemoryPool -poolSize "${SPUMA_POOL_GB:-40}"
 SH
 cat > /tmp/openfoam-run.sh <<'SH'
@@ -316,6 +320,7 @@ for r in rows:
     flag = "no reference" if not q else ("OK" if all(x is not None and 0.5 <= x <= 2 for x in out) else "CHECK")
     if r["code"] == "openfoam1" and r["status"].startswith("timeout"):
         flag = "partial: serial run stopped after " + r["iters"] + " iterations (timing only)"
+    elif r["status"].startswith("not available"): flag = r["status"]
     elif not r["status"].startswith("ok"): flag = "FAILED: " + r["status"]
     print("\t".join([r["case"], r["code"], r["variant"], r["iters"]] + [f"{x:.3g}" if x is not None else "-" for x in out] + [flag]))
 PY

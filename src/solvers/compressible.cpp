@@ -248,6 +248,13 @@ CompressibleSolver::CompressibleSolver(const std::string& caseDir, std::ostream&
     updateK();
     if (transient_) {
         dpdt_ = std::make_unique<fv::volScalarField>(scalarTemp(ctx, "dpdt"));
+        // createDpdt.H: read when present (written with the fields, so a
+        // restart continues with the previous step's dp/dt).
+        if (thermo_->dpdt() && case_.hasField("dpdt", startTimeName_)) {
+            const auto r = makeVolField<scalar>(ctx, case_.readField("dpdt", startTimeName_));
+            dpdt_->internal().assign(r.internalToHost());
+            dpdt_->boundary().assign(r.boundaryToHost());
+        }
         // createDpdt.H takes fvc::ddt(p), which creates p's old level (the
         // buoyant solvers do it once p has its reference level).
         if (!buoyant_) p0_.ensure0(p_->internal(), p_->boundary());
@@ -2114,6 +2121,7 @@ void CompressibleSolver::writeFieldsRho() {
     for (auto& f : turbulence_->writeData()) data.push_back(std::move(f));
     if (alphat_) data.push_back(toFieldData(*alphat_, alphatData_));
     if (lts_) data.push_back(toFieldData(*rDeltaTField_, dimensions(0, 0, -1)));
+    if (dpdt_ && thermo_->dpdt()) data.push_back(toFieldData(*dpdt_, dimensions(1, -1, -3)));
     // Mass fractions of a multi-component mixture.
     for (label i = 0; i < thermo_->nSpecies(); ++i) data.push_back(toFieldData(thermo_->Y(i), thermo_->Ydata(i)));
     addWriteData(data);
