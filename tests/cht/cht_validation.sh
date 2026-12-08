@@ -637,6 +637,35 @@ fd -entry radiationModel -set solarLoad "$c2/constant/air/radiationProperties"
 sed -i 's/greyDiffusiveRadiationViewFactor;/calculated;/' "$c2/0/air/qr"
 offsetT[externalSolarLoadSolar]="air:300 floor:300"
 cases+=("externalSolarLoadSolar chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
+# The solarBeamWithTrees tutorial (Allrun.pre without RunFunctions): fvDOM
+# in two bands with wideBandDiffusiveRadiation walls, absorbing tree zones
+# (multiBandZoneAbsorptionEmission) and the sun's beam entering through
+# the open sides (useExternalBeam, tracked sun); 3 steps of 1 s with the
+# radiation solved every step. The ray solver stalls near 1e-12, so the
+# rays are solved to 1e-9.
+c="$WORK/solarBeamWithTrees"
+newCase "$TUT/heatTransfer/chtMultiRegionFoam/solarBeamWithTrees" "$c"
+chmod -R u+w "$c"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        rm -rf 0 constant/domain3 system/domain3 && cp -r 0.orig 0 &&
+        for r in air solid floor; do
+            changeDictionary -region $r -subDict dictionaryReplacement > log.changeDictionary.$r 2>&1 || exit 1
+        done &&
+        topoSet -region air > log.topoSet.air 2>&1
+) || { echo "solarBeamWithTrees: case setup failed"; exit 1; }
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+fd -entry solverFreq -set 1 "$c/constant/air/radiationProperties"
+for r in air solid floor; do tightSolvers "$c/system/$r/fvSolution"; done
+fd -entry solvers/Ii/tolerance -set 1e-9 "$c/system/air/fvSolution"
+fd -entry solvers/Ii/maxIter -set 300 "$c/system/air/fvSolution"
+offsetT[solarBeamWithTrees]="air:300"
+cases+=("solarBeamWithTrees chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
