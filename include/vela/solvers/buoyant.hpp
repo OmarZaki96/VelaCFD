@@ -40,6 +40,8 @@ public:
     void pRghFromP();
     // p += shift on cells and boundary faces.
     void shiftThermoPressure(scalar shift);
+    // Qdot and kappa of a fluid region with species.
+    void addWriteData(std::vector<io::FieldData>& data) const override { addSpeciesWriteData(data); }
 
 protected:
     const fv::volScalarField& pRghDensity() const override { return *rho_; }

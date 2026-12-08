@@ -1,0 +1,1 @@
+- `probes` write the time value at `writePrecision` and probe locations at full double precision, as OpenFOAM does (they used the time name and at most 15 digits), and `fieldMinMax` with `location false` names its columns `min(U)`/`max(U)` as OpenFOAM, not `min(mag(U))`.

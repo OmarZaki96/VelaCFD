@@ -59,6 +59,16 @@ BuoyantSolver::BuoyantSolver(const std::string& caseDir, std::ostream& log, cons
     radiation_ = Radiation::New(*ctx_, case_, schemes_, startTimeName_, *thermo_, log_);
     if (radiation_)
         radiation_->setSolveLogger([this](const std::vector<linalg::SolverPerformance>& p) { logSolve(p); });
+    // A fluid region of chtMultiRegionFoam (transient) carries the
+    // species of a multi-component mixture and a combustion model
+    // (YEqn.H); buoyantPimpleFoam and chtMultiRegionSimpleFoam keep the
+    // composition frozen.
+    if (!region.empty() && transient_) {
+        if (thermo_->multiComponent())
+            setupSpecies(true, false);
+        else
+            setupQdot();  // zero, written as v1912 does
+    }
     readGravity();
     makeGh();
     // Force p_rgh to be consistent with p.
@@ -117,6 +127,7 @@ void BuoyantSolver::addEnergySource(fv::fvScalarMatrix& E) {
     scalar* o = s.data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = r[c] * dot(u[c], g); });
     E.addSource(s, 1);
+    addQdot(E);  // == Qdot (fluid regions with a combustion model)
 }
 
 void BuoyantSolver::correctPressureBuoyant(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
@@ -431,6 +442,8 @@ BuoyantPimpleSolver::BuoyantPimpleSolver(const std::string& caseDir, std::ostrea
 void BuoyantPimpleSolver::beginStep() {
     clearSolverRecords();
     storeOldTimesRho();
+    if (hasSpecies())
+        for (label i = 0; i < thermo_->nSpecies(); ++i) thermo_->Y(i).storeOldTime();
 }
 
 void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
@@ -446,6 +459,8 @@ void BuoyantPimpleSolver::outerCorrector(bool final, bool turbulence) {
         solveMomentumPRgh(*UEqn, final);
         updateK();
     }
+    // YEqn.H; the energy keeps its own div(phi,he) scheme.
+    if (hasSpecies()) solveSpecies(false, final);
     solveEnergy(final);
     o.finalOuter = final;
     for (label corr = 1; corr <= nCorr; ++corr) {

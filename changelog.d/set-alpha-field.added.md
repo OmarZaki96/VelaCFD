@@ -1,0 +1,1 @@
+- `vela setAlphaField`: OpenFOAM's setAlphaField (plane, sphere, cylinder and sine-wave volume fractions with cut-cell volumes and boundary area fractions), matching OpenFOAM v1912 to round-off on the gate cases and every tutorial call.

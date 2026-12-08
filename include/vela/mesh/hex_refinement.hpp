@@ -55,6 +55,8 @@ public:
     const PolyMesh& mesh() const { return mesh_; }
     const std::vector<label>& cellLevel() const { return cellLevel_; }
     const std::vector<label>& pointLevel() const { return pointLevel_; }
+    // The shortest edge of the starting (level-0) cells.
+    scalar level0Edge() const { return level0Edge_; }
 
     // hexRef8::consistentRefinement with maxSet: adds cells to `refine`
     // (one flag per cell) until no face separates cells whose levels after
@@ -75,6 +77,20 @@ public:
     // Merges the children around the given split points.
     HexRefinementMap unrefine(const std::vector<label>& splitPoints);
 
+    // Restarts from `target`, a mesh this engine's starting (level-0) mesh
+    // was refined into (OpenFOAM writes it to <time>/polyMesh with its
+    // pointLevel): replays the refinement (a cell was split if `target` has
+    // a point of the next level at its centre), then takes over target's
+    // cell, face and point numbering and its point positions. Throws
+    // std::runtime_error if the meshes do not match.
+    void restore(const PolyMesh& target, const std::vector<label>& targetPointLevel);
+
+    // The split tree in OpenFOAM's refinementHistory form: per split entry
+    // its parent entry (-1: a level-0 cell) and its 8 children (none for a
+    // leaf); per cell its entry (-1: an unrefined level-0 cell).
+    void refinementHistory(std::vector<std::pair<label, std::vector<label>>>& splitCells,
+                           std::vector<label>& visibleCells) const;
+
     // Points of each cell (the face points, sorted) and cells of each point.
     std::vector<std::vector<label>> cellPoints() const;
     std::vector<std::vector<label>> pointCells() const;
@@ -85,12 +101,12 @@ private:
         std::size_t operator()(const Key& k) const;
     };
     struct Split {
-        label parent = -1;                 // -1: a level-0 cell
-        std::array<label, 8> anchors{};    // the split cell's anchors
-        std::array<label, 8> children{};   // split entries of the children
-        bool split = false;                // children exist
+        label parent = -1;                // -1: a level-0 cell
+        std::array<label, 8> anchors{};   // the split cell's anchors
+        std::array<label, 8> children{};  // split entries of the children
+        bool split = false;               // children exist
         label level = 0;
-        label centre = -1;                 // the cell-centre point (split)
+        label centre = -1;  // the cell-centre point (split)
     };
 
     static std::uint64_t edgeKey(label a, label b);
@@ -103,6 +119,8 @@ private:
     std::vector<Key> buildMesh();
     // Removes unused points and renumbers everything.
     void compactPoints();
+    // Renumbers the points (newIndex[old], -1: removed) in every lookup.
+    void remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> points, std::vector<label> levels);
 
     PolyMesh mesh_;
     std::vector<std::array<label, 8>> anchors_;  // per cell
@@ -113,11 +131,12 @@ private:
     std::vector<label> freeSplits_;
     std::unordered_map<std::uint64_t, label> edgeMid_;
     std::unordered_map<Key, label, KeyHash> faceMid_;
-    std::unordered_map<Key, Key, KeyHash> faceParent_;               // sub-face -> split face
+    std::unordered_map<Key, Key, KeyHash> faceParent_;                   // sub-face -> split face
     std::unordered_map<Key, std::array<Key, 4>, KeyHash> faceChildren_;  // split face -> sub-faces
-    std::unordered_map<Key, label, KeyHash> boundaryPatch_;         // boundary hex faces
-    std::unordered_map<Key, label, KeyHash> meshFace_;              // current mesh face of a key
+    std::unordered_map<Key, label, KeyHash> boundaryPatch_;              // boundary hex faces
+    std::unordered_map<Key, label, KeyHash> meshFace_;                   // current mesh face of a key
     std::vector<std::string> patchNames_;
+    scalar level0Edge_ = 0;
 };
 
 }  // namespace vela

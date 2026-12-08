@@ -95,6 +95,8 @@ private:
 // What a solver rebuilt on a refined mesh takes over from the solver it
 // replaces (IncompressibleSolver::takeResumeState / resume).
 struct ResumeState {
+    ResumeState();
+    ~ResumeState();  // the function-object types are complete there
     std::unique_ptr<RunTime> time;
     std::shared_ptr<MeshRefinement> refinement;
     std::shared_ptr<const io::CaseOverlay> overlay;
@@ -103,6 +105,11 @@ struct ResumeState {
     bool unreadScanned = false;
     double setupSeconds = 0, writeSeconds = 0, cpu0 = 0;
     std::chrono::steady_clock::time_point start, loopStart, lastMark;
+    // The function objects carried over (released from the old mesh), with
+    // their fields mapped to the new one.
+    std::unique_ptr<functionObjects::Host> foHost;
+    std::unique_ptr<functionObjects::FunctionObjectList> functionObjects;
+    std::vector<io::FieldData> foFields;
 };
 
 // Options of the pressure corrector shared by SIMPLE and PIMPLE.
@@ -265,6 +272,11 @@ public:
     // last one, as OpenFOAM's Time::run().
     void startFunctionObjects();
     void executeFunctionObjects();
+    // Adaptive refinement: hands the function objects (released from this
+    // mesh, their fields mapped by `map`) to the rebuilt solver, which
+    // takes them over on its mesh.
+    void carryFunctionObjects(ResumeState& st, const std::function<void(io::FieldData&)>& map);
+    void adoptFunctionObjects(ResumeState& st);
     void endFunctionObjects();
     // After executeFunctionObjects(): true when a function object ended the
     // run (runTimeControl, abort). `done`: the fields were written as the
