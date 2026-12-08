@@ -1630,7 +1630,9 @@ done
 # and area, volFieldValue keeps the header of the starting mesh, and the
 # averages are mapped like the solver's fields. The two codes number new
 # cells differently, so the fields are compared matched by position.
-c="$WORK/cavityRefineFO"
+refineFOCase() {  # name "functions" "compared fields"
+local fields=$3
+local c="$WORK/$1" v x
 newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
 sed -i 's/(20 20 1)/(8 8 8)/; s/empty/wall/; s/ 0\.1)/ 1)/' "$c/system/blockMeshDict"
 fd -entry application -set pimpleFoam "$c/system/controlDict"
@@ -1661,7 +1663,31 @@ refineInterval 1; field p; lowerRefineLevel 0.02; upperRefineLevel 10; unrefineL
 nBufferLayers 1; maxRefinement 2; maxCells 200000; correctFluxes ((phi none)); dumpLevel true;
 EOF2
 (cd "$c" && blockMesh > log.blockMesh 2>&1)
-setFunctions "$c" '
+setFunctions "$c" "$2"
+v="${c}_vela"
+rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "$1: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== $1 (adaptive refinement, vela -strict as pimpleFoam)"
+python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
+for x in "$v" "${v}_control"; do
+    "$BUILD/vela" -strict -case "$x" > "$x/log.vela" 2>&1 || { echo "  vela failed in $x"; tail "$x/log.vela"; fail=1; }
+done
+refinedOk() {  # vela-case
+    local t
+    python3 "$HERE/compare_postprocessing.py" "$1" "$c" 1e-8 &&
+        for t in 0.02 0.1; do
+            python3 "$HERE/../solvers/compare_refined.py" "$1" "$t" "$c" "$t" 1e-9 \
+                $fields || return 1
+        done
+}
+refinedOk "$v" || fail=1
+if refinedOk "${v}_control" > "${v}_control/compare.txt" 2>&1; then
+    echo "  must-fail control: PASSED the comparison"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
+fi
+}
+refineFOCase cavityRefineFO '
     forces { type forces; libs ("libforces.so"); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0.05); }
     coeffs { type forceCoeffs; libs ("libforces.so"); patches (movingWall fixedWalls); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0.05); liftDir (0 1 0); dragDir (1 0 0); magUInf 1; lRef 0.1; Aref 0.01; }
     minMaxU { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (U); location false; }
@@ -1675,28 +1701,26 @@ setFunctions "$c" '
     Q { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
     probes { type probes; libs ("libsampling.so"); fields (p U UMean); probeLocations ((0.0503 0.0913 0.0511) (0.0217 0.0231 0.0492) (0.0961 0.0968 0.0507)); }
     minMax { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (p Co); location true; }
-    wss { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
-v="${c}_vela"
-rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
-(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityRefineFO: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
-echo "== cavityRefineFO (adaptive refinement, vela -strict as pimpleFoam)"
-python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
-for x in "$v" "${v}_control"; do
-    "$BUILD/vela" -strict -case "$x" > "$x/log.vela" 2>&1 || { echo "  vela failed in $x"; tail "$x/log.vela"; fail=1; }
-done
-refinedOk() {  # vela-case
-    python3 "$HERE/compare_postprocessing.py" "$1" "$c" 1e-8 &&
-        for t in 0.02 0.1; do
-            python3 "$HERE/../solvers/compare_refined.py" "$1" "$t" "$c" "$t" 1e-9 \
-                U p UMean UPrime2Mean pMean pPrime2Mean vorticity Q Co || return 1
-        done
-}
-refinedOk "$v" || fail=1
-if refinedOk "${v}_control" > "${v}_control/compare.txt" 2>&1; then
-    echo "  must-fail control: PASSED the comparison"; fail=1
-else
-    echo "  must-fail control: detected (as required)"
-fi
+    wss { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }' "U p UMean UPrime2Mean pMean pPrime2Mean vorticity Q Co"
+# The field function objects that are made again on each refined mesh
+# (v1912's flux function object names its result interpolate(U)).
+refineFOCase cavityRefineFO2 '
+    magU { type mag; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    compU { type components; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    gradp { type grad; libs ("libfieldFunctionObjects.so"); field p; writeControl writeTime; }
+    Pe { type PecletNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    zg { type zeroGradient; libs ("libfieldFunctionObjects.so"); fields (p U); writeControl writeTime; }
+    si { type surfaceInterpolate; libs ("libfieldFunctionObjects.so"); fields ((p pf) (U Uf2)); writeControl writeTime; }
+    fl { type flux; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
+    ext { type fieldExtents; libs ("libfieldFunctionObjects.so"); fields (p U); threshold 0.5; }
+    hist { type histogram; libs ("libfieldFunctionObjects.so"); field p; nBins 6; setFormat raw; }
+    wd { type writeDictionary; libs ("libutilityFunctionObjects.so"); dictNames (fvSolution); }
+    sets1 { type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cell; setFormat raw; fields (p U);
+        sets ( lineU { type uniform; axis distance; start (0.0113 0.0117 0.0521); end (0.0871 0.0913 0.0477); nPoints 9; }
+               lineF { type face; axis xyz; start (0.0503 0.001 0.0511); end (0.0503 0.099 0.0511); }
+               lineM { type midPoint; axis y; start (0.0731 0.001 0.0287); end (0.0731 0.099 0.0287); }
+               cloud1 { type cloud; axis xyz; points ((0.0213 0.0891 0.0517) (0.0791 0.0211 0.0333)); } ); }' \
+    "U p mag(U) Ux Uy Uz grad(p) zeroGradient(p) zeroGradient(U) pf Uf2 interpolate(U) Pe"
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

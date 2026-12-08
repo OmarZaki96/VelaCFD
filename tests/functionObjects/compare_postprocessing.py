@@ -44,6 +44,19 @@ def headers_match(hv, hr, rtol):
     return True
 
 def parse_row(line):
+    if "\t" not in line and line.strip():
+        # Space-separated rows (fieldExtents): the time, then values and
+        # vectors.
+        time, _, rest = line.strip().partition(" ")
+        items = []
+        for p in re.split(r"[\s()]+", rest):
+            if not p:
+                continue
+            try:
+                items.append(("num", float(p)))
+            except ValueError:
+                items.append(("word", p))
+        return time, items
     parts = line.rstrip("\n").split("\t")
     time = parts[0].strip()
     items = []  # ("num", value) or ("word", text)

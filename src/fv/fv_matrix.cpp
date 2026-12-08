@@ -562,14 +562,25 @@ void FvMatrix<T>::setReference(label celli, scalar value) {
     // source[c] += diag[c]*value; diag[c] += diag[c], in one kernel (no
     // host round trip). The product is rounded on its own, as the host
     // computation this replaces.
+    // OpenFOAM's diagonal here excludes the coupled patches' internal
+    // coefficients (added at the solve), which this matrix holds in its
+    // diagonal: take them out again (minus the interface entries of the
+    // row, whose weights sum to one). With a symmetric matrix the solution
+    // does not depend on it; with non-conforming cyclicAMI faces the
+    // level of p does.
     scalar* d = A_.diag().data() + celli;
     T* s = source_.data() + celli;
     const scalar v = value;
+    const linalg::LduMatrixView A = A_.view();
     parallel_for(
         1, VELA_LAMBDA(label) {
-            const scalar dc = *d;
+            scalar dc = *d;
+            const scalar full = dc;
+            for (label k = A.addr.rowOffsets[celli]; k < A.addr.rowOffsets[celli + 1]; ++k) {
+                if (A.addr.isInterfaceEntry(A.addr.rowEntries[k])) dc += A.rowCoeff(k);
+            }
             *s += FieldTraits<T>::uniform(mulRn(dc, v));
-            *d = dc + dc;
+            *d = full + dc;
         });
 }
 

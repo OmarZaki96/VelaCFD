@@ -61,7 +61,7 @@ newCase() {  # src dst
 cases=()
 # Per-case overrides (defaults: max difference 1e-6 of the reference, and a
 # must-fail control with nu x 1.001).
-declare -A tolerance=() controlNu=() velaEnv=() refined=()
+declare -A tolerance=() controlNu=() velaEnv=() refined=() zoneCheck=()
 
 # Lid-driven cavity as a pimpleFoam case (PISO: 1 outer, 2 correctors).
 c="$WORK/cavity"
@@ -2302,6 +2302,279 @@ rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
 restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[rigidBodyRestart]=1e-9
 
+# Adaptive refinement of meshes with prism cells: a pipe (radius 0.01,
+# length 0.1) as a 5-degree wedge, whose cells at the axis are prisms.
+# v1912 never refines non-hex cells (it logs them and writes the cellSet
+# protectedCells), and drops a refinement that 2:1 consistency would extend
+# into one; Vela does the same. wedgeRefine: front and back are wedge
+# patches (v1912 refines wedge meshes in 3-D too), steady inlet, 3 steps.
+# prismRefine: the same slice with walls instead of the wedge and axis
+# patches and a pulsing inlet, so that cells are refined and unrefined
+# (zeroGradient faces of merged cells keep their mapped values, while
+# their snGrad stays zero).
+pipeRefine() {  # name side-type axis-type U-side p-side endTime writeInterval "inlet U" "outlet p" lower unrefine
+    local c="$WORK/$1"
+    rm -rf "$c"
+    mkdir -p "$c/system" "$c/constant" "$c/0"
+    cat > "$c/system/blockMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices
+(
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822 -0.0004361939) (0 0.0099904822 -0.0004361939)
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822  0.0004361939) (0 0.0099904822  0.0004361939)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (40 12 1) simpleGrading (1 0.5 1) );
+edges ();
+boundary
+(
+    inlet  { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    wall   { type wall;  faces ((3 7 6 2)); }
+    front  { type $2; faces ((0 3 2 1)); }
+    back   { type $2; faces ((4 5 6 7)); }
+    axis   { type $3; faces ((0 1 5 4)); }
+);
+EOF2
+    cat > "$c/system/controlDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime $6; deltaT 0.002;
+writeControl timeStep; writeInterval $7; writeFormat ascii; writePrecision 16;
+timeFormat general; timePrecision 6; runTimeModifiable true;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "p|pFinal|pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U|UFinal" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF2
+    cat > "$c/constant/transportProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+transportModel Newtonian;
+nu 0.0001;
+EOF2
+    cat > "$c/constant/turbulenceProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }
+simulationType laminar;
+EOF2
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1; field p; lowerRefineLevel ${10}; upperRefineLevel 10; unrefineLevel ${11};
+nBufferLayers 1; maxRefinement 2; maxCells 200000; correctFluxes ((phi none)); dumpLevel true;
+EOF2
+    cat > "$c/0/U" <<EOF2
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0.1 0 0);
+boundaryField
+{
+    inlet  { $8 }
+    outlet { type zeroGradient; }
+    wall   { type noSlip; }
+    front  { $4 }
+    back   { $4 }
+    axis   { type ${3/wall/noSlip}; }
+}
+EOF2
+    cat > "$c/0/p" <<EOF2
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    inlet  { type zeroGradient; }
+    outlet { $9 }
+    wall   { type zeroGradient; }
+    front  { $5 }
+    back   { $5 }
+    axis   { type ${3/wall/zeroGradient}; }
+}
+EOF2
+    cases+=("$1 pimpleFoam velaPimple $6 U p phi Uf cellLevel")
+    tolerance[$1]=1e-10
+    refined[$1]=1
+}
+pipeRefine wedgeRefine wedge empty "type wedge;" "type wedge;" 0.006 1 \
+    "type fixedValue; value uniform (0.1 0 0);" "type fixedMean; meanValue constant 0; value uniform 0;" 0.1 0.05
+pipeRefine prismRefine wall wall "type noSlip;" "type zeroGradient;" 0.04 5 \
+    "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
+    "type fixedValue; value uniform 0;" 0.5 0.4
+# prismRefineZones: prismRefine to the first unrefinement, with faceZones
+# (an oriented one across the pipe, the outlet faces, and a copy of the
+# first, which v1912 empties: a face keeps only its first zone) and a
+# pointZone. Split faces keep their zone and flip, merged faces take their
+# parts' zone, new points are in no zone (compare_zones.py).
+pipeRefine prismRefineZones wall wall "type noSlip;" "type zeroGradient;" 0.02 5 \
+    "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
+    "type fixedValue; value uniform 0;" 0.5 0.4
+cat > "$WORK/prismRefineZones/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name c; type cellSet; action new; source boxToCell; box (-1 -1 -1) (0.0975 1 1); }
+    { name f; type faceSet; action new; source boxToFace; box (0.0974 -1 -1) (0.0976 1 1); }
+    { name fz; type faceZoneSet; action new; source setsToFaceZone; faceSet f; cellSet c; }
+    { name f2; type faceSet; action new; source patchToFace; patch outlet; }
+    { name fz2; type faceZoneSet; action new; source setToFaceZone; faceSet f2; }
+    { name fz3; type faceZoneSet; action new; source setToFaceZone; faceSet f; }
+    { name p; type pointSet; action new; source boxToPoint; box (0.096 -1 -1) (1 1 1); }
+    { name pz; type pointZoneSet; action new; source setToPointZone; set p; }
+);
+EOF2
+(cd "$WORK/prismRefineZones" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1) ||
+    { echo "prismRefineZones: blockMesh/topoSet failed"; exit 1; }
+rm -rf "$WORK/prismRefineZones/constant/polyMesh/sets"
+zoneCheck[prismRefineZones]="0.01 0.02"
+# cyclicRefine, cyclicRefine3D: a channel periodic in x (translational
+# cyclic), driven by a moving top wall, with a disturbance from setFields.
+# A split cyclic face splits its partner face too (the partner cell keeps
+# its level), 2:1 consistency and the buffer layers reach across the
+# coupling, as in v1912. 2-D (10 x 10 x 1, empty) with cells refined and
+# unrefined on both sides; 3-D (8 x 8 x 4, walls front and back), 15 steps.
+cyclicRefine() {  # name "cells" depth z-type U-z p-z "box" endTime lower unrefine
+    local c="$WORK/$1"
+    rm -rf "$c"
+    cp -r "$WORK/prismRefine" "$c"
+    rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+    cat > "$c/system/blockMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0 0 0) (1 0 0) (1 1 0) (0 1 0) (0 0 $3) (1 0 $3) (1 1 $3) (0 1 $3) );
+blocks ( hex (0 1 2 3 4 5 6 7) ($2) simpleGrading (1 1 1) );
+boundary
+(
+    left  { type cyclic; neighbourPatch right; faces ((0 4 7 3)); }
+    right { type cyclic; neighbourPatch left;  faces ((2 6 5 1)); }
+    top   { type wall; faces ((3 7 6 2)); }
+    bottom { type wall; faces ((1 5 4 0)); }
+    frontAndBack { type $4; faces ((0 3 2 1) (4 5 6 7)); }
+);
+EOF2
+    cat > "$c/0/U" <<EOF2
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { left { type cyclic; } right { type cyclic; } top { type fixedValue; value uniform (1 0 0); } bottom { type noSlip; } frontAndBack { type $5; } }
+EOF2
+    cat > "$c/0/p" <<EOF2
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField { left { type cyclic; } right { type cyclic; } top { type zeroGradient; } bottom { type zeroGradient; } frontAndBack { type $6; } }
+EOF2
+    cat > "$c/system/setFieldsDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volVectorFieldValue U (0 0 0) );
+regions ( boxToCell { box $7; fieldValues ( volVectorFieldValue U (0.3 0.5 0) ); } );
+EOF2
+    fd -entry endTime -set "$8" "$c/system/controlDict"
+    fd -entry PIMPLE/pRefCell -set 0 "$c/system/fvSolution"
+    fd -entry PIMPLE/pRefValue -set 0 "$c/system/fvSolution"
+    fd -entry lowerRefineLevel -set "$9" "$c/constant/dynamicMeshDict"
+    fd -entry unrefineLevel -set "${10}" "$c/constant/dynamicMeshDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1) ||
+        { echo "$1: blockMesh/setFields failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple $8 U p phi Uf cellLevel")
+    tolerance[$1]=1e-10
+    refined[$1]=1
+}
+cyclicRefine cyclicRefine "10 10 1" 0.1 empty empty empty "(0.03 0.03 -1) (0.06 0.07 1)" 0.01 0.05 0.02
+cyclicRefine cyclicRefine3D "8 8 4" 0.5 wall noSlip zeroGradient "(0 0.03 0.01) (0.03 0.07 0.04)" 0.03 0.02 0.01
+# cyclicRefineRotational: a 90-degree annular sector whose sides are a
+# rotational cyclic pair (the moving outer wall drives a swirl; a blob of
+# fluid next to one side starts the refinement), with cyclicRefine3D's
+# controls. Partner points are matched through the rotation.
+c=$WORK/cyclicRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefine3D" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+cat > "$c/system/blockMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 0.1;
+vertices ( (0.5 0 0) (1 0 0) (0 1 0) (0 0.5 0) (0.5 0 0.3) (1 0 0.3) (0 1 0.3) (0 0.5 0.3) );
+blocks ( hex (0 1 2 3 4 5 6 7) (6 8 3) simpleGrading (1 1 1) );
+edges ( arc 1 2 (0.7071067811865476 0.7071067811865476 0) arc 0 3 (0.3535533905932738 0.3535533905932738 0)
+        arc 5 6 (0.7071067811865476 0.7071067811865476 0.3) arc 4 7 (0.3535533905932738 0.3535533905932738 0.3) );
+boundary
+(
+    side0  { type cyclic; neighbourPatch side90; transform rotational; rotationAxis (0 0 1); rotationCentre (0 0 0); faces ((0 4 5 1)); }
+    side90 { type cyclic; neighbourPatch side0;  transform rotational; rotationAxis (0 0 1); rotationCentre (0 0 0); faces ((3 2 6 7)); }
+    inner { type wall; faces ((0 3 7 4)); }
+    outer { type wall; faces ((1 5 6 2)); }
+    frontAndBack { type wall; faces ((0 1 2 3) (4 7 6 5)); }
+);
+EOF2
+cat > "$c/0/U" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0 0 0);
+boundaryField { side0 { type cyclic; } side90 { type cyclic; } inner { type noSlip; } outer { type fixedValue; value uniform (0 0 0.2); } frontAndBack { type noSlip; } }
+EOF2
+cat > "$c/0/p" <<'EOF2'
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField { side0 { type cyclic; } side90 { type cyclic; } inner { type zeroGradient; } outer { type zeroGradient; } frontAndBack { type zeroGradient; } }
+EOF2
+cat > "$c/system/setFieldsDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object setFieldsDict; }
+defaultFieldValues ( volVectorFieldValue U (0 0 0) );
+regions ( boxToCell { box (0.06 0 0.005) (0.09 0.02 0.02); fieldValues ( volVectorFieldValue U (-0.2 0.5 0.1) ); } );
+EOF2
+(cd "$c" && blockMesh > log.blockMesh 2>&1 && setFields > log.setFields 2>&1) ||
+    { echo "cyclicRefineRotational: blockMesh/setFields failed"; exit 1; }
+cases+=("cyclicRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicRefineRotational]=1e-10
+refined[cyclicRefineRotational]=1
+# cyclicAMIRefineRotational: the same sector with cyclicAMI sides. v1912
+# does not couple the refinement across an AMI (each side is refined on its
+# own, so the faces stop matching and the weights are rebuilt on each
+# mesh). In this closed domain the level of p depends on the reference
+# cell's diagonal, which excludes the coupled coefficients (as OpenFOAM's
+# setReference), because the AMI matrix is not symmetric once the faces
+# stop matching.
+c=$WORK/cyclicAMIRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefineRotational" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+sed -i 's/type cyclic;/type cyclicAMI;/g' "$c/system/blockMeshDict"
+sed -i -E 's/type( +)cyclic;/type cyclicAMI;/g' "$c/0/U" "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cyclicAMIRefineRotational: blockMesh failed"; exit 1; }
+cases+=("cyclicAMIRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicAMIRefineRotational]=1e-10
+refined[cyclicAMIRefineRotational]=1
+# cyclicSlipRefineRotational: the sector with cyclicSlip sides (a cyclic
+# for the fields and for the refinement).
+c=$WORK/cyclicSlipRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefineRotational" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+sed -i 's/type cyclic;/type cyclicSlip;/g' "$c/system/blockMeshDict"
+sed -i -E 's/type( +)cyclic;/type cyclicSlip;/g' "$c/0/U" "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cyclicSlipRefineRotational: blockMesh failed"; exit 1; }
+cases+=("cyclicSlipRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicSlipRefineRotational]=1e-10
+refined[cyclicSlipRefineRotational]=1
+# Restarts from the refined cyclic mesh written at the middle time, by
+# OpenFOAM and by VelaCFD.
+amrRestart cyclicRefine3DRestart cyclicRefine3D 0.01 0.03
+amrRestart cyclicRefine3DFromVela cyclicRefine3D 0.01 0.03 vela
+amrRestart cyclicRefineRotationalRestart cyclicRefineRotational 0.01 0.03
+amrRestart cyclicRefineRotationalFromVela cyclicRefineRotational 0.01 0.03 vela
+amrRestart cyclicAMIRefineRotationalRestart cyclicAMIRefineRotational 0.01 0.03
+amrRestart cyclicAMIRefineRotationalFromVela cyclicAMIRefineRotational 0.01 0.03 vela
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file (environment: $runEnv)
@@ -2337,6 +2610,10 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
+    if [ -n "${zoneCheck[$name]:-}" ]; then
+        # shellcheck disable=SC2086
+        python3 "$HERE/compare_zones.py" "$v" "$c" ${zoneCheck[$name]} || fail=1
+    fi
     if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
         python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
     fi

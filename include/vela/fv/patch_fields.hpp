@@ -107,6 +107,9 @@ public:
     virtual bool initialValueFromFile() const { return false; }
     // Called once the file's "value" has been copied into the boundary.
     virtual void valueLoadedFromFile() const {}
+    // Called when the face values were mapped onto a changed mesh
+    // (adaptive refinement) rather than evaluated.
+    virtual void valueMapped() const {}
     // True if updateCoeffs() sets the face values themselves, as
     // OpenFOAM's fixedValue-derived conditions do (operator==): the field
     // then evaluates this patch right after the update, so explicit terms
@@ -220,6 +223,13 @@ public:
     // is not known until the first update.
     bool initialValueFromFile() const override { return kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet; }
     void valueLoadedFromFile() const override { fromFile_ = initialValueFromFile(); }
+    // OpenFOAM keeps mapped face values until the next evaluation, but the
+    // snGrad of a gradient or mixed condition still comes from its
+    // coefficients: a merged face's mapped zeroGradient value (mean of its
+    // parts) is not the merged cell's value. Only the plain class.
+    void valueMapped() const override {
+        mapped_ = kind_ != Kind::fixedValue && kind_ != Kind::calculated && typeid(*this) == typeid(MixedPatchField<T>);
+    }
     void updateCoeffs(const PatchUpdateArgs& args) override;
     void evaluate(const T* internal, T* boundary) const override;
     void valueInternalCoeffs(T* out) const override;
@@ -239,6 +249,7 @@ public:
     // at the first step is not its gradient).
     bool snGradFromValue() const override {
         if (fluxSeen_ && (fromFile_ || coeffsSinceEval_)) return false;
+        if (mapped_) return false;
         // overset (zeroGradient): snGrad is zero even while the face value
         // is stale (interpolated cells updated after the last evaluation).
         if (kind_ == Kind::zeroGradient && type() == "overset") return false;
@@ -250,7 +261,7 @@ public:
     bool batchableEvaluate() const override { return typeid(*this) == typeid(MixedPatchField<T>); }
     MixedEval<T> evalParams() const;
     // The batched evaluation (VolField::correctBoundaryConditions) ran.
-    void markEvaluated() const { fromFile_ = coeffsSinceEval_ = false; }
+    void markEvaluated() const { fromFile_ = coeffsSinceEval_ = mapped_ = false; }
 
     // Device arrays of the patch parameters (size = patch size).
     Array<T>& refValue() { return (materialise(), refValue_); }
@@ -278,6 +289,8 @@ private:
     // coefficients) differs from (value - cell)*deltaCoeffs, e.g. at a face
     // whose flux just turned to backflow (gradient of U in the stress term).
     mutable bool coeffsSinceEval_ = false;
+    // Face values mapped onto a changed mesh, not evaluated since.
+    mutable bool mapped_ = false;
     bool fluxSeen_ = false;  // updated with a flux at least once
     std::string typeName_;
     std::string phiName_ = "phi";
