@@ -80,6 +80,13 @@ public:
         // Continuity error ddt(alpha, rho) + div(alphaRhoPhi) per cell, and
         // the substantive derivative of U (virtual mass).
         Array<scalar> contErr;
+        // -(fvOptions(alpha, rho) & rho): the option mass sources of the
+        // phase (empty when no option applies to thermo:rho.<phase>).
+        Array<scalar> contErrSrc;
+        // ddt(alpha, rho) + div(alphaRhoPhi) alone, kept when contErrSrc is
+        // set (the pressure equation's compressibility part uses the flow
+        // part only).
+        Array<scalar> contErrFlow;
         // reactingMultiphaseEulerFoam: the dilatation rate divU from the
         // last pressure equation (none before the first).
         Array<scalar> divU;
@@ -286,6 +293,12 @@ public:
     void iateSource(int i, Array<scalar>& R) const;
     // contErrs.H.
     void continuityErrors(int i);
+    // (fvOptions(alpha, rho) & rho) of phase i, the option mass source per
+    // unit volume; false (m untouched) when no active option applies.
+    bool phaseOptionMass(int i, Array<scalar>& m);
+    // pEqnComp_i -= (fvOptions(alpha_i, rho_i) & rho_i)/rho_i, into the
+    // source s of the compressibility part.
+    void addOptionMassToPressure(int i, Array<scalar>& s);
     // UEqns.H for one phase (stored in UEqn_[i]).
     // Multiphase mode: vmOther = sum Vm DDtU_other and vmMrfOther = sum Vm
     // (Omega x U_other) over the pairs (otherwise the other phase's DDtU).

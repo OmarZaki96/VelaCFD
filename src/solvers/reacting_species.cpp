@@ -108,6 +108,7 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                     });
             }
             if (interfaceComposition_) addCompositionTransfer(i, k, M);
+            if (!fvOptions_->empty()) addPhaseSources(*fvOptions_, M, yn);
             const double relax = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
             if (relax > 0) M.relax(static_cast<scalar>(relax));
             logSolve(M.solve(linearSolver("Yi")));

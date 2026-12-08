@@ -31,6 +31,10 @@
 #   steamInjectionFace      the same with faceMomentum yes (face momentum
 #                           equations, face drag and virtual mass), as the
 #                           tutorial runs
+#   steamInjectionSource, steamInjectionSourceFace
+#                           those two with the tutorial's injection
+#                           (fvOptions mass, energy and momentum sources of
+#                           the steam) from time 0
 #   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
 #   bubbleColumnDispersionSwappedFace
 #                           those cases with faceMomentum yes
@@ -357,6 +361,30 @@ cases+=("steamInjectionFace 0.03")
 base[steamInjectionFace]=${base[steamInjection]}
 extra[steamInjectionFace]=${extra[steamInjection]}
 ctrl[steamInjectionFace]=${ctrl[steamInjection]}
+
+# The tutorial's injection (fvOptions: semi-implicit mass, energy and the
+# commented-out momentum source of the steam), started at 0 instead of 1 s,
+# with faceMomentum no and yes.
+for n in steamInjectionSource steamInjectionSourceFace; do
+    c2="$WORK/$n"
+    rm -rf "$c2"
+    if [ "$n" = steamInjectionSource ]; then cp -r "$c" "$c2"; else cp -r "$WORK/steamInjectionFace" "$c2"; fi
+    cp "$TUT/multiphase/$APP/laminar/steamInjection/constant/fvOptions" "$c2/constant/"
+    chmod u+w "$c2/constant/fvOptions"
+    python3 - "$c2/constant/fvOptions" <<'EOP'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+t = s.replace("timeStart       1;", "timeStart       0;")
+t = t.replace("/*\n    momentumSource1", "    momentumSource1").replace("    }\n*/\n", "    }\n")
+assert t.count("timeStart       0;") == 1 and "/*" not in t.split("options", 1)[1], p
+open(p, "w").write(t)
+EOP
+    cases+=("$n 0.03")
+    base[$n]=${base[steamInjection]}
+    extra[$n]=${extra[steamInjection]}
+    ctrl[$n]=${ctrl[steamInjection]}
+done
 
 # Multi-component gas and interface-composition phase change, on the
 # bubbleColumnEvaporating tutorial (gas: air and H2O, janaf/sutherland;

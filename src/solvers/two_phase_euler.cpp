@@ -39,23 +39,6 @@ namespace {
 
 using namespace euler;  // NOLINT(google-build-using-namespace)
 
-// fvOptions(alpha, rho, psi) of a phase field (the options name the field
-// with its phase, e.g. U.air, e.air, thermo:rho.air): adds the sources of
-// the active options applied to `field`; true if any.
-template <class T>
-bool addPhaseSources(const fv::FvOptions& opts, fv::FvMatrix<T>& eqn, const std::string& field) {
-    bool any = false;
-    for (const auto& o : opts.options()) {
-        if (!o->isActive()) continue;
-        const label fi = o->applyToField(field);
-        if (fi < 0) continue;
-        o->applied()[static_cast<std::size_t>(fi)] = true;
-        o->addSup(eqn, fi);
-        any = true;
-    }
-    return any;
-}
-
 // Value of a plain or dimensioned scalar entry.
 struct NamedDict {
     std::string name;
@@ -192,9 +175,6 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
         if (!mrf_->empty() && !multiphaseSystem_)
             io::refuse("reactingTwoPhaseEulerFoamMRF",
                        "MRF zones in reactingTwoPhaseEulerFoam cases are not implemented yet");
-        if (!fvOptions_->empty())
-            io::refuse("reactingTwoPhaseEulerFoamFvOptions",
-                       "fvOptions in reactingTwoPhaseEulerFoam cases are not implemented yet");
     }
     const auto names = pp.get<std::vector<std::string>>("phases");
     if (multiphaseSystem_) {
@@ -3072,16 +3052,47 @@ void TwoPhaseEulerSolver::continuityErrors(int i) {
     const scalar* d = div.internal().data();
     parallel_for(nc, VELA_LAMBDA(label c) { o[c] = rDt * (a[c] * r[c] - a0[c] * r0[c]) + d[c]; });
     // - (fvOptions(alpha, rho) & rho): the mass sources of the phase.
-    if (!fvOptions_->empty()) {
-        fv::volScalarField& rho = const_cast<fv::volScalarField&>(*ph.thermo->rhoField());
-        fv::fvScalarMatrix M(rho);
-        if (addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) {
-            const fv::FvView v = ctx_->view();
-            const scalar* D = M.ldu().diag().data();
-            const scalar* S = M.source().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { o[c] -= (S[c] - D[c] * r[c]) / v.m.V[c]; });
-        }
+    ph.contErrSrc = Array<scalar>();
+    ph.contErrFlow = Array<scalar>();
+    Array<scalar> m;
+    if (phaseOptionMass(i, m)) {
+        ph.contErrFlow = ph.contErr.clone();
+        const scalar* mm = m.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { o[c] = o[c] + (-mm[c]); });
+        ph.contErrSrc = Array<scalar>(nc);
+        scalar* cs = ph.contErrSrc.data();
+        parallel_for(nc, VELA_LAMBDA(label c) { cs[c] = -mm[c]; });
     }
+}
+
+bool TwoPhaseEulerSolver::phaseOptionMass(int i, Array<scalar>& m) {
+    if (fvOptions_->empty()) return false;
+    Phase& ph = phases_[static_cast<std::size_t>(i)];
+    fv::volScalarField& rho = const_cast<fv::volScalarField&>(*ph.thermo->rhoField());
+    fv::fvScalarMatrix M(rho);
+    if (!addPhaseSources(*fvOptions_, M, "thermo:rho." + ph.name)) return false;
+    // OpenFOAM's (M & rho) of the option matrix (its sources on the
+    // left-hand side; Vela's options add theirs to the right-hand side).
+    const label nc = ctx_->nCells();
+    m = Array<scalar>(nc);
+    const fv::FvView v = ctx_->view();
+    const scalar* D = M.ldu().diag().data();
+    const scalar* S = M.source().data();
+    const scalar* r = rho.internal().data();
+    scalar* o = m.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { o[c] = (S[c] - D[c] * r[c]) / v.m.V[c]; });
+    return true;
+}
+
+void TwoPhaseEulerSolver::addOptionMassToPressure(int i, Array<scalar>& s) {
+    Array<scalar> m;
+    if (!phaseOptionMass(i, m)) return;
+    const label nc = ctx_->nCells();
+    const fv::FvView v = ctx_->view();
+    const scalar* mm = m.data();
+    const scalar* r = phases_[static_cast<std::size_t>(i)].thermo->rhoField()->internal().data();
+    scalar* S = s.data();
+    parallel_for(nc, VELA_LAMBDA(label c) { S[c] += v.m.V[c] * (mm[c] / r[c]); });
 }
 
 void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const Array<scalar>& Vm, bool finalIter,
@@ -3113,11 +3124,20 @@ void TwoPhaseEulerSolver::assembleMomentum(int i, const Array<scalar>& Kd, const
         const scalar* ce = ph.contErr.data();
         if (faceMomentum_) {
             // UfEqn: no ddt, - fvm::Sp(fvc::div(alphaRhoPhi), U) and
-            // fvm::SuSp(-continuityErrorSources, U) (zero: fvOptions are
-            // refused with faceMomentum).
+            // fvm::SuSp(-continuityErrorSources, U).
             const auto dv = fv::fvc::div(*ph.alphaRhoPhi);
             const scalar* d = dv.internal().data();
             parallel_for(nc, VELA_LAMBDA(label c) { D[c] = D[c] - v.m.V[c] * d[c]; });
+            if (!ph.contErrSrc.empty()) {
+                const scalar* cs = ph.contErrSrc.data();
+                const Vec3* u = U.internal().data();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar sp = -cs[c];
+                        D[c] += v.m.V[c] * maxS(sp, scalar(0));
+                        S[c] -= (v.m.V[c] * minS(sp, scalar(0))) * u[c];
+                    });
+            }
         } else if (reacting_) {
             // + fvm::SuSp(-contErr, U)
             const Vec3* u = U.internal().data();
@@ -3561,7 +3581,7 @@ void TwoPhaseEulerSolver::phaseCompressibility(int i, Array<scalar>& diag, Array
     const scalar* a0 = ph.alpha0.data();
     const scalar* r = ph.thermo->rhoField()->internal().data();
     const scalar* ps = ph.thermo->psi().internal().data();
-    const scalar* ce = ph.contErr.data();
+    const scalar* ce = (ph.contErrFlow.empty() ? ph.contErr : ph.contErrFlow).data();
     const scalar* p = p_->internal().data();
     const scalar* p0 = pRghOld_.data();
     const scalar* dap = divAP.internal().data();
@@ -4003,6 +4023,8 @@ void TwoPhaseEulerSolver::correctPressure(const fv::volScalarField& Kd, bool fin
         Array<scalar> d1, s1, d2, s2;
         phaseCompressibility(0, d1, s1);
         phaseCompressibility(1, d2, s2);
+        addOptionMassToPressure(0, s1);
+        addOptionMassToPressure(1, s2);
         if (thermalPhaseChange_) {
             // pEqnComp_i -= dmdt_i/rho_i
             for (int i = 0; i < 2; ++i) {
