@@ -327,8 +327,13 @@ void IncompressibleSolver::createRefinement() {
         // OpenFOAM v1912 does: the empty and wedge patches stay planar, with
         // more faces and cell layers (the prisms on a wedge axis are
         // protected).
-        if (p.type == "processor" || p.type == "cyclicACMI" ||
-            p.type == "processorCyclic")
+        // OpenFOAM v1912 stops with a floating-point exception when it
+        // maps the fluxes of a refined cyclicACMI patch, so there is no
+        // reference to follow.
+        if (p.type == "cyclicACMI")
+            io::refuse("dynamicMesh", "dynamicRefineFvMesh with cyclicACMI patches is not supported "
+                                      "(OpenFOAM v1912 fails mapping their fluxes)");
+        if (p.type == "processor" || p.type == "processorCyclic")
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
     const std::string timeMesh = case_.dataDir() + "/" + startTimeName_ + "/polyMesh";
