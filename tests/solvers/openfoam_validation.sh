@@ -1925,14 +1925,18 @@ EOF2
 cases+=("cavityRefine pimpleFoam velaPimple 0.1 U p phi Uf cellLevel")
 tolerance[cavityRefine]=1e-10
 refined[cavityRefine]=1
-# The same with turbulence: kEpsilon and kOmegaSST with the RAS cavity's
-# wall functions on every wall. After an unrefinement nut is the mapped one
-# (not the model's function of k and epsilon) until the model corrects it.
-for m in kEpsilon kOmegaSST; do
+# The same with turbulence: kEpsilon, realizableKE and kOmegaSST with the RAS
+# cavity's wall functions on every wall. After an unrefinement nut is the
+# mapped one (not the model's function of k and epsilon) until the model
+# corrects it. realizableKE drives k to kMin in some cells, where epsilon/k
+# swamps the residual's normalisation: k then "converges" in one iteration
+# and the result depends on the preconditioner's ordering, so its gate
+# forces 40 iterations (minIter).
+for m in kEpsilon realizableKE kOmegaSST; do
     cs="$WORK/cavityRefine_$m"
     newCase "$c" "$cs"
     ras="$TUT/incompressible/pisoFoam/RAS/cavity/0"
-    if [ $m = kEpsilon ]; then turb="k epsilon nut"; else turb="k omega nut"; fi
+    if [ $m = kOmegaSST ]; then turb="k omega nut"; else turb="k epsilon nut"; fi
     for f in $turb; do
         cp "$ras/$f" "$cs/0/$f"
         wf=$(sed -n '/fixedWalls/,/}/p' "$ras/$f" | grep -E 'type|value' | tr -s ' ' | tr '\n' ' ')
@@ -1942,14 +1946,149 @@ for m in kEpsilon kOmegaSST; do
         $m > "$cs/constant/turbulenceProperties"
     for f in k epsilon omega; do fd -entry "divSchemes/div(phi,$f)" -add "Gauss upwind" "$cs/system/fvSchemes"; done
     fd -entry wallDist -add "{ method meshWave; }" "$cs/system/fvSchemes"
-    fd -entry 'solvers/"(k|epsilon|omega).*"' -add '{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }' \
-        "$cs/system/fvSolution"
+    minIter=""
+    [ $m = realizableKE ] && minIter=" minIter 40;"
+    fd -entry 'solvers/"(k|epsilon|omega).*"' \
+        -add "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0;$minIter }" "$cs/system/fvSolution"
     cases+=("cavityRefine_$m pimpleFoam velaPimple 0.1 U p phi Uf $turb cellLevel")
     tolerance[cavityRefine_$m]=1e-10
     # omega reaches 3e5 at the walls: its round-off is ~5e-10 relative
     [ "$m" = kOmegaSST ] && tolerance[cavityRefine_$m]=1e-9
     refined[cavityRefine_$m]=1
 done
+
+# sixDoFRigidBodyMotion with pimpleFoam: the floatingObject tutorial's mesh
+# (a box cut out of a tank) filled with one fluid (rhoInf 1000 scales the
+# kinematic pressure and viscous stress of the force on the box), the box
+# moving under that force, its weight and its restraints, the mesh points
+# following it within the inner and outer distances. Three cases cover the
+# Newmark (relaxed and damped accelerations, line and axis constraints,
+# moveMeshOuterCorrectors), symplectic and Crank-Nicolson integrators and
+# every restraint; the body state file is compared too.
+bodyCase() {  # name "dynamicMeshDict entries"
+    local c=$WORK/$1
+    rm -rf "$c" && mkdir -p "$c/constant" "$c/system" "$c/0"
+    cp "$TUT/multiphase/interFoam/RAS/floatingObject/system/"{blockMeshDict,topoSetDict} "$c/system/"
+    cat > "$c/system/controlDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam; startFrom startTime; startTime 0; stopAt endTime; endTime 0.05; deltaT 0.005;
+writeControl timeStep; writeInterval 5; writeFormat ascii; writePrecision 16; timeFormat general; timePrecision 6;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "(p|pcorr)(|Final)" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U(|Final)" { solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { correctPhi yes; nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF2
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }\ntransportModel Newtonian;\nnu [0 2 -1 0 0 0 0] 1e-4;\n' \
+        > "$c/constant/transportProperties"
+    printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+        > "$c/constant/turbulenceProperties"
+    printf 'FoamFile { version 2.0; format ascii; class volVectorField; object U; }\ndimensions [0 1 -1 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type noSlip; } atmosphere { type noSlip; } floatingObject { type movingWallVelocity; value uniform (0 0 0); } }\n' \
+        > "$c/0/U"
+    printf 'FoamFile { version 2.0; format ascii; class volScalarField; object p; }\ndimensions [0 2 -2 0 0 0 0]; internalField uniform 0;\nboundaryField { ".*" { type zeroGradient; } }\n' \
+        > "$c/0/p"
+    printf 'FoamFile { version 2.0; format ascii; class pointVectorField; object pointDisplacement; }\ndimensions [0 1 0 0 0 0 0]; internalField uniform (0 0 0);\nboundaryField { stationaryWalls { type fixedValue; value uniform (0 0 0); } atmosphere { type fixedValue; value uniform (0 0 0); } floatingObject { type calculated; value uniform (0 0 0); } }\n' \
+        > "$c/0/pointDisplacement"
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicMotionSolverFvMesh;
+$2
+EOF2
+    (cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        subsetMesh -overwrite c0 -patch floatingObject > log.subsetMesh 2>&1) ||
+        { echo "$c: mesh generation failed"; exit 1; }
+    cases+=("$1 pimpleFoam velaPimple 0.05 U p phi meshPhi Uf pointDisplacement")
+    tolerance[$1]=1e-9
+}
+sixDoFCase() {  # name "solver and constraints" "restraints"
+    bodyCase "$1" "motionSolverLibs (sixDoFRigidBodyMotion);
+motionSolver sixDoFRigidBodyMotion;
+sixDoFRigidBodyMotionCoeffs
+{
+    patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+    centreOfMass (0.5 0.45 0.35); mass 15; momentOfInertia (0.36 0.425 0.1625);
+    velocity (0.1 0 0); angularMomentum (0.01 0.02 0.03); g (0 0 -9.81);
+    rho rhoInf; rhoInf 1000; report on;
+    $2
+    restraints { $3 }
+}"
+}
+spring='spring { sixDoFRigidBodyMotionRestraint linearSpring; anchor (0.5 0.45 0.9); refAttachmentPt (0.5 0.45 0.6); stiffness 500; damping 3; restLength 0.2; }'
+axial='axial { sixDoFRigidBodyMotionRestraint linearAxialAngularSpring; axis (0 0 1); stiffness 7; damping 0.5; referenceOrientation (1 0 0 0 1 0 0 0 1); }'
+damper='damper { sixDoFRigidBodyMotionRestraint linearDamper; coeff 2; }'
+sdamper='sdamper { sixDoFRigidBodyMotionRestraint sphericalAngularDamper; coeff 0.05; }'
+sspring='sspring { sixDoFRigidBodyMotionRestraint sphericalAngularSpring; referenceOrientation (1 0 0 0 1 0 0 0 1); stiffness 0.3; damping 0.01; }'
+sixDoFCase sixDoFNewmark "solver { type Newmark; } accelerationRelaxation 0.7; accelerationDamping 0.9;
+    constraints { fixedLine { sixDoFRigidBodyMotionConstraint line; centreOfRotation (0.5 0.45 0.1); direction (0 0.6 0.8); }
+                  fixedAxis { sixDoFRigidBodyMotionConstraint axis; axis (0 0.6 0.8); } }" "$spring"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/sixDoFNewmark/system/fvSolution"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/sixDoFNewmark/system/fvSolution"
+sixDoFCase sixDoFSymplectic "solver { type symplectic; }" "$spring $axial $damper $sdamper $sspring"
+sixDoFCase sixDoFCrankNicolson "solver { type CrankNicolson; }" "$axial $damper"
+# Restart from the state written at the middle time (uniform/sixDoFRigidBodyMotionState).
+restartGate sixDoFRestart sixDoFSymplectic 0.025 0.05 Uf pointDisplacement
+tolerance[sixDoFRestart]=1e-9
+
+# rigidBodyMotion with pimpleFoam: the same box as a rigid body on a chain
+# of joints (rhoInf, which v1912 reads from the top level of
+# dynamicMeshDict). Newmark: a cuboid on Px, Pz and Rzyx joints with relaxed
+# accelerations, a spring, a linear and a spherical angular damper, and
+# moveMeshOuterCorrectors; symplectic: a general rigid body (inertia
+# tensor, offset centre of mass, rotated initial transform) on Pa, Ra and Rz
+# joints with an axial angular spring; Crank-Nicolson: a sphere on Pxyz and
+# Rxyz joints. The rigidBodyMotionState file is compared too.
+rigidBodyCase() {  # name "solver" "body type and inertia" "transform" "joints" "restraints"
+    bodyCase "$1" "motionSolverLibs (rigidBodyMeshMotion);
+motionSolver rigidBodyMotion;
+rhoInf 1000;
+rigidBodyMotionCoeffs
+{
+    report on; rho rhoInf; g (1 -3 -9.81);
+    $2
+    restraints { $6 }
+    bodies
+    {
+        floatingObject
+        {
+            $3 parent root;
+            transform $4;
+            joint { type composite; joints ( $5 ); }
+            patches (floatingObject); innerDistance 0.05; outerDistance 0.35;
+        }
+    }
+}"
+}
+rbSpring='spring { type linearSpring; body floatingObject; anchor (0.6 0.45 0.9); refAttachmentPt (0.05 0 0.5); stiffness 500; damping 3; restLength 0.2; }'
+rigidBodyCase rigidBodyNewmark "solver { type Newmark; } accelerationRelaxation 0.8;" \
+    "type cuboid; mass 15; L (0.3 0.2 0.5); centreOfMass (0 0 0.25);" "(1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Px; } { type Pz; } { type Rzyx; }" \
+    "$rbSpring ld { type linearDamper; body floatingObject; coeff 20; } sd { type sphericalAngularDamper; body floatingObject; coeff 2; }"
+fd -entry PIMPLE/nOuterCorrectors -set 2 "$WORK/rigidBodyNewmark/system/fvSolution"
+fd -entry PIMPLE/moveMeshOuterCorrectors -set yes "$WORK/rigidBodyNewmark/system/fvSolution"
+rigidBodyCase rigidBodySymplectic "solver { type symplectic; } accelerationRelaxation 0.8;" \
+    "type rigidBody; mass 15; centreOfMass (0.02 -0.01 0.25); inertia (0.36 0.01 -0.02 0.425 0.015 0.1625);" \
+    "(0.936 0.352 0 -0.352 0.936 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Pa; axis (0.6 0 0.8); } { type Ra; axis (0 0.8 0.6); } { type Rz; }" \
+    "$rbSpring ax { type linearAxialAngularSpring; body floatingObject; referenceOrientation (0.936 0.352 0 -0.352 0.936 0 0 0 1); axis (0 0 1); stiffness 7; damping 0.5; }"
+rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
+    "type sphere; mass 15; radius 0.2; centreOfMass (0.03 0.02 0.25);" "(1 0 0 0 1 0 0 0 1) (0.5 0.45 0.1)" \
+    "{ type Pxyz; } { type Rxyz; }" "$rbSpring"
+# Restart from the state written at the middle time (uniform/rigidBodyMotionState).
+restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
+tolerance[rigidBodyRestart]=1e-9
 
 # --- run and compare -----------------------------------------------------------
 fail=0
@@ -1986,6 +2125,9 @@ for entry in "${cases[@]}"; do
     echo "== $name (vela as $ofSolver, t = $t)"
     tol=${tolerance[$name]:-1e-6}
     cmpFields "$v" "$c" "$t" "$tol" $fields || fail=1
+    if [ -f "$c/$t/uniform/sixDoFRigidBodyMotionState" ] || [ -f "$c/$t/uniform/rigidBodyMotionState" ]; then
+        python3 "$HERE/compare_body_state.py" "$v/$t" "$c/$t" "$tol" || fail=1
+    fi
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then

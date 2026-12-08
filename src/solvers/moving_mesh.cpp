@@ -21,11 +21,13 @@
 #include <ostream>
 
 #include "vela/core/exec.hpp"
+#include "vela/functionObjects/function_object.hpp"
 #include "vela/fv/fvc.hpp"
 #include "vela/fv/fvm.hpp"
 #include "vela/io/mesh_io.hpp"
 #include "vela/io/notices.hpp"
 #include "vela/parallel/comm.hpp"
+#include "vela/solvers/body_motion.hpp"
 #include "vela/solvers/case_fields.hpp"
 #include "vela/solvers/incompressible.hpp"
 #include "vela/solvers/laplacian_motion.hpp"
@@ -60,7 +62,7 @@ void IncompressibleSolver::createMeshMotion(double t0) {
         } else if (motion_->solidBody()) {
             movedMesh_->points = motion_->points(t0);
         } else {
-            io::refuse("dynamicMesh", "restarting a Laplacian mesh-motion run needs " + f);
+            io::refuse("dynamicMesh", "restarting a " + motion_->solver() + " mesh-motion run needs " + f);
         }
     }
     polyMesh_ = movedMesh_.get();
@@ -76,10 +78,9 @@ void IncompressibleSolver::setupMeshMotion() {
         if (motion_->multi()) {
             std::string d = motion_->solver() + " (";
             for (const auto& part : motion_->parts()) {
-                partMotions_.push_back(
-                    part->solidBody()
-                        ? nullptr
-                        : LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *part));
+                partMotions_.push_back(part->solidBody() ? nullptr
+                                                         : LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_,
+                                                                                startTimeName_, *part));
                 if (&part != &motion_->parts().front()) d += "; ";
                 d += partMotions_.back() ? partMotions_.back()->description() + " on " +
                                                std::to_string(part->zonePoints().size()) + " points"
@@ -87,7 +88,9 @@ void IncompressibleSolver::setupMeshMotion() {
             }
             log_ << "Mesh motion: " << d << ")\n\n";
         } else {
-            if (!motion_->solidBody()) {
+            if (motion_->bodyMotion()) {
+                // made at the first move (it needs the solver's gravity)
+            } else if (!motion_->solidBody()) {
                 laplacianMotion_ =
                     LaplacianMotion::New(*ctx_, *movedMesh_, meshPoints0_, case_, startTimeName_, *motion_);
             }
@@ -149,13 +152,14 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
         std::vector<Vec3> p = movedMesh_->points;
         for (std::size_t k = 0; k < partMotions_.size(); ++k) {
             const fv::MeshMotion& part = *motion_->parts()[k];
-            const std::vector<Vec3> q =
-                partMotions_[k]
-                    ? partMotions_[k]->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services)
-                    : part.points(time_->value());
+            const std::vector<Vec3> q = partMotions_[k] ? partMotions_[k]->newPoints(*movedMesh_, time_->value(), dt,
+                                                                                     schemes_, finalIter, services)
+                                                        : part.points(time_->value());
             for (const label i : part.zonePoints()) p[static_cast<std::size_t>(i)] = q[static_cast<std::size_t>(i)];
         }
         movedMesh_->points = std::move(p);
+    } else if (motion_->bodyMotion()) {
+        moveBodies(newStep);
     } else if (laplacianMotion_) {
         movedMesh_->points =
             laplacianMotion_->newPoints(*movedMesh_, time_->value(), dt, schemes_, finalIter, services);
@@ -232,6 +236,48 @@ void IncompressibleSolver::moveMesh(bool correctPhi, bool finalIter) {
     }
 }
 
+// sixDoFRigidBodyMotion, rigidBodyMotion: the bodies move under the fluid
+// force and moment on their patches (from the fields at the start of the
+// step), their weight and their restraints; the mesh points follow them.
+void IncompressibleSolver::moveBodies(bool firstIter) {
+    if (!bodyMotion_) {
+        if (decomposedCouplings_) {
+            io::refuse("dynamicMesh", motion_->solver() + " in a decomposed run is not supported yet");
+        }
+        if (compressible_) {
+            io::refuse("dynamicMesh", motion_->solver() + " in the compressible solvers is not supported yet");
+        }
+        bodyMotion_ = BodyMotion::New(motion_->solver(), motion_->topDict(), motion_->coeffs(), *movedMesh_,
+                                      meshPoints0_, case_, startTimeName_, gravityRead_ ? &g_ : nullptr);
+        log_ << "Mesh motion: " << bodyMotion_->description() << "\n\n";
+        std::vector<label> ids;
+        const auto& pl = ctx_->patches();
+        for (const std::string& n : bodyMotion_->patches()) {
+            label id = -1;
+            for (std::size_t i = 0; i < pl.size(); ++i)
+                if (pl[i].name == n) id = static_cast<label>(i);
+            if (id < 0) throw std::runtime_error(motion_->coeffs().path() + "/patches: no patch " + n);
+            ids.push_back(id);
+        }
+        if (bodyMotion_->rhoName() != "rhoInf" && !forceDensityField()) {
+            throw std::runtime_error(motion_->coeffs().path() + "/rho: " + bodyMotion_->rhoName() +
+                                     ": this solver has no density field; set \"rho rhoInf;\" and rhoInf");
+        }
+        bodyForces_ = std::make_unique<functionObjects::PatchForces>(functionObjectHost(), ids, bodyMotion_->rhoName(),
+                                                                     static_cast<scalar>(bodyMotion_->rhoInf()),
+                                                                     forceDensityField());
+    }
+    Vec3 F{}, M{};
+    bodyForces_->compute(bodyMotion_->momentPoint(), F, M);
+    movedMesh_->points = bodyMotion_->newPoints(time_->deltaT(), time_->deltaT0(), F, M, firstIter);
+}
+
+void IncompressibleSolver::writeBodyState() const {
+    if (!bodyMotion_) return;
+    const std::string tn = io::timeName(time_->value(), case_.control());
+    bodyMotion_->writeState(case_.dataDir() + "/" + tn, tn + "/uniform");
+}
+
 void IncompressibleSolver::correctPhiAfterMotion() {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
@@ -306,6 +352,7 @@ void IncompressibleSolver::appendMeshMotionData(std::vector<io::FieldData>& data
         data.push_back(toFieldData(*ctx_, "Uf", Uf_, dimensions(0, 1, -1)));
     if (laplacianMotion_)
         for (auto& d : laplacianMotion_->writeData()) data.push_back(std::move(d));
+    if (bodyMotion_) data.push_back(bodyMotion_->writeData());
     for (const auto& lm : partMotions_)
         if (lm)
             for (auto& d : lm->writeData()) data.push_back(std::move(d));
@@ -317,6 +364,7 @@ void IncompressibleSolver::writeMovedPoints() const {
     const std::string tdir = case_.dataDir() + "/" + io::timeName(time_->value(), case_.control());
     io::writePoints(movedMesh_->points, tdir + "/polyMesh", io::timeName(time_->value(), case_.control()) + "/polyMesh",
                     case_.control().writeOptions());
+    writeBodyState();
 }
 
 void IncompressibleSolver::correctUf() {

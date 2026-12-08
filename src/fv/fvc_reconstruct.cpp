@@ -54,6 +54,11 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
     const bool alias = v1912Aliasing || envOn;
     const bool tensorMode = envOn && std::string(aliasEnv) == "tensor";
     const label parity = aliasEnv && std::string(aliasEnv) == "even" ? 0 : 1;
+    // VELA_EMULATE_V1912_ALIASING=3d: the pattern of the v1912 build on
+    // three-dimensional deforming meshes (floatingObject): y uses the
+    // updated x in odd cells; z uses the updated x in odd cells and the
+    // updated x and y in even cells.
+    const bool alias3d = aliasEnv && std::string(aliasEnv) == "3d";
     parallel_for(
         v.m.nCells, VELA_LAMBDA(label c) {
             Tensor T;
@@ -82,6 +87,14 @@ volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing, bo
             if (rx) I.xx -= 1;
             if (ry) I.yy -= 1;
             if (rz) I.zz -= 1;
+            if (alias3d) {
+                const bool odd = c % 2 == 1;
+                const scalar x = I.xx * b.x + I.xy * b.y + I.xz * b.z;
+                const scalar y = I.yx * (odd ? x : b.x) + I.yy * b.y + I.yz * b.z;
+                const scalar z = I.zx * x + I.zy * (odd ? b.y : y) + I.zz * b.z;
+                r[c] = Vec3{x, y, z};
+                return;
+            }
             if (tensorMode && !(c == v.m.nCells - 1 && v.m.nCells % 2 == 1)) {
                 const scalar x = I.xx * b.x + I.xy * b.y + I.xz * b.z;
                 if (c % 2 == 0) {
