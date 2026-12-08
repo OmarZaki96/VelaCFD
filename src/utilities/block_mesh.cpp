@@ -481,7 +481,7 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                 G.name = e->keyword();
                 auto vec = [&](const char* key) {
                     const auto a = g.get<std::array<double, 3>>(key);
-                    return Vec3{a[0], a[1], a[2]};
+                    return Vec3{static_cast<scalar>(a[0]), static_cast<scalar>(a[1]), static_cast<scalar>(a[2])};
                 };
                 if (type == "cylinder" || type == "searchableCylinder") {
                     G.kind = Geometry::Kind::cylinder;
