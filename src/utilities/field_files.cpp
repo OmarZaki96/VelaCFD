@@ -103,6 +103,30 @@ std::vector<ListEntry> listEntries(const io::Dictionary& d, const char* tool) {
     return out;
 }
 
+bool allSame(const std::vector<double>& v, int nc) {
+    for (std::size_t i = static_cast<std::size_t>(nc); i < v.size(); ++i)
+        if (v[i] != v[i % static_cast<std::size_t>(nc)]) return false;
+    return true;
+}
+
+std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts) {
+    if (!v.empty() && allSame(v, nc)) {
+        std::string s = "uniform ";
+        if (nc == 1) {
+            io::appendScalar(s, v[0], opts.precision);
+        } else {
+            s += "(";
+            for (int k = 0; k < nc; ++k) {
+                if (k) s += " ";
+                io::appendScalar(s, v[static_cast<std::size_t>(k)], opts.precision);
+            }
+            s += ")";
+        }
+        return s;
+    }
+    return listText(v, nc, type, opts);
+}
+
 // Patch types OpenFOAM writes without a value entry.
 const std::set<std::string>& noValuePatchTypes() {
     static const std::set<std::string> s = {"zeroGradient",

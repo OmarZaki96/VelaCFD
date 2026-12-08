@@ -1,0 +1,1 @@
+- `vela createBaffles`: OpenFOAM's createBaffles (baffles from face zones or a plate, patchPairs or named master/slave patches, field patches written as OpenFOAM writes them), identical to OpenFOAM v1912 on 10 of the 11 tutorial calls that run here (STL surfaces are refused).

@@ -471,7 +471,9 @@ std::string Parser::expandPath(Lexer& lx, const std::string& raw, const std::str
         }
     }
     fs::path fp(p);
-    if (fp.is_relative() && !fileDir.empty()) fp = fs::path(fileDir) / fp;
+    // A relative path is taken from the including file's directory, except
+    // "./..." which OpenFOAM takes from the working directory.
+    if (fp.is_relative() && !fileDir.empty() && p.rfind("./", 0) != 0) fp = fs::path(fileDir) / fp;
     return fp.lexically_normal().string();
 }
 

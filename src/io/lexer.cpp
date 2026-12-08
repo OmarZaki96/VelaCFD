@@ -482,6 +482,8 @@ void Lexer::lexDirective(Token& tok) {
         pos_ = close + 2;
         return;
     }
+    // "# include" is read as "#include" (OpenFOAM reads the word after '#').
+    while (pos_ < n && (buf_[pos_] == ' ' || buf_[pos_] == '\t')) ++pos_;
     Token w;
     lexWord(w, pos_);
     tok.type = Token::Type::Directive;

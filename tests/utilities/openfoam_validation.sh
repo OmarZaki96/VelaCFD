@@ -1638,5 +1638,140 @@ SH
     echo "ok   splitMeshRegions tutorials: $n_ok identical"
 fi
 
+# Runs both createBaffles with the given arguments on copies of <dir> and
+# compares the whole case (compare_trees.py). expect = pass | fail |
+# tutorial (skipped when OpenFOAM itself fails); a must-fail control may give
+# VelaCFD another case.
+baffle_pair() {  # name dir expect args [vela-dir]
+    local name=$1 dir=$2 expect=$3 args=$4 vdir=${5:-$2}
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$vdir" "$WORK/$name.vela"
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.of" && createBaffles $args >log.createBaffles 2>&1) || {
+        # A tutorial step OpenFOAM cannot run here (missing inputs) is skipped.
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM createBaffles failed"; return; fi
+        echo "FAIL $name: OpenFOAM createBaffles failed"; fail=1; return; }
+    local rc=0
+    # shellcheck disable=SC2086
+    (cd "$WORK/$name.vela" && "$BUILD/vela" createBaffles $args >log.createBaffles 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "refused $name: $(tail -1 "$WORK/$name.vela/log.createBaffles")"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela createBaffles failed:"; tail -3 "$WORK/$name.vela/log.createBaffles"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.createBaffles) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected createBaffles; then
+    S=$WORK/baffle-cases
+    rm -rf "$S" && mkdir -p "$S"
+    # Cavity 4x4 with a vertical face zone (oriented by a cell set) and a
+    # horizontal one (unoriented), a nonuniform field and pressure patch
+    # types OpenFOAM writes back in its own form.
+    cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$S/base"
+    sed -i 's/(20 20 1)/(4 4 1)/' "$S/base/system/blockMeshDict"
+    prepare "$S/base"
+    cat >"$S/base/system/topoSetDict" <<'DICT'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions
+(
+    { name bf; type faceSet; action new; source boxToFace; box (0.049 0 -1) (0.051 0.1 1); }
+    { name side; type cellSet; action new; source boxToCell; box (0.05 0 -1) (1 1 1); }
+    { name bz; type faceZoneSet; action new; source setsToFaceZone; faceSet bf; cellSet side; }
+    { name hf; type faceSet; action new; source boxToFace; box (0 0.049 -1) (0.05 0.051 1); }
+    { name hz; type faceZoneSet; action new; source setToFaceZone; faceSet hf; }
+);
+DICT
+    (cd "$S/base" && topoSet >log.topoSet 2>&1)
+    printf '(\n (0 10)\n (1 20)\n)\n' >"$S/base/constant/table.dat"
+    sed -i 's/internalField   uniform 0;/internalField   nonuniform List<scalar> 16(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);/' \
+        "$S/base/0/p"
+    n=0
+    for t in "fixedFluxPressure;" "prghPressure; p uniform 5;" "totalPressure; p0 uniform 3;" \
+        "fanPressure; file \"<constant>/table.dat\"; outOfBounds clamp; direction in; p0 uniform 3; readerType openFoam; hasHeaderLine true;" \
+        "uniformTotalPressure; p0 constant 4;" "inletOutlet; inletValue uniform 3;" "uniformFixedValue; uniformValue constant 3;" \
+        "mixed; refValue uniform 1; refGradient uniform 0; valueFraction uniform 0.5;" "fixedMean; meanValue 3; value uniform 1;" \
+        "fixedValue; value nonuniform List<scalar> 12(1 2 3 4 5 6 7 8 9 10 11 12);"; do
+        n=$((n + 1))
+        printf 'FoamFile { version 2.0; format ascii; class volScalarField; object f%s; }\ndimensions [0 0 0 0 0 0 0];\ninternalField nonuniform List<scalar> 16(1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16);\nboundaryField { movingWall { type zeroGradient; } fixedWalls { type %s } frontAndBack { type empty; } }\n' \
+            "$n" "$t" >"$S/base/0/f$n"
+    done
+    H='FoamFile { version 2.0; format ascii; class dictionary; object createBafflesDict; }'
+    mk() {  # name dict-body
+        rm -rf "$S/$1" && cp -r "$S/base" "$S/$1"
+        printf '%s\ninternalFacesOnly true;\nbaffles\n{\n%s\n}\n' "$H" "$2" >"$S/$1/system/createBafflesDict"
+    }
+    mk pairs 'b1 { type faceZone; zoneName bz; patchPairs { type wall; patchFields {
+        U { type fixedValue; value uniform (1 2 3); } p { type kqRWallFunction; value uniform 2; } } } }
+    b2 { type faceZone; zoneName hz; patches { master { name fixedWalls; type wall; }
+        slave { name newWall; type wall; patchFields { U { type noSlip; } } } } }'
+    mk cyclic 'bz { type faceZone; zoneName bz; patchPairs { type cyclic; patchFields {
+        p { type fan; patchType cyclic; jump uniform 0; value uniform 0; jumpTable polynomial 1((100 0)); } } } }'
+    mk plate 'pl { type searchableSurface; surface plate; origin (0.05 0 -1); span (0 0.06 2);
+        patches { master { name m1; type patch; } slave { name s1; type patch; } } }'
+    baffle_pair createBaffles_pairs "$S/pairs" pass "-overwrite"
+    baffle_pair createBaffles_newTime "$S/pairs" pass ""
+    baffle_pair createBaffles_cyclic "$S/cyclic" pass "-overwrite"
+    baffle_pair createBaffles_plate "$S/plate" pass "-overwrite"
+    baffle_pair createBaffles_control "$S/pairs" fail "-overwrite" "$S/cyclic"
+
+    # Every tutorial that runs createBaffles: its Allrun with OpenFOAM, and
+    # at each createBaffles call both run on copies of the case.
+    n_ok=0
+    while read -r allrun; do
+        tut=$(dirname "$allrun")
+        name=createBaffles_$(echo "${tut#"$TUT"/}" | tr '/' '_')_$(basename "$allrun")
+        rm -rf "$S/$name" "$S/$name.calls"
+        cp -rL "$tut" "$S/$name"
+        mkdir -p "$S/$name.calls"
+        (
+            cd "$S/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            grep -v 'RunFunctions\|cd "${0\|^cd \|exit' "$(basename "$allrun")" >pre.sh
+            cat >rf.sh <<'SH'
+runApplication() {
+    while [[ "$1" == -* ]]; do case "$1" in -s|-suffix) shift 2 ;; *) shift ;; esac; done
+    case "$1" in
+        createBaffles)
+            local n
+            n=$(find "$CALLS" -maxdepth 1 -name 'call_*' | wc -l)
+            mkdir -p "$CALLS/call_$n"
+            cp -r . "$CALLS/call_$n/case"
+            shift
+            echo "$*" >"$CALLS/call_$n/args"
+            createBaffles "$@" >"log.createBaffles.$n" 2>&1 ;;
+        blockMesh|topoSet|splitMeshRegions|subsetMesh|setFields|extrudeMesh|createPatch|extrudeToRegionMesh|\
+        surfaceFeatureExtract|surfaceFeatures|snappyHexMesh|transformPoints|mirrorMesh|refineMesh|mergeOrSplitBaffles|\
+        setSet|stitchMesh|mergeMeshes|renumberMesh|changeDictionary)
+            "$@" >"log.$1.$RANDOM" 2>&1 ;;
+        *) : ;;
+    esac
+}
+runParallel() { :; }
+restore0Dir() { rm -rf 0; [ -d 0.orig ] && cp -r 0.orig 0; return 0; }
+getApplication() { echo none; }
+foamListRegions() { :; }
+SH
+            CALLS="$S/$name.calls" bash -c '. ./rf.sh; . ./pre.sh' >pre.log 2>&1 || true
+        )
+        rm -rf "$S/$name"
+        for c in "$S/$name.calls"/call_*; do
+            [ -d "$c" ] || continue
+            before=$fail
+            baffle_pair "$name.$(basename "$c")" "$c/case" tutorial "$(cat "$c/args")" >"$S/result.txt"
+            grep -v '^ok' "$S/result.txt" || true
+            [ $fail != "$before" ] || grep -q '^refused\|^skipped' "$S/result.txt" || n_ok=$((n_ok + 1))
+        done
+        rm -rf "$S/$name.calls"
+    done < <(grep -rl --include='All*' 'runApplication.*createBaffles' "$TUT" | sort)
+    echo "ok   createBaffles tutorial calls: $n_ok identical"
+fi
+
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
 exit $fail

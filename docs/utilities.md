@@ -18,6 +18,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
+| `vela createBaffles` | createBaffles | done (faceZone and plate selections) |
 
 ## setFields
 
@@ -575,3 +576,53 @@ runs both tools on a 6x6 cavity with three cell zones and cells in none
 on every tutorial whose Allrun calls splitMeshRegions (13 runs, each Allrun
 replayed with OpenFOAM up to splitMeshRegions). Every file of the case must
 hold the same tokens. A must-fail control splits a case with other zones.
+
+## createBaffles
+
+```bash
+vela createBaffles [-case <dir>] [-dict <file>] [-region <name>] [-overwrite]
+```
+
+Turns internal faces into baffles (pairs of boundary faces) as OpenFOAM's
+createBaffles does, from `system/createBafflesDict`:
+
+- A baffle selects faces with an orientation: `type faceZone` (the zone's
+  faces and flipMap; a missing zone selects none) or `type
+  searchableSurface; surface plate` (faces whose owner-to-neighbour centre
+  segment crosses the plate). Boundary faces of a zone are converted too
+  unless `internalFacesOnly` is true.
+- Each internal face becomes a master face (the face, on the side the
+  orientation points away from) and a slave face (reversed, first vertex
+  kept, owned by the other cell). `patchPairs` makes `<baffle>_master` and
+  `<baffle>_slave` (coupled types get each other as `neighbourPatch` and
+  the baffle as `coupleGroup`); `patches` names them, with further
+  `master2`/`slave2` pairs taking copies of converted boundary faces. New
+  patches join the baffle's group; an existing patch only receives faces.
+- Faces are numbered as OpenFOAM's topology change numbers them: a master
+  face keeps its face's place, slave faces and copies come after all other
+  faces. Selected faces leave every face zone, and a face zone of the
+  baffle's name (replacing one that exists) lists the master (flip 0) and
+  slave (flip 1) faces. After converting boundary faces, patches left
+  without faces are removed.
+- Fields: a new patch takes the baffle's `patchFields` entry for the field
+  (wall functions also get the `coupleGroup`), else its constraint type,
+  else `calculated` 0. Faces added to an existing patch take their cell's
+  value. Every patch field is written as OpenFOAM writes it back
+  (`totalPressure`/`fanPressure` with `rho`, `psi`, `gamma` and a value from
+  `p0`; `fixedFluxPressure` with gradient 0 and the cell values; `fan`
+  jump data on the owner half only; ...).
+
+Not supported yet: `triSurfaceMesh` and other searchable surfaces,
+internal faces with more than one master/slave pair, `-parallel`.
+
+### Validation
+
+The `createBaffles` section of `tests/utilities/openfoam_validation.sh`
+runs both tools on a 4x4 cavity (oriented and unoriented zones, patchPairs
+with patchFields, an existing patch receiving faces, cyclic with a fan
+jump, a plate, ten pressure and value patch types on a nonuniform field,
+with and without `-overwrite`) and on every createBaffles call of the
+tutorial Allruns, each replayed with OpenFOAM's mesh tools (10 identical;
+circuitBoardCooling's STL baffles are refused, and foamyHexMesh's mixer
+cannot run here). Every file of the case must hold the same tokens. A
+must-fail control compares against a cyclic baffle.

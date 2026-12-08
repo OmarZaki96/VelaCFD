@@ -32,6 +32,11 @@ const char* listType(int nc, const io::Token& t);
 // "nonuniform List<T> N(...)" for v (nc components per entry).
 std::string listText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
 
+// Whether all nc-component tuples of v are equal.
+bool allSame(const std::vector<double>& v, int nc);
+// "uniform X" when all tuples are equal, else listText (as OpenFOAM writes).
+std::string entryText(const std::vector<double>& v, int nc, const char* type, const io::WriteOptions& opts);
+
 // Patch entries other than `value` that are per-face lists.
 struct ListEntry {
     std::string key;
