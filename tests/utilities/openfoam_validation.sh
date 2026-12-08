@@ -1965,6 +1965,10 @@ runApplication() {
         *) : ;;
     esac
 }
+# Allrun helper functions sometimes call mesh tools directly.
+for t in blockMesh topoSet setFields createPatch surfaceFeatureExtract setSet; do
+    eval "$t() { WM_PROJECT_DIR=\$REAL_WM command $t \"\$@\"; }"
+done
 UTILITY() { runApplication UTILITY "$@"; }
 runParallel() { :; }
 restore0Dir() { rm -rf 0; if [ -d 0.orig ]; then cp -r 0.orig 0; fi; return 0; }
@@ -2359,6 +2363,146 @@ PY
     RN_VELA_DIR=$S/shuffled2 renumber_pair renumberMesh_control "$S/shuffled1" . fail -overwrite
     rm -rf "${S:?}"/shuffled* "${S:?}/dict" "${S:?}/two" "${S:?}/fine" "${S:?}/base"
     replay_calls renumberMesh renumber_pair "$S"
+fi
+
+# Runs both refineMesh with the given arguments, in subdirectory <sub> of
+# copies of <dir>, and compares the whole copies (compare_trees.py).
+# expect = pass | fail | tutorial (skipped when OpenFOAM itself fails). A
+# must-fail control gives VelaCFD another case (RF_VELA_DIR).
+refine_pair() {  # name dir sub expect args...
+    local name=$1 dir=$2 sub=$3 expect=$4
+    shift 4
+    rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "${RF_VELA_DIR:-$dir}" "$WORK/$name.vela"
+    (cd "$WORK/$name.of/$sub" && refineMesh "$@" >log.refineMesh 2>&1) || {
+        if [ "$expect" = tutorial ]; then echo "skipped $name: OpenFOAM refineMesh failed"; return; fi
+        echo "FAIL $name: OpenFOAM refineMesh failed"; fail=1; return; }
+    local rc=0
+    (cd "$WORK/$name.vela/$sub" && "$BUILD/vela" refineMesh "$@" >log.refineMesh 2>&1) || rc=$?
+    if [ $rc = 2 ]; then
+        echo "refused $name: $(tail -1 "$WORK/$name.vela/$sub/log.refineMesh")"
+        rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"; return; fi
+    if [ $rc != 0 ]; then
+        echo "FAIL $name: vela refineMesh failed:"; tail -3 "$WORK/$name.vela/$sub/log.refineMesh"; fail=1; return; fi
+    local res ok=1
+    res=$(python3 "$HERE/compare_trees.py" "$WORK/$name.of" "$WORK/$name.vela" log.refineMesh) || ok=0
+    if [ "$expect" != fail ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; rm -rf "${WORK:?}/${name:?}.of" "${WORK:?}/${name:?}.vela"
+        else echo "$res" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected refineMesh; then
+    S=$WORK/refine-cases
+    rm -rf "${S:?}" && mkdir -p "$S"
+    # rf_case <dir> <blocks> [grading] [wall]: the cavity with <blocks> cells,
+    # optionally graded, and with walls instead of the empty front and back.
+    rf_case() {
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$1"
+        sed -i "s/(20 20 1)/($2)/" "$1/system/blockMeshDict"
+        if [ -n "${3:-}" ]; then sed -i "s/simpleGrading (1 1 1)/simpleGrading ($3)/" "$1/system/blockMeshDict"; fi
+        if [ -n "${4:-}" ]; then sed -i 's/type empty;/type wall;/' "$1/system/blockMeshDict"; fi
+        prepare "$1"
+    }
+    # rf_setup <case> <seed> <directions> <options> [tan1] [tan2] [extra]:
+    # a random cellSet "c" (a third of the cells), zones, other sets, and
+    # the refineMeshDict.
+    rf_setup() {
+        python3 - "$@" <<'PY'
+import os, random, re, sys
+case, seed, dirs, opts = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+t1 = sys.argv[5] if len(sys.argv) > 5 else '(1 0 0)'
+t2 = sys.argv[6] if len(sys.argv) > 6 else '(0 1 0)'
+d = case + '/constant/polyMesh/'
+random.seed(seed)
+def count(p):
+    s = open(p).read(); s = s[s.index('}', s.index('FoamFile')) + 1:]
+    return int(re.search(r'(\d+)\s*\(', s).group(1)), s
+nF, _ = count(d + 'owner'); _, so = count(d + 'owner'); _, sn = count(d + 'neighbour')
+cells = [int(x) for x in so[so.index('(') + 1:so.rindex(')')].split()] + [int(x) for x in sn[sn.index('(') + 1:sn.rindex(')')].split()]
+nc = max(cells) + 1
+def w(p, cls, obj, loc, body):
+    open(p, 'w').write('FoamFile { version 2.0; format ascii; class %s; location "%s"; object %s; }\n%s\n' % (cls, loc, obj, body))
+pick = lambda n, k: random.sample(range(n), k)
+os.makedirs(d + 'sets', exist_ok=True)
+sel = pick(nc, max(1, nc // 3))
+w(d + 'sets/c', 'cellSet', 'c', 'constant/polyMesh/sets', '%d(%s)' % (len(sel), ' '.join(map(str, sel))))
+w(d + 'sets/other', 'cellSet', 'other', 'constant/polyMesh/sets', '2(%d 0)' % (nc - 1))
+w(d + 'cellZones', 'regIOobject', 'cellZones', 'constant/polyMesh',
+  '1(cz { type cellZone; cellLabels List<label> 4(%s); })' % ' '.join(map(str, pick(nc, 4))))
+fz = pick(nF, 6)
+w(d + 'faceZones', 'regIOobject', 'faceZones', 'constant/polyMesh',
+  '1(fz { type faceZone; faceLabels List<label> 6(%s); flipMap List<bool> 6(%s); })'
+  % (' '.join(map(str, fz)), ' '.join(str(random.randint(0, 1)) for _ in fz)))
+w(d + 'pointZones', 'regIOobject', 'pointZones', 'constant/polyMesh', '1(pz { type pointZone; pointLabels List<label> 2(5 3); })')
+w(case + '/system/refineMeshDict', 'dictionary', 'refineMeshDict', 'system',
+  'set c;\ncoordinateSystem global;\nglobalCoeffs { tan1 %s; tan2 %s; }\ndirections (%s);\n%s\nwriteMesh false;' % (t1, t2, dirs, opts))
+PY
+    }
+    shuffle_cells() {  # case seed: renumber the cells at random (faces kept upper-triangular)
+        python3 - "$1" "$2" <<'PY'
+import random, re, sys
+case, seed = sys.argv[1], int(sys.argv[2])
+d = case + '/constant/polyMesh/'
+random.seed(seed)
+def split(p):
+    s = open(p).read()
+    i = s.index('(', s.index('}', s.index('FoamFile'))); j = s.rindex(')')
+    return re.sub(r'note\s+"[^"]*";', '', s[:i]), s[i + 1:j], s[j:]
+h, b, t = split(d + 'faces'); F = re.findall(r'\d+\([^)]*\)', b)
+ho, bo, to = split(d + 'owner'); O = list(map(int, bo.split()))
+hn, bn, tn = split(d + 'neighbour'); N = list(map(int, bn.split()))
+nc = max(O + N) + 1; perm = list(range(nc)); random.shuffle(perm)
+nI = len(N); fl = []
+for f in range(nI):
+    o, n, fv = perm[O[f]], perm[N[f]], F[f]
+    if o > n:
+        o, n = n, o
+        m = re.match(r'(\d+)\(([^)]*)\)', fv); v = m.group(2).split()
+        fv = '%s(%s)' % (m.group(1), ' '.join([v[0]] + v[:0:-1]))
+    fl.append((o, n, f, fv))
+fl.sort(key=lambda x: (x[0], x[1]))
+F[:nI] = [x[3] for x in fl]
+open(d + 'faces', 'w').write(h + '(\n' + '\n'.join(F) + '\n' + t)
+open(d + 'owner', 'w').write(ho + '(\n' + '\n'.join(map(str, [x[0] for x in fl] + [perm[o] for o in O[nI:]])) + '\n' + to)
+open(d + 'neighbour', 'w').write(hn + '(\n' + '\n'.join(map(str, [x[1] for x in fl])) + '\n' + tn)
+PY
+    }
+    hexOpts='useHexTopology true; geometricCut false;'
+    topoOpts='useHexTopology false; geometricCut false;'
+    geomOpts='useHexTopology false; geometricCut true;'
+    rf_case "$S/c2d" "6 5 1"
+    rf_case "$S/c3d" "4 3 3" "" wall
+    rf_case "$S/graded" "4 3 3" "3 0.5 2" wall
+    n=0
+    for spec in "c2d|tan1|$hexOpts" "c2d|tan2 tan1|$hexOpts" "c2d|tan1 normal|$hexOpts" "c3d|tan2 normal|$hexOpts" \
+                "c3d|normal tan2 tan1|$topoOpts" "c3d|tan1|$geomOpts" "graded|tan1 tan2|$geomOpts" \
+                "graded|tan2 tan1 normal|$geomOpts" "graded|normal tan1|$hexOpts"; do
+        n=$((n + 1))
+        IFS='|' read -r base dirs opts <<<"$spec"
+        cp -r "$S/$base" "$S/r$n"
+        [ $((n % 2)) = 0 ] && shuffle_cells "$S/r$n" "$n"
+        rf_setup "$S/r$n" "$n" "$dirs" "$opts"
+        refine_pair "refineMesh_${base}_$(echo "$dirs" | tr ' ' _)_$n" "$S/r$n" . pass -overwrite
+    done
+    # A rotated coordinate system, a new time, exact (17 digit) points of
+    # geometric cuts, -all and no dictionary on 2-D meshes.
+    cp -r "$S/c3d" "$S/rot"
+    rf_setup "$S/rot" 21 "tan1 tan2" "$geomOpts" "(0 1 0)" "(0 0 1)"
+    refine_pair refineMesh_rotated "$S/rot" . pass -overwrite
+    refine_pair refineMesh_newTime "$S/r2" . pass
+    cp -r "$S/r7" "$S/exact"
+    foamDictionary -entry writePrecision -set 17 "$S/exact/system/controlDict" >/dev/null
+    refine_pair refineMesh_exact "$S/exact" . pass -overwrite
+    refine_pair refineMesh_all "$S/r1" . pass -all -overwrite
+    cp -r "$S/r2" "$S/nodict" && rm "$S/nodict/system/refineMeshDict"
+    refine_pair refineMesh_noDict "$S/nodict" . pass -overwrite
+    RF_VELA_DIR=$S/r3 refine_pair refineMesh_control "$S/r1" . fail -overwrite
+    rm -rf "${S:?}"/c2d "${S:?}"/c3d "${S:?}"/graded "${S:?}"/r[0-9]* "${S:?}"/rot "${S:?}"/exact "${S:?}"/nodict
+    replay_calls refineMesh refine_pair "$S"
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi
