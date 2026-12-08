@@ -24,6 +24,7 @@
 #include "vela/solvers/dns.hpp"
 #include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
+#include "vela/solvers/dsmc.hpp"
 #include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/fire.hpp"
 #include "vela/solvers/incompressible.hpp"
@@ -101,7 +102,9 @@ enum class Kind {
     icoUncoupledKinematicParcel,
     dpm,
     mppic,
-    electrostatic
+    electrostatic,
+    dsmc,
+    dsmcInitialise
 };
 
 struct Application {
@@ -138,6 +141,9 @@ const std::vector<Application> applications = {
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
+    {"dsmcFoam", Kind::dsmc, "direct simulation Monte Carlo of rarefied multi-species gas flows (the dsmc cloud)"},
+    {"dsmcInitialise", Kind::dsmcInitialise,
+     "fills a case with dsmc parcels from system/dsmcInitialiseDict (also `vela dsmcInitialise`)"},
     {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
      "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
     {"DPMFoam", Kind::dpm,
@@ -219,7 +225,8 @@ void printHelp() {
               << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
-              << "  checkMesh        check the mesh and report its quality\n\n";
+              << "  checkMesh        check the mesh and report its quality\n"
+              << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -262,6 +269,12 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...`.
+    std::vector<char*> args(argv, argv + argc);
+    std::string solverFlag = "-solver";
+    if (argc > 1 && std::string(argv[1]) == "dsmcInitialise") args.insert(args.begin() + 1, solverFlag.data());
+    argc = static_cast<int>(args.size());
+    argv = args.data();
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -384,6 +397,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:
                 return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
+            case Kind::dsmc:
+                return apps::runSolver<solvers::DsmcSolver>(o, label.c_str());
+            case Kind::dsmcInitialise:
+                return apps::runSolver<solvers::DsmcInitialiseSolver>(o, label.c_str());
             case Kind::icoUncoupledKinematicParcel:
                 if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
                 return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str());

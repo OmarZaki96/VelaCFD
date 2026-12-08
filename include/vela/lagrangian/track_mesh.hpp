@@ -23,6 +23,8 @@ public:
     TrackMesh(const PolyMesh& mesh, const MeshGeometry& geometry, const std::vector<label>* tetBasePtIs = nullptr);
 
     TrackMeshView view() const;
+    // The same mesh on the host (for host-side tracking).
+    TrackMeshView hostView() const;
     const PolyMesh& mesh() const { return mesh_; }
     const MeshGeometry& geometry() const { return geometry_; }
     const std::vector<label>& tetBasePtIs() const { return tetBaseHost_; }

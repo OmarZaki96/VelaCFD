@@ -120,7 +120,7 @@ Still to do, roughly in the order they are planned:
 | Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Heat transfer | thermoFoam, overBuoyantPimpleDyMFoam | planned |
 | Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
-| Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |
+| Discrete methods | mdFoam, mdEquilibrationFoam (dsmcFoam is done) | in progress |
 | Optimisation | adjointOptimisationFoam | planned |
 
 Beyond the solvers themselves, full coverage also means the remaining
