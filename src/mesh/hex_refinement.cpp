@@ -293,6 +293,7 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         int lf;
         bool reverse;
         Key key;
+        label rank = std::numeric_limits<label>::max();
     };
     std::vector<Face> faces;
     faces.reserve(users.size());
@@ -342,11 +343,17 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
             faces.push_back({n, c, -1, c, lf, true, key});
         }
     }
+    for (Face& f : faces) {
+        if (f.neighbour >= 0) continue;
+        const auto r = boundaryRank_.find(f.key);
+        if (r != boundaryRank_.end()) f.rank = r->second;
+    }
     std::sort(faces.begin(), faces.end(), [](const Face& x, const Face& y) {
         const bool xi = x.neighbour >= 0, yi = y.neighbour >= 0;
         if (xi != yi) return xi;
         if (xi) return x.owner != y.owner ? x.owner < y.owner : x.neighbour < y.neighbour;
         if (x.patch != y.patch) return x.patch < y.patch;
+        if (x.rank != y.rank) return x.rank < y.rank;
         if (x.owner != y.owner) return x.owner < y.owner;
         return x.lf != y.lf ? x.lf < y.lf : x.key < y.key;
     });
@@ -404,6 +411,26 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
             appendEdge(p, q, poly);
         }
         if (f.reverse) std::reverse(poly.begin() + 1, poly.end());
+        {
+            // Start where OpenFOAM starts it: the face's old start, or for a
+            // part of a split face its corner of the old face (the corner of
+            // lowest level).
+            label start = -1;
+            const auto fc = firstCorner_.find(f.key);
+            if (fc != firstCorner_.end()) {
+                start = fc->second;
+            } else if (faceParent_.count(f.key)) {
+                label lowest = std::numeric_limits<label>::max();
+                for (label q : f.key) {
+                    if (q >= 0 && pointLevel_[q] < lowest) {
+                        lowest = pointLevel_[q];
+                        start = q;
+                    }
+                }
+            }
+            const auto it = start >= 0 ? std::find(poly.begin(), poly.end(), start) : poly.end();
+            if (it != poly.end()) std::rotate(poly.begin(), it, poly.end());
+        }
         // Cyclic faces: the second patch's face starts at the partner of
         // the first point of its partner face (OpenFOAM's point coupling).
         if (f.neighbour < 0 && !couples_.empty()) {
@@ -440,6 +467,69 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
         next = pt.start + pt.size;
     }
     return keys;
+}
+
+void HexRefinement::rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal,
+                                      label nOldFaces) {
+    // The boundary faces of the old mesh keep their labels; a split face's
+    // part at the face's first corner takes its label, the other three
+    // parts (by corner, in the face's point order) are appended, faces in
+    // label order; a merged face takes the lowest label of its parts.
+    boundaryRank_.clear();
+    firstCorner_.clear();
+    for (const auto& [k, fi] : oldFace) {
+        const label* v = mesh_.face(fi);
+        for (label i = 0; i < mesh_.faceSize(fi); ++i) {
+            if (std::find(k.begin(), k.end(), v[i]) != k.end()) {
+                firstCorner_[k] = v[i];
+                break;
+            }
+        }
+    }
+    std::vector<std::pair<label, Key>> split;
+    for (const auto& [k, fi] : oldFace) {
+        if (fi < nOldInternal) continue;
+        boundaryRank_[k] = fi;
+        if (faceChildren_.count(k)) split.emplace_back(fi, k);
+    }
+    std::sort(split.begin(), split.end());
+    label next = nOldFaces;
+    for (const auto& [fi, k] : split) {
+        const std::array<Key, 4>& subs = faceChildren_.at(k);
+        const label* v = mesh_.face(fi);
+        const label n = mesh_.faceSize(fi);
+        bool first = true;
+        for (label i = 0; i < n; ++i) {
+            if (std::find(k.begin(), k.end(), v[i]) == k.end()) continue;  // not a corner
+            for (const Key& sub : subs) {
+                if (std::find(sub.begin(), sub.end(), v[i]) == sub.end()) continue;
+                boundaryRank_[sub] = first ? fi : next++;
+                break;
+            }
+            first = false;
+        }
+    }
+    // Merged faces (unrefinement): their parts were faces of the old mesh.
+    for (const auto& [k, subs] : faceChildren_) {
+        if (oldFace.count(k)) continue;
+        label r = std::numeric_limits<label>::max();
+        for (const Key& sub : subs) {
+            const auto it = oldFace.find(sub);
+            if (it != oldFace.end() && it->second >= nOldInternal) r = std::min(r, it->second);
+        }
+        if (r != std::numeric_limits<label>::max()) boundaryRank_[k] = r;
+        // The merged face starts where its first part (lowest label) did.
+        label best = std::numeric_limits<label>::max();
+        for (const Key& sub : subs) {
+            const auto it = oldFace.find(sub);
+            if (it == oldFace.end() || it->second >= best) continue;
+            const auto fc = firstCorner_.find(sub);
+            if (fc != firstCorner_.end() && std::find(k.begin(), k.end(), fc->second) != k.end()) {
+                best = it->second;
+                firstCorner_[k] = fc->second;
+            }
+        }
+    }
 }
 
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
@@ -481,6 +571,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
     const label nOldCells = static_cast<label>(anchors_.size());
     const auto oldFace = meshFace_;
     const label nOldFaces = mesh_.nFaces();
+    const label nOldInternal = mesh_.nInternalFaces();
     const label nOldPoints = static_cast<label>(mesh_.points.size());
 
     const auto addPoint = [&](const Vec3& x, label level) {
@@ -488,63 +579,57 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         pointLevel_.push_back(level);
         return static_cast<label>(mesh_.points.size()) - 1;
     };
-    // New points: cell centres, then edge midpoints, then face centres.
+    // New points, numbered as OpenFOAM v1912 numbers them: cell centres
+    // (by cell), then edge midpoints (by edge, ordered by its lower then
+    // its higher point), then face centres (by face). Coupled faces of the
+    // refined cells split their partner faces too, with the partner's own
+    // edge midpoints and face centre.
     std::vector<label> centre(cells.size());
     for (std::size_t i = 0; i < cells.size(); ++i) {
         centre[i] = addPoint(cellCentres[cells[i]], cellLevel_[cells[i]] + 1);
     }
+    std::map<std::pair<label, label>, label> newEdges;  // (lo, hi) -> level
+    std::map<label, std::pair<Key, label>> newFaces;    // old face -> (key, level)
+    std::vector<std::pair<Key, Key>> coupledSplit;
+    std::vector<std::array<label, 4>> coupledEdges;  // p, q (one side), partner p, partner q
+    const auto wantEdge = [&](label p, label q, label level) {
+        if (!edgeMid_.count(edgeKey(p, q))) newEdges.emplace(std::make_pair(std::min(p, q), std::max(p, q)), level);
+    };
+    const auto wantFace = [&](const Key& k, label level) {
+        if (!faceMid_.count(k)) newFaces.emplace(oldFace.at(k), std::make_pair(k, level));
+    };
     for (label c : cells) {
         const auto& a = anchors_[c];
         for (int i = 0; i < 8; ++i) {
             for (int bit = 1; bit < 8; bit <<= 1) {
-                if (i & bit) continue;
-                const std::uint64_t k = edgeKey(a[i], a[i | bit]);
-                if (edgeMid_.count(k)) continue;
-                edgeMid_[k] =
-                    addPoint(scalar(0.5) * (mesh_.points[a[i]] + mesh_.points[a[i | bit]]), cellLevel_[c] + 1);
+                if (!(i & bit)) wantEdge(a[i], a[i | bit], cellLevel_[c] + 1);
             }
         }
-    }
-    for (label c : cells) {
         for (int lf = 0; lf < 6; ++lf) {
-            const Key k = faceKey(anchors_[c], lf);
-            if (faceMid_.count(k)) continue;
-            faceMid_[k] = addPoint(faceCentres[oldFace.at(k)], cellLevel_[c] + 1);
-        }
-    }
-    // Coupled faces of the refined cells: the partner face is split too,
-    // with its own edge midpoints and face centre (unless its cell made
-    // them).
-    std::vector<std::pair<Key, Key>> coupledSplit;
-    if (!couples_.empty()) {
-        for (label c : cells) {
-            const auto& a = anchors_[c];
-            for (int lf = 0; lf < 6; ++lf) {
-                const Key k = faceKey(a, lf);
-                const auto bp = boundaryPatch_.find(k);
-                if (bp == boundaryPatch_.end() || couplePartnerPatch_[static_cast<std::size_t>(bp->second)] < 0)
-                    continue;
-                Key pk;
-                if (!partnerKey(k, pk)) throw std::runtime_error("hex refinement: coupled face without a partner");
-                for (int i = 0; i < 4; ++i) {
-                    const label p = a[kFaceCorners[lf][i]], q = a[kFaceCorners[lf][(i + 1) % 4]];
-                    const label pp = pointPartner_.at(p), pq = pointPartner_.at(q);
-                    const auto it = edgeMid_.find(edgeKey(pp, pq));
-                    const label m = it != edgeMid_.end()
-                                        ? it->second
-                                        : (edgeMid_[edgeKey(pp, pq)] = addPoint(
-                                               scalar(0.5) * (mesh_.points[pp] + mesh_.points[pq]), cellLevel_[c] + 1));
-                    linkPoints(edgeMid_.at(edgeKey(p, q)), m);
-                }
-                const auto fm = faceMid_.find(pk);
-                const label m = fm != faceMid_.end()
-                                    ? fm->second
-                                    : (faceMid_[pk] = addPoint(faceCentres[oldFace.at(pk)], cellLevel_[c] + 1));
-                linkPoints(faceMid_.at(k), m);
-                coupledSplit.emplace_back(k, pk);
+            const Key k = faceKey(a, lf);
+            wantFace(k, cellLevel_[c] + 1);
+            if (couples_.empty()) continue;
+            const auto bp = boundaryPatch_.find(k);
+            if (bp == boundaryPatch_.end() || couplePartnerPatch_[static_cast<std::size_t>(bp->second)] < 0) continue;
+            Key pk;
+            if (!partnerKey(k, pk)) throw std::runtime_error("hex refinement: coupled face without a partner");
+            for (int i = 0; i < 4; ++i) {
+                const label p = a[kFaceCorners[lf][i]], q = a[kFaceCorners[lf][(i + 1) % 4]];
+                wantEdge(pointPartner_.at(p), pointPartner_.at(q), cellLevel_[c] + 1);
+                coupledEdges.push_back({p, q, pointPartner_.at(p), pointPartner_.at(q)});
             }
+            wantFace(pk, cellLevel_[c] + 1);
+            coupledSplit.emplace_back(k, pk);
         }
     }
+    for (const auto& [e, level] : newEdges) {
+        edgeMid_[edgeKey(e.first, e.second)] =
+            addPoint(scalar(0.5) * (mesh_.points[e.first] + mesh_.points[e.second]), level);
+    }
+    for (const auto& [f, kl] : newFaces) faceMid_[kl.first] = addPoint(faceCentres[f], kl.second);
+    // Link the edge midpoints and face centres of the two sides.
+    for (const auto& e : coupledEdges) linkPoints(edgeMid_.at(edgeKey(e[0], e[1])), edgeMid_.at(edgeKey(e[2], e[3])));
+    for (const auto& [k, pk] : coupledSplit) linkPoints(faceMid_.at(k), faceMid_.at(pk));
 
     // Children.
     HexRefinementMap map;
@@ -660,6 +745,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
         }
     }
 
+    rankBoundaryFaces(oldFace, nOldInternal, nOldFaces);
     const std::vector<Key> keys = buildMesh();
     const label nF = mesh_.nFaces();
     map.faceKind.assign(static_cast<std::size_t>(nF), HexRefinementMap::FaceKind::copy);
@@ -765,6 +851,8 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
     }
     const label nOldCells = static_cast<label>(anchors_.size());
     const auto oldFace = meshFace_;
+    const label nOldFaces = mesh_.nFaces();
+    const label nOldInternal = mesh_.nInternalFaces();
     std::vector<label> keep(static_cast<std::size_t>(nOldCells), 1);
     std::vector<std::vector<label>> merged(static_cast<std::size_t>(nOldCells));
     for (label pt : points) {
@@ -820,6 +908,7 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
         }
     }
 
+    rankBoundaryFaces(oldFace, nOldInternal, nOldFaces);
     const std::vector<Key> keys = buildMesh();
     const label nF = mesh_.nFaces();
     map.faceKind.assign(static_cast<std::size_t>(nF), HexRefinementMap::FaceKind::copy);

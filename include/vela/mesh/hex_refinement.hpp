@@ -158,6 +158,14 @@ private:
     std::unordered_map<Key, Key, KeyHash> faceParent_;                   // sub-face -> split face
     std::unordered_map<Key, std::array<Key, 4>, KeyHash> faceChildren_;  // split face -> sub-faces
     std::unordered_map<Key, label, KeyHash> boundaryPatch_;              // boundary hex faces
+    // Order of the boundary faces within their patch (OpenFOAM's face
+    // labels: a face keeps its place, the parts added by a split follow).
+    std::unordered_map<Key, label, KeyHash> boundaryRank_;
+    // The first corner of each face's point list (OpenFOAM keeps a face's
+    // start; a part of a split face starts at its corner of the old face).
+    std::unordered_map<Key, label, KeyHash> firstCorner_;
+    void rankBoundaryFaces(const std::unordered_map<Key, label, KeyHash>& oldFace, label nOldInternal,
+                           label nOldFaces);
     std::unordered_map<Key, label, KeyHash> meshFace_;                   // current mesh face of a key
     std::vector<std::string> patchNames_;
     scalar level0Edge_ = 0;
