@@ -55,6 +55,9 @@ public:
         // interfacial area concentration kappai transported, d = 6/kappai
         // limited to [dMin, dMax]).
         bool isothermal = false, iate = false;
+        // reactingEulerFoam: the isothermal diameter as fluid.correct() left
+        // it (the pressure at the start of the outer corrector).
+        std::unique_ptr<fv::volScalarField> dStored;
         scalar d = 0, d0 = 0, p0 = 0;
         scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
         bool iateWake = false;
@@ -93,6 +96,12 @@ public:
         std::unique_ptr<models::TransportServices> turbServices;
         std::unique_ptr<fv::volScalarField> alphaRho, nu;
         std::unique_ptr<models::IncompressibleMomentumTransport> turbulence;
+        // reactingEulerFoam phases: EddyDiffusivity alphat = rho nut/Prt
+        // (alphat.<phase>; alphatWallFunction faces with their own Prt).
+        io::FieldData alphatData;
+        std::unique_ptr<fv::volScalarField> alphat;
+        scalar Prt = 1;
+        Array<scalar> alphatWallPrt;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
     // reactingTwoPhaseEulerFoam's algorithm (phaseProperties names a phase
@@ -294,6 +303,10 @@ public:
     void phaseMut(int i, fv::volScalarField& o) const;
     // mixtureKEpsilon (both phases; phase 1 is the gas): the coupled
     // mixture k and epsilon equations, then the phases' fields from them.
+    void correctDiameters();
+    void createPhaseAlphat(int i);
+    void correctEnergyTransport(int i);
+    void correctPhaseTurbulence(bool final);
     void correctMixtureKEpsilon(bool finalIter);
     // Ct2 = (1 + (Ct0 - 1) exp(-f(alpha_g)))^2, the gas-to-liquid turbulence
     // response, on cells and boundary faces.
@@ -393,8 +406,9 @@ private:
     // Reacting cases: v1912's orientation of the lift [0] and wall
     // lubrication [1] force (see MPair::forceSign) and the phase whose
     // fixed fluxes zero it.
-    std::array<scalar, 2> forceSign_{1, 1};
-    std::array<int, 2> forceFixedPhase_{0, 0};
+    std::array<scalar, 3> forceSign_{1, 1, 1};
+    std::array<int, 3> forceFixedPhase_{0, 0, 0};
+    bool tdStoredSecond_ = false;
     // Wall distance and nearest-wall normal (cells, then boundary faces),
     // for wall lubrication.
     std::unique_ptr<fv::volScalarField> yWall_;

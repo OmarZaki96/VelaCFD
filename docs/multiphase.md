@@ -856,16 +856,33 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   while each blended model takes the orientation of its own table: where
   the two differ (e.g. `(water and air)` in surfaceTension with an
   `(air in water)` lift) the force changes sign. Vela reproduces this.
+- **Phase turbulence** is corrected once per time step, after the final
+  pressure corrector. Each phase's energy equation uses `alphat` =
+  `rho nut/Prt` (the `alphat.<phase>` file; `compressible::alphatWallFunction`
+  walls with their own `Prt`), refreshed before every energy corrector and
+  whenever a model updates `nut` (for mixtureKEpsilon only the liquid's, as
+  v1912). Isothermal diameters are evaluated once per outer corrector, at
+  its start, so the turbulence after the pressure corrector sees the
+  diameter of the pressure before it.
+- **Turbulent dispersion** (`constantCoefficient`, `LopezDeBertodano`,
+  `Burns`, `Gosman`) enters each phase's buoyancy flux as
+  `interpolate(rAU D) snGrad(alpha)|Sf|`, D blended by f1 (the "1 in 2"
+  model) plus f2, zero where the first phase of the turbulentDispersion
+  table has a fixed flux; the fraction is that of the first phase of the
+  pair as the first model table named it (as for lift).
 
 Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
 `sensibleInternalEnergy`, laminar (Stokes) phases, constant and isothermal
 diameters, SchillerNaumann and segregated drag, constantCoefficient virtual
 mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
-steps, lift and wall lubrication. Refused: other phase systems and phase
-models, phase turbulence, IATE, turbulent dispersion, phase transfer, MRF
-and fvOptions (not implemented yet in this mode), and everything
-`twoPhaseEulerFoam` cases refuse.
+steps, lift, wall lubrication and turbulent dispersion, and the phase
+turbulence models RAS
+`kEpsilon` and `mixtureKEpsilon` and LES `Smagorinsky`, `SmagorinskyZhang`,
+`continuousGasKEqn` and `NicenoKEqn`. Refused: other phase systems and phase
+models, `kineticTheory` and `phasePressure`, `implicitPhasePressure`, IATE,
+phase transfer, MRF and fvOptions (not implemented yet in this mode), and
+everything `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `reactingTwoPhaseEulerFoam` and `vela -strict` on the
@@ -881,10 +898,18 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnLiftSwapped | bubbleColumnLift with `(water and air)` in surfaceTension (lift sign flips) | 0.02 | ~5e-9 |
 | bubbleColumnTomiyama | Tomiyama lift, Frank and Tomiyama wall lubrication, sine-damped LegendreMagnaudet lift | 0.02 | ~7e-9 |
 | bubbleColumnWallDamped | cosine-damped Moraga and linearly damped constant lift | 0.02 | ~5e-9 |
+| bubbleColumnRAS | RAS tutorial (mixtureKEpsilon), linear convection | 0.02 | ~1e-8 |
+| bubbleColumnKEpsilon | as bubbleColumnRAS with kEpsilon in both phases, initial air fraction within [0.01, 0.99] | 0.02 | ~5e-8 |
+| bubbleColumnLES | LES tutorial (NicenoKEqn water, continuousGasKEqn air), linear convection | 0.02 | ~7e-9 |
+| bubbleColumnSmagorinsky | as bubbleColumnLES with SmagorinskyZhang and Smagorinsky | 0.02 | ~2e-8 |
+| bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
+| bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative
-to their largest values; the gates are 1e-7 at every written time and 1e-5
+to their largest values (the turbulence cases add `k`, `nut`, `alphat`
+and, for k-epsilon, `epsilon` of both phases and the mixture `km` and
+`epsilonm`); the gates are 1e-7 at every written time and 1e-5
 in the L2 norm for the tutorial case, whose uniform initial energy makes
 `limitedLinear` follow the last bit of each value. Without blending the flow
 amplifies round-off quickly (OpenFOAM's own velocities move by 2e-3 at
@@ -936,8 +961,8 @@ differs in these places:
   Tomiyama lift).
 
 Refused in this mode: `partialElimination`, `turbulentDispersion` and
-`phaseTransfer` models, and everything reactingTwoPhaseEulerFoam cases
-refuse except MRF.
+`phaseTransfer` models, phase turbulence, and everything
+reactingTwoPhaseEulerFoam cases refuse except MRF.
 
 `tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh <build-dir>`
 runs OpenFOAM v1912 `reactingMultiphaseEulerFoam` and `vela -strict` on the

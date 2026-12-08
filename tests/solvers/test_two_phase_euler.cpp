@@ -306,14 +306,13 @@ void testRefusesUnknownLift() {
 
 // reactingTwoPhaseEulerFoam: turbulent dispersion is not implemented in
 // this mode yet and is refused.
-void testReactingRefusesTurbulentDispersion() {
+void testReactingRefusesPhaseTransfer() {
     TempDir d("euler6");
     writeBox(d.str(), "1027", "SchillerNaumann");
     makeReacting(d.str());
     const std::string f = d.str() + "/constant/phaseProperties";
     std::string s = readText(f);
-    replaceOnce(s, "turbulentDispersion ( );",
-                "turbulentDispersion ( (air in water) { type constantCoefficient; Ctd 1; } );");
+    replaceOnce(s, "phaseTransfer ( );", "phaseTransfer ( (air in water) { type spherical; } );");
     writeText(f, s);
     std::ostringstream log;
     bool refused = false;
@@ -330,7 +329,7 @@ void testReactingRefusesTurbulentDispersion() {
 static void run() {
     testDamBreak(false);
     testDamBreak(true);
-    testReactingRefusesTurbulentDispersion();
+    testReactingRefusesPhaseTransfer();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

@@ -72,11 +72,11 @@ tight='{ solver smoothSolver; smoother symGaussSeidel; tolerance 1e-13; relTol 0
 tightPCG='{ solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }'
 pp() { echo "$1/constant/phaseProperties"; }
 
-# columnCase dst endTime writeInterval
+# columnCase dst endTime writeInterval [tutorial (laminar/bubbleColumn)]
 columnCase() {
     local c=$1
     rm -rf "$c"
-    cp -r "$TUT/multiphase/$APP/laminar/bubbleColumn" "$c"
+    cp -r "$TUT/multiphase/$APP/${4:-laminar/bubbleColumn}" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.*
     (cd "$c" && { [ ! -f 0/alpha.air.orig ] || cp 0/alpha.air.orig 0/alpha.air; } && blockMesh > log.blockMesh 2>&1 &&
@@ -91,6 +91,7 @@ columnCase() {
     fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
     fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
     fd -entry 'solvers/"e.*"' -set "$tight" "$c/system/fvSolution"
+    if [ -n "${4:-}" ]; then fd -entry 'solvers/"(k|epsilon|Theta).*"' -set "$tight" "$c/system/fvSolution"; fi
 }
 setTable() {  # file key body: replace the (empty) table "key ( ... );"
     python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
@@ -103,7 +104,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate
+declare -A gate extra
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -184,8 +185,87 @@ setTable "$(pp "$c")" lift '    (air in water) { type wallDamped; lift { type Mo
     (water in air) { type wallDamped; lift { type constantCoefficient; Cl 0.25; } wallDamping { type linear; Cd 2; } }'
 cases+=("bubbleColumnWallDamped 0.02")
 
+# Phase turbulence (the RAS and LES tutorials, linear convection, 0.02 s;
+# the k-epsilon and k-equation solvers converged to 1e-13 as well):
+#   bubbleColumnRAS         mixtureKEpsilon in both phases (the RAS
+#                           tutorial): km and epsilonm, the gas k and
+#                           epsilon from Ct2, alphatWallFunction walls
+#   bubbleColumnKEpsilon    kEpsilon in both phases; the initial air fraction
+#                           is held within [0.01, 0.99] (a phase fraction of
+#                           exactly 0 makes OpenFOAM's own k equation divide
+#                           by zero)
+#   bubbleColumnLES         NicenoKEqn (water) and continuousGasKEqn (air),
+#                           the LES tutorial
+#   bubbleColumnSmagorinsky SmagorinskyZhang (water) and Smagorinsky (air)
+turbFields="k.air k.water nut.air nut.water alphat.air alphat.water"
+c="$WORK/bubbleColumnRAS"
+columnCase "$c" 0.02 0.01 RAS/bubbleColumn
+linearEnergy "$c"
+cases+=("bubbleColumnRAS 0.02")
+extra[bubbleColumnRAS]="$turbFields epsilon.air epsilon.water km epsilonm"
+
+c="$WORK/bubbleColumnKEpsilon"
+columnCase "$c" 0.02 0.01 RAS/bubbleColumn
+linearEnergy "$c"
+sed -i 's/^\( *RASModel  *\)mixtureKEpsilon;.*/\1kEpsilon;/' "$c"/constant/turbulenceProperties.*
+[ "$(cat "$c"/constant/turbulenceProperties.* | grep -c 'RASModel  *kEpsilon;')" = 2 ] ||
+    { echo "$c: RASModel edit failed"; exit 1; }
+python3 - "$c/0/alpha.air" <<'EOP'
+import re, sys
+f = sys.argv[1]
+s = open(f).read()
+m = re.search(r"internalField\s+nonuniform\s+List<scalar>\s*(\d+)\s*\(", s)
+n = int(m.group(1))
+body = s[m.end():]
+j = body.find(")")
+v = [min(max(float(x), 0.01), 0.99) for x in body[:j].split()]
+assert len(v) == n
+open(f, "w").write(s[:m.end()] + "\n" + "\n".join(repr(x) for x in v) + "\n" + body[j:])
+EOP
+cases+=("bubbleColumnKEpsilon 0.02")
+extra[bubbleColumnKEpsilon]="$turbFields epsilon.air epsilon.water"
+
+c="$WORK/bubbleColumnLES"
+columnCase "$c" 0.02 0.01 LES/bubbleColumn
+linearEnergy "$c"
+cases+=("bubbleColumnLES 0.02")
+extra[bubbleColumnLES]="$turbFields"
+
+c="$WORK/bubbleColumnSmagorinsky"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnLES" "$c"
+sed -i 's/^\( *LESModel  *\)NicenoKEqn;.*/\1SmagorinskyZhang;/; s/^\( *LESModel  *\)continuousGasKEqn;.*/\1Smagorinsky;/' \
+    "$c"/constant/turbulenceProperties.*
+grep -q "LESModel  *SmagorinskyZhang;" "$c/constant/turbulenceProperties.water" ||
+    { echo "$c: LESModel edit failed"; exit 1; }
+cases+=("bubbleColumnSmagorinsky 0.02")
+extra[bubbleColumnSmagorinsky]="nut.air nut.water alphat.air alphat.water"
+
+# Turbulent dispersion on bubbleColumnRAS:
+#   bubbleColumnDispersion        Gosman (water in air) and Burns (air in
+#                                 water, residualAlpha 1e-3)
+#   bubbleColumnDispersionSwapped LopezDeBertodano (air in water) and
+#                                 constantCoefficient (water in air), with
+#                                 the pairs named "(water and air)": the
+#                                 fluxes then use the water fraction's
+#                                 gradient
+c="$WORK/bubbleColumnDispersion"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnRAS" "$c"
+setTable "$(pp "$c")" turbulentDispersion '    (water in air) { type Gosman; sigma 0.7; }
+    (air in water) { type Burns; sigma 0.9; residualAlpha 1e-3; }'
+cases+=("bubbleColumnDispersion 0.02")
+extra[bubbleColumnDispersion]="${extra[bubbleColumnRAS]}"
+
+c="$WORK/bubbleColumnDispersionSwapped"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnRAS" "$c"
+setTable "$(pp "$c")" turbulentDispersion '    (air in water) { type LopezDeBertodano; Ctd 1.0; }
+    (water in air) { type constantCoefficient; Ctd 0.5; }'
+sed -i 's/^    (air and water)$/    (water and air)/' "$(pp "$c")"
+grep -q "^    (water and air)$" "$(pp "$c")" || { echo "$c: pair name edit failed"; exit 1; }
+cases+=("bubbleColumnDispersionSwapped 0.02")
+extra[bubbleColumnDispersionSwapped]="${extra[bubbleColumnRAS]}"
+
 # --- run and compare -----------------------------------------------------------
-fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"
+baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
 water=constant/thermophysicalProperties.water
 fail=0
@@ -196,6 +276,7 @@ for entry in "${cases[@]}"; do
     read -r name tEnd <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     g=${gate[$name]:-1e-7}
+    fields="$baseFields ${extra[$name]:-}"
     opt=""
     if [[ $g == --l2:* ]]; then opt=--l2; g=${g#--l2:}; fi
     c="$WORK/$name"
