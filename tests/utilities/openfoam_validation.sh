@@ -36,11 +36,18 @@
 #                 source), with a field the target lacks, the source start
 #                 time, sub-millimetre cells; pitzDaily after 20 simpleFoam
 #                 iterations onto a coarser pitzDaily; a sheared 3D box
+#   checkMesh     `vela checkMesh` against checkMesh: the whole report
+#                 (numbers to 1e-5, round-off-sized ones below 1e-10) and
+#                 every set written, on 15 tutorial meshes: blockMesh,
+#                 snappyHexMesh (polyhedra), Fluent and shipped meshes,
+#                 cell/face zones, rotational cyclics, wedges, several regions, high aspect
+#                 ratio and severely non-orthogonal faces, a nanometre mesh
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
 # decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM, and the cavity
-# mapped by VelaCFD with mapNearest against interpolate by OpenFOAM.
+# mapped by VelaCFD with mapNearest against interpolate by OpenFOAM, and
+# checkMesh of pitzDaily scaled by 1.001 for VelaCFD.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -610,6 +617,71 @@ if selected map; then
     rc=0
     (cd "$M/tgt" && "$BUILD/vela" mapFields ../src >log.refused 2>&1) || rc=$?
     if [ $rc = 2 ]; then echo "ok   map_nonConsistentRefused"; else echo "FAIL map_nonConsistentRefused (exit $rc)"; fail=1; fi
+fi
+
+# ---------------------------------------------------------------- checkMesh
+# Runs both checkMesh on one copy of <dir> and compares the reports and the
+# sets they write (tests/utilities/compare_check_mesh.py).
+check_pair() {  # name dir expect [checkMesh args...]
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    local sets="$dir/constant/polyMesh/sets"
+    rm -rf "$sets" "$WORK/$name.sets.of" "$WORK/$name.sets.vela"
+    (cd "$dir" && checkMesh "$@" >log.checkMesh.of 2>&1) || {
+        echo "FAIL $name: OpenFOAM checkMesh failed"; fail=1; return; }
+    [ -d "$sets" ] && mv "$sets" "$WORK/$name.sets.of"
+    if [ "$expect" = fail ]; then
+        # Must-fail control: VelaCFD checks the mesh scaled by 1.001.
+        (cd "$dir" && transformPoints -scale '(1.001 1.001 1.001)' >log.transformPoints 2>&1)
+    fi
+    (cd "$dir" && "$BUILD/vela" checkMesh "$@" >log.checkMesh.vela 2>&1) || {
+        echo "FAIL $name: vela checkMesh failed:"; tail -3 "$dir/log.checkMesh.vela"; fail=1; return; }
+    [ -d "$sets" ] && mv "$sets" "$WORK/$name.sets.vela"
+    local out ok=1
+    out=$(python3 "$HERE/compare_check_mesh.py" "$dir/log.checkMesh.of" "$dir/log.checkMesh.vela" \
+        "$WORK/$name.sets.of" "$WORK/$name.sets.vela") || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; else echo "$out" | head -6; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+
+if selected checkMesh; then
+    C=$WORK/check-cases
+    rm -rf "$C" && mkdir -p "$C"
+    # name|tutorial|what it covers
+    while IFS='|' read -r name tut; do
+        cp -r "$TUT/$tut" "$C/$name"
+        (
+            cd "$C/$name"
+            find . -name '*.gz' -exec gunzip -f {} +
+            if [ -f system/blockMeshDict ]; then blockMesh >log.blockMesh 2>&1; fi
+            if [ -f elbow.msh ]; then fluentMeshToFoam elbow.msh >log.fluentMeshToFoam 2>&1; fi
+            if [ -f system/snappyHexMeshDict ]; then snappyHexMesh -overwrite >log.snappyHexMesh 2>&1; fi
+        )
+        check_pair "checkMesh_$name" "$C/$name" pass -constant
+    done <<'CASES'
+pitzDaily|incompressible/simpleFoam/pitzDaily
+elbow|incompressible/icoFoam/elbow
+airFoil2D|incompressible/simpleFoam/airFoil2D
+tank3D|multiphase/driftFluxFoam/RAS/tank3D
+sphereTransport|finiteArea/sphereSurfactantFoam/sphereTransport
+channel395|incompressible/pimpleFoam/LES/channel395
+mixer|incompressible/SRFSimpleFoam/mixer
+backwardFacingStep2D|incompressible/simpleFoam/backwardFacingStep2D
+twoSimpleRotors|compressible/overRhoPimpleDyMFoam/twoSimpleRotors
+DLR_A_LTS|combustion/reactingFoam/RAS/DLR_A_LTS
+squareBend|incompressible/simpleFoam/squareBend
+TJunctionArrhenius|incompressible/pimpleFoam/RAS/TJunctionArrheniusBirdCarreauTransport
+nanoNozzle|discreteMethods/molecularDynamics/mdFoam/nanoNozzle
+windshieldDefrost|heatTransfer/chtMultiRegionFoam/windshieldDefrost
+iglooWithFridges|heatTransfer/buoyantBoussinesqSimpleFoam/iglooWithFridges
+CASES
+    # Start time instead of -constant.
+    (cd "$C/pitzDaily" && cp -r 0.orig 0 2>/dev/null || true)
+    check_pair checkMesh_pitzDailyStartTime "$C/pitzDaily" pass
+    check_pair checkMesh_control "$C/pitzDaily" fail -constant
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

@@ -116,7 +116,8 @@ public:
         long long index = -1;  // timeIndex() of the last update
         long long steps = 0;
     };
-    // Advanced once per time step by fvm::crankNicolsonState().
+    // Advanced by fvm::crankNicolsonState() (on every call from the second
+    // step on, as OpenFOAM v1912 does).
     CrankNicolson& crankNicolsonState() { return cn_; }
     const CrankNicolson& crankNicolsonState() const { return cn_; }
 
