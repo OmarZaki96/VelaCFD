@@ -324,11 +324,14 @@ void PrghTotalHydrostaticPressurePatchField::updateCoeffs(const PatchUpdateArgs&
 
 // --------------------------------------------------------- prghPressure
 namespace {
-PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s) {
-    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, "prghPressure");
-    if (!d.found("p")) throw std::runtime_error("patch " + patchName(ctx, patchi) + ": prghPressure needs p");
-    // Without a value entry the condition starts at p.
-    if (s.value.empty()) s.value = readPatchValues<scalar>(d, "p", ctx.patches()[patchi].size);
+PatchFieldSpec<scalar> prghPressureSpec(const FvContext& ctx, label patchi, PatchFieldSpec<scalar> s, bool total) {
+    const char* type = total ? "prghTotalPressure" : "prghPressure";
+    const char* key = total ? "p0" : "p";
+    const io::Dictionary& d = *needDict(ctx, patchi, s.dict, type);
+    if (!d.found(key))
+        throw std::runtime_error("patch " + patchName(ctx, patchi) + ": " + type + " needs " + key);
+    // Without a value entry the condition starts at p (p0).
+    if (s.value.empty()) s.value = readPatchValues<scalar>(d, key, ctx.patches()[patchi].size);
     return s;
 }
 
@@ -336,22 +339,44 @@ void prghPressureKernel(const FvMeshView m, label start, label n, const scalar* 
                         scalar ghRef, scalar* out) {
     parallel_for(n, VELA_LAMBDA(label i) { out[i] = p[i] - rho[i] * (dot(g, m.Cf[start + i]) - ghRef); });
 }
+
+void prghTotalPressureKernel(const FvMeshView m, label start, label n, const scalar* p0, const scalar* rho,
+                             const scalar* phi, const Vec3* U, Vec3 g, scalar ghRef, scalar* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label i) {
+            const scalar in = scalar(1) - (phi[i] >= 0 ? scalar(1) : scalar(0));
+            out[i] = (p0[i] - ((scalar(0.5) * rho[i]) * in) * magSqr(U[i])) - rho[i] * (dot(g, m.Cf[start + i]) - ghRef);
+        });
+}
 }  // namespace
 
-PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec)
-    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, prghPressureSpec(ctx, patchi, spec), "prghPressure") {
-    toDevice(p_, readPatchValues<scalar>(*spec.dict, "p", size_), size_);
+PrghPressurePatchField::PrghPressurePatchField(const FvContext& ctx, label patchi, const PatchFieldSpec<scalar>& spec,
+                                               bool total)
+    : MixedPatchField<scalar>(ctx, patchi, Kind::fixedValue, prghPressureSpec(ctx, patchi, spec, total),
+                              total ? "prghTotalPressure" : "prghPressure"),
+      total_(total) {
+    toDevice(p_, readPatchValues<scalar>(*spec.dict, total ? "p0" : "p", size_), size_);
     rhoName_ = word(*spec.dict, "rho", "rho");
+    if (total) {
+        UName_ = word(*spec.dict, "U", "U");
+        phiName_ = word(*spec.dict, "phi", "phi");
+    }
 }
 
-void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs&) {
+void PrghPressurePatchField::updateCoeffs(const PatchUpdateArgs& args) {
     if (size_ == 0) return;
     const FieldRegistry& r = ctx_.registry();
     if (!r.hasGravity())
         throw std::runtime_error("patch " + patchName(ctx_, patchi_) +
-                                 ": prghPressure needs a solver with gravity (p_rgh)");
+                                 ": " + type() + " needs a solver with gravity (p_rgh)");
     // Until the solver registers the density the condition keeps its value.
     if (!r.scalarField(rhoName_)) return;
+    if (total_) {
+        prghTotalPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_),
+                                patchFlux(args, phiName_), patchVectorValues(UName_), r.gravity(),
+                                static_cast<scalar>(r.ghRef()), refValue().data());
+        return;
+    }
     prghPressureKernel(ctx_.mesh().view(), start_, size_, p_.data(), patchValues(rhoName_), r.gravity(),
                        static_cast<scalar>(r.ghRef()), refValue().data());
 }
@@ -723,16 +748,20 @@ InterstitialInletVelocityPatchField::InterstitialInletVelocityPatchField(const F
     if (!d.found("inletVelocity")) {
         throw std::runtime_error("patch " + patchName(ctx, patchi) + ": interstitialInletVelocity needs inletVelocity");
     }
-    toDevice(inletVelocity_, readPatchValues<Vec3>(d, "inletVelocity", size_), size_);
+    const std::vector<Vec3> v = readPatchValues<Vec3>(d, "inletVelocity", size_);
+    uniformInlet_ = v.size() == 1;
+    inlet_.assign(v);
     alphaName_ = word(d, "alpha", "alpha");
+    (void)word(d, "phi", "phi");  // the flux name is not used by the condition
 }
 
-void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs&) {
-    if (size_ == 0) return;
+void InterstitialInletVelocityPatchField::updateCoeffs(const PatchUpdateArgs& /*args*/) {
+    if (size_ == 0 || !ctx_.registry().scalarField(alphaName_)) return;
     const scalar* a = patchValues(alphaName_);
-    const Vec3* u = inletVelocity_.data();
-    Vec3* rv = refValue().data();
-    parallel_for(size_, VELA_LAMBDA(label i) { rv[i] = u[i] / a[i]; });
+    const Vec3* in = inlet_.data();
+    const bool uni = uniformInlet_;
+    Vec3* r = refValue().data();
+    parallel_for(size_, VELA_LAMBDA(label k) { r[k] = (uni ? in[0] : in[k]) / a[k]; });
 }
 
 // ------------------------------------------------- surfaceNormalFixedValue

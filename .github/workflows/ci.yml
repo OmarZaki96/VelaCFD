@@ -29,11 +29,12 @@ jobs:
       - name: Install OpenMP for clang
         if: matrix.compiler == 'clang'
         run: sudo apt-get update && sudo apt-get install -y libomp-dev
-      - name: Install MPI
-        # gcc builds run the multi-rank tests; clang builds check that
-        # VelaCFD still builds and runs without MPI.
+      - name: Install MPI and Scotch
+        # gcc builds run the multi-rank tests and build decomposePar's scotch
+        # method; clang builds check that VelaCFD still builds and runs
+        # without MPI and Scotch.
         if: matrix.compiler == 'gcc'
-        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin
+        run: sudo apt-get update && sudo apt-get install -y libopenmpi-dev openmpi-bin libscotch-dev
       - name: Configure
         run: |
           if [ "${{ matrix.compiler }}" = clang ]; then export CC=clang CXX=clang++; fi
@@ -101,7 +102,7 @@ jobs:
       - name: Install OpenFOAM and VTK
         run: |
           sudo apt-get update
-          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev libopenmpi-dev openmpi-bin libscotch-dev
           python3 -m venv "$RUNNER_TEMP/venv"
           "$RUNNER_TEMP/venv/bin/pip" install --quiet vtk
       - name: Build
@@ -156,6 +157,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/compressible/sonic_liquid_validation.sh build "$RUNNER_TEMP/sonicLiquid"
+      - name: Lagrangian particle tracking validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/kinematic_validation.sh build "$RUNNER_TEMP/lagrangian"
       - name: Multi-region solver validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -212,6 +217,10 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingTwoPhaseEuler"
+      - name: Euler-Euler multiphase (reactingMultiphaseEulerFoam) validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh build "$RUNNER_TEMP/reactingMultiphaseEuler"
       - name: Euler-Euler N-phase (multiphaseEulerFoam) validation against OpenFOAM
         run: |
           source /usr/share/openfoam/etc/bashrc || true
@@ -236,3 +245,54 @@ jobs:
         run: |
           source /usr/share/openfoam/etc/bashrc || true
           tests/parallel/parallel_validation.sh build "$RUNNER_TEMP/parallel"
+
+  lagrangian-collisions:
+    # Particle collisions (pairCollision) on the hopperInitialState tutorial
+    # against OpenFOAM: parcel by parcel early on, then statistically within
+    # OpenFOAM's own scatter (tests/lagrangian/collision_validation.sh).
+    # A job of its own: OpenFOAM and VelaCFD both run 5000 steps.
+    name: Particle collision validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenFOAM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build --target vela_cli -j 3
+      - name: Particle collision validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/collision_validation.sh build "$RUNNER_TEMP/collisions"
+
+  lagrangian-dpm:
+    # DPMFoam on the Goldschmidt tutorial against OpenFOAM: exact for 100
+    # steps, an OpenFOAM restart from VelaCFD's output, then statistically
+    # within OpenFOAM's own scatter (tests/lagrangian/dpm_validation.sh);
+    # MPPICFoam on the Goldschmidt and column tutorials the same way
+    # (tests/lagrangian/mppic_validation.sh).
+    name: DPMFoam and MPPICFoam validation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install OpenFOAM
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y openfoam openfoam-examples zlib1g-dev
+      - name: Build
+        run: |
+          cmake -S . -B build -DVELA_ENABLE_CUDA=OFF -DVELA_ENABLE_MPI=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="-Werror"
+          cmake --build build --target vela_cli -j 3
+      - name: DPMFoam validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/dpm_validation.sh build "$RUNNER_TEMP/dpm"
+      - name: MPPICFoam validation against OpenFOAM
+        run: |
+          source /usr/share/openfoam/etc/bashrc || true
+          tests/lagrangian/mppic_validation.sh build "$RUNNER_TEMP/mppic"

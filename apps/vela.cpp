@@ -22,6 +22,7 @@
 #include "vela/solvers/compressible.hpp"
 #include "vela/solvers/compressible_inter.hpp"
 #include "vela/solvers/dns.hpp"
+#include "vela/solvers/dpm.hpp"
 #include "vela/solvers/drift_flux.hpp"
 #include "vela/solvers/electromagnetics.hpp"
 #include "vela/solvers/fire.hpp"
@@ -29,6 +30,7 @@
 #include "vela/solvers/inter.hpp"
 #include "vela/solvers/inter_condensating_evaporating.hpp"
 #include "vela/solvers/inter_phase_change.hpp"
+#include "vela/solvers/lagrangian.hpp"
 #include "vela/solvers/multiphase_euler.hpp"
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
@@ -93,6 +95,9 @@ enum class Kind {
     boundary,
     laplacian,
     financial,
+    icoUncoupledKinematicParcel,
+    dpm,
+    mppic,
     electrostatic
 };
 
@@ -129,6 +134,14 @@ const std::vector<Application> applications = {
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"electrostaticFoam", Kind::electrostatic, "electrostatics: electric potential and space-charge density"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
+    {"icoUncoupledKinematicParcelFoam", Kind::icoUncoupledKinematicParcel,
+     "passive transport of one kinematic particle cloud in a given velocity field (-cloud <name>)"},
+    {"DPMFoam", Kind::dpm,
+     "one kinematic particle cloud in an incompressible continuous phase, with its volume fraction and two-way "
+     "momentum coupling, PIMPLE (laminar; -cloud <name>)"},
+    {"MPPICFoam", Kind::mppic,
+     "DPMFoam with an MPPIC cloud: packing, damping and isotropy models instead of resolved collisions (laminar; "
+     "-cloud <name>)"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
     {"rhoPimpleFoam", Kind::rhoPimple, "transient compressible, PIMPLE (laminar, RAS, LES)"},
     {"reactingFoam", Kind::reacting,
@@ -155,6 +168,9 @@ const std::vector<Application> applications = {
     {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer "
      "(basicTwoPhaseSystem, pure phases, laminar)"},
+    {"reactingMultiphaseEulerFoam", Kind::twoPhaseEuler,
+     "compressible phases, reactingEulerFoam's multiphase algorithm with blended drag, virtual mass and heat "
+     "transfer (basicMultiphaseSystem of two pure phases, laminar)"},
     {"multiphaseEulerFoam", Kind::multiphaseEuler,
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,
@@ -359,6 +375,16 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::SolidDisplacementSolver>(o, label.c_str());
             case Kind::solidEquilibriumDisplacement:
                 return apps::runSolver<solvers::SolidEquilibriumDisplacementSolver>(o, label.c_str());
+            case Kind::icoUncoupledKinematicParcel:
+                if (!o.cloud.empty()) solvers::IcoUncoupledKinematicParcelSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::IcoUncoupledKinematicParcelSolver>(o, label.c_str());
+            case Kind::dpm:
+                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
+                return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
+            case Kind::mppic:
+                if (!o.cloud.empty()) solvers::DPMSolver::cloudName() = o.cloud;
+                solvers::DPMSolver::mppic() = true;
+                return apps::runSolver<solvers::DPMSolver>(o, label.c_str());
             case Kind::potential: {
                 auto& po = solvers::PotentialSolver::options();
                 for (const auto& f : o.appFlags) {

@@ -312,11 +312,18 @@ namespace detail {
 // in the same order with the same arguments, so results are bit-identical:
 // only the host's per-launch cost goes. See src/core/deferred.cpp.
 using DeferredLauncher = void (*)(const void* lambda, label n);
+// Points a recorded graph's kernel node at new lambda bytes (same kernel,
+// same n): cudaGraphExecKernelNodeSetParams on (exec, node). Only launches
+// that record exactly one kernel node have one (parallel_for); a sequence
+// that differs from a recorded one only in such launches' arguments is
+// replayed after updating those nodes. False if the driver refuses.
+using DeferredUpdater = bool (*)(void* exec, void* node, const void* lambda, label n);
 struct DeferredQueue {
     struct Item {
         DeferredLauncher launch;
         label n;
-        std::size_t word;  // first word of the lambda's bytes in words
+        std::size_t word;        // first word of the lambda's bytes in words
+        DeferredUpdater update;  // null: the node cannot be updated in place
     };
     std::vector<Item> items;
     // Per item: the launcher, n and the lambda's size, then its bytes
@@ -337,25 +344,30 @@ template <class P>
 inline constexpr bool deferrable = std::is_trivially_copyable_v<P> && alignof(P) <= alignof(std::uint64_t);
 
 template <class P>
-void deferLaunch(DeferredLauncher launch, const P& p, label n) {
+void deferLaunch(DeferredLauncher launch, const P& p, label n, DeferredUpdater update = nullptr) {
     DeferredQueue& q = deferredQueue();
     const std::size_t w = q.words.size();
     q.words.resize(w + 2 + (sizeof(P) + 7) / 8, 0);
     q.words[w] = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(launch));
     q.words[w + 1] = (static_cast<std::uint64_t>(static_cast<std::uint32_t>(n)) << 32) | sizeof(P);
     std::memcpy(q.words.data() + w + 2, &p, sizeof(P));
-    q.items.push_back({launch, n, w + 2});
+    q.items.push_back({launch, n, w + 2, update});
     if (q.items.size() >= maxDeferredLaunches) flushDeferredLaunches();
 }
+
+#if defined(VELA_ENABLE_CUDA)
+// Cap the grid; the grid-stride loop covers the rest. 65535*256 threads is
+// far more than enough to saturate any current GPU.
+inline unsigned forGrid(label n) {
+    const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
+    return static_cast<unsigned>(blocks < 65535 ? blocks : 65535);
+}
+#endif
 
 template <class F>
 VELA_LAUNCH_INLINE void launchFor(label n, const F& f) {
 #if defined(VELA_ENABLE_CUDA)
-    // Cap the grid; the grid-stride loop covers the rest. 65535*256 threads is
-    // far more than enough to saturate any current GPU.
-    const long long blocks = (static_cast<long long>(n) + blockSize - 1) / blockSize;
-    const unsigned grid = static_cast<unsigned>(blocks < 65535 ? blocks : 65535);
-    parallelForKernel<<<grid, blockSize, 0, currentStream()>>>(n, f);
+    parallelForKernel<<<forGrid(n), blockSize, 0, currentStream()>>>(n, f);
     VELA_CUDA_CHECK(cudaGetLastError());
 #else
 #pragma omp parallel for schedule(static)
@@ -366,6 +378,28 @@ template <class F>
 void deferredFor(const void* p, label n) {
     launchFor(n, *static_cast<const F*>(p));
 }
+// The kernel node launchFor records, with the lambda bytes at p.
+template <class F>
+bool deferredForUpdate(void* exec, void* node, const void* p, label n) {
+#if defined(VELA_ENABLE_CUDA)
+    cudaKernelNodeParams k{};
+    k.func = reinterpret_cast<void*>(&parallelForKernel<F>);
+    k.gridDim = dim3(forGrid(n));
+    k.blockDim = dim3(blockSize);
+    k.sharedMemBytes = 0;
+    void* args[2] = {&n, const_cast<void*>(p)};
+    k.kernelParams = args;
+    return cudaGraphExecKernelNodeSetParams(static_cast<cudaGraphExec_t>(exec), static_cast<cudaGraphNode_t>(node),
+                                            &k) == cudaSuccess;
+#else
+    // CPU backend: a replay runs the queue itself, so nothing to update.
+    (void)exec;
+    (void)node;
+    (void)p;
+    (void)n;
+    return true;
+#endif
+}
 }  // namespace detail
 
 template <class F>
@@ -373,7 +407,7 @@ VELA_LAUNCH_INLINE void parallel_for(label n, F f) {
     if (n <= 0) return;
     if constexpr (detail::deferrable<F>) {
         if (detail::deferring()) {
-            detail::deferLaunch(&detail::deferredFor<F>, f, n);
+            detail::deferLaunch(&detail::deferredFor<F>, f, n, &detail::deferredForUpdate<F>);
             return;
         }
     }

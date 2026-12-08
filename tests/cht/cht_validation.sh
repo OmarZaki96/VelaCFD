@@ -198,7 +198,7 @@ cases=()
 kappaCtl="constant/rightSolid/thermophysicalProperties kappa 1.001"
 voltCtl="0/solid/jouleHeatingSource:V value 1.001"
 TUT=${FOAM_TUTORIALS:-/usr/share/doc/openfoam-examples/examples}
-declare -A warm=() slave=() velaEnv=()
+declare -A warm=() slave=() velaEnv=() offsetT=()
 newCase() { rm -rf "$2" && cp -r "$1" "$2" && rm -rf "$2"/log.*; }
 
 c="$WORK/steadySolids"
@@ -260,6 +260,45 @@ c="$WORK/transientSolids"
 newCase "$base" "$c"
 transient "$c" 2000 50 40
 cases+=("transientSolids chtMultiRegionFoam 2000 $kappaCtl")
+
+# externalWallHeatFluxTemperature on the outer walls (coefficient mode with
+# layers and radiation to the surroundings, flux and power modes) and
+# thicknessLayers/kappaLayers between heater and rightSolid.
+wallsAndLayers() {  # case
+    fd -entry boundaryField/minX -set "{ type externalWallHeatFluxTemperature; mode coefficient; h uniform 50;
+        Ta constant 280; thicknessLayers (0.01 0.02); kappaLayers (2 4); emissivity 0.8; kappaMethod solidThermo;
+        value uniform 300; }" "$1/0/leftSolid/T"
+    fd -entry boundaryField/top -set "{ type externalWallHeatFluxTemperature; mode coefficient; h uniform 20;
+        Ta table ((0 290) (5000 330)); emissivity 0.5; kappaMethod solidThermo; value uniform 300; }" \
+        "$1/0/rightSolid/T"
+    fd -entry boundaryField/maxX -set "{ type externalWallHeatFluxTemperature; mode flux; q uniform -3000;
+        kappaMethod solidThermo; relaxation 0.8; value uniform 400; }" "$1/0/rightSolid/T"
+    fd -entry boundaryField/top -set "{ type externalWallHeatFluxTemperature; mode power; Q 2;
+        kappaMethod solidThermo; value uniform 300; }" "$1/0/heater/T"
+    for p in heater/heater_to_rightSolid rightSolid/rightSolid_to_heater; do
+        fd -entry "boundaryField/${p#*/}/thicknessLayers" -set "(0.001)" "$1/0/${p%/*}/T"
+        fd -entry "boundaryField/${p#*/}/kappaLayers" -set "(0.5)" "$1/0/${p%/*}/T"
+    done
+}
+c="$WORK/wallSolids"
+newCase "$base" "$c"
+wallsAndLayers "$c"
+cases+=("wallSolids chtMultiRegionSimpleFoam 30 $kappaCtl")
+# Transient, with turbulentTemperatureRadCoupledMixed thermalInertia on
+# every coupled wall.
+c="$WORK/wallSolidsInertia"
+newCase "$base" "$c"
+transient "$c" 2000 50 40
+wallsAndLayers "$c"
+for r in $REGIONS; do
+    for p in $(foamDictionary -keywords -entry boundaryField "$c/0/$r/T" | grep _to_); do
+        fd -entry "boundaryField/$p/type" -set compressible::turbulentTemperatureRadCoupledMixed "$c/0/$r/T"
+        fd -entry "boundaryField/$p/thermalInertia" -set true "$c/0/$r/T"
+        fd -entry "boundaryField/$p/qr" -set none "$c/0/$r/T"
+        fd -entry "boundaryField/$p/qrNbr" -set none "$c/0/$r/T"
+    done
+done
+cases+=("wallSolidsInertia chtMultiRegionFoam 2000 $kappaCtl")
 
 # The same coupling in time (every 3rd of 20 steps).
 c="$WORK/externalCoupledTransient"
@@ -562,6 +601,42 @@ newCase "$WORK/heatExchanger" "$c"
 cp "$TUT/heatTransfer/chtMultiRegionSimpleFoam/heatExchanger/constant/air/fvOptions" "$c/constant/air/fvOptions"
 velaEnv[heatExchangerPorosity]="VELA_EMULATE_V1912_ALIASING=1"
 cases+=("heatExchangerPorosity chtMultiRegionSimpleFoam 1 constant/air/fvOptions d 1.001")
+# The externalSolarLoad tutorial (Allrun.pre and Allrun without
+# RunFunctions): viewFactor radiation in two bands with the solar load
+# (useSolarLoad: direct sunlight, specular reflections off the
+# opaqueReflective solid), the sun tracked every second, thermalInertia
+# walls, externalWallHeatFluxTemperature under the floor; 3 time steps.
+# Then the same with the solarLoad model alone (its qr on the coupled solid
+# walls). The air and floor temperatures are compared as deviations from
+# 300 K, and the walls' qr, direct and reflected fluxes as well.
+c="$WORK/externalSolarLoad"
+rm -rf "$c" && cp -r "$TUT/heatTransfer/chtMultiRegionFoam/externalSolarLoad" "$c" && chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/0"
+(
+    cd "$c" && blockMesh > log.blockMesh 2>&1 && topoSet > log.topoSet 2>&1 &&
+        splitMeshRegions -cellZones -overwrite > log.splitMeshRegions 2>&1 &&
+        rm -rf 0 constant/domain3 system/domain3 && cp -r 0.orig 0 &&
+        for r in air solid floor; do
+            changeDictionary -region $r -subDict dictionaryReplacement > log.changeDictionary.$r 2>&1 || exit 1
+        done &&
+        faceAgglomerate -region air -dict constant/viewFactorsDict > log.faceAgglomerate 2>&1 &&
+        viewFactorsGen -region air > log.viewFactorsGen 2>&1
+) || { echo "externalSolarLoad: case setup failed"; exit 1; }
+fd -entry endTime -set 3 "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 3 "$c/system/controlDict"
+fd -entry writePrecision -set 15 "$c/system/controlDict"
+for r in air solid floor; do tightSolvers "$c/system/$r/fvSolution"; done
+fd -entry solarLoadCoeffs/sunTrackingUpdateInterval -set 1 "$c/constant/air/radiationProperties"
+offsetT[externalSolarLoad]="air:300 floor:300"
+cases+=("externalSolarLoad chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
+c2="$WORK/externalSolarLoadSolar"
+newCase "$c" "$c2"
+fd -entry radiationModel -set solarLoad "$c2/constant/air/radiationProperties"
+sed -i 's/greyDiffusiveRadiationViewFactor;/calculated;/' "$c2/0/air/qr"
+offsetT[externalSolarLoadSolar]="air:300 floor:300"
+cases+=("externalSolarLoadSolar chtMultiRegionFoam 3 constant/air/radiationProperties A 1.001")
 
 # The externalCoupledHeater tutorial (Allrun.pre without RunFunctions; the
 # patch geometry comes from the function object): heater minY and topAir
@@ -820,21 +895,27 @@ vela() {
     # shellcheck disable=SC2086 # velaEnv holds NAME=value words
     runCase "$(dirname "$2")" "$2" env ${velaEnv[$n]:-} "$BUILD/vela" -strict -case "$1"
 }
-compareRegions() {  # vela-time-dir openfoam-time-dir
-    local ok=0 r f
+compareRegions() {  # vela-time-dir openfoam-time-dir [region:T-offset ...]
+    local ok=0 r f o q
     for r in $(cd "$2" && ls -d -- */ | tr -d / | grep -v '^uniform$'); do
         f=T
+        for o in ${3:-}; do [ "${o%%:*}" = "$r" ] && f="T@${o#*:}"; done
         [ -f "$2/$r/jouleHeatingSource:V" ] && f="T jouleHeatingSource:V"
         if [ -f "$2/$r/U" ]; then
-            f="T U p_rgh p"
+            f="$f U p_rgh p"
             for x in alphat nut k epsilon omega G; do [ -f "$2/$r/$x" ] && f="$f $x"; done
         fi
         echo "  $r:"
         # shellcheck disable=SC2086
         python3 "$COMPARE" "$1/$r" "$2/$r" 1e-6 $f | sed 's/^/  /' || ok=1
         # viewFactor radiation: the walls' heat flux.
-        if [ -f "$2/../0/$r/qr" ]; then
-            python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 qr | sed 's/^/  /' || ok=1
+        # The solar load's direct and reflected fluxes of each band.
+        q=""
+        [ -f "$2/../0/$r/qr" ] && q=qr
+        for x in "$2/$r"/qprimaryRad_* "$2/$r"/qreflective_*; do [ -f "$x" ] && q="$q $(basename "$x")"; done
+        if [ -n "$q" ]; then
+            # shellcheck disable=SC2086
+            python3 "$HERE/../solvers/compare_patches.py" "$1/$r" "$2/$r" 1e-6 $q | sed 's/^/  /' || ok=1
         fi
     done
     # externalCoupled: the patch values and gradients sent at each exchange.
@@ -889,7 +970,7 @@ for entry in "${cases[@]}"; do
     vela "$v" "$v/log.vela" || { echo "$name: vela failed"; tail "$v/log.vela"; fail=1; continue; }
     grep -q "^VelaCFD .* vela ($ofSolver)" "$v/log.vela" || { echo "$name: vela did not run $ofSolver"; fail=1; }
     echo "== $name (vela as $ofSolver, t = $t)"
-    compareRegions "$v/$t" "$c/$t" || fail=1
+    compareRegions "$v/$t" "$c/$t" "${offsetT[$name]:-}" || fail=1
     a=$(grep -E "^deltaT|^Time =" "$v/log.vela" || true)
     b=$(grep -E "^deltaT|^Time =" "$c/log.$ofSolver" || true)
     if [ "$a" = "$b" ]; then
@@ -899,7 +980,7 @@ for entry in "${cases[@]}"; do
     fi
     scaleEntry "${v}_control/$ctlFile" "$ctlKey" "$ctlFactor"
     vela "${v}_control" "${v}_control/log.vela" || { echo "$name: control run failed"; fail=1; continue; }
-    if compareRegions "${v}_control/$t" "$c/$t" > "${v}_control/compare.txt"; then
+    if compareRegions "${v}_control/$t" "$c/$t" "${offsetT[$name]:-}" > "${v}_control/compare.txt"; then
         echo "  must-fail control: PASSED the comparison, so the gate cannot see a 0.1% change of $ctlKey"
         cat "${v}_control/compare.txt"; fail=1
     else

@@ -1,0 +1,250 @@
+// VelaCFD - GPU-native finite-volume CFD
+// SPDX-License-Identifier: LicenseRef-PolyForm-Noncommercial-1.0.0
+
+#include "vela/lagrangian/point_interpolation.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <vector>
+
+#include "vela/core/exec.hpp"
+
+namespace vela::lagrangian {
+
+PointInterpolation::PointInterpolation(const PolyMesh& mesh, const MeshGeometry& geometry) {
+    using sz = std::size_t;
+    nPoints_ = mesh.nPoints();
+    nCells_ = mesh.nCells;
+    const label ni = mesh.nInternalFaces(), nf = mesh.nFaces();
+    // Proper patch faces: neither empty nor coupled.
+    std::vector<char> proper(static_cast<sz>(nf - ni), 0), patchPoint(static_cast<sz>(nPoints_), 0);
+    for (const Patch& p : mesh.patches) {
+        const std::string& t = p.type;
+        if (t == "wedge") constrained_ = true;
+        const bool coupled = t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" ||
+                             t == "processorCyclic" || t == "cyclicSlip";
+        if (t == "empty" || coupled) continue;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            proper[static_cast<sz>(f - ni)] = 1;
+            for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k)
+                patchPoint[static_cast<sz>(mesh.faceVertices[static_cast<sz>(k)])] = 1;
+        }
+    }
+    // Sources per point: cells (non-patch points) or proper boundary faces.
+    std::vector<std::vector<label>> src(static_cast<sz>(nPoints_));
+    for (label f = 0; f < nf; ++f) {
+        const label o = mesh.owner[static_cast<sz>(f)];
+        const label nb = f < ni ? mesh.neighbour[static_cast<sz>(f)] : -1;
+        for (label k = mesh.faceOffsets[static_cast<sz>(f)]; k < mesh.faceOffsets[static_cast<sz>(f) + 1]; ++k) {
+            const label pt = mesh.faceVertices[static_cast<sz>(k)];
+            auto& s = src[static_cast<sz>(pt)];
+            if (patchPoint[static_cast<sz>(pt)]) {
+                if (f >= ni && proper[static_cast<sz>(f - ni)]) s.push_back(nCells_ + (f - ni));
+            } else {
+                s.push_back(o);
+                if (nb >= 0) s.push_back(nb);
+            }
+        }
+    }
+    std::vector<label> off(static_cast<sz>(nPoints_) + 1, 0), ids;
+    std::vector<scalar> w;
+    for (label p = 0; p < nPoints_; ++p) {
+        auto& s = src[static_cast<sz>(p)];
+        std::sort(s.begin(), s.end());
+        s.erase(std::unique(s.begin(), s.end()), s.end());
+        const Vec3& x = mesh.points[static_cast<sz>(p)];
+        double sum = 0;
+        std::vector<double> wp;
+        for (label id : s) {
+            const Vec3& c = id < nCells_ ? geometry.cellCentres[static_cast<sz>(id)]
+                                         : geometry.faceCentres[static_cast<sz>(ni + id - nCells_)];
+            const double dx = double(x.x) - c.x, dy = double(x.y) - c.y, dz = double(x.z) - c.z;
+            wp.push_back(1.0 / std::sqrt(dx * dx + dy * dy + dz * dz));
+            sum += wp.back();
+        }
+        for (std::size_t i = 0; i < s.size(); ++i) {
+            ids.push_back(s[i]);
+            w.push_back(static_cast<scalar>(wp[i] / sum));
+        }
+        off[static_cast<sz>(p) + 1] = static_cast<label>(ids.size());
+    }
+    offsets_.assign(off);
+    sources_.assign(ids);
+    weights_.assign(w);
+
+    // Point constraints (pointConstraints): symmetry point normals, and the
+    // combined constraint of every point on an edge of a proper patch.
+    std::vector<label> symP, cornerP;
+    std::vector<Vec3> symN;
+    std::vector<Tensor> cornerT;
+    std::vector<int> cFirst(static_cast<sz>(nPoints_), 0);
+    std::vector<Vec3> cSecond(static_cast<sz>(nPoints_), Vec3{0, 0, 0});
+    std::vector<char> onEdge(static_cast<sz>(nPoints_), 0);
+    std::vector<label> edgeOrder;  // patch-edge points in first-seen order
+    for (const Patch& p : mesh.patches) {
+        const std::string& t = p.type;
+        const bool coupled = t == "cyclic" || t == "cyclicAMI" || t == "cyclicACMI" || t == "processor" ||
+                             t == "processorCyclic" || t == "cyclicSlip";
+        if (t == "empty" || coupled) continue;
+        const bool sym = t == "symmetry" || t == "symmetryPlane";
+        // Point normals: the sum of the face unit normals around each patch
+        // point (patch face order), normalised.
+        std::vector<label> pts;
+        std::vector<Vec3> nsum;
+        std::vector<long> local(static_cast<sz>(nPoints_), -1);
+        // Edges of the patch faces: those used by one face are its boundary.
+        std::vector<std::pair<std::pair<label, label>, int>> edges;
+        for (label f = p.start; f < p.start + p.size; ++f) {
+            const label k0 = mesh.faceOffsets[static_cast<sz>(f)], k1 = mesh.faceOffsets[static_cast<sz>(f) + 1];
+            const Vec3 a = geometry.faceAreas[static_cast<sz>(f)];
+            const scalar ma = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+            const Vec3 un = ma < scalar(1e-150) ? Vec3{0, 0, 0} : a / ma;
+            for (label k = k0; k < k1; ++k) {
+                const label pt = mesh.faceVertices[static_cast<sz>(k)];
+                const label nx = mesh.faceVertices[static_cast<sz>(k + 1 < k1 ? k + 1 : k0)];
+                edges.push_back({{std::min(pt, nx), std::max(pt, nx)}, 1});
+                if (local[static_cast<sz>(pt)] < 0) {
+                    local[static_cast<sz>(pt)] = static_cast<long>(pts.size());
+                    pts.push_back(pt);
+                    nsum.push_back(Vec3{0, 0, 0});
+                }
+                nsum[static_cast<sz>(local[static_cast<sz>(pt)])] += un;
+            }
+        }
+        std::vector<Vec3> pn(pts.size());
+        for (sz i = 0; i < pts.size(); ++i) {
+            const Vec3 n = nsum[i];
+            pn[i] = n / (std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z) + scalar(1e-300));
+        }
+        if (sym) {
+            symStarts_.push_back(static_cast<label>(symP.size()));
+            for (sz i = 0; i < pts.size(); ++i) {
+                symP.push_back(pts[i]);
+                symN.push_back(pn[i]);
+            }
+        }
+        // The patch's boundary points (on edges used by one patch face),
+        // each once: pointConstraint::applyConstraint(point normal) for
+        // symmetry patches.
+        std::sort(edges.begin(), edges.end());
+        std::vector<label> bp;
+        for (sz i = 0; i < edges.size();) {
+            sz j = i;
+            while (j < edges.size() && edges[j].first == edges[i].first) ++j;
+            if (j - i == 1) {
+                bp.push_back(edges[i].first.first);
+                bp.push_back(edges[i].first.second);
+            }
+            i = j;
+        }
+        std::sort(bp.begin(), bp.end());
+        bp.erase(std::unique(bp.begin(), bp.end()), bp.end());
+        for (label pt : bp) {
+            if (!onEdge[static_cast<sz>(pt)]) {
+                onEdge[static_cast<sz>(pt)] = 1;
+                edgeOrder.push_back(pt);
+            }
+            if (!sym) continue;
+            const Vec3 cd = pn[static_cast<sz>(local[static_cast<sz>(pt)])];
+            int& first = cFirst[static_cast<sz>(pt)];
+            Vec3& second = cSecond[static_cast<sz>(pt)];
+            if (first == 0) {
+                first = 1;
+                second = cd;
+            } else if (first == 1) {
+                const Vec3 pnrm = cross(cd, second);
+                const scalar m = std::sqrt(pnrm.x * pnrm.x + pnrm.y * pnrm.y + pnrm.z * pnrm.z);
+                if (m > scalar(1e-3)) {
+                    first = 2;
+                    second = pnrm / m;
+                }
+            } else if (first == 2) {
+                if (std::abs(dot(cd, second)) > scalar(1e-3)) {
+                    first = 3;
+                    second = Vec3{0, 0, 0};
+                }
+            }
+        }
+    }
+    for (label pt : edgeOrder) {
+        const int first = cFirst[static_cast<sz>(pt)];
+        if (first == 0) continue;
+        const Vec3 n = cSecond[static_cast<sz>(pt)];
+        Tensor T{};
+        if (first == 1) {
+            T = Tensor{1 - n.x * n.x, 0 - n.x * n.y, 0 - n.x * n.z, 0 - n.y * n.x, 1 - n.y * n.y,
+                       0 - n.y * n.z, 0 - n.z * n.x, 0 - n.z * n.y, 1 - n.z * n.z};
+        } else if (first == 2) {
+            T = Tensor{n.x * n.x, n.x * n.y, n.x * n.z, n.y * n.x, n.y * n.y, n.y * n.z, n.z * n.x, n.z * n.y, n.z * n.z};
+        }
+        cornerP.push_back(pt);
+        cornerT.push_back(T);
+    }
+    symPoints_.assign(symP);
+    symNormals_.assign(symN);
+    cornerPoints_.assign(cornerP);
+    cornerT_.assign(cornerT);
+}
+
+namespace {
+template <class T>
+void interp(label n, label nCells, const label* off, const label* ids, const scalar* w, const T* in, const T* bnd,
+            T* out) {
+    parallel_for(
+        n, VELA_LAMBDA(label p) {
+            T s = T{};
+            for (label k = off[p]; k < off[p + 1]; ++k) {
+                const label id = ids[k];
+                s += w[k] * (id < nCells ? in[id] : bnd[id - nCells]);
+            }
+            out[p] = s;
+        });
+}
+}  // namespace
+
+void PointInterpolation::interpolate(const Array<scalar>& in, const Array<scalar>& b, Array<scalar>& out) const {
+    if (out.size() != nPoints_) out.resize(nPoints_);
+    interp(nPoints_, nCells_, offsets_.data(), sources_.data(), weights_.data(), in.data(), b.data(), out.data());
+}
+
+void PointInterpolation::interpolate(const Array<Vec3>& in, const Array<Vec3>& b, Array<Vec3>& out) const {
+    if (out.size() != nPoints_) out.resize(nPoints_);
+    interp(nPoints_, nCells_, offsets_.data(), sources_.data(), weights_.data(), in.data(), b.data(), out.data());
+    // pointConstraints::constrain: the symmetry patch fields' evaluate (in
+    // patch order), then constrainCorners.
+    Vec3* o = out.data();
+    const label nSym = symPoints_.size();
+    for (std::size_t k = 0; k < symStarts_.size(); ++k) {
+        const label s0 = symStarts_[k];
+        const label s1 = k + 1 < symStarts_.size() ? symStarts_[k + 1] : nSym;
+        const label* sp = symPoints_.data();
+        const Vec3* sn = symNormals_.data();
+        parallel_for(
+            s1 - s0, VELA_LAMBDA(label i) {
+                const label pt = sp[s0 + i];
+                const Vec3 n = sn[s0 + i];
+                const Vec3 v = o[pt];
+                // transform(I - 2 sqr(n), v)
+                const scalar xx = 1 - 2 * (n.x * n.x), xy = 0 - 2 * (n.x * n.y), xz = 0 - 2 * (n.x * n.z);
+                const scalar yx = 0 - 2 * (n.y * n.x), yy = 1 - 2 * (n.y * n.y), yz = 0 - 2 * (n.y * n.z);
+                const scalar zx = 0 - 2 * (n.z * n.x), zy = 0 - 2 * (n.z * n.y), zz = 1 - 2 * (n.z * n.z);
+                const Vec3 tv{xx * v.x + xy * v.y + xz * v.z, yx * v.x + yy * v.y + yz * v.z,
+                              zx * v.x + zy * v.y + zz * v.z};
+                o[pt] = (v + tv) / scalar(2);
+            });
+    }
+    const label nCorner = cornerPoints_.size();
+    if (nCorner) {
+        const label* cp = cornerPoints_.data();
+        const Tensor* ct = cornerT_.data();
+        parallel_for(
+            nCorner, VELA_LAMBDA(label i) {
+                const Tensor& T = ct[i];
+                const Vec3 v = o[cp[i]];
+                o[cp[i]] = Vec3{T.xx * v.x + T.xy * v.y + T.xz * v.z, T.yx * v.x + T.yy * v.y + T.yz * v.z,
+                                T.zx * v.x + T.zy * v.y + T.zz * v.z};
+            });
+    }
+}
+
+}  // namespace vela::lagrangian

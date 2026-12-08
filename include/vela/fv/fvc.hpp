@@ -79,7 +79,9 @@ SurfaceField<T> snGrad(const VolField<T>& vf, const SnGradScheme& scheme = {}, c
 // v1912Aliasing (validation only) reproduces a defect of the Debian
 // OpenFOAM v1912 build, whose tensor & vector product writes into the
 // vector's storage: in every odd cell y uses the new x, and z the new x, y.
-volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing = false);
+// VELA_EMULATE_V1912_ALIASING turns it on for every call with envAliasing
+// (see fvc_reconstruct.cpp).
+volVectorField reconstruct(const surfaceScalarField& ssf, bool v1912Aliasing = false, bool envAliasing = true);
 
 volScalarField div(const surfaceScalarField& phi);
 // sum_f(phi_f * vf_f) / V with the given convection scheme.

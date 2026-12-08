@@ -52,6 +52,7 @@ struct Options {
     // -writePhi, -initialiseUBCs, -withFunctionObjects; -pName <name>).
     std::vector<std::string> appFlags;
     std::string pName;
+    std::string cloud;  // -cloud <name> (Lagrangian solvers)
 };
 
 // Splits a -funcs list "(mag(U) flowRatePatch(name=outlet))" at top-level
@@ -125,6 +126,8 @@ inline bool parseOptions(int argc, char** argv, const char* name, bool allowSolv
             o.appFlags.push_back(a[1] == '-' ? a + 2 : a + 1);
         } else if (allowSolver && isOpt(a, "pName") && hasValue) {
             o.pName = argv[++i];
+        } else if (isOpt(a, "cloud") && hasValue) {
+            o.cloud = argv[++i];
         } else {
             std::cerr << name << ": unknown option " << a << " (see -help)\n";
             return false;
@@ -149,6 +152,7 @@ inline const char* commonUsage() {
            "  -func <call>     with -postProcess: run this function object instead of controlDict's,\n"
            "                   e.g. -func 'mag(U)' or -func 'flowRatePatch(name=outlet)'\n"
            "  -funcs <list>    with -postProcess: several, e.g. -funcs '(vorticity mag(U))'\n"
+           "  -cloud <name>    Lagrangian solvers: the cloud (default kinematicCloud)\n"
            "  -help            this text\n"
            "  -version         print the version\n";
 }

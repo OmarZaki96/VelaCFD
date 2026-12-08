@@ -124,6 +124,10 @@ set(VELA_CUDA_SOURCES
   src/models/k_epsilon.cpp
   src/models/realizable_ke.cpp
   src/models/launder_sharma_ke.cpp
+  src/models/low_re_k_epsilon.cpp
+  src/models/nonlinear_k_epsilon.cpp
+  src/models/q_zeta.cpp
+  src/models/kkl_omega.cpp
   src/models/k_omega_sst_sas.cpp
   src/models/v2f.cpp
   src/models/k_epsilon_phit_f.cpp
@@ -160,6 +164,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/drift_flux.cpp
   src/solvers/two_liquid_mixing.cpp
   src/solvers/two_phase_euler.cpp
+  src/solvers/reacting_multiphase_euler.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp
@@ -168,6 +173,13 @@ set(VELA_CUDA_SOURCES
   src/solvers/thermal_baffle.cpp
   src/solvers/external_coupled.cpp
   src/solvers/solid_displacement.cpp
+  src/lagrangian/track_mesh.cpp
+  src/lagrangian/kinematic_cloud.cpp
+  src/lagrangian/point_interpolation.cpp
+  src/lagrangian/pair_collision.cpp
+  src/lagrangian/mppic.cpp
+  src/solvers/lagrangian.cpp
+  src/solvers/dpm.cpp
   src/solvers/cht_multi_region.cpp
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
@@ -237,6 +249,19 @@ else()
   message(STATUS "zlib not found: compressed (*.gz) case files are not supported")
 endif()
 
+# Scotch (CeCILL-C) is optional: it enables `vela decomposePar` method scotch.
+find_path(SCOTCH_INCLUDE_DIR scotch.h PATH_SUFFIXES scotch)
+find_library(SCOTCH_LIBRARY NAMES scotch)
+find_library(SCOTCHERR_LIBRARY NAMES scotcherr)
+if(SCOTCH_INCLUDE_DIR AND SCOTCH_LIBRARY AND SCOTCHERR_LIBRARY)
+  set_source_files_properties(src/utilities/decomposition.cpp PROPERTIES INCLUDE_DIRECTORIES "${SCOTCH_INCLUDE_DIR}"
+                                                                         COMPILE_DEFINITIONS VELA_HAVE_SCOTCH)
+  target_link_libraries(vela PRIVATE ${SCOTCH_LIBRARY} ${SCOTCHERR_LIBRARY})
+  message(STATUS "Scotch found: decomposePar method scotch enabled")
+else()
+  message(STATUS "Scotch not found (apt install libscotch-dev): decomposePar method scotch is refused")
+endif()
+
 # MPI is optional: without it, decomposed cases (-parallel) are refused.
 if(VELA_ENABLE_MPI)
   enable_language(C)  # FindMPI probes the MPI C library with the C compiler
@@ -276,7 +301,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaInter velaRhoCentral
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaIcoUncoupledKinematicParcel velaDPM velaMPPIC velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)

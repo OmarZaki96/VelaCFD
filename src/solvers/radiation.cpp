@@ -777,257 +777,6 @@ std::vector<std::vector<double>> readListList(const std::string& path) {
     return out;
 }
 
-class ViewFactor final : public Radiation {
-public:
-    ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, thermo::FluidThermo& thermo,
-               std::ostream& log, const io::Dictionary& dict, long long solverFreq);
-
-    // The surface exchange adds no source to the gas.
-    void addSh(fv::fvScalarMatrix& /*E*/) const override {}
-    std::vector<io::FieldData> writeData() const override { return {toFieldData(*qr_, qrData_)}; }
-    const fv::volScalarField& qr() const override { return *qr_; }
-
-protected:
-    void calculate(bool finalIter) override;
-
-private:
-    struct Wall {
-        label patch = -1, bstart = 0, size = 0;
-        std::vector<label> coarse;  // coarse face of each face
-    };
-    thermo::FluidThermo& thermo_;
-    scalar sigma_ = 0;
-    io::FieldData qrData_;
-    std::unique_ptr<fv::volScalarField> qr_;
-    std::vector<Wall> walls_;
-    label n_ = 0;               // coarse faces
-    std::vector<double> area_;  // per coarse face
-    std::vector<double> F_;     // dense view factors (smoothed), row major
-    std::vector<double> lu_;    // LU factors of the radiosity matrix
-    std::vector<std::size_t> piv_;
-    std::vector<double> faceArea_;  // per boundary face of the walls
-};
-
-ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
-                       thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq)
-    : Radiation(solverFreq), thermo_(thermo) {
-    sigma_ = static_cast<scalar>(stefanBoltzmann());
-    log << "Selecting radiationModel viewFactor\n";
-    if (parallel::active())
-        io::refuse("radiation", "viewFactor radiation in decomposed runs is not supported yet; run the case serially");
-    for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
-        const std::string m = dict.getOrDefault<std::string>(key, "none");
-        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " with viewFactor (none is supported)");
-    }
-    bool smoothing = false;
-    if (const io::Dictionary* vc = dict.findDict("viewFactorCoeffs")) {
-        smoothing = vc->getOrDefault<bool>("smoothing", false);
-        vc->getOrDefault<bool>("constantEmissivity", false);  // the emissivities are constant here either way
-        for (const char* key : {"useSolarLoad"})
-            if (vc->getOrDefault<bool>(key, false))
-                io::refuse("radiation", std::string("viewFactorCoeffs ") + key + " true");
-    }
-
-    qrData_ = c.readField("qr", startTime);
-    qr_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, qrData_));
-
-    // Agglomeration: finalAgglom holds, per patch, the coarse face of
-    // each face (empty for patches without radiation); coarse faces are
-    // numbered patch by patch.
-    const std::string dir = c.constantDir();
-    const std::vector<std::vector<double>> agg = readListList(dir + "/finalAgglom");
-    const auto& patches = ctx.patches();
-    const label nInt = ctx.nInternalFaces();
-    const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
-    const std::string brp = dir + "/boundaryRadiationProperties";
-    io::Dictionary bdict;
-    const bool haveBrp = io::fileExists(brp);
-    if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
-    std::vector<double> epsArea;
-    for (label i = 0; i < qr_->nPatches(); ++i) {
-        const std::string& pname = patches[static_cast<std::size_t>(i)].name;
-        const std::string t = qr_->patchField(i).type();
-        const bool radiating = static_cast<std::size_t>(i) < agg.size() && !agg[static_cast<std::size_t>(i)].empty();
-        if (t != "greyDiffusiveRadiationViewFactor") {
-            if (radiating)
-                throw std::runtime_error("qr, patch " + pname +
-                                         ": the patch is agglomerated (finalAgglom) but its qr condition is " + t +
-                                         " (greyDiffusiveRadiationViewFactor expected)");
-            continue;
-        }
-        if (!radiating)
-            throw std::runtime_error("qr, patch " + pname +
-                                     ": greyDiffusiveRadiationViewFactor on a patch without agglomeration "
-                                     "(run faceAgglomerate and viewFactorsGen)");
-        const io::Dictionary& qd = qrData_.patches[static_cast<std::size_t>(i)].dict;
-        for (const char* k : {"emissivityMode", "emissivity"})
-            if (const io::Entry* e = qd.findEntry(k)) e->markUsed();
-        if (qd.found("qro")) {
-            const std::vector<double> qro =
-                io::readPatchEntry(qd, "qro", 1, static_cast<std::size_t>(patches[static_cast<std::size_t>(i)].size));
-            for (double v : qro)
-                if (v != 0) io::refuse("radiation", "qr, patch " + pname + ": a non-zero external flux qro");
-        }
-        Wall w;
-        w.patch = i;
-        w.size = patches[static_cast<std::size_t>(i)].size;
-        w.bstart = patches[static_cast<std::size_t>(i)].start - nInt;
-        const std::vector<double>& a = agg[static_cast<std::size_t>(i)];
-        if (static_cast<label>(a.size()) != w.size)
-            throw std::runtime_error(dir + "/finalAgglom: patch " + pname + " has " + std::to_string(a.size()) +
-                                     " entries for " + std::to_string(w.size) + " faces");
-        // Emissivity of the wall (constant/boundaryRadiationProperties).
-        const io::Dictionary* pd =
-            haveBrp ? io::findPatchEntry(bdict, c.meshExtras().patches[static_cast<std::size_t>(i)]) : nullptr;
-        if (!pd)
-            throw std::runtime_error(
-                "qr, patch " + pname +
-                ": viewFactor needs the patch's emissivity in constant/boundaryRadiationProperties");
-        const std::string mode = pd->getOrDefault<std::string>("type", "lookup");
-        double eps = 1;
-        if (mode == "lookup") {
-            eps = pd->get<double>("emissivity");
-            for (const char* k : {"absorptivity", "transmissivity"})
-                if (pd->found(k)) pd->findEntry(k)->markUsed();
-        } else if (mode == "opaqueDiffusive") {
-            // solidAbsorption: the emissivity of the solid region behind
-            // the wall (its radiationProperties).
-            const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
-            const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
-            if (wt != "solidAbsorption")
-                io::refuse("radiation", brp + ", patch " + pname + ": wallAbsorptionEmissionModel " + wt +
-                                            " (solidAbsorption is supported)");
-            const std::string nbr = patches[static_cast<std::size_t>(i)].mapping.sampleRegion;
-            if (nbr.empty())
-                throw std::runtime_error(brp + ", patch " + pname +
-                                         ": solidAbsorption needs a mapped wall to another region");
-            const std::string root = dir.substr(0, dir.rfind('/'));
-            const std::string file = root + "/" + nbr + "/radiationProperties";
-            if (!io::fileExists(file))
-                throw std::runtime_error(brp + ", patch " + pname + ": " + file + " not found (solidAbsorption)");
-            const io::Dictionary sd = io::readDictionary(file, c.parseOptions());
-            const std::string ae = sd.getOrDefault<std::string>("absorptionEmissionModel", "none");
-            if (ae != "constantAbsorptionEmission")
-                io::refuse("radiation", file + ": absorptionEmissionModel " + ae +
-                                            " for solidAbsorption (constantAbsorptionEmission is supported)");
-            eps =
-                fv::options_detail::readDimensionedScalar(sd.subDict("constantAbsorptionEmissionCoeffs"), "emissivity");
-        } else {
-            io::refuse("radiation",
-                       brp + ", patch " + pname + ": type " + mode + " (lookup and opaqueDiffusive are supported)");
-        }
-        if (!(eps > 0)) throw std::runtime_error(brp + ", patch " + pname + ": emissivity must be positive");
-        label nc = 0;
-        for (double v : a) {
-            const label k = static_cast<label>(v);
-            w.coarse.push_back(n_ + k);
-            nc = std::max(nc, k + 1);
-        }
-        n_ += nc;
-        area_.resize(static_cast<std::size_t>(n_), 0.0);
-        epsArea.resize(static_cast<std::size_t>(n_), 0.0);
-        for (label k = 0; k < w.size; ++k) {
-            const double A = static_cast<double>(mag(Sf[static_cast<std::size_t>(w.bstart + nInt + k)]));
-            const std::size_t I = static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)]);
-            area_[I] += A;
-            epsArea[I] += A * eps;
-            faceArea_.push_back(A);
-        }
-        walls_.push_back(std::move(w));
-    }
-    if (n_ == 0) throw std::runtime_error("viewFactor: no greyDiffusiveRadiationViewFactor patches in qr");
-
-    // View factors of the coarse faces.
-    const std::vector<std::vector<double>> Fr = readListList(dir + "/F");
-    const std::vector<std::vector<double>> cols = readListList(dir + "/globalFaceFaces");
-    if (static_cast<label>(Fr.size()) != n_ || static_cast<label>(cols.size()) != n_)
-        throw std::runtime_error(dir + "/F: " + std::to_string(Fr.size()) + " rows for " + std::to_string(n_) +
-                                 " agglomerated faces (rerun faceAgglomerate and viewFactorsGen)");
-    const std::size_t N = static_cast<std::size_t>(n_);
-    F_.assign(N * N, 0.0);
-    for (std::size_t i = 0; i < N; ++i) {
-        if (Fr[i].size() != cols[i].size()) throw std::runtime_error(dir + "/F and globalFaceFaces differ");
-        double sum = 0;
-        for (std::size_t k = 0; k < Fr[i].size(); ++k) {
-            const std::size_t j = static_cast<std::size_t>(cols[i][k]);
-            if (j >= N) throw std::runtime_error(dir + "/globalFaceFaces: face out of range");
-            F_[i * N + j] += Fr[i][k];
-            sum += Fr[i][k];
-        }
-        // smoothing: each row is scaled by 1 - (sum - 1)/(sum + 0.001)
-        // (found by experiment against v1912), which brings its sum close
-        // to 1.
-        if (smoothing) {
-            const double f = 1.0 - (sum - 1.0) / (sum + 0.001);
-            for (std::size_t j = 0; j < N; ++j) F_[i * N + j] *= f;
-        }
-    }
-    // Radiosity system for the net fluxes q: (delta_ij - F_ij (1 - e_j))/e_j
-    // q_j = sigma (T_i^4 - sum_j F_ij T_j^4) (q leaving the wall);
-    // LU-factorised once (constant emissivities).
-    std::vector<double> eps(N);
-    for (std::size_t i = 0; i < N; ++i) eps[i] = epsArea[i] / area_[i];
-    lu_.assign(N * N, 0.0);
-    for (std::size_t i = 0; i < N; ++i)
-        for (std::size_t j = 0; j < N; ++j)
-            lu_[i * N + j] = ((i == j ? 1.0 : 0.0) - F_[i * N + j] * (1.0 - eps[j])) / eps[j];
-    piv_.resize(N);
-    for (std::size_t k = 0; k < N; ++k) {
-        std::size_t p = k;
-        for (std::size_t i = k + 1; i < N; ++i)
-            if (std::abs(lu_[i * N + k]) > std::abs(lu_[p * N + k])) p = i;
-        piv_[k] = p;
-        if (p != k)
-            for (std::size_t j = 0; j < N; ++j) std::swap(lu_[k * N + j], lu_[p * N + j]);
-        const double d = lu_[k * N + k];
-        if (d == 0) throw std::runtime_error("viewFactor: singular radiosity matrix");
-        for (std::size_t i = k + 1; i < N; ++i) {
-            const double l = lu_[i * N + k] / d;
-            lu_[i * N + k] = l;
-            if (l != 0)
-                for (std::size_t j = k + 1; j < N; ++j) lu_[i * N + j] -= l * lu_[k * N + j];
-        }
-    }
-}
-
-void ViewFactor::calculate(bool /*finalIter*/) {
-    const std::size_t N = static_cast<std::size_t>(n_);
-    // Area-weighted T^4 of the coarse faces.
-    const std::vector<scalar> Tb = thermo_.T().boundary().toHost();
-    std::vector<double> T4(N, 0.0);
-    std::size_t fa = 0;
-    for (const Wall& w : walls_) {
-        for (label k = 0; k < w.size; ++k, ++fa) {
-            const double T = static_cast<double>(Tb[static_cast<std::size_t>(w.bstart + k)]);
-            const double T2 = T * T;
-            T4[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * (T2 * T2);
-        }
-    }
-    for (std::size_t i = 0; i < N; ++i) T4[i] /= area_[i];
-    std::vector<double> b(N);
-    for (std::size_t i = 0; i < N; ++i) {
-        double s = 0;
-        for (std::size_t j = 0; j < N; ++j) s += F_[i * N + j] * T4[j];
-        b[i] = static_cast<double>(sigma_) * (T4[i] - s);
-    }
-    for (std::size_t k = 0; k < N; ++k) {
-        std::swap(b[k], b[piv_[k]]);
-        for (std::size_t i = k + 1; i < N; ++i) b[i] -= lu_[i * N + k] * b[k];
-    }
-    for (std::size_t k = N; k-- > 0;) {
-        double s = b[k];
-        for (std::size_t j = k + 1; j < N; ++j) s -= lu_[k * N + j] * b[j];
-        b[k] = s / lu_[k * N + k];
-    }
-    // qr is the flux into the wall.
-    std::vector<scalar> qb = qr_->boundary().toHost();
-    for (const Wall& w : walls_)
-        for (label k = 0; k < w.size; ++k)
-            qb[static_cast<std::size_t>(w.bstart + k)] =
-                static_cast<scalar>(-b[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])]);
-    qr_->boundary().assign(qb);
-}
-
 // ---------------------------------------------------------------------------
 // solarLoad: direct, diffuse and ground-reflected solar flux on the walls
 // (behaviour decoded by experiment against v1912; see docs/heat-transfer.md).
@@ -1064,6 +813,83 @@ SunPosition sunPosition(double day, double hour, double meridian, double longitu
 }
 
 // Bounding-volume hierarchy of triangles for the shading rays.
+// Splits a polygon into triangles as v1912's face::triangles does: start at
+// the vertex with the largest internal angle (the first one on a tie); a
+// quad becomes (s, s+1, s+2) and (s+2, s+3, s); a larger polygon is cut from
+// there towards the vertex that best bisects that angle and both parts are
+// split again. For warped faces the choice decides where rays hit, so the
+// arithmetic follows v1912 operation for operation.
+using Pt3 = std::array<double, 3>;
+Pt3 sub3(const Pt3& a, const Pt3& b) { return {a[0] - b[0], a[1] - b[1], a[2] - b[2]}; }
+double dot3(const Pt3& a, const Pt3& b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+Pt3 cross3(const Pt3& a, const Pt3& b) {
+    return {a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]};
+}
+Pt3 unit3(const Pt3& a) {
+    const double m = std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) + 1e-300;
+    return {a[0] / m, a[1] / m, a[2] / m};
+}
+void splitPolygon(const std::vector<Pt3>& pts, const std::vector<int>& f, std::vector<std::array<int, 3>>& tris) {
+    const std::size_t n = f.size();
+    if (n < 3) return;
+    if (n == 3) {
+        tris.push_back({f[0], f[1], f[2]});
+        return;
+    }
+    const auto P = [&](std::size_t i) -> const Pt3& { return pts[static_cast<std::size_t>(f[i % n])]; };
+    std::vector<Pt3> edges(n);
+    for (std::size_t i = 0; i < n; ++i) edges[i] = unit3(sub3(P(i + 1), P(i)));
+    // Area normal: triangles fanned around the average point.
+    Pt3 c{0, 0, 0};
+    for (std::size_t i = 0; i < n; ++i)
+        for (int k = 0; k < 3; ++k) c[static_cast<std::size_t>(k)] += P(i)[static_cast<std::size_t>(k)];
+    for (double& x : c) x /= static_cast<double>(n);
+    Pt3 an{0, 0, 0};
+    for (std::size_t i = 0; i < n; ++i) {
+        const Pt3 a = cross3(sub3(P(i + 1), P(i)), sub3(c, P(i)));
+        for (std::size_t k = 0; k < 3; ++k) an[k] += 0.5 * a[k];
+    }
+    constexpr double pi = 3.14159265358979323846;
+    double maxAngle = -1e300;
+    std::size_t s = 0;
+    for (std::size_t i = 0; i < n; ++i) {
+        const Pt3& l = edges[(i + n - 1) % n];
+        const Pt3& r = edges[i];
+        const Pt3 en = cross3(r, l);
+        const double ea = std::acos(std::max(-1.0, std::min(1.0, dot3(l, r))));
+        const double angle = dot3(en, an) > 0 ? pi + ea : pi - ea;
+        if (angle > maxAngle) {
+            maxAngle = angle;
+            s = i;
+        }
+    }
+    if (n == 4) {
+        tris.push_back({f[s], f[(s + 1) % 4], f[(s + 2) % 4]});
+        tris.push_back({f[(s + 2) % 4], f[(s + 3) % 4], f[s]});
+        return;
+    }
+    const double bisect = maxAngle / 2;
+    const Pt3& rightEdge = edges[s];
+    std::size_t idx = (s + 2) % n, minIdx = idx;
+    double minDiff = pi;
+    for (std::size_t i = 0; i + 3 < n; ++i) {
+        const Pt3 e = unit3(sub3(P(idx), P(s)));
+        const double a = std::acos(std::max(-1.0, std::min(1.0, dot3(e, rightEdge))));
+        const double d = std::fabs(a - bisect);
+        if (d < minDiff) {
+            minDiff = d;
+            minIdx = idx;
+        }
+        idx = (idx + 1) % n;
+    }
+    const std::size_t diff = minIdx > s ? minIdx - s : minIdx + n - s;
+    std::vector<int> f1, f2;
+    for (std::size_t i = 0; i <= diff; ++i) f1.push_back(f[(s + i) % n]);
+    for (std::size_t i = 0; i < n - diff + 1; ++i) f2.push_back(f[(minIdx + i) % n]);
+    splitPolygon(pts, f1, tris);
+    splitPolygon(pts, f2, tris);
+}
+
 class TriangleBVH {
 public:
     void add(const Vec3& a, const Vec3& b, const Vec3& c, label owner) {
@@ -1095,6 +921,33 @@ public:
             }
         }
         return false;
+    }
+    // Owner of the first triangle the ray o + t*d, 0 <= t <= tmax, crosses
+    // (-1: none).
+    label nearest(const std::array<double, 3>& o, const std::array<double, 3>& d, double tmax) const {
+        if (nodes_.empty()) return -1;
+        label best = -1;
+        double bt = tmax;
+        std::vector<std::size_t> stack{0};
+        while (!stack.empty()) {
+            const Node& n = nodes_[stack.back()];
+            stack.pop_back();
+            if (!boxHit(n, o, d)) continue;
+            if (n.left == npos) {
+                for (std::size_t k = n.begin; k < n.end; ++k) {
+                    const Tri& t = tris_[order_[k]];
+                    const double h = triHit(t, o, d);
+                    if (h >= 0 && (h < bt || (best < 0 && h <= bt))) {
+                        bt = h;
+                        best = t.owner;
+                    }
+                }
+            } else {
+                stack.push_back(n.left);
+                stack.push_back(n.right);
+            }
+        }
+        return best;
     }
 
 private:
@@ -1172,10 +1025,13 @@ private:
         const double inv = 1.0 / det;
         const P tv{o[0] - t.a[0], o[1] - t.a[1], o[2] - t.a[2]};
         const double u = (tv[0] * p[0] + tv[1] * p[1] + tv[2] * p[2]) * inv;
-        if (u < 0 || u > 1) return -1;
+        // A little tolerance so that a ray through an edge shared by two
+        // triangles is not missed by both through round-off.
+        constexpr double eps = 1e-9;
+        if (u < -eps || u > 1 + eps) return -1;
         const P q{tv[1] * e1[2] - tv[2] * e1[1], tv[2] * e1[0] - tv[0] * e1[2], tv[0] * e1[1] - tv[1] * e1[0]};
         const double v = (d[0] * q[0] + d[1] * q[1] + d[2] * q[2]) * inv;
-        if (v < 0 || u + v > 1) return -1;
+        if (v < -eps || u + v > 1 + eps) return -1;
         const double tt = (e2[0] * q[0] + e2[1] * q[1] + e2[2] * q[2]) * inv;
         return tt >= 0 ? tt : -1;
     }
@@ -1184,19 +1040,44 @@ private:
     std::vector<Node> nodes_;
 };
 
+// E.source += V*Ru (an explicit energy source per cell, W/m^3).
+void addCellSource(fv::fvScalarMatrix& E, const scalar* Ru) {
+    const fv::FvView v = E.context().view();
+    scalar* src = E.source().data();
+    parallel_for(E.context().nCells(), VELA_LAMBDA(label c) { src[c] += v.m.V[c] * Ru[c]; });
+}
+
 class SolarLoad final : public Radiation {
 public:
+    // embedded: the solar part of viewFactor (useSolarLoad), which takes
+    // only the direct (and reflected) flux of each band.
     SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
-              long long solverFreq);
+              long long solverFreq, bool embedded = false);
 
-    void addSh(fv::fvScalarMatrix& /*E*/) const override {}
+    // EEqn += Ru: the sunlight absorbed by walls whose qr is not coupled
+    // (v1912 deposits it in the wall's cell).
+    void addSh(fv::fvScalarMatrix& E) const override {
+        if (RuDev_.size() > 0) addCellSource(E, RuDev_.data());
+    }
     std::vector<io::FieldData> writeData() const override {
         std::vector<io::FieldData> out;
         out.push_back(toFieldData(*qr_, dimensions(1, 0, -3)));
         for (const auto& q : qprimary_) out.push_back(toFieldData(*q, dimensions(1, 0, -3)));
+        for (const auto& q : qreflective_) out.push_back(toFieldData(*q, dimensions(1, 0, -3)));
         return out;
     }
     const fv::volScalarField& qr() const override { return *qr_; }
+
+    // For viewFactor: brings the sun up to date (when it moved) and gives
+    // the direct flux of a band (qprimaryRad_<band>).
+    void update() { calculate(false); }
+    std::size_t nBands() const { return spectral_.size(); }
+    const fv::volScalarField& primary(std::size_t band) const { return *qprimary_[band]; }
+    // The reflected sunlight of a band (qreflective_<band>); null without
+    // reflected rays.
+    const fv::volScalarField* reflective(std::size_t band) const {
+        return qreflective_.empty() ? nullptr : qreflective_[band].get();
+    }
 
 protected:
     void calculate(bool finalIter) override;
@@ -1205,11 +1086,15 @@ private:
     enum class Load { constant, fairWeather, theoreticalMaximum };
     struct Surface {
         label patch = -1;
-        bool wall = false;
+        bool coupled = false;  // qr set on the wall (solidCoupled mapped walls, wallCoupled walls), else the
+                               // flux heats the wall's cell (Ru)
+        bool opaque = true;    // transparent patches take only diffuse light and do not shade
         std::vector<double> absorptivity;  // per band
+        std::vector<double> rSpec;         // specular reflectivity per band (opaqueReflective)
     };
     void updateSun(double t);
     void shade();
+    void reflect(std::vector<std::vector<scalar>>& qref) const;
 
     const fv::FvContext& ctx_;
     std::ostream& log_;
@@ -1221,8 +1106,9 @@ private:
     double directRad_ = 0, diffuseRad_ = 0, A_ = 0, B_ = 0, C_ = 0, Setrn_ = 0, SunPrime_ = 0, rhoGround_ = 0;
     double day_ = 0, hour_ = 0, meridian_ = 0, longitude_ = 0, latitude_ = 0;
     Vec3 up_, east_;
-    bool tracking_ = false, wallCoupled_ = false;
-    double interval_ = 0, lastUpdate_ = 0;
+    bool tracking_ = false, wallCoupled_ = false, solidCoupled_ = true;
+    double interval_ = 0;
+    long long updateIndex_ = 0;
     SunPosition sun_;
     double Edn_ = 0;
     TriangleBVH bvh_;
@@ -1230,21 +1116,32 @@ private:
     double rayStart_ = 0;                        // shading rays start this far from the face centre
     std::vector<char> lit_;                      // boundary faces
     bool computed_ = false;
+    Array<scalar> RuDev_;          // W/m^3 per cell
+    std::vector<label> faceCell_;  // boundary faces
+    // Reflected rays (useReflectedRays, v1912 faceReflecting): the discrete
+    // reflection directions, the surface the rays hit, the faces they
+    // start from and the reflected flux of each band.
+    bool reflect_ = false;
+    std::vector<Vec3> discDirs_;
+    TriangleBVH reflBvh_;
+    std::vector<label> shootFaces_;   // boundary faces
+    std::vector<int> surfaceOfFace_;  // boundary faces (-1: none)
+    double maxBounding_ = 0;
+    std::vector<std::unique_ptr<fv::volScalarField>> qreflective_;
 };
 
 SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& log, const io::Dictionary& dict,
-                     long long solverFreq)
+                     long long solverFreq, bool embedded)
     : Radiation(solverFreq), ctx_(ctx), log_(log) {
-    log_ << "Selecting radiationModel solarLoad\n";
+    if (!embedded) log_ << "Selecting radiationModel solarLoad\n";
     if (parallel::active())
         io::refuse("radiation", "solarLoad radiation in decomposed runs is not supported yet; run the case serially");
-    if (!c.region().empty())
-        io::refuse("radiation", "solarLoad radiation in region " + c.region() +
-                                    " of a multi-region case (single-region buoyant solvers only)");
-    for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
-        const std::string m = dict.getOrDefault<std::string>(key, "none");
-        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " with solarLoad (none is supported)");
-    }
+    if (!embedded)
+        for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
+            const std::string m = dict.getOrDefault<std::string>(key, "none");
+            if (m != "none")
+                io::refuse("radiation", std::string(key) + " " + m + " with solarLoad (none is supported)");
+        }
     const io::Dictionary* sc = dict.findDict("solarLoadCoeffs");
     if (!sc) throw std::runtime_error("radiationProperties: solarLoadCoeffs not found");
     const io::Dictionary& d = *sc;
@@ -1253,12 +1150,13 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
         if (m != "none")
             io::refuse("radiation", std::string("solarLoadCoeffs ") + key + " " + m + " (none is supported)");
     }
-    if (d.getOrDefault<bool>("useReflectedRays", false))
-        io::refuse("radiation", "solarLoadCoeffs useReflectedRays true (reflected rays are not supported yet)");
-    if (const io::Entry* e = d.findEntry("reflecting")) {
-        e->markUsed();
-        if (e->isDict())
-            for (const io::Entry* x : e->dict().entries()) x->markUsed();
+    reflect_ = d.getOrDefault<bool>("useReflectedRays", false);
+    label nPhi = 10, nTheta = 10;
+    if (const io::Dictionary* rd = d.findDict("reflecting")) {
+        nPhi = rd->getOrDefault<label>("nPhi", 10);
+        nTheta = rd->getOrDefault<label>("nTheta", 10);
+    } else if (reflect_) {
+        throw std::runtime_error("solarLoadCoeffs: useReflectedRays needs a reflecting dictionary");
     }
     spectral_ = d.get<std::vector<double>>("spectralDistribution");
     if (spectral_.empty()) throw std::runtime_error("solarLoadCoeffs: empty spectralDistribution");
@@ -1319,7 +1217,7 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
                                     "sunLoadTheoreticalMaximum are supported)");
     }
     wallCoupled_ = d.getOrDefault<bool>("wallCoupled", false);
-    d.getOrDefault<bool>("solidCoupled", true);
+    solidCoupled_ = d.getOrDefault<bool>("solidCoupled", true);
     for (const char* k : {"directSolarRad", "diffuseSolarRad", "A", "B", "C", "groundReflectivity", "Setrn", "SunPrime",
                           "sunDirection", "sunTrackingUpdateInterval"})
         if (const io::Entry* e = d.findEntry(k)) e->markUsed();
@@ -1339,6 +1237,8 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
     const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
     faceCentre_.assign(nB, Vec3{});
     faceNormal_.assign(nB, Vec3{});
+    faceCell_.assign(nB, -1);
+    surfaceOfFace_.assign(nB, -1);
     for (std::size_t i = 0; i < patches.size(); ++i) {
         const Patch& p = patches[i];
         if (p.type == "empty" || fv::isConstraintPatchType(p.type) || ctx.mesh().coupledPatch(static_cast<label>(i)))
@@ -1349,53 +1249,69 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
         const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
         if (wm)
             for (const io::Entry* x : wm->entries()) x->markUsed();
-        if (type == "transparent") continue;
-        if (type != "opaqueDiffusive" && type != "opaqueReflective")
+        if (type != "opaqueDiffusive" && type != "opaqueReflective" && type != "transparent")
             io::refuse("radiation", brp + ", patch " + p.name + ": type " + type +
                                         " with solarLoad (transparent, opaqueDiffusive and opaqueReflective are "
                                         "supported)");
-        if (type == "opaqueReflective" && pd->found("fd")) pd->findEntry("fd")->markUsed();
+        const double fd = type == "opaqueReflective" ? pd->getOrDefault<double>("fd", 1.0) : 1.0;
         const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
         if (wt != "multiBandAbsorption")
             io::refuse("radiation", brp + ", patch " + p.name + ": wallAbsorptionEmissionModel " + wt +
                                         " with solarLoad (multiBandAbsorption is supported)");
         Surface s;
         s.patch = static_cast<label>(i);
-        s.wall = p.type == "wall";
-        if (p.type == "mappedWall")
-            io::refuse("radiation", "solarLoad on the mapped wall " + p.name + " of a multi-region case");
+        const bool mapped = p.type == "mappedWall" || p.type == "mappedPatch";
+        s.coupled = (mapped && solidCoupled_) || ((p.type == "wall" || p.type == "mappedWall") && wallCoupled_);
+        s.opaque = type != "transparent";
         s.absorptivity = wm->get<std::vector<double>>("absorptivity");
         if (s.absorptivity.size() != spectral_.size())
             throw std::runtime_error(brp + ", patch " + p.name + ": " + std::to_string(s.absorptivity.size()) +
                                      " absorptivities for " + std::to_string(spectral_.size()) + " bands");
+        for (double a : s.absorptivity) s.rSpec.push_back(type == "opaqueReflective" ? (1.0 - fd) * (1.0 - a) : 0.0);
+        // As v1912 (band 0's properties): reflected rays start from the
+        // absorbing faces that do not reflect specularly, and hit the
+        // patches that reflect or absorb.
+        const bool shoots = s.opaque && s.rSpec[0] == 0 && s.absorptivity[0] > 0;
+        const bool reflecting = s.opaque && (s.rSpec[0] > 0 || s.absorptivity[0] > 0);
         surfaces_.push_back(std::move(s));
-        // Shading surface: the patch's faces, each split into triangles
-        // around its centre.
+        // Shading surface: the opaque patches' faces, split into triangles.
         const Patch& pp = pm.patches[i];
+        std::vector<std::array<int, 3>> tris;
         for (label k = 0; k < p.size; ++k) {
             const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
             const std::size_t f = static_cast<std::size_t>(p.start + k);
             faceCentre_[b] = Cf[f];
             faceNormal_[b] = Sf[f] / mag(Sf[f]);
             const label pf = pp.start + k;
+            faceCell_[b] = pm.owner[static_cast<std::size_t>(pf)];
+            surfaceOfFace_[b] = static_cast<int>(surfaces_.size() - 1);
+            if (shoots) shootFaces_.push_back(static_cast<label>(b));
+            if (type == "transparent") continue;
             const label nv = pm.faceSize(pf);
             const label* v = pm.face(pf);
             const auto pt = [&](label j) { return pm.points[static_cast<std::size_t>(v[j % nv])]; };
-            if (nv == 4) {
-                // As v1912 a quad is split along its shorter diagonal (the
-                // 0-2 one on a tie), which matters for warped faces.
-                const label s0 = mag(pt(3) - pt(1)) < mag(pt(2) - pt(0)) ? 1 : 0;
-                bvh_.add(pt(s0), pt(s0 + 1), pt(s0 + 2), static_cast<label>(b));
-                bvh_.add(pt(s0), pt(s0 + 2), pt(s0 + 3), static_cast<label>(b));
-            } else if (nv == 3) {
-                bvh_.add(pt(0), pt(1), pt(2), static_cast<label>(b));
-            } else {
-                for (label j = 0; j < nv; ++j) bvh_.add(Cf[f], pt(j), pt(j + 1), static_cast<label>(b));
+            const auto add = [&](const Vec3& x, const Vec3& y, const Vec3& z) {
+                bvh_.add(x, y, z, static_cast<label>(b));
+                if (reflecting) reflBvh_.add(x, y, z, static_cast<label>(b));
+            };
+            // Split into triangles as v1912 (largest internal angle first),
+            // which decides shadows and reflections on warped faces.
+            std::vector<Pt3> fp(static_cast<std::size_t>(nv));
+            std::vector<int> fi(static_cast<std::size_t>(nv));
+            for (label j = 0; j < nv; ++j) {
+                const Vec3 q = pt(j);
+                fp[static_cast<std::size_t>(j)] = {static_cast<double>(q.x), static_cast<double>(q.y),
+                                                   static_cast<double>(q.z)};
+                fi[static_cast<std::size_t>(j)] = static_cast<int>(j);
             }
+            tris.clear();
+            splitPolygon(fp, fi, tris);
+            for (const auto& tr : tris) add(pt(tr[0]), pt(tr[1]), pt(tr[2]));
         }
     }
     (void)pmInt;
     bvh_.build();
+    if (reflect_) reflBvh_.build();
     {
         Vec3 lo = pm.points.front(), hi = pm.points.front();
         for (const Vec3& x : pm.points) {
@@ -1403,8 +1319,32 @@ SolarLoad::SolarLoad(const fv::FvContext& ctx, const io::Case& c, std::ostream& 
             hi = Vec3{std::max(hi.x, x.x), std::max(hi.y, x.y), std::max(hi.z, x.z)};
         }
         rayStart_ = 0.005 * static_cast<double>(mag(hi - lo));
+        maxBounding_ = 5.0 * static_cast<double>(mag(hi - lo));
     }
     lit_.assign(nB, 0);
+    if (reflect_) {
+        // Discrete reflection directions (global axes), as v1912: 4 nPhi
+        // azimuths times nTheta polar angles (2D meshes: 4 nPhi in the
+        // plane).
+        bool twoD = false;
+        for (const Patch& p : patches) {
+            if (p.type == "wedge") io::refuse("radiation", "solarLoad reflected rays on a wedge mesh");
+            if (p.type == "empty" && p.size > 0) twoD = true;
+        }
+        const double pi = 3.14159265358979323846;
+        const double dPhi = pi / (2.0 * static_cast<double>(nPhi)), dTheta = pi / static_cast<double>(nTheta);
+        for (label n = 1; n <= (twoD ? 1 : nTheta); ++n)
+            for (label m = 1; m <= 4 * nPhi; ++m) {
+                const double th = twoD ? pi / 2 : (2.0 * static_cast<double>(n) - 1.0) * dTheta / 2.0;
+                const double ph = (2.0 * static_cast<double>(m) - 1.0) * dPhi / 2.0;
+                discDirs_.push_back(Vec3{static_cast<scalar>(std::sin(th) * std::sin(ph)),
+                                         static_cast<scalar>(std::sin(th) * std::cos(ph)),
+                                         static_cast<scalar>(std::cos(th))});
+            }
+        for (std::size_t b = 0; b < spectral_.size(); ++b)
+            qreflective_.push_back(
+                std::make_unique<fv::volScalarField>(ctx, "qreflective_" + std::to_string(b), scalar(0), "calculated"));
+    }
 
     qr_ = std::make_unique<fv::volScalarField>(ctx, "qr", scalar(0), "calculated");
     for (std::size_t b = 0; b < spectral_.size(); ++b)
@@ -1420,6 +1360,7 @@ void SolarLoad::shade() {
     const auto& patches = ctx_.patches();
     const label nInt = ctx_.nInternalFaces();
     for (const Surface& s : surfaces_) {
+        if (!s.opaque) continue;
         const Patch& p = patches[static_cast<std::size_t>(s.patch)];
         for (label k = 0; k < p.size; ++k) {
             const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
@@ -1437,6 +1378,62 @@ void SolarLoad::shade() {
         }
     }
     log_ << "Number of 'potential' direct hits : " << potential << "\n";
+}
+
+// Specularly reflected sunlight (v1912 faceReflecting): each directly lit
+// specular face reflects the sun into its nearest discrete direction; rays
+// from the absorbing faces, back along each such direction, that first hit
+// a face reflecting into that direction carry |qPrim| r a (dir . n).
+void SolarLoad::reflect(std::vector<std::vector<scalar>>& qref) const {
+    const std::size_t nB = lit_.size(), nb = spectral_.size();
+    const Vec3 d = sun_.dir;
+    std::vector<int> faceDir(nB, -1);
+    std::vector<char> used(discDirs_.size(), 0);
+    const auto& patches = ctx_.patches();
+    const label nInt = ctx_.nInternalFaces();
+    for (const Surface& s : surfaces_) {
+        if (!(s.rSpec[0] > 0)) continue;
+        const Patch& p = patches[static_cast<std::size_t>(s.patch)];
+        for (label k = 0; k < p.size; ++k) {
+            const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+            if (!lit_[b]) continue;
+            const Vec3& n = faceNormal_[b];
+            const Vec3 r = d + scalar(2) * dot(-d, n) * n;
+            double dev = -1e300;
+            int idx = -1;
+            for (std::size_t i = 0; i < discDirs_.size(); ++i) {
+                const double c = static_cast<double>(dot(r, discDirs_[i]));
+                if (dev < c) {
+                    dev = c;
+                    idx = static_cast<int>(i);
+                }
+            }
+            faceDir[b] = idx;
+            if (idx >= 0) used[static_cast<std::size_t>(idx)] = 1;
+        }
+    }
+    for (label b : shootFaces_) {
+        const std::size_t bb = static_cast<std::size_t>(b);
+        const Surface& s = surfaces_[static_cast<std::size_t>(surfaceOfFace_[bb])];
+        const Vec3& fc = faceCentre_[bb];
+        const Vec3& nf = faceNormal_[bb];
+        for (std::size_t i = 0; i < discDirs_.size(); ++i) {
+            if (!used[i]) continue;
+            const Vec3& dir = discDirs_[i];
+            const double cosIn = static_cast<double>(dot(nf, dir));
+            if (!(cosIn > 0)) continue;
+            const std::array<double, 3> back{-static_cast<double>(dir.x), -static_cast<double>(dir.y),
+                                             -static_cast<double>(dir.z)};
+            const std::array<double, 3> o{static_cast<double>(fc.x) + 0.001 * back[0],
+                                          static_cast<double>(fc.y) + 0.001 * back[1],
+                                          static_cast<double>(fc.z) + 0.001 * back[2]};
+            const label h = reflBvh_.nearest(o, back, maxBounding_ - 0.001);
+            if (h < 0 || faceDir[static_cast<std::size_t>(h)] != static_cast<int>(i)) continue;
+            const Surface& hs = surfaces_[static_cast<std::size_t>(surfaceOfFace_[static_cast<std::size_t>(h)])];
+            for (std::size_t j = 0; j < nb; ++j)
+                qref[j][bb] += static_cast<scalar>(Edn_ * hs.rSpec[j] * spectral_[j] * s.absorptivity[j] * cosIn);
+        }
+    }
 }
 
 void SolarLoad::updateSun(double t) {
@@ -1460,15 +1457,17 @@ void SolarLoad::updateSun(double t) {
 
 void SolarLoad::calculate(bool /*finalIter*/) {
     const double t = ctx_.registry().time();
+    // As v1912 the sun moves when the time passes the next multiple of the
+    // update interval.
+    const long long index = tracking_ ? static_cast<long long>(t / interval_) : 0;
     if (!computed_) {
         updateSun(0.0);
         shade();
-        lastUpdate_ = 0;
-    } else if (tracking_ && t - lastUpdate_ >= interval_) {
+    } else if (tracking_ && index > updateIndex_) {
         log_ << "Updating Sun position...\n";
+        updateIndex_ = index;
         updateSun(t);
         shade();
-        lastUpdate_ = t;
     } else {
         return;  // the solar flux does not depend on the flow
     }
@@ -1484,6 +1483,24 @@ void SolarLoad::calculate(bool /*finalIter*/) {
     // the theoretical-maximum load (it is set only by sun tracking or the
     // fair-weather load), which drops the direct part of the ground term.
     const double sinB = load_ == Load::theoreticalMaximum && !tracking_ ? 0.0 : sun_.sinBeta;
+    const auto& Vc = ctx_.mesh().hostGeometry().cellVolumes;
+    const auto& Sf = ctx_.mesh().hostGeometry().faceAreas;
+    std::vector<double> Ru(Vc.size(), 0.0);
+    const Vec3 qPrim = scalar(Edn_) * sun_.dir;
+    // As v1912: the direct beam of every band on every lit face first, then
+    // the diffuse sky and ground light.
+    for (std::size_t j = 0; j < nb; ++j)
+        for (const Surface& s : surfaces_) {
+            if (s.coupled) continue;
+            const Patch& p = patches[static_cast<std::size_t>(s.patch)];
+            for (label k = 0; k < p.size; ++k) {
+                const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+                if (!lit_[b]) continue;
+                const std::size_t f = static_cast<std::size_t>(p.start + k);
+                const std::size_t c = static_cast<std::size_t>(faceCell_[b]);
+                Ru[c] += static_cast<double>(dot(qPrim, Sf[f])) * spectral_[j] * s.absorptivity[j] / Vc[c];
+            }
+        }
     for (const Surface& s : surfaces_) {
         const Patch& p = patches[static_cast<std::size_t>(s.patch)];
         double weight = 0;  // sum over bands of spectral fraction x absorptivity
@@ -1517,11 +1534,367 @@ void SolarLoad::calculate(bool /*finalIter*/) {
                 diffuse += rhoGround_ * (Edn_ * sinB + Edh) * (1.0 - cosEps) / 2.0;
             }
             q += diffuse * weight;
-            if (s.wall && wallCoupled_) qr[b] = static_cast<scalar>(q);
+            if (s.coupled) {
+                qr[b] = static_cast<scalar>(q);
+            } else {
+                const std::size_t f = static_cast<std::size_t>(p.start + k);
+                const std::size_t c = static_cast<std::size_t>(faceCell_[b]);
+                const double area = static_cast<double>(mag(Sf[f]));
+                for (std::size_t j = 0; j < nb; ++j) Ru[c] += diffuse * spectral_[j] * s.absorptivity[j] * area / Vc[c];
+            }
         }
+    }
+    if (reflect_) {
+        std::vector<std::vector<scalar>> qref(nb, std::vector<scalar>(nB, scalar(0)));
+        reflect(qref);
+        for (const Surface& s : surfaces_) {
+            const Patch& p = patches[static_cast<std::size_t>(s.patch)];
+            for (label k = 0; k < p.size; ++k) {
+                const std::size_t b = static_cast<std::size_t>(p.start - nInt + k);
+                const std::size_t f = static_cast<std::size_t>(p.start + k);
+                const std::size_t c = static_cast<std::size_t>(faceCell_[b]);
+                for (std::size_t j = 0; j < nb; ++j) {
+                    if (s.coupled)
+                        qr[b] += qref[j][b];
+                    else
+                        Ru[c] += static_cast<double>(qref[j][b]) * static_cast<double>(mag(Sf[f])) / Vc[c];
+                }
+            }
+        }
+        for (std::size_t j = 0; j < nb; ++j) qreflective_[j]->boundary().assign(qref[j]);
     }
     qr_->boundary().assign(qr);
     for (std::size_t j = 0; j < nb; ++j) qprimary_[j]->boundary().assign(qp[j]);
+    RuDev_.assign(std::vector<scalar>(Ru.begin(), Ru.end()));
+}
+
+class ViewFactor final : public Radiation {
+public:
+    ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime, thermo::FluidThermo& thermo,
+               std::ostream& log, const io::Dictionary& dict, long long solverFreq);
+
+    // The surface exchange adds no source to the gas (nor does the embedded
+    // solar load: v1912 drops its cell source under viewFactor).
+    void addSh(fv::fvScalarMatrix& /*E*/) const override {}
+    std::vector<io::FieldData> writeData() const override {
+        std::vector<io::FieldData> out{toFieldData(*qr_, qrData_)};
+        if (solar_) {
+            std::vector<io::FieldData> s = solar_->writeData();
+            for (std::size_t i = 1; i < s.size(); ++i) out.push_back(std::move(s[i]));  // not the solar qr
+        }
+        return out;
+    }
+    const fv::volScalarField& qr() const override { return *qr_; }
+
+protected:
+    void calculate(bool finalIter) override;
+
+private:
+    struct Wall {
+        label patch = -1, bstart = 0, size = 0;
+        std::vector<label> coarse;  // coarse face of each face
+    };
+    struct LU {
+        std::vector<double> a;
+        std::vector<std::size_t> piv;
+    };
+    LU factorise(const std::vector<double>& eps) const;
+    void solve(const LU& lu, std::vector<double>& b) const;
+
+    thermo::FluidThermo& thermo_;
+    scalar sigma_ = 0;
+    io::FieldData qrData_;
+    std::unique_ptr<fv::volScalarField> qr_;
+    std::vector<Wall> walls_;
+    label n_ = 0;  // coarse faces
+    std::size_t nBands_ = 1;
+    std::vector<double> area_;      // per coarse face
+    std::vector<double> F_;         // dense view factors (smoothed), row major
+    std::vector<LU> lu_;            // radiosity matrix factors: one (band 0's) with constantEmissivity, else per band
+    std::vector<double> faceArea_;  // per boundary face of the walls
+    std::vector<double> qro_;       // external flux per boundary face of the walls
+    std::unique_ptr<SolarLoad> solar_;
+};
+
+ViewFactor::ViewFactor(const fv::FvContext& ctx, const io::Case& c, const std::string& startTime,
+                       thermo::FluidThermo& thermo, std::ostream& log, const io::Dictionary& dict, long long solverFreq)
+    : Radiation(solverFreq), thermo_(thermo) {
+    sigma_ = static_cast<scalar>(stefanBoltzmann());
+    log << "Selecting radiationModel viewFactor\n";
+    if (parallel::active())
+        io::refuse("radiation", "viewFactor radiation in decomposed runs is not supported yet; run the case serially");
+    for (const char* key : {"absorptionEmissionModel", "scatterModel", "sootModel"}) {
+        const std::string m = dict.getOrDefault<std::string>(key, "none");
+        if (m != "none") io::refuse("radiation", std::string(key) + " " + m + " with viewFactor (none is supported)");
+    }
+    bool smoothing = false, constantEmissivity = false, useSolarLoad = false;
+    if (const io::Dictionary* vc = dict.findDict("viewFactorCoeffs")) {
+        smoothing = vc->getOrDefault<bool>("smoothing", false);
+        constantEmissivity = vc->getOrDefault<bool>("constantEmissivity", false);
+        const std::int64_t nb = vc->getOrDefault<std::int64_t>("nBands", 1);
+        if (nb < 1) throw std::runtime_error("viewFactorCoeffs: nBands must be at least 1");
+        nBands_ = static_cast<std::size_t>(nb);
+        useSolarLoad = vc->getOrDefault<bool>("useSolarLoad", false);
+    }
+    if (useSolarLoad) {
+        solar_ = std::make_unique<SolarLoad>(ctx, c, log, dict, 1, true);
+        if (solar_->nBands() != nBands_)
+            throw std::runtime_error("radiationProperties: the solar load has " + std::to_string(solar_->nBands()) +
+                                     " bands (spectralDistribution) and viewFactor " + std::to_string(nBands_) +
+                                     " (nBands)");
+        log << "Creating Solar Load Model \n";
+    }
+
+    qrData_ = c.readField("qr", startTime);
+    qr_ = std::make_unique<fv::volScalarField>(makeVolField<scalar>(ctx, qrData_));
+
+    // Agglomeration: finalAgglom holds, per patch, the coarse face of
+    // each face (empty for patches without radiation); coarse faces are
+    // numbered patch by patch.
+    const std::string dir = c.constantDir();
+    const std::vector<std::vector<double>> agg = readListList(dir + "/finalAgglom");
+    const auto& patches = ctx.patches();
+    const label nInt = ctx.nInternalFaces();
+    const auto& Sf = ctx.mesh().hostGeometry().faceAreas;
+    const std::string brp = dir + "/boundaryRadiationProperties";
+    io::Dictionary bdict;
+    const bool haveBrp = io::fileExists(brp);
+    if (haveBrp) bdict = io::readDictionary(brp, c.parseOptions());
+    std::vector<std::vector<double>> epsArea(nBands_);
+    for (label i = 0; i < qr_->nPatches(); ++i) {
+        const std::string& pname = patches[static_cast<std::size_t>(i)].name;
+        const std::string t = qr_->patchField(i).type();
+        // As v1912 the radiating walls are the patches in group
+        // viewFactorWall (viewFactorsGen's view factors cover only those).
+        const auto& groups = c.meshExtras().patches[static_cast<std::size_t>(i)].groups;
+        if (std::find(groups.begin(), groups.end(), "viewFactorWall") == groups.end()) continue;
+        if (t != "greyDiffusiveRadiationViewFactor")
+            throw std::runtime_error("qr, patch " + pname +
+                                     ": the patch is in group viewFactorWall but its qr "
+                                     "condition is " +
+                                     t + " (greyDiffusiveRadiationViewFactor expected)");
+        const bool radiating = static_cast<std::size_t>(i) < agg.size() && !agg[static_cast<std::size_t>(i)].empty();
+        if (!radiating && patches[static_cast<std::size_t>(i)].size > 0)
+            throw std::runtime_error("qr, patch " + pname +
+                                     ": viewFactorWall patch without agglomeration (run faceAgglomerate and "
+                                     "viewFactorsGen)");
+        const io::Dictionary& qd = qrData_.patches[static_cast<std::size_t>(i)].dict;
+        for (const char* k : {"emissivityMode", "emissivity"})
+            if (const io::Entry* e = qd.findEntry(k)) e->markUsed();
+        const std::size_t psize = static_cast<std::size_t>(patches[static_cast<std::size_t>(i)].size);
+        std::vector<double> qro(psize, 0.0);
+        if (qd.found("qro")) qro = io::readPatchEntry(qd, "qro", 1, psize);
+        qro_.insert(qro_.end(), qro.begin(), qro.end());
+        Wall w;
+        w.patch = i;
+        w.size = patches[static_cast<std::size_t>(i)].size;
+        w.bstart = patches[static_cast<std::size_t>(i)].start - nInt;
+        const std::vector<double>& a = agg[static_cast<std::size_t>(i)];
+        if (static_cast<label>(a.size()) != w.size)
+            throw std::runtime_error(dir + "/finalAgglom: patch " + pname + " has " + std::to_string(a.size()) +
+                                     " entries for " + std::to_string(w.size) + " faces");
+        // Emissivity of the wall in each band (constant/boundaryRadiationProperties).
+        const io::Dictionary* pd =
+            haveBrp ? io::findPatchEntry(bdict, c.meshExtras().patches[static_cast<std::size_t>(i)]) : nullptr;
+        if (!pd)
+            throw std::runtime_error(
+                "qr, patch " + pname +
+                ": viewFactor needs the patch's emissivity in constant/boundaryRadiationProperties");
+        const std::string mode = pd->getOrDefault<std::string>("type", "lookup");
+        std::vector<double> eps(nBands_, 1.0);
+        if (mode == "lookup") {
+            eps.assign(nBands_, pd->get<double>("emissivity"));
+            for (const char* k : {"absorptivity", "transmissivity"})
+                if (pd->found(k)) pd->findEntry(k)->markUsed();
+        } else if (mode == "opaqueDiffusive" || mode == "opaqueReflective" || mode == "transparent") {
+            if (mode == "opaqueReflective" && pd->found("fd")) pd->findEntry("fd")->markUsed();
+            const io::Dictionary* wm = pd->findDict("wallAbsorptionEmissionModel");
+            const std::string wt = wm ? wm->getOrDefault<std::string>("type", "") : "";
+            if (wt == "solidAbsorption") {
+                // The emissivity of the solid region behind the wall (its
+                // radiationProperties).
+                const std::string nbr = patches[static_cast<std::size_t>(i)].mapping.sampleRegion;
+                if (nbr.empty())
+                    throw std::runtime_error(brp + ", patch " + pname +
+                                             ": solidAbsorption needs a mapped wall to another region");
+                const std::string root = dir.substr(0, dir.rfind('/'));
+                const std::string file = root + "/" + nbr + "/radiationProperties";
+                if (!io::fileExists(file))
+                    throw std::runtime_error(brp + ", patch " + pname + ": " + file + " not found (solidAbsorption)");
+                const io::Dictionary sd = io::readDictionary(file, c.parseOptions());
+                const std::string ae = sd.getOrDefault<std::string>("absorptionEmissionModel", "none");
+                if (ae != "constantAbsorptionEmission")
+                    io::refuse("radiation", file + ": absorptionEmissionModel " + ae +
+                                                " for solidAbsorption (constantAbsorptionEmission is supported)");
+                eps.assign(nBands_, fv::options_detail::readDimensionedScalar(
+                                        sd.subDict("constantAbsorptionEmissionCoeffs"), "emissivity"));
+            } else if (wt == "multiBandAbsorption") {
+                const std::vector<double> e = wm->get<std::vector<double>>("emissivity");
+                wm->findEntry("absorptivity")->markUsed();
+                if (e.size() < nBands_)
+                    throw std::runtime_error(brp + ", patch " + pname + ": " + std::to_string(e.size()) +
+                                             " emissivities for " + std::to_string(nBands_) + " bands");
+                eps.assign(e.begin(), e.begin() + static_cast<std::ptrdiff_t>(nBands_));
+            } else if (wt == "constantAbsorption") {
+                eps.assign(nBands_, wm->get<double>("emissivity"));
+                wm->findEntry("absorptivity")->markUsed();
+            } else {
+                io::refuse("radiation", brp + ", patch " + pname + ": wallAbsorptionEmissionModel " + wt +
+                                            " (solidAbsorption, multiBandAbsorption and constantAbsorption are "
+                                            "supported)");
+            }
+        } else {
+            io::refuse("radiation", brp + ", patch " + pname + ": type " + mode +
+                                        " (lookup, opaqueDiffusive, opaqueReflective and transparent are supported)");
+        }
+        for (double e : eps)
+            if (!(e > 0)) throw std::runtime_error(brp + ", patch " + pname + ": emissivity must be positive");
+        label nc = 0;
+        for (double v : a) {
+            const label k = static_cast<label>(v);
+            w.coarse.push_back(n_ + k);
+            nc = std::max(nc, k + 1);
+        }
+        n_ += nc;
+        area_.resize(static_cast<std::size_t>(n_), 0.0);
+        for (auto& ea : epsArea) ea.resize(static_cast<std::size_t>(n_), 0.0);
+        for (label k = 0; k < w.size; ++k) {
+            const double A = static_cast<double>(mag(Sf[static_cast<std::size_t>(w.bstart + nInt + k)]));
+            const std::size_t I = static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)]);
+            area_[I] += A;
+            for (std::size_t bnd = 0; bnd < nBands_; ++bnd) epsArea[bnd][I] += A * eps[bnd];
+            faceArea_.push_back(A);
+        }
+        walls_.push_back(std::move(w));
+    }
+    if (n_ == 0) throw std::runtime_error("viewFactor: no patches in group viewFactorWall");
+
+    // View factors of the coarse faces.
+    const std::vector<std::vector<double>> Fr = readListList(dir + "/F");
+    const std::vector<std::vector<double>> cols = readListList(dir + "/globalFaceFaces");
+    if (static_cast<label>(Fr.size()) != n_ || static_cast<label>(cols.size()) != n_)
+        throw std::runtime_error(dir + "/F: " + std::to_string(Fr.size()) + " rows for " + std::to_string(n_) +
+                                 " agglomerated faces (rerun faceAgglomerate and viewFactorsGen)");
+    const std::size_t N = static_cast<std::size_t>(n_);
+    F_.assign(N * N, 0.0);
+    for (std::size_t i = 0; i < N; ++i) {
+        if (Fr[i].size() != cols[i].size()) throw std::runtime_error(dir + "/F and globalFaceFaces differ");
+        double sum = 0;
+        for (std::size_t k = 0; k < Fr[i].size(); ++k) {
+            const std::size_t j = static_cast<std::size_t>(cols[i][k]);
+            if (j >= N) throw std::runtime_error(dir + "/globalFaceFaces: face out of range");
+            F_[i * N + j] += Fr[i][k];
+            sum += Fr[i][k];
+        }
+        // smoothing: each row is scaled by 1 - (sum - 1)/(sum + 0.001)
+        // (found by experiment against v1912), which brings its sum close
+        // to 1.
+        if (smoothing) {
+            const double f = 1.0 - (sum - 1.0) / (sum + 0.001);
+            for (std::size_t j = 0; j < N; ++j) F_[i * N + j] *= f;
+        }
+    }
+    // Radiosity matrix of each band, LU-factorised once (the emissivities
+    // do not change). As v1912, constantEmissivity uses band 0's matrix for
+    // every band.
+    for (std::size_t bnd = 0; bnd < (constantEmissivity ? 1 : nBands_); ++bnd) {
+        std::vector<double> eps(N);
+        for (std::size_t i = 0; i < N; ++i) eps[i] = epsArea[bnd][i] / area_[i];
+        lu_.push_back(factorise(eps));
+    }
+}
+
+// (delta_ij - F_ij (1 - e_j))/e_j with partial pivoting.
+ViewFactor::LU ViewFactor::factorise(const std::vector<double>& eps) const {
+    const std::size_t N = static_cast<std::size_t>(n_);
+    LU r;
+    std::vector<double>& lu = r.a;
+    lu.assign(N * N, 0.0);
+    for (std::size_t i = 0; i < N; ++i)
+        for (std::size_t j = 0; j < N; ++j)
+            lu[i * N + j] = ((i == j ? 1.0 : 0.0) - F_[i * N + j] * (1.0 - eps[j])) / eps[j];
+    r.piv.resize(N);
+    for (std::size_t k = 0; k < N; ++k) {
+        std::size_t p = k;
+        for (std::size_t i = k + 1; i < N; ++i)
+            if (std::abs(lu[i * N + k]) > std::abs(lu[p * N + k])) p = i;
+        r.piv[k] = p;
+        if (p != k)
+            for (std::size_t j = 0; j < N; ++j) std::swap(lu[k * N + j], lu[p * N + j]);
+        const double d = lu[k * N + k];
+        if (d == 0) throw std::runtime_error("viewFactor: singular radiosity matrix");
+        for (std::size_t i = k + 1; i < N; ++i) {
+            const double l = lu[i * N + k] / d;
+            lu[i * N + k] = l;
+            if (l != 0)
+                for (std::size_t j = k + 1; j < N; ++j) lu[i * N + j] -= l * lu[k * N + j];
+        }
+    }
+    return r;
+}
+
+void ViewFactor::solve(const LU& lu, std::vector<double>& b) const {
+    const std::size_t N = static_cast<std::size_t>(n_);
+    for (std::size_t k = 0; k < N; ++k) {
+        std::swap(b[k], b[lu.piv[k]]);
+        for (std::size_t i = k + 1; i < N; ++i) b[i] -= lu.a[i * N + k] * b[k];
+    }
+    for (std::size_t k = N; k-- > 0;) {
+        double s = b[k];
+        for (std::size_t j = k + 1; j < N; ++j) s -= lu.a[k * N + j] * b[j];
+        b[k] = s / lu.a[k * N + k];
+    }
+}
+
+void ViewFactor::calculate(bool /*finalIter*/) {
+    if (solar_) solar_->update();
+    const std::size_t N = static_cast<std::size_t>(n_);
+    // Area-weighted T^4 of the coarse faces.
+    const std::vector<scalar> Tb = thermo_.T().boundary().toHost();
+    std::vector<double> T4(N, 0.0);
+    std::size_t fa = 0;
+    for (const Wall& w : walls_) {
+        for (label k = 0; k < w.size; ++k, ++fa) {
+            const double T = static_cast<double>(Tb[static_cast<std::size_t>(w.bstart + k)]);
+            const double T2 = T * T;
+            T4[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * (T2 * T2);
+        }
+    }
+    for (std::size_t i = 0; i < N; ++i) T4[i] /= area_[i];
+    std::vector<double> emit(N);  // sigma (T_i^4 - sum_j F_ij T_j^4)
+    for (std::size_t i = 0; i < N; ++i) {
+        double s = 0;
+        for (std::size_t j = 0; j < N; ++j) s += F_[i * N + j] * T4[j];
+        emit[i] = static_cast<double>(sigma_) * (T4[i] - s);
+    }
+    // As v1912 every band emits the full sigma T^4, and the net flux q
+    // (into the wall) carries over from band to band: each band adds its
+    // right-hand side to the previous band's solution before the solve.
+    std::vector<double> q(N, 0.0);
+    for (std::size_t bnd = 0; bnd < nBands_; ++bnd) {
+        // External flux of the band: qro plus, with the solar load, the
+        // band's direct sunlight.
+        std::vector<double> ho(N, 0.0);
+        std::vector<scalar> prim, refl;
+        if (solar_) prim = solar_->primary(bnd).boundary().toHost();
+        if (solar_ && solar_->reflective(bnd)) refl = solar_->reflective(bnd)->boundary().toHost();
+        fa = 0;
+        for (const Wall& w : walls_)
+            for (label k = 0; k < w.size; ++k, ++fa) {
+                double h = qro_[fa];
+                if (solar_) h += static_cast<double>(prim[static_cast<std::size_t>(w.bstart + k)]);
+                if (!refl.empty()) h += static_cast<double>(refl[static_cast<std::size_t>(w.bstart + k)]);
+                ho[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])] += faceArea_[fa] * h;
+            }
+        for (std::size_t i = 0; i < N; ++i) q[i] += ho[i] / area_[i] - emit[i];
+        solve(lu_[lu_.size() == 1 ? 0 : bnd], q);
+    }
+    std::vector<scalar> qb = qr_->boundary().toHost();
+    for (const Wall& w : walls_)
+        for (label k = 0; k < w.size; ++k)
+            qb[static_cast<std::size_t>(w.bstart + k)] =
+                static_cast<scalar>(q[static_cast<std::size_t>(w.coarse[static_cast<std::size_t>(k)])]);
+    qr_->boundary().assign(qb);
 }
 
 }  // namespace

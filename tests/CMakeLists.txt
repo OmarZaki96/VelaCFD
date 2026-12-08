@@ -37,6 +37,7 @@ vela_add_test(test_moving_mesh solvers/test_moving_mesh.cpp)
 vela_add_test(test_k_epsilon models/test_k_epsilon.cpp)
 vela_add_test(test_k_omega_sst models/test_k_omega_sst.cpp)
 vela_add_test(test_les_delta models/test_les_delta.cpp)
+vela_add_test(test_cloud_random lagrangian/test_cloud_random.cpp)
 vela_add_test(test_function_objects functionObjects/test_function_objects.cpp)
 vela_add_test(test_coupling fv/test_coupling.cpp)
 
