@@ -518,11 +518,23 @@ fvOptions work; an MRF zone with rotating walls (boundary faces outside
 `nonRotatingPatches`) is refused, as v1912 sets their velocity
 differently after a refinement.
 
+Function objects follow the refined mesh as v1912's do: `probes` find
+their cells again, `surfaceFieldValue` (patches) writes its header again
+with the new faces and area, `volFieldValue` keeps the header of the
+starting mesh, and `fieldAverage` means are mapped like the solver's
+fields. Supported: `probes`, `forces`, `forceCoeffs`, `fieldMinMax`,
+`volFieldValue`, `surfaceFieldValue` (patch), `fieldAverage`,
+`solverInfo`, `residuals`, `vorticity`, `Q`, `CourantNo`, `enstrophy`,
+`pressure`, `wallShearStress`, `yPlus`, `writeObjects`, `timeInfo` and
+`continuityError` (gate cavityRefineFO in
+`tests/functionObjects/openfoam_validation.sh`); other function objects are
+refused.
+
 Not yet (refused with `[dynamicMesh]`): `wedge` meshes, coupled patches, face and point zones, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
-(with a `cellLevel`), function objects, and refinement in solvers other than
+(with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
 `pimpleFoam` and `interFoam`.
 
 ## Turbulence models

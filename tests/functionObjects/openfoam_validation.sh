@@ -1622,5 +1622,81 @@ for variant in wall patch; do
     fi
 done
 
+# --- adaptive refinement (dynamicRefineFvMesh): the 3-D cavity refined and
+# unrefined in every step (as cavityRefine in tests/solvers), with the lid
+# moving out of the symmetry plane so that minima and maxima have one place.
+# The function objects follow the mesh as v1912's do: probes find their
+# cells again, surfaceFieldValue writes its header again with the new faces
+# and area, volFieldValue keeps the header of the starting mesh, and the
+# averages are mapped like the solver's fields. The two codes number new
+# cells differently, so the fields are compared matched by position.
+c="$WORK/cavityRefineFO"
+newCase "$TUT/incompressible/icoFoam/cavity/cavity" "$c"
+sed -i 's/(20 20 1)/(8 8 8)/; s/empty/wall/; s/ 0\.1)/ 1)/' "$c/system/blockMeshDict"
+fd -entry application -set pimpleFoam "$c/system/controlDict"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 4 "$c/system/controlDict"
+fd -entry writePrecision -set 16 "$c/system/controlDict"
+fd -entry transportModel -add Newtonian "$c/constant/transportProperties"
+printf 'FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }\nsimulationType laminar;\n' \
+    > "$c/constant/turbulenceProperties"
+fd -entry boundaryField/movingWall/value -set 'uniform (1 0 0.3)' "$c/0/U"
+fd -entry boundaryField/frontAndBack -set '{ type noSlip; }' "$c/0/U"
+fd -entry boundaryField/frontAndBack -set '{ type zeroGradient; }' "$c/0/p"
+fd -entry 'divSchemes/div((nuEff*dev2(T(grad(U)))))' -add 'Gauss linear' "$c/system/fvSchemes"
+cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "p|pFinal" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }
+    "U|UFinal" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; }
+    "pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; pRefCell 0; pRefValue 0; }
+EOF2
+cat > "$c/constant/dynamicMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1; field p; lowerRefineLevel 0.02; upperRefineLevel 10; unrefineLevel 0.01;
+nBufferLayers 1; maxRefinement 2; maxCells 200000; correctFluxes ((phi none)); dumpLevel true;
+EOF2
+(cd "$c" && blockMesh > log.blockMesh 2>&1)
+setFunctions "$c" '
+    forces { type forces; libs ("libforces.so"); patches (movingWall); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0.05); }
+    coeffs { type forceCoeffs; libs ("libforces.so"); patches (movingWall fixedWalls); rho rhoInf; rhoInf 1; CofR (0.05 0.05 0.05); liftDir (0 1 0); dragDir (1 0 0); magUInf 1; lRef 0.1; Aref 0.01; }
+    minMaxU { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (U); location false; }
+    vol { type volFieldValue; libs ("libfieldFunctionObjects.so"); fields (p U); operation volAverage; regionType all; writeFields false; }
+    volMax { type volFieldValue; libs ("libfieldFunctionObjects.so"); fields (p); operation max; regionType all; writeFields false; }
+    surf { type surfaceFieldValue; libs ("libfieldFunctionObjects.so"); fields (p U); operation areaAverage; regionType patch; name movingWall; writeFields false; }
+    avg { type fieldAverage; libs ("libfieldFunctionObjects.so"); writeControl writeTime; fields ( U { mean on; prime2Mean on; base time; } p { mean on; prime2Mean on; base iteration; } ); }
+    info { type solverInfo; libs ("libutilityFunctionObjects.so"); fields (U p); }
+    Co { type CourantNo; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    vort { type vorticity; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    Q { type Q; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }
+    probes { type probes; libs ("libsampling.so"); fields (p U UMean); probeLocations ((0.0503 0.0913 0.0511) (0.0217 0.0231 0.0492) (0.0961 0.0968 0.0507)); }
+    minMax { type fieldMinMax; libs ("libfieldFunctionObjects.so"); fields (p Co); location true; }
+    wss { type wallShearStress; libs ("libfieldFunctionObjects.so"); writeControl writeTime; }'
+v="${c}_vela"
+rm -rf "$v" "${v}_control" && cp -r "$c" "$v" && cp -r "$c" "${v}_control"
+(cd "$c" && of pimpleFoam > log.pimpleFoam 2>&1) || { echo "cavityRefineFO: pimpleFoam failed"; tail "$c/log.pimpleFoam"; exit 1; }
+echo "== cavityRefineFO (adaptive refinement, vela -strict as pimpleFoam)"
+python3 "$HERE/../solvers/perturb_nu.py" "${v}_control" 1.001
+for x in "$v" "${v}_control"; do
+    "$BUILD/vela" -strict -case "$x" > "$x/log.vela" 2>&1 || { echo "  vela failed in $x"; tail "$x/log.vela"; fail=1; }
+done
+refinedOk() {  # vela-case
+    python3 "$HERE/compare_postprocessing.py" "$1" "$c" 1e-8 &&
+        for t in 0.02 0.1; do
+            python3 "$HERE/../solvers/compare_refined.py" "$1" "$t" "$c" "$t" 1e-9 \
+                U p UMean UPrime2Mean pMean pPrime2Mean vorticity Q Co || return 1
+        done
+}
+refinedOk "$v" || fail=1
+if refinedOk "${v}_control" > "${v}_control/compare.txt" 2>&1; then
+    echo "  must-fail control: PASSED the comparison"; fail=1
+else
+    echo "  must-fail control: detected (as required)"
+fi
+
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
 exit "$fail"

@@ -343,8 +343,6 @@ void IncompressibleSolver::createRefinement() {
     if (restart && !io::fileExists(timeMesh + "/pointLevel"))
         io::refuse("dynamicMesh", "restarting dynamicRefineFvMesh from " + startTimeName_ +
                                       "/polyMesh without its pointLevel is not supported");
-    if (const io::Dictionary* fns = case_.control().dict.findDict("functions"); fns && !fns->empty())
-        io::refuse("dynamicMesh", "function objects with dynamicRefineFvMesh are not supported yet");
     try {
         r->engine = std::make_unique<DynamicRefinement>(*polyMesh_, c);
     } catch (const std::runtime_error& e) {
@@ -439,11 +437,15 @@ bool IncompressibleSolver::refineMesh() {
             fillBoundaryValues(*vf, f);
         }
     }
-    for (std::size_t i = 0; i < maps.size(); ++i) {
-        const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
-        const MeshGeometry g = computeGeometry(*meshes[i + 1]);
-        for (io::FieldData& f : data) mapField(f, ch, oldVolumes[i], &g);
-    }
+    std::vector<MeshGeometry> newGeometry;
+    for (std::size_t i = 0; i < maps.size(); ++i) newGeometry.push_back(computeGeometry(*meshes[i + 1]));
+    auto map = [&](io::FieldData& f) {
+        for (std::size_t i = 0; i < maps.size(); ++i) {
+            const MeshChange ch{meshes[i].get(), meshes[i + 1].get(), &maps[i]};
+            mapField(f, ch, oldVolumes[i], &newGeometry[i]);
+        }
+    };
+    for (io::FieldData& f : data) map(f);
     const std::string& dir = refinement_->snapshotDir;
     {
         std::error_code ec;
@@ -494,6 +496,7 @@ bool IncompressibleSolver::refineMesh() {
     st->start = start_;
     st->loopStart = loopStart_;
     st->lastMark = lastMark_;
+    carryFunctionObjects(*st, map);
     resumeOut_ = std::move(st);
     return true;
 }
@@ -549,6 +552,7 @@ void IncompressibleSolver::resume(std::unique_ptr<ResumeState> st) {
     lastMark_ = st->lastMark;
     ctx_->registry().setTime(time_->value());
     ctx_->registry().setTimeStep(time_->deltaT(), time_->deltaT0(), time_->timeIndex(), time_->timeName());
+    adoptFunctionObjects(*st);
     resuming_ = true;
     topoChanged_ = true;
     for (const auto& e : fs::directory_iterator(st->overlay->fieldDir)) {

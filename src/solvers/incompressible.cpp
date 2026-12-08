@@ -158,61 +158,77 @@ private:
 // What function objects read from the solver.
 class IncompressibleSolver::FunctionObjectHost final : public functionObjects::Host {
 public:
-    explicit FunctionObjectHost(IncompressibleSolver& s) : s_(s) {}
-    const io::Case& caseRef() const override { return s_.case_; }
-    const fv::FvContext& context() const override { return *s_.ctx_; }
-    const PolyMesh& polyMesh() const override { return *s_.polyMesh_; }
-    const fv::FvSchemes& schemes() const override { return s_.schemes_; }
-    std::ostream& log() override { return s_.log_; }
-    std::string num(double x) const override { return s_.num(x); }
-    double time() const override { return s_.time_->value(); }
-    const std::string& timeName() const override { return s_.time_->timeName(); }
-    long long timeIndex() const override { return s_.time_->timeIndex(); }
-    const std::string& startTimeName() const override { return s_.startTimeName_; }
+    explicit FunctionObjectHost(IncompressibleSolver& s) : sp_(&s) {}
+    // Adaptive refinement: the solver rebuilt on the new mesh takes over.
+    void rebind(IncompressibleSolver& s) { sp_ = &s; }
+    // Before the solver goes: the start time stays the run's
+    // (postProcessing/<name>/<start>), not the rebuilt solver's.
+    void keepStartTime() {
+        if (start_) return;
+        startName_ = startTimeName();
+        fileStartName_ = fileStartTimeName();
+        startValue_ = startTime();
+        start_ = true;
+    }
+    const io::Case& caseRef() const override { return s().case_; }
+    const fv::FvContext& context() const override { return *s().ctx_; }
+    const PolyMesh& polyMesh() const override { return *s().polyMesh_; }
+    const fv::FvSchemes& schemes() const override { return s().schemes_; }
+    std::ostream& log() override { return s().log_; }
+    std::string num(double x) const override { return s().num(x); }
+    double time() const override { return s().time_->value(); }
+    const std::string& timeName() const override { return s().time_->timeName(); }
+    long long timeIndex() const override { return s().time_->timeIndex(); }
+    const std::string& startTimeName() const override { return start_ ? startName_ : s().startTimeName_; }
     const std::string& fileStartTimeName() const override {
-        return s_.fileStartTimeName_.empty() ? s_.startTimeName_ : s_.fileStartTimeName_;
+        if (start_) return fileStartName_;
+        return s().fileStartTimeName_.empty() ? s().startTimeName_ : s().fileStartTimeName_;
     }
-    double startTime() const override { return s_.startTimeValue_; }
-    bool writeTime() const override { return s_.time_->writeTime(); }
-    double deltaT() const override { return s_.time_->deltaT(); }
-    double deltaT0() const override { return s_.time_->deltaT0(); }
-    bool transient() const override { return s_.algorithm_ != "SIMPLE"; }
-    const fv::volVectorField& U() const override { return *s_.U_; }
-    const fv::volScalarField& p() const override { return *s_.p_; }
-    const fv::surfaceScalarField& phi() const override { return *s_.phi_; }
-    const models::IncompressibleMomentumTransport& turbulence() const override { return *s_.turbulence_; }
-    scalar nu() const override { return s_.nu_; }
-    bool nuIsField() const override { return s_.nuIsField_; }
+    double startTime() const override { return start_ ? startValue_ : s().startTimeValue_; }
+    bool writeTime() const override { return s().time_->writeTime(); }
+    double deltaT() const override { return s().time_->deltaT(); }
+    double deltaT0() const override { return s().time_->deltaT0(); }
+    bool transient() const override { return s().algorithm_ != "SIMPLE"; }
+    const fv::volVectorField& U() const override { return *s().U_; }
+    const fv::volScalarField& p() const override { return *s().p_; }
+    const fv::surfaceScalarField& phi() const override { return *s().phi_; }
+    const models::IncompressibleMomentumTransport& turbulence() const override { return *s().turbulence_; }
+    scalar nu() const override { return s().nu_; }
+    bool nuIsField() const override { return s().nuIsField_; }
     const fv::volScalarField* findScalarField(const std::string& name) const override {
-        if (s_.hasPressure() && name == s_.p_->name()) return s_.p_.get();
-        if (const fv::volScalarField* f = s_.findExtraScalarField(name)) return f;
-        return s_.turbulence_->findField(name);
+        if (s().hasPressure() && name == s().p_->name()) return s().p_.get();
+        if (const fv::volScalarField* f = s().findExtraScalarField(name)) return f;
+        return s().turbulence_->findField(name);
     }
-    bool compressible() const override { return s_.compressible_; }
-    const thermo::FluidThermo* thermo() const override { return s_.fluidThermo(); }
-    bool postProcessing() const override { return s_.postProcessing_; }
-    void setDeltaTFunction(std::function<double(double)> f) override { s_.time_->setDeltaTFunction(std::move(f)); }
+    bool compressible() const override { return s().compressible_; }
+    const thermo::FluidThermo* thermo() const override { return s().fluidThermo(); }
+    bool postProcessing() const override { return s().postProcessing_; }
+    void setDeltaTFunction(std::function<double(double)> f) override { s().time_->setDeltaTFunction(std::move(f)); }
     void requestStop(StopAt when) override {
-        if (s_.stopRequested_ && when != StopAt::now) return;
-        s_.stopRequested_ = true;
-        s_.stopAt_ = static_cast<int>(when);
-        s_.stopIndex_ = s_.time_->timeIndex();
+        if (s().stopRequested_ && when != StopAt::now) return;
+        s().stopRequested_ = true;
+        s().stopAt_ = static_cast<int>(when);
+        s().stopIndex_ = s().time_->timeIndex();
     }
-    bool keepsOldTime(const std::string& name) const override { return s_.keepsOldTime(name); }
-    const fv::volScalarField* rho() const override { return s_.densityField(); }
-    const fv::volScalarField* mu() const override { return s_.dynamicViscosityField(); }
-    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s_.addRhoDdt(eqn, psi); }
-    linalg::LinearSolver& linearSolver(const std::string& name) override { return s_.linearSolver(name); }
+    bool keepsOldTime(const std::string& name) const override { return s().keepsOldTime(name); }
+    const fv::volScalarField* rho() const override { return s().densityField(); }
+    const fv::volScalarField* mu() const override { return s().dynamicViscosityField(); }
+    void addRhoDdt(fv::fvScalarMatrix& eqn, const fv::volScalarField& psi) override { s().addRhoDdt(eqn, psi); }
+    linalg::LinearSolver& linearSolver(const std::string& name) override { return s().linearSolver(name); }
     // Solves of function objects do not take part in residualControl
     // (OpenFOAM checks it before function objects run).
-    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { s_.logSolve(perf, false); }
+    void logSolve(const std::vector<linalg::SolverPerformance>& perf) override { s().logSolve(perf, false); }
     const std::map<std::string, std::vector<std::vector<linalg::SolverPerformance>>>& solverPerformance()
         const override {
-        return s_.solverPerf_;
+        return s().solverPerf_;
     }
 
 private:
-    IncompressibleSolver& s_;
+    IncompressibleSolver* sp_;
+    bool start_ = false;
+    std::string startName_, fileStartName_;
+    double startValue_ = 0;
+    IncompressibleSolver& s() const { return *sp_; }
 };
 
 IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm)
@@ -448,8 +464,9 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // MRF zone differently after a refinement (not reproduced yet; zones
     // away from walls, or with their walls in nonRotatingPatches, match).
     if (refinement_ && mrf_->hasRotatingWalls())
-        io::refuse("dynamicMesh", "dynamicRefineFvMesh with an MRF zone that has rotating walls (boundary faces not in "
-                                  "nonRotatingPatches) is not supported yet");
+        io::refuse("dynamicMesh",
+                   "dynamicRefineFvMesh with an MRF zone that has rotating walls (boundary faces not in "
+                   "nonRotatingPatches) is not supported yet");
     fvOptions_ = std::make_unique<fv::FvOptions>(*optionsHost_);
 
     // The deviatoric stress divergence is always discretised with Gauss
@@ -591,7 +608,36 @@ functionObjects::Host& IncompressibleSolver::functionObjectHost() {
 void IncompressibleSolver::startFunctionObjects() {
     if (!foHost_) foHost_ = std::make_unique<FunctionObjectHost>(*this);
     functionObjects_ = std::make_unique<functionObjects::FunctionObjectList>(*foHost_, case_.control().dict);
+    if (refinement_) {
+        std::string list;
+        for (const auto& n : functionObjects_->withoutMeshChange()) list += (list.empty() ? "" : ", ") + n;
+        if (!list.empty()) {
+            io::refuse("dynamicMesh",
+                       "function objects with dynamicRefineFvMesh: " + list + " cannot follow the refined mesh yet");
+        }
+    }
     resetProfileMark();
+}
+
+ResumeState::ResumeState() = default;
+ResumeState::~ResumeState() = default;
+
+void IncompressibleSolver::carryFunctionObjects(ResumeState& st, const std::function<void(io::FieldData&)>& map) {
+    if (!functionObjects_) return;
+    st.foFields = functionObjects_->mappedFields();
+    for (io::FieldData& f : st.foFields) map(f);
+    functionObjects_->releaseMesh();
+    foHost_->keepStartTime();
+    st.functionObjects = std::move(functionObjects_);
+    st.foHost = std::move(foHost_);
+}
+
+void IncompressibleSolver::adoptFunctionObjects(ResumeState& st) {
+    if (!st.functionObjects) return;
+    foHost_.reset(static_cast<FunctionObjectHost*>(st.foHost.release()));
+    foHost_->rebind(*this);
+    functionObjects_ = std::move(st.functionObjects);
+    functionObjects_->attachMesh(st.foFields);
 }
 
 void IncompressibleSolver::executeFunctionObjects() {
