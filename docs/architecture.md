@@ -74,9 +74,15 @@ lambda) instead of launching; anything that needs the device up to date
 `DeviceLoop`, `mem::synchronize()`, freeing device memory) flushes the
 queue first, in order. A flushed sequence whose bytes equal those of an
 earlier one (same kernels, sizes, pointers and values) is recorded as a
-CUDA graph the second time and replayed from then on; any other sequence is
-launched as it is. The same kernels run in the same order with the same
-arguments either way, so results are bit-identical. Solvers call
+CUDA graph the second time and replayed from then on. A sequence that has
+the same kernels and sizes as a recorded one but other arguments (a
+per-step scalar, a temporary at another address) replays the closest
+recorded graph of that shape after pointing its differing kernel nodes at
+the new arguments (`cudaGraphExecKernelNodeSetParams`; `parallel_for`
+launches only); a shape keeps up to four graphs, so sequences that recur
+exactly keep their own. Any other sequence is launched as it is. The same
+kernels run in the same order with the same arguments either way, so
+results are bit-identical; `VELA_PROFILE` counts the updated nodes. Solvers call
 `mem::orderFreeBlocks()` at the start of each step, so temporaries get the
 same addresses every step. On by default up to 300000 cells
 (`VELA_AUTO_GRAPH_CELLS`); `VELA_AUTO_GRAPH=0` turns it off and `=1` forces
