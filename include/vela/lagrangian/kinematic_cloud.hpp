@@ -62,6 +62,12 @@ struct HostParcels {
     std::vector<TrackState> state;
     std::vector<Vec3> U, f, angularMomentum, torque, UCorrect;
     std::vector<scalar> d, rho, nParticle, age;
+    // Thermo / reacting parcels: temperature, heat capacity, injected mass,
+    // and nY mass fractions per parcel (ReactingParcel: its liquids;
+    // ReactingMultiphaseParcel: the phase fractions gas, liquid, solid then
+    // the liquid species). Kinematic clouds keep zeros and nY = 0.
+    std::vector<scalar> T, Cp, mass0, Y;
+    int nY = 0;
     std::vector<label> origId, typeId, active;
     // Collision records: kPairRecords / kWallRecords slots per parcel.
     std::vector<label> nPair, pairId, nWall;
@@ -76,6 +82,8 @@ struct ParcelArrays {
     Array<TrackState> state;
     Array<Vec3> U;
     Array<scalar> d, rho, nParticle, age;
+    Array<scalar> T, Cp, mass0, Y;  // see HostParcels
+    int nY = 0;
     Array<label> origId, typeId, active, keep;
     // Patch interaction of the last move: 0 none, else 1 + 2*group + k with
     // k = 0 escape, 1 stick (interaction model statistics entry `group`);

@@ -206,6 +206,11 @@ void HostParcels::append(const HostParcels& o, std::size_t k) {
     rho.push_back(o.rho[k]);
     nParticle.push_back(o.nParticle[k]);
     age.push_back(o.age[k]);
+    T.push_back(o.T[k]);
+    Cp.push_back(o.Cp[k]);
+    mass0.push_back(o.mass0[k]);
+    nY = o.nY;
+    for (int i = 0; i < o.nY; ++i) Y.push_back(o.Y[k * static_cast<std::size_t>(o.nY) + i]);
     origId.push_back(o.origId[k]);
     typeId.push_back(o.typeId[k]);
     active.push_back(o.active[k]);
@@ -233,6 +238,11 @@ HostParcels ParcelArrays::download() const {
     h.rho = rho.toHost();
     h.nParticle = nParticle.toHost();
     h.age = age.toHost();
+    h.T = T.toHost();
+    h.Cp = Cp.toHost();
+    h.mass0 = mass0.toHost();
+    h.Y = Y.toHost();
+    h.nY = nY;
     h.origId = origId.toHost();
     h.typeId = typeId.toHost();
     h.active = active.toHost();
@@ -256,6 +266,11 @@ void ParcelArrays::upload(const HostParcels& h) {
     rho.assign(h.rho);
     nParticle.assign(h.nParticle);
     age.assign(h.age);
+    T.assign(h.T);
+    Cp.assign(h.Cp);
+    mass0.assign(h.mass0);
+    Y.assign(h.Y);
+    nY = h.nY;
     origId.assign(h.origId);
     typeId.assign(h.typeId);
     active.assign(h.active);
@@ -336,6 +351,10 @@ static void pushNewParcel(HostParcels& h, const TrackState& s, const Vec3& U, sc
     h.rho.push_back(rho);
     h.nParticle.push_back(nP);
     h.age.push_back(0);
+    h.T.push_back(0);
+    h.Cp.push_back(0);
+    h.mass0.push_back(0);
+    h.Y.insert(h.Y.end(), static_cast<std::size_t>(h.nY), scalar(0));
     h.origId.push_back(oid);
     h.typeId.push_back(tid);
     h.active.push_back(1);
@@ -1110,6 +1129,7 @@ void KinematicCloud::inject(double time, double deltaT) {
     const int* gD = mesh_.geometricD();
     const Vec3 mid = mesh_.boundsMidpoint();
     HostParcels hn;
+    hn.nY = parcels_.nY;
     std::vector<Vec3> pos;
     std::vector<scalar> lagDt, sf0;
     std::vector<label> fromInjector, injAdded(injectors_.size(), 0);
@@ -1398,6 +1418,7 @@ void KinematicCloud::linearTrack(scalar dt, bool correct) {
     if (!any) return;
     const HostParcels h = parcels_.download();
     HostParcels kept;
+    kept.nY = h.nY;
     for (std::size_t k = 0; k < keep.size(); ++k)
         if (keep[k]) kept.append(h, k);
     parcels_.upload(kept);
@@ -1791,6 +1812,7 @@ void KinematicCloud::readRestart(const std::string& timeDir) {
     const auto d = scalars("d"), rho = scalars("rho"), nP = scalars("nParticle"), age = scalars("age");
     const auto oid = labels("origId"), tid = labels("typeId"), act = labels("active");
     HostParcels h;
+    h.nY = parcels_.nY;
     for (label k = 0; k < n; ++k) {
         const auto K = static_cast<std::size_t>(k);
         pushNewParcel(h, st[K], U[K], d[K], rho[K], nP[K], oid[K], tid[K]);
