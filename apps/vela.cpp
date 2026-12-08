@@ -44,23 +44,24 @@
 #include "vela/solvers/xi.hpp"
 #include "vela/utilities/block_mesh.hpp"
 #include "vela/utilities/change_dictionary.hpp"
-#include "vela/utilities/create_baffles.hpp"
-#include "vela/utilities/transform_points.hpp"
-#include "vela/utilities/extrude_mesh.hpp"
-#include "vela/utilities/merge_meshes.hpp"
-#include "vela/utilities/refine_mesh.hpp"
-#include "vela/utilities/set_alpha_field.hpp"
-#include "vela/utilities/surface_feature_extract.hpp"
-#include "vela/utilities/renumber_mesh.hpp"
-#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
+#include "vela/utilities/create_baffles.hpp"
 #include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/extrude_mesh.hpp"
 #include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
+#include "vela/utilities/merge_meshes.hpp"
+#include "vela/utilities/merge_or_split_baffles.hpp"
+#include "vela/utilities/refine_mesh.hpp"
+#include "vela/utilities/renumber_mesh.hpp"
+#include "vela/utilities/set_alpha_field.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/subset_mesh.hpp"
+#include "vela/utilities/surface_feature_extract.hpp"
 #include "vela/utilities/topo_set.hpp"
+#include "vela/utilities/transform_points.hpp"
 
 namespace {
 
@@ -255,6 +256,7 @@ void printHelp() {
               << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
               << "  splitMeshRegions split the mesh into one region per cell zone\n"
               << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
+              << "  mergeOrSplitBaffles merge baffles (pairs of boundary faces) into internal faces\n"
               << "  transformPoints  translate, rotate and scale the mesh (and rotate fields)\n"
               << "  extrudeMesh      extrude patches of a case into layers of cells (system/extrudeMeshDict)\n"
               << "  mergeMeshes      append the mesh of one case to another's\n"
@@ -318,6 +320,8 @@ int main(int argc, char** argv) {
         return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "createBaffles")
         return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "mergeOrSplitBaffles")
+        return utilities::runMergeOrSplitBaffles(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "surfaceFeatureExtract")
         return utilities::runSurfaceFeatureExtract(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "setAlphaField")
