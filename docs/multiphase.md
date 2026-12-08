@@ -931,8 +931,18 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   fluxes. Lift and wall lubrication enter as `interpolate(alpha_d)
   flux(Fi)` face forces (wall-damped lift with `interpolate(limiter)`),
   turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`. With
-  faceMomentum, phase pressure, MRF and fvOptions are refused (not
-  implemented yet).
+  faceMomentum, phase pressure and MRF are refused (not implemented yet).
+- **fvOptions** of type `scalarSemiImplicitSource` and
+  `vectorSemiImplicitSource` (the steamInjection tutorial's injection), on
+  `U.<phase>`, the phase energy, species `Yi` and, for mass,
+  `thermo:rho.<phase>`. As in v1912, a mass source enters the continuity
+  error (`-(fvOptions(alpha, rho) & rho)`, so the momentum and energy
+  `SuSp(-contErr)` terms; with faceMomentum the `UfEqn`'s
+  `SuSp(-continuityErrorSources)`) and each phase's compressibility part of
+  the pressure equation (`pEqnComp -= (fvOptions(alpha, rho) & rho)/rho`,
+  before the interfacial mass transfer), and through it `dgdt`; the
+  phase-fraction equation itself takes no source. This holds in
+  reactingMultiphaseEulerFoam cases too.
 
 Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
 `sensibleInternalEnergy` or `sensibleEnthalpy`, laminar (Stokes) phases, constant and isothermal
@@ -950,7 +960,7 @@ liquids (const/eConst species, so the `Henry`, `Raoult` and
 `nonRandomTwoLiquid` compositions and the bubbleColumnEvaporatingDissolving
 tutorial), other phase models, `kineticTheory` and `phasePressure`, `implicitPhasePressure`, IATE,
 `phaseTransfer` models, wall boiling (`alphatPhaseChangeWallFunction`), MRF
-and fvOptions (not implemented yet in this mode), and everything
+(not implemented yet in this mode), and everything
 `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
@@ -976,6 +986,8 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
+| steamInjectionSource | as steamInjection with the tutorial's fvOptions injection (steam mass, energy and the commented-out momentum source) from t = 0 | 0.03 | ~3e-10 |
+| steamInjectionSourceFace | as steamInjectionSource with faceMomentum yes | 0.03 | ~3e-9 |
 | bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace, bubbleColumnDispersionSwappedFace | those cases with faceMomentum yes | 0.02 | ~2e-9 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
@@ -1053,6 +1065,7 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | bubbleColumnLinear | linear convection of e, K and the pressure work | ~1e-7 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1 | ~1e-7 |
 | bubbleColumnOneCycle | as bubbleColumnLinear, one alpha sub-cycle | ~2e-9 |
+| bubbleColumnSource | as bubbleColumnOneCycle with fvOptions mass, momentum and energy point sources of the air | ~2e-8 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
 | column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
 | column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
