@@ -304,6 +304,17 @@ for r in $REGIONS; do
 done
 cases+=("wallSolidsInertia chtMultiRegionFoam 2000 $kappaCtl")
 
+# lumpedMassWallTemperature: a lumped mass on rightSolid's top whose
+# temperature (400 K at the start, far from the solid's) changes once per
+# step by the heat it exchanges; the first update is in the first step.
+c="$WORK/lumpedSolids"
+newCase "$WORK/transientSolids" "$c"
+fd -entry endTime -set 200 "$c/system/controlDict"
+fd -entry writeInterval -set 2 "$c/system/controlDict"
+fd -entry boundaryField/top -set "{ type lumpedMassWallTemperature; kappaMethod solidThermo; Cp 450; mass 20;
+    value uniform 400; }" "$c/0/rightSolid/T"
+cases+=("lumpedSolids chtMultiRegionFoam 200 0/rightSolid/T mass 1.001")
+
 # The same coupling in time (every 3rd of 20 steps).
 c="$WORK/externalCoupledTransient"
 rm -rf "$c" && cp -r "$WORK/externalCoupledSolids" "$c"
@@ -449,6 +460,14 @@ c="$WORK/fluidRoom"
 fluidCase heatTransfer/buoyantPimpleFoam/hotRoom "$c" 20 10 "10 5 10" chtMultiRegionFoam
 fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/air/T"
 cases+=("fluidRoom chtMultiRegionFoam 20 $muCtl")
+# The same with lumped-mass walls (kappa of the fluid with alphat).
+c="$WORK/fluidRoomLumped"
+newCase "$WORK/fluidRoom" "$c"
+fd -entry boundaryField/ceiling -set "{ type lumpedMassWallTemperature; kappaMethod fluidThermo; Cp 450; mass 20;
+    value uniform 330; }" "$c/0/air/T"
+fd -entry boundaryField/heater -set "{ type lumpedMassWallTemperature; kappaMethod fluidThermo; Cp 900; mass 0.5;
+    value uniform 500; }" "$c/0/air/T"
+cases+=("fluidRoomLumped chtMultiRegionFoam 20 0/air/T mass 1.001")
 c="$WORK/fluidRoomOuter"
 newCase "$WORK/fluidRoom" "$c"
 printf '%s\nPIMPLE { nOuterCorrectors 2; }\n' "$H" > "$c/system/fvSolution"

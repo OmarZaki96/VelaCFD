@@ -88,6 +88,13 @@ struct ExternalWall {
     const fv::volScalarField* qr = nullptr;
     Array<scalar> qrPrevious;
 };
+// lumpedMassWallTemperature: a wall of lumped heat capacity mass*Cp whose
+// uniform temperature changes once per time step by the heat it exchanges.
+struct LumpedMassWall {
+    label patch = -1;
+    scalar mass = 0, Cp = 0;
+    long long lastIndex = -1;
+};
 }  // namespace cht_detail
 
 struct ChtMultiRegionSolver::Region {
@@ -115,6 +122,7 @@ struct ChtMultiRegionSolver::Region {
     std::map<std::string, std::unique_ptr<linalg::LinearSolver>> solvers;
     std::vector<Coupling> couplings;
     std::vector<cht_detail::ExternalWall> externalWalls;
+    std::vector<cht_detail::LumpedMassWall> lumpedWalls;
     std::unique_ptr<fv::volScalarField> rhoWall;  // density for thermalInertia (fluid regions)
     label nNonOrthCorr = 0;
     bool finalIter = false;  // final outer corrector of a transient step (the *Final solvers)
@@ -426,6 +434,29 @@ void externalWallKernel(label n, label start, const FvMeshView m, int mode, cons
             valueFraction[k] = relaxation * vf + (1 - relaxation);
             refValue[k] = relaxation * rv + (1 - relaxation) * Tp;
             refGrad[k] = rg;
+        });
+}
+
+// lumpedMassWallTemperature: the heat flux kappa*snGrad(T) of each face
+// times its area (snGrad from the mixed coefficients, value fraction 1).
+scalar lumpedWallHeat(label n, label start, const FvMeshView m, const scalar* kappaB, const scalar* TC,
+                      const scalar* refValue) {
+    return parallel_sum<scalar>(
+        n, VELA_LAMBDA(label k) {
+            const label f = start + k;
+            return (kappaB[f - m.nInternalFaces] * ((refValue[k] - TC[m.owner[f]]) * m.deltaCoeffs[f])) * m.magSf[f];
+        });
+}
+
+// Tp += dT; refValue = Tp, refGrad 0, valueFraction 1.
+void lumpedWallKernel(label n, label b0, scalar dT, scalar* TB, scalar* refValue, scalar* refGrad,
+                      scalar* valueFraction) {
+    parallel_for(
+        n, VELA_LAMBDA(label k) {
+            TB[b0 + k] += dT;
+            refValue[k] = TB[b0 + k];
+            refGrad[k] = 0;
+            valueFraction[k] = 1;
         });
 }
 
@@ -1210,6 +1241,10 @@ ChtMultiRegionSolver::ChtMultiRegionSolver(const std::string& caseDir, std::ostr
                 r.externalWalls.push_back(parseExternalWall(r, i));
                 continue;
             }
+            if (pf.type() == fv::lumpedMassWallTemperatureType()) {
+                r.lumpedWalls.push_back(parseLumpedMassWall(r, i));
+                continue;
+            }
             if (!fv::isCoupledTemperatureType(pf.type())) continue;
             const Patch& p = r.ctx->patches()[i];
             const PatchMapping& mp = p.mapping;
@@ -1510,10 +1545,41 @@ cht_detail::ExternalWall ChtMultiRegionSolver::parseExternalWall(Region& r, labe
     return w;
 }
 
+cht_detail::LumpedMassWall ChtMultiRegionSolver::parseLumpedMassWall(Region& r, label patchi) {
+    const Patch& p = r.ctx->patches()[static_cast<std::size_t>(patchi)];
+    const io::Dictionary& pd = r.thermo->Tdata().patches[static_cast<std::size_t>(patchi)].dict;
+    const std::string where = "region " + r.name + ", patch " + p.name + ": ";
+    const std::string own = r.solid ? "solidThermo" : "fluidThermo";
+    const std::string kappaMethod = pd.getOrDefault<std::string>("kappaMethod", own);
+    if (kappaMethod != own)
+        io::refuse("lumpedMassWallTemperature", where + "kappaMethod " + kappaMethod + " in a " +
+                                                    (r.solid ? "solid" : "fluid") + " region (" + own +
+                                                    " is supported)");
+    if (pd.found("kappa")) pd.findEntry("kappa")->markUsed();  // only read by kappaMethod lookup
+    cht_detail::LumpedMassWall w;
+    w.patch = patchi;
+    w.Cp = static_cast<scalar>(pd.get<double>("Cp"));
+    w.mass = static_cast<scalar>(pd.get<double>("mass"));
+    return w;
+}
+
 void ChtMultiRegionSolver::updateCoupledTemperature(Region& r, bool externalWalls) {
     fv::volScalarField& T = r.thermo->T();
-    if (r.couplings.empty() && r.externalWalls.empty()) return;
+    if (r.couplings.empty() && r.externalWalls.empty() && r.lumpedWalls.empty()) return;
     updateBoundaryKappa(r);
+    for (cht_detail::LumpedMassWall& w : r.lumpedWalls) {
+        // v1912: once per time index, when the energy equation is first
+        // assembled (not at the setup); Tp -= Q/(mass Cp) dt with
+        // Q = gSum(kappa snGrad magSf).
+        if (!externalWalls || w.lastIndex == time_->timeIndex()) continue;
+        w.lastIndex = time_->timeIndex();
+        auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));
+        const scalar Q = parallel::sum(lumpedWallHeat(mp.size(), mp.start(), r.ctx->mesh().view(), r.kappaB.data(),
+                                                      T.internal().data(), mp.refValue().data()));
+        const scalar dT = -(Q / w.mass / w.Cp) * static_cast<scalar>(time_->deltaT());
+        lumpedWallKernel(mp.size(), mp.boundaryStart(), dT, T.boundary().data(), mp.refValue().data(),
+                         mp.refGrad().data(), mp.valueFraction().data());
+    }
     for (cht_detail::ExternalWall& w : r.externalWalls) {
         if (!externalWalls) break;
         auto& mp = dynamic_cast<fv::MixedPatchField<scalar>&>(T.patchField(w.patch));

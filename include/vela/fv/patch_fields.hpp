@@ -392,6 +392,8 @@ inline const char* coupledTemperatureType() { return "compressible::turbulentTem
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
 // externalWallHeatFluxTemperature (multi-region cases set its coefficients).
 inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
+// lumpedMassWallTemperature (multi-region cases update its wall temperature).
+inline const char* lumpedMassWallTemperatureType() { return "lumpedMassWallTemperature"; }
 inline bool isCoupledTemperatureType(const std::string& t) {
     return t == coupledTemperatureType() || t == radCoupledTemperatureType();
 }

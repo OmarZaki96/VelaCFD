@@ -29,6 +29,7 @@ namespace vela::solvers {
 
 namespace cht_detail {
 struct ExternalWall;
+struct LumpedMassWall;
 }
 
 class ChtMultiRegionSolver {
@@ -51,6 +52,7 @@ public:
     void updateBoundaryKappa(Region& r);
     const scalar* wallDensity(Region& r);
     cht_detail::ExternalWall parseExternalWall(Region& r, label patchi);
+    cht_detail::LumpedMassWall parseLumpedMassWall(Region& r, label patchi);
     void solveSolid(Region& r, bool finalIter);
     fv::volSymmTensorField anisotropicAlpha(Region& r);
     void solveFluid(Region& r, bool firstOuter, bool finalIter);

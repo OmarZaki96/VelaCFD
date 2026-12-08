@@ -329,7 +329,8 @@ and internal energy are refused by name.
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
   [above](#radiation)); the simpleCarSolarPanel tutorial needs a
   supported roof pressure condition instead of `prghTotalPressure`.
-- `lumpedMassWallTemperature` and `nutUWallFunction` boundary conditions.
+- `lumpedMassWallTemperature` outside multi-region cases (see
+  [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
 
 ## Validation

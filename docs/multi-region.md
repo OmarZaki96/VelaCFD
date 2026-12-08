@@ -331,8 +331,14 @@ patches; cyclic patches in regions; time schemes other than Euler (and
 externalCoupledHeater tutorial); function objects other than
 `externalCoupled`. Fluid
 regions support what the buoyant solvers do (see
-[heat-transfer.md](heat-transfer.md); for example not `nutUWallFunction`
-or `lumpedMassWallTemperature`).
+[heat-transfer.md](heat-transfer.md)).
+
+`lumpedMassWallTemperature` (fluid and solid regions) is a wall of lumped
+heat capacity `mass` x `Cp`: as v1912, its temperature changes once per
+time step, when the energy equation is first assembled (not at the
+start), by `-Q dt/(mass Cp)` with `Q` the sum of `kappa snGrad(T)` times
+the face areas over the patch, and the patch is then a fixed value. A
+restart takes the wall temperature from `value`.
 
 ## Validation
 
@@ -371,6 +377,8 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | externalCoupledHeater (the tutorial without `energyCoupling`, 9 iterations, 3 exchanges) | chtMultiRegionSimpleFoam | 2e-7; exchanged files 2e-8, geometry identical |
 | wallSolids (external walls in all three modes, layers and emissivity, contact layers between two solids) | chtMultiRegionSimpleFoam | 3e-12 |
 | wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
+| lumpedSolids (transientSolids with a `lumpedMassWallTemperature` wall starting 100 K above the solid) | chtMultiRegionFoam | 3e-12 |
+| fluidRoomLumped (fluidRoom with lumped-mass ceiling and heater walls, kEpsilon) | chtMultiRegionFoam | 2e-8 |
 | externalSolarLoad (the tutorial: viewFactor with two bands, solarLoad inside with reflected rays, external walls; 3 steps) | chtMultiRegionFoam | 4e-9 |
 | externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
 | solarBeamWithTrees (the tutorial: fvDOM in two bands, absorbing tree zones, the sun's beam through the open sides; 3 steps) | chtMultiRegionFoam | 1e-9 (air T deviation 1e-10) |
