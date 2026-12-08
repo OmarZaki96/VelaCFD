@@ -562,10 +562,18 @@ meshes are refined in 3-D, as v1912 does (gates wedgeRefine and
 prismRefine). v1912's wedge refinement is unstable with an unsteady
 inlet; VelaCFD follows it to the blow-up.
 
+Refined meshes are numbered as v1912 numbers them: new points (cell
+centres by cell, edge midpoints by edge, face centres by face), new
+cells, and the boundary faces of each patch (the part of a split face at
+its first corner keeps the face's place, the other parts follow). The
+`meshWave` wall distance depends on that numbering, so the turbulence
+models that use it match v1912 on refined meshes, also in `interFoam`
+(gate damBreakWithObstacle_kOmegaSST in
+`tests/multiphase/openfoam_validation.sh`).
+
 Not yet (refused with `[dynamicMesh]`): cyclicACMI (v1912 itself stops with a floating-point exception mapping their fluxes), processor patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none` (v1912 maps NaN into the flux), interFoam with
-`correctPhi no`, other turbulence models and
-turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
+`correctPhi no`, other turbulence models, a `constant/polyMesh` that is itself refined
 (with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
 `pimpleFoam` and `interFoam`.
 
@@ -1271,6 +1279,7 @@ in solver iteration paths do not hide discretisation differences:
 | wedgeRefine, prismRefine, pimpleFoam (adaptive refinement) | a 5° pipe slice (40 x 12, prisms at the axis): as a wedge with a steady inlet, 3 steps; and with walls instead of the wedge and axis patches and a pulsing inlet, refined and unrefined over 20 steps | U, p, phi, Uf and cellLevel agree to about 1e-11 |
 | cavityRefine2D, pimpleFoam (adaptive refinement) | the 2-D cavity (10 x 10 x 1, empty front and back) with the same refinement, refined in 3-D as v1912 does, 10 steps | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cavityRefine_kEpsilon, cavityRefine_realizableKE, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps (realizableKE: k and epsilon with minIter 40) | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
+| damBreakWithObstacle_kOmegaSST, interFoam (adaptive refinement, RAS) | the damBreakWithObstacle refinement gate with the tutorial's k, omega and nut fields and kOmegaSST, 50 steps that refine and unrefine | all fields, k, omega and nut agree to about 1e-9 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
