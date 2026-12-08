@@ -541,7 +541,8 @@ fields. Supported: `probes`, `forces`, `forceCoeffs`, `fieldMinMax`,
 `continuityError`, the field operations (`mag`, `magSqr`, `components`,
 `grad`, `div`, `add`, `subtract` and the like), `PecletNo`, `zeroGradient`,
 `surfaceInterpolate`, `flux`, `fieldExtents`, `histogram`,
-`writeDictionary`, `systemCall` and `abort` (gates cavityRefineFO and
+`writeDictionary`, `systemCall`, `abort` and `sets` with
+`interpolationScheme cell` (sampled again on each refined mesh) (gates cavityRefineFO and
 cavityRefineFO2 in
 `tests/functionObjects/openfoam_validation.sh`); other function objects are
 refused.

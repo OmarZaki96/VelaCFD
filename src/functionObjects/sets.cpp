@@ -416,6 +416,7 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
         disabled_ = true;
     }
     if (interp == "cellPoint") {
+        cellPointScheme_ = true;
         cellPoint_ = std::make_unique<CellPointInterpolation>(host.polyMesh());
         if (cellPoint_->coupledPoints()) {
             io::notices().approximated(file, scope + "/interpolationScheme",
@@ -435,8 +436,31 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
     if (a == std::string::npos || b == std::string::npos || b < a) {
         throw std::runtime_error(dict.path() + ": sets ( <name> { ... } ... ) expected");
     }
-    const io::Dictionary sets = io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/sets");
+    setsDict_ =
+        std::make_shared<io::Dictionary>(io::parseDictionary(text.substr(a + 1, b - a - 1), dict.path() + "/sets"));
+    file_ = file;
+    scope_ = scope;
+    buildSets();
+}
 
+void Sets::releaseMesh() {
+    sets_.clear();
+    cellPoint_.reset();
+}
+
+void Sets::attachMesh() {
+    // OpenFOAM samples the sets again on the changed mesh.
+    if (cellPointScheme_) cellPoint_ = std::make_unique<CellPointInterpolation>(host_.polyMesh());
+    buildSets();
+}
+
+void Sets::buildSets() {
+    Host& host = host_;
+    const io::Dictionary& sets = *setsDict_;
+    const std::string& file = file_;
+    const std::string& scope = scope_;
+    const bool firstBuild = !built_;
+    built_ = true;
     const PolyMesh& mesh = host.polyMesh();
     const MeshGeometry polyGeo = cellPoint_ ? MeshGeometry{} : computeGeometry(mesh);
     const MeshGeometry& geo = cellPoint_ ? cellPoint_->geometry() : polyGeo;  // PolyMesh numbering
@@ -543,6 +567,7 @@ Sets::Sets(Host& host, std::string name, const io::Dictionary& dict) : FunctionO
                 }
             }
         } else {
+            if (!firstBuild) continue;
             io::notices().ignored(
                 file, scope + "/sets/" + set.name,
                 "sets: set type " + set.type +

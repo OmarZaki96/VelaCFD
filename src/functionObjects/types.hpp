@@ -583,7 +583,17 @@ public:
     void execute() override {}
     void write() override;
 
+    // The sets are sampled again on each refined mesh, as OpenFOAM does
+    // (cellPoint values at hanging points are not those of v1912 yet).
+    bool supportsMeshChange() const override { return !cellPointScheme_; }
+    void releaseMesh() override;
+    void attachMesh() override;
+
 private:
+    void buildSets();
+    std::shared_ptr<io::Dictionary> setsDict_;
+    std::string file_, scope_;
+    bool cellPointScheme_ = false, built_ = false;
     struct Set {
         std::string name, type, axis;
         Vec3 start{};

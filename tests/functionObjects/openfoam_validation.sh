@@ -1714,7 +1714,12 @@ refineFOCase cavityRefineFO2 '
     fl { type flux; libs ("libfieldFunctionObjects.so"); field U; writeControl writeTime; }
     ext { type fieldExtents; libs ("libfieldFunctionObjects.so"); fields (p U); threshold 0.5; }
     hist { type histogram; libs ("libfieldFunctionObjects.so"); field p; nBins 6; setFormat raw; }
-    wd { type writeDictionary; libs ("libutilityFunctionObjects.so"); dictNames (fvSolution); }' \
+    wd { type writeDictionary; libs ("libutilityFunctionObjects.so"); dictNames (fvSolution); }
+    sets1 { type sets; libs ("libsampling.so"); writeControl writeTime; interpolationScheme cell; setFormat raw; fields (p U);
+        sets ( lineU { type uniform; axis distance; start (0.0113 0.0117 0.0521); end (0.0871 0.0913 0.0477); nPoints 9; }
+               lineF { type face; axis xyz; start (0.0503 0.001 0.0511); end (0.0503 0.099 0.0511); }
+               lineM { type midPoint; axis y; start (0.0731 0.001 0.0287); end (0.0731 0.099 0.0287); }
+               cloud1 { type cloud; axis xyz; points ((0.0213 0.0891 0.0517) (0.0791 0.0211 0.0333)); } ); }' \
     "U p mag(U) Ux Uy Uz grad(p) zeroGradient(p) zeroGradient(U) pf Uf2 interpolate(U) Pe"
 
 [ "$fail" = 0 ] && echo "All function-object comparisons passed." || echo "Some comparisons FAILED."
