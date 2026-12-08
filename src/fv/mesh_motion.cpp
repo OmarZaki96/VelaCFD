@@ -300,6 +300,10 @@ std::unique_ptr<MeshMotion> MeshMotion::New(const std::string& caseDir, const Po
             const io::Dictionary& sub = *mc.findDict(e->keyword());  // (marks it read)
             auto part = std::unique_ptr<MeshMotion>(new MeshMotion);
             part->parse(sub, mesh, extras);
+            if (part->bodyMotion()) {
+                io::refuse("dynamicMesh", sub.path() + ": " + part->solver_ +
+                                              " in dynamicMultiMotionSolverFvMesh is not supported yet");
+            }
             const std::string zone = sub.get<std::string>("cellZone");
             const io::Zone* z = nullptr;
             for (const io::Zone& cz : extras.cellZones) {
@@ -416,11 +420,22 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
         description_ = "multiSolidBody " + desc;
         return;
     }
+    if (solver == "sixDoFRigidBodyMotion" || solver == "rigidBodyMotion") {
+        // The bodies and their mesh motion live in the solver (they need the fluid forces).
+        const io::Dictionary* sub = dict.findDict(solver + "Coeffs");
+        coeffs_ = sub ? sub : &dict;
+        top_ = &dict;
+        solver_ = solver;
+        description_ = solver;
+        return;
+    }
     if (solver != "solidBody" && solver != "solidBodyDisplacementLaplacian") {
-        io::refuse("dynamicMesh", "constant/dynamicMeshDict: motionSolver " + solver +
-                                      " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
-                                      "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
-                                      "displacementComponentLaplacian and displacementLaplacian are)");
+        io::refuse("dynamicMesh",
+                   "constant/dynamicMeshDict: motionSolver " + solver +
+                       " is not supported yet (solidBody, solidBodyDisplacementLaplacian, "
+                       "multiSolidBodyMotionSolver, velocityComponentLaplacian, velocityLaplacian, "
+                       "displacementComponentLaplacian, displacementLaplacian, sixDoFRigidBodyMotion and "
+                       "rigidBodyMotion are)");
     }
     // solidBodyDisplacementLaplacian: displacementLaplacian on top of the
     // solid-body motion (points = moved initial points + displacement).
@@ -459,7 +474,7 @@ void MeshMotion::parse(const io::Dictionary& dict, const PolyMesh& mesh, const i
     const std::string fn = c.get<std::string>("solidBodyMotionFunction");
     function_ = SolidBodyMotionFunction::New(fn, c);
     description_ = "solidBody " + fn + " of " + std::to_string(moving_.size()) + " points" +
-                      (zone.empty() || zone == "none" ? std::string() : " (cellZone " + zone + ")");
+                   (zone.empty() || zone == "none" ? std::string() : " (cellZone " + zone + ")");
     if (solver != "solidBody") {
         solver_ = solver;
         coeffs_ = &c;

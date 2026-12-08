@@ -349,6 +349,7 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
 | externalSolarLoad (the tutorial: viewFactor with two bands, solarLoad inside with reflected rays, external walls; 3 steps) | chtMultiRegionFoam | 4e-9 |
 | externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
+| solarBeamWithTrees (the tutorial: fvDOM in two bands, absorbing tree zones, the sun's beam through the open sides; 3 steps) | chtMultiRegionFoam | 1e-9 (air T deviation 1e-10) |
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

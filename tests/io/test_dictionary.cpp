@@ -119,6 +119,7 @@ sub
         fromTop2    $!nu;        // Foundation top-level scope
         dotted      $..a;        // parent scope (ESI)
         slashed     $../a;       // parent scope (Foundation)
+        deep { a 2; deeper { a 3; up3 $....a; up1 $..a; up2 $...fromParent; slashed3 $../../../a; } }
     }
     braces      ${..nu};
 }
@@ -130,6 +131,7 @@ defaults
     value       uniform 0;
 }
 copied      $defaults;
+listOfDicts ( p { ${defaults} b 2; } );
 merged
 {
     $defaults;
@@ -144,9 +146,15 @@ merged
     CHECK(inner.get<double>("fromTop2") == 1e-5);
     CHECK(inner.get<int>("dotted") == 1);
     CHECK(inner.get<int>("slashed") == 1);
+    const Dictionary& deeper = inner.subDict("deep").subDict("deeper");
+    CHECK(deeper.get<int>("up3") == 1);  // deeper -> deep -> inner -> sub
+    CHECK(deeper.get<int>("up1") == 2);
+    CHECK(deeper.get<int>("up2") == 1);
+    CHECK(deeper.get<int>("slashed3") == 1);
     CHECK(d.subDict("sub").get<double>("braces") == 1e-5);
     CHECK(d.get<int>("scopedDot") == 1);
     CHECK(d.get<double>("scopedSlash") == 1e-5);
+    CHECK(toString(d.lookupStream("listOfDicts")).find("type fixedValue ;") != std::string::npos);
     CHECK(d.isDict("copied"));
     CHECK(d.subDict("copied").get<std::string>("type") == "fixedValue");
     CHECK(d.subDict("merged").get<std::string>("type") == "fixedValue");
