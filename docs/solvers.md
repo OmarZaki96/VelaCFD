@@ -347,9 +347,11 @@ keep their values. With `moveMeshOuterCorrectors yes` each outer corrector
 solves the step again from its start, with the forces of the latest
 fields. The body state is written to `<time>/uniform/sixDoFRigidBodyMotionState`
 (and `pointDisplacement` with the fields), and a restart reads it. interFoam
-takes `rho rho;` (the mixture density; p is the static pressure). The
-`point`, `plane` and `orientation` constraints, other restraints, decomposed
-runs and the compressible solvers are refused for now.
+takes `rho rho;` (the mixture density; p is the static pressure);
+rhoPimpleFoam takes the pressure in Pa and the compressible viscous stress
+whatever `rho` names, as v1912's forces do. The `point`, `plane` and
+`orientation` constraints, other restraints and decomposed runs are refused
+for now.
 
 ### Rigid bodies on joints (rigidBodyMotion)
 
@@ -400,8 +402,8 @@ interpolated by quaternion slerp; points on `fixedValue` patches of
 `qDdot`) is written to `<time>/uniform/rigidBodyMotionState` and read on a
 restart. Bodies attached to other bodies, more than one body, the
 quaternion (`Rs`, `floating`) joints, `accelerationDamping`, other
-restraints, decomposed runs and the compressible solvers are refused for
-now.
+restraints and decomposed runs are refused for now (rhoPimpleFoam works
+as for `sixDoFRigidBodyMotion`).
 
 Turbulence: every RAS, LES and DES model follows the mesh: the
 wall-function near-wall distances, the wall distance (with its normals for

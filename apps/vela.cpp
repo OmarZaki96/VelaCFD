@@ -42,10 +42,18 @@
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/block_mesh.hpp"
+#include "vela/utilities/change_dictionary.hpp"
+#include "vela/utilities/create_baffles.hpp"
+#include "vela/utilities/split_mesh_regions.hpp"
 #include "vela/utilities/check_mesh.hpp"
+#include "vela/utilities/create_patch.hpp"
 #include "vela/utilities/decompose_par.hpp"
+#include "vela/utilities/foam_to_vtk.hpp"
 #include "vela/utilities/map_fields.hpp"
 #include "vela/utilities/set_fields.hpp"
+#include "vela/utilities/subset_mesh.hpp"
+#include "vela/utilities/topo_set.hpp"
 
 namespace {
 
@@ -226,6 +234,14 @@ void printHelp() {
               << "  reconstructPar   join processor directories back into the case\n"
               << "  mapFields        map the fields of another case onto this case's mesh\n"
               << "  checkMesh        check the mesh and report its quality\n"
+              << "  foamToVTK        write the mesh and fields as VTK files for ParaView\n"
+              << "  topoSet          make cell, face and point sets and zones (system/topoSetDict)\n"
+              << "  createPatch      create patches from patches or face sets (system/createPatchDict)\n"
+              << "  blockMesh        create a block-structured mesh (system/blockMeshDict)\n"
+              << "  subsetMesh       keep the cells of a cellSet and the fields on them\n"
+              << "  changeDictionary change entries of case files (system/changeDictionaryDict)\n"
+              << "  splitMeshRegions split the mesh into one region per cell zone\n"
+              << "  createBaffles    turn internal faces into baffles (system/createBafflesDict)\n"
               << "  dsmcInitialise   fill a dsmcFoam case with parcels (system/dsmcInitialiseDict)\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
@@ -269,6 +285,22 @@ int main(int argc, char** argv) {
         return utilities::runMapFields(std::vector<std::string>(argv + 2, argv + argc));
     if (argc > 1 && std::string(argv[1]) == "checkMesh")
         return utilities::runCheckMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "foamToVTK")
+        return utilities::runFoamToVTK(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "topoSet")
+        return utilities::runTopoSet(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "blockMesh")
+        return utilities::runBlockMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createPatch")
+        return utilities::runCreatePatch(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "subsetMesh")
+        return utilities::runSubsetMesh(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "changeDictionary")
+        return utilities::runChangeDictionary(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "createBaffles")
+        return utilities::runCreateBaffles(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "splitMeshRegions")
+        return utilities::runSplitMeshRegions(std::vector<std::string>(argv + 2, argv + argc));
     // `vela dsmcInitialise ...` is `vela -solver dsmcInitialise ...`.
     std::vector<char*> args(argv, argv + argc);
     std::string solverFlag = "-solver";
