@@ -8,7 +8,11 @@
 #     equation solved to 1e-14, compared at 1e-9 at two times;
 #   - chargedWireTutorial: the tutorial as given (relTol 0.2, the
 #     symGaussSeidel smoother for rho), whose transient depends on the linear
-#     solvers; compared at its steady state (t = 0.02) at 1e-4.
+#     solvers; compared at its steady state (t = 0.02) at 1e-4;
+#   - hartmann (mhdFoam): 20 steps with every equation solved to 1e-14,
+#     compared at 1e-9 at two times;
+#   - hartmannTutorial: the tutorial's solvers and 400 steps, compared at
+#     t = 1 and 2 at 1e-4 (U, p, B).
 # VelaCFD runs with -strict, so every setting of these cases must be
 # honoured.
 #
@@ -93,6 +97,23 @@ newCase "$c" electrostaticFoam/chargedWire
 # At steady state the charge mobility k only sets the time scale, so this
 # case's control changes epsilon0.
 cases+=("chargedWireTutorial 1e-4 constant/physicalProperties epsilon0 0.02 phi,rho")
+
+# mhdFoam: the controlDict's components(U) function object is removed (it is
+# not part of the solver, and Debian's v1912 aborts in its sha1 digest).
+c="$WORK/hartmann"
+newCase "$c" mhdFoam/hartmann
+rm -f "$c"/0/Ux "$c"/0/Uy "$c"/0/Uz
+fd -entry functions -remove "$c/system/controlDict"
+cp -r "$c" "$WORK/hartmannTutorial"
+fd -entry endTime -set 0.1 "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+tight "$c" symmetric:p symmetric:pFinal symmetric:pB symmetric:pBFinal U B
+cases+=("hartmann 1e-9 constant/transportProperties sigma 0.05,0.1 U,p,B,pB,phi,phiB")
+# The tutorial as given (p and pB to 1e-6 and 1e-5 absolute, U and B with
+# symGaussSeidel) for its 400 steps. pB is a Lagrange multiplier that only
+# keeps div(B) = 0 and carries the linear-solver tolerance (about 5e-4
+# relative), so it is compared in the tight case only.
+cases+=("hartmannTutorial 1e-4 constant/transportProperties sigma 1,2 U,p,B")
 
 # --- run and compare -----------------------------------------------------------
 fail=0
