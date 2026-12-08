@@ -20,6 +20,10 @@
 //  - curved edges are divided in their own parameter (arc: angle,
 //    polyLine: length, spline: Catmull-Rom on chord-length knots with
 //    mirrored end points);
+//  - projected edges: the straight points at the edge's parameters are
+//    projected onto the geometry (nearest point), then each parameter is
+//    taken as a fraction of the projected polyline's length and that
+//    polyline point projected again (one pass);
 //  - a point inside a block is a weighted mean of the points at the same
 //    parameter on the block's 12 straight edges, each weighted by the
 //    product of the parameters of the edges that meet it at either end
@@ -184,8 +188,39 @@ std::vector<double> divisions(int n, const Grading& g) {
 
 // ------------------------------------------------------------ curved edges
 
+// Searchable geometry for projected vertices and edges: the nearest point
+// on the surface (cylinder side or sphere).
+struct Geometry {
+    enum class Kind { cylinder, sphere } kind = Kind::sphere;
+    std::string name;
+    Vec3 p1{}, p2{};  // cylinder axis ends; sphere centre in p1
+    double radius = 0;
+
+    Vec3 nearest(const Vec3& p) const {
+        if (kind == Kind::sphere) {
+            const Vec3 d = p - p1;
+            const double m = mag(d);
+            if (!(m > 0)) throw std::runtime_error("projection of the centre of sphere " + name);
+            return p1 + (radius / m) * d;
+        }
+        const Vec3 axis = p2 - p1;
+        const double len = mag(axis);
+        const Vec3 u = axis / len;
+        const Vec3 v = p - p1;
+        const double par = dot(v, u);
+        const Vec3 radial = v - par * u;
+        const double r = mag(radial);
+        // Only the side of the cylinder (OpenFOAM also projects onto the
+        // end caps, which is not matched).
+        if (!(r > 0) || par <= 0 || par >= len || std::min(par, len - par) <= std::abs(radius - r))
+            io::refuse("blockMesh", "projection onto the end caps or axis of cylinder " + name + " is not supported yet");
+        return p1 + par * u + (radius / r) * radial;
+    }
+};
+
 struct Curve {
-    enum class Kind { arc, polyLine, spline } kind = Kind::polyLine;
+    enum class Kind { arc, polyLine, spline, projected } kind = Kind::polyLine;
+    const Geometry* geom = nullptr;  // projected edges
     std::vector<Vec3> pts;  // polyLine/spline: start, interior, end
     std::vector<double> knots;
     Vec3 centre{}, e1{}, e2{};
@@ -301,7 +336,29 @@ void createBlockPoints(Block& b, const std::vector<Vec3>& verts,
         }
         for (double t : w[e]) {
             straight[e].push_back(pa + t * (pc - pa));
-            curved[e].push_back(cv ? cv->pos(reversed ? 1 - t : t) : pa + t * (pc - pa));
+            if (!cv || cv->kind != Curve::Kind::projected)
+                curved[e].push_back(cv ? cv->pos(reversed ? 1 - t : t) : pa + t * (pc - pa));
+        }
+        if (cv && cv->kind == Curve::Kind::projected) {
+            // The straight points projected; then, per parameter, the point
+            // at that fraction of the length of the projected polyline,
+            // projected again.
+            const std::vector<double>& ts = w[e];
+            std::vector<Vec3> P;
+            for (const Vec3& q : straight[e]) P.push_back(cv->geom->nearest(q));
+            std::vector<double> sl(P.size(), 0.0);
+            for (std::size_t i = 1; i < P.size(); ++i) sl[i] = sl[i - 1] + mag(P[i] - P[i - 1]);
+            for (double& x : sl) x /= sl.back();
+            for (double t : ts) {
+                Vec3 q = P.back();
+                for (std::size_t k = 0; k + 1 < P.size(); ++k)
+                    if (sl[k] <= t && t <= sl[k + 1]) {
+                        const double u = (t - sl[k]) / (sl[k + 1] - sl[k]);
+                        q = P[k] + u * (P[k + 1] - P[k]);
+                        break;
+                    }
+                curved[e].push_back(cv->geom->nearest(q));
+            }
         }
     }
     b.points.resize(static_cast<std::size_t>(b.nPoints()));
@@ -414,7 +471,45 @@ int runBlockMesh(const std::vector<std::string>& argv) {
         popts.evalPrecision = wo.precision > 0 ? wo.precision : 6;
         const io::Dictionary dict = io::readDictionary(dictPath, popts);
 
-        for (const char* k : {"geometry", "faces"}) {
+        std::map<std::string, Geometry> geometry;
+        if (const io::Dictionary* gd = dict.findDict("geometry")) {
+            for (const io::Entry* e : gd->entries()) {
+                if (!e->isDict()) continue;
+                const io::Dictionary& g = e->dict();
+                const std::string type = g.get<std::string>("type");
+                Geometry G;
+                G.name = e->keyword();
+                auto vec = [&](const char* key) {
+                    const auto a = g.get<std::array<double, 3>>(key);
+                    return Vec3{static_cast<scalar>(a[0]), static_cast<scalar>(a[1]), static_cast<scalar>(a[2])};
+                };
+                if (type == "cylinder" || type == "searchableCylinder") {
+                    G.kind = Geometry::Kind::cylinder;
+                    G.p1 = vec("point1");
+                    G.p2 = vec("point2");
+                    G.radius = g.get<double>("radius");
+                } else if (type == "sphere" || type == "searchableSphere") {
+                    G.kind = Geometry::Kind::sphere;
+                    G.p1 = vec(g.found("centre") ? "centre" : "origin");
+                    G.radius = g.get<double>("radius");
+                } else {
+                    io::refuse("blockMesh", "geometry '" + G.name + "' of type " + type +
+                                                " is not supported yet (cylinder, sphere)");
+                }
+                geometry[G.name] = G;
+            }
+        }
+        // One geometry name in parentheses, e.g. "(cylinder)".
+        auto geomOf = [&](Cursor& c) -> const Geometry* {
+            c.open();
+            const std::string g = c.word();
+            if (!c.closeIf())
+                io::refuse("blockMesh", c.where + ": projection onto more than one geometry is not supported yet");
+            auto it = geometry.find(g);
+            if (it == geometry.end()) throw std::runtime_error(c.where + ": unknown geometry " + g);
+            return &it->second;
+        };
+        for (const char* k : {"faces"}) {
             if (!dict.found(k)) continue;
             if (dict.findEntry(k)->isDict()) {
                 if (!dict.subDict(k).empty())
@@ -443,6 +538,8 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             scale = dict.get<double>("scale");
         else if (dict.found("convertToMeters"))
             scale = dict.get<double>("convertToMeters");
+        if (!geometry.empty() && scale != 1)
+            io::refuse("blockMesh", "projection onto geometry with scale != 1 is not supported yet");
 
         // Vertices.
         std::vector<Vec3> verts;
@@ -450,9 +547,16 @@ int runBlockMesh(const std::vector<std::string>& argv) {
             Cursor c{dict.lookupStream("vertices"), 0, dictPath + "/vertices"};
             c.open();
             while (!c.closeIf()) {
+                if (c.peek().isWord("project")) {
+                    // The nearest point on the geometry.
+                    c.next();
+                    const Vec3 p = c.vec();
+                    verts.push_back(geomOf(c)->nearest(p));
+                    continue;
+                }
                 if (!c.peek().isPunct('('))
                     io::refuse("blockMesh", "vertex '" + c.peek().toString() +
-                                                "': named or projected vertices are not supported yet");
+                                                "': named vertices are not supported yet");
                 verts.push_back(c.vec());
             }
         }
@@ -488,6 +592,11 @@ int runBlockMesh(const std::vector<std::string>& argv) {
                     pts.push_back(verts[static_cast<std::size_t>(b)]);
                     cv = std::make_unique<Curve>(
                         makeLine(kind == "spline" ? Curve::Kind::spline : Curve::Kind::polyLine, std::move(pts)));
+                } else if (kind == "project") {
+                    cv = std::make_unique<Curve>();
+                    cv->kind = Curve::Kind::projected;
+                    cv->geom = geomOf(c);
+                    cv->pts = {verts[static_cast<std::size_t>(a)], verts[static_cast<std::size_t>(b)]};
                 } else if (kind == "line") {
                     continue;
                 } else {
