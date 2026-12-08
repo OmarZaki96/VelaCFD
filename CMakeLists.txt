@@ -170,6 +170,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/two_phase_euler.cpp
   src/solvers/reacting_multiphase_euler.cpp
   src/solvers/reacting_phase_change.cpp
+  src/solvers/reacting_species.cpp
   src/solvers/multiphase_euler.cpp
   src/solvers/p_rgh.cpp
   src/solvers/boussinesq.cpp

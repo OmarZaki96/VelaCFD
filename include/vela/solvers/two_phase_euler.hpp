@@ -101,6 +101,11 @@ public:
         io::FieldData alphatData;
         std::unique_ptr<fv::volScalarField> alphat;
         scalar Prt = 1;
+        // multiComponentPhaseModel: the turbulent Schmidt number and the
+        // inert specie (-1: none; the mass fractions are then normalised).
+        bool multiComponent = false;
+        scalar Sct = 1;
+        label inert = -1;
         Array<scalar> alphatWallPrt;
     };
     const Phase& phase(int i) const { return phases_[static_cast<std::size_t>(i)]; }
@@ -310,6 +315,10 @@ public:
     // phase as v1912 stores it).
     void readThermalPhaseChange(const io::Dictionary& pp, const std::string& src);
     void sideHeatTransferK(int side, scalar residualOverride, Array<scalar>& K) const;
+    // multiComponentPhaseModel: the species equations (YEqns.H) and the
+    // composition correction of correctThermo.
+    void solveSpecies(bool finalIter);
+    void correctComposition(int i);
     void saturationTemperature(Array<scalar>& Tsat) const;
     void initInterfaceThermo();
     void correctInterfaceThermo();
