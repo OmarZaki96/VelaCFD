@@ -1,0 +1,1 @@
+- `vela blockMesh` projects vertices and edges onto cylinder and sphere `geometry` as OpenFOAM v1912 does (sloshingCylinder now identical); projected faces are still refused.

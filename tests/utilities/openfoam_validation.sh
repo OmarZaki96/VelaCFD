@@ -1200,7 +1200,31 @@ blocks (hex (0 1 2 3 4 5 6 7) (2 3 4) simpleGrading (1 1 1));
 defaultPatch { name sides; type wall; }
 boundary ( top { type patch; faces ((4 5 6 7)); } );
 DICT
-    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces; do
+    # Projected vertices and edges: a graded block on a tilted cylinder, a
+    # quarter shell on a sphere (both edge directions).
+    newcase projectCylinder <<'DICT'
+geometry { cyl { type cylinder; point1 (0.1 -0.2 -2); point2 (-0.1 0.3 2); radius 1.3; } }
+vertices
+(
+    project (1.4 0.1 0) (cyl) project (0.2 1.5 0.1) (cyl) (0.1 0.5 0.1) (0.6 0.1 0)
+    project (1.3 0.2 0.6) (cyl) project (0.1 1.4 0.7) (cyl) (0.1 0.5 0.7) (0.6 0.1 0.6)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (9 3 2) simpleGrading (3 1 0.5));
+edges ( project 0 1 (cyl) project 5 4 (cyl) );
+boundary ();
+DICT
+    newcase projectSphere <<'DICT'
+geometry { ball { type sphere; centre (0.1 0 -0.1); radius 2; } }
+vertices
+(
+    (1 0 0) (0 1 0) (0 1 1) (1 0 1)
+    project (2 0 0) (ball) project (0 2 0) (ball) project (0 2 1.5) (ball) project (2 0 1.5) (ball)
+);
+blocks (hex (0 1 2 3 4 5 6 7) (7 5 3) simpleGrading (1 2 1));
+edges ( project 4 5 (ball) project 6 5 (ball) project 7 6 (ball) project 4 7 (ball) );
+boundary ();
+DICT
+    for c in twoBlocks faces edgeGrading curvedEdges multiGrading arcSides defaultFaces projectCylinder projectSphere; do
         block_pair "blockMesh_$c" "$S/$c" pass
     done
     block_pair blockMesh_control "$TUT/incompressible/icoFoam/cavity/cavity" fail

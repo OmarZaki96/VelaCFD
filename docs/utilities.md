@@ -14,7 +14,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela foamToVTK` | foamToVTK | done (VTK XML) |
 | `vela topoSet` | topoSet | done |
 | `vela createPatch` | createPatch | done |
-| `vela blockMesh` | blockMesh | done (no projection, mergePatchPairs) |
+| `vela blockMesh` | blockMesh | done (no face projection, mergePatchPairs) |
 | `vela subsetMesh` | subsetMesh | done (volume fields) |
 | `vela changeDictionary` | changeDictionary | done |
 | `vela splitMeshRegions` | splitMeshRegions | done (`-cellZones`, `-cellZonesOnly` with `-overwrite`) |
@@ -442,8 +442,14 @@ does, point for point:
 - `#eval` expressions (see io.md), with `$variables` written at
   `writePrecision` as OpenFOAM does.
 
-Not supported yet (stop with `unsupported`): projection onto `geometry`
-(`project` vertices, edges and faces), `mergePatchPairs`, and the `-blockTopology`, `-noClean` and `-sets` options.
+- `project` vertices and edges onto `geometry` cylinders (side) and spheres:
+  a vertex moves to the nearest surface point; an edge's straight points are
+  projected, then spaced along the projected polyline by the edge's
+  parameters and projected again, as OpenFOAM v1912 does.
+
+Not supported yet (stop with `unsupported`): projected `faces`, other
+geometry types and projection onto cylinder end caps or with `scale` other
+than 1, `mergePatchPairs`, and the `-blockTopology`, `-noClean` and `-sets` options.
 
 ### Validation
 
