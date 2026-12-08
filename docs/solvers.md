@@ -671,6 +671,22 @@ by up to 0.29 m in a 0.5 m pipe (VelaCFD's matches the true distance to
 the wall-face centres to 1e-12). Models that use y next to an AMI (k-omega
 SST, Spalart-Allmaras, DES) therefore differ from OpenFOAM there.
 
+## Maxwell viscoelastic model
+
+`simulationType laminar; laminar { laminarModel Maxwell; MaxwellCoeffs {
+nuM ...; lambda ...; } }` (OpenFOAM's laminarModels::Maxwell, incompressible
+solvers): the polymer stress `sigma` (read from the start time, written
+with the fields) is transported by
+
+    ddt(sigma) + div(phi, sigma) + sigma/lambda
+        = twoSymm(sigma & grad(U)) - (nuM/lambda) twoSymm(grad(U))
+
+after each pressure correction (relaxed and solved with the `sigma` solver
+settings), and the momentum equation gets div(nuM grad(U)) + div(sigma) -
+div(nu dev2(T(grad(U)))) - laplacian(nu + nuM, U): the polymer viscosity is
+implicit for stability and cancelled explicitly. The three div terms must
+be `Gauss linear`; compressible solvers refuse the model.
+
 ## Generalised-Newtonian viscosity
 
 `transportModel` in `constant/transportProperties` may be a strain-rate
@@ -718,9 +734,26 @@ Wall functions (`src/models/wall_functions.cpp`, kernels in
   wall nut, then nut_w = max(0, u_tau^2/|snGrad(U)| - nu). Only the default
   `tolerance` 0.01 is accepted.
 - `nutLowReWallFunction`: nut_w = 0.
+- `nutkRoughWallFunction`: the k-based log law with E divided by the
+  roughness function of Ks+ = u* Ks/nu (per-face `Ks` and `Cs`; none below
+  Ks+ 2.25, the transitional fit up to 90, 1 + Cs Ks+ above), log argument
+  at least 1.0001, and nut_w limited to [0.5, 2] times max(previous wall
+  nut, nu).
+- `nutUWallFunction`: y+ from the cell velocity by fixed-point iteration of
+  the log law from yPlusLam (at most 10 times, to 1%), nut_w = nu (y+
+  kappa/log(E y+) - 1) above yPlusLam, else 0.
+- `nutURoughWallFunction`: the same iteration with the roughness term of
+  `roughnessHeight`, `roughnessConstant` and `roughnessFactor` (`maxIter`
+  10, `tolerance` 1e-4 by default; a zero height is the smooth law), nut_w
+  = nu (y+^2/Re_y - 1) above yPlusLam.
+- `nutTabulatedWallFunction`: u+ interpolated from the
+  `constant/<uPlusTable>` table of Re_y = |U_p| y/nu (OpenFOAM's
+  uniformInterpolationTable, as written by `wallFunctionTable`: `data`,
+  `x0`, `dx`, `log10`, `bound`), nut_w = max(0, (|U_p|/u+)^2/|snGrad(U)| -
+  nu). A value outside an unbounded table stops the run, as in OpenFOAM.
 
-Other nut, k, epsilon and omega wall functions (`nutUWallFunction`,
-other low-Re models, ...) and wall-function
+The `yPlus` function object uses each law's own y+. Other nut, k, epsilon
+and omega wall functions (`kLowReWallFunction`, ...) and wall-function
 coefficients other than Cmu 0.09, kappa 0.41, E 9.8 are rejected with an
 error.
 
@@ -1027,6 +1060,8 @@ in solver iteration paths do not hide discretisation differences:
 | pitzDaily, simpleFoam, v2f | tutorial v2 and f fields and schemes, 10 iterations from a 3-iteration upwind start | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, kEpsilonPhitF | tutorial schemes, 10 iterations from the k-epsilon start plus 3 upwind-phit iterations | fields agree to about 1e-7 |
 | pitzDaily, simpleFoam, RNGkEpsilon | tutorial schemes, 10 iterations from the k-epsilon non-uniform start | fields agree to about 1e-8 |
+| pitzDaily, simpleFoam, kEpsilon | nutkRoughWallFunction (transitional and fully rough Ks+), nutUWallFunction, nutURoughWallFunction and nutTabulatedWallFunction (wallFunctionTable Spalding table) on the walls; 10 iterations from the non-uniform start | fields agree to about 1e-8 (nut 3e-8); each law changes nut by 2 to 37% against nutkWallFunction |
+| planarContraction and planarPoiseuille, pimpleFoam, Maxwell | tutorial schemes (vanAlbada sigma), 100 and 400 steps, solver tolerance 1e-14; must-fail control scales nuM by 1.001 | identical time steps; U, p and sigma agree to about 1e-11 |
 | pitzDaily, simpleFoam, SpalartAllmaras | nuTilda inlet 4 nu, limitedLinear, nutUSpaldingWallFunction and nutLowReWallFunction; 6 iterations from a non-uniform start | fields agree to about 1e-8 |
 | pitzDaily LES, pisoFoam | Smagorinsky, WALE and kEqn with cubeRootVol, Smagorinsky with maxDeltaxyz, kEqn with Prandtl; fixed inlet, 20 steps from a 20-step kEqn start | identical time steps; fields agree to about 1e-10 |
 | pitzDaily LES, pisoFoam | SpalartAllmarasDES/DDES (Spalding walls) and kOmegaSSTDES/DDES (k and omega wall functions); 20 steps from a 20-step DES start | identical time steps; fields agree to about 1e-9 |
