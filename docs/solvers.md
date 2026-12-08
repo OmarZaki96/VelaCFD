@@ -523,11 +523,12 @@ its parts' zone, new faces inside a refined cell and new points are in no
 zone, and a face or point listed in several zones keeps only the first
 (gate prismRefineZones).
 
-`cyclic` patches (translational or rotational) are refined as v1912 refines them: when a
+`cyclic` and `cyclicSlip` patches (translational or rotational) are refined as v1912 refines them: when a
 cell next to the cyclic is split, the partner face on the other side is
 split into the same four parts (the partner cell keeps its level), and
 2:1 consistency and the buffer layers reach across the coupling (gates
-cyclicRefine, cyclicRefine3D and cyclicRefineRotational; restarts from a
+cyclicRefine, cyclicRefine3D, cyclicRefineRotational and
+cyclicSlipRefineRotational; restarts from a
 refined cyclic mesh: cyclicRefine3DRestart, cyclicRefine3DFromVela,
 cyclicRefineRotationalRestart, cyclicRefineRotationalFromVela).
 `cyclicAMI` patches are refined as v1912 refines them: the refinement does
@@ -561,7 +562,7 @@ meshes are refined in 3-D, as v1912 does (gates wedgeRefine and
 prismRefine). v1912's wedge refinement is unstable with an unsteady
 inlet; VelaCFD follows it to the blow-up.
 
-Not yet (refused with `[dynamicMesh]`): cyclicACMI, cyclicSlip, processor patches, decomposed runs,
+Not yet (refused with `[dynamicMesh]`): cyclicACMI, processor patches, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
 turbulence in `interFoam`, a `constant/polyMesh` that is itself refined

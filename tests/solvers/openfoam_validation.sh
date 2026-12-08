@@ -2491,6 +2491,17 @@ sed -i -E 's/type( +)cyclic;/type cyclicAMI;/g' "$c/0/U" "$c/0/p"
 cases+=("cyclicAMIRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
 tolerance[cyclicAMIRefineRotational]=1e-10
 refined[cyclicAMIRefineRotational]=1
+# cyclicSlipRefineRotational: the sector with cyclicSlip sides (a cyclic
+# for the fields and for the refinement).
+c=$WORK/cyclicSlipRefineRotational
+rm -rf "$c" && cp -r "$WORK/cyclicRefineRotational" "$c"
+rm -rf "$c"/0.* "$c"/[1-9]* "$c"/log.* "$c/constant/polyMesh"
+sed -i 's/type cyclic;/type cyclicSlip;/g' "$c/system/blockMeshDict"
+sed -i -E 's/type( +)cyclic;/type cyclicSlip;/g' "$c/0/U" "$c/0/p"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "cyclicSlipRefineRotational: blockMesh failed"; exit 1; }
+cases+=("cyclicSlipRefineRotational pimpleFoam velaPimple 0.03 U p phi Uf cellLevel")
+tolerance[cyclicSlipRefineRotational]=1e-10
+refined[cyclicSlipRefineRotational]=1
 # Restarts from the refined cyclic mesh written at the middle time, by
 # OpenFOAM and by VelaCFD.
 amrRestart cyclicRefine3DRestart cyclicRefine3D 0.01 0.03
