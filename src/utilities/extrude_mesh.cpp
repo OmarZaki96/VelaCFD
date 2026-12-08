@@ -39,7 +39,6 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* kTool = "extrudeMesh";
-constexpr double kPi = 3.14159265358979323846;
 
 struct D3 {
     double x = 0, y = 0, z = 0;
