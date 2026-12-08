@@ -111,6 +111,19 @@ public:
     // private or protected member functions.
 
     // The phases' properties on cells and boundary faces.
+    // Lift (0 constantCoefficient, 1 Tomiyama; reacting cases also 2
+    // LegendreMagnaudet (c2 residualRe), 3 Moraga, 4 wallDamped around the
+    // lift model `inner` with wall damping `damping` (0 none, 1 linear, 2
+    // cosine, 3 sine; c4 Cd)), wall lubrication (0 Antal, 1 Frank, 2
+    // TomiyamaWallLubrication) and turbulent dispersion (0
+    // constantCoefficient, 1 LopezDeBertodano, 2 Burns, 3 Gosman) per
+    // ordered pair.
+    struct ForceModel {
+        bool present = false;
+        int type = 0;
+        scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
+        int inner = 0, damping = 0;
+    };
     void phaseDiameter(int i, fv::volScalarField& d) const;
     void phaseNu(int i, fv::volScalarField& nu) const;
     void phaseCp(int i, fv::volScalarField& cp, bool cpv) const;
@@ -134,6 +147,21 @@ public:
     // One of them (model 3 lift, 4 wall lubrication) into x; false if no
     // pair has the model.
     bool blendedForce(int model, fv::volVectorField& x);
+    // The unblended force of one model on phase disp dispersed in phase
+    // cont: alpha_d Fi (lift, model 3) or the wall lubrication (model 4),
+    // wall-damped where the lift model asks for it, with the wall values
+    // of Fi taken from the wall cells in reacting cases (zeroGradWalls).
+    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma,
+                   fv::volVectorField& F);
+    // The lift coefficient of lift model type t (not wallDamped).
+    void liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
+                         fv::volScalarField& Cl);
+    void ensureWallDistance();
+    void readLiftModel(const std::string& src, const io::Dictionary& d, ForceModel& m, int t, bool hasAspectRatio,
+                       const std::string& pair);
+    // Wall-patch boundary values set to the wall cells' (zeroGradWalls).
+    void zeroGradWallValues(fv::volVectorField& x);
+    void eotvos(int disp, int cont, scalar sigma, const fv::volScalarField& dd, fv::volScalarField& Eo) const;
     // Turbulent dispersion diffusivity D (twoPhaseSystem::D).
     void turbulentDispersion(fv::volScalarField& D) const;
     bool hasInterfacialForce() const;
@@ -175,6 +203,16 @@ public:
         // the pressure equation only for pairs that have one.
         bool hasCAlpha = false;
         scalar cAlpha = 0;
+        // Lift and wall lubrication of (a in b) [0] and (b in a) [1], and
+        // their aspect ratios E0.
+        ForceModel lift[2], wallLub[2];
+        scalar E0[2] = {0, 0};
+        // v1912 pair orientation of the lift [0] and wall lubrication [1]
+        // fluxes: +1, or -1 where its stored pair and blended model name
+        // the phases in opposite orders; and the phase whose fixed fluxes
+        // zero the force (the blended model's phase1).
+        scalar forceSign[2] = {1, 1};
+        int fixedPhase[2] = {0, 0};
     };
     // Blending of a model (0 drag, 1 virtual mass, 2 heat transfer): none
     // (the continuous phase) or linear (per-phase continuous limits).
@@ -187,6 +225,13 @@ public:
     void readMultiphaseModels(const io::Dictionary& pp);
     // f1 weights "a in b" (b continuous), f2 "b in a".
     void pairBlending(int model, const MPair& pr, fv::volScalarField& f1, fv::volScalarField& f2) const;
+    // phiF_i = sum over the pairs' blended lift and wall-lubrication forces
+    // F (on a, -F on b) of +-flux(rAU_i F); null for phases without one.
+    void multiphaseForceFluxes(const std::vector<std::unique_ptr<fv::volScalarField>>& rAU,
+                               std::vector<std::unique_ptr<fv::surfaceScalarField>>& phiF);
+    // out (+ or -)= flux(rAU F), created on first use.
+    void addForceFlux(const fv::volScalarField& rAU, const fv::volVectorField& F, bool minus,
+                      std::unique_ptr<fv::surfaceScalarField>& out);
     // The blended drag K of a pair (cells and boundary faces; zero on the
     // boundary faces where phase a's flux is fixed).
     void pairDrag(const MPair& pr, fv::volScalarField& K) const;
@@ -209,6 +254,9 @@ public:
     bool surfaceTensionFlux(int i, Array<scalar>& out) const;
     // K = -div(nHatfv & Sf) of the pair's interface (no contact angles).
     void pairCurvature(int i, int j, fv::volScalarField& K) const;
+    void pairNHatf(int i, int j, fv::surfaceScalarField& nf) const;
+    // Adds interface compression of pair (i, j) to mphir (= -phir).
+    void interfaceCompression(int i, int j, scalar cAlpha, fv::surfaceScalarField& mphir) const;
     void correctPressureMultiphaseN(const std::vector<PhaseTransfer>& pt, bool finalIter);
     // One outer corrector of reactingMultiphaseEulerFoam.
     void stepMultiphase(bool finalIter, const io::Dictionary* pimple);
@@ -286,7 +334,8 @@ private:
 
     std::vector<Phase> phases_ = std::vector<Phase>(2);
     std::vector<MPair> mpairs_;
-    MBlending mblending_[3];
+    // 0 drag, 1 virtual mass, 2 heat transfer, 3 lift, 4 wall lubrication.
+    MBlending mblending_[5];
     scalar deltaN_ = 0;
     bool reacting_ = false;
     bool multiphaseSystem_ = false;
@@ -340,20 +389,18 @@ private:
     std::array<scalar, 2> htResidualAlpha_{0, 0};
     // Aspect ratio E0 per ordered pair (constant model; 0 when absent).
     std::array<scalar, 2> aspectE0_{0, 0};
-    // Lift (0 constantCoefficient, 1 Tomiyama), wall lubrication (0 Antal,
-    // 1 Frank, 2 TomiyamaWallLubrication) and turbulent dispersion (0
-    // constantCoefficient, 1 LopezDeBertodano, 2 Burns, 3 Gosman) per
-    // ordered pair.
-    struct ForceModel {
-        bool present = false;
-        int type = 0;
-        scalar c1 = 0, c2 = 0, c3 = 0, c4 = 0;
-    };
     std::array<ForceModel, 2> lift_, wallLub_, turbDisp_;
+    // Reacting cases: v1912's orientation of the lift [0] and wall
+    // lubrication [1] force (see MPair::forceSign) and the phase whose
+    // fixed fluxes zero it.
+    std::array<scalar, 2> forceSign_{1, 1};
+    std::array<int, 2> forceFixedPhase_{0, 0};
     // Wall distance and nearest-wall normal (cells, then boundary faces),
     // for wall lubrication.
     std::unique_ptr<fv::volScalarField> yWall_;
     std::unique_ptr<fv::volVectorField> nWall_;
+    // Boundary-face indices of the wall patches, built on first use.
+    std::unique_ptr<Array<label>> wallBoundaryFaces_;
     // implicitPhasePressure: the particle-pressure diffusivity
     // Df1 + Df2 of the last pressure corrector (faces), once there is one.
     bool implicitPhasePressure_ = false;

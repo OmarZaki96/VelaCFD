@@ -842,15 +842,29 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   phase's own fraction, the heat transfer and gravity work are added before
   relaxation, and the Ranz-Marshall Prandtl number uses `Cpv`.
 - **segregated drag** limits the fractions by their residual values.
+- **Lift and wall lubrication** enter as explicit force fluxes
+  `flux(rAU F)` in each phase's buoyancy flux, blended by f1 (the "1 in
+  2" model) and f2, zero where the first phase's flux is fixed. Lift
+  models: `constantCoefficient`, `Tomiyama`, `LegendreMagnaudet`, `Moraga`
+  (v1912 clamps its Reynolds number to 18800 and Sr^2 to 0.04 for every
+  cell, because it applies `min(1200)` before `max(18800)`), and
+  `wallDamped` (`none`, `linear`, `cosine` or `sine` damping). Wall
+  lubrication: `Antal`, `Frank`, `Tomiyama`; the wall values of the force
+  are those of the wall cells. v1912 applies both forces in the
+  orientation of the phase pair as its first model table named it
+  (`surfaceTension`, then `aspectRatio`, `drag`, ... in hash-table order),
+  while each blended model takes the orientation of its own table: where
+  the two differ (e.g. `(water and air)` in surfaceTension with an
+  `(air in water)` lift) the force changes sign. Vela reproduces this.
 
 Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
 `sensibleInternalEnergy`, laminar (Stokes) phases, constant and isothermal
 diameters, SchillerNaumann and segregated drag, constantCoefficient virtual
 mass, RanzMarshall heat transfer, linear or no blending, constant surface
 tension and aspect ratio entries, `nEnergyCorrectors`, adjustable time
-steps. Refused: other phase systems and phase models, phase turbulence,
-IATE, lift, wall lubrication, turbulent dispersion, phase transfer, MRF and
-fvOptions (not implemented yet in this mode), and everything
+steps, lift and wall lubrication. Refused: other phase systems and phase
+models, phase turbulence, IATE, turbulent dispersion, phase transfer, MRF
+and fvOptions (not implemented yet in this mode), and everything
 `twoPhaseEulerFoam` cases refuse.
 
 `tests/multiphase/reacting_two_phase_euler_openfoam_validation.sh <build-dir>`
@@ -863,6 +877,10 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnLinear | as bubbleColumn, linear convection of e, K and the pressure work | 0.1 | ~1e-8 |
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1; identical deltaT sequence | 0.1 | ~1e-9 |
 | bubbleColumnNoBlending | as bubbleColumnLinear, blending none (water continuous) | 0.02 | ~8e-11 |
+| bubbleColumnLift | as bubbleColumnLinear, constantCoefficient lift, Antal wall lubrication | 0.02 | ~7e-9 |
+| bubbleColumnLiftSwapped | bubbleColumnLift with `(water and air)` in surfaceTension (lift sign flips) | 0.02 | ~5e-9 |
+| bubbleColumnTomiyama | Tomiyama lift, Frank and Tomiyama wall lubrication, sine-damped LegendreMagnaudet lift | 0.02 | ~7e-9 |
+| bubbleColumnWallDamped | cosine-damped Moraga and linearly damped constant lift | 0.02 | ~5e-9 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative
@@ -905,16 +923,19 @@ differs in these places:
   limited corrections of all phases.
 - **Surface tension** (`constant` sigma) for every pair with an
   `interfaceCompression` entry, from the curvature of the pair's interface,
-  in each phase's buoyancy flux. `cAlpha` must be 0 (no compression).
+  in each phase's buoyancy flux.
+- **Interface compression**: for pairs with `cAlpha` > 0 the relative flux
+  gains `min(cAlpha phic, max(phic)) nHatf`, phic = (|phi| + |phir|)/|Sf|.
+- **Lift and wall lubrication** per ordered pair, with the models and the
+  v1912 pair orientation of reactingTwoPhaseEulerFoam cases above.
 - **MRF** (`constant/MRFProperties`): the rotating-frame acceleration in
   the momentum and virtual-mass terms, relative fluxes in the pressure
   equation and rotating wall velocities, as v1912.
 - `pressureWorkAlphaLimit` in a phase's `thermophysicalProperties` filters
-  its pressure work as v1912 does; `aspectRatio` `constant` entries are
-  accepted (they only feed models Vela refuses).
+  its pressure work as v1912 does; `aspectRatio` is `constant` (E0, for
+  Tomiyama lift).
 
-Refused in this mode: `interfaceCompression` cAlpha other than 0,
-`partialElimination`, `lift`, `wallLubrication`, `turbulentDispersion` and
+Refused in this mode: `partialElimination`, `turbulentDispersion` and
 `phaseTransfer` models, and everything reactingTwoPhaseEulerFoam cases
 refuse except MRF.
 
@@ -930,6 +951,8 @@ the four-phase MRF mixerVessel2D tutorial, linear solvers at 1e-13:
 | bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1 | ~1e-7 |
 | bubbleColumnOneCycle | as bubbleColumnLinear, one alpha sub-cycle | ~2e-9 |
 | column3Phase | bubbleColumnLinear plus an oil phase (all six pairs, surface tension), 0.02 s | ~1e-7 |
+| column3PhaseLift | column3Phase with lift and wall lubrication on every pair, 0.02 s | ~8e-8 |
+| column3PhaseCompression | column3Phase with cAlpha 0.5 (air/water) and 1 (water/oil), 0.01 s | ~2e-7 |
 | column3PhaseMRF | column3Phase with an MRF zone in the column, 0.06 s | ~6e-8 |
 | mixerVessel2D | tutorial, 3 steps of 1e-5 s, `VELA_EMULATE_V1912_ALIASING=1` | ~2e-8 |
 
@@ -938,7 +961,9 @@ whose limitedLinear energy follows the last bit; the +0.1% density control
 differs by ~9e-4) because v1912's repeated alpha re-advection amplifies
 round-off; with one sub-cycle the gate is 1e-7. In column3Phase OpenFOAM's
 own result grows a one-ulp change ~16x per step after 0.02 s, so it is
-gated there at 3e-7. The Debian v1912 build blows up on mixerVessel2D
+gated there at 3e-7 (column3PhaseLift too); with compression the growth
+starts earlier, so column3PhaseCompression stops at 0.01 s with a 1e-6
+gate. The Debian v1912 build blows up on mixerVessel2D
 within a few steps through its odd-cell `fvc::reconstruct` defect (see
 [multiphaseEulerFoam cases](#multiphaseeulerfoam-cases)); Vela emulates it
 there, and a control run without the emulation must differ. Each

@@ -23,6 +23,9 @@
 #                           fifth of the liquid): all six ordered drag,
 #                           virtual mass and heat transfer pairs, surface
 #                           tension, a trace of air in the liquid; 0.02 s
+#   column3PhaseLift        column3Phase with lift and wall lubrication on
+#                           every pair
+#   column3PhaseCompression column3Phase with interface compression
 #   column3PhaseMRF         column3Phase with an MRF zone (omega 5) in the
 #                           middle of the column; 0.06 s
 #   mixerVessel2D           the four-phase MRF tutorial (water, oil, mercury,
@@ -37,8 +40,9 @@
 # v1912's sub-cycled alpha re-advection amplifies round-off. bubbleColumn:
 # the energy starts uniform, and limitedLinear's limiter on a uniform field
 # depends on the last bit of each value, so it is held to 1e-4 in the L2
-# norm. column3Phase: 3e-7 at 0.02 s; from there OpenFOAM's own result moves
-# chaotically (a one-ulp change in the water density grows ~16x per step).
+# norm. column3Phase and column3PhaseLift: 3e-7 at 0.02 s; from there
+# OpenFOAM's own result moves chaotically (a one-ulp change in the water
+# density grows ~16x per step). column3PhaseCompression: 1e-6 at 0.01 s.
 # VelaCFD runs with -strict (no ignored or unread settings).
 #
 # The Debian OpenFOAM v1912 build computes fvc::reconstruct with a defective
@@ -160,12 +164,12 @@ threePhase() {
         printf 'blending\n{\n    default\n    {\n        type linear;\n%b    }\n}\n\n' "$blend"
         printf 'surfaceTension\n(\n'; st air water 0.07; st air oil 0.03; st water oil 0.02; printf ');\n\n'
         printf 'interfaceCompression\n(\n    (air and water) 0\n    (air and oil) 0\n    (water and oil) 0\n);\n\n'
-        printf 'aspectRatio\n();\n\n'
+        printf 'aspectRatio\n(\n);\n\n'
         printf 'drag\n(\n'; sn air water; sn water air; sn air oil; sn oil air; sn oil water; sn water oil
         printf '    (air and water)\n    {\n        type segregated;\n        m 0.5;\n        n 8;\n        swarmCorrection { type none; }\n    }\n);\n\n'
         printf 'virtualMass\n(\n'; vm air water; vm air oil; vm oil water; printf ');\n\n'
         printf 'heatTransfer\n(\n'; ht air water; ht water air; ht air oil; ht oil air; ht oil water; ht water oil; printf ');\n\n'
-        printf 'phaseTransfer\n();\n\nlift\n();\n\nwallLubrication\n();\n\nturbulentDispersion\n();\n\n'
+        printf 'phaseTransfer\n(\n);\n\nlift\n(\n);\n\nwallLubrication\n(\n);\n\nturbulentDispersion\n(\n);\n\n'
         printf 'pMin 10000;\n'
     } > "$c/constant/phaseProperties"
     if [ -n "${2:-}" ]; then
@@ -173,6 +177,10 @@ threePhase() {
         printf 'FoamFile\n{\n    version 2.0;\n    format ascii;\n    class dictionary;\n    location "constant";\n    object MRFProperties;\n}\n\nMRF1\n{\n    cellZone rotor;\n    active yes;\n    nonRotatingPatches ();\n    origin (0.075 0.35 0);\n    axis (0 0 1);\n    omega constant 5;\n}\n' > "$c/constant/MRFProperties"
     fi
 }
+setTable() {  # file key body: replace the table "key ( ... );"
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
+wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
 linearEnergy() {
     sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"
     ! grep -q "limitedLinear 1;" "$1/system/fvSchemes" || { echo "$1: linearEnergy edit failed"; exit 1; }
@@ -224,6 +232,38 @@ cases+=("column3Phase 0.02")
 # relative at 0.02 s; the density control is ~1e-3.
 gate[column3Phase]=3e-7
 fieldsOf[column3Phase]=$threeFields
+
+# column3Phase with lift and wall lubrication on every pair: Tomiyama,
+# constantCoefficient and cosine-damped LegendreMagnaudet lift; Antal,
+# Frank and Tomiyama wall lubrication.
+c="$WORK/column3PhaseLift"
+columnCase "$c" 0.02 0.01 3
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$c/constant/phaseProperties" aspectRatio '    (air in water) { type constant; E0 1.0; }'
+setTable "$c/constant/phaseProperties" lift '    (air in water) { type Tomiyama; }
+    (air in oil) { type constantCoefficient; Cl 0.3; }
+    (oil in water) { type wallDamped; lift { type LegendreMagnaudet; residualRe 1e-3; } wallDamping { type cosine; Cd 2; } }'
+setTable "$c/constant/phaseProperties" wallLubrication '    (air in water) { type Antal; Cw1 -0.01; Cw2 0.05; }
+    (air in oil) { type Frank; Cwd 10; Cwc 10; p 1.7; }
+    (oil in water) { type Tomiyama; Cwd 1; }'
+cases+=("column3PhaseLift 0.02")
+gate[column3PhaseLift]=3e-7
+fieldsOf[column3PhaseLift]=$threeFields
+
+# column3Phase with interface compression (cAlpha 0.5 air/water, 1
+# water/oil), two steps: compression sharpens OpenFOAM's own round-off
+# growth (one ulp of the water density moves its fractions by 2e-8 after
+# two steps and 7e-7 after four), so it is held to 1e-6 at t = 0.01.
+c="$WORK/column3PhaseCompression"
+columnCase "$c" 0.01 0.005 3
+linearEnergy "$c"
+setTable "$c/constant/phaseProperties" interfaceCompression '    (air and water) 0.5
+    (air and oil) 0
+    (water and oil) 1'
+cases+=("column3PhaseCompression 0.01")
+gate[column3PhaseCompression]=1e-6
+fieldsOf[column3PhaseCompression]=$threeFields
 
 c="$WORK/column3PhaseMRF"
 columnCase "$c" 0.06 0.02 3 mrf

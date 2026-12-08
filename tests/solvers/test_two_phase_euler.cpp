@@ -304,15 +304,16 @@ void testRefusesUnknownLift() {
     CHECK(refused);
 }
 
-// reactingTwoPhaseEulerFoam: force models are not implemented in this mode
-// yet and are refused.
-void testReactingRefusesLift() {
+// reactingTwoPhaseEulerFoam: turbulent dispersion is not implemented in
+// this mode yet and is refused.
+void testReactingRefusesTurbulentDispersion() {
     TempDir d("euler6");
     writeBox(d.str(), "1027", "SchillerNaumann");
     makeReacting(d.str());
     const std::string f = d.str() + "/constant/phaseProperties";
     std::string s = readText(f);
-    replaceOnce(s, "lift ( );", "lift ( (air in water) { type constantCoefficient; Cl 0.5; } );");
+    replaceOnce(s, "turbulentDispersion ( );",
+                "turbulentDispersion ( (air in water) { type constantCoefficient; Ctd 1; } );");
     writeText(f, s);
     std::ostringstream log;
     bool refused = false;
@@ -329,7 +330,7 @@ void testReactingRefusesLift() {
 static void run() {
     testDamBreak(false);
     testDamBreak(true);
-    testReactingRefusesLift();
+    testReactingRefusesTurbulentDispersion();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

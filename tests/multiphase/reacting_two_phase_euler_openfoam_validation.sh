@@ -92,6 +92,10 @@ columnCase() {
     fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
     fd -entry 'solvers/"e.*"' -set "$tight" "$c/system/fvSolution"
 }
+setTable() {  # file key body: replace the (empty) table "key ( ... );"
+    python3 -c 'import re,sys; f,k,b=sys.argv[1:4]; s=open(f).read(); t=re.sub(r"\n"+k+r"\n\(.*?\n\);", lambda m: "\n"+k+"\n(\n"+b+"\n);", s, count=1, flags=re.S); assert t!=s, k; open(f,"w").write(t)' "$1" "$2" "$3"
+}
+wallDistMeshWave() { printf '\nwallDist\n{\n    method meshWave;\n    nRequired yes;\n}\n' >> "$1/system/fvSchemes"; }
 linearEnergy() {
     sed -i 's/Gauss limitedLinear 1;/Gauss linear;/' "$1/system/fvSchemes"
     ! grep -q "limitedLinear 1;" "$1/system/fvSchemes" || { echo "$1: linearEnergy edit failed"; exit 1; }
@@ -132,6 +136,53 @@ assert t != s
 open(f, "w").write(t)
 EOP
 cases+=("bubbleColumnNoBlending 0.02")
+
+# Lift and wall lubrication (no v1912 laminar tutorial uses them), on
+# bubbleColumnLinear to 0.02 s:
+#   bubbleColumnLift       constantCoefficient lift, Antal wall lubrication
+#                          (air in water)
+#   bubbleColumnLiftSwapped the same with the surface tension pair named
+#                          "(water and air)" (see below)
+#   bubbleColumnTomiyama   Tomiyama lift and Frank wall lubrication (air in
+#                          water); sine-damped LegendreMagnaudet lift and
+#                          Tomiyama wall lubrication (water in air)
+#   bubbleColumnWallDamped cosine-damped Moraga lift (air in water) and
+#                          linearly damped constantCoefficient lift (water
+#                          in air)
+c="$WORK/bubbleColumnLift"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type constantCoefficient; Cl 0.5; }'
+setTable "$(pp "$c")" wallLubrication '    (air in water) { type Antal; Cw1 -0.01; Cw2 0.05; }'
+cases+=("bubbleColumnLift 0.02")
+
+# v1912 applies lift and wall lubrication in the orientation of the phase
+# pair its first table created (here surfaceTension's "(water and air)"),
+# while the blended model computes them for the phase its own table names
+# first: with the names swapped the forces change sign.
+c="$WORK/bubbleColumnLiftSwapped"
+rm -rf "$c" && cp -r "$WORK/bubbleColumnLift" "$c"
+sed -i 's/^    (air and water)$/    (water and air)/' "$(pp "$c")"
+grep -q "^    (water and air)$" "$(pp "$c")" || { echo "$c: surfaceTension edit failed"; exit 1; }
+cases+=("bubbleColumnLiftSwapped 0.02")
+
+c="$WORK/bubbleColumnTomiyama"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type Tomiyama; }
+    (water in air) { type wallDamped; lift { type LegendreMagnaudet; residualRe 1e-3; } wallDamping { type sine; Cd 2; } }'
+setTable "$(pp "$c")" wallLubrication '    (air in water) { type Frank; Cwd 10; Cwc 10; p 1.7; } (water in air) { type Tomiyama; Cwd 1; }'
+cases+=("bubbleColumnTomiyama 0.02")
+
+c="$WORK/bubbleColumnWallDamped"
+columnCase "$c" 0.02 0.01
+linearEnergy "$c"
+wallDistMeshWave "$c"
+setTable "$(pp "$c")" lift '    (air in water) { type wallDamped; lift { type Moraga; } wallDamping { type cosine; Cd 1; } }
+    (water in air) { type wallDamped; lift { type constantCoefficient; Cl 0.25; } wallDamping { type linear; Cd 2; } }'
+cases+=("bubbleColumnWallDamped 0.02")
 
 # --- run and compare -----------------------------------------------------------
 fields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

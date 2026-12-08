@@ -386,9 +386,9 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
                            src + ": surface tension model " + type + " is not implemented (constant)");
             sigma_ = entryValue(p.dict, "sigma");
         }
-        // Not implemented yet in this mode: the force models (their fluxes
-        // and blending differ from twoPhaseEulerFoam's) and phase transfer.
-        for (const char* key : {"lift", "wallLubrication", "turbulentDispersion", "phaseTransfer"}) {
+        // Not implemented yet in this mode: turbulent dispersion (these cases
+        // are laminar) and phase transfer.
+        for (const char* key : {"turbulentDispersion", "phaseTransfer"}) {
             if (!pp.findEntry(key)) continue;
             for (const PairEntry& p : pairTable(pp, key, false))
                 if (p.dict.get<std::string>("type") != "none")
@@ -476,8 +476,9 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     // fluidisedBed tutorial has an empty one); an entry there changes
     // nothing, so it is accepted as OpenFOAM does.
     (void)pp.findEntry("phaseTransfer");
-    if (reacting_) return;
-    // Lift: constantCoefficient (Cl), Tomiyama.
+    // Lift: constantCoefficient (Cl), Tomiyama; reacting cases also
+    // LegendreMagnaudet (residualRe), Moraga and wallDamped (lift { },
+    // wallDamping { type none|linear|cosine|sine; Cd }).
     // Wall lubrication: Antal (Cw1, Cw2), Frank (Cwd, Cwc, p),
     // Tomiyama (v1912 reads its D from "Cwd").
     // Turbulent dispersion: constantCoefficient (Ctd), LopezDeBertodano (Ctd),
@@ -504,10 +505,8 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
             m.type = t;
             const std::string& disp = phases_[static_cast<std::size_t>(k)].name;
             if (which == 0) {
-                if (t == 0) m.c1 = entryValue(p.dict, "Cl");
-                if (t == 1 && aspectE0_[static_cast<std::size_t>(k)] <= 0)
-                    throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for (" + disp + " in " +
-                                             p.second + ")");
+                readLiftModel(src, p.dict, m, t, aspectE0_[static_cast<std::size_t>(k)] > 0,
+                              "(" + disp + " in " + p.second + ")");
             } else if (which == 1) {
                 if (t == 0) {
                     m.c1 = entryValue(p.dict, "Cw1");
@@ -535,10 +534,59 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
             }
         }
     };
-    forceTable(0, "lift", lift_, {"constantCoefficient", "Tomiyama"});
+    if (reacting_) {
+        const euler::PairOrientation po = euler::reactingPairOrientation(pp);
+        const std::string k = euler::PairOrientation::key(phases_[0].name, phases_[1].name);
+        const auto st = po.stored.find(k);
+        for (int w = 0; w < 2; ++w) {
+            const auto tb = po.blended.find(w == 0 ? "lift" : "wallLubrication");
+            if (tb == po.blended.end() || st == po.stored.end()) continue;
+            const auto bl = tb->second.find(k);
+            if (bl == tb->second.end()) continue;
+            forceFixedPhase_[static_cast<std::size_t>(w)] = bl->second == phases_[0].name ? 0 : 1;
+            forceSign_[static_cast<std::size_t>(w)] = bl->second == st->second ? scalar(1) : scalar(-1);
+        }
+    }
+    if (reacting_)
+        forceTable(0, "lift", lift_, {"constantCoefficient", "Tomiyama", "LegendreMagnaudet", "Moraga", "wallDamped"});
+    else
+        forceTable(0, "lift", lift_, {"constantCoefficient", "Tomiyama"});
     forceTable(1, "wallLubrication", wallLub_, {"Antal", "Frank", "Tomiyama"});
-    forceTable(2, "turbulentDispersion", turbDisp_,
-               {"constantCoefficient", "LopezDeBertodano", "Burns", "Gosman"});
+    if (!reacting_)
+        forceTable(2, "turbulentDispersion", turbDisp_,
+                   {"constantCoefficient", "LopezDeBertodano", "Burns", "Gosman"});
+}
+
+void TwoPhaseEulerSolver::readLiftModel(const std::string& src, const io::Dictionary& d, ForceModel& m, int t,
+                                        bool hasAspectRatio, const std::string& pair) {
+    if (t == 0) m.c1 = entryValue(d, "Cl");
+    if (t == 1 && !hasAspectRatio) throw std::runtime_error(src + ": Tomiyama lift: no aspect ratio model for " + pair);
+    if (t == 2) m.c2 = entryValue(d, "residualRe");
+    if (t != 4) return;
+    const io::Dictionary* inner = d.findDict("lift");
+    const io::Dictionary* damp = d.findDict("wallDamping");
+    if (!inner || !damp) throw std::runtime_error(src + ": wallDamped lift " + pair + " needs lift and wallDamping");
+    const std::string it = inner->get<std::string>("type");
+    const std::vector<std::string> types = {"constantCoefficient", "Tomiyama", "LegendreMagnaudet", "Moraga"};
+    m.inner = -1;
+    for (std::size_t j = 0; j < types.size(); ++j)
+        if (types[j] == it) m.inner = static_cast<int>(j);
+    if (m.inner < 0)
+        io::refuse("liftModel", src + ": wallDamped lift " + pair + ": lift model " + it +
+                                    " is not implemented (constantCoefficient, Tomiyama, LegendreMagnaudet, Moraga)");
+    ForceModel innerModel;
+    readLiftModel(src, *inner, innerModel, m.inner, hasAspectRatio, pair);
+    m.c1 = innerModel.c1;
+    m.c2 = innerModel.c2;
+    const std::string dt = damp->get<std::string>("type");
+    const std::vector<std::string> dts = {"none", "linear", "cosine", "sine"};
+    m.damping = -1;
+    for (std::size_t j = 0; j < dts.size(); ++j)
+        if (dts[j] == dt) m.damping = static_cast<int>(j);
+    if (m.damping < 0)
+        io::refuse("wallDampingModel",
+                   src + ": wall damping model " + dt + " is not implemented (none, linear, cosine, sine)");
+    if (m.damping > 0) m.c4 = entryValue(*damp, "Cd");
 }
 
 void TwoPhaseEulerSolver::initFields() {
@@ -1945,10 +1993,15 @@ bool TwoPhaseEulerSolver::hasTurbulentDispersion() const {
 }
 
 void TwoPhaseEulerSolver::eotvos(int disp, const fv::volScalarField& dd, fv::volScalarField& Eo) const {
+    eotvos(disp, 1 - disp, sigma_, dd, Eo);
+}
+
+void TwoPhaseEulerSolver::eotvos(int disp, int cont, scalar sigma, const fv::volScalarField& dd,
+                                 fv::volScalarField& Eo) const {
     const SP rd_ = rd(*phases_[static_cast<std::size_t>(disp)].thermo->rhoField());
-    const SP rc = rd(*phases_[static_cast<std::size_t>(1 - disp)].thermo->rhoField());
+    const SP rc = rd(*phases_[static_cast<std::size_t>(cont)].thermo->rhoField());
     const SP d = rd(dd);
-    const scalar magG = magV(g_), sig = sigma_;
+    const scalar magG = magV(g_), sig = sigma;
     const SW o = wr(Eo);
     cellsAndFaces(
         *ctx_, VELA_LAMBDA(label k, bool b) { o(k, b) = absS(rd_(k, b) - rc(k, b)) * magG * sqrS(d(k, b)) / sig; });
@@ -1970,10 +2023,16 @@ void TwoPhaseEulerSolver::interfacialForce(fv::volVectorField& F) {
     fv::volVectorField W = calculatedV(ctx, "wallLubrication");
     const bool anyL = blendedForce(3, L);
     const bool anyW = blendedForce(4, W);
-    // correctFixedFluxBCs: zero where phase 1's flux is fixed.
-    const scalar* fx = phases_[0].phiFixed.data();
+    // correctFixedFluxBCs: zero where phase 1's flux is fixed; reacting
+    // cases take v1912's pair orientation (MPair::forceSign).
     for (auto* x : {&L, &W}) {
         if ((x == &L && !anyL) || (x == &W && !anyW)) continue;
+        const std::size_t w = x == &L ? 0 : 1;
+        if (reacting_ && forceSign_[w] < 0) {
+            const VW o = wr(*x);
+            cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { o(k, b) = -o(k, b); });
+        }
+        const scalar* fx = phases_[static_cast<std::size_t>(reacting_ ? forceFixedPhase_[w] : 0)].phiFixed.data();
         Vec3* xb = x->boundary().data();
         if (nb > 0)
             parallel_for(
@@ -1990,142 +2049,250 @@ void TwoPhaseEulerSolver::interfacialForce(fv::volVectorField& F) {
 bool TwoPhaseEulerSolver::blendedForce(int model, fv::volVectorField& x) {
     const fv::FvContext& ctx = *ctx_;
     const std::array<ForceModel, 2>& ms = model == 3 ? lift_ : wallLub_;
-    {
-        bool any = false;
-        fv::volScalarField f1 = calculated(ctx, "f1");
-        fv::volScalarField f2 = calculated(ctx, "f2");
-        blending(model, f1, f2);
-        const SP bf1 = rd(f1);
-        const SP bf2 = rd(f2);
-        for (int k = 0; k < 2; ++k) {
-            const ForceModel& m = ms[static_cast<std::size_t>(k)];
-            if (!m.present) continue;
-            any = true;
-            const Phase& pd = phases_[static_cast<std::size_t>(k)];
-            const Phase& pc = phases_[static_cast<std::size_t>(1 - k)];
-            fv::volScalarField d = calculated(ctx, "d");
-            phaseDiameter(k, d);
-            fv::volScalarField Eo = calculated(ctx, "Eo");
-            const SP dd = rd(d);
-            const SP ad = rd(*pd.alpha);
-            const SP rc = rd(*pc.thermo->rhoField());
-            const VP Ud = rd(*pd.U);
-            const VP Uc = rd(*pc.U);
-            const VW o = wr(x);
-            const bool first = k == 0;
-            const int type = m.type;
-            const scalar c1 = m.c1, c2 = m.c2, c3 = m.c3;
-            if (model == 3) {
-                // Fi = Cl rho_c (Ur ^ curl(U_c)); curl = 2 *skew(grad(U_c)).
-                const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("curl(" + pc.U->name() + ")"));
-                const fv::volTensorField& gU = *gUp;
-                fv::volScalarField Cl = calculated(ctx, "Cl");
-                if (type == 0) {
-                    const SW w = wr(Cl);
-                    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { w(kk, b) = c1; });
-                } else {
-                    // Tomiyama: EoH2 = EoH(d/cbrt(E)), Re = |Ur| d/nu_c.
-                    fv::volScalarField dh = calculated(ctx, "dH");
-                    const scalar E0 = aspectE0_[static_cast<std::size_t>(k)];
-                    {
-                        const SW w = wr(dh);
-                        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { w(kk, b) = dd(kk, b) / cbrtS(E0); });
-                    }
-                    eotvos(k, dh, Eo);
-                    fv::volScalarField nuc = calculated(ctx, "nu");
-                    phaseNu(1 - k, nuc);
-                    const SP eo = rd(Eo);
-                    const SP nu = rd(nuc);
-                    const SW w = wr(Cl);
-                    cellsAndFaces(
-                        ctx, VELA_LAMBDA(label kk, bool b) {
-                            const scalar EoH = eo(kk, b);
-                            const scalar f = ((scalar(0.0010422) * (EoH * EoH * EoH) - scalar(0.0159) * sqrS(EoH)) -
-                                              scalar(0.0204) * EoH) +
-                                             scalar(0.474);
-                            const scalar Re = magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b);
-                            const scalar x4 = EoH - scalar(4);
-                            const scalar x10 = EoH - scalar(10.7);
-                            const scalar a = (x4 < 0 ? scalar(1) : scalar(0)) *
-                                             minS(scalar(0.288) * std::tanh(scalar(0.121) * Re), f);
-                            const scalar bb = (x4 >= 0 ? scalar(1) : scalar(0)) * (x10 < 0 ? scalar(1) : scalar(0)) * f;
-                            const scalar cc = (x10 >= 0 ? scalar(1) : scalar(0)) * scalar(-0.288);
-                            w(kk, b) = (a + bb) + cc;
-                        });
-                }
-                const SP cl = rd(Cl);
-                const Tensor* gi = gU.internal().data();
-                const Tensor* gb = gU.boundary().data();
-                cellsAndFaces(
-                    ctx, VELA_LAMBDA(label kk, bool b) {
-                        const Tensor& G = b ? gb[kk] : gi[kk];
-                        // skew, then the Hodge dual (yz, -xz, xy), times 2.
-                        const scalar syz = scalar(0.5) * (G.yz - G.zy);
-                        const scalar sxz = scalar(0.5) * (G.xz - G.zx);
-                        const scalar sxy = scalar(0.5) * (G.xy - G.yx);
-                        const Vec3 curl{scalar(2.0) * syz, scalar(2.0) * (-sxz), scalar(2.0) * sxy};
-                        const Vec3 Ur = Ud(kk, b) - Uc(kk, b);
-                        const Vec3 cr = cross(Ur, curl);
-                        const Vec3 Fi = (cl(kk, b) * rc(kk, b)) * cr;
-                        const Vec3 Fm = ad(kk, b) * Fi;
-                        if (first)
-                            o(kk, b) = o(kk, b) + Fm * (scalar(1) - bf1(kk, b));
-                        else
-                            o(kk, b) = o(kk, b) - Fm * bf2(kk, b);
-                    });
-            } else {
-                // Wall lubrication: coefficient rho_c |Ur - (Ur & n) n|^2 n.
-                if (!yWall_) {
-                    PhaseServices svc(*this, 0);
-                    models::ModelContext mc{*phases_[0].U, *phases_[0].alphaRhoPhi, scalar(0), schemes_, svc,
-                                            case_,          startTimeName_,           *polyMesh_};
-                    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true);
-                    yWall_ = std::make_unique<fv::volScalarField>(calculated(ctx, "yWall"));
-                    nWall_ = std::make_unique<fv::volVectorField>(calculatedV(ctx, "nWall"));
-                    yWall_->internal() = Array<scalar>(w.cells);
-                    yWall_->boundary() = Array<scalar>(w.boundary);
-                    nWall_->internal() = Array<Vec3>(w.normals);
-                    nWall_->boundary() = Array<Vec3>(w.boundaryNormals);
-                }
-                if (type != 0) eotvos(k, d, Eo);
-                const SP y = rd(*yWall_);
-                const VP n = rd(*nWall_);
-                const SP eo = rd(Eo);
-                cellsAndFaces(
-                    ctx, VELA_LAMBDA(label kk, bool b) {
-                        const Vec3 Ur = Ud(kk, b) - Uc(kk, b);
-                        const Vec3 nn = n(kk, b);
-                        const Vec3 t = Ur - dot(Ur, nn) * nn;
-                        const scalar yy = y(kk, b);
-                        scalar coeff;
-                        if (type == 0) {
-                            coeff = maxS(scalar(0), c1 / dd(kk, b) + c2 / yy);
-                        } else {
-                            const scalar e = eo(kk, b);
-                            const scalar fEo =
-                                ((e - scalar(1.0) >= 0 ? scalar(1) : scalar(0)) * (e - scalar(5.0) < 0 ? scalar(1) : scalar(0)) *
-                                     std::exp(scalar(-0.933) * e + scalar(0.179)) +
-                                 (e - scalar(5.0) >= 0 ? scalar(1) : scalar(0)) * (e - scalar(33.0) < 0 ? scalar(1) : scalar(0)) *
-                                     (scalar(0.00599) * e - scalar(0.0187))) +
-                                (e - scalar(33.0) >= 0 ? scalar(1) : scalar(0)) * scalar(0.179);
-                            if (type == 1) {
-                                const scalar yT = yy / (c2 * dd(kk, b));
-                                coeff = fEo * maxS(scalar(0), (scalar(1.0) - yT) / (c1 * yy * powS(yT, c3 - scalar(1.0))));
-                            } else {
-                                coeff = fEo * scalar(0.5) * dd(kk, b) *
-                                        (scalar(1) / sqrS(yy) - scalar(1) / sqrS(c1 - yy));
-                            }
-                        }
-                        const Vec3 Fi = ((coeff * rc(kk, b)) * dot(t, t)) * nn;
-                        const Vec3 Fm = ad(kk, b) * Fi;
-                        if (first)
-                            o(kk, b) = o(kk, b) + Fm * (scalar(1) - bf1(kk, b));
-                        else
-                            o(kk, b) = o(kk, b) - Fm * bf2(kk, b);
-                    });
-            }
+    bool any = false;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    blending(model, f1, f2);
+    const SP bf1 = rd(f1);
+    const SP bf2 = rd(f2);
+    const bool reacting = reacting_;
+    for (int k = 0; k < 2; ++k) {
+        const ForceModel& m = ms[static_cast<std::size_t>(k)];
+        if (!m.present) continue;
+        any = true;
+        fv::volVectorField Fk = calculatedV(ctx, "F");
+        pairForce(model, m, k, 1 - k, aspectE0_[static_cast<std::size_t>(k)], sigma_, Fk);
+        const VP Fm = rd(Fk);
+        const VW o = wr(x);
+        // twoPhaseEulerFoam weights (1 in 2) by 1 - f1, reactingEulerFoam
+        // by f1; (2 in 1) is subtracted, weighted by f2.
+        if (k == 0)
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label kk, bool b) {
+                    o(kk, b) = o(kk, b) + Fm(kk, b) * (reacting ? bf1(kk, b) : scalar(1) - bf1(kk, b));
+                });
+        else
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = o(kk, b) - Fm(kk, b) * bf2(kk, b); });
+    }
+    return any;
+}
+
+void TwoPhaseEulerSolver::ensureWallDistance() {
+    if (yWall_) return;
+    const fv::FvContext& ctx = *ctx_;
+    PhaseServices svc(*this, 0);
+    models::ModelContext mc{*phases_[0].U, *phases_[0].alphaRhoPhi, scalar(0), schemes_, svc,
+                            case_,          startTimeName_,           *polyMesh_};
+    const models::WallDistance w = models::caseWallDistance(mc, "wallLubrication", true);
+    yWall_ = std::make_unique<fv::volScalarField>(calculated(ctx, "yWall"));
+    nWall_ = std::make_unique<fv::volVectorField>(calculatedV(ctx, "nWall"));
+    yWall_->internal() = Array<scalar>(w.cells);
+    yWall_->boundary() = Array<scalar>(w.boundary);
+    nWall_->internal() = Array<Vec3>(w.normals);
+    nWall_->boundary() = Array<Vec3>(w.boundaryNormals);
+}
+
+void TwoPhaseEulerSolver::zeroGradWallValues(fv::volVectorField& x) {
+    const fv::FvContext& ctx = *ctx_;
+    const label ni = ctx.nInternalFaces();
+    if (!wallBoundaryFaces_) {
+        std::vector<label> faces;
+        for (const Patch& pt : polyMesh_->patches)
+            if (isWallPatchType(pt.type))
+                for (label f = pt.start; f < pt.start + pt.size; ++f) faces.push_back(f - ni);
+        wallBoundaryFaces_ = std::make_unique<Array<label>>(faces);
+    }
+    const label n = static_cast<label>(wallBoundaryFaces_->size());
+    if (n == 0) return;
+    const fv::FvView v = ctx.view();
+    const label* wf = wallBoundaryFaces_->data();
+    const Vec3* xi = x.internal().data();
+    Vec3* xb = x.boundary().data();
+    parallel_for(
+        n, VELA_LAMBDA(label j) {
+            const label b = wf[j];
+            xb[b] = xi[v.m.owner[ni + b]];
+        });
+}
+
+void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
+                                          fv::volScalarField& Cl) {
+    const fv::FvContext& ctx = *ctx_;
+    const SW w = wr(Cl);
+    if (t == 0) {
+        const scalar c1 = m.c1;
+        cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { w(kk, b) = c1; });
+        return;
+    }
+    const Phase& pd = phases_[static_cast<std::size_t>(disp)];
+    const Phase& pc = phases_[static_cast<std::size_t>(cont)];
+    fv::volScalarField d = calculated(ctx, "d");
+    phaseDiameter(disp, d);
+    fv::volScalarField nuc = calculated(ctx, "nu");
+    phaseNu(cont, nuc);
+    const SP dd = rd(d);
+    const SP nu = rd(nuc);
+    const VP Ud = rd(*pd.U);
+    const VP Uc = rd(*pc.U);
+    if (t == 1) {
+        // Tomiyama: EoH2 = EoH(d/cbrt(E)), Re = |Ur| d/nu_c.
+        fv::volScalarField dh = calculated(ctx, "dH");
+        {
+            const SW o = wr(dh);
+            cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { o(kk, b) = dd(kk, b) / cbrtS(E0); });
         }
-        return any;
+        fv::volScalarField Eo = calculated(ctx, "Eo");
+        eotvos(disp, cont, sigma, dh, Eo);
+        const SP eo = rd(Eo);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const scalar EoH = eo(kk, b);
+                const scalar f =
+                    ((scalar(0.0010422) * (EoH * EoH * EoH) - scalar(0.0159) * sqrS(EoH)) - scalar(0.0204) * EoH) +
+                    scalar(0.474);
+                const scalar Re = magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b);
+                const scalar x4 = EoH - scalar(4);
+                const scalar x10 = EoH - scalar(10.7);
+                const scalar a = (x4 < 0 ? scalar(1) : scalar(0)) * minS(scalar(0.288) * std::tanh(scalar(0.121) * Re), f);
+                const scalar bb = (x4 >= 0 ? scalar(1) : scalar(0)) * (x10 < 0 ? scalar(1) : scalar(0)) * f;
+                const scalar cc = (x10 >= 0 ? scalar(1) : scalar(0)) * scalar(-0.288);
+                w(kk, b) = (a + bb) + cc;
+            });
+        return;
+    }
+    // LegendreMagnaudet and Moraga: |grad(U_c)| (fvc::grad).
+    const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("grad(" + pc.U->name() + ")"));
+    const fv::volTensorField& gU = *gUp;
+    const Tensor* gi = gU.internal().data();
+    const Tensor* gb = gU.boundary().data();
+    if (t == 2) {
+        const scalar resRe = m.c2;
+        const scalar pi = scalar(3.14159265358979323846);
+        const scalar pi4 = sqrS(sqrS(pi));
+        const scalar c6 = sqrS(scalar(6) * scalar(2.255));
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const Tensor& G = b ? gb[kk] : gi[kk];
+                const scalar Re = maxS(magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b), resRe);
+                const scalar Sr = sqrS(dd(kk, b)) / (Re * nu(kk, b)) * std::sqrt(magSqrT(G));
+                const scalar s = Sr + scalar(0.2) * Re;
+                const scalar low = c6 * sqrS(Sr) / ((pi4 * Re) * (s * sqrS(s)));
+                const scalar high = sqrS(scalar(0.5) * (Re + scalar(16)) / (Re + scalar(29)));
+                w(kk, b) = std::sqrt(low + high);
+            });
+        return;
+    }
+    cellsAndFaces(
+        ctx, VELA_LAMBDA(label kk, bool b) {
+            const Tensor& G = b ? gb[kk] : gi[kk];
+            scalar Re = magV(Ud(kk, b) - Uc(kk, b)) * dd(kk, b) / nu(kk, b);
+            scalar sqrSr = sqrS(dd(kk, b)) / nu(kk, b) * std::sqrt(magSqrT(G));
+            // v1912 clamps with Re.min(1200) then Re.max(18800), i.e.
+            // max(min(Re, 1200), 18800) = 18800 (and sqrSr = 0.04).
+            Re = maxS(minS(Re, scalar(1200.0)), scalar(18800.0));
+            sqrSr = maxS(minS(sqrSr, scalar(0.0016)), scalar(0.04));
+            w(kk, b) = scalar(0.2) * std::exp((-Re) * sqrSr / scalar(3.6e5) - scalar(0.12)) *
+                       std::exp(Re * sqrSr / scalar(3.0e7));
+        });
+}
+
+void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma,
+                                    fv::volVectorField& F) {
+    const fv::FvContext& ctx = *ctx_;
+    const Phase& pd = phases_[static_cast<std::size_t>(disp)];
+    const Phase& pc = phases_[static_cast<std::size_t>(cont)];
+    const SP ad = rd(*pd.alpha);
+    const SP rc = rd(*pc.thermo->rhoField());
+    const VP Ud = rd(*pd.U);
+    const VP Uc = rd(*pc.U);
+    fv::volVectorField Fi = calculatedV(ctx, "Fi");
+    const VW o = wr(Fi);
+    if (model == 3) {
+        // Fi = Cl rho_c (Ur ^ curl(U_c)); curl = 2 *skew(grad(U_c)).
+        fv::volScalarField Cl = calculated(ctx, "Cl");
+        liftCoefficient(m, m.type == 4 ? m.inner : m.type, disp, cont, E0, sigma, Cl);
+        const auto gUp = fv::fvc::gradShared(*pc.U, schemes_.grad("curl(" + pc.U->name() + ")"));
+        const fv::volTensorField& gU = *gUp;
+        const SP cl = rd(Cl);
+        const Tensor* gi = gU.internal().data();
+        const Tensor* gb = gU.boundary().data();
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const Tensor& G = b ? gb[kk] : gi[kk];
+                // skew, then the Hodge dual (yz, -xz, xy), times 2.
+                const scalar syz = scalar(0.5) * (G.yz - G.zy);
+                const scalar sxz = scalar(0.5) * (G.xz - G.zx);
+                const scalar sxy = scalar(0.5) * (G.xy - G.yx);
+                const Vec3 curl{scalar(2.0) * syz, scalar(2.0) * (-sxz), scalar(2.0) * sxy};
+                const Vec3 Ur = Ud(kk, b) - Uc(kk, b);
+                o(kk, b) = (cl(kk, b) * rc(kk, b)) * cross(Ur, curl);
+            });
+    } else {
+        // Wall lubrication: coefficient rho_c |Ur - (Ur & n) n|^2 n.
+        ensureWallDistance();
+        fv::volScalarField d = calculated(ctx, "d");
+        phaseDiameter(disp, d);
+        fv::volScalarField Eo = calculated(ctx, "Eo");
+        if (m.type != 0) eotvos(disp, cont, sigma, d, Eo);
+        const SP dd = rd(d);
+        const SP y = rd(*yWall_);
+        const VP n = rd(*nWall_);
+        const SP eo = rd(Eo);
+        const int type = m.type;
+        const scalar c1 = m.c1, c2 = m.c2, c3 = m.c3;
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const Vec3 Ur = Ud(kk, b) - Uc(kk, b);
+                const Vec3 nn = n(kk, b);
+                const Vec3 t = Ur - dot(Ur, nn) * nn;
+                const scalar yy = y(kk, b);
+                scalar coeff;
+                if (type == 0) {
+                    coeff = maxS(scalar(0), c1 / dd(kk, b) + c2 / yy);
+                } else {
+                    const scalar e = eo(kk, b);
+                    const scalar fEo =
+                        ((e - scalar(1.0) >= 0 ? scalar(1) : scalar(0)) * (e - scalar(5.0) < 0 ? scalar(1) : scalar(0)) *
+                             std::exp(scalar(-0.933) * e + scalar(0.179)) +
+                         (e - scalar(5.0) >= 0 ? scalar(1) : scalar(0)) * (e - scalar(33.0) < 0 ? scalar(1) : scalar(0)) *
+                             (scalar(0.00599) * e - scalar(0.0187))) +
+                        (e - scalar(33.0) >= 0 ? scalar(1) : scalar(0)) * scalar(0.179);
+                    if (type == 1) {
+                        const scalar yT = yy / (c2 * dd(kk, b));
+                        coeff = fEo * maxS(scalar(0), (scalar(1.0) - yT) / (c1 * yy * powS(yT, c3 - scalar(1.0))));
+                    } else {
+                        coeff = fEo * scalar(0.5) * dd(kk, b) * (scalar(1) / sqrS(yy) - scalar(1) / sqrS(c1 - yy));
+                    }
+                }
+                o(kk, b) = ((coeff * rc(kk, b)) * dot(t, t)) * nn;
+            });
+        if (reacting_) zeroGradWallValues(Fi);
+    }
+    // F = alpha_d Fi, then the wall damping of a wallDamped lift.
+    const VP fi = rd(Fi);
+    const VW of = wr(F);
+    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { of(kk, b) = ad(kk, b) * fi(kk, b); });
+    if (model == 3 && m.type == 4 && m.damping != 0) {
+        ensureWallDistance();
+        fv::volScalarField d = calculated(ctx, "d");
+        phaseDiameter(disp, d);
+        const SP dd = rd(d);
+        const SP y = rd(*yWall_);
+        const scalar Cd = m.c4;
+        const int damping = m.damping;
+        const scalar pi = scalar(3.14159265358979323846);
+        cellsAndFaces(
+            ctx, VELA_LAMBDA(label kk, bool b) {
+                const scalar r = minS(y(kk, b) / (Cd * dd(kk, b)), scalar(1));
+                scalar l;
+                if (damping == 1)
+                    l = r;
+                else if (damping == 2)
+                    l = scalar(0.5) * (scalar(1) - std::cos(pi * r));
+                else
+                    l = std::sin(pi / scalar(2) * r);
+                of(kk, b) = l * of(kk, b);
+            });
     }
 }
 
