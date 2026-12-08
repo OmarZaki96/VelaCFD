@@ -675,6 +675,7 @@ std::vector<std::string> supportedPatchFieldTypes() {
             "MarshakRadiation (P1 radiation)",
             "MarshakRadiationFixedTemperature (P1 radiation)",
             "greyDiffusiveRadiation (fvDOM radiation)",
+            "wideBandDiffusiveRadiation (fvDOM radiation with bands)",
             "compressible::thermalBaffle1D<hConstSolidThermoPhysics> (temperature, compressible fluid solvers)",
             "compressible::thermalBaffle (temperature, the thermalBaffle region model)",
             "constantAlphaContactAngle",
@@ -860,7 +861,8 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
         return std::make_unique<M>(ctx, patchi, K::calculated, spec, t);
     }
     if (t == "MarshakRadiation" || t == "MarshakRadiationFixedTemperature" || t == "greyDiffusiveRadiation" ||
-        t.rfind("compressible::thermalBaffle1D", 0) == 0 || t == "compressible::thermalBaffle") {
+        t == "wideBandDiffusiveRadiation" || t.rfind("compressible::thermalBaffle1D", 0) == 0 ||
+        t == "compressible::thermalBaffle") {
         // The incident radiation G of the P1 model and the fvDOM ray
         // intensities, and the 1D thermal baffles: mixed conditions whose
         // coefficients the solver sets before every solve
