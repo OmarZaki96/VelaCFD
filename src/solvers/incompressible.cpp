@@ -1001,7 +1001,7 @@ const scalar* IncompressibleSolver::ddtCorrGhostMask() {
 void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
-    const label nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    const label nf = ctx.nFaces();
     const fv::volVectorField& U = *U_;
     const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
     if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
