@@ -151,6 +151,20 @@ fd -entry maxCo -set 0.1 "$c/system/controlDict"
 fd -entry writeControl -set adjustableRunTime "$c/system/controlDict"
 cases+=("bubbleColumnAdjustable 0.1")
 
+# The laminar IATE tutorial: the air's diameter from the transported
+# interfacial area concentration (wake entrainment; the random coalescence
+# and turbulent break-up need the water's k, zero here). kappai is solved
+# twice per outer corrector (fluid.correct() also ends EEqns.H) and
+# convected linearly (vanLeer flips on round-off in the uniform kappai).
+c="$WORK/bubbleColumnIATE"
+columnCase "$c" 0.05 0.025 laminar/bubbleColumnIATE
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry 'solvers/"(U|kappai).*"' -set "$tight" "$c/system/fvSolution"
+sed -i 's/div(phi.air,kappai.air) *Gauss vanLeer;/div(phi.air,kappai.air) Gauss linear;/' "$c/system/fvSchemes"
+grep -q "kappai.air) Gauss linear;" "$c/system/fvSchemes" || { echo "$c: kappai scheme edit failed"; exit 1; }
+cases+=("bubbleColumnIATE 0.05")
+extra[bubbleColumnIATE]="kappai.air d.air"
+
 c="$WORK/bubbleColumnNoBlending"
 columnCase "$c" 0.02 0.005
 linearEnergy "$c"
@@ -657,16 +671,16 @@ done
 # the nearly uniform water energy differently), convection is linear
 # (limitedLinear switches on round-off in the uniform fields), and the
 # settings neither code reads are removed (-strict).
-# wallBoilingCase name tutorial heated-walls q extra-fields
+# wallBoilingCase name tutorial heated-walls q extra-fields [endTime (0.005)]
 wallBoilingCase() {
-    local c="$WORK/$1" w
+    local c="$WORK/$1" w dm te=${6:-0.005}
     rm -rf "$c"
     cp -r "$TUT/multiphase/$APP/RAS/$2" "$c"
     chmod -R u+w "$c"
     rm -rf "$c"/log.*
     (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
     fd -entry functions -remove "$c/system/controlDict"
-    fd -entry endTime -set 0.005 "$c/system/controlDict"
+    fd -entry endTime -set "$te" "$c/system/controlDict"
     fd -entry adjustTimeStep -set no "$c/system/controlDict"
     fd -entry deltaT -set 1e-4 "$c/system/controlDict"
     fd -entry writeControl -set timeStep "$c/system/controlDict"
@@ -684,9 +698,14 @@ wallBoilingCase() {
         fd -entry "boundaryField/$w/q" -set "uniform $4" "$c/0/T.liquid"
         fd -entry "boundaryField/$w/phase" -remove "$c/0/T.liquid"
     done
-    if [ "$(foamDictionary -entry gas/diameterModel -value "$(pp "$c")")" = isothermal ]; then
-        fd -entry gas/constantCoeffs -remove "$(pp "$c")"
-    fi
+    if [ -f "$c/0/kappai.gas" ]; then fd -entry 'solvers/"kappai.gas.*"' -set "$tight" "$c/system/fvSolution"; fi
+    sed -i 's/^\( *"div\\(phi\.\*,kappai\.\*\\)" *\)Gauss vanLeer;/\1Gauss linear;/' "$c/system/fvSchemes"
+    dm=$(foamDictionary -entry gas/diameterModel -value "$(pp "$c")")
+    for w in constant isothermal; do
+        if [ "$dm" != "$w" ] && foamDictionary -entry "gas/${w}Coeffs" "$(pp "$c")" > /dev/null 2>&1; then
+            fd -entry "gas/${w}Coeffs" -remove "$(pp "$c")"
+        fi
+    done
     if [ "$(foamDictionary -entry thermoType/equationOfState -value "$c/constant/thermophysicalProperties.gas")" = perfectGas ]; then
         fd -entry mixture/equationOfState -remove "$c/constant/thermophysicalProperties.gas"
     fi
@@ -698,7 +717,7 @@ wallBoilingCase() {
     fd -entry boundaryField/inlet/value -set 'uniform 0.01' "$c/0/alpha.gas"
     fd -entry internalField -set 'uniform 0.99' "$c/0/alpha.liquid"
     fd -entry boundaryField/inlet/value -set 'uniform 0.99' "$c/0/alpha.liquid"
-    cases+=("$1 0.005")
+    cases+=("$1 $te")
     base[$1]="alpha.gas p_rgh p U.gas U.liquid T.gas T.liquid phi.gas phi.liquid"
     extra[$1]="$5 iDmdt.gasAndLiquid wDmdt.gasAndLiquid wMDotL.gasAndLiquid Tf.gasAndLiquid"
     ctrl[$1]='s/^\( *rho  *\)959;/\1960;/'
@@ -709,6 +728,13 @@ wallBoilingCase wallBoiling wallBoiling wall2 1e5 \
 # The 1D tutorial: both walls heated (q 5e5, its second stage), laminar
 # steam and kEpsilon water, no turbulent dispersion.
 wallBoilingCase wallBoiling1D wallBoiling1D "wall1 wall2" 5e5 "k.liquid epsilon.liquid nut.liquid alphat.liquid"
+# wallBoiling with the steam's diameter from IATE: wake entrainment and
+# random coalescence, turbulent break-up, the interfacial phase change and
+# the wall boiling departure diameters as kappai sources. At this fixed
+# time step the interfacial evaporation into the small bubbles makes the
+# run itself unstable after 0.0024 s (in both codes): 0.002 s.
+wallBoilingCase wallBoilingIATE wallBoilingIATE wall2 1e5 \
+    "k.gas k.liquid epsilon.gas epsilon.liquid nut.gas nut.liquid alphat.gas alphat.liquid kappai.gas d.gas" 0.002
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

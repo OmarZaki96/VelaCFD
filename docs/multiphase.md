@@ -946,6 +946,16 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   v1912 the wall functions update with alphat at the start of every
   energy corrector and after each turbulence correction, and the energy
   and temperature conditions update once per energy corrector.
+- **IATE diameter** (the bubbleColumnIATE and wallBoilingIATE tutorials):
+  the dispersed phase's `kappai.<phase>` is transported with the
+  dilatation of the phase, its continuity error included, and alphaAv =
+  max(0.5 average(alpha + alpha0), residualAlpha); the sources act in list
+  order: `wakeEntrainmentCoalescence`, `randomCoalescence` and
+  `turbulentBreakUp` (both active here, unlike twoPhaseEulerFoam's copy;
+  Ut from the other phase's k, zero for a laminar phase), `phaseChange`
+  (`iDmdt` of `pairName`) and `wallBoiling` (the other phase's boiling walls'
+  `dmdt` and departure diameters). As v1912, `fluid.correct()` solves
+  `kappai` again after each energy corrector.
 - **Multi-component phases** (`multiComponentPhaseModel`, two-phase
   systems; `multiComponentMixture` with sutherland/janaf/perfectGas
   species): the mass fraction equations of the active species are solved
@@ -1029,8 +1039,8 @@ other phase systems (population balance, phase change with more than two
 phases), multi-component phases in N-phase systems, multi-component
 liquids (const/eConst species, so the `Henry`, `Raoult` and
 `nonRandomTwoLiquid` compositions and the bubbleColumnEvaporatingDissolving
-tutorial), other phase models, IATE,
-`phaseTransfer` models, wall boiling (`alphatPhaseChangeWallFunction`), MRF
+tutorial), other phase models, IATE in N-phase cases,
+`phaseTransfer` models, the generic `alphatPhaseChangeWallFunction`, MRF
 with `faceMomentum yes` (not implemented yet), and everything
 `twoPhaseEulerFoam` cases refuse.
 
@@ -1058,6 +1068,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnDispersion | bubbleColumnRAS with Gosman (water in air) and Burns (air in water) turbulent dispersion | 0.02 | ~8e-9 |
 | bubbleColumnDispersionSwapped | bubbleColumnRAS with LopezDeBertodano and constantCoefficient dispersion, pairs named `(water and air)` | 0.02 | ~7e-9 |
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
+| bubbleColumnIATE | laminar bubbleColumnIATE tutorial (IATE air diameter, wake entrainment), fixed 5 ms steps, linear kappai convection | 0.05 | ~6e-9 |
 | bubbleColumnMRF | as bubbleColumnLinear with an MRF rotor zone (2 rad/s) across the water column, 6 steps of 1e-3 s (rotation amplifies round-off: v1912's own velocities move by 2e-7 within two tutorial steps when the p_rgh tolerance changes) | 0.006 | L2 ~1e-7 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
@@ -1072,6 +1083,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 | wallBoiling | the RAS wallBoiling tutorial (mapped inlet, faceMomentum, LaheyKEpsilon water, continuousGasKEpsilon steam, Burns dispersion, Jayatilleke and wall-boiling alphat walls, fixedMultiPhaseHeatFlux) with its second-stage heat flux q = 1e5 from t = 0, steam seeded to 0.01, linear convection, fixed 40 energy sweeps, 50 steps | 0.005 | ~2e-9 |
 | wallBoiling1D | the 1D tutorial likewise (both walls heated, q = 5e5, laminar steam, kEpsilon water, phaseFraction partitioning) | 0.005 | ~1e-12 |
+| wallBoilingIATE | the wallBoilingIATE tutorial likewise (IATE steam diameter with all five sources, linear kappai convection), 20 steps (at this fixed step the run itself goes unstable after 0.0024 s in both codes) | 0.002 | ~6e-9 |
 
 The numbers are the largest difference of `alpha.air`, `p_rgh`, `p`,
 `U.air`, `U.water`, `T.air`, `T.water`, `phi.air` and `phi.water` relative

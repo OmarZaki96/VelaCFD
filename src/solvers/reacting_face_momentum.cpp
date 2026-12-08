@@ -263,6 +263,10 @@ void TwoPhaseEulerSolver::stepFaceMomentum(bool final, const io::Dictionary& pim
     const label nE = std::max<label>(1, pimple.getOrDefault<label>("nEnergyCorrectors", 1));
     for (label e = 0; e < nE; ++e) {
         solveEnergy(final);
+        // fluid.correct() at the end of EEqns.H: IATE again, then the
+        // continuity errors.
+        for (int i = 0; i < 2; ++i)
+            if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
         for (int i = 0; i < 2; ++i) continuityErrors(i);
     }
     correctPressureFace(final);

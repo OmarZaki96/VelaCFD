@@ -88,6 +88,12 @@ public:
         scalar dMax = 0, dMin = 0, iateResidualAlpha = 0;
         bool iateWake = false;
         scalar Cwe = 0;
+        // reactingEulerFoam: the IATE sources in list order, {type, coeffs}
+        // (1 wakeEntrainmentCoalescence Cwe, 2 randomCoalescence Crc C
+        // alphaMax, 3 turbulentBreakUp Cti WeCr, 4 phaseChange, 5
+        // wallBoiling), and the phaseChange source's pair.
+        std::vector<std::array<scalar, 4>> iateSrc;
+        std::string iatePairName;
         std::unique_ptr<fv::volScalarField> kappai, dIate;
         io::FieldData kappaiData;
         std::unique_ptr<fv::volScalarField> alpha;
@@ -328,6 +334,7 @@ public:
     void stepMultiphase(bool finalIter, const io::Dictionary* pimple);
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
+    void correctIATEReacting(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
     void iateSource(int i, Array<scalar>& R) const;
     // contErrs.H.
@@ -553,7 +560,7 @@ private:
     bool thermalPhaseChange_ = false, phaseChange_ = false;
     int saturationType_ = 0;  // 0 constant, 1 Antoine, 2 function1 (a linear table)
     scalar Tsat_ = 0, satA_ = 0, satB_ = 0, satC_ = 0;
-    Array<scalar> satX_, satY_;  // function1: the table's points
+    Array<scalar> satX_, satY_;                                // function1: the table's points
     std::array<std::array<SideHeatTransfer, 2>, 2> sideHT_{};  // [side][dispersed phase]
     int pcPhase1_ = 0;
     scalar iDmdtRelax_ = 1;

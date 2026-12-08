@@ -222,7 +222,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         ph.isothermal = true;
         ph.d0 = entryValue(*c, "d0");
         ph.p0 = entryValue(*c, "p0");
-    } else if (dm == "IATE" && !reacting_) {
+    } else if (dm == "IATE" && !multiphaseSystem_) {
         const io::Dictionary* c = d.findDict("IATECoeffs");
         if (!c) throw std::runtime_error(d.sourceName() + ": " + ph.name + ": IATECoeffs not found");
         ph.iate = true;
@@ -230,6 +230,32 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
         ph.dMin = entryValue(*c, "dMin");
         ph.iateResidualAlpha = entryValue(*c, "residualAlpha");
         for (const NamedDict& src : namedDictList(*c, "sources")) {
+            if (reacting_) {
+                // reactingTwoPhaseEulerFoam's IATE: every source acts, in
+                // list order (correctIATEReacting).
+                std::array<scalar, 4> e{};
+                if (src.name == "wakeEntrainmentCoalescence") {
+                    e = {1, entryValue(src.dict, "Cwe"), 0, 0};
+                } else if (src.name == "randomCoalescence") {
+                    e = {2, entryValue(src.dict, "Crc"), entryValue(src.dict, "C"), entryValue(src.dict, "alphaMax")};
+                } else if (src.name == "turbulentBreakUp") {
+                    e = {3, entryValue(src.dict, "Cti"), entryValue(src.dict, "WeCr"), 0};
+                } else if (src.name == "phaseChange") {
+                    e = {4, 0, 0, 0};
+                    ph.iatePairName = src.dict.get<std::string>("pairName");
+                } else if (src.name == "wallBoiling") {
+                    e = {5, 0, 0, 0};
+                } else if (src.name == "dummy") {
+                    continue;
+                } else {
+                    io::refuse("IATEsource", d.sourceName() + ": " + ph.name + ": IATE source " + src.name +
+                                                 " is not implemented (wakeEntrainmentCoalescence, "
+                                                 "randomCoalescence, turbulentBreakUp, phaseChange, wallBoiling, "
+                                                 "dummy)");
+                }
+                ph.iateSrc.push_back(e);
+                continue;
+            }
             if (src.name == "wakeEntrainmentCoalescence") {
                 ph.iateWake = true;
                 ph.Cwe = entryValue(src.dict, "Cwe");
@@ -249,7 +275,7 @@ void TwoPhaseEulerSolver::readPhase(Phase& ph, const io::Dictionary& d) {
     } else {
         io::refuse("diameterModel", d.sourceName() + ": " + ph.name + ": diameterModel " + dm +
                                         (reacting_ ? " in reactingTwoPhaseEulerFoam cases is not implemented yet "
-                                                     "(constant, isothermal)"
+                                                     "(constant, isothermal, IATE)"
                                                    : " is not implemented (constant, isothermal, IATE)"));
     }
     // The phase's momentum transport: laminar Stokes, or a RAS model of the
@@ -1368,9 +1394,7 @@ void TwoPhaseEulerSolver::multiPhaseHeatFlux(int i, fv::FixedMultiPhaseHeatFluxP
     const scalar relax = pf.relax(), Tmin = pf.Tmin();
     scalar* o = pf.refValue().data();
     parallel_for(
-        n, VELA_LAMBDA(label k) {
-            o[k] = (scalar(1) - relax) * Tp[k] + relax * maxS(Tmin, (q[k] + a[k]) / bb[k]);
-        });
+        n, VELA_LAMBDA(label k) { o[k] = (scalar(1) - relax) * Tp[k] + relax * maxS(Tmin, (q[k] + a[k]) / bb[k]); });
 }
 
 bool TwoPhaseEulerSolver::hasPhasePressure() const {
@@ -4591,6 +4615,10 @@ void TwoPhaseEulerSolver::step() {
                 continue;
             }
             solveAlpha(final);
+            // phase.correct(): the diameter (IATE: with the continuity error
+            // of the previous correction), then the continuity error.
+            for (int i = 0; i < 2; ++i)
+                if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
             correctDiameters();
             for (int i = 0; i < 2; ++i) continuityErrors(i);
             solveSpecies(final);
@@ -4627,6 +4655,10 @@ void TwoPhaseEulerSolver::step() {
             const label nE = std::max<label>(1, d->getOrDefault<label>("nEnergyCorrectors", 1));
             for (label e = 0; e < nE; ++e) {
                 solveEnergy(final);
+                // fluid.correct() at the end of EEqns.H: IATE again, then the
+                // continuity errors.
+                for (int i = 0; i < 2; ++i)
+                    if (phases_[static_cast<std::size_t>(i)].iate) correctIATEReacting(i, final);
                 for (int i = 0; i < 2; ++i) continuityErrors(i);
             }
             correctPressure(Kd, final);
