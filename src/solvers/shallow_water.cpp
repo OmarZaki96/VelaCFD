@@ -43,7 +43,7 @@ Vec3 readVectorEntry(const io::Dictionary& d, const std::string& key, const std:
         if (it->isNumber()) v.push_back(it->number());
     }
     if (v.size() != 3) throw std::runtime_error(file + ": cannot read the vector " + key);
-    return Vec3{v[2], v[1], v[0]};
+    return Vec3{static_cast<scalar>(v[2]), static_cast<scalar>(v[1]), static_cast<scalar>(v[0])};
 }
 
 }  // namespace
@@ -71,7 +71,7 @@ ShallowWaterSolver::ShallowWaterSolver(const std::string& caseDir, std::ostream&
     const Vec3 Omega = rotating ? readVectorEntry(gp, "Omega", file) : Vec3{};
     magg_ = mag(g);
     gHat_ = Vec3{g.x / magg_, g.y / magg_, g.z / magg_};
-    const Vec3 twoOmega{2.0 * Omega.x, 2.0 * Omega.y, 2.0 * Omega.z};
+    const Vec3 twoOmega{scalar(2) * Omega.x, scalar(2) * Omega.y, scalar(2) * Omega.z};
     F_ = dot(twoOmega, gHat_) * gHat_;
 
     log_ << "Reading field h\n\n";
