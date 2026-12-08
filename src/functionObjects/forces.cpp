@@ -108,7 +108,12 @@ PatchForces::PatchForces(Host& host, const std::vector<label>& patches, const st
     faces_.assign(faces);
     sums_.resize(12);
     work_.resize(12 * faces_.size());
-    if (rhoName_ != "rhoInf") {
+    if (host.compressible()) {
+        // v1912 forces in a compressible solver: p in Pa and the
+        // turbulence model's devRhoReff, whatever rho names.
+        if (!(host.rho() && host.mu())) throw std::runtime_error("patch forces: no density or viscosity field");
+        visc_.resize(host.context().nBoundaryFaces());
+    } else if (rhoName_ != "rhoInf") {
         if (!rho_) throw std::runtime_error("rho " + rhoName_ + ": the solver has no density field");
         visc_.resize(host.context().nBoundaryFaces());
     }
@@ -125,7 +130,11 @@ void PatchForces::compute(const Vec3& CofR, Vec3& force, Vec3& moment) {
     const auto gradU = fv::fvc::grad(U, host_.schemes().grad("grad(" + U.name() + ")"));
     const scalar* visc = nuEff.boundary().data();
     scalar rho = rhoInf_;
-    if (rhoName_ != "rhoInf") {
+    if (host_.compressible()) {
+        dynamicEffectiveViscosity(*host_.rho(), *host_.mu(), host_.findScalarField("nut"), visc_.data());
+        visc = visc_.data();
+        rho = 1;
+    } else if (rhoName_ != "rhoInf") {
         // rho nuEff on the boundary faces (OpenFOAM's rho*devReff).
         densityTimesViscosity(*rho_, nuEff, visc_.data());
         visc = visc_.data();
