@@ -758,92 +758,94 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
         return fv::fvc::div(flux, f, s, g);
     };
 
-    if (transient_) {
-        // fvm::ddt(rho, he)
-        he0_.ensure0(he.internal(), he.boundary());
-        rho0_.ensure0(rho_->internal(), rho_->boundary());
-        K0_.ensure0(K_->internal(), K_->boundary());
-        const std::string hTerm = "ddt(rho," + hn + ")";
-        const DdtCoeffs k = ddtCoeffs(hTerm);
-        const bool cn = crankNicolson(hTerm);
-        if (k.backward || cn) {
-            he0_.ensure00();
-            rho0_.ensure00();
-        }
-        const bool bw = k.backward;
-        const scalar* r = rho_->internal().data();
-        const scalar* r0 = rho0_.c0.data();
-        const scalar* r00 = bw ? rho0_.c00.data() : r0;
-        {
-            const scalar* h0 = he0_.c0.data();
-            const scalar* h00 = bw ? he0_.c00.data() : h0;
-            scalar* D = E.ldu().diag().data();
-            scalar* S = E.source().data();
-            CnStep st;
-            const scalar* d0 = nullptr;
-            if (cn) {
-                CnDdt0<scalar>& z = cnScalar("ddt0(rho," + hn + ")", 0);
-                st = cnStep(hTerm, z.start);
-                if (st.evaluate) cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, h0, rho0_.c00.data(), he0_.c00.data());
-                d0 = z.c.data();
-            }
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    const scalar V = m.V[c];
-                    if (d0) {
-                        D[c] += st.rDtCoef * r[c] * V;
-                        S[c] += (st.rDtCoef * r0[c] * h0[c] + st.oc * d0[c]) * V;
-                    } else if (bw) {
-                        D[c] += (k.c * k.cell(c)) * r[c] * V;
-                        S[c] += k.cell(c) * V * (k.c0 * r0[c] * h0[c] - k.c00 * r00[c] * h00[c]);
-                    } else {
-                        D[c] += k.cell(c) * r[c] * V;
-                        S[c] += k.cell(c) * r0[c] * h0[c] * m.V0[c];
-                    }
-                });
-        }
-        // + fvc::ddt(rho, K)
-        {
-            const DdtCoeffs kK = ddtCoeffs("ddt(rho,K)");
-            const bool bwK = kK.backward;
-            const bool cnK = crankNicolson("ddt(rho,K)");
-            if (bwK) {
+    if (transient_ || frozenFlow_) {
+        if (transient_) {
+            // fvm::ddt(rho, he)
+            he0_.ensure0(he.internal(), he.boundary());
+            rho0_.ensure0(rho_->internal(), rho_->boundary());
+            K0_.ensure0(K_->internal(), K_->boundary());
+            const std::string hTerm = "ddt(rho," + hn + ")";
+            const DdtCoeffs k = ddtCoeffs(hTerm);
+            const bool cn = crankNicolson(hTerm);
+            if (k.backward || cn) {
+                he0_.ensure00();
                 rho0_.ensure00();
-                K0_.ensure00();
             }
-            const scalar* rr00 = bwK ? rho0_.c00.data() : r0;
-            Array<scalar> ddtK(nc);
-            scalar* o = ddtK.data();
-            const scalar* K = K_->internal().data();
-            const scalar* K0 = K0_.c0.data();
-            CnStep st;
-            const scalar* d0 = nullptr;
-            if (cnK) {
-                // fvc form: the old-old levels are first needed (and
-                // created) when ddt0 is first advanced.
-                CnDdt0<scalar>& z = cnScalar("ddt0(rho,K)", 0);
-                st = cnStep("ddt(rho,K)", z.start);
-                if (st.evaluate) {
+            const bool bw = k.backward;
+            const scalar* r = rho_->internal().data();
+            const scalar* r0 = rho0_.c0.data();
+            const scalar* r00 = bw ? rho0_.c00.data() : r0;
+            {
+                const scalar* h0 = he0_.c0.data();
+                const scalar* h00 = bw ? he0_.c00.data() : h0;
+                scalar* D = E.ldu().diag().data();
+                scalar* S = E.source().data();
+                CnStep st;
+                const scalar* d0 = nullptr;
+                if (cn) {
+                    CnDdt0<scalar>& z = cnScalar("ddt0(rho," + hn + ")", 0);
+                    st = cnStep(hTerm, z.start);
+                    if (st.evaluate) cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, h0, rho0_.c00.data(), he0_.c00.data());
+                    d0 = z.c.data();
+                }
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        const scalar V = m.V[c];
+                        if (d0) {
+                            D[c] += st.rDtCoef * r[c] * V;
+                            S[c] += (st.rDtCoef * r0[c] * h0[c] + st.oc * d0[c]) * V;
+                        } else if (bw) {
+                            D[c] += (k.c * k.cell(c)) * r[c] * V;
+                            S[c] += k.cell(c) * V * (k.c0 * r0[c] * h0[c] - k.c00 * r00[c] * h00[c]);
+                        } else {
+                            D[c] += k.cell(c) * r[c] * V;
+                            S[c] += k.cell(c) * r0[c] * h0[c] * m.V0[c];
+                        }
+                    });
+            }
+            // + fvc::ddt(rho, K)
+            {
+                const DdtCoeffs kK = ddtCoeffs("ddt(rho,K)");
+                const bool bwK = kK.backward;
+                const bool cnK = crankNicolson("ddt(rho,K)");
+                if (bwK) {
                     rho0_.ensure00();
                     K0_.ensure00();
-                    cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, K0, rho0_.c00.data(), K0_.c00.data());
                 }
-                d0 = z.c.data();
+                const scalar* rr00 = bwK ? rho0_.c00.data() : r0;
+                Array<scalar> ddtK(nc);
+                scalar* o = ddtK.data();
+                const scalar* K = K_->internal().data();
+                const scalar* K0 = K0_.c0.data();
+                CnStep st;
+                const scalar* d0 = nullptr;
+                if (cnK) {
+                    // fvc form: the old-old levels are first needed (and
+                    // created) when ddt0 is first advanced.
+                    CnDdt0<scalar>& z = cnScalar("ddt0(rho,K)", 0);
+                    st = cnStep("ddt(rho,K)", z.start);
+                    if (st.evaluate) {
+                        rho0_.ensure00();
+                        K0_.ensure00();
+                        cnAdvance(z.c, nc, st.rDtCoef0, st.oc, r0, K0, rho0_.c00.data(), K0_.c00.data());
+                    }
+                    d0 = z.c.data();
+                }
+                const scalar* K00 = bwK ? K0_.c00.data() : K0;
+                const bool moving = meshMoving();
+                parallel_for(
+                    nc, VELA_LAMBDA(label c) {
+                        if (d0)
+                            o[c] = st.rDtCoef * (r[c] * K[c] - r0[c] * K0[c]) - st.oc * d0[c];
+                        else if (moving)
+                            o[c] = kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c] * m.V0[c] / m.V[c]);
+                        else
+                            o[c] = bwK ? kK.cell(c) *
+                                             (kK.c * r[c] * K[c] - kK.c0 * r0[c] * K0[c] + kK.c00 * rr00[c] * K00[c])
+                                       : kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c]);
+                    });
+                E.addSource(ddtK, -1);
             }
-            const scalar* K00 = bwK ? K0_.c00.data() : K0;
-            const bool moving = meshMoving();
-            parallel_for(
-                nc, VELA_LAMBDA(label c) {
-                    if (d0)
-                        o[c] = st.rDtCoef * (r[c] * K[c] - r0[c] * K0[c]) - st.oc * d0[c];
-                    else if (moving)
-                        o[c] = kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c] * m.V0[c] / m.V[c]);
-                    else
-                        o[c] =
-                            bwK ? kK.cell(c) * (kK.c * r[c] * K[c] - kK.c0 * r0[c] * K0[c] + kK.c00 * rr00[c] * K00[c])
-                                : kK.cell(c) * (r[c] * K[c] - r0[c] * K0[c]);
-                });
-            E.addSource(ddtK, -1);
         }
         // + fvc::div(phi, K)
         {
@@ -871,7 +873,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
             E.addSource(divp.internal(), -1);
         } else {
             // - dpdt
-            E.addSource(dpdt_->internal(), 1);
+            if (dpdt_) E.addSource(dpdt_->internal(), 1);
         }
     } else {
         // Steady: + fvc::div(phi, Ekp) (e) or + fvc::div(phi, K) (h), with
@@ -902,7 +904,7 @@ void CompressibleSolver::solveEnergy(bool finalIter) {
     }
     // - fvm::laplacian(alphaEff, he); laminar alphaEff = thermo.alphahe(),
     // RAS thermo.alphaEff(alphat).
-    {
+    if (energyDiffusion_) {
         const fv::volScalarField alphaEff = alphat_ ? thermo_->alphaEff(*alphat_) : thermo_->alphahe();
         E -= fv::fvm::laplacian(alphaEff, he, schemes_.laplacian("laplacian(" + alphaEff.name() + "," + hn + ")"),
                                 schemes_.grad("grad(" + hn + ")"));

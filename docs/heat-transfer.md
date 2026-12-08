@@ -272,6 +272,27 @@ sides are coupled by mixed conditions as `turbulentTemperatureCoupledBaffleMixed
 regions, other extrude models, `expansionRatio` other than 1, other
 solid transports and decomposed runs are refused by name.
 
+## thermoFoam: energy on a frozen flow
+
+`application thermoFoam;` runs VelaCFD's frozen-flow energy solver
+(`src/solvers/thermo_foam.cpp`, a fluid thermo with `h` or `e`). As
+OpenFOAM v1912's thermoFoam:
+
+- U, the mass flux phi (read, else `interpolate(rho U) & Sf`), rho
+  (`thermo.rho()` at the start) and `K = 0.5|U|^2` never change, and dpdt
+  is zero.
+- The turbulence model is created but never corrected, so `alphat` keeps
+  the values read from `0/alphat`, wall functions included. Without a
+  `constant/turbulenceProperties` file the equation has no diffusion term
+  at all.
+- The energy equation is the transient one (`fvc::ddt(rho, K)` and
+  `div(phi,K)`, or `div(phiv,p)` for `e`); with a `SIMPLE` dictionary in
+  `fvSolution` the run is steady and its time derivatives vanish, otherwise
+  it is transient with a fixed time step. The equation is solved once per
+  non-orthogonal corrector with the field's own solver and relaxation
+  (never the `Final` ones), followed by `thermo.correct()` and the radiation
+  update; fvOptions act on it as usual.
+
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
@@ -305,6 +326,15 @@ fields ~1e-9); its control scales the baffle's conductivity by 0.1%.
 circuitBoardCooling runs the whole tutorial (1D baffle and 3D baffle
 region) for 10 iterations and also compares the region's T (~1e-9); its
 control scales the region's heat source by 0.1%.
+
+`tests/heatTransfer/thermo_validation.sh <build-dir>` runs thermoFoam in
+both codes on the flow of buoyantSimpleFoam's hotRadiationRoom (coarsened,
+40 iterations) with the heater raised to 600 K: SIMPLE with kEpsilon and P1
+radiation, PIMPLE with `h` and with `e`, no turbulenceProperties (no
+diffusion) and a `semiImplicitSource` on `h`. T agrees to ~1e-13 (gate
+1e-8) and the frozen U, phi and alphat are identical; each control raises
+the heater to 600.6 K (the no-diffusion case changes the `h` relaxation
+factor instead).
 
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
