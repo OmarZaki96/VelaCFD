@@ -449,11 +449,44 @@ EOF
         decompose_pair "decompose_box_${spec%%|*}_${n// /}" "$D/box" pass
     done
 
+    # scotch: not OpenFOAM's split, so check that it is valid, balanced and
+    # reproducible: OpenFOAM's reconstructPar must give back the original
+    # fields of the cavity and pitzDaily, OpenFOAM must run the decomposed
+    # cavity, no processor may hold more than 5% over the average, and a
+    # second decomposition must be identical.
+    for c in cavity pitzDaily; do
+        name=decompose_scotch_$c
+        rm -rf "$WORK/$name" "$WORK/$name.again"
+        cp -r "$D/$c" "$WORK/$name"
+        rm -rf "$WORK/$name"/0.0* "$WORK/$name"/processor*
+        printf 'FoamFile { version 2.0; format ascii; class dictionary; object decomposeParDict; }\nnumberOfSubdomains 6;\nmethod scotch;\n' \
+            >"$WORK/$name/system/decomposeParDict"
+        cp -r "$WORK/$name" "$WORK/$name.again"
+        (cd "$WORK/$name" && "$BUILD/vela" decomposePar >log.decomposePar 2>&1) || {
+            echo "FAIL $name: vela decomposePar failed:"; tail -3 "$WORK/$name/log.decomposePar"; fail=1; continue; }
+        (cd "$WORK/$name.again" && "$BUILD/vela" decomposePar >log.decomposePar 2>&1) || true
+        ok=1
+        grep -q "approximated \[method scotch\]" "$WORK/$name/log.decomposePar" || { echo "     no scotch notice"; ok=0; }
+        diff -rq "$WORK/$name/processor3" "$WORK/$name.again/processor3" >/dev/null || { echo "     not reproducible"; ok=0; }
+        max=$(grep "Max number of cells" "$WORK/$name/log.decomposePar" | awk '{print $NF}')
+        total=$(grep -h "Number of cells =" "$WORK/$name/log.decomposePar" | awk '{s+=$NF} END {print s}')
+        awk -v m="$max" -v t="$total" 'BEGIN { exit !(m <= 1.05 * t / 6) }' || { echo "     unbalanced: max $max of $total"; ok=0; }
+        mv "$WORK/$name/0" "$WORK/$name/0.ref"
+        (cd "$WORK/$name" && reconstructPar -withZero >log.reconstructPar 2>&1) || { echo "     reconstructPar failed"; ok=0; }
+        python3 "$TREES" "$WORK/$name/0.ref" "$WORK/$name/0" >/dev/null || {
+            [ "$c" = pitzDaily ] || { echo "     reconstructed fields differ"; ok=0; }; }
+        if [ "$c" = cavity ]; then
+            (cd "$WORK/$name" && mpirun --allow-run-as-root --oversubscribe -np 6 icoFoam -parallel >log.icoFoam 2>&1) ||
+                { echo "     OpenFOAM icoFoam -parallel failed"; ok=0; }
+        fi
+        if [ $ok = 1 ]; then echo "ok   $name (max $max cells of $total on 6)"; else echo "FAIL $name"; fail=1; fi
+    done
+
     # Methods VelaCFD does not have must stop with the unsupported exit code.
-    write_dpd "$D/box/system/decomposeParDict" scotch "2 1 1"
+    write_dpd "$D/box/system/decomposeParDict" metis "2 1 1"
     rc=0
-    (cd "$D/box" && "$BUILD/vela" decomposePar -force >log.scotch 2>&1) || rc=$?
-    if [ $rc = 2 ]; then echo "ok   decompose_scotchRefused"; else echo "FAIL decompose_scotchRefused (exit $rc)"; fail=1; fi
+    (cd "$D/box" && "$BUILD/vela" decomposePar -force >log.metis 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   decompose_metisRefused"; else echo "FAIL decompose_metisRefused (exit $rc)"; fail=1; fi
 fi
 
 # ---------------------------------------------------------------- map

@@ -240,6 +240,19 @@ else()
   message(STATUS "zlib not found: compressed (*.gz) case files are not supported")
 endif()
 
+# Scotch (CeCILL-C) is optional: it enables `vela decomposePar` method scotch.
+find_path(SCOTCH_INCLUDE_DIR scotch.h PATH_SUFFIXES scotch)
+find_library(SCOTCH_LIBRARY NAMES scotch)
+find_library(SCOTCHERR_LIBRARY NAMES scotcherr)
+if(SCOTCH_INCLUDE_DIR AND SCOTCH_LIBRARY AND SCOTCHERR_LIBRARY)
+  set_source_files_properties(src/utilities/decomposition.cpp PROPERTIES INCLUDE_DIRECTORIES "${SCOTCH_INCLUDE_DIR}"
+                                                                         COMPILE_DEFINITIONS VELA_HAVE_SCOTCH)
+  target_link_libraries(vela PRIVATE ${SCOTCH_LIBRARY} ${SCOTCHERR_LIBRARY})
+  message(STATUS "Scotch found: decomposePar method scotch enabled")
+else()
+  message(STATUS "Scotch not found (apt install libscotch-dev): decomposePar method scotch is refused")
+endif()
+
 # MPI is optional: without it, decomposed cases (-parallel) are refused.
 if(VELA_ENABLE_MPI)
   enable_language(C)  # FindMPI probes the MPI C library with the C compiler

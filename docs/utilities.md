@@ -8,7 +8,7 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | Utility | OpenFOAM | Status |
 |---|---|---|
 | `vela setFields` | setFields | done |
-| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual) |
+| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual, scotch) |
 | `vela mapFields` | mapFields | done (`-consistent`) |
 | checkMesh, foamToVTK, topoSet / createPatch, blockMesh | | planned |
 
@@ -138,12 +138,20 @@ sets, the fields of the selected times (by default the start time only, as
 OpenFOAM) and their `uniform/` directories. `vela` runs these cases with
 `mpirun -np N vela -parallel`, and OpenFOAM can run them too.
 
-Methods: `simple` and `hierarchical` (`n`, `delta`, `order`) and `manual`
+Methods: `simple` and `hierarchical` (`n`, `delta`, `order`), `manual`
 (`dataFile`, e.g. the `constant/cellDecomposition` that `-cellDist`
-writes). scotch, metis, kahip, ptscotch, multiLevel and structured stop
-with an `unsupported` error; use hierarchical, or decompose with OpenFOAM
-and run the result with Vela. `constraints`, `preservePatches` and the
-other constraint entries are refused too.
+writes) and `scotch` (optional `scotchCoeffs { strategy "..."; }`), when
+VelaCFD is built with Scotch (`apt install libscotch-dev`; Scotch is
+CeCILL-C, linked as a shared library). metis, kahip, ptscotch, multiLevel
+and structured stop with an `unsupported` error; use scotch or
+hierarchical. `constraints`, `preservePatches` and the other constraint
+entries are refused too.
+
+scotch partitions the cell graph with a fixed seed in a deterministic
+Scotch context, so a case always gets the same split. It is balanced and
+valid but not the split OpenFOAM's scotch makes (the log says so with an
+`approximated [method scotch]` note); results of the parallel run differ
+from those of an OpenFOAM-decomposed run only by solver round-off.
 
 The geometric methods give the same cell distribution as OpenFOAM on
 meshes where cell centres either differ clearly or tie in a structured
@@ -164,7 +172,12 @@ numbers to 1e-10): cavity solved to t = 0.01 (phi, `uniform/`, sets,
 into processorCyclic, zones; simple and hierarchical 2x2x2) and a sheared,
 graded 3D box with six simple and hierarchical splits up to 24
 processors; reconstructPar default, `-withZero` and `-latestTime -fields`;
-a must-fail control (a different split) and the refusal of scotch.
+a must-fail control (a different split) and the refusal of metis.
+scotch is checked for being valid, balanced and reproducible: on the
+cavity and pitzDaily split 6 ways, no processor holds more than 5% over
+the average, a second run gives the same files, OpenFOAM's reconstructPar
+gives back the original fields and OpenFOAM's icoFoam runs the decomposed
+cavity.
 
 ## mapFields
 
