@@ -145,6 +145,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/basic.cpp
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
+  src/solvers/dns.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/sixdof_motion.cpp
@@ -173,8 +174,11 @@ set(VELA_CUDA_SOURCES
   src/solvers/compressible.cpp
   src/solvers/rho_central.cpp
   src/solvers/reacting.cpp
+  src/solvers/chem.cpp
+  src/solvers/fire.cpp
   src/solvers/xi.cpp
   src/thermo/chemistry.cpp
+  src/solvers/sonic_liquid.cpp
   src/thermo/fluid_thermo.cpp
   src/functionObjects/forces.cpp
   src/functionObjects/scalar_transport.cpp
@@ -188,6 +192,7 @@ set(VELA_CUDA_SOURCES
   src/utilities/set_fields.cpp
   src/utilities/decomposition.cpp
   src/utilities/par.cpp
+  src/utilities/map_fields.cpp
   src/functionObjects/field_modifiers.cpp
   src/functionObjects/sets.cpp
   src/functionObjects/vtk_write.cpp
@@ -273,7 +278,7 @@ if(VELA_BUILD_APPS)
   set_target_properties(vela_cli PROPERTIES OUTPUT_NAME vela)
   target_link_libraries(vela_cli PRIVATE vela)
   install(TARGETS vela_cli RUNTIME DESTINATION bin)
-  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaSonic velaInter velaRhoCentral
+  foreach(_app velaSimple velaPimple velaRhoSimple velaRhoPorousSimple velaRhoPimple velaRhoPimpleAdiabatic velaSonic velaSonicLiquid velaInter velaRhoCentral
                velaChtMultiRegionSimple velaChtMultiRegion)
     add_executable(${_app} apps/${_app}.cpp)
     target_link_libraries(${_app} PRIVATE vela)

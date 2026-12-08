@@ -1,0 +1,1 @@
+- `chemFoam`: the chemistry of one homogeneous cell at constant pressure or constant volume (`constant/initialConditions`, mole or mass fractions, `adjustTimeStep`), with `chemFoam.out`, matching OpenFOAM v1912 on the converted h2 and GRI-Mech tutorials.

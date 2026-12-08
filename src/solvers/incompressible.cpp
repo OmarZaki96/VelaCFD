@@ -327,7 +327,7 @@ IncompressibleSolver::IncompressibleSolver(const std::string& caseDir, std::ostr
     // Transient compressible runs never need a reference level (the
     // pressure equation has a time derivative).
     // The buoyant solvers (p_rgh) set a reference level in both cases.
-    if (hasPressure() && p_->needReference() &&
+    if (hasPressure() && !setup_.noPressureReference && p_->needReference() &&
         (setup_.pressureReference ||
          !(compressible_ && algorithm_ != "SIMPLE" && (setup_.pressureName == "p" || setup_.twoPhase)))) {
         const io::Dictionary* ad = fvSol.findDict(algorithm_);
@@ -1100,6 +1100,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
         const Array<scalar> fixMask = ddtCorrBoundaryMask();
         const scalar* fm = fixMask.data();
         const scalar* gmask = ddtCorrGhostMask();
+        const scalar fixedCoeff = ddtU.ddtPhiCoeff;  // backward <coeff> (negative: computed)
         const label nPolyIn = mesh_->nPolyInternalFaces();
         // With MRF zones the correction is computed separately and zeroed
         // on the zone faces (MRF.zeroFilter) before it is added.
@@ -1112,7 +1113,8 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
                 const Vec3 Sf = v.m.Sf[f];
                 // Coupling coefficient from the old-time flux mismatch.
                 const scalar corrOld = po[f] - a * dot(Sf, faceValue(v.m, uo, uob, f));
-                scalar coeff = scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
+                scalar coeff =
+                    fixedCoeff >= 0 ? fixedCoeff : scalar(1) - minS(absS(corrOld) / (absS(po[f]) + kSmall), scalar(1));
                 if (f >= v.m.nInternalFaces)
                     coeff *= fm[f - v.m.nInternalFaces];
                 else if (gmask && f >= nPolyIn)
@@ -1229,7 +1231,7 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             });
     }
     // Once, on every processor: it exchanges the processor halo.
-    if (anyFixedFlux) p.correctBoundaryConditions();
+    if (anyFixedFlux) correctBoundaryKeepingFixedFluxValues(p);
 
     // Non-orthogonal pressure corrector loop.
     const fv::LaplacianScheme lapS = schemes_.laplacian(lapName);

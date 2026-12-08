@@ -14,6 +14,8 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `rhoReactingFoam` | reactingFoam with `heRhoThermo` and rhoPimpleFoam's pressure corrector; see [combustion.md](combustion.md) | `PIMPLE` |
 | `vela` | `XiFoam` | premixed turbulent combustion, b-Xi flame wrinkling model (`heheuPsiThermo`); see [premixed.md](premixed.md) | `PIMPLE` |
 | `vela` | `XiDyMFoam` | XiFoam on a moving mesh (`dynamicMeshDict`); see [premixed.md](premixed.md#xidymfoam-moving-meshes) | `PIMPLE` |
+| `vela` | `chemFoam` | single-cell chemistry at constant pressure or volume (`initialConditions`); see [chem.md](chem.md) | none |
+| `vela` | `fireFoam` | buoyant fires and turbulent diffusion flames: single-step reaction (EDM, infinitelyFastChemistry), radiation, hydrostatic initialisation of `p_rgh`; see [fire.md](fire.md) | `PIMPLE` |
 | `vela` | `compressibleInterFoam` | two compressible, non-isothermal phases, VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#compressibleinterfoam-cases) | `PIMPLE` |
 | `vela` | `interPhaseChangeFoam` | a liquid and its vapour with cavitation (Kunz, Merkle, SchnerrSauer), VOF on `p_rgh`, PIMPLE; see [multiphase.md](multiphase.md#interphasechangefoam-cases) | `PIMPLE` |
 | `vela` | `interCondensatingEvaporatingFoam` | a liquid and its vapour with temperature-driven condensation and evaporation (constant model), VOF on `p_rgh` with a temperature equation, PIMPLE; see [multiphase.md](multiphase.md#intercondensatingevaporatingfoam-cases) | `PIMPLE` |
@@ -26,6 +28,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `velaChtMultiRegionSimple`, `velaChtMultiRegion` | `chtMultiRegionSimpleFoam`, `chtMultiRegionFoam` | multi-region heat conduction (solid regions); see [multi-region.md](multi-region.md) | `SIMPLE` / `PIMPLE` per region |
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
+| `vela` | `dnsFoam` | isotropic turbulence in a periodic box: icoFoam's PISO with v1912's random forcing; see [below](#dnsfoam) | `PISO` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
 | `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
@@ -49,7 +52,7 @@ velaSimple -case path/to/pitzDaily  # direct entry points, same options
 solver: `simpleFoam` with `velaSimple`'s algorithm, `pimpleFoam` and
 `pisoFoam` with `velaPimple`'s, `icoFoam` and `nonNewtonianIcoFoam` with
 their own momentum equations on the same PISO loop, `rhoSimpleFoam`, `rhoPorousSimpleFoam`, `rhoPimpleFoam`,
-`sonicFoam` and `rhoCentralFoam` with the compressible solvers
+`rhoPimpleAdiabaticFoam`, `sonicFoam`, `sonicLiquidFoam` and `rhoCentralFoam` with the compressible solvers
 ([compressible.md](compressible.md)), `reactingFoam` and `rhoReactingFoam` with the
 multi-species solver ([combustion.md](combustion.md)), `compressibleInterFoam` with the
 compressible two-phase solver
@@ -139,7 +142,9 @@ Pressure (`pEqn.H`), Rhie-Chow through the HbyA flux:
    patches is adjustable, as OpenFOAM's).
 4. SIMPLEC: `rAtU = 1/(1/rAU - H1)` (PIMPLE limits it to `0.1/rAU`), with the
    matching `phiHbyA` and `HbyA` corrections.
-5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`.
+5. `constrainPressure`: `fixedFluxPressure` gradients from `phiHbyA`. As in
+   OpenFOAM, the patch values are not re-evaluated until the solve: the
+   previous values enter the non-orthogonal correction.
 6. Non-orthogonal loop on `laplacian(rAtU, p) == div(phiHbyA)`, with
    `setReference` from `pRefCell`/`pRefPoint` and `pRefValue`; the final
    pass sets `phi = phiHbyA - pEqn.flux()`.
@@ -873,6 +878,32 @@ written into `grad(nu)`'s storage and its y and z components read the
 already-updated x (and y). The gate therefore runs Vela with
 `VELA_EMULATE_V1912_ALIASING=1`, which repeats that defect (for validation
 only), and checks that the exact product, Vela's default, does differ.
+
+## dnsFoam
+
+As OpenFOAM v1912's solver: icoFoam's equations in a box of uniform
+hexahedra (the cell count must equal the box's cells per direction
+multiplied, as `Kmesh` requires), with every time step
+
+    ddt(U) + div(phi,U) - laplacian(nu,U) = force
+
+solved before two (`nCorrectors`) PISO correctors. The force is an
+Ornstein-Uhlenbeck process on the wave numbers `UOKlower < |K| < UOKupper`
+(`UOalpha`, `UOsigma` in `constant/turbulenceProperties`), projected normal
+to K and transformed to physical space. Vela draws the same random numbers
+as v1912 (seed 123456, the drand48 engine, its Gaussian sample order), so a
+run reproduces OpenFOAM's. The log shows `Number of forced K` and
+`k(t)`, `epsilon(t)` and `U.f(t)`, and every write time adds the energy
+spectrum `graphs/<time>/Ek.xy` (`graphFormat raw` only). As in dnsFoam, the
+pressure gets no reference cell (its level comes from the linear solver),
+the momentum predictor always runs, and the pressure always uses the `p`
+solver settings (never `pFinal`). The transform runs on the host; decomposed
+runs are refused.
+
+Validation: the boxTurb16 tutorial (16^3 cells, `Gauss cubic` convection,
+initial field from `boxTurb`), 10 steps with tight solvers, matches v1912
+to about 2e-13 in U and phi, p without its mean, the logged k, epsilon and
+U.f, and the spectra. Must-fail controls scale nu and UOsigma by 1.001.
 
 ## Basic solvers: scalarTransportFoam and potentialFoam
 

@@ -29,10 +29,18 @@
 #                 channel395 (cyclics, zones) and a sheared 3D box; then
 #                 `vela reconstructPar` against reconstructPar on the
 #                 OpenFOAM-decomposed cavity
+#   map           `vela mapFields -consistent` against mapFields (every
+#                 written field, compare_trees.py) for the three map
+#                 methods: a cavity solved on a strongly graded mesh onto
+#                 a uniform one, onto a larger one (cells outside the
+#                 source), with a field the target lacks, the source start
+#                 time, sub-millimetre cells; pitzDaily after 20 simpleFoam
+#                 iterations onto a coarser pitzDaily; a sheared 3D box
 #
 # Must-fail controls: the damBreak tutorial with the region value changed
 # from 1 to 0.999 in the VelaCFD copy must FAIL, and so must the cavity
-# decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM.
+# decomposed (4 1 1) by VelaCFD against (2 2 1) by OpenFOAM, and the cavity
+# mapped by VelaCFD with mapNearest against interpolate by OpenFOAM.
 #
 # Usage: source <OpenFOAM>/etc/bashrc; tests/utilities/openfoam_validation.sh <build-dir> [work-dir]
 # VELA_CASES=<regex> runs only the matching cases.
@@ -446,6 +454,129 @@ EOF
     rc=0
     (cd "$D/box" && "$BUILD/vela" decomposePar -force >log.scotch 2>&1) || rc=$?
     if [ $rc = 2 ]; then echo "ok   decompose_scotchRefused"; else echo "FAIL decompose_scotchRefused (exit $rc)"; fail=1; fi
+fi
+
+# ---------------------------------------------------------------- map
+map_pair() {  # name target-dir expect mapFields args...
+    local name=$1 dir=$2 expect=$3
+    shift 3
+    rm -rf "$WORK/$name.of" "$WORK/$name.vela"
+    cp -r "$dir" "$WORK/$name.of"
+    cp -r "$dir" "$WORK/$name.vela"
+    local vargs=("$@")
+    if [ "$expect" = fail ]; then vargs+=(-mapMethod mapNearest); fi
+    (cd "$WORK/$name.of" && mapFields "$@" >log.mapFields 2>&1) || {
+        echo "FAIL $name: OpenFOAM mapFields failed"; fail=1; return; }
+    (cd "$WORK/$name.vela" && "$BUILD/vela" mapFields "${vargs[@]}" >log.mapFields 2>&1) || {
+        echo "FAIL $name: vela mapFields failed:"; tail -3 "$WORK/$name.vela/log.mapFields"; fail=1; return; }
+    local out ok=1
+    out=$(python3 "$TREES" "$WORK/$name.of" "$WORK/$name.vela" log.mapFields constant system) || ok=0
+    if [ "$expect" = pass ]; then
+        if [ $ok = 1 ]; then echo "ok   $name"; else echo "$out" | head -5; echo "FAIL $name"; fail=1; fi
+    else
+        if [ $ok = 0 ]; then echo "ok   $name (must-fail control failed as it should)"; else echo "FAIL $name: must-fail control passed"; fail=1; fi
+    fi
+}
+# blockMesh case from the cavity tutorial with other cell counts, grading, size.
+cavity_variant() {  # dir counts grading scale
+    if [ -d "$TUT/incompressible/icoFoam/cavity/cavity" ]; then
+        cp -r "$TUT/incompressible/icoFoam/cavity/cavity" "$1"
+    else
+        cp -r "$TUT/incompressible/icoFoam/cavity" "$1"
+    fi
+    prepare "$1" >/dev/null
+    (
+        cd "$1"
+        sed -i "s/(20 20 1)/($2)/; s/simpleGrading (1 1 1)/simpleGrading ($3)/" system/blockMeshDict
+        foamDictionary -entry scale -set "$4" system/blockMeshDict >/dev/null 2>&1 ||
+            foamDictionary -entry convertToMeters -set "$4" system/blockMeshDict >/dev/null
+        foamDictionary -entry writePrecision -set 15 system/controlDict >/dev/null
+        blockMesh >log.blockMesh 2>&1
+    )
+}
+
+if selected map; then
+    M=$WORK/map-cases
+    rm -rf "$M" && mkdir -p "$M"
+    # Source: strongly graded cavity solved to t = 0.01.
+    cavity_variant "$M/src" "20 20 1" "30 0.03 1" 0.1
+    (
+        cd "$M/src"
+        foamDictionary -entry endTime -set 0.01 system/controlDict >/dev/null
+        foamDictionary -entry writeControl -set timeStep system/controlDict >/dev/null
+        foamDictionary -entry writeInterval -set 2 system/controlDict >/dev/null
+        icoFoam >log.icoFoam 2>&1
+    )
+    cavity_variant "$M/tgt" "27 23 1" "1 1 1" 0.1
+    cavity_variant "$M/big" "27 23 1" "1 1 1" 0.12   # cells outside the source keep their values
+    cp -r "$M/tgt" "$M/tgtNoU" && rm "$M/tgtNoU/0/U"  # a field the target lacks is created
+    for m in interpolate mapNearest cellPointInterpolate; do
+        map_pair "map_cavity_$m" "$M/tgt" pass ../map-cases/src -consistent -sourceTime latestTime -mapMethod $m
+        map_pair "map_larger_$m" "$M/big" pass ../map-cases/src -consistent -sourceTime 0.01 -mapMethod $m
+    done
+    map_pair map_newField "$M/tgtNoU" pass ../map-cases/src -consistent -sourceTime latestTime
+    map_pair map_startTime "$M/tgt" pass ../map-cases/src -consistent
+    map_pair map_control "$M/tgt" fail ../map-cases/src -consistent -sourceTime latestTime
+    # Sub-millimetre cells: centres closer than 1e-5 are direct hits.
+    cavity_variant "$M/tiny" "27 23 1" "1 1 1" 0.0002
+    cavity_variant "$M/tinySrc" "20 20 1" "30 0.03 1" 0.0002
+    cp -r "$M/src/0.01/." "$M/tinySrc/0/"
+    map_pair map_tiny_interpolate "$M/tiny" pass ../map-cases/tinySrc -consistent
+
+    # pitzDaily (k-epsilon, wall functions, inlet/outlet types) after 20
+    # iterations onto a coarser pitzDaily mesh.
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$M/pitzDaily"
+    prepare "$M/pitzDaily"
+    (
+        cd "$M/pitzDaily"
+        foamDictionary -entry functions -remove system/controlDict >/dev/null 2>&1 || true
+        foamDictionary -entry endTime -set 20 system/controlDict >/dev/null
+        foamDictionary -entry writeInterval -set 20 system/controlDict >/dev/null
+        simpleFoam >log.simpleFoam 2>&1
+    )
+    cp -r "$TUT/incompressible/simpleFoam/pitzDaily" "$M/pitzDailyCoarse"
+    (
+        cd "$M/pitzDailyCoarse"
+        sed -i 's/(18 30 1)/(13 21 1)/; s/(180 27 1)/(130 19 1)/; s/(180 30 1)/(130 21 1)/; s/(25 27 1)/(17 19 1)/; s/(25 30 1)/(17 21 1)/' system/blockMeshDict
+    )
+    prepare "$M/pitzDailyCoarse"
+    foamDictionary -entry writePrecision -set 15 "$M/pitzDailyCoarse/system/controlDict" >/dev/null
+    for m in interpolate cellPointInterpolate; do
+        map_pair "map_pitzDaily_$m" "$M/pitzDailyCoarse" pass ../map-cases/pitzDaily -consistent -sourceTime latestTime -mapMethod $m
+    done
+
+    # 3D: sheared, graded box with a solved cavity flow onto another box.
+    cp -r "$WORK/decompose-cases/box" "$M/box3s" 2>/dev/null || true
+    if [ -d "$M/box3s" ]; then
+        cp -r "$M/box3s" "$M/box3t"
+        (
+            cd "$M/box3s"
+            rm -rf processor* 0.0* log.*
+            sed -i 's/simpleGrading (1 1.5 1)/simpleGrading (2 1.5 0.5)/' system/blockMeshDict
+            blockMesh >log.blockMesh 2>&1
+            foamDictionary -entry endTime -set 0.02 system/controlDict >/dev/null
+            foamDictionary -entry deltaT -set 0.01 system/controlDict >/dev/null
+            foamDictionary -entry writeControl -set timeStep system/controlDict >/dev/null
+            foamDictionary -entry writeInterval -set 2 system/controlDict >/dev/null
+            icoFoam >log.icoFoam 2>&1
+        )
+        (
+            cd "$M/box3t"
+            rm -rf processor* 0.0* log.*
+            sed -i 's/(12 10 9)/(9 13 11)/' system/blockMeshDict
+            foamDictionary -entry writePrecision -set 15 system/controlDict >/dev/null
+            blockMesh >log.blockMesh 2>&1
+        )
+        for m in interpolate mapNearest cellPointInterpolate; do
+            map_pair "map_box3D_$m" "$M/box3t" pass ../map-cases/box3s -consistent -sourceTime latestTime -mapMethod $m
+        done
+    else
+        echo "     (map_box3D skipped: run with the decompose section)"
+    fi
+
+    rc=0
+    (cd "$M/tgt" && "$BUILD/vela" mapFields ../src >log.refused 2>&1) || rc=$?
+    if [ $rc = 2 ]; then echo "ok   map_nonConsistentRefused"; else echo "FAIL map_nonConsistentRefused (exit $rc)"; fail=1; fi
 fi
 
 if [ $fail = 0 ]; then echo "== all utility checks passed"; else echo "== utility checks FAILED"; fi

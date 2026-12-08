@@ -126,6 +126,21 @@ Beyond the solvers themselves, full coverage also means the remaining
 boundary conditions, function objects and fvOptions of each family, and the
 case-setup utilities that cases commonly call (`setFields` is done).
 
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
+  laminar and turbulent (RAS, LES), wedge meshes, the `waveTransmissive`,
+  `advective` and `totalTemperature` patches, JANAF thermodynamics, local
+  time stepping and the rarefied-gas walls (`maxwellSlipU`,
+  `smoluchowskiJumpT`) done; the biconic25-55Run35 tutorial runs but still
+  differs by about 6e-8 per step next to the axis of its warped wedge.
+- `sonicFoam` cases with the `supersonicFreestream` condition: done,
+  validated on the shockTube, forwardStep and prism tutorials.
+- `rhoPorousSimpleFoam` cases, pressure-explicit and pressure-implicit
+  porosity: done, validated on the angledDuct tutorials.
+- `rhoPimpleAdiabaticFoam` cases (isentropic aeroacoustics): done,
+  validated on the rutlandVortex2D tutorial.
+- `sonicLiquidFoam` cases (compressible liquid): done, validated on the
+  decompressionTank tutorial.
+
 ## Release cadence
 
 A minor release is cut when a meaningful batch of work has landed on

@@ -19,10 +19,11 @@ namespace vela::thermo {
 
 // ============================================================== settings
 
-ChemistrySettings readChemistrySettings(const io::Case& c) {
+ChemistrySettings readChemistrySettings(const io::Case& c, bool combustion) {
     ChemistrySettings s;
     const std::string cp = c.constantDir() + "/combustionProperties";
-    if (!io::fileExists(cp)) return s;
+    if (combustion && !io::fileExists(cp)) return s;
+    if (!combustion) return readChemistryProperties(c, s);
     const io::Dictionary comb = io::readDictionary(cp, c.parseOptions());
     const std::string model = comb.getOrDefault<std::string>("combustionModel", "none");
     if (model == "none" || !comb.getOrDefault<bool>("active", true)) return s;
@@ -51,6 +52,10 @@ ChemistrySettings readChemistrySettings(const io::Case& c) {
         s.exp1 = static_cast<scalar>(coeffs.getOrDefault<double>("exp1", e1[s.edcVersion]));
         s.exp2 = static_cast<scalar>(coeffs.getOrDefault<double>("exp2", e2[s.edcVersion]));
     }
+    return readChemistryProperties(c, s);
+}
+
+ChemistrySettings readChemistryProperties(const io::Case& c, ChemistrySettings s) {
     const std::string ch = c.constantDir() + "/chemistryProperties";
     const io::Dictionary d = io::readDictionary(ch, c.parseOptions());
     s.on = d.get<bool>("chemistry");
@@ -273,7 +278,8 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
     const io::Dictionary* rd = chemistryFile.findDict("reactions");
     if (!rd) return mech;
     const std::string supported =
-        "(ir)reversible Arrhenius, thirdBodyArrhenius, ArrheniusLindemannFallOff, ArrheniusTroeFallOff";
+        "(ir)reversible Arrhenius, thirdBodyArrhenius, ArrheniusLindemannFallOff, ArrheniusTroeFallOff, "
+        "irreversibleinfinite";
     for (const std::string& key : rd->keys()) {
         const io::Dictionary& r = rd->subDict(key);
         const std::string where = r.sourceName() + ": reaction " + key;
@@ -311,6 +317,8 @@ Mechanism readReactions(const io::Dictionary& chemistryFile, const std::vector<s
             d.eff = static_cast<int>(mech.efficiencies.size());
             const std::vector<scalar> e = readEfficiencies(r.subDict("thirdBodyEfficiencies"), species, where);
             mech.efficiencies.insert(mech.efficiencies.end(), e.begin(), e.end());
+        } else if (rate == "infiniteReaction" && !d.reversible) {
+            d.rate = ReactionData::Infinite;
         } else {
             io::refuse("reactions", where + ": reaction type " + type + " is not supported yet (" + supported + ")");
         }
@@ -1136,6 +1144,10 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
         if (p.capacity != ThermoProperties::janaf)
             io::refuse("thermophysicalProperties", ts.file + ": chemistry needs janaf thermo");
     const Mechanism mech = readReactions(ts.reactions, ts.species, ts.speciesProps);
+    for (const ReactionData& r : mech.reactions)
+        if (r.rate == ReactionData::Infinite)
+            io::refuse("reactions", ts.file + ": an irreversibleinfiniteReaction in a chemistry model (it is for "
+                                              "singleStepReactingMixture's combustion models)");
     reactions_.assign(mech.reactions);
     if (!mech.efficiencies.empty()) efficiencies_.assign(mech.efficiencies);
     nCells_ = ctx.nCells();
@@ -1152,6 +1164,17 @@ Chemistry::Chemistry(const fv::FvContext& ctx, const FluidThermo& thermo, const 
 void Chemistry::solve(scalar deltaT) { solveImpl(deltaT, nullptr); }
 
 void Chemistry::solve(const scalar* deltaTCells) { solveImpl(0, deltaTCells); }
+
+scalar Chemistry::deltaTMin() const {
+    scalar m = scalar(1e300);
+    if (!settings_.on || dtMin_.size() == 0) return m;
+    for (scalar v : dtMin_.toHost()) m = v < m ? v : m;
+    return m;
+}
+
+scalar Chemistry::deltaTChem(label cell) const {
+    return deltaTChem_.toHost()[static_cast<std::size_t>(cell)];
+}
 
 void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     if (!settings_.on) return;
@@ -1170,6 +1193,8 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
     const scalar* psi = thermo_.psi().internal().data();
     const scalar* rhoT = thermo_.rhoField() ? thermo_.rhoField()->internal().data() : nullptr;
     scalar* dtChem = deltaTChem_.data();
+    if (dtMin_.size() != nCells_) dtMin_ = Array<scalar>(nCells_);
+    scalar* dtMinC = dtMin_.data();
     scalar* RR = RR_.data();
     const label nc = nCells_;
     const ChemistrySettings& s = settings_;
@@ -1227,6 +1252,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                 scalar Ti = Tc[cell];
                 if (!(Ti > Treact)) {
                     for (int i = 0; i < n; ++i) RR[static_cast<std::size_t>(i) * nc + cell] = 0;
+                    dtMinC[cell] = scalar(1e300);  // GREAT: no step limit from this cell
                     return;
                 }
                 const scalar rhoi = rhoT ? rhoT[cell] : psi[cell] * pc[cell];
@@ -1290,6 +1316,7 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                     if (!ok) failed[0] = 1;
                     for (int i = 0; i < n; ++i) c[i] = maxS(scalar(0), c[i]);
                 }
+                dtMinC[cell] = sub;  // before the deltaTChemMax clamp (v1912 deltaTMin)
                 dtChem[cell] = minS(sub, dtMax);
                 for (int i = 0; i < n; ++i)
                     RR[static_cast<std::size_t>(i) * nc + cell] = (c[i] - c0[i]) * m.sp[i].W / deltaT;
