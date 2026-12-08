@@ -323,11 +323,10 @@ void IncompressibleSolver::createRefinement() {
     if (c.maxRefinement <= 0) throw std::runtime_error("dynamicRefineFvMesh: maxRefinement must be positive");
     if (parallel::active()) io::refuse("dynamicMesh", "dynamicRefineFvMesh in a decomposed run is not supported yet");
     for (const Patch& p : polyMesh_->patches) {
-        // A 2-D (empty) mesh is refined in 3-D, as OpenFOAM v1912 does: the
-        // empty patches stay empty, with more faces and cell layers.
-        if (p.type == "wedge")
-            io::refuse("dynamicMesh", "dynamicRefineFvMesh on a wedge mesh (patch " + p.name +
-                                          ") is not supported yet: OpenFOAM v1912 refines it in 3-D");
+        // A 2-D (empty) or axisymmetric (wedge) mesh is refined in 3-D, as
+        // OpenFOAM v1912 does: the empty and wedge patches stay planar, with
+        // more faces and cell layers (the prisms on a wedge axis are
+        // protected).
         if (p.type == "cyclic" || p.type == "cyclicAMI" || p.type == "processor" || p.type == "cyclicACMI")
             io::refuse("dynamicMesh", "dynamicRefineFvMesh with " + p.type + " patches is not supported yet");
     }
@@ -347,6 +346,25 @@ void IncompressibleSolver::createRefinement() {
         r->engine = std::make_unique<DynamicRefinement>(*polyMesh_, c);
     } catch (const std::runtime_error& e) {
         io::refuse("dynamicMesh", std::string("dynamicRefineFvMesh: ") + e.what());
+    }
+    if (const label np = r->engine->hex().nProtected(); np > 0) {
+        // As OpenFOAM: the cells that are not hexahedra are never refined,
+        // listed in constant/polyMesh/sets/protectedCells.
+        log_ << "Detected " << np
+             << " cells that are protected from refinement. Writing these to cellSet protectedCells.\n";
+        if (parallel::master()) {
+            const std::string dir = case_.dir() + "/constant/polyMesh/sets";
+            fs::create_directories(dir);
+            std::ofstream os(dir + "/protectedCells");
+            io::WriteOptions ascii = case_.control().writeOptions();
+            ascii.binary = false;
+            os << io::fileHeader("cellSet", "constant/polyMesh/sets", "protectedCells", ascii);
+            os << np << "\n(\n";
+            for (label ci = 0; ci < polyMesh_->nCells; ++ci) {
+                if (r->engine->hex().isProtected(ci)) os << ci << "\n";
+            }
+            os << ")\n" << io::fileFooter();
+        }
     }
     if (restart) {
         // A restart from a refined mesh: OpenFOAM reads <time>/polyMesh (and
@@ -533,6 +551,7 @@ void restoreBoundaryValues(fv::VolField<T>& f, const io::FieldData& d) {
                                                  static_cast<scalar>(v[3 * k + 2])};
             }
         }
+        pf.valueMapped();
         any = true;
     }
     if (any) f.boundary().assign(b);
@@ -622,7 +641,7 @@ void IncompressibleSolver::writeRefinedMesh() const {
             std::ofstream(tdir + "/polyMesh/refinementHistory") << os.str();
             std::ostringstream ls;
             ls << io::fileHeader("uniformDimensionedScalarField", tname + "/polyMesh", "level0Edge", ascii);
-            ls.precision(16);
+            ls.precision(case_.control().writePrecision);  // as OpenFOAM
             ls << "dimensions      [0 1 0 0 0 0 0];\nvalue           " << hex.level0Edge() << ";\n" << io::fileFooter();
             std::ofstream(tdir + "/polyMesh/level0Edge") << ls.str();
         }

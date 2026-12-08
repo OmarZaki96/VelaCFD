@@ -2238,6 +2238,118 @@ rigidBodyCase rigidBodyCrankNicolson "solver { type CrankNicolson; }" \
 restartGate rigidBodyRestart rigidBodySymplectic 0.025 0.05 Uf pointDisplacement
 tolerance[rigidBodyRestart]=1e-9
 
+# Adaptive refinement of meshes with prism cells: a pipe (radius 0.01,
+# length 0.1) as a 5-degree wedge, whose cells at the axis are prisms.
+# v1912 never refines non-hex cells (it logs them and writes the cellSet
+# protectedCells), and drops a refinement that 2:1 consistency would extend
+# into one; Vela does the same. wedgeRefine: front and back are wedge
+# patches (v1912 refines wedge meshes in 3-D too), steady inlet, 3 steps.
+# prismRefine: the same slice with walls instead of the wedge and axis
+# patches and a pulsing inlet, so that cells are refined and unrefined
+# (zeroGradient faces of merged cells keep their mapped values, while
+# their snGrad stays zero).
+pipeRefine() {  # name side-type axis-type U-side p-side endTime writeInterval "inlet U" "outlet p" lower unrefine
+    local c="$WORK/$1"
+    rm -rf "$c"
+    mkdir -p "$c/system" "$c/constant" "$c/0"
+    cat > "$c/system/blockMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object blockMeshDict; }
+scale 1;
+vertices
+(
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822 -0.0004361939) (0 0.0099904822 -0.0004361939)
+    (0   0 0) (0.1 0 0) (0.1 0.0099904822  0.0004361939) (0 0.0099904822  0.0004361939)
+);
+blocks ( hex (0 1 2 3 4 5 6 7) (40 12 1) simpleGrading (1 0.5 1) );
+edges ();
+boundary
+(
+    inlet  { type patch; faces ((0 4 7 3)); }
+    outlet { type patch; faces ((1 2 6 5)); }
+    wall   { type wall;  faces ((3 7 6 2)); }
+    front  { type $2; faces ((0 3 2 1)); }
+    back   { type $2; faces ((4 5 6 7)); }
+    axis   { type $3; faces ((0 1 5 4)); }
+);
+EOF2
+    cat > "$c/system/controlDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object controlDict; }
+application pimpleFoam;
+startFrom startTime; startTime 0; stopAt endTime; endTime $6; deltaT 0.002;
+writeControl timeStep; writeInterval $7; writeFormat ascii; writePrecision 16;
+timeFormat general; timePrecision 6; runTimeModifiable true;
+EOF2
+    cat > "$c/system/fvSchemes" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSchemes; }
+ddtSchemes { default Euler; }
+gradSchemes { default Gauss linear; }
+divSchemes { default none; div(phi,U) bounded Gauss linearUpwind grad(U); div((nuEff*dev2(T(grad(U))))) Gauss linear; }
+laplacianSchemes { default Gauss linear corrected; }
+interpolationSchemes { default linear; }
+snGradSchemes { default corrected; }
+EOF2
+    cat > "$c/system/fvSolution" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object fvSolution; }
+solvers
+{
+    "p|pFinal|pcorr.*" { solver PCG; preconditioner DIC; tolerance 1e-13; relTol 0; maxIter 5000; }
+    "U|UFinal" { solver PBiCGStab; preconditioner DILU; tolerance 1e-13; relTol 0; maxIter 5000; }
+}
+PIMPLE { nOuterCorrectors 1; nCorrectors 2; nNonOrthogonalCorrectors 0; }
+EOF2
+    cat > "$c/constant/transportProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object transportProperties; }
+transportModel Newtonian;
+nu 0.0001;
+EOF2
+    cat > "$c/constant/turbulenceProperties" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object turbulenceProperties; }
+simulationType laminar;
+EOF2
+    cat > "$c/constant/dynamicMeshDict" <<EOF2
+FoamFile { version 2.0; format ascii; class dictionary; object dynamicMeshDict; }
+dynamicFvMesh dynamicRefineFvMesh;
+refineInterval 1; field p; lowerRefineLevel ${10}; upperRefineLevel 10; unrefineLevel ${11};
+nBufferLayers 1; maxRefinement 2; maxCells 200000; correctFluxes ((phi none)); dumpLevel true;
+EOF2
+    cat > "$c/0/U" <<EOF2
+FoamFile { version 2.0; format ascii; class volVectorField; object U; }
+dimensions [0 1 -1 0 0 0 0];
+internalField uniform (0.1 0 0);
+boundaryField
+{
+    inlet  { $8 }
+    outlet { type zeroGradient; }
+    wall   { type noSlip; }
+    front  { $4 }
+    back   { $4 }
+    axis   { type ${3/wall/noSlip}; }
+}
+EOF2
+    cat > "$c/0/p" <<EOF2
+FoamFile { version 2.0; format ascii; class volScalarField; object p; }
+dimensions [0 2 -2 0 0 0 0];
+internalField uniform 0;
+boundaryField
+{
+    inlet  { type zeroGradient; }
+    outlet { $9 }
+    wall   { type zeroGradient; }
+    front  { $5 }
+    back   { $5 }
+    axis   { type ${3/wall/zeroGradient}; }
+}
+EOF2
+    cases+=("$1 pimpleFoam velaPimple $6 U p phi Uf cellLevel")
+    tolerance[$1]=1e-10
+    refined[$1]=1
+}
+pipeRefine wedgeRefine wedge empty "type wedge;" "type wedge;" 0.006 1 \
+    "type fixedValue; value uniform (0.1 0 0);" "type fixedMean; meanValue constant 0; value uniform 0;" 0.1 0.05
+pipeRefine prismRefine wall wall "type noSlip;" "type zeroGradient;" 0.04 5 \
+    "type uniformFixedValue; uniformValue { type sine; frequency 25; amplitude 0.5; scale (0.1 0 0); level (0.1 0 0); }" \
+    "type fixedValue; value uniform 0;" 0.5 0.4
+
 # --- run and compare -----------------------------------------------------------
 fail=0
 vela() {  # case-dir log-file (environment: $runEnv)

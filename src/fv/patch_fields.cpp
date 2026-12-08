@@ -255,7 +255,7 @@ void MixedPatchField<T>::updateCoeffs(const PatchUpdateArgs& args) {
 
 template <class T>
 void MixedPatchField<T>::evaluate(const T* internal, T* boundary) const {
-    fromFile_ = coeffsSinceEval_ = false;
+    fromFile_ = coeffsSinceEval_ = mapped_ = false;
     const FvMeshView m = this->ctx_.mesh().view();
     const label start = this->start_;
     T* b = boundary + this->bstart_;
@@ -922,8 +922,7 @@ std::unique_ptr<PatchField<T>> makePatchField(const FvContext& ctx, label patchi
     } else {
         if (t == "totalPressure" || t == "uniformTotalPressure" || t == "freestreamPressure" || t == "prghPressure" ||
             t == "prghTotalPressure" || t == "prghTotalHydrostaticPressure" || t == "totalTemperature" ||
-            t == "smoluchowskiJumpT" ||
-            t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
+            t == "smoluchowskiJumpT" || t == "constantAlphaContactAngle" || t == "timeVaryingAlphaContactAngle" ||
             t == "dynamicAlphaContactAngle" || t == "alphaContactAngle" ||
             t == "turbulentIntensityKineticEnergyInlet" || t == "turbulentMixingLengthDissipationRateInlet" ||
             t == "turbulentMixingLengthFrequencyInlet" || t == "adjointOutletPressure")

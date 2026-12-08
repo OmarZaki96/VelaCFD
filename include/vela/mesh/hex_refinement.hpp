@@ -14,6 +14,11 @@
 // with each face's corner points plus the hanging points on its edges.
 // A face is identified by the (sorted) point labels of its 4 corners,
 // which also identifies it across changes for field mapping.
+//
+// Cells that are not hexahedra (prisms, pyramids, tetrahedra: faces of 3
+// or 4 corners) are protected, as in dynamicRefineFvMesh: they are never
+// refined, and keep their faces, which get the hanging points of refined
+// neighbours.
 
 #include <array>
 #include <cstdint>
@@ -48,8 +53,9 @@ struct HexRefinementMap {
 
 class HexRefinement {
 public:
-    // Starts from a mesh of hexahedra, all at level 0. Throws
-    // std::runtime_error if a cell is not a hexahedron.
+    // Starts from a mesh at level 0. Cells that are not hexahedra are
+    // protected; throws std::runtime_error if one has a face of more than 4
+    // corners.
     explicit HexRefinement(const PolyMesh& mesh);
 
     const PolyMesh& mesh() const { return mesh_; }
@@ -57,6 +63,9 @@ public:
     const std::vector<label>& pointLevel() const { return pointLevel_; }
     // The shortest edge of the starting (level-0) cells.
     scalar level0Edge() const { return level0Edge_; }
+    // Per cell: protected from refinement (not a hexahedron).
+    bool isProtected(label cell) const { return frozen_[static_cast<std::size_t>(cell)] >= 0; }
+    label nProtected() const { return static_cast<label>(frozenFaces_.size()); }
 
     // hexRef8::consistentRefinement with maxSet: adds cells to `refine`
     // (one flag per cell) until no face separates cells whose levels after
@@ -96,7 +105,7 @@ public:
     std::vector<std::vector<label>> pointCells() const;
 
 private:
-    using Key = std::array<label, 4>;  // sorted corner labels of a hex face
+    using Key = std::array<label, 4>;  // sorted corner labels of a face (-1 first for a triangle)
     struct KeyHash {
         std::size_t operator()(const Key& k) const;
     };
@@ -112,6 +121,10 @@ private:
     static std::uint64_t edgeKey(label a, label b);
     static Key faceKey(const std::array<label, 8>& anchors, int localFace);
     static Key sortedKey(label a, label b, label c, label d);
+    static Key polyKey(const std::vector<label>& corners);
+    // Corners of a cell's local face, outward (hex: kFaceCorners).
+    void faceCorners(label cell, int localFace, std::vector<label>& out) const;
+    int nLocalFaces(label cell) const;
     // The point between corners a and b at the given lattice position.
     void appendEdge(label a, label b, std::vector<label>& out) const;
     // Rebuilds mesh_ (and the face lookups) from the leaves; returns per
@@ -119,11 +132,14 @@ private:
     std::vector<Key> buildMesh();
     // Removes unused points and renumbers everything.
     void compactPoints();
+    void markUsedPoints(std::vector<char>& used) const;
     // Renumbers the points (newIndex[old], -1: removed) in every lookup.
     void remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> points, std::vector<label> levels);
 
     PolyMesh mesh_;
-    std::vector<std::array<label, 8>> anchors_;  // per cell
+    std::vector<std::array<label, 8>> anchors_;                 // per cell (unused for protected cells)
+    std::vector<label> frozen_;                                 // per cell: index in frozenFaces_, -1 for a hex
+    std::vector<std::vector<std::vector<label>>> frozenFaces_;  // protected cells: corners of each face, outward
     std::vector<label> cellLevel_;
     std::vector<label> pointLevel_;
     std::vector<label> cellSplit_;  // per cell: its split entry (leaf node)

@@ -53,6 +53,29 @@ HexRefinement::Key HexRefinement::sortedKey(label a, label b, label c, label d) 
     return k;
 }
 
+HexRefinement::Key HexRefinement::polyKey(const std::vector<label>& v) {
+    if (v.size() == 4) return sortedKey(v[0], v[1], v[2], v[3]);
+    if (v.size() == 3) return sortedKey(-1, v[0], v[1], v[2]);
+    throw std::runtime_error("hex refinement: a face of " + std::to_string(v.size()) +
+                             " corners (only faces of 3 or 4 corners are supported)");
+}
+
+int HexRefinement::nLocalFaces(label cell) const {
+    const label z = frozen_[static_cast<std::size_t>(cell)];
+    return z < 0 ? 6 : static_cast<int>(frozenFaces_[static_cast<std::size_t>(z)].size());
+}
+
+void HexRefinement::faceCorners(label cell, int lf, std::vector<label>& out) const {
+    out.clear();
+    const label z = frozen_[static_cast<std::size_t>(cell)];
+    if (z >= 0) {
+        out = frozenFaces_[static_cast<std::size_t>(z)][static_cast<std::size_t>(lf)];
+        return;
+    }
+    const auto& a = anchors_[static_cast<std::size_t>(cell)];
+    for (int k = 0; k < 4; ++k) out.push_back(a[kFaceCorners[lf][k]]);
+}
+
 HexRefinement::Key HexRefinement::faceKey(const std::array<label, 8>& anchors, int lf) {
     return sortedKey(anchors[kFaceCorners[lf][0]], anchors[kFaceCorners[lf][1]], anchors[kFaceCorners[lf][2]],
                      anchors[kFaceCorners[lf][3]]);
@@ -67,6 +90,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
         if (f < mesh.nInternalFaces()) cellFaces[mesh.neighbour[f]].push_back(f);
     }
     anchors_.resize(static_cast<std::size_t>(nCells));
+    frozen_.assign(static_cast<std::size_t>(nCells), -1);
     for (label c = 0; c < nCells; ++c) {
         const auto& cf = cellFaces[c];
         bool hex = cf.size() == 6;
@@ -87,8 +111,21 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
             }
         }
         if (!hex) {
-            throw std::runtime_error("cell " + std::to_string(c) +
-                                     " is not a hexahedron (dynamicRefineFvMesh refines hexahedral meshes only)");
+            // Protected: kept as it is, faces outward.
+            std::vector<std::vector<label>> faces;
+            for (label f : cf) {
+                const label n = mesh.faceSize(f);
+                if (n > 4) {
+                    throw std::runtime_error("cell " + std::to_string(c) + " has a face of " + std::to_string(n) +
+                                             " points (only hexahedra, prisms, pyramids and tetrahedra are supported)");
+                }
+                std::vector<label> v(mesh.face(f), mesh.face(f) + n);
+                if (mesh.owner[f] != c) std::reverse(v.begin() + 1, v.end());
+                faces.push_back(std::move(v));
+            }
+            frozen_[c] = static_cast<label>(frozenFaces_.size());
+            frozenFaces_.push_back(std::move(faces));
+            continue;
         }
         const auto common = [&](label a, label b, label not1) {
             for (label q : adj[a]) {
@@ -129,7 +166,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
         const Patch& p = mesh.patches[pi];
         for (label f = p.start; f < p.start + p.size; ++f) {
             const label* v = mesh.face(f);
-            boundaryPatch_[sortedKey(v[0], v[1], v[2], v[3])] = static_cast<label>(pi);
+            boundaryPatch_[polyKey(std::vector<label>(v, v + mesh.faceSize(f)))] = static_cast<label>(pi);
         }
     }
     // The starting mesh keeps its own face numbering (the fields read with
@@ -137,7 +174,7 @@ HexRefinement::HexRefinement(const PolyMesh& mesh) {
     mesh_ = mesh;
     for (label f = 0; f < nFaces; ++f) {
         const label* v = mesh.face(f);
-        meshFace_[sortedKey(v[0], v[1], v[2], v[3])] = f;
+        meshFace_[polyKey(std::vector<label>(v, v + mesh.faceSize(f)))] = f;
     }
 }
 
@@ -154,8 +191,17 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
     const label nCells = static_cast<label>(anchors_.size());
     std::unordered_map<Key, std::vector<std::pair<label, int>>, KeyHash> users;
     users.reserve(static_cast<std::size_t>(nCells) * 4);
+    std::vector<label> corners;
     for (label c = 0; c < nCells; ++c) {
-        for (int lf = 0; lf < 6; ++lf) users[faceKey(anchors_[c], lf)].emplace_back(c, lf);
+        if (frozen_[c] < 0) {
+            for (int lf = 0; lf < 6; ++lf) users[faceKey(anchors_[c], lf)].emplace_back(c, lf);
+        } else {
+            const int n = nLocalFaces(c);
+            for (int lf = 0; lf < n; ++lf) {
+                faceCorners(c, lf, corners);
+                users[polyKey(corners)].emplace_back(c, lf);
+            }
+        }
     }
     struct Face {
         label owner, neighbour, patch;
@@ -213,9 +259,10 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
     for (auto& pt : mesh_.patches) pt.size = 0;
     for (const Face& f : faces) {
         poly.clear();
-        const auto& a = anchors_[f.cell];
-        for (int k = 0; k < 4; ++k) {
-            const label p = a[kFaceCorners[f.lf][k]], q = a[kFaceCorners[f.lf][(k + 1) % 4]];
+        faceCorners(f.cell, f.lf, corners);
+        const std::size_t nc = corners.size();
+        for (std::size_t k = 0; k < nc; ++k) {
+            const label p = corners[k], q = corners[(k + 1) % nc];
             poly.push_back(p);
             appendEdge(p, q, poly);
         }
@@ -245,16 +292,28 @@ std::vector<HexRefinement::Key> HexRefinement::buildMesh() {
 
 void HexRefinement::consistentRefinement(std::vector<char>& refine) const {
     const label nInt = mesh_.nInternalFaces();
+    for (std::size_t c = 0; c < refine.size(); ++c) {
+        if (frozen_[c] >= 0) refine[c] = 0;
+    }
     for (bool changed = true; changed;) {
         changed = false;
         for (label f = 0; f < nInt; ++f) {
             const label o = mesh_.owner[f], n = mesh_.neighbour[f];
             const label lo = cellLevel_[o] + (refine[o] ? 1 : 0), ln = cellLevel_[n] + (refine[n] ? 1 : 0);
             if (lo > ln + 1 && !refine[n]) {
-                refine[n] = 1;
+                // A protected cell cannot follow: its neighbour stays.
+                if (frozen_[n] >= 0) {
+                    refine[o] = 0;
+                } else {
+                    refine[n] = 1;
+                }
                 changed = true;
             } else if (ln > lo + 1 && !refine[o]) {
-                refine[o] = 1;
+                if (frozen_[o] >= 0) {
+                    refine[n] = 0;
+                } else {
+                    refine[o] = 1;
+                }
                 changed = true;
             }
         }
@@ -386,6 +445,7 @@ HexRefinementMap HexRefinement::refine(const std::vector<label>& cellsIn, const 
             } else {
                 cell = static_cast<label>(anchors_.size());
                 anchors_.push_back(child[o]);
+                frozen_.push_back(-1);
                 cellLevel_.push_back(level + 1);
                 cellSplit_.push_back(childNode);
                 map.cellMap.push_back(c);
@@ -521,12 +581,13 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
     HexRefinementMap map;
     map.reverseCellMap.assign(static_cast<std::size_t>(nOldCells), -1);
     std::vector<std::array<label, 8>> anchors;
-    std::vector<label> level, split;
+    std::vector<label> level, split, frozen;
     for (label c = 0; c < nOldCells; ++c) {
         if (!keep[c]) continue;
         const label nc = static_cast<label>(anchors.size());
         map.reverseCellMap[c] = nc;
         anchors.push_back(anchors_[c]);
+        frozen.push_back(frozen_[c]);
         level.push_back(cellLevel_[c]);
         split.push_back(cellSplit_[c]);
         if (merged[c].empty()) {
@@ -540,15 +601,14 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
     }
     map.addedCell.assign(anchors.size(), 0);
     anchors_ = std::move(anchors);
+    frozen_ = std::move(frozen);
     cellLevel_ = std::move(level);
     cellSplit_ = std::move(split);
     // Edge midpoints no cell uses any more are gone (compactPoints renumbers
     // the rest after the mapping).
     {
         std::vector<char> used(mesh_.points.size(), 0);
-        for (const auto& a : anchors_) {
-            for (label p : a) used[p] = 1;
-        }
+        markUsedPoints(used);
         for (auto it = edgeMid_.begin(); it != edgeMid_.end();) {
             it = used[it->second] ? std::next(it) : edgeMid_.erase(it);
         }
@@ -574,12 +634,22 @@ HexRefinementMap HexRefinement::unrefine(const std::vector<label>& points) {
     return map;
 }
 
+void HexRefinement::markUsedPoints(std::vector<char>& used) const {
+    for (std::size_t c = 0; c < anchors_.size(); ++c) {
+        if (frozen_[c] >= 0) continue;
+        for (label p : anchors_[c]) used[p] = 1;
+    }
+    for (const auto& faces : frozenFaces_) {
+        for (const auto& f : faces) {
+            for (label p : f) used[p] = 1;
+        }
+    }
+}
+
 void HexRefinement::compactPoints() {
     const label nP = static_cast<label>(mesh_.points.size());
     std::vector<char> used(static_cast<std::size_t>(nP), 0);
-    for (const auto& a : anchors_) {
-        for (label p : a) used[p] = 1;
-    }
+    markUsedPoints(used);
     std::vector<label> newIndex(static_cast<std::size_t>(nP), -1);
     std::vector<Vec3> pts;
     std::vector<label> lev;
@@ -596,12 +666,22 @@ void HexRefinement::compactPoints() {
 void HexRefinement::remapPoints(const std::vector<label>& newIndex, std::vector<Vec3> pts, std::vector<label> lev) {
     mesh_.points = std::move(pts);
     pointLevel_ = std::move(lev);
-    for (auto& a : anchors_) {
-        for (label& p : a) p = newIndex[p];
+    for (std::size_t c = 0; c < anchors_.size(); ++c) {
+        if (frozen_[c] >= 0) continue;
+        for (label& p : anchors_[c]) p = newIndex[p];
+    }
+    for (auto& faces : frozenFaces_) {
+        for (auto& f : faces) {
+            for (label& p : f) p = newIndex[p];
+        }
     }
     for (label& v : mesh_.faceVertices) v = newIndex[v];
     const auto mapKey = [&](const Key& k, Key& out) {
         for (int i = 0; i < 4; ++i) {
+            if (k[i] < 0) {  // triangle
+                out[i] = -1;
+                continue;
+            }
             if (newIndex[k[i]] < 0) return false;
             out[i] = newIndex[k[i]];
         }
@@ -715,7 +795,7 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
         const MeshGeometry g = computeGeometry(mesh_);
         std::vector<label> cells;
         for (label c = 0; c < mesh_.nCells; ++c) {
-            if (cellLevel_[c] != level) continue;
+            if (cellLevel_[c] != level || frozen_[c] >= 0) continue;
             const label p = find(g.cellCentres[c]);
             if (p >= 0 && targetPointLevel[p] == level + 1) cells.push_back(c);
         }
@@ -771,13 +851,15 @@ void HexRefinement::restore(const PolyMesh& target, const std::vector<label>& ta
     }
     {
         std::vector<std::array<label, 8>> a(anchors_.size());
-        std::vector<label> cl(anchors_.size()), cs(anchors_.size());
+        std::vector<label> cl(anchors_.size()), cs(anchors_.size()), fz(anchors_.size());
         for (std::size_t c = 0; c < cellMap.size(); ++c) {
             a[cellMap[c]] = anchors_[c];
             cl[cellMap[c]] = cellLevel_[c];
             cs[cellMap[c]] = cellSplit_[c];
+            fz[cellMap[c]] = frozen_[c];
         }
         anchors_ = std::move(a);
+        frozen_ = std::move(fz);
         cellLevel_ = std::move(cl);
         cellSplit_ = std::move(cs);
     }
