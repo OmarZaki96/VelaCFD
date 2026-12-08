@@ -18,6 +18,8 @@
 #   hotRoomPimple        buoyantBoussinesqPimpleFoam hotRoom (PISO, 2 correctors)
 #   hotRoomPimpleOuter   the same with the momentum predictor and 2 outer
 #                        correctors (relaxed)
+#   hotRoomPimpleRefined hotRoomPimple with the cells around the heater
+#                        refined (non-orthogonal faces, corrected schemes)
 #   BenardCells          buoyantBoussinesqPimpleFoam BenardCells (laminar)
 #   buoyantCavity        buoyantSimpleFoam buoyantCavity (kOmegaSST, closed
 #                        volume, compressible::alphatWallFunction), coarsened,
@@ -32,6 +34,9 @@
 #                        (not implemented) is a fixed 300 K
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
+#   hotRoomCompressibleRefined  hotRoomCompressible with the cells around
+#                        the heater refined (non-orthogonal faces, corrected
+#                        schemes): stale fixedFluxPressure values
 #   hotRadiationRoom     buoyantSimpleFoam hotRadiationRoom (P1 radiation,
 #                        constantAbsorptionEmission, MarshakRadiation walls,
 #                        kEpsilon), 3 iterations; G is compared too
@@ -125,6 +130,40 @@ tutorialCase() {
     done
 }
 
+# Refines the cells in a box around the heater 2:1 in x and z (refineMesh):
+# the faces stay axis-aligned, but the cell-centre vectors across the
+# refinement interface are not normal to them (up to 25 degrees), and the
+# laplacian and snGrad schemes become `corrected`. The faces must stay
+# axis-aligned: on tilted faces the Debian v1912 build's aliased
+# reconstruct (see docs/solvers.md) changes U in every other cell.
+# tutorial dst endTime writeInterval [blockMesh cells]
+refinedCase() {
+    tutorialCase "$1" "$2" "$3" "$4" "${5:-}"
+    local c=$2
+    cat > "$c/system/topoSetDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object topoSetDict; }
+actions ( { name refineCells; type cellSet; action new; source boxToCell; sourceInfo { box (3 -1 3) (7 3.1 7.2); } } );
+EOF2
+    cat > "$c/system/refineMeshDict" <<'EOF2'
+FoamFile { version 2.0; format ascii; class dictionary; object refineMeshDict; }
+set refineCells;
+coordinateSystem global;
+globalCoeffs { tan1 (1 0 0); tan2 (0 1 0); }
+directions (tan1 tan2 normal);
+useHexTopology no;
+geometricCut no;
+writeMesh no;
+EOF2
+    (cd "$c" && topoSet > log.topoSet 2>&1 && refineMesh -overwrite > log.refineMesh 2>&1) ||
+        { echo "$c: refineMesh failed"; exit 1; }
+    rm -rf "$c/0" "$c/constant/polyMesh/sets"
+    cp -r "$c/0.orig" "$c/0" 2>/dev/null || cp -r "$TUT/$1/0" "$c/0"
+    [ -f "$c/0/T.orig" ] && cp "$c/0/T.orig" "$c/0/T"
+    (cd "$c" && setFields > log.setFields 2>&1) || { echo "$c: setFields failed"; exit 1; }
+    fd -entry laplacianSchemes/default -set "Gauss linear corrected" "$c/system/fvSchemes"
+    fd -entry snGradSchemes/default -set corrected "$c/system/fvSchemes"
+}
+
 # --- cases -------------------------------------------------------------------
 cases=()
 declare -A fieldList=() app=() tol=() warm=() perturb=() qrPatches=() baffleControl=() regionFields=()\
@@ -156,6 +195,16 @@ cases+=("hotRoomPimpleOuter 20")
 app[hotRoomPimpleOuter]=buoyantBoussinesqPimpleFoam
 fieldList[hotRoomPimpleOuter]=$turbFields
 
+# Non-orthogonal meshes: constrainPressure only sets the fixedFluxPressure
+# gradient, and the walls' stale p_rgh values (from the previous solve)
+# enter grad(p_rgh) in the laplacian's non-orthogonal correction.
+c="$WORK/hotRoomPimpleRefined"
+refinedCase buoyantBoussinesqPimpleFoam/hotRoom "$c" 40 20
+fd -entry 'solvers/"(U|T|k|epsilon|R)"/relTol' -remove "$c/system/fvSolution"
+cases+=("hotRoomPimpleRefined 40")
+app[hotRoomPimpleRefined]=buoyantBoussinesqPimpleFoam
+fieldList[hotRoomPimpleRefined]=$turbFields
+
 c="$WORK/BenardCells"
 tutorialCase buoyantBoussinesqPimpleFoam/BenardCells "$c" 40 40
 cases+=("BenardCells 40")
@@ -186,6 +235,14 @@ fd -entry relaxationFactors -set \
 cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
+
+# Before Vela kept the stale values, this case differed by 6e-3 in U.
+c="$WORK/hotRoomCompressibleRefined"
+refinedCase buoyantPimpleFoam/hotRoom "$c" 20 5 "10 5 10"
+fd -entry boundaryField/ceiling -set "{ type fixedValue; value uniform 300; }" "$c/0/T"
+cases+=("hotRoomCompressibleRefined 20")
+app[hotRoomCompressibleRefined]=buoyantPimpleFoam
+fieldList[hotRoomCompressibleRefined]=${fieldList[hotRoomCompressible]}
 
 c="$WORK/hotRadiationRoom"
 tutorialCase buoyantSimpleFoam/hotRadiationRoom "$c" 3 1
@@ -354,7 +411,7 @@ regionFields[circuitBoardCooling]="baffle3DRegion T"
 sourceControl[circuitBoardCooling]=baffle3DRegion/Q
 tol[circuitBoardCooling]=1e-6
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRadiationRoom radiationRoom \
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
