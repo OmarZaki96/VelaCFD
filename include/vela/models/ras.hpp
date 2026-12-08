@@ -86,11 +86,13 @@ WallData makeWallData(const PolyMesh& mesh, const std::vector<Vec3>& cellCentres
 // patches like OpenFOAM's FaceCellWave, carrying the wall point through the
 // patch transform.
 struct WallDistance {
-    std::vector<scalar> cells;     // [nCells]
-    std::vector<scalar> boundary;  // [nBoundaryFaces]
-    std::vector<Vec3> normals;     // [nCells] unit normal of the nearest wall face (if requested)
+    std::vector<scalar> cells;          // [nCells]
+    std::vector<scalar> boundary;       // [nBoundaryFaces]
+    std::vector<Vec3> normals;          // [nCells] unit normal of the nearest wall face (if requested)
     std::vector<Vec3> boundaryNormals;  // [nBoundaryFaces] the same for boundary faces (if requested)
-    std::vector<scalar> data;      // [nCells] wallData of the nearest wall face (if given)
+    std::vector<scalar> data;           // [nCells] wallData of the nearest wall face (if given)
+    std::vector<scalar> faces;          // [nFaces] the wave's face distances (no SMALL, no wall
+                                        // correction; GREAT where unreached)
 };
 // withNormals: also carry the wall-face normals (OpenFOAM wallDist n).
 // wallData (per boundary face; read on wall faces): a scalar carried with

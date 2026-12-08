@@ -268,6 +268,14 @@ needs `applyPointLocation false;` (v1912's default, `true`, reads a
 `solidBodyDisplacementLaplacianCoeffs`, as for `solidBody`): the points are
 the initial points moved by the solid body plus the displacement.
 
+`displacementSBRStress` (coefficients in `displacementSBRStressCoeffs`,
+with a `diffusivity`) solves the solid-body-rotation stress equation for
+the cell displacement instead of the Laplacian: twice the diffusivity in
+the Laplacian plus the explicit divergence of the diffusivity times
+`Sf & (grad(d)^T - grad(d)) - Sf tr(grad(d))`, the gradient taken with the
+boundary values of the previous step, as OpenFOAM v1912 does.
+`surfaceAlignedSBRStress` is refused for now.
+
 `dynamicFvMesh dynamicMultiMotionSolverFvMesh` runs one motion solver per
 cellZone (entries of `dynamicMultiMotionSolverFvMeshCoeffs`, each with
 `solver`, `cellZone` and the solver's coefficients); each moves the points
@@ -282,7 +290,16 @@ patches' own faces get 1/SMALL, which makes the solver's normalised
 residual tiny from the first iteration, in OpenFOAM too, so give the
 `cellDisplacement` solver a `minIter` when the motion matters),
 `inverseVolume (patches)`, one over the cell volume interpolated linearly
-to the faces, and the wrappers `quadratic <diffusivity>` (the square) and
+to the faces, `inverseFaceDistance (patches)`, one over the face-cell wave
+distance from each face centre to the patches' face centres (the patches'
+own faces take their cell's), `inversePointDistance (patches)`, one over
+the mean, over the face's points, of the point-edge wave distance to the
+patches' points (the patches' own faces take the mean over their cell's
+points), `motionDirectional (dx dy dz)` (`velocityLaplacian` only, as in
+OpenFOAM), directional along the cell motion velocity of the previous
+solve (the first step solves once more with the uniform diffusivity
+first, as v1912 does), `file <name>`, a surfaceScalarField read once from
+`constant/<name>`, and the wrappers `quadratic <diffusivity>` (the square) and
 `exponential <alpha> <diffusivity>` (exp(-alpha/diffusivity)), e.g.
 `quadratic inverseDistance (movingWall)`. With `moveMeshOuterCorrectors
 yes` the Laplacian solvers move the mesh in every outer corrector, solving
@@ -482,12 +499,43 @@ normalisation, so a `k` solve can stop after one iteration with a result
 that depends on the preconditioner. To compare such a run with OpenFOAM,
 give the `k` solver a `minIter`.
 
-Not yet (refused with `[dynamicMesh]`): 2-D meshes (v1912 refines `empty`
-and `wedge` meshes in 3-D), coupled patches, mesh zones, decomposed runs,
+A 2-D mesh (`empty` front and back) is refined in 3-D, as OpenFOAM v1912
+does: a refined cell gets 8 children, so the mesh gains cell layers
+between the `empty` patches, which stay empty.
+
+A run restarts from a refined mesh as OpenFOAM does: `<time>/polyMesh`
+(written with its `cellLevel`, `pointLevel` and `refinementHistory`) is
+the mesh, and its refinement can be undone later. VelaCFD rebuilds the
+refinement tree by refining `constant/polyMesh` again, cell by cell, to
+the written mesh (a cell was split if the written mesh has a point of the
+next level at its centre), then continues on the written mesh's own
+numbering.
+VelaCFD writes `refinementHistory` and `level0Edge` too, so OpenFOAM can
+restart from a mesh refined by VelaCFD (gate cavityRefine2DFromVela).
+
+cellZones are kept through the changes (a refined cell's children stay
+in its zone, a merged cell takes its children's), so MRF zones and zone
+fvOptions work; an MRF zone with rotating walls (boundary faces outside
+`nonRotatingPatches`) is refused, as v1912 sets their velocity
+differently after a refinement.
+
+Function objects follow the refined mesh as v1912's do: `probes` find
+their cells again, `surfaceFieldValue` (patches) writes its header again
+with the new faces and area, `volFieldValue` keeps the header of the
+starting mesh, and `fieldAverage` means are mapped like the solver's
+fields. Supported: `probes`, `forces`, `forceCoeffs`, `fieldMinMax`,
+`volFieldValue`, `surfaceFieldValue` (patch), `fieldAverage`,
+`solverInfo`, `residuals`, `vorticity`, `Q`, `CourantNo`, `enstrophy`,
+`pressure`, `wallShearStress`, `yPlus`, `writeObjects`, `timeInfo` and
+`continuityError` (gate cavityRefineFO in
+`tests/functionObjects/openfoam_validation.sh`); other function objects are
+refused.
+
+Not yet (refused with `[dynamicMesh]`): `wedge` meshes, coupled patches, face and point zones, decomposed runs,
 `correctFluxes` with a velocity field other than `none`, interFoam with
 `correctPhi no`, other turbulence models and
-turbulence in `interFoam`, restarts from a
-refined mesh, function objects, and refinement in solvers other than
+turbulence in `interFoam`, a `constant/polyMesh` that is itself refined
+(with a `cellLevel`), the function objects not listed above, and refinement in solvers other than
 `pimpleFoam` and `interFoam`.
 
 ## Turbulence models
@@ -1183,10 +1231,14 @@ in solver iteration paths do not hide discretisation differences:
 | cavity, pimpleFoam | HerschelBulkley and BirdCarreau fluids; 100 steps | fields agree to about 1e-12 |
 | pitzDaily, simpleFoam / pisoFoam | CrossPowerLaw fluid with kEpsilon, kOmegaSST, SpalartAllmaras (Spalding walls) and LES Smagorinsky with vanDriest | fields agree to about 2e-8 |
 | cavityRefine, pimpleFoam (adaptive refinement) | the cavity made 3-D (8^3, walls), `dynamicRefineFvMesh` on p with refinement to level 2 and unrefinement, 20 steps | identical time steps; U, p, phi, Uf and cellLevel agree to about 1e-13, compared by cell and face position |
+| cavityRefine2DMRF, pimpleFoam (adaptive refinement, MRF) | cavityRefine2D with an MRF zone (a topoSet cellZone in a corner, 20 rad/s, walls not rotating) refined and unrefined with the mesh | U, p, phi, Uf and cellLevel agree to about 1e-13 |
+| cavityRefineRestart, cavityRefine2DRestart, pimpleFoam (adaptive refinement) | OpenFOAM runs cavityRefine and cavityRefine2D to the middle time; both codes restart from the refined mesh written there and refine and unrefine it further | U, p, phi, Uf and cellLevel agree to about 1e-12 |
+| cavityRefine2D, pimpleFoam (adaptive refinement) | the 2-D cavity (10 x 10 x 1, empty front and back) with the same refinement, refined in 3-D as v1912 does, 10 steps | U, p, phi, Uf and cellLevel agree to about 1e-12 |
 | cavityRefine_kEpsilon, cavityRefine_realizableKE, cavityRefine_kOmegaSST, pimpleFoam (adaptive refinement, RAS) | cavityRefine with the pisoFoam RAS cavity's turbulence fields and wall functions, 20 steps (realizableKE: k and epsilon with minIter 40) | U, p, phi, Uf, k and epsilon agree to about 1e-12; omega (up to 3e5 at walls) and nut to about 5e-10 |
 | mixerVesselAMI2D, pimpleFoam (moving mesh) | rotor zone turning (solidBody rotatingMotion) inside a sliding cyclicAMI, laminar, tutorial's adjustable time step to t = 0.1; again with `moveMeshOuterCorrectors yes` and `correctPhi no` | identical time steps; U, p, phi and meshPhi agree to about 1e-10 |
 | movingCone, pimpleFoam (Laplacian mesh motion) | cone pushed through a wedge mesh, points moved by `velocityComponentLaplacian` (directional diffusivity), `correctPhi`, 20 steps | U, p, phi, meshPhi, cellMotionUx and pointMotionUx agree to about 3e-9 |
 | movingCone with displacementLaplacian | the same cone, `displacementLaplacian` with `inverseDistance (movingWall)`, slip and wedge point constraints, 20 steps | U, p, phi, meshPhi, cellDisplacement and pointDisplacement agree to about 5e-9 |
+| skewed channel, pimpleFoam (moving mesh) | the deforming channel on an irregular 3-D mesh (skewed, graded block with the interior points moved pseudo-randomly); displacementLaplacian with the uniform, inverseFaceDistance, inversePointDistance and file diffusivities, displacementSBRStress with inverseVolume, velocityLaplacian with motionDirectional, 20 steps | U, p, phi, meshPhi and the motion fields agree to about 3e-11 |
 | movingCone with the other diffusivities | the same, with `quadratic inverseDistance`, `exponential 2000 inverseDistance` and `inverseVolume` | the same fields agree to about 5e-9 |
 | movingChannelSolidBody | the deforming channel turned about its centre at 5 rad/s by `solidBodyDisplacementLaplacian` while its top wall comes down, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |
 | movingChannelMulti | the deforming channel as two cellZones under `dynamicMultiMotionSolverFvMesh`: displacementLaplacian on the left, a translating solid body on the right, 20 steps | U, p, phi, meshPhi and the displacement fields agree to about 1e-12 |

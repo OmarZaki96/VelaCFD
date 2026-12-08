@@ -339,6 +339,10 @@ ThermoSettings parseThermoSettings(io::Dictionary dict, const std::string& sourc
                 for (const auto& [tag, dir] : {std::pair<std::string, std::string>{"<constant>", c.constantDir()},
                                               std::pair<std::string, std::string>{"<case>", c.dir()}})
                     if (f.compare(0, tag.size(), tag) == 0) f = dir + f.substr(tag.size());
+                // $FOAM_CASE (the case, not the region: the multi-region
+                // tutorials write $FOAM_CASE/constant/<region>/reactions).
+                for (const std::string var : {"${FOAM_CASE}", "$FOAM_CASE"})
+                    if (f.compare(0, var.size(), var) == 0) f = c.dir() + f.substr(var.size());
                 return f;
             };
             chem = io::readDictionary(path("foamChemistryFile"), c.parseOptions());

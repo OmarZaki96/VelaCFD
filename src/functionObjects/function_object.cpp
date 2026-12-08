@@ -402,6 +402,36 @@ std::vector<io::FieldData> FunctionObjectList::writeData() const {
     return out;
 }
 
+std::vector<std::string> FunctionObjectList::withoutMeshChange() const {
+    std::vector<std::string> out;
+    for (const auto& it : items_) {
+        if (!it->fo->supportsMeshChange()) out.push_back(it->fo->name() + " (" + it->fo->type() + ")");
+    }
+    return out;
+}
+
+std::vector<io::FieldData> FunctionObjectList::mappedFields() const {
+    std::vector<io::FieldData> out;
+    for (const auto& it : items_) {
+        for (auto& d : it->fo->mappedFields()) out.push_back(std::move(d));
+    }
+    return out;
+}
+
+void FunctionObjectList::releaseMesh() {
+    for (auto& it : items_) it->fo->releaseMesh();
+    // Fields the objects published are gone with the old mesh.
+    host_.functionObjectScalars.clear();
+    host_.functionObjectVectors.clear();
+}
+
+void FunctionObjectList::attachMesh(const std::vector<io::FieldData>& mapped) {
+    for (auto& it : items_) {
+        it->fo->attachMesh();
+        it->fo->setMappedFields(mapped);
+    }
+}
+
 // ============================================================== factory
 
 std::vector<std::string> availableTypes() {

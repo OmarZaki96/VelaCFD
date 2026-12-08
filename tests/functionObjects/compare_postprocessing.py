@@ -23,6 +23,26 @@ import sys
 from pathlib import Path
 
 
+NUMBER = re.compile(r"[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def headers_match(hv, hr, rtol):
+    """Header lines equal up to their numbers, which agree within rtol
+    (a patch area summed in another face order differs in the last digits
+    after adaptive refinement)."""
+    if len(hv) != len(hr):
+        return False
+    for a, b in zip(hv, hr):
+        if a == b:
+            continue
+        if NUMBER.sub("#", a) != NUMBER.sub("#", b):
+            return False
+        for x, y in zip(NUMBER.findall(a), NUMBER.findall(b)):
+            x, y = float(x), float(y)
+            if abs(x - y) > rtol * max(abs(x), abs(y), 1e-300):
+                return False
+    return True
+
 def parse_row(line):
     parts = line.rstrip("\n").split("\t")
     time = parts[0].strip()
@@ -253,7 +273,7 @@ def compare_dat(vela, ref, rtol, name):
     # note at the top); here only the layout, times and patch names.
     numbers = not name.endswith("wallShearStress.dat")
     ok = True
-    if hv != hr:
+    if not headers_match(hv, hr, rtol):
         print(f"  {name}: header differs")
         for a, b in zip(hv, hr):
             if a != b:

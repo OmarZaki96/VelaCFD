@@ -765,22 +765,14 @@ void PecletNo::write() {
 VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary& dict)
     : FunctionObject(host, std::move(name), dict) {
     const std::string regionType = dict.getOrDefault<std::string>("regionType", "all");
-    const label ncAll = host.context().mesh().nCells();
     if (regionType == "all") {
         region_ = "all region0";
-        cells_.resize(static_cast<std::size_t>(ncAll));
-        std::iota(cells_.begin(), cells_.end(), 0);
     } else if (regionType == "cellZone") {
-        const std::string zn = dict.get<std::string>("name");
-        const io::Zone* zone = nullptr;
-        for (const auto& z : host.caseRef().meshExtras().cellZones)
-            if (z.name == zn) zone = &z;
-        if (!zone) throw std::runtime_error(dict.path() + ": cannot find cellZone " + zn);
-        region_ = "cellZone " + zn;
-        cells_ = zone->labels;
+        region_ = "cellZone " + dict.get<std::string>("name");
     } else {
         throw std::runtime_error(dict.path() + ": regionType " + regionType + " is not supported (all, cellZone)");
     }
+    setCells();
     fields_ = dict.get<std::vector<std::string>>("fields");
     operation_ = dict.get<std::string>("operation");
     static const char* ops[] = {
@@ -801,6 +793,22 @@ VolFieldValue::VolFieldValue(Host& host, std::string name, const io::Dictionary&
     for (label c : cells_) v += V[static_cast<std::size_t>(c)];
     volume_ = parallel::sum(static_cast<scalar>(v));
 }
+
+void VolFieldValue::setCells() {
+    if (region_ == "all region0") {
+        cells_.resize(static_cast<std::size_t>(host_.context().mesh().nCells()));
+        std::iota(cells_.begin(), cells_.end(), 0);
+        return;
+    }
+    const std::string zn = region_.substr(region_.find(' ') + 1);
+    const io::Zone* zone = nullptr;
+    for (const auto& z : host_.caseRef().meshExtras().cellZones)
+        if (z.name == zn) zone = &z;
+    if (!zone) throw std::runtime_error(dict_.path() + ": cannot find cellZone " + zn);
+    cells_ = zone->labels;
+}
+
+void VolFieldValue::attachMesh() { setCells(); }
 
 void VolFieldValue::write() {
     if (operation_ == "none") return;

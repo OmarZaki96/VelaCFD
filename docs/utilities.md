@@ -23,6 +23,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | `vela extrudeMesh` | extrudeMesh | done (`constructFrom patch`; linearNormal, linearDirection, wedge) |
 | `vela mergeMeshes` | mergeMeshes | done (no coupled patches) |
 | `vela renumberMesh` | renumberMesh | done (default CuthillMcKee method, serial) |
+| `vela refineMesh` | refineMesh | done (global coordinates; not hexRef8 three-direction refinement) |
+| `vela setAlphaField` | setAlphaField | done (planar cut faces) |
 
 ## setFields
 
@@ -800,3 +802,81 @@ tutorial Allrun that calls renumberMesh serially (the 4 calls the replay
 reaches are identical). Every file of the case
 must hold the same tokens. A must-fail control renumbers another
 shuffle.
+
+## refineMesh
+
+```bash
+vela refineMesh [-case <dir>] [-dict <file>] [-all] [-region <name>] [-overwrite]
+```
+
+Splits the cells of a cellSet in one or more directions, as OpenFOAM's
+refineMesh does with `system/refineMeshDict` (`set`, `coordinateSystem
+global`, `globalCoeffs`, `directions`, `useHexTopology`, `geometricCut`):
+
+- The directions are applied one at a time in the order normal, tan1,
+  tan2; each pass splits every cell of the set in two and adds the new
+  cells to the set.
+- Topological cuts (hexahedra) go through the middle of the four edges
+  parallel to the edge best aligned with the direction; geometric cuts
+  (`geometricCut true`) go through the plane at the cell centre normal to
+  the direction.
+- Cells, faces and points are numbered as OpenFOAM numbers them; zones
+  follow their cells and faces. Writes `sets/refinedCells` and
+  `<time>/polyMesh/cellMap`; fields are left as they are. The mesh goes to
+  `constant` with `-overwrite`, else to the start time plus deltaT.
+- Without a dictionary (or with `-all`) every cell of a 2-D mesh is split
+  in its two directions.
+
+Refused: three directions with `useHexTopology true` and `-all` on 3-D
+meshes (OpenFOAM uses its hexRef8 refinement there), `patchLocal` and
+`fieldBased` coordinate systems, `writeMesh true`, non-hexahedral cells
+for topological cuts, cuts OpenFOAM resolves in further iterations
+(neighbouring cells cutting a shared edge at different places, planes
+passing close to a vertex), coupled and wedge patches, `-parallel`.
+
+### Validation
+
+The `refineMesh` section of `tests/utilities/openfoam_validation.sh`
+refines 2-D and 3-D cavities (some with shuffled cells, some graded) with
+random cellSets, zones and every looper and direction combination, a
+rotated coordinate system, a new time, 17-digit points, `-all` and no
+dictionary; then replays every tutorial Allrun that calls refineMesh
+(34 calls identical, including DTCHull, boatAndPropeller, the throttles
+and discInReversedVortexFlow; the hexRef8, fieldBased, wedge and
+near-vertex calls are refused). Every file of the case must hold the same
+tokens. A must-fail control refines another cellSet.
+
+## setAlphaField
+
+```bash
+vela setAlphaField [-case <dir>]
+```
+
+Sets a volume fraction field from a shape, as OpenFOAM's setAlphaField
+does with `system/setAlphaFieldDict` (`field`, `type` plane, sphere,
+cylinder or sin, `origin`, `direction`, `radius`, `up`, `period`,
+`amplitude`):
+
+- Every mesh point gets a signed distance-like value, positive inside the
+  phase: plane `-(x - o).n`, sphere `r - |x - o|`, cylinder `r - `
+  (distance to the axis), sin `A sin(2 pi (x - o).d / period) - (x - o).up`.
+- Cells entirely inside get 1; cut cells get the volume fraction of their
+  inside part (faces cut along their edges, closed by the cut polygon);
+  cells with no point inside keep their value, as in OpenFOAM.
+- Boundary values: a cut face gets its inside area fraction, a face
+  entirely inside 0 (as OpenFOAM writes it), other faces keep their value.
+  The field is written with 18 significant digits.
+
+Refused: cut cells with warped faces (OpenFOAM's cut differs there by
+about 1e-5), faces cut more than once, a cylinder direction that is not a
+unit vector when OpenFOAM would stop with a floating point exception,
+options other than `-case`.
+
+### Validation
+
+The `setAlphaField` section of `tests/utilities/openfoam_validation.sh`
+sets fields on cubes, skewed and flat (2-D) meshes with every shape,
+including surfaces passing exactly through mesh points, every common
+patch type and a quoted field name; then replays every tutorial Allrun
+that calls setAlphaField (6 calls identical). Values must agree to 1e-10
+relative. A must-fail control uses another radius.
