@@ -928,8 +928,11 @@ OpenFOAM v1912 reactingEulerFoam's algorithm, which differs from
   blended on the faces), the explicit virtual-mass flux from the phases'
   old fluxes and `DUDtf`, and the drag-coupled phase fluxes `phir` after
   the pressure solution; the velocities are reconstructed from the phase
-  fluxes. With faceMomentum, lift, wall lubrication, turbulent dispersion,
-  phase pressure, MRF and fvOptions are refused (not implemented yet).
+  fluxes. Lift and wall lubrication enter as `interpolate(alpha_d)
+  flux(Fi)` face forces (wall-damped lift with `interpolate(limiter)`),
+  turbulent dispersion as `rAUf interpolate(D) snGrad(alpha)|Sf|`. With
+  faceMomentum, phase pressure, MRF and fvOptions are refused (not
+  implemented yet).
 
 Implemented: pure phases (`purePhaseModel`) with `heRhoThermo` and
 `sensibleInternalEnergy` or `sensibleEnthalpy`, laminar (Stokes) phases, constant and isothermal
@@ -973,6 +976,7 @@ laminar bubbleColumn tutorial (1875 cells), linear solvers at 1e-13:
 | bubbleColumnEnthalpy | as bubbleColumnLinear with hRefConst sensible-enthalpy air (dpdt) and eRefConst water | 0.05 | ~7e-9 |
 | steamInjection | thermal phase change: the steamInjection tutorial without its injection source, faceMomentum no, upwind convection, a seeded steam cloud and temperatures around Tsat, 30 steps | 0.03 | ~4e-10 |
 | steamInjectionFace | as steamInjection with faceMomentum yes, as the tutorial ships | 0.03 | ~3e-9 |
+| bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace, bubbleColumnDispersionSwappedFace | those cases with faceMomentum yes | 0.02 | ~2e-9 |
 | bubbleColumnSpecies | the bubbleColumnEvaporating tutorial as a basicTwoPhaseSystem (air/H2O gas, Ranz-Marshall heat transfer), upwind, a seeded vapour fraction and temperatures around 350 K, 4 steps (the flow is chaotic beyond: v1912's own result moves by 2e-6 at step 8 from a 16th-digit change) | 0.01 | ~9e-10 |
 | bubbleColumnEvaporating | the bubbleColumnEvaporating tutorial (saturated H2O, Arden Buck, spherical/Frossling mass transfer) with the same seeding, 12 steps | 0.03 | ~1e-9 |
 

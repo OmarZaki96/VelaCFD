@@ -2313,7 +2313,7 @@ void TwoPhaseEulerSolver::liftCoefficient(const ForceModel& m, int t, int disp, 
 }
 
 void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma,
-                                    fv::volVectorField& F) {
+                                    fv::volVectorField& F, bool fiOnly) {
     const fv::FvContext& ctx = *ctx_;
     const Phase& pd = phases_[static_cast<std::size_t>(disp)];
     const Phase& pc = phases_[static_cast<std::size_t>(cont)];
@@ -2388,8 +2388,8 @@ void TwoPhaseEulerSolver::pairForce(int model, const ForceModel& m, int disp, in
     // F = alpha_d Fi, then the wall damping of a wallDamped lift.
     const VP fi = rd(Fi);
     const VW of = wr(F);
-    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { of(kk, b) = ad(kk, b) * fi(kk, b); });
-    if (model == 3 && m.type == 4 && m.damping != 0) {
+    cellsAndFaces(ctx, VELA_LAMBDA(label kk, bool b) { of(kk, b) = fiOnly ? fi(kk, b) : ad(kk, b) * fi(kk, b); });
+    if (!fiOnly && model == 3 && m.type == 4 && m.damping != 0) {
         ensureWallDistance();
         fv::volScalarField d = calculated(ctx, "d");
         phaseDiameter(disp, d);

@@ -31,6 +31,9 @@
 #   steamInjectionFace      the same with faceMomentum yes (face momentum
 #                           equations, face drag and virtual mass), as the
 #                           tutorial runs
+#   bubbleColumnLiftSwappedFace, bubbleColumnWallDampedFace,
+#   bubbleColumnDispersionSwappedFace
+#                           those cases with faceMomentum yes
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -440,6 +443,25 @@ cases+=("bubbleColumnEvaporating 0.03")
 base[bubbleColumnEvaporating]="$evapFields"
 extra[bubbleColumnEvaporating]="Tf.gasAndLiquid"
 tfile[bubbleColumnEvaporating]=constant/thermophysicalProperties.liquid
+
+# faceMomentum yes variants of the interfacial-force cases (face lift, wall
+# lubrication with the swapped pair orientation, wall-damped lift, face
+# turbulent dispersion).
+for n in bubbleColumnLiftSwapped bubbleColumnWallDamped bubbleColumnDispersionSwapped; do
+    for e in "${cases[@]}"; do
+        read -r name tEnd <<<"$e"
+        [ "$name" = "$n" ] || continue
+        rm -rf "$WORK/${n}Face"
+        cp -r "$WORK/$n" "$WORK/${n}Face"
+        fd -entry PIMPLE/faceMomentum -set yes "$WORK/${n}Face/system/fvSolution"
+        cases+=("${n}Face $tEnd")
+        [ -z "${base[$n]:-}" ] || base[${n}Face]=${base[$n]}
+        [ -z "${extra[$n]:-}" ] || extra[${n}Face]=${extra[$n]}
+        [ -z "${ctrl[$n]:-}" ] || ctrl[${n}Face]=${ctrl[$n]}
+        [ -z "${gate[$n]:-}" ] || gate[${n}Face]=${gate[$n]}
+        [ -z "${tfile[$n]:-}" ] || tfile[${n}Face]=${tfile[$n]}
+    done
+done
 
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"

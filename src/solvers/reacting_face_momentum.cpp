@@ -8,6 +8,7 @@
 // the corrected phase fluxes.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <string>
@@ -63,8 +64,6 @@ void TwoPhaseEulerSolver::refuseFaceMomentum() const {
     if (multiphaseSystem_) no("in reactingMultiphaseEulerFoam cases (reactingTwoPhaseEulerFoam cases only)");
     if (!mrf_->empty()) no("with MRF zones");
     if (!fvOptions_->empty()) no("with fvOptions");
-    if (hasInterfacialForce() || hasTurbulentDispersion())
-        no("with lift, wall lubrication or turbulent dispersion models");
     if (hasPhasePressure()) no("with phase pressure (kinetic theory or phasePressure) models");
 }
 
@@ -146,6 +145,71 @@ void TwoPhaseEulerSolver::faceVirtualMassCoefficient(fv::surfaceScalarField& Vmf
         nb, VELA_LAMBDA(label b) {
             if (fx[b] != 0) o[ni + b] = 0;
         });
+}
+
+bool TwoPhaseEulerSolver::blendedFaceForce(int model, fv::surfaceScalarField& Ff) {
+    // x = Ff_(1 in 2) f1 - Ff_(2 in 1) f2 with interpolated blending, Ff =
+    // interpolate(alpha_d) flux(Fi); then the stored pair's orientation and
+    // zero on the faces where its first phase's flux is fixed.
+    const fv::FvContext& ctx = *ctx_;
+    const label nf = ctx.nFaces(), ni = ctx.nInternalFaces(), nb = ctx.nBoundaryFaces();
+    const std::array<ForceModel, 2>& ms = model == 3 ? lift_ : wallLub_;
+    if (!ms[0].present && !ms[1].present) return false;
+    fv::volScalarField f1 = calculated(ctx, "f1");
+    fv::volScalarField f2 = calculated(ctx, "f2");
+    blending(model, f1, f2);
+    const fv::surfaceScalarField f1f = fv::fvc::interpolate(f1);
+    const fv::surfaceScalarField f2f = fv::fvc::interpolate(f2);
+    scalar* o = Ff.values().data();
+    parallel_for(nf, VELA_LAMBDA(label f) { o[f] = 0; });
+    for (int k = 0; k < 2; ++k) {
+        const ForceModel& m = ms[I(k)];
+        if (!m.present) continue;
+        fv::volVectorField Fi = calculatedV(ctx, "Fi");
+        pairForce(model, m, k, 1 - k, aspectE0_[I(k)], sigma_, Fi, true);
+        const fv::surfaceScalarField fl = fv::fvc::flux(Fi);
+        const fv::surfaceScalarField ad = fv::fvc::interpolate(*phases_[I(k)].alpha);
+        // wallDamped lift: damp(Ff) = interpolate(limiter) Ff.
+        fv::surfaceScalarField lim(ctx, "limiter", scalar(1));
+        const bool damped = model == 3 && m.type == 4 && m.damping != 0;
+        if (damped) {
+            ensureWallDistance();
+            fv::volScalarField d = calculated(ctx, "d");
+            phaseDiameter(k, d);
+            fv::volScalarField l = calculated(ctx, "limiter");
+            const SP dd = rd(d);
+            const SP y = rd(*yWall_);
+            const scalar Cd = m.c4;
+            const int damping = m.damping;
+            const scalar pi = scalar(3.14159265358979323846);
+            const SW ol = wr(l);
+            cellsAndFaces(
+                ctx, VELA_LAMBDA(label kk, bool b) {
+                    const scalar r = minS(y(kk, b) / (Cd * dd(kk, b)), scalar(1));
+                    ol(kk, b) = damping == 1   ? r
+                                : damping == 2 ? scalar(0.5) * (scalar(1) - std::cos(pi * r))
+                                               : std::sin(pi / scalar(2) * r);
+                });
+            lim = fv::fvc::interpolate(l);
+        }
+        const scalar* a = ad.values().data();
+        const scalar* x = fl.values().data();
+        const scalar* li = lim.values().data();
+        const scalar* w = (k == 0 ? f1f : f2f).values().data();
+        if (k == 0)
+            parallel_for(nf, VELA_LAMBDA(label f) { o[f] += (damped ? li[f] * (a[f] * x[f]) : a[f] * x[f]) * w[f]; });
+        else
+            parallel_for(nf, VELA_LAMBDA(label f) { o[f] -= (damped ? li[f] * (a[f] * x[f]) : a[f] * x[f]) * w[f]; });
+    }
+    const std::size_t wi = model == 3 ? 0 : 1;
+    if (forceSign_[wi] < 0) parallel_for(nf, VELA_LAMBDA(label f) { o[f] = -o[f]; });
+    const scalar* fx = phases_[I(forceFixedPhase_[wi])].phiFixed.data();
+    if (nb > 0)
+        parallel_for(
+            nb, VELA_LAMBDA(label b) {
+                if (fx[b] != 0) o[ni + b] = 0;
+            });
+    return true;
 }
 
 const Array<scalar>& TwoPhaseEulerSolver::faceDUDt(int i) {
@@ -299,6 +363,47 @@ void TwoPhaseEulerSolver::correctPressureFace(bool finalIter) {
             parallel_for(
                 nf, VELA_LAMBDA(label f) {
                     o[f] = v.active(f) != 0 ? ((-r[f]) * vm[f]) * (p0[f] / dt + d[f]) : scalar(0);
+                });
+        }
+    }
+
+    // + rAUf_1 Ff on phase 1, - rAUf_2 Ff on phase 2, for lift then wall
+    // lubrication (Ff with v1912's pair-orientation sign, as the cell force
+    // of the pU corrector takes it).
+    for (const int model : {3, 4}) {
+        fv::surfaceScalarField Ff(ctx, "Ff", scalar(0));
+        if (!blendedFaceForce(model, Ff)) continue;
+        const int s1 = 0;
+        for (int i = 0; i < 2; ++i) {
+            scalar* o = phiFf[I(i)].values().data();
+            const scalar* r = rAUf[I(i)]->values().data();
+            const scalar* x = Ff.values().data();
+            if (i == s1)
+                parallel_for(nf, VELA_LAMBDA(label f) { o[f] += v.active(f) != 0 ? r[f] * x[f] : scalar(0); });
+            else
+                parallel_for(nf, VELA_LAMBDA(label f) { o[f] += v.active(f) != 0 ? (-r[f]) * x[f] : scalar(0); });
+        }
+    }
+    // Turbulent dispersion: + rAUf_1 interpolate(D) snGrad(alpha_1)|Sf| on
+    // the stored pair's first phase, - rAUf_2 interpolate(D) snGrad(alpha_1)
+    // |Sf| on the other.
+    if (hasTurbulentDispersion()) {
+        fv::volScalarField D = calculated(ctx, "D");
+        turbulentDispersion(D);
+        const fv::surfaceScalarField Df = fv::fvc::interpolate(D);
+        const int s1 = tdStoredSecond_ ? 1 : 0;
+        const fv::volScalarField& a1 = *phases_[I(s1)].alpha;
+        const fv::surfaceScalarField sn =
+            fv::fvc::snGrad(a1, schemes_.snGrad("snGrad(" + a1.name() + ")"), schemes_.grad("grad(" + a1.name() + ")"));
+        for (int i = 0; i < 2; ++i) {
+            scalar* o = phiFf[I(i)].values().data();
+            const scalar* r = rAUf[I(i)]->values().data();
+            const scalar* d = Df.values().data();
+            const scalar* g = sn.values().data();
+            const scalar sgn = i == s1 ? scalar(1) : scalar(-1);
+            parallel_for(
+                nf, VELA_LAMBDA(label f) {
+                    if (v.active(f) != 0) o[f] += sgn * ((r[f] * d[f]) * (g[f] * v.m.magSf[f]));
                 });
         }
     }

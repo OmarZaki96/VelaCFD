@@ -166,7 +166,13 @@ public:
     // cont: alpha_d Fi (lift, model 3) or the wall lubrication (model 4),
     // wall-damped where the lift model asks for it, with the wall values
     // of Fi taken from the wall cells in reacting cases (zeroGradWalls).
-    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma, fv::volVectorField& F);
+    // fiOnly: Fi, without the alpha_d factor and the wall damping.
+    void pairForce(int model, const ForceModel& m, int disp, int cont, scalar E0, scalar sigma, fv::volVectorField& F,
+                   bool fiOnly = false);
+    // faceMomentum: the blended face force Ff of lift (3) or wall
+    // lubrication (4) on the stored pair's first phase, interpolate(alpha_d)
+    // flux(Fi) per model; false if neither direction has a model.
+    bool blendedFaceForce(int model, fv::surfaceScalarField& Ff);
     // The lift coefficient of lift model type t (not wallDamped).
     void liftCoefficient(const ForceModel& m, int t, int disp, int cont, scalar E0, scalar sigma,
                          fv::volScalarField& Cl);
