@@ -34,6 +34,7 @@
 #                        (not implemented) is a fixed 300 K
 #   hotRoomCompressibleOuter  the same with 2 outer correctors and
 #                        relaxation
+#   hotRoomBuoyantKEpsilon  hotRoomCompressible with buoyantKEpsilon
 #   hotRoomCompressibleRefined  hotRoomCompressible with the cells around
 #                        the heater refined (non-orthogonal faces, corrected
 #                        schemes): stale fixedFluxPressure values
@@ -236,6 +237,15 @@ cases+=("hotRoomCompressibleOuter 20")
 app[hotRoomCompressibleOuter]=buoyantPimpleFoam
 fieldList[hotRoomCompressibleOuter]=${fieldList[hotRoomCompressible]}
 
+# buoyantKEpsilon (compressible library): the same hotRoom with the buoyancy
+# sources of k and epsilon from g & grad(rho).
+c="$WORK/hotRoomBuoyantKEpsilon"
+cp -r "$WORK/hotRoomCompressible" "$c"
+fd -entry RAS/RASModel -set buoyantKEpsilon "$c/constant/turbulenceProperties"
+cases+=("hotRoomBuoyantKEpsilon 20")
+app[hotRoomBuoyantKEpsilon]=buoyantPimpleFoam
+fieldList[hotRoomBuoyantKEpsilon]=${fieldList[hotRoomCompressible]}
+
 # Before Vela kept the stale values, this case differed by 6e-3 in U.
 c="$WORK/hotRoomCompressibleRefined"
 refinedCase buoyantPimpleFoam/hotRoom "$c" 20 5 "10 5 10"
@@ -411,7 +421,7 @@ regionFields[circuitBoardCooling]="baffle3DRegion T"
 sourceControl[circuitBoardCooling]=baffle3DRegion/Q
 tol[circuitBoardCooling]=1e-6
 
-for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRadiationRoom radiationRoom \
+for n in buoyantCavity hotRoomCompressible hotRoomCompressibleOuter hotRoomCompressibleRefined hotRoomBuoyantKEpsilon hotRadiationRoom radiationRoom \
     hotRadiationRoomFvDOM radiationRoomFvDOM thermocoupleFvDOM thermocouple2DFvDOM; do
     tol[$n]=1e-6
     perturb[$n]="$HERE/../compressible/perturb_mu.py"
