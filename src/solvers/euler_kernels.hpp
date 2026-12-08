@@ -160,9 +160,10 @@ void assignBoundaryLike(const fv::VolField<T>& f, T* out, const Array<T>& newB) 
             // calculated patches) derive from fixedValue: they ignore it too.
             if (kind == K::calculated && isFixedWallFunction(pf.type())) continue;
             if (kind == K::inletOutlet || kind == K::outletInlet) {
-                const scalar* w = mp->valueFraction().data();
-                const T* rv = mp->refValue().data();
-                parallel_for(n, VELA_LAMBDA(label k) { out[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * nb[b0 + k]; });
+                // OpenFOAM's inletOutlet assignment: valueFraction refValue +
+                // (1 - valueFraction) value, the valueFraction being the
+                // constructor's 0 until a flux has updated it.
+                mp->assign(nb, out);
                 continue;
             }
             parallel_for(n, VELA_LAMBDA(label k) { out[b0 + k] = nb[b0 + k]; });

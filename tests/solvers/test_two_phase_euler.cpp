@@ -324,12 +324,33 @@ void testReactingRefusesPhaseTransfer() {
     CHECK(refused);
 }
 
+void testThermalPhaseChangeRefusesSaturationModel() {
+    TempDir d("euler7");
+    writeBox(d.str(), "1027", "SchillerNaumann");
+    makeReacting(d.str());
+    const std::string f = d.str() + "/constant/phaseProperties";
+    std::string s = readText(f);
+    replaceOnce(s, "type basicTwoPhaseSystem;",
+                "type thermalPhaseChangeTwoPhaseSystem;\nphaseChange on;\n"
+                "saturationModel { type polynomial; C<8> (0 0 0 0 0 0 0 0); }");
+    writeText(f, s);
+    std::ostringstream log;
+    bool refused = false;
+    try {
+        solvers::TwoPhaseEulerSolver s2(d.str(), log);
+    } catch (const io::UnsupportedError& e) {
+        refused = std::string(e.what()).find("saturation model polynomial") != std::string::npos;
+    }
+    CHECK(refused);
+}
+
 }  // namespace
 
 static void run() {
     testDamBreak(false);
     testDamBreak(true);
     testReactingRefusesPhaseTransfer();
+    testThermalPhaseChangeRefusesSaturationModel();
     testRefusesUnknownDrag();
     testRefusesUnknownLift();
 }

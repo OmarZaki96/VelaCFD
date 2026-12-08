@@ -18,6 +18,16 @@
 #                           amplifies round-off quickly (OpenFOAM's own result
 #                           moves by 2e-3 at 0.05 s when the water density
 #                           changes by one unit in the last place)
+#   bubbleColumnEnthalpy    as bubbleColumnLinear with sensible enthalpy
+#                           (hRefConst, dpdt) for air and eRefConst water,
+#                           0.05 s
+#   steamInjection          thermal phase change (thermalPhaseChangeTwo-
+#                           PhaseSystem, two-resistance heat transfer to the
+#                           saturation temperature, interfacial mass
+#                           transfer) on the steamInjection tutorial without
+#                           its injection source and with faceMomentum no,
+#                           from a seeded steam cloud in water around the
+#                           saturation temperature, 30 steps
 # The tutorial writes nothing before 1 s, so each case sets its own write
 # interval. The linear solvers are converged to 1e-13.
 #
@@ -104,7 +114,7 @@ linearEnergy() {
 
 # --- cases -------------------------------------------------------------------
 cases=()
-declare -A gate extra
+declare -A gate extra base ctrl
 
 columnCase "$WORK/bubbleColumn" 0.1 0.025
 cases+=("bubbleColumn 0.1")
@@ -264,6 +274,73 @@ grep -q "^    (water and air)$" "$(pp "$c")" || { echo "$c: pair name edit faile
 cases+=("bubbleColumnDispersionSwapped 0.02")
 extra[bubbleColumnDispersionSwapped]="${extra[bubbleColumnRAS]}"
 
+c="$WORK/bubbleColumnEnthalpy"
+columnCase "$c" 0.05 0.025
+linearEnergy "$c"
+fd -entry 'solvers/"e.*"' -remove "$c/system/fvSolution"
+fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+fd -entry thermoType/thermo -set hRefConst "$c/constant/thermophysicalProperties.air"
+fd -entry thermoType/energy -set sensibleEnthalpy "$c/constant/thermophysicalProperties.air"
+fd -entry mixture/thermodynamics/Tref -set 300 "$c/constant/thermophysicalProperties.air"
+fd -entry mixture/thermodynamics/Href -set 1000 "$c/constant/thermophysicalProperties.air"
+fd -entry thermoType/thermo -set eRefConst "$c/constant/thermophysicalProperties.water"
+fd -entry mixture/thermodynamics/Tref -set 300 "$c/constant/thermophysicalProperties.water"
+fd -entry mixture/thermodynamics/Eref -set 5000 "$c/constant/thermophysicalProperties.water"
+cases+=("bubbleColumnEnthalpy 0.05")
+
+# Thermal phase change: the steamInjection tutorial without the injection
+# (fvOptions) and the time-step table, with faceMomentum no, fixed deltaT
+# 1e-3, upwind convection (limitedLinear switches on round-off in the
+# uniform regions), a Gaussian steam cloud (alpha.steam 0.01 to 0.21) and
+# smooth temperature variations around Tsat, so both evaporation and
+# condensation occur.
+c="$WORK/steamInjection"
+rm -rf "$c"
+cp -r "$TUT/multiphase/$APP/laminar/steamInjection" "$c"
+chmod -R u+w "$c"
+rm -rf "$c"/log.* "$c/constant/fvOptions" "$c/system/deltaTvalues"
+(cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$c: blockMesh failed"; exit 1; }
+fd -entry functions -remove "$c/system/controlDict"
+fd -entry adjustTimeStep -set no "$c/system/controlDict"
+fd -entry deltaT -set 1e-3 "$c/system/controlDict"
+fd -entry endTime -set 0.03 "$c/system/controlDict"
+fd -entry writeControl -set timeStep "$c/system/controlDict"
+fd -entry writeInterval -set 10 "$c/system/controlDict"
+fd -entry writePrecision -set 17 "$c/system/controlDict"
+fd -entry timePrecision -set 8 "$c/system/controlDict"
+fd -entry writeCompression -set off "$c/system/controlDict"
+fd -entry PIMPLE/faceMomentum -set no "$c/system/fvSolution"
+fd -entry solvers/p_rgh -set "$tightPCG" "$c/system/fvSolution"
+fd -entry solvers/p_rghFinal -set "$tightPCG" "$c/system/fvSolution"
+fd -entry 'solvers/"U.*"' -set "$tight" "$c/system/fvSolution"
+fd -entry 'solvers/"(e|h).*"' -set "$tight" "$c/system/fvSolution"
+sed -i 's/Gauss limitedLinearV 1;/Gauss upwind;/; s/Gauss limitedLinear 1;/Gauss upwind;/' "$c/system/fvSchemes"
+python3 - "$c" <<'EOP'
+import math, re, sys
+c = sys.argv[1]
+nx, ny = 25, 75  # blockMeshDict: 0.15 x 1 m, (25 75 1) cells
+cs = [((i + 0.5) * 0.15 / nx, (j + 0.5) / ny) for j in range(ny) for i in range(nx)]
+def setf(name, vals):
+    f = c + "/0/" + name
+    s = open(f).read()
+    u = re.search(r"internalField\s+(uniform\s+[^;]+);", s).group(1)
+    head, sep, tail = s.partition("boundaryField")
+    s = head + sep + tail.replace("$internalField", u)
+    body = "nonuniform List<scalar>\n%d\n(\n%s\n)" % (len(vals), "\n".join("%.17g" % v for v in vals))
+    t = re.sub(r"internalField\s+uniform\s+[^;]+;", lambda m: "internalField   " + body + ";", s, count=1)
+    assert t != s, name
+    open(f, "w").write(t)
+a = [0.01 + 0.2 * math.exp(-((x - 0.075) ** 2 + (y - 0.3) ** 2) / 0.01) for x, y in cs]
+setf("alpha.steam", a)
+setf("alpha.water", [1 - v for v in a])
+setf("T.water", [371.5 + 3 * math.sin(9 * y + 20 * x) for x, y in cs])
+setf("T.steam", [372.76 + 1.5 * math.cos(7 * y - 10 * x) for x, y in cs])
+EOP
+cases+=("steamInjection 0.03")
+base[steamInjection]="alpha.steam p_rgh p U.steam U.water T.steam T.water phi.steam phi.water"
+extra[steamInjection]="iDmdt.steamAndWater Tf.steamAndWater"
+ctrl[steamInjection]='s/^\( *rho0  *\)959;/\1960;/'
+
 # --- run and compare -----------------------------------------------------------
 baseFields="alpha.air p_rgh p U.air U.water T.air T.water phi.air phi.water"
 waterUp='s/^\( *rho0  *\)1027;/\11028;/'
@@ -276,7 +353,7 @@ for entry in "${cases[@]}"; do
     read -r name tEnd <<<"$entry"
     if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then continue; fi
     g=${gate[$name]:-1e-7}
-    fields="$baseFields ${extra[$name]:-}"
+    fields="${base[$name]:-$baseFields} ${extra[$name]:-}"
     opt=""
     if [[ $g == --l2:* ]]; then opt=--l2; g=${g#--l2:}; fi
     c="$WORK/$name"
@@ -311,8 +388,8 @@ for entry in "${cases[@]}"; do
     else
         echo "  time steps: DIFFER"; diff <(echo "$a") <(echo "$b") | head || true; fail=1
     fi
-    # Must-fail control: water density x 1.001.
-    sed -i "$waterUp" "${v}_control/$water"
+    # Must-fail control: water density x 1.001 (steamInjection: 959 -> 960).
+    sed -i "${ctrl[$name]:-$waterUp}" "${v}_control/$water"
     if cmp -s "${v}_control/$water" "$c/$water"; then
         echo "  must-fail control: the perturbation did not apply"; fail=1; continue
     fi
