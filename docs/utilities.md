@@ -8,7 +8,8 @@ against OpenFOAM v1912 by `tests/utilities/openfoam_validation.sh`.
 | Utility | OpenFOAM | Status |
 |---|---|---|
 | `vela setFields` | setFields | done |
-| decomposePar / reconstructPar, checkMesh, foamToVTK, topoSet / createPatch, blockMesh | | planned |
+| `vela decomposePar`, `vela reconstructPar` | decomposePar, reconstructPar | done (methods simple, hierarchical, manual) |
+| mapFields, checkMesh, foamToVTK, topoSet / createPatch, blockMesh | | planned |
 
 ## setFields
 
@@ -117,3 +118,49 @@ set (internal values, which patches have a value, patch values; 1e-12):
 - `sources`: each source above on a two-block cube whose cell centres lie
   exactly on the box, sphere and cylinder boundaries;
 - a must-fail control (the damBreak region value changed by 0.1%).
+
+## decomposePar and reconstructPar
+
+```
+vela decomposePar [-case <dir>] [-decomposeParDict <file>] [-force]
+                  [-time <ranges>] [-latestTime] [-noZero] [-noSets] [-cellDist]
+vela reconstructPar [-case <dir>] [-time <ranges>] [-latestTime] [-noZero]
+                    [-withZero] [-newTimes] [-fields '(U p)']
+```
+
+`vela decomposePar` reads `system/decomposeParDict` and writes
+`processor<N>/` the way OpenFOAM v1912 does, file for file: the processor
+mesh (`constant/polyMesh` with `procBoundary<a>to<b>` patches and
+`procBoundary<a>to<b>through<cyclic>` processorCyclic patches where a
+cyclic is split), the four `*ProcAddressing` files, zones, cell/face/point
+sets, the fields of the selected times (by default the start time only, as
+OpenFOAM) and their `uniform/` directories. `vela` runs these cases with
+`mpirun -np N vela -parallel`, and OpenFOAM can run them too.
+
+Methods: `simple` and `hierarchical` (`n`, `delta`, `order`) and `manual`
+(`dataFile`, e.g. the `constant/cellDecomposition` that `-cellDist`
+writes). scotch, metis, kahip, ptscotch, multiLevel and structured stop
+with an `unsupported` error; use hierarchical, or decompose with OpenFOAM
+and run the result with Vela. `constraints`, `preservePatches` and the
+other constraint entries are refused too.
+
+The geometric methods give the same cell distribution as OpenFOAM on
+meshes where cell centres either differ clearly or tie in a structured
+grid (blockMesh meshes, pitzDaily, channel395). On a uniform cube, where
+cell centres tie in all three directions, a few cells next to a split plane
+can go to the neighbouring processor; both distributions are valid.
+
+`vela reconstructPar` joins the processor fields of every time except 0
+(`-withZero` includes it) back into the case. It reconstructs fields only;
+meshes must not have changed (no `reconstructParMesh`).
+
+### Validation
+
+The `decompose` section of `tests/utilities/openfoam_validation.sh`
+compares every file both tools write (`tests/utilities/compare_trees.py`,
+numbers to 1e-10): cavity solved to t = 0.01 (phi, `uniform/`, sets,
+`-cellDist`), pitzDaily (hierarchical), channel395 (cyclic patches split
+into processorCyclic, zones; simple and hierarchical 2x2x2) and a sheared,
+graded 3D box with six simple and hierarchical splits up to 24
+processors; reconstructPar default, `-withZero` and `-latestTime -fields`;
+a must-fail control (a different split) and the refusal of scotch.

@@ -1,3 +1,0 @@
-- `XiDyMFoam`: premixed b-Xi combustion on moving meshes (motion solvers and solid-body motion), matching OpenFOAM v1912's mesh update, `correctPhi`, `rhoUf` and `dpdt` handling; ignition cells follow the moving mesh.
-- XiFoam and XiDyMFoam accept the LES model `kEqn` (epsilon from `Ce k^1.5/delta`, as v1912); the XiDyMFoam tutorial annularCombustorTurbine runs and matches v1912.
-- `cylindricalInletVelocity` (axial, radial and swirl velocity as Function1s of time).

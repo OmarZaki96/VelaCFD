@@ -14,6 +14,7 @@
 #include "vela/io/case.hpp"
 #include "vela/models/momentum_transport.hpp"
 #include "vela/solvers/basic.hpp"
+#include "vela/solvers/boundary.hpp"
 #include "vela/solvers/boussinesq.hpp"
 #include "vela/solvers/buoyant.hpp"
 #include "vela/solvers/chem.hpp"
@@ -31,9 +32,11 @@
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
 #include "vela/solvers/solid_displacement.hpp"
+#include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
 #include "vela/solvers/two_phase_euler.hpp"
 #include "vela/solvers/xi.hpp"
+#include "vela/utilities/decompose_par.hpp"
 #include "vela/utilities/set_fields.hpp"
 
 namespace {
@@ -70,7 +73,9 @@ enum class Kind {
     inter,
     rhoCentral,
     sonic,
+    sonicLiquid,
     rhoPorousSimple,
+    rhoPimpleAdiabatic,
     boussinesqSimple,
     boussinesqPimple,
     buoyantSimple,
@@ -81,6 +86,7 @@ enum class Kind {
     solidDisplacement,
     solidEquilibriumDisplacement,
     potential,
+    boundary,
     laplacian,
     financial
 };
@@ -113,6 +119,7 @@ const std::vector<Application> applications = {
     {"potentialFoam", Kind::potential,
      "potential flow (initial U and phi; -writep, -writephi, -writePhi, -initialiseUBCs, -withFunctionObjects, "
      "-pName)"},
+    {"boundaryFoam", Kind::boundary, "steady 1D fully developed flow between parallel walls (RAS, mean velocity Ubar)"},
     {"laplacianFoam", Kind::laplacian, "diffusion (Laplace equation) of a scalar T"},
     {"financialFoam", Kind::financial, "Black-Scholes equation for the value V of a commodity"},
     {"rhoSimpleFoam", Kind::rhoSimple, "steady compressible, SIMPLE/SIMPLEC (laminar, RAS, LES)"},
@@ -147,7 +154,11 @@ const std::vector<Application> applications = {
      "two compressible non-isothermal immiscible fluids, VOF with MULES (laminar, RAS, LES)"},
     {"rhoPorousSimpleFoam", Kind::rhoPorousSimple,
      "steady compressible, SIMPLE, with porosity zones (pressure-explicit and implicit; laminar, RAS, LES)"},
+    {"rhoPimpleAdiabaticFoam", Kind::rhoPimpleAdiabatic,
+     "transient weakly compressible flow for low Mach number aeroacoustics, isentropic, PIMPLE"},
     {"sonicFoam", Kind::sonic, "transient trans-sonic/supersonic compressible gas, PIMPLE (laminar, RAS, LES)"},
+    {"sonicLiquidFoam", Kind::sonicLiquid,
+     "transient trans-sonic/supersonic compressible liquid, constant compressibility, PIMPLE (laminar)"},
     {"rhoCentralFoam", Kind::rhoCentral, "transient compressible, density-based central schemes (laminar, RAS, LES)"},
     {"buoyantBoussinesqSimpleFoam", Kind::boussinesqSimple,
      "steady buoyant incompressible (Boussinesq), SIMPLE, with temperature (laminar, RAS, LES)"},
@@ -177,7 +188,9 @@ void printHelp() {
               << apps::commonUsage()
               << "  -solver <name>   run as this OpenFOAM application instead of controlDict's\n\n"
               << "Utilities (vela <utility> -help for their options):\n"
-              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n\n";
+              << "  setFields        set field values in cell and face regions (system/setFieldsDict)\n"
+              << "  decomposePar     split a case into processor directories (system/decomposeParDict)\n"
+              << "  reconstructPar   join processor directories back into the case\n\n";
     std::vector<std::string> apps;
     for (const auto& a : applications) apps.push_back(std::string(a.name) + ": " + a.note);
     printList("Applications", apps);
@@ -212,6 +225,10 @@ std::string applicationOf(const std::string& caseDir) {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "setFields")
         return utilities::runSetFields(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "decomposePar")
+        return utilities::runDecomposePar(std::vector<std::string>(argv + 2, argv + argc));
+    if (argc > 1 && std::string(argv[1]) == "reconstructPar")
+        return utilities::runReconstructPar(std::vector<std::string>(argv + 2, argv + argc));
     apps::Options o;
     if (!apps::parseOptions(argc, argv, "vela", true, o)) return 1;
     if (o.version) {
@@ -306,6 +323,10 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::RhoPorousSimpleSolver>(o, label.c_str());
             case Kind::sonic:
                 return apps::runSolver<solvers::SonicSolver>(o, label.c_str());
+            case Kind::sonicLiquid:
+                return apps::runSolver<solvers::SonicLiquidSolver>(o, label.c_str());
+            case Kind::rhoPimpleAdiabatic:
+                return apps::runSolver<solvers::RhoPimpleAdiabaticSolver>(o, label.c_str());
             case Kind::rhoCentral:
                 return apps::runSolver<solvers::RhoCentralSolver>(o, label.c_str());
             case Kind::chtSimple:
@@ -314,6 +335,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::ChtMultiRegionPimpleSolver>(o, label.c_str());
             case Kind::scalarTransport:
                 return apps::runSolver<solvers::ScalarTransportSolver>(o, label.c_str());
+            case Kind::boundary:
+                return apps::runSolver<solvers::BoundarySolver>(o, label.c_str());
             case Kind::laplacian:
                 return apps::runSolver<solvers::LaplacianSolver>(o, label.c_str());
             case Kind::financial:

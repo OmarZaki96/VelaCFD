@@ -95,8 +95,8 @@ public:
     // (rhoPimpleFoam).
     // premixed: XiFoam (heheuPsiThermo, which the others refuse).
     CompressibleSolver(const std::string& caseDir, std::ostream& log, const std::string& algorithm,
-                       bool buoyant = false, const std::string& region = "", bool rhoIO = true,
-                       bool movingMesh = false, bool premixed = false);
+                       bool buoyant = false, const std::string& region = "", bool rhoIO = true, bool movingMesh = false,
+                       bool premixed = false);
     ~CompressibleSolver() override;
 
     thermo::FluidThermo& thermo() { return *thermo_; }
@@ -202,7 +202,8 @@ public:
     void writeFieldsRho();
     // The radiation model (null without one).
     const Radiation* radiationModel() const { return radiation_.get(); }
-    // Further fields written at output times (reactingFoam: Qdot).
+    // Further fields written at output times (reactingFoam: Qdot;
+    // rhoPimpleAdiabaticFoam: phiByRho).
     virtual void addWriteData(std::vector<io::FieldData>& /*data*/) const {}
 
     // ---- moving mesh (rhoPimpleFoam with a dynamicMeshDict) ----
@@ -368,6 +369,50 @@ private:
     // (OpenFOAM's psi.oldTime(): in the first step that is psi after the
     // first energy equation).
     TimeLevels<scalar> psi0_;
+};
+
+// rhoPimpleAdiabaticFoam: transient PIMPLE for weakly compressible, low Mach
+// number aeroacoustics. The energy is algebraic (isentropic): T = T0
+// (p/p0)^((gamma - 1)/gamma) with T0, p0 from the equation of state
+// dictionary, psi = 1/((Cp - Cv) T), and the pressure equation
+// ddt(psi, p) + div(phiHbyA) - laplacian(rhorAUf, p) = 0 uses a Rhie-Chow
+// face velocity from interpolated rho, U and grad(p) (rhorAUf =
+// interpolate(rho)/interpolate(A)) with the ddtCorr of the volumetric flux
+// phiByRho = phi/interpolate(rho), which is also written.
+class RhoPimpleAdiabaticSolver : public CompressibleSolver {
+public:
+    RhoPimpleAdiabaticSolver(const std::string& caseDir, std::ostream& log);
+    int run() override;
+    void step();
+    // pEqn.H and EEqn.H of rhoPimpleAdiabaticFoam (public for nvcc device
+    // lambdas).
+    void correctPressureAdiabatic(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o);
+    void solveAdiabaticEnergy(bool finalIter);
+    // Start-up phi = (interpolate(rho)*interpolate(U)) & Sf and phiByRho =
+    // phi/interpolate(rho), each unless read (the constructor's).
+    void initAdiabaticFluxes();
+    // fvc::ddtCorr(U, phiByRho), added to phiHbyA multiplied by rhorAUf*rhof.
+    void addDdtCorrPhiByRho(const fv::surfaceScalarField& rhorAUf, const fv::surfaceScalarField& rhof,
+                            fv::surfaceScalarField& phiHbyA);
+    // psi = 1/((Cp - Cv) T) from Cp and Cv on cells and boundary faces.
+    void updatePsi(const Array<scalar>& CpC, const Array<scalar>& CpB, const Array<scalar>& CvC,
+                   const Array<scalar>& CvB);
+    // Cp and Cv on cells and boundary faces at the current p and T.
+    void heatCapacities(Array<scalar>& CpC, Array<scalar>& CpB, Array<scalar>& CvC, Array<scalar>& CvB) const;
+
+protected:
+    void addWriteData(std::vector<io::FieldData>& data) const override;
+
+private:
+    scalar T0_ = 0, p0Eos_ = 0;
+    std::unique_ptr<fv::volScalarField> psiA_;
+    Array<scalar> psiA0_, psiA00_;  // old levels (both set at the start)
+    std::unique_ptr<fv::surfaceScalarField> phiByRho_;
+    Array<scalar> pbr0_, pbr00_;  // old levels of phiByRho
+    bool hasPbr0_ = false, hasPbr00_ = false;
+    // Previous iterates of U and phiByRho (fvc::alphaCorr).
+    Array<Vec3> UPrevC_, UPrevB_;
+    Array<scalar> pbrPrev_;
 };
 
 }  // namespace vela::solvers

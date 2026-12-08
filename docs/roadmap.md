@@ -106,7 +106,7 @@ chtMultiRegionSimpleFoam, chtMultiRegionFoam, interFoam,
 compressibleInterFoam, interPhaseChangeFoam,
 interCondensatingEvaporatingFoam, multiphaseInterFoam, driftFluxFoam,
 twoLiquidMixingFoam, twoPhaseEulerFoam, multiphaseEulerFoam,
-reactingTwoPhaseEulerFoam, reactingFoam, rhoReactingFoam and XiFoam.
+reactingTwoPhaseEulerFoam, reactingFoam, rhoReactingFoam, XiFoam and XiDyMFoam.
 
 Still to do, roughly in the order they are planned:
 
@@ -116,7 +116,7 @@ Still to do, roughly in the order they are planned:
 | Lagrangian particles | icoUncoupledKinematicParcelFoam, uncoupledKinematicParcelFoam, DPMFoam, MPPICFoam, reactingParcelFoam, simpleReactingParcelFoam, sprayFoam, coalChemistryFoam, simpleCoalParcelFoam | in progress |
 | Multiphase | interIsoFoam, potentialFreeSurfaceFoam, cavitatingFoam, compressibleMultiphaseInterFoam, icoReactingMultiphaseInterFoam, overInterDyMFoam, reactingMultiphaseEulerFoam | planned |
 | Compressible | rhoPimpleAdiabaticFoam, sonicLiquidFoam, overRhoPimpleDyMFoam, moving-mesh rhoCentralFoam and sonicFoam | planned |
-| Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam, XiDyMFoam | planned |
+| Combustion | rhoReactingBuoyantFoam, fireFoam, chemFoam, PDRFoam, coldEngineFoam, XiEngineFoam | planned |
 | Heat transfer | thermoFoam, overBuoyantPimpleDyMFoam | planned |
 | Electromagnetics | electrostaticFoam, magneticFoam, mhdFoam | planned |
 | Discrete methods | dsmcFoam, mdFoam, mdEquilibrationFoam | planned |
@@ -125,6 +125,21 @@ Still to do, roughly in the order they are planned:
 Beyond the solvers themselves, full coverage also means the remaining
 boundary conditions, function objects and fvOptions of each family, and the
 case-setup utilities that cases commonly call (`setFields` is done).
+
+- `rhoCentralFoam` cases (Kurganov-Tadmor central schemes): inviscid,
+  laminar and turbulent (RAS, LES), wedge meshes, the `waveTransmissive`,
+  `advective` and `totalTemperature` patches, JANAF thermodynamics, local
+  time stepping and the rarefied-gas walls (`maxwellSlipU`,
+  `smoluchowskiJumpT`) done; the biconic25-55Run35 tutorial runs but still
+  differs by about 6e-8 per step next to the axis of its warped wedge.
+- `sonicFoam` cases with the `supersonicFreestream` condition: done,
+  validated on the shockTube, forwardStep and prism tutorials.
+- `rhoPorousSimpleFoam` cases, pressure-explicit and pressure-implicit
+  porosity: done, validated on the angledDuct tutorials.
+- `rhoPimpleAdiabaticFoam` cases (isentropic aeroacoustics): done,
+  validated on the rutlandVortex2D tutorial.
+- `sonicLiquidFoam` cases (compressible liquid): done, validated on the
+  decompressionTank tutorial.
 
 ## Release cadence
 

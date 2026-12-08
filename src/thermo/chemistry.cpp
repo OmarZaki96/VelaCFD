@@ -3,6 +3,7 @@
 
 #include "vela/thermo/chemistry.hpp"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -1210,10 +1211,16 @@ void Chemistry::solveImpl(scalar deltaTUniform, const scalar* deltaTCells) {
                       s.minScale,
                       s.maxScale};
 
-    // Work arrays for a chunk of cells (at most about 256 MB).
+    // Work arrays for a chunk of cells: at most 256 MB, or on a GPU an
+    // eighth of its memory up to 4 GB. A large mechanism needs tens of kB
+    // per cell (GRI-Mech: 56 kB), and every chunk is one launch with a
+    // thread per cell, so 256 MB (under 5000 cells) would leave most of a
+    // large GPU idle.
     label nScalar = 0, nInt = 0;
     workSizes(s, n, nScalar, nInt);
-    const label budget = static_cast<label>((std::size_t(256) << 20) / (sizeof(scalar) * std::size_t(nScalar)));
+    const std::size_t budgetBytes =
+        std::max(std::size_t(256) << 20, std::min(mem::deviceMemoryBytes() / 8, std::size_t(4) << 30));
+    const label budget = static_cast<label>(budgetBytes / (sizeof(scalar) * std::size_t(nScalar)));
     const label chunk = std::max<label>(1, std::min<label>(nc, budget));
     if (work_.size() != chunk * nScalar) work_ = Array<scalar>(chunk * nScalar);
     if (iwork_.size() != chunk * nInt) iwork_ = Array<int>(chunk * nInt);

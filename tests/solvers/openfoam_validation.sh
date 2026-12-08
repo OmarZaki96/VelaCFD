@@ -755,6 +755,24 @@ fd -entry porosity1/coordinateSystem/e2 -set "(0 1 0)" "$cpa/constant/porosityPr
 fd -entry porosity1/f -set "(20 10 5)" "$cpa/constant/porosityProperties"
 cases+=("angledDuctPorousImplicitAligned porousSimpleFoam vela 10 U p phi k epsilon nut")
 
+# boundaryFoam tutorials (1D channel between two walls, cyclic in the flow
+# direction, mean velocity Ubar): kEpsilon with wall functions and the
+# low-Reynolds LaunderSharmaKE, 400 steps. k and epsilon run a fixed 100
+# sweeps per solve (tolerance 1e-30): Vela normalises the epsilon residual
+# differently on the wall-function cells (the solution agrees to 1e-14 once
+# converged), so a residual tolerance would stop the two codes at different
+# points. R and the raw graphs are compared too (below).
+for bft in boundaryWallFunctions boundaryLaunderSharma; do
+    cb="$WORK/$bft"
+    newCase "$TUT/incompressible/boundaryFoam/$bft" "$cb"
+    rm -f "$cb"/0/*.xy "$cb"/constant/*.xy
+    tight "$cb" U
+    fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/tolerance' -set 1e-30 "$cb/system/fvSolution"
+    fd -entry 'solvers/"(k|epsilon|R|nuTilda)"/maxIter' -set 100 "$cb/system/fvSolution"
+    fd -entry endTime -set 400 "$cb/system/controlDict"
+    cases+=("$bft boundaryFoam vela 400 U k epsilon nut R")
+done
+
 # laplacianFoam flange tutorial (ANSYS tetrahedral mesh, 2 non-orthogonal
 # correctors), 20 steps; DT from transportProperties. The write-time fields
 # gradTx, gradTy, gradTz and flux are compared too.
@@ -1967,6 +1985,26 @@ boundary
 );
 EOF
 potentialGate potentialBackwardStep "$potentialStep" "-writePhi -writephi -writep" p U Phi phi
+
+# boundaryFoam graphs: the same cells and values (to the comparison
+# tolerance) as OpenFOAM's raw makeGraph files.
+for bft in boundaryWallFunctions boundaryLaunderSharma; do
+    [ -d "$WORK/${bft}_vela/graphs" ] || continue
+    for g in 0/nu 400/Uf 400/k 400/epsilon 400/Rff 400/Rww 400/Rfw 400/u 400/v 400/w 400/uv 400/gammaDot; do
+        python3 - "$WORK/$bft/graphs/$g.xy" "$WORK/${bft}_vela/graphs/$g.xy" <<'EOF2' || fail=1
+import sys
+a = [list(map(float, l.split())) for l in open(sys.argv[1])]
+b = [list(map(float, l.split())) for l in open(sys.argv[2])]
+assert len(a) == len(b) and all(len(r) == 2 for r in b), "graph shapes differ"
+scale = max(max(abs(r[1]) for r in a), 1e-300)
+dx = max(abs(p[0] - q[0]) for p, q in zip(a, b))
+dy = max(abs(p[1] - q[1]) for p, q in zip(a, b)) / scale
+ok = dx <= 1e-12 * max(abs(r[0]) for r in a) and dy < 1e-6
+print(f"  graph {'/'.join(sys.argv[2].split('/')[-3:])}: rel diff {dy:.2e}{'' if ok else '  FAILED'}")
+sys.exit(0 if ok else 1)
+EOF2
+    done
+done
 
 # financialFoam graphs: the same cells and values (to the comparison
 # tolerance) as OpenFOAM's raw writeCellGraph files.
