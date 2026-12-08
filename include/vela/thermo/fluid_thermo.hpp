@@ -190,6 +190,14 @@ struct ThermoProperties {
     VELA_HD scalar Es(scalar p, scalar T) const {
         return capacity == eConst ? c * (T - Tref) + heRef : Hs(p, T) - p / rho(p, T);
     }
+    // Absolute enthalpy: the sensible enthalpy plus the heat of formation
+    // (eConst: (Es + Hf) + p/rho; janaf and hPolynomial: their polynomials).
+    VELA_HD scalar Ha(scalar p, scalar T) const {
+        return capacity == janaf         ? janafHa(T)
+               : capacity == hPolynomial ? poly(hC, T)
+               : capacity == eConst      ? ((c * (T - Tref) + heRef) + Hf) + p / rho(p, T)
+                                         : Hs(p, T) + Hf;
+    }
     VELA_HD scalar gamma(scalar p, scalar T) const {
         const scalar cp = Cp(p, T);
         return cp / (cp - CpMCv(p, T));

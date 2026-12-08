@@ -33,6 +33,9 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
     const fv::FvView v = ctx.view();
     const label nc = ctx.nCells(), nf = ctx.nFaces();
     const scalar rDt = scalar(1) / static_cast<scalar>(time_->deltaT());
+    // fluid.massTransfer(): every interfacial source from the fractions
+    // before this solve.
+    if (interfaceComposition_) compositionSources();
     for (int i = 0; i < nPhases(); ++i) {
         Phase& ph = phases_[static_cast<std::size_t>(i)];
         if (!ph.multiComponent) continue;
@@ -104,11 +107,13 @@ void TwoPhaseEulerSolver::solveSpecies(bool finalIter) {
                         S[c] = S[c] - sR;
                     });
             }
+            if (interfaceComposition_) addCompositionTransfer(i, k, M);
             const double relax = fv::relaxFactor(case_.fvSolution(), "equations", yn, finalIter);
             if (relax > 0) M.relax(static_cast<scalar>(relax));
             logSolve(M.solve(linearSolver("Yi")));
         }
     }
+    if (interfaceComposition_) updateCompositionDmdt();
     profileMark("species");
 }
 

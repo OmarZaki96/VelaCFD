@@ -171,12 +171,18 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.
     if (pp.findEntry("type")) {
         const std::string t = pp.get<std::string>("type");
-        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem")
+        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem" && t != "thermalPhaseChangeTwoPhaseSystem" &&
+            t != "interfaceCompositionPhaseChangeTwoPhaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
                                                      " is not implemented yet (basicTwoPhaseSystem, "
-                                                     "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem)");
+                                                     "basicMultiphaseSystem, thermalPhaseChangeTwoPhaseSystem, "
+                                                     "interfaceCompositionPhaseChangeTwoPhaseSystem)");
         reacting_ = true;
-        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem";
+        // Both phase-change systems have the two-resistance heat transfer
+        // and the interface temperature (thermalPhaseChange_); the interface
+        // composition one takes its mass transfer from the species.
+        interfaceComposition_ = t == "interfaceCompositionPhaseChangeTwoPhaseSystem";
+        thermalPhaseChange_ = t == "thermalPhaseChangeTwoPhaseSystem" || interfaceComposition_;
         multiphaseSystem_ = t == "basicMultiphaseSystem";
         if (multiphaseSystem_) {
             if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
@@ -374,6 +380,12 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         if (!d) throw std::runtime_error(src + ": blending: no " + modelNames[m] + " or default method");
         blending_[static_cast<std::size_t>(m)] = readBlending(*d);
     }
+    if (interfaceComposition_) {
+        const io::Dictionary* d = bd->findDict("massTransfer");
+        if (!d) d = def;
+        if (!d) throw std::runtime_error(src + ": blending: no massTransfer or default method");
+        blending_[6] = readBlending(*d);
+    }
     // Lift, wall lubrication and turbulent dispersion: their own method or
     // the default (needed only when the model table has entries).
     const char* forceNames[3] = {"lift", "wallLubrication", "turbulentDispersion"};
@@ -476,7 +488,10 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
         readThermalPhaseChange(pp, src);
         // interfaceComposition (InterfaceCompositionPhaseChange systems) is
         // not read by thermal phase change systems.
-        (void)pp.findEntry("interfaceComposition");
+        if (interfaceComposition_)
+            readInterfaceComposition(pp, src);
+        else
+            (void)pp.findEntry("interfaceComposition");
     }
     for (const PairEntry& p :
          thermalPhaseChange_ ? std::vector<PairEntry>{} : pairTable(pp, "heatTransfer", false)) {
@@ -556,7 +571,8 @@ void TwoPhaseEulerSolver::readInterfacialModels(const io::Dictionary& pp) {
     };
     if (reacting_) {
         const euler::PairOrientation po =
-            thermalPhaseChange_ ? euler::reactingPairOrientation(pp, {phases_[0].name, phases_[1].name})
+            thermalPhaseChange_ ? euler::reactingPairOrientation(pp, {phases_[0].name, phases_[1].name},
+                                                                 interfaceComposition_)
                                 : euler::reactingPairOrientation(pp);
         const std::string k = euler::PairOrientation::key(phases_[0].name, phases_[1].name);
         const auto st = po.stored.find(k);
@@ -3482,7 +3498,11 @@ void TwoPhaseEulerSolver::solveEnergy(bool finalIter) {
     for (int i = 0; i < np; ++i) {
         thermo::FluidThermo& th = *phases_[static_cast<std::size_t>(i)].thermo;
         // MultiComponentPhaseModel::correctThermo: the composition first.
-        if (phases_[static_cast<std::size_t>(i)].multiComponent) correctComposition(i);
+        if (phases_[static_cast<std::size_t>(i)].multiComponent) {
+            correctComposition(i);
+            // The interfacial transfer follows the corrected fractions.
+            if (interfaceComposition_) updateCompositionDmdt();
+        }
         th.correct();
         const scalar* T = th.T().internal().data();
         scalar mn = minOf(nc, T);
@@ -4496,10 +4516,14 @@ void TwoPhaseEulerSolver::extraWriteData(std::vector<io::FieldData>& data) const
     }
     data.push_back(toFieldData(*pStatic_, pData_));
     if (thermalPhaseChange_) {
-        fv::volScalarField m = calculated(*ctx_, "iDmdt." + pcPairName_);
-        m.internal() = iDmdt_.clone();
-        m.correctBoundaryConditions();
-        data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+        // iDmdt is a field of the thermal system only (the interface
+        // composition system keeps its parts unwritten).
+        if (!interfaceComposition_) {
+            fv::volScalarField m = calculated(*ctx_, "iDmdt." + pcPairName_);
+            m.internal() = iDmdt_.clone();
+            m.correctBoundaryConditions();
+            data.push_back(toFieldData(m, dimensions(1, -3, -1), "calculated"));
+        }
         fv::volScalarField tf = calculated(*ctx_, "Tf." + pcPairName_);
         tf.internal() = Tf_.clone();
         tf.correctBoundaryConditions();
