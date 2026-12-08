@@ -139,6 +139,16 @@ public:
         Ub_ = Ub;
     }
     bool needsPointValues(const std::string& field) const;
+    // Thermo / reacting clouds: the carrier temperature, heat capacity,
+    // thermal conductivity and pressure (cell values), and the carrier
+    // species (names, per-specie properties, cell mass fractions). The
+    // arrays must outlive the cloud's evolve calls.
+    void setThermoCarrier(const Array<scalar>* T, const Array<scalar>* Cp, const Array<scalar>* kappa,
+                          const Array<scalar>* p, const std::vector<std::string>& species,
+                          const std::vector<thermo::ThermoProperties>& speciesProps,
+                          const std::vector<const Array<scalar>*>& Y);
+    // Total mass transferred by phase change (ReactingCloud info).
+    double phaseChangeMass() const { return phaseChangeMass_; }
     // The carrier volume fraction the drag force reads (ErgunWenYuDrag
     // etc.: their alphac; empty if none) and its cell values.
     const std::string& alphacName() const { return alphacName_; }
@@ -203,6 +213,14 @@ private:
 
     std::string name_, phase_;
     ReactingSettings reacting_;
+    // Thermo carrier (setThermoCarrier).
+    const Array<scalar>*Tc_ = nullptr, *Cpc_ = nullptr, *kappac_ = nullptr, *pc_ = nullptr;
+    Array<thermo::ThermoProperties> carrierProps_;
+    Array<const scalar*> carrierY_;
+    int nCarrier_ = 0;
+    Array<thermo::LiquidMixtureView> liquidView_;
+    Array<scalar> parcelPhaseChange_;  // per parcel, last move
+    double phaseChangeMass_ = 0;
     const io::Case& case_;
     const TrackMesh& mesh_;
     Vec3 g_;

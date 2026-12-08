@@ -296,11 +296,18 @@ struct VelocityUpdate {
     scalar Sp;
 };
 
-VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
-                                           scalar rhoc, scalar muc, scalar dt, int dragModel, scalar ac, bool grav,
-                                           const Vec3& g, int integ) {
+// KinematicParcel::Re: rho |U - Uc| d / max(mu, ROOTVSMALL).
+VELA_HD inline scalar parcelRe(scalar rho, const Vec3& Up, const Vec3& Uc, scalar d, scalar mu) {
     const Vec3 dU = Up - Uc;
-    const scalar Re = rhoc * std::sqrt(dotOF(dU, dU)) * d / (muc > kRootVSmallS ? muc : kRootVSmallS);
+    return rho * std::sqrt(dotOF(dU, dU)) * d / (mu > kRootVSmallS ? mu : kRootVSmallS);
+}
+
+// Re and muc: the Reynolds number and the viscosity the forces see (the
+// carrier's for kinematic parcels, the surface values for thermo parcels);
+// rhoc: the carrier density of the buoyancy.
+VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scalar mass, scalar d, scalar rhoP,
+                                           scalar rhoc, scalar muc, scalar Re, scalar dt, int dragModel, scalar ac,
+                                           bool grav, const Vec3& g, int integ) {
     scalar Sp = 0;
     if (dragModel == 1) {
         Sp = Sp + mass * scalar(0.75) * muc * CdReSphere(Re) / (rhoP * (d * d));
@@ -337,6 +344,140 @@ VELA_HD inline VelocityUpdate calcVelocity(const Vec3& Up, const Vec3& Uc, scala
     }
     const Vec3 deltaU = ((acp + ancp) - bcp * Up) * dtEff;
     return VelocityUpdate{deltaU, ancp, Sp};
+}
+
+
+// Everything the reacting sub-step reads besides the parcel (captured by
+// value in the move kernel; the liquids live in device memory).
+struct ReactingKernel {
+    int kind = 0;  // CloudKind
+    const scalar *Tc = nullptr, *Cpc = nullptr, *kappac = nullptr, *pc = nullptr;
+    CarrierCell gas;
+    const thermo::LiquidMixtureView* liq = nullptr;
+    PhaseChangeSettings pcs;
+    double TMin = 200, TMax = 5000, pMin = 1000, minParcelMass = 1e-15;
+    bool constantVolume = false, heatTransfer = false;
+    int integT = 0;
+    int nY = 0, idG = -1, idL = -1, idS = -1;
+    int offG = 0, offL = 0, offS = 0, nG = 0, nL = 0, nS = 0;
+};
+
+struct ReactingStepResult {
+    bool keep;
+    double phaseChangeMass;  // np0 * mass evaporated
+};
+
+// One sub-step of ReactingMultiphaseParcel::calc / ReactingParcel::calc for
+// an uncoupled cloud with cell interpolation: phase change, mass and
+// diameter update, heat transfer, heat capacity, then the velocity.
+VELA_HD inline ReactingStepResult reactingStep(const ReactingKernel& K, label cell, scalar dt, scalar rhoc0,
+                                               const Vec3& Uc, scalar muc, scalar np0, scalar& d, scalar& rhoP,
+                                               scalar& T, scalar& Cp, scalar* Y, Vec3& Up, int dragModel, scalar ac,
+                                               bool grav, const Vec3& g, int integ) {
+    const double pi = 3.14159265358979323846;
+    ReactingStepResult res{true, 0};
+    const thermo::LiquidMixtureView& liq = *K.liq;
+    // setCellValues (ThermoParcel, ReactingParcel).
+    double Tc = K.Tc[cell];
+    if (Tc < K.TMin) Tc = K.TMin;
+    const double Cpc = K.Cpc[cell];
+    double pc = K.pc[cell];
+    if (pc < K.pMin) pc = K.pMin;
+    const double rhoc = rhoc0;
+    const double d0 = d, T0 = T;
+    const Vec3 U0 = Up;
+    const double mass0 = double(rhoP) * (pi / 6.0 * d0 * d0 * d0);
+    const SurfaceValues sv = surfaceValues(T0, Tc, rhoc, muc, K.kappac[cell], Cpc, K.TMin);
+    double Res = parcelRe(scalar(sv.rhos), U0, Uc, scalar(d0), scalar(sv.mus));
+    const bool multi = K.kind == int(CloudKind::reactingMultiphase);
+    // Liquid phase: its fraction of the parcel mass and its components.
+    const double YPhase = multi ? double(Y[K.idL]) : 1.0;
+    scalar* YL = Y + K.offL;
+    double dMassPC[thermo::kMaxLiquids] = {};
+    double Sh = 0;
+    if (K.pcs.model != 0 && !(YPhase < kThermoSmall)) {
+        double Yl[thermo::kMaxLiquids], X[thermo::kMaxLiquids];
+        for (int i = 0; i < K.nL; ++i) Yl[i] = YL[i];
+        liq.X(Yl, X);
+        const double Tvap = liq.Tpt(X);
+        if (!(T0 < Tvap)) {
+            const double TMaxPC = liq.pvInvert(pc, X);
+            const double Tdash = T0 < TMaxPC ? T0 : TMaxPC;
+            const double Tsdash = sv.Ts < TMaxPC ? sv.Ts : TMaxPC;
+            phaseChangeCalculate(K.pcs, liq, K.gas, dt, Res, sv.mus / sv.rhos, d0, Tdash, Tsdash, pc, Tc, X, dMassPC);
+            double tot = 0;
+            for (int i = 0; i < K.nL; ++i) {
+                const double cap = mass0 * YPhase * Yl[i];
+                if (cap < dMassPC[i]) dMassPC[i] = cap;
+                tot += dMassPC[i];
+            }
+            res.phaseChangeMass = double(np0) * tot;
+            for (int k = 0; k < K.pcs.nActive; ++k) {
+                const int lid = K.pcs.liqId[k];
+                const double dh = phaseChangeDh(K.pcs, liq.p[lid], K.gas.sp[K.pcs.carrierId[k]], pc, Tdash);
+                Sh -= dMassPC[lid] * dh / dt;
+            }
+        }
+    }
+    double dMassTot = 0;
+    for (int i = 0; i < K.nL; ++i) dMassTot += dMassPC[i];
+    const double mass1 = mass0 - dMassTot;
+    if (multi) {
+        if (double(np0) * mass1 < K.minParcelMass) {
+            res.keep = false;
+            return res;
+        }
+        // updateMassFractions: per phase, then the phase fractions.
+        const double mL0 = mass0 * double(Y[K.idL]);
+        const double mL1 = mL0 - dMassTot;
+        if (mL1 > kThermoRootVSmall)
+            for (int i = 0; i < K.nL; ++i) YL[i] = scalar((double(YL[i]) * mL0 - dMassPC[i]) / mL1);
+        const double mG = mass0 * double(Y[K.idG]), mS = mass0 * double(Y[K.idS]);
+        double massNew = mG + mL1 + mS;
+        if (massNew < kThermoRootVSmall) massNew = kThermoRootVSmall;
+        double yg = mG / massNew, yl = mL1 / massNew, ys = mS / massNew;
+        double ph[3];
+        ph[K.idG] = yg;
+        ph[K.idL] = yl;
+        ph[K.idS] = ys;
+        const double Yt = (ph[0] + ph[1]) + ph[2];
+        for (int j = 0; j < 3; ++j) Y[j] = scalar(ph[j] / Yt);
+    } else {
+        if (mass1 > kThermoRootVSmall)
+            for (int i = 0; i < K.nL; ++i) YL[i] = scalar((double(YL[i]) * mass0 - dMassPC[i]) / mass1);
+        // Cp(Y, T0) before the size update (ReactingParcel).
+        double cp = 0;
+        for (int i = 0; i < K.nL; ++i) cp += double(YL[i]) * liq.p[i].Cp(T0);
+        Cp = scalar(cp);
+    }
+    if (K.constantVolume)
+        rhoP = scalar(mass1 / (pi / 6.0 * d0 * d0 * d0));
+    else
+        d = scalar(std::cbrt(mass1 / double(rhoP) * 6.0 / pi));
+    if (!multi && double(np0) * mass1 < K.minParcelMass) {
+        res.keep = false;
+        return res;
+    }
+    Res = parcelRe(scalar(sv.rhos), U0, Uc, d, scalar(sv.mus));
+    const double htc = K.heatTransfer ? htcRanzMarshall(double(d), Res, sv.Pr, sv.kappas, 0.0, false) : 0.0;
+    const HeatTransferResult ht = heatTransfer(T0, double(Cp), double(d), double(rhoP), Tc, dt, htc, Sh, K.TMin,
+                                               K.TMax, K.integT, K.heatTransfer);
+    T = scalar(ht.T);
+    if (multi) {
+        // CpEff(pc, new T): the liquid phase only (gas and solid components
+        // are refused for now).
+        double cpl = 0;
+        for (int i = 0; i < K.nL; ++i) cpl += double(YL[i]) * liq.p[i].Cp(double(T));
+        Cp = scalar(double(Y[K.idL]) * cpl);
+    } else {
+        double cp = 0;
+        for (int i = 0; i < K.nL; ++i) cp += double(YL[i]) * liq.p[i].Cp(T0);
+        Cp = scalar(cp);
+    }
+    const VelocityUpdate vu = calcVelocity(Up, Uc, scalar(mass1), d, rhoP, scalar(rhoc), scalar(sv.mus), scalar(Res),
+                                           dt, dragModel, ac, grav, g, integ);
+    Up = Up + vu.deltaU;
+    return res;
 }
 
 }  // namespace
@@ -397,6 +538,25 @@ void KinematicCloud::setParcelThermo(HostParcels& h, std::size_t k) const {
     h.mass0[k] = static_cast<scalar>(double(h.rho[k]) * (kPi / 6 * d * d * d));
 }
 
+void KinematicCloud::setThermoCarrier(const Array<scalar>* T, const Array<scalar>* Cp, const Array<scalar>* kappa,
+                                      const Array<scalar>* p, const std::vector<std::string>& species,
+                                      const std::vector<thermo::ThermoProperties>& speciesProps,
+                                      const std::vector<const Array<scalar>*>& Y) {
+    Tc_ = T;
+    Cpc_ = Cp;
+    kappac_ = kappa;
+    pc_ = p;
+    if (species.size() > static_cast<std::size_t>(kMaxCarrierSpecies))
+        refuse("species", "cloud " + name_ + ": more than " + std::to_string(kMaxCarrierSpecies) + " carrier species");
+    nCarrier_ = static_cast<int>(species.size());
+    carrierProps_.assign(speciesProps);
+    std::vector<const scalar*> yp;
+    for (const Array<scalar>* a : Y) yp.push_back(a->data());
+    carrierY_.assign(yp);
+    mapCarrierSpecies(reacting_, species, "constant/" + name_ + "Properties");
+    liquidView_.assign(std::vector<thermo::LiquidMixtureView>{thermo::mixtureView(reacting_.liquids)});
+}
+
 void KinematicCloud::readProperties() {
     const std::string file = case_.constantDir() + "/" + name_ + "Properties";
     io::ParseOptions po;
@@ -437,7 +597,17 @@ void KinematicCloud::readProperties() {
         const std::string sfx = phase_.empty() ? "" : "." + phase_;
         interpRho_ = interpolationKind(is, "rho" + sfx, rel);
         interpU_ = interpolationKind(is, "U" + sfx, rel);
-        interpMu_ = interpolationKind(is, "mu" + sfx, rel);
+        interpMu_ = interpolationKind(is, (reacting_.kind != CloudKind::kinematic ? "thermo:mu" : "mu") + sfx, rel);
+        if (reacting_.kind != CloudKind::kinematic) {
+            for (const char* f : {"T", "Cp", "kappa", "p"})
+                if (interpolationKind(is, f, rel) != 0)
+                    refuse("interpolationSchemes", rel + ": thermo clouds support cell interpolation of " +
+                                                       std::string(f) + " only (for now)");
+            if (interpRho_ != 0 || interpMu_ != 0)
+                refuse("interpolationSchemes", rel + ": thermo clouds support cell interpolation of rho and mu only");
+            if (coupled_) refuse("coupled", rel + ": two-way coupled thermo clouds are not supported yet");
+            if (reacting_.bird) refuse("BirdCorrection", rel + ": the Bird correction is not supported yet");
+        }
         const io::Dictionary* ig = sol.findDict("integrationSchemes");
         const std::string u = ig ? ig->getOrDefault<std::string>("U", "Euler") : "Euler";
         if (u == "Euler")
@@ -612,8 +782,55 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
     const TrackMeshView m = mesh_.view();
     TrackState* st = P.state.data();
     Vec3* U = P.U.data();
-    const scalar* dP = P.d.data();
-    const scalar* rhoPcl = P.rho.data();
+    scalar* dP = P.d.data();
+    scalar* rhoPcl = P.rho.data();
+    // Thermo / reacting parcels.
+    const bool thermoCloud = reacting_.kind != CloudKind::kinematic;
+    ReactingKernel RK;
+    scalar* Tp = nullptr;
+    scalar* Cpp = nullptr;
+    scalar* Yp = nullptr;
+    scalar* pcMass = nullptr;
+    if (thermoCloud) {
+        if (!Tc_ || !Cpc_ || !kappac_ || !pc_)
+            throw std::logic_error("cloud " + name_ + ": thermo carrier fields not set");
+        const ReactingSettings& r = reacting_;
+        RK.kind = int(r.kind);
+        RK.Tc = Tc_->data();
+        RK.Cpc = Cpc_->data();
+        RK.kappac = kappac_->data();
+        RK.pc = pc_->data();
+        RK.gas.n = nCarrier_;
+        RK.gas.sp = carrierProps_.data();
+        RK.gas.Y = carrierY_.data();
+        RK.liq = liquidView_.data();
+        RK.pcs = r.phaseChange;
+        RK.TMin = r.TMin;
+        RK.TMax = r.TMax;
+        RK.pMin = r.pMin;
+        RK.minParcelMass = r.minParcelMass;
+        RK.constantVolume = r.constantVolume;
+        RK.heatTransfer = r.heatTransfer;
+        RK.integT = r.integT;
+        RK.nY = r.nY();
+        RK.idG = r.idGas;
+        RK.idL = r.idLiquid;
+        RK.idS = r.idSolid;
+        if (r.kind == CloudKind::reactingMultiphase) {
+            RK.offG = r.phaseOffset(r.idGas);
+            RK.offL = r.phaseOffset(r.idLiquid);
+            RK.offS = r.phaseOffset(r.idSolid);
+            RK.nG = static_cast<int>(r.phases[static_cast<std::size_t>(r.idGas)].names.size());
+            RK.nS = static_cast<int>(r.phases[static_cast<std::size_t>(r.idSolid)].names.size());
+        }
+        RK.nL = r.idLiquid >= 0 ? static_cast<int>(r.phases[static_cast<std::size_t>(r.idLiquid)].names.size()) : 0;
+        Tp = P.T.data();
+        Cpp = P.Cp.data();
+        Yp = P.Y.data();
+        if (parcelPhaseChange_.size() != n) parcelPhaseChange_.resize(n);
+        pcMass = parcelPhaseChange_.data();
+    }
+    const int nYp = P.nY;
     scalar* age = P.age.data();
     label* active = P.active.data();
     label* keep = P.keep.data();
@@ -674,7 +891,9 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                 // UCorrect, the stepFraction being 0 here.
                 const Vec3 U0 = Up;
                 if (correct) Up = UCorr[i];
-                const scalar d = dP[i], rhoP = rhoPcl[i];
+                scalar d = dP[i], rhoP = rhoPcl[i];
+                scalar Tpar = thermoCloud ? Tp[i] : scalar(0), Cppar = thermoCloud ? Cpp[i] : scalar(0);
+                if (thermoCloud) pcMass[i] = 0;
                 bool isActive = active[i] != 0;
                 bool keepP = true;
                 bool ok = true;
@@ -725,11 +944,25 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                                     : ((mc[s.cell] * y.a + mp[tri[0]] * y.b) + mp[tri[1]] * y.c) + mp[tri[2]] * y.d;
                         // cellValueSourceCorrection: Uc += UTrans/(rhoc V)
                         if (seq) Uc = Uc + utS[s.cell] / (rhoc * Vc[s.cell]);
+                        if (thermoCloud) {
+                            const ReactingStepResult rr =
+                                reactingStep(RK, s.cell, dt, rhoc, Uc, muc, np0, d, rhoP, Tpar, Cppar,
+                                             Yp + static_cast<std::size_t>(i) * nYp, Up, dragModel,
+                                             alc ? alc[s.cell] : scalar(1), grav, g, integ);
+                            pcMass[i] += scalar(rr.phaseChangeMass);
+                            if (gd0 == -1 && nGD < 3) Up.x = 0;
+                            if (gd1 == -1 && nGD < 3) Up.y = 0;
+                            if (gd2 == -1 && nGD < 3) Up.z = 0;
+                            if (!rr.keep) {
+                                keepP = false;
+                                isActive = false;
+                            }
+                        } else {
                         // calc: calcVelocity
                         const scalar mass = rhoP * (kPi / scalar(6) * (d * d * d));
                         const VelocityUpdate vu =
-                            calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, dt, dragModel, alc ? alc[s.cell] : scalar(1),
-                                         grav, g, integ);
+                            calcVelocity(Up, Uc, mass, d, rhoP, rhoc, muc, parcelRe(rhoc, Up, Uc, d, muc), dt, dragModel,
+                                         alc ? alc[s.cell] : scalar(1), grav, g, integ);
                         const Vec3 deltaU = vu.deltaU;
                         const Vec3 ancp = vu.ancp;
                         const scalar Sp = vu.Sp;
@@ -757,6 +990,7 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                             }
                             ++nSrc;
                         }
+                        }  // kinematic parcel
                     }
                     if (!correct) age[i] += dt;  // tpCorrectTrack restores the age
                     if (isActive && onFace(s) && keepP) {
@@ -807,11 +1041,22 @@ void KinematicCloud::move(ParcelArrays& P, scalar trackTime, bool /*injection*/,
                 }
                 sysEsc[i] = nSysEsc;
                 st[i] = s;
+                dP[i] = d;
+                rhoPcl[i] = rhoP;
+                if (thermoCloud) {
+                    Tp[i] = Tpar;
+                    Cpp[i] = Cppar;
+                }
                 U[i] = correct ? U0 + s.stepFraction * UCorr[i] : Up;
                 active[i] = isActive ? 1 : 0;
                 keep[i] = keepP ? 1 : 0;
             }
         });
+    if (thermoCloud) {
+        // PhaseChangeModel::addToPhaseChangeMass, in parcel order.
+        const auto pm = parcelPhaseChange_.toHost();
+        for (scalar v : pm) phaseChangeMass_ += double(v);
+    }
     const label failCode = failed_.toHost()[0];
     if (failCode == 2)
         throw std::runtime_error("cloud " + name_ + ": a parcel crossed more than " + std::to_string(kSourceSlots) +
