@@ -150,6 +150,7 @@ set(VELA_CUDA_SOURCES
   src/solvers/boundary.cpp
   src/solvers/basic_more.cpp
   src/solvers/dns.cpp
+  src/solvers/shallow_water.cpp
   src/solvers/pimple.cpp
   src/solvers/laplacian_motion.cpp
   src/solvers/moving_mesh.cpp

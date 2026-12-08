@@ -88,6 +88,12 @@ fd -entry ddtSchemes/default -set "CrankNicolson 0.9" "$cCN/system/fvSchemes"
 fd -entry endTime -set 0.05 "$cCN/system/controlDict"
 fd -entry writeInterval -set 10 "$cCN/system/controlDict"
 cases+=("cavityCrankNicolson pimpleFoam velaPimple 0.05 U p phi")
+# Crank-Nicolson with three PIMPLE outer correctors: v1912 re-evaluates
+# each field's ddt0 on every assembly of its equation, not once per step.
+cCNP="$WORK/cavityCrankNicolsonPimple"
+newCase "$cCN" "$cCNP"
+fd -entry PIMPLE/nOuterCorrectors -set 3 "$cCNP/system/fvSolution"
+cases+=("cavityCrankNicolsonPimple pimpleFoam velaPimple 0.05 U p phi")
 
 # Same cavity with Gauss cubic convection on a graded mesh (unequal
 # interpolation weights, so both parts of the cubic correction count).
@@ -2181,6 +2187,47 @@ sys.exit(0 if dx == 0 and dy < 1e-6 else 1)
 EOF2
     done
 fi
+
+# shallowWaterFoam: the squareBump tutorial (CrankNicolson 0.9, LUST, three
+# PIMPLE outer correctors, rotating) for 10 steps with tight solvers.
+# Must-fail controls: g and Omega scaled by 1.001.
+shallowWaterGate() {
+    local name=squareBump
+    if [ -n "${VELA_CASES:-}" ] && ! [[ $name =~ $VELA_CASES ]]; then return; fi
+    local c="$WORK/$name" v="$WORK/${name}_vela" k t
+    newCase "$TUT/incompressible/shallowWaterFoam/squareBump" "$c"
+    for k in hU hUFinal; do
+        fd -entry "solvers/$k" -set "{ solver PBiCGStab; preconditioner DILU; tolerance 1e-14; relTol 0; maxIter 5000; }" "$c/system/fvSolution"
+    done
+    for k in h hFinal; do
+        fd -entry "solvers/$k/tolerance" -set 1e-14 "$c/system/fvSolution"
+        fd -entry "solvers/$k/relTol" -set 0 "$c/system/fvSolution"
+    done
+    fd -entry endTime -set 1 "$c/system/controlDict"
+    fd -entry writeInterval -set 0.5 "$c/system/controlDict"
+    fd -entry writePrecision -set 15 "$c/system/controlDict"
+    (cd "$c" && blockMesh > log.blockMesh 2>&1) || { echo "$name: blockMesh failed"; exit 1; }
+    for k in "$v" "${v}_g" "${v}_Omega"; do rm -rf "$k"; cp -r "$c" "$k"; done
+    fd -entry g -set "g [0 1 -2 0 0 0 0] (0 0 -9.81981)" "${v}_g/constant/gravitationalProperties"
+    fd -entry Omega -set "Omega [0 0 -1 0 0 0 0] (0 0 7.299292e-5)" "${v}_Omega/constant/gravitationalProperties"
+    (cd "$c" && shallowWaterFoam > log.shallowWaterFoam 2>&1) || { echo "$name: shallowWaterFoam failed"; tail "$c/log.shallowWaterFoam"; exit 1; }
+    for k in "$v" "${v}_g" "${v}_Omega"; do
+        vela "$k" "$k/log.vela" || { echo "$name: vela failed"; tail "$k/log.vela"; fail=1; return; }
+    done
+    grep -q "^VelaCFD .* vela (shallowWaterFoam)" "$v/log.vela" || { echo "$name: vela did not run shallowWaterFoam"; fail=1; }
+    echo "== $name (vela as shallowWaterFoam, 10 steps)"
+    for t in 0.5 1; do
+        python3 "$HERE/compare_fields.py" "$v/$t" "$c/$t" 1e-9 h hU phi U hTotal || fail=1
+    done
+    for k in g Omega; do
+        if python3 "$HERE/compare_fields.py" "${v}_$k/1" "$c/1" 1e-9 h hU phi > "${v}_$k/compare.txt"; then
+            echo "  must-fail control ($k x 1.001): PASSED the comparison"; cat "${v}_$k/compare.txt"; fail=1
+        else
+            echo "  must-fail control ($k x 1.001): detected (as required)"
+        fi
+    done
+}
+shallowWaterGate
 
 if [ -n "${VELA_CASES:-}" ]; then
     if [ "$fail" -ne 0 ]; then echo "== FAILED"; exit 1; fi

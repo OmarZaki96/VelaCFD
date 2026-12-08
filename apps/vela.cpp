@@ -34,6 +34,7 @@
 #include "vela/solvers/multiphase_inter.hpp"
 #include "vela/solvers/reacting.hpp"
 #include "vela/solvers/rho_central.hpp"
+#include "vela/solvers/shallow_water.hpp"
 #include "vela/solvers/solid_displacement.hpp"
 #include "vela/solvers/sonic_liquid.hpp"
 #include "vela/solvers/two_liquid_mixing.hpp"
@@ -70,6 +71,7 @@ enum class Kind {
     nonNewtonianIco,
     ico,
     dns,
+    shallowWater,
     rhoSimple,
     rhoPimple,
     reacting,
@@ -119,6 +121,7 @@ const std::vector<Application> applications = {
     {"overSimpleFoam", Kind::overSimple, "steady incompressible SIMPLE on overset meshes (inverseDistance)"},
     {"icoFoam", Kind::ico, "transient laminar, PISO, constant nu"},
     {"dnsFoam", Kind::dns, "isotropic turbulence in a periodic box, icoFoam PISO with a random force"},
+    {"shallowWaterFoam", Kind::shallowWater, "transient inviscid shallow-water equations with rotation, PIMPLE"},
     {"nonNewtonianIcoFoam", Kind::nonNewtonianIco,
      "transient laminar, PISO, with a generalised-Newtonian viscosity (transportModel)"},
     {"scalarTransportFoam", Kind::scalarTransport, "passive scalar transport in a given velocity field"},
@@ -304,6 +307,8 @@ int main(int argc, char** argv) {
                 return apps::runSolver<solvers::IcoSolver>(o, label.c_str());
             case Kind::dns:
                 return apps::runSolver<solvers::DnsSolver>(o, label.c_str());
+            case Kind::shallowWater:
+                return apps::runSolver<solvers::ShallowWaterSolver>(o, label.c_str());
             case Kind::nonNewtonianIco:
                 return apps::runSolver<solvers::NonNewtonianIcoSolver>(o, label.c_str());
             case Kind::rhoSimple:

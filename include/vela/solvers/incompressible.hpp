@@ -244,6 +244,9 @@ public:
     // Crank-Nicolson history of the pressure equation's flux correction
     // (advanced on every call from the second step, as OpenFOAM does).
     void advanceDdtCorrCrankNicolson(scalar psi, scalar dt0);
+    // phiHbyA += interpolate(rAU)*ddtCorr(U, phi) for transient runs (the
+    // ddt(U) scheme's form: Euler, backward or Crank-Nicolson).
+    void addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient);
     void storePrevIter();
     virtual void courantNumber(scalar& mean, scalar& max) const;
     void writeFields();

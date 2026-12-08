@@ -269,12 +269,17 @@ void testSchemes() {
     T.storeOldTime();
     {
         auto M = fvm::ddt(T, dt, cn, dt);
-        auto M2 = fvm::ddt(T, dt, cn, dt);  // same step: same state
-        const auto dg = spanToHost(static_cast<const FvMatrix<scalar>&>(M2).ldu().diag());
-        const auto sr = M2.source().toHost();
+        const auto dg = spanToHost(static_cast<const FvMatrix<scalar>&>(M).ldu().diag());
+        const auto sr = M.source().toHost();
         const scalar V = c.ctx->mesh().hostGeometry().cellVolumes[0];
         CHECK_NEAR(dg[0], scalar(1.9) * V / dt, vela::test::tol(1e-12, 1e-5));
         CHECK_NEAR(sr[0], V * (scalar(1.9) / dt * 2 + scalar(0.9) * (2 - 1) / dt), vela::test::tol(1e-11, 1e-4));
+        // As in OpenFOAM v1912, a second assembly in the same step (another
+        // PIMPLE outer corrector) advances ddt0 again:
+        // ddt0 = (T0 - T00)/dt0 - 0.9 ddt0 = 0.1/dt.
+        auto M2 = fvm::ddt(T, dt, cn, dt);
+        const auto sr2 = M2.source().toHost();
+        CHECK_NEAR(sr2[0], V * (scalar(1.9) / dt * 2 + scalar(0.9) * scalar(0.1) / dt), vela::test::tol(1e-11, 1e-4));
     }
     // linearUpwindV is for vectors only.
     volVectorField U(*c.ctx, "U", Vec3{1, 0, 0}, "fixedValue");

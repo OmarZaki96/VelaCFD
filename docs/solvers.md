@@ -30,6 +30,7 @@ only scalar residuals and diagnostics are copied to the host.
 | `vela` | `porousSimpleFoam` | steady SIMPLE with the porosity zones of `constant/porosityProperties` (pressure-explicit or pressure-implicit); see [below](#poroussimplefoam) | `SIMPLE` |
 | `vela` | `icoFoam`, `nonNewtonianIcoFoam` | transient laminar PISO with icoFoam's stress `-laplacian(nu,U)`; nonNewtonianIcoFoam adds `-(grad(U) & grad(nu))` with a `transportModel` viscosity | `PISO` |
 | `vela` | `dnsFoam` | isotropic turbulence in a periodic box: icoFoam's PISO with v1912's random forcing; see [below](#dnsfoam) | `PISO` |
+| `vela` | `shallowWaterFoam` | inviscid shallow-water equations with rotation (depth `h`, momentum `hU`), PIMPLE; see [below](#shallowwaterfoam) | `PIMPLE` |
 | `vela` | `scalarTransportFoam` | passive scalar `T` carried by a frozen `U`/`phi`, with diffusivity `DT`; see [below](#basic-solvers-scalartransportfoam-and-potentialfoam) | `SIMPLE` |
 | `vela` | `SRFSimpleFoam`, `SRFPimpleFoam` | steady SIMPLE / transient PIMPLE in a single rotating frame (`constant/SRFProperties`), solving the relative velocity `Urel`; see [below](#single-rotating-frame-srfsimplefoam-and-srfpimplefoam) | `SIMPLE` / `PIMPLE` |
 | `vela` | `adjointShapeOptimizationFoam` | steady SIMPLE with the adjoint flow (`Ua`, `pa`) and the porosity `alpha` of duct shape optimisation; see [below](#adjointshapeoptimizationfoam) | `SIMPLE` |
@@ -856,6 +857,30 @@ Validation: the boxTurb16 tutorial (16^3 cells, `Gauss cubic` convection,
 initial field from `boxTurb`), 10 steps with tight solvers, matches v1912
 to about 2e-13 in U and phi, p without its mean, the logged k, epsilon and
 U.f, and the spectra. Must-fail controls scale nu and UOsigma by 1.001.
+
+## shallowWaterFoam
+
+As OpenFOAM v1912's solver: the depth `h` and the momentum `hU` (read from
+the start time; the bed height `h0` from `constant/h0` if present, else 0),
+with `g`, `rotating` and `Omega` from `constant/gravitationalProperties`.
+Each PIMPLE outer corrector solves
+
+    ddt(hU) + div(phiv,hU) + (F ^ hU) = -|g| h grad(h + h0),   phiv = phi/interpolate(h)
+
+(the Coriolis force F = ((2 Omega) & gHat) gHat explicit), then each
+pressure corrector solves the depth equation
+
+    ddt(h) + div(phiHbyA) - laplacian(|g| interpolate(h rAU), h) = 0
+
+with phiHbyA carrying `interpolate(rAU)*ddtCorr(hU, phi)` and the bed slope,
+and corrects `hU`. On 3D meshes `hU` is kept normal to g. Written fields:
+`h`, `hU`, `phi`, `U = hU/h` and `hTotal = h + h0`. Solver settings `h`,
+`hFinal`, `hU`, `hUFinal`; scheme names `div(phiv,hU)`, `grad((h+h0))`,
+`laplacian(ghrAUf,h)`, `snGrad(h0)`.
+
+Validation: the squareBump tutorial (CrankNicolson 0.9, LUST, three outer
+correctors, rotating), 10 steps with tight solvers, matches v1912 to 1e-14
+in all written fields; must-fail controls scale g and Omega by 1.001.
 
 ## Basic solvers: scalarTransportFoam and potentialFoam
 

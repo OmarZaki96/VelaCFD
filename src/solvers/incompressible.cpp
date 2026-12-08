@@ -974,71 +974,13 @@ const scalar* IncompressibleSolver::ddtCorrGhostMask() {
     return ddtCorrGhostMask_.empty() ? nullptr : ddtCorrGhostMask_.data();
 }
 
-void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+void IncompressibleSolver::addDdtCorr(fv::surfaceScalarField& phiHbyA, const fv::volScalarField& rAU, bool transient) {
     const fv::FvContext& ctx = *ctx_;
     const fv::FvView v = ctx.view();
-    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
-    fv::volVectorField& U = *U_;
-    fv::volScalarField& p = *p_;
-    const std::string pName = p.name();
-    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
-
-    // rAU = 1/A, boundary extrapolated (OpenFOAM extrapolatedCalculated).
-    fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
-    {
-        const Array<scalar> A = UEqn.A();
-        const scalar* pa = A.data();
-        scalar* r = rAU.internal().data();
-        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
-        rAU.correctBoundaryConditions();
-    }
-
-    // HbyA = constrainHbyA(rAU*H, U, p) (trTU & H with pressure-implicit
-    // porosity, on the boundary trTU's own values with the extrapolated H).
-    const bool aliased = o.trTU && emulateV1912Aliasing();
-    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
-    {
-        const Array<Vec3> H = UEqn.H();
-        const Vec3* ph = H.data();
-        const scalar* r = rAU.internal().data();
-        Vec3* hb = HbyA.internal().data();
-        if (o.trTU) {
-            const SymmTensor* ti = o.trTU->internal().data();
-            const SymmTensor* tb = o.trTU->boundary().data();
-            Vec3* hbb = HbyA.boundary().data();
-            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tensorDotV1912(ti[c], ph[c], aliased && c % 2 == 1); });
-            parallel_for(
-                nb,
-                VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
-        } else {
-            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
-            HbyA.correctBoundaryConditions();
-        }
-        const Vec3* ub = U.boundary().data();
-        Vec3* hbb = HbyA.boundary().data();
-        for (label i = 0; i < U.nPatches(); ++i) {
-            const fv::PatchField<Vec3>& pf = U.patchField(i);
-            if (pf.isEmpty() || pf.size() == 0) continue;
-            const label b0 = pf.boundaryStart();
-            const auto* mixed = dynamic_cast<const fv::MixedPatchField<Vec3>*>(&pf);
-            if (hbyaCopiesVelocity_ && mixed &&
-                (mixed->kind() == fv::MixedPatchField<Vec3>::Kind::inletOutlet ||
-                 pf.type() == "SRFFreestreamVelocity")) {
-                const Vec3* rv = mixed->refValue().data();
-                const scalar* w = mixed->valueFraction().data();
-                parallel_for(
-                    pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * hbb[b0 + k]; });
-                continue;
-            }
-            if (pf.assignable()) continue;
-            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
-        }
-    }
-
-    // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
-    fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
-    const fv::DdtScheme ddtU = o.transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
-    if (o.transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
+    const label nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    const fv::volVectorField& U = *U_;
+    const fv::DdtScheme ddtU = transient ? schemes_.ddt("ddt(" + U.name() + ")") : fv::DdtScheme{};
+    if (transient && ddtU.kind != fv::DdtScheme::Kind::steadyState) {
         const bool backward = ddtU.kind == fv::DdtScheme::Kind::backward && U.nOldTimes() >= 2 && nOldPhi_ >= 2;
         const scalar dt = static_cast<scalar>(time_->deltaT());
         const scalar dt0 = static_cast<scalar>(time_->deltaT0());
@@ -1132,6 +1074,72 @@ void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const Press
             parallel_for(nf, VELA_LAMBDA(label f) { pw[f] += dc[f]; });
         }
     }
+}
+
+void IncompressibleSolver::correctPressure(fv::fvVectorMatrix& UEqn, const PressureCorrectorOptions& o) {
+    const fv::FvContext& ctx = *ctx_;
+    const fv::FvView v = ctx.view();
+    const label nc = ctx.nCells(), nf = ctx.nFaces(), nb = ctx.nBoundaryFaces();
+    fv::volVectorField& U = *U_;
+    fv::volScalarField& p = *p_;
+    const std::string pName = p.name();
+    const fv::GradScheme gradP = schemes_.grad("grad(" + pName + ")");
+
+    // rAU = 1/A, boundary extrapolated (OpenFOAM extrapolatedCalculated).
+    fv::volScalarField rAU(ctx, "(1|A(U))", scalar(0), "zeroGradient");
+    {
+        const Array<scalar> A = UEqn.A();
+        const scalar* pa = A.data();
+        scalar* r = rAU.internal().data();
+        parallel_for(nc, VELA_LAMBDA(label c) { r[c] = scalar(1) / pa[c]; });
+        rAU.correctBoundaryConditions();
+    }
+
+    // HbyA = constrainHbyA(rAU*H, U, p) (trTU & H with pressure-implicit
+    // porosity, on the boundary trTU's own values with the extrapolated H).
+    const bool aliased = o.trTU && emulateV1912Aliasing();
+    fv::volVectorField HbyA(ctx, "HbyA", Vec3{}, "zeroGradient");
+    {
+        const Array<Vec3> H = UEqn.H();
+        const Vec3* ph = H.data();
+        const scalar* r = rAU.internal().data();
+        Vec3* hb = HbyA.internal().data();
+        if (o.trTU) {
+            const SymmTensor* ti = o.trTU->internal().data();
+            const SymmTensor* tb = o.trTU->boundary().data();
+            Vec3* hbb = HbyA.boundary().data();
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = tensorDotV1912(ti[c], ph[c], aliased && c % 2 == 1); });
+            parallel_for(
+                nb,
+                VELA_LAMBDA(label b) { hbb[b] = tensorDotV1912(tb[b], ph[v.m.owner[v.m.nInternalFaces + b]], false); });
+        } else {
+            parallel_for(nc, VELA_LAMBDA(label c) { hb[c] = r[c] * ph[c]; });
+            HbyA.correctBoundaryConditions();
+        }
+        const Vec3* ub = U.boundary().data();
+        Vec3* hbb = HbyA.boundary().data();
+        for (label i = 0; i < U.nPatches(); ++i) {
+            const fv::PatchField<Vec3>& pf = U.patchField(i);
+            if (pf.isEmpty() || pf.size() == 0) continue;
+            const label b0 = pf.boundaryStart();
+            const auto* mixed = dynamic_cast<const fv::MixedPatchField<Vec3>*>(&pf);
+            if (hbyaCopiesVelocity_ && mixed &&
+                (mixed->kind() == fv::MixedPatchField<Vec3>::Kind::inletOutlet ||
+                 pf.type() == "SRFFreestreamVelocity")) {
+                const Vec3* rv = mixed->refValue().data();
+                const scalar* w = mixed->valueFraction().data();
+                parallel_for(
+                    pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = w[k] * rv[k] + (scalar(1) - w[k]) * hbb[b0 + k]; });
+                continue;
+            }
+            if (pf.assignable()) continue;
+            parallel_for(pf.size(), VELA_LAMBDA(label k) { hbb[b0 + k] = ub[b0 + k]; });
+        }
+    }
+
+    // phiHbyA = flux(HbyA) (+ interpolate(rAU)*ddtCorr(U, phi) when transient).
+    fv::surfaceScalarField phiHbyA = fv::fvc::flux(HbyA);
+    addDdtCorr(phiHbyA, rAU, o.transient);
     if (!mrf_->empty()) mrf_->makeRelative(phiHbyA);
 
     // adjustPhi: make the boundary flux balance when p has no fixed level
