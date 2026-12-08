@@ -165,6 +165,9 @@ const std::vector<Application> applications = {
     {"reactingTwoPhaseEulerFoam", Kind::twoPhaseEuler,
      "two compressible phases, reactingEulerFoam's algorithm with blended drag, virtual mass and heat transfer "
      "(basicTwoPhaseSystem, pure phases, laminar)"},
+    {"reactingMultiphaseEulerFoam", Kind::twoPhaseEuler,
+     "compressible phases, reactingEulerFoam's multiphase algorithm with blended drag, virtual mass and heat "
+     "transfer (basicMultiphaseSystem of two pure phases, laminar)"},
     {"multiphaseEulerFoam", Kind::multiphaseEuler,
      "N incompressible phases, Euler-Euler with interfacial drag, virtual mass and surface tension (laminar)"},
     {"compressibleInterFoam", Kind::compressibleInter,

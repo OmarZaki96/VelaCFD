@@ -217,6 +217,7 @@ TwoPhaseEulerSolver::~TwoPhaseEulerSolver() {
         if (ph.alpha) ctx_->registry().remove(ph.alpha->name());
         if (ph.U) ctx_->registry().remove(ph.U->name());
         if (ph.phi) ctx_->registry().remove(ph.phi->name());
+        if (reacting_) ctx_->registry().remove("thermo:rho." + ph.name);
     }
     if (rho_) ctx_->registry().remove("rho");
     if (mixture_.phim) ctx_->registry().remove("phim");
@@ -232,10 +233,32 @@ void TwoPhaseEulerSolver::readPhaseProperties() {
     // reactingTwoPhaseEulerFoam's phaseProperties name the phase system.
     if (pp.findEntry("type")) {
         const std::string t = pp.get<std::string>("type");
-        if (t != "basicTwoPhaseSystem")
+        if (t != "basicTwoPhaseSystem" && t != "basicMultiphaseSystem")
             io::refuse("reactingTwoPhaseSystem", file + ": phase system " + t +
-                                                     " is not implemented yet (basicTwoPhaseSystem)");
+                                                     " is not implemented yet (basicTwoPhaseSystem, "
+                                                     "basicMultiphaseSystem)");
         reacting_ = true;
+        multiphaseSystem_ = t == "basicMultiphaseSystem";
+        if (multiphaseSystem_) {
+            const auto ph = pp.get<std::vector<std::string>>("phases");
+            if (ph.size() != 2)
+                io::refuse("reactingMultiphaseEulerFoamPhases",
+                           file + ": reactingMultiphaseEulerFoam cases of " + std::to_string(ph.size()) +
+                               " phases are not implemented yet (two phases are)");
+            // interfaceCompression ((a in b) cAlpha ...): not implemented.
+            if (const io::Entry* e = pp.findEntry("interfaceCompression")) {
+                e->markUsed();
+                if (!e->isStream() || e->stream().size() > 2)
+                    io::refuse("reactingInterfaceCompression",
+                               file + ": interfaceCompression in reactingMultiphaseEulerFoam cases is not "
+                                      "implemented yet");
+            }
+            if (const io::Dictionary* d = case_.fvSolution().findDict(algorithm_))
+                if (d->getOrDefault<bool>("partialElimination", false))
+                    io::refuse("reactingPartialElimination",
+                               "PIMPLE partialElimination yes in reactingMultiphaseEulerFoam cases is not "
+                               "implemented yet");
+        }
         if (!mrf_->empty())
             io::refuse("reactingTwoPhaseEulerFoamMRF",
                        "MRF zones in reactingTwoPhaseEulerFoam cases are not implemented yet");
@@ -678,17 +701,25 @@ void TwoPhaseEulerSolver::initFields() {
         zeroedArrayS(dgdt_, nc);
     }
 
-    // alpha2 = 1 - alpha1.
-    {
+    // alpha2 = 1 - alpha1 (reactingMultiphaseEulerFoam reads both).
+    if (!multiphaseSystem_) {
         const SP a1 = rd(*phases_[0].alpha);
         Array<scalar> tb(nb);
         const SW a2 = {phases_[1].alpha->internal().data(), tb.data()};
         cellsAndFaces(ctx, VELA_LAMBDA(label k, bool b) { a2(k, b) = scalar(1) - a1(k, b); });
         assignBoundary(*phases_[1].alpha, tb);
     }
-    phases_[0].alpha0 = phases_[0].alpha->internal().clone();
-    phases_[0].alpha0B = phases_[0].alpha->boundary().clone();
-    phases_[0].hasAlpha0 = true;
+    for (std::size_t i = 0; i < (multiphaseSystem_ ? 2u : 1u); ++i) {
+        Phase& ph = phases_[i];
+        if (multiphaseSystem_ && !ph.alphaFromFile)
+            throw std::runtime_error("reactingMultiphaseEulerFoam: no alpha." + ph.name + " in " + startTimeName_);
+        ph.alpha0 = ph.alpha->internal().clone();
+        ph.alpha0B = ph.alpha->boundary().clone();
+        ph.hasAlpha0 = true;
+    }
+    // The phase densities, as conditions look them up (thermo:rho.<phase>).
+    if (reacting_)
+        for (Phase& ph : phases_) ctx_->registry().add("thermo:rho." + ph.name, *ph.thermo->rhoField());
 
     rho_ = std::make_unique<fv::volScalarField>(calculated(ctx, "rho"));
     mixtureDensity();
@@ -3817,7 +3848,10 @@ void TwoPhaseEulerSolver::step() {
             // reactingTwoPhaseEulerFoam: fluid.solve(), fluid.correct(),
             // UEqns (drag and virtual mass in the matrices), EEqns, pEqn,
             // fluid.correctKinematics() (laminar phases only).
-            solveAlpha(final);
+            if (multiphaseSystem_)
+                solveAlphasMultiphase();
+            else
+                solveAlpha(final);
             for (int i = 0; i < 2; ++i) continuityErrors(i);
             log_ << "Constructing momentum equations\n";
             for (Phase& ph : phases_) ph.U->updateCoeffs();
@@ -3832,7 +3866,10 @@ void TwoPhaseEulerSolver::step() {
                 solveEnergy(final);
                 for (int i = 0; i < 2; ++i) continuityErrors(i);
             }
-            correctPressure(Kd, final);
+            if (multiphaseSystem_)
+                correctPressureMultiphase(Kd, final);
+            else
+                correctPressure(Kd, final);
             for (int i = 0; i < 2; ++i) substantiveDerivative(i);
             for (int i = 0; i < 2; ++i) updateKineticEnergy(i);
             continue;
@@ -3878,6 +3915,10 @@ void TwoPhaseEulerSolver::step() {
 }
 
 void TwoPhaseEulerSolver::courant(scalar& mean, scalar& co) const {
+    if (multiphaseSystem_) {
+        courantMultiphase(mean, co);
+        return;
+    }
     courantNumber(mean, co);
     log_ << "Courant Number mean: " << num(mean) << " max: " << num(co) << "\n";
     // Relative-velocity Courant number: 0.5 max(sum |phi1 - phi2|/V) deltaT.
