@@ -351,8 +351,7 @@ the turbulence model exists); Vela starts from the cell values then.
 ## Not supported yet
 
 - Radiation models other than P1, fvDOM, viewFactor and solarLoad (see
-  [above](#radiation)); the simpleCarSolarPanel tutorial needs a
-  supported roof pressure condition instead of `prghTotalPressure`.
+  [above](#radiation)).
 - `lumpedMassWallTemperature` outside multi-region cases (see
   [multi-region.md](multi-region.md)).
 - Non-Newtonian `transportModel`s in the Boussinesq solvers (refused).
@@ -415,7 +414,10 @@ factor instead).
 `tests/heatTransfer/solar_validation.sh <build-dir>` compares the solar
 fluxes `qr` and `qprimaryRad_<band>` on every patch (gate 1e-9; they agree
 to ~1e-14): the simpleCarSolarPanel tutorial with and without reflected
-rays (`qreflective_<band>` compared too), the
+rays (`qreflective_<band>` compared too) and as shipped (its
+`prghTotalPressure` roof, U, p_rgh and T agree to ~6e-10 once the Debian
+v1912 build's reconstruct aliasing is reproduced with
+`VELA_EMULATE_V1912_ALIASING=tensor`), the
 tutorial's block mesh with three corners moved (warped faces) under sun
 tracking over 800 s and under the theoretical-maximum load, a fin whose
 shadow edge sits within the rays' start distance, and a block topped by
