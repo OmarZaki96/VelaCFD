@@ -61,6 +61,7 @@ void orderFreeBlocks();
 // processor halo exchanges, and the wall time spent inside MPI calls.
 struct ExecCounters {
     long long kernels = 0, graphs = 0, hostReductions = 0;
+    long long graphNodeUpdates = 0;  // kernel nodes of automatic graphs pointed at new arguments
     long long mpiCollectives = 0, haloExchanges = 0;
     double mpiSeconds = 0;
 };

@@ -112,7 +112,22 @@ condition updated whenever the region's energy equation is assembled:
   fluid, `kappa + Cp alphat` (the turbulent conductivity at the wall);
 - contact resistance: `thicknessLayers` and `kappaLayers` on a patch put
   layers between its region and the neighbour: the neighbour's `KDelta`
-  becomes `1/(1/nbrKDelta + sum(thickness/kappa))`.
+  becomes the layers' conductance `1/sum(thickness/kappa)` and the
+  reference value the neighbour's wall temperature (as v1912);
+- `thermalInertia true` (`turbulentTemperatureRadCoupledMixed`, transient
+  runs): the wall layers' heat capacity on both sides, `mCpDt = rho Cp /
+  deltaCoeffs / deltaT`, pulls the wall towards its temperature of the
+  previous time step: value fraction `alpha/(alpha + KDelta)` and reference
+  value `(nbrKDelta Tnbr + (mCpDt + mCpDtNbr) Told)/alpha`, with `alpha =
+  nbrKDelta + mCpDt + mCpDtNbr`.
+
+Outer walls can take `externalWallHeatFluxTemperature` (`kappaMethod` of
+the region, `qr` or `none`): `mode power` (`Q` in W over the patch), `flux`
+(`q`, W/m2) or `coefficient` (`h`, `Ta` a constant or a Function1 of time,
+optional `thicknessLayers`/`kappaLayers` and `emissivity` for radiation to
+the ambient), with `relaxation` and `qrRelaxation`, as v1912 (including its
+quirk that the wall temperature is recomputed from the enthalpy after each
+solve).
 
 The enthalpy takes the corresponding `mixedEnergy` condition. Regions solved
 later in an iteration see the temperatures the earlier ones just computed.
@@ -284,7 +299,7 @@ is refused in decomposed runs for now.
 Refused by name until implemented: the other `interRegion` options (see
 above), and `constantHeatTransfer` in decomposed runs; radiation models
 other than `opaqueSolid` in solids and other than P1, fvDOM and viewFactor in
-fluids; `thermalInertia` in `turbulentTemperatureRadCoupledMixed`; `kappaMethod` other than the region's own
+fluids; `thermalInertia` in decomposed runs; `kappaMethod` other than the region's own
 (`solidThermo`, `fluidThermo`); non-cartesian coordinate systems of
 anisotropic solids; offsets between mapped
 patches; cyclic patches in regions; time schemes other than Euler; the
@@ -330,6 +345,10 @@ OpenFOAM v1912 and `vela -strict` and compares T in every region:
 | heatExchangerPorosity (the same with the tutorial's interRegionExplicitPorositySource) | chtMultiRegionSimpleFoam | U 2e-12, T 3e-15 |
 | fluidRoomPolynomial (fluidRoom with polynomial air) | chtMultiRegionFoam | 2e-8 |
 | externalCoupledHeater (the tutorial without `energyCoupling`, 9 iterations, 3 exchanges) | chtMultiRegionSimpleFoam | 2e-7; exchanged files 2e-8, geometry identical |
+| wallSolids (external walls in all three modes, layers and emissivity, contact layers between two solids) | chtMultiRegionSimpleFoam | 3e-12 |
+| wallSolidsInertia (multiRegionHeaterRadiation-like, `thermalInertia` on every coupled wall) | chtMultiRegionFoam | 3e-12 |
+| externalSolarLoad (the tutorial: viewFactor with two bands, solarLoad inside with reflected rays, external walls; 3 steps) | chtMultiRegionFoam | 4e-9 |
+| externalSolarLoadSolar (the same with `radiationModel solarLoad`) | chtMultiRegionFoam | 4e-9 |
 
 Decomposed runs (`decomposePar -allRegions`, `mpirun -np N vela -parallel`,
 `reconstructPar -allRegions`) are compared with OpenFOAM's decomposed run

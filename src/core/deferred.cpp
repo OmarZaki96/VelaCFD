@@ -4,14 +4,19 @@
 // Automatic graphs: the flush of the deferred-launch queue (see
 // vela/core/exec.hpp). A flushed sequence is identified by its signature:
 // for each launch the launcher (which names the kernel), n and the bytes of
-// the lambda, i.e. every argument the kernels get. A signature met for the
-// second time is recorded as a CUDA graph; from then on the same signature
-// replays that graph. Since a replay needs an exactly equal signature, it
-// launches exactly what the queue holds.
+// the lambda, i.e. every argument the kernels get. Its shape is the same
+// without the lambda bytes. A sequence whose signature was met before is
+// recorded as a CUDA graph (up to graphsPerShape per shape); one with a
+// recorded signature replays its graph. A sequence that only shares the
+// shape of a recorded graph (typically pointers to temporaries or per-step
+// scalars changed) replays the closest one after pointing the kernel nodes
+// that differ at the new arguments, if all of them can be updated
+// (parallel_for launches). Either way exactly what the queue holds runs.
 #include <dlfcn.h>
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -57,16 +62,24 @@ constexpr std::size_t minGraphLaunches = 4;
 // Upper bound on recorded graphs (each holds device resources).
 constexpr std::size_t maxGraphs = 1024;
 
+// Graphs kept per shape: sequences that recur exactly (say the three
+// velocity components) each keep their own graph, the rest update one.
+constexpr std::size_t graphsPerShape = 4;
+
 struct Recorded {
     std::vector<std::uint64_t> words;
+    // Per item: its kernel node if the item can be updated in place, else null.
+    std::vector<void*> nodes;
 #if defined(VELA_ENABLE_CUDA)
+    cudaGraph_t graph = nullptr;  // kept: nodes belong to it
     cudaGraphExec_t exec = nullptr;
 #endif
 };
 
 struct GraphCache {
-    std::unordered_map<std::uint64_t, std::vector<Recorded>> graphs;
-    std::unordered_set<std::uint64_t> seen;  // signatures met once
+    std::unordered_map<std::uint64_t, std::vector<Recorded>> graphs;  // by shape
+    std::unordered_set<std::uint64_t> seen;                           // signatures met once
+    std::unordered_set<std::uint64_t> seenShapes;                     // shapes met once
     std::size_t nGraphs = 0;
 };
 GraphCache& graphCache() {
@@ -81,6 +94,74 @@ std::uint64_t hashWords(const std::vector<std::uint64_t>& w) {
         h *= 0xff51afd7ed558ccdULL;
     }
     return h;
+}
+
+std::uint64_t mix(std::uint64_t h, std::uint64_t x) {
+    h ^= x + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+    return h * 0xff51afd7ed558ccdULL;
+}
+
+// Hash of the launchers, n and lambda sizes.
+std::uint64_t hashShape(const detail::DeferredQueue& q) {
+    std::uint64_t h = 0x9e3779b97f4a7c15ULL ^ q.items.size();
+    for (const auto& it : q.items) {
+        h = mix(h, q.words[it.word - 2]);
+        h = mix(h, q.words[it.word - 1]);
+    }
+    return h;
+}
+
+bool sameShape(const Recorded& r, const detail::DeferredQueue& q) {
+    if (r.nodes.size() != q.items.size() || r.words.size() != q.words.size()) return false;
+    for (const auto& it : q.items) {
+        if (r.words[it.word - 2] != q.words[it.word - 2] || r.words[it.word - 1] != q.words[it.word - 1]) return false;
+    }
+    return true;
+}
+
+// Number of items whose lambda bytes differ from r's; -1 if one of them
+// cannot be updated in place.
+long differingItems(const Recorded& r, const detail::DeferredQueue& q) {
+    long d = 0;
+    for (std::size_t i = 0; i < q.items.size(); ++i) {
+        const auto& it = q.items[i];
+        const std::size_t nw = (q.words[it.word - 1] & 0xffffffffu) + 7;
+        if (std::memcmp(r.words.data() + it.word, q.words.data() + it.word, nw / 8 * 8) == 0) continue;
+        if (!r.nodes[i] || !it.update) return -1;
+        ++d;
+    }
+    return d;
+}
+
+// Points r's differing nodes at q's arguments. False if the driver
+// refused one: r is then no longer what r.words says and must go.
+bool update(Recorded& r, const detail::DeferredQueue& q) {
+    for (std::size_t i = 0; i < q.items.size(); ++i) {
+        const auto& it = q.items[i];
+        const std::size_t nw = (q.words[it.word - 1] & 0xffffffffu) + 7;
+        if (std::memcmp(r.words.data() + it.word, q.words.data() + it.word, nw / 8 * 8) == 0) continue;
+#if defined(VELA_ENABLE_CUDA)
+        void* exec = r.exec;
+#else
+        void* exec = nullptr;
+#endif
+        if (!it.update(exec, r.nodes[i], q.words.data() + it.word, it.n)) return false;
+        ++execCounters().graphNodeUpdates;
+    }
+    r.words = q.words;
+    return true;
+}
+
+void release(Recorded& r) {
+#if defined(VELA_ENABLE_CUDA)
+    if (r.exec) (void)cudaGraphExecDestroy(r.exec);
+    if (r.graph) (void)cudaGraphDestroy(r.graph);
+    (void)cudaGetLastError();
+    r.exec = nullptr;
+    r.graph = nullptr;
+#else
+    (void)r;
+#endif
 }
 
 void launchDirectly(detail::DeferredQueue& q) {
@@ -118,8 +199,33 @@ bool record(detail::DeferredQueue& q, Recorded& r) {
     }
     detail::currentStream() = stream;
     bool ok = true;
+    r.nodes.assign(q.items.size(), nullptr);
     try {
-        for (const auto& it : q.items) it.launch(q.words.data() + it.word, it.n);
+        cudaGraphNode_t last = nullptr;
+        for (std::size_t i = 0; i < q.items.size(); ++i) {
+            const auto& it = q.items[i];
+            it.launch(q.words.data() + it.word, it.n);
+            // The node this launch added: the single leaf of the captured
+            // chain, if it is a new kernel node.
+            cudaStreamCaptureStatus status{};
+            const cudaGraphNode_t* deps = nullptr;
+            std::size_t nDeps = 0;
+#if CUDART_VERSION >= 13000
+            const cudaError_t e = cudaStreamGetCaptureInfo(stream, &status, nullptr, nullptr, &deps, nullptr, &nDeps);
+#else
+            const cudaError_t e = cudaStreamGetCaptureInfo(stream, &status, nullptr, nullptr, &deps, &nDeps);
+#endif
+            if (e != cudaSuccess || status != cudaStreamCaptureStatusActive) {
+                (void)cudaGetLastError();
+                continue;
+            }
+            const cudaGraphNode_t node = nDeps == 1 ? deps[0] : nullptr;
+            cudaGraphNodeType type{};
+            if (it.update && node && node != last && cudaGraphNodeGetType(node, &type) == cudaSuccess &&
+                type == cudaGraphNodeTypeKernel)
+                r.nodes[i] = node;
+            last = node;
+        }
     } catch (...) {
         ok = false;
     }
@@ -130,9 +236,22 @@ bool record(detail::DeferredQueue& q, Recorded& r) {
         r.exec = nullptr;
         ok = false;
     }
-    if (graph) cudaGraphDestroy(graph);
+    if (ok && r.exec) {
+        r.graph = graph;
+    } else if (graph) {
+        cudaGraphDestroy(graph);
+    }
     (void)cudaGetLastError();
     return ok && r.exec;
+}
+#else
+bool record(detail::DeferredQueue& q, Recorded& r) {
+    // CPU backend: nothing is recorded; every item counts as updatable when
+    // its launch is, so the matching follows the same path as on the GPU.
+    r.nodes.assign(q.items.size(), nullptr);
+    for (std::size_t i = 0; i < q.items.size(); ++i)
+        if (q.items[i].update) r.nodes[i] = &r;
+    return true;
 }
 #endif
 
@@ -168,34 +287,65 @@ void flushQueue(detail::DeferredQueue& q) {
         return;
     }
     GraphCache& c = graphCache();
-    const std::uint64_t h = hashWords(q.words);
-    auto it = c.graphs.find(h);
-    if (it != c.graphs.end()) {
-        for (const Recorded& r : it->second) {
-            if (r.words == q.words) {
-                replay(r, q);
-                return;
-            }
+    const std::uint64_t hs = hashShape(q);
+    std::vector<Recorded>& list = c.graphs[hs];
+    // 1. A graph recorded for exactly this sequence.
+    for (const Recorded& r : list) {
+        if (r.words == q.words) {
+            replay(r, q);
+            return;
         }
     }
-    if (c.seen.count(h) == 0 || c.nGraphs >= maxGraphs) {
+    // 2. A sequence met before gets its own graph while the shape has room.
+    const std::uint64_t h = hashWords(q.words);
+    const bool seenBefore = c.seen.count(h) != 0;
+    const bool room = list.size() < graphsPerShape && c.nGraphs < maxGraphs;
+    if (!(seenBefore && room)) {
+        // 3. The closest graph of the same shape, updated in place.
+        Recorded* best = nullptr;
+        long bestD = -1;
+        for (Recorded& r : list) {
+            if (!sameShape(r, q)) continue;
+            const long d = differingItems(r, q);
+            if (d >= 0 && (!best || d < bestD)) {
+                best = &r;
+                bestD = d;
+            }
+        }
+        if (best) {
+            if (update(*best, q)) {
+                replay(*best, q);
+                return;
+            }
+            // Refused: drop that graph and run the queue as it is.
+            release(*best);
+            list.erase(list.begin() + (best - list.data()));
+            --c.nGraphs;
+            launchDirectly(q);
+            return;
+        }
+    }
+    // 4. Record a graph the second time a sequence, or a shape with no
+    // usable graph yet, is met.
+    const bool shapeSeen = c.seenShapes.count(hs) != 0;
+    if (!room || !(seenBefore || shapeSeen)) {
         if (c.seen.size() > 65536) c.seen.clear();
+        if (c.seenShapes.size() > 65536) c.seenShapes.clear();
         c.seen.insert(h);
+        c.seenShapes.insert(hs);
         launchDirectly(q);
         return;
     }
     Recorded r;
     r.words = q.words;
-#if defined(VELA_ENABLE_CUDA)
     if (!record(q, r)) {
         broken() = true;
         launchDirectly(q);
         return;
     }
-#endif
-    c.graphs[h].push_back(std::move(r));
+    list.push_back(std::move(r));
     ++c.nGraphs;
-    replay(c.graphs[h].back(), q);
+    replay(list.back(), q);
 }
 }  // namespace
 

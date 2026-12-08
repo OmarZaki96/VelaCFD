@@ -74,6 +74,9 @@ public:
         // Continuity error ddt(alpha, rho) + div(alphaRhoPhi) per cell, and
         // the substantive derivative of U (virtual mass).
         Array<scalar> contErr;
+        // reactingMultiphaseEulerFoam: the dilatation rate divU from the
+        // last pressure equation (none before the first).
+        Array<scalar> divU;
         Array<Vec3> DDtU;
         // Old-time levels (cells, and boundary faces where needed).
         Array<scalar> alpha0, alpha0B, rho0, rho0B, K0, phi0;
@@ -95,6 +98,11 @@ public:
     // fractions, the pressure equation recomputes the drag after the energy
     // equations, and the kinetic energy has no old-time level.
     bool reacting() const { return reacting_; }
+    // reactingMultiphaseEulerFoam's algorithm (basicMultiphaseSystem of two
+    // phases): both phase fractions transported (MULES limitSum), explicit
+    // drag fluxes in the pressure equation, phase velocities corrected one
+    // by one.
+    bool multiphaseSystem() const { return multiphaseSystem_; }
 
     // Building blocks. Public because nvcc does not allow device lambdas in
     // private or protected member functions.
@@ -137,6 +145,9 @@ public:
     void mixtureDensity();
     // twoPhaseSystem::solve.
     void solveAlpha(bool finalIter = false);
+    // multiphaseSystem::solve (reactingMultiphaseEulerFoam).
+    void solveAlphasMultiphase();
+    void solveAlphasMultiphaseOnce(scalar dt, const std::array<Array<scalar>, 2>& psi0);
     // IATE: the kappai equation and the diameter (fluid.correct()).
     void correctIATE(int i, bool finalIter);
     void iateDsm(int i, fv::volScalarField& d) const;
@@ -149,6 +160,10 @@ public:
     void solveEnergy(bool finalIter);
     // pEqn.H. Kd: the drag of the momentum equations.
     void correctPressure(const fv::volScalarField& Kd, bool finalIter);
+    // reactingMultiphaseEulerFoam's pU/pEqn.H (no partial elimination).
+    void correctPressureMultiphase(const fv::volScalarField& Kd, bool finalIter);
+    // max(surfaceSum|phi|, surfaceSum|phi_i|) Courant number.
+    void courantMultiphase(scalar& mean, scalar& co) const;
     void phaseCompressibility(int i, Array<scalar>& diag, Array<scalar>& source) const;
     void updateKineticEnergy(int i);
     // DDtU.H.
@@ -206,6 +221,7 @@ private:
 
     std::array<Phase, 2> phases_;
     bool reacting_ = false;
+    bool multiphaseSystem_ = false;
     io::FieldData pData_, dgdtData_;
     std::unique_ptr<fv::volScalarField> rho_;
     Array<scalar> dgdt_;

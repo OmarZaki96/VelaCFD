@@ -882,6 +882,49 @@ that case stops at 0.02. Each comparison has a must-fail control (water
 density +0.1%), and a determinism gate requires identical bytes from two
 runs and different bytes after a one-ULP density change.
 
+## reactingMultiphaseEulerFoam cases
+
+A case whose `system/controlDict` names `application reactingMultiphaseEulerFoam;`
+and whose `constant/phaseProperties` names `type basicMultiphaseSystem;` with
+two phases runs the same solver with OpenFOAM v1912 reactingMultiphaseEulerFoam's
+algorithm. It shares the blending, momentum and energy steps of
+[reactingTwoPhaseEulerFoam cases](#reactingtwophaseeulerfoam-cases) and
+differs in these places:
+
+- **Fractions**: every phase fraction is read from its own file and
+  transported (MULES per phase with the relative flux of the other phases,
+  `limitSum` on the limited corrections, then the fractions are scaled to
+  sum to one and clipped). As in v1912, alpha sub-cycling resets the old
+  fractions, so each outer corrector advects from the previous one's
+  result.
+- **Pressure**: no partial elimination by default; the drag enters
+  explicitly through the momentum equations' drag, each phase's
+  compressibility term enters the pressure equation separately, and the
+  velocities are reconstructed from each phase's own flux.
+- **Courant number** from the largest of the phase and mixture fluxes.
+- `prghTotalPressure` outlets (`p0`, `U`, `phi`, `rho`).
+
+Refused in this mode: more than two phases, `interfaceCompression`
+entries, `partialElimination`, and everything reactingTwoPhaseEulerFoam
+cases refuse.
+
+`tests/multiphase/reacting_multiphase_euler_openfoam_validation.sh <build-dir>`
+runs OpenFOAM v1912 `reactingMultiphaseEulerFoam` and `vela -strict` on the
+laminar bubbleColumn tutorial, linear solvers at 1e-13, to t = 0.1:
+
+| case | settings | largest difference |
+|---|---|---|
+| bubbleColumn | tutorial (3 outer correctors, 2 alpha sub-cycles) | L2 ~4e-5 |
+| bubbleColumnLinear | linear convection of e, K and the pressure work | ~1e-7 |
+| bubbleColumnAdjustable | as bubbleColumnLinear, maxCo 0.1 | ~1e-7 |
+| bubbleColumnOneCycle | as bubbleColumnLinear, one alpha sub-cycle | ~2e-9 |
+
+The sub-cycled cases are gated at 5e-7 (1e-4 in L2 for the tutorial,
+whose limitedLinear energy follows the last bit; the +0.1% density control
+differs by ~9e-4) because v1912's repeated alpha re-advection amplifies
+round-off; with one sub-cycle the gate is 1e-7. Each
+comparison has a must-fail control and a determinism gate, as above.
+
 ## multiphaseEulerFoam cases
 
 A case whose `system/controlDict` names `application multiphaseEulerFoam;`

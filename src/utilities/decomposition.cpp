@@ -34,6 +34,14 @@
 #include <set>
 #include <stdexcept>
 
+#ifdef VELA_HAVE_SCOTCH
+#include <cstdint>
+#include <cstdio>
+extern "C" {
+#include <scotch.h>
+}
+#endif
+
 #include "vela/io/notices.hpp"
 #include "vela/io/parser.hpp"
 #include "vela/io/values.hpp"
@@ -73,6 +81,66 @@ std::vector<std::array<double, 3>> rotated(const MeshGeometry& geo, double d) {
     }
     return p;
 }
+
+#ifdef VELA_HAVE_SCOTCH
+// Scotch graph partitioning of the cell graph (cells joined by internal
+// faces), every cell weight 1. The random seed is fixed so a case always
+// gets the same split. OpenFOAM v1912 builds its graph and strategy its own
+// way, so the split is balanced and valid but not OpenFOAM's.
+std::vector<label> scotchCells(const io::Dictionary& dict, const PolyMesh& mesh, int nProcs) {
+    const label nCells = mesh.nCells;
+    std::vector<SCOTCH_Num> xadj(static_cast<std::size_t>(nCells) + 1, 0), adj;
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        ++xadj[mesh.owner[f] + 1];
+        ++xadj[mesh.neighbour[f] + 1];
+    }
+    for (label c = 0; c < nCells; ++c) xadj[c + 1] += xadj[c];
+    adj.resize(static_cast<std::size_t>(xadj[nCells]));
+    std::vector<SCOTCH_Num> fill(xadj.begin(), xadj.end() - 1);
+    for (label f = 0; f < mesh.nInternalFaces(); ++f) {
+        adj[fill[mesh.owner[f]]++] = mesh.neighbour[f];
+        adj[fill[mesh.neighbour[f]]++] = mesh.owner[f];
+    }
+    std::string strategy;
+    if (const io::Dictionary* c = methodCoeffs(dict, "scotch")) c->readIfPresent("strategy", strategy);
+    io::notices().approximated(dict, "method",
+                               "scotch: VelaCFD's Scotch split is balanced and valid but not the cells "
+                               "OpenFOAM's scotch would choose; results differ from an OpenFOAM-decomposed run "
+                               "only by solver round-off");
+    SCOTCH_Graph graph;
+    SCOTCH_Strat strat;
+    if (SCOTCH_graphInit(&graph) != 0) throw std::runtime_error("scotch: SCOTCH_graphInit failed");
+    if (SCOTCH_graphBuild(&graph, 0, nCells, xadj.data(), nullptr, nullptr, nullptr, xadj[nCells], adj.data(),
+                          nullptr) != 0) {
+        SCOTCH_graphExit(&graph);
+        throw std::runtime_error("scotch: SCOTCH_graphBuild failed");
+    }
+    SCOTCH_stratInit(&strat);
+    if (!strategy.empty() && SCOTCH_stratGraphMap(&strat, strategy.c_str()) != 0) {
+        SCOTCH_stratExit(&strat);
+        SCOTCH_graphExit(&graph);
+        throw std::runtime_error(dict.path() + "/scotchCoeffs/strategy: Scotch rejected \"" + strategy + "\"");
+    }
+    // A deterministic context with a fixed seed: the same case always gets
+    // the same split, whatever the thread scheduling.
+    SCOTCH_Context context;
+    SCOTCH_Graph bound;
+    SCOTCH_contextInit(&context);
+    SCOTCH_contextOptionSetNum(&context, SCOTCH_OPTIONNUMDETERMINISTIC, 1);
+    SCOTCH_contextOptionSetNum(&context, SCOTCH_OPTIONNUMRANDOMFIXEDSEED, 1);
+    SCOTCH_contextRandomSeed(&context, 1);
+    SCOTCH_graphInit(&bound);
+    std::vector<SCOTCH_Num> part(static_cast<std::size_t>(nCells), 0);
+    int rc = SCOTCH_contextBindGraph(&context, &graph, &bound);
+    if (rc == 0) rc = SCOTCH_graphPart(&bound, nProcs, &strat, part.data());
+    SCOTCH_graphExit(&bound);
+    SCOTCH_contextExit(&context);
+    SCOTCH_stratExit(&strat);
+    SCOTCH_graphExit(&graph);
+    if (rc != 0) throw std::runtime_error("scotch: SCOTCH_graphPart failed");
+    return std::vector<label>(part.begin(), part.end());
+}
+#endif
 
 }  // namespace
 
@@ -152,9 +220,19 @@ std::vector<label> decomposeCells(const io::Dictionary& dict, const std::string&
         }
         return proc;
     }
-    io::refuse("decomposePar", "method " + methodName +
-                                   " is not supported yet (simple, hierarchical and manual are). Use hierarchical "
-                                   "with coeffs { n (nx ny nz); } for a geometric split.");
+    if (methodName == "scotch") {
+#ifdef VELA_HAVE_SCOTCH
+        return scotchCells(dict, mesh, nProcs);
+#else
+        io::refuse("decomposePar",
+                   "method scotch needs VelaCFD built with Scotch (apt install libscotch-dev, then rebuild); "
+                   "use hierarchical with coeffs { n (nx ny nz); } instead");
+#endif
+    }
+    io::refuse("decomposePar",
+               "method " + methodName +
+                   " is not supported yet (simple, hierarchical, manual and scotch are). Use scotch or hierarchical "
+                   "with coeffs { n (nx ny nz); } for a geometric split.");
 }
 
 std::vector<ProcMesh> splitMesh(const PolyMesh& mesh, const io::MeshExtras& extras, const std::vector<label>& cellProc,

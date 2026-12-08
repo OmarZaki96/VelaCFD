@@ -201,7 +201,10 @@ public:
     std::string type() const override;
     // As OpenFOAM, mixed conditions (inletOutlet, ...) count as fixing the
     // value for the pressure-reference decision.
+    // (v1912's externalWallHeatFluxTemperature does not: the thermo then
+    // takes its wall temperature from the energy after each solve.)
     bool fixesValue() const override {
+        if (kind_ == Kind::mixed && typeName_ == "externalWallHeatFluxTemperature") return false;
         return kind_ == Kind::fixedValue || kind_ == Kind::calculated || kind_ == Kind::mixed ||
                kind_ == Kind::inletOutlet || kind_ == Kind::outletInlet;
     }
@@ -374,6 +377,8 @@ void setRegionCouplingActive(bool active);
 inline const char* coupledTemperatureType() { return "compressible::turbulentTemperatureCoupledBaffleMixed"; }
 // The same with radiative fluxes (qr, qrNbr) in the energy balance.
 inline const char* radCoupledTemperatureType() { return "compressible::turbulentTemperatureRadCoupledMixed"; }
+// externalWallHeatFluxTemperature (multi-region cases set its coefficients).
+inline const char* externalWallTemperatureType() { return "externalWallHeatFluxTemperature"; }
 inline bool isCoupledTemperatureType(const std::string& t) {
     return t == coupledTemperatureType() || t == radCoupledTemperatureType();
 }
